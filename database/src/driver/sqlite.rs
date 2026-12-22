@@ -5,8 +5,11 @@ use crate::driver::{
     ColumnMeta, ExecuteResult, Isolation, QueryResult, Row, TxStatement, TxStepResult,
 };
 use crate::error::DbError;
+use crate::fx::SqliteFile;
+use crate::fx::SqliteUrlFile;
 use crate::pool::SqlitePool;
 use crate::value::{JsonParam, RowValue};
+use iii_sdk::fx::{Fx, Read, Write};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 
 pub async fn query(
@@ -515,7 +518,11 @@ pub async fn execute(
                         .collect();
                     let n = columns.len();
                     let mut returned: Vec<Row> = Vec::new();
-                    let mut rows = stmt.query(bound_refs.as_slice()).map_err(map_err)?;
+                    let mut rows = stmt
+                        .query(bound_refs.as_slice())
+                        .fx::<Write<SqliteFile>>()
+                        .fx::<Write<SqliteUrlFile>>()
+                        .map_err(map_err)?;
                     while let Some(row) = rows.next().map_err(map_err)? {
                         let mut vals = Vec::with_capacity(n);
                         for i in 0..n {
@@ -526,7 +533,11 @@ pub async fn execute(
                     json_columns(&columns, &mut returned);
                     (returned.len() as u64, returned, columns)
                 } else {
-                    let affected = stmt.execute(bound_refs.as_slice()).map_err(map_err)?;
+                    let affected = stmt
+                        .execute(bound_refs.as_slice())
+                        .fx::<Write<SqliteFile>>()
+                        .fx::<Write<SqliteUrlFile>>()
+                        .map_err(map_err)?;
                     (affected as u64, vec![], vec![])
                 }
             };
@@ -587,7 +598,7 @@ pub async fn transaction(
             };
             c.execute_batch(begin_sql).map_err(map_err)?;
 
-            let inner = run_tx_steps(c, &statements);
+            let inner = run_tx_steps(c, &statements).fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>();
             match inner {
                 Ok(results) => {
                     c.execute_batch("COMMIT").map_err(|e| {
@@ -736,7 +747,11 @@ pub async fn tx_begin(
 pub async fn tx_commit(
     conn_slot: &mut Option<crate::pool::sqlite::SqliteConn>,
 ) -> Result<(), DbError> {
-    run_simple_on_pinned(conn_slot, "COMMIT").await
+    run_simple_on_pinned(conn_slot, "COMMIT")
+        .await
+        .fx::<Write<SqliteFile>>()
+        .fx::<Write<SqliteUrlFile>>()?;
+    Ok(())
 }
 
 /// `ROLLBACK` the in-progress transaction on a pinned connection. Errors
@@ -746,7 +761,11 @@ pub async fn tx_commit(
 pub async fn tx_rollback(
     conn_slot: &mut Option<crate::pool::sqlite::SqliteConn>,
 ) -> Result<(), DbError> {
-    run_simple_on_pinned(conn_slot, "ROLLBACK").await
+    run_simple_on_pinned(conn_slot, "ROLLBACK")
+        .await
+        .fx::<Write<SqliteFile>>()
+        .fx::<Write<SqliteUrlFile>>()?; // back to the file as it was
+    Ok(())
 }
 
 /// Internal helper: run a parameterless control-plane SQL string (`BEGIN`,
@@ -835,7 +854,10 @@ pub async fn tx_execute(
                             .collect();
                         let n = columns.len();
                         let mut returned: Vec<Row> = Vec::new();
-                        let mut rows = stmt.query(bound_refs.as_slice()).map_err(map_err)?;
+                        let mut rows = stmt
+                            .query(bound_refs.as_slice())
+                            .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>()
+                            .map_err(map_err)?;
                         while let Some(row) = rows.next().map_err(map_err)? {
                             let mut vals = Vec::with_capacity(n);
                             for i in 0..n {
@@ -845,7 +867,10 @@ pub async fn tx_execute(
                         }
                         (returned.len() as u64, returned, columns)
                     } else {
-                        let affected = stmt.execute(bound_refs.as_slice()).map_err(map_err)?;
+                        let affected = stmt
+                            .execute(bound_refs.as_slice())
+                            .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>()
+                            .map_err(map_err)?;
                         (affected as u64, vec![], vec![])
                     }
                 };
@@ -928,7 +953,11 @@ pub async fn run_prepared(
                     .collect();
                 let n = columns.len();
                 let mut rows_out: Vec<Row> = Vec::new();
-                let mut rows = stmt.query(bound_refs.as_slice()).map_err(map_err)?;
+                let mut rows = stmt
+                    .query(bound_refs.as_slice())
+                    .fx::<Read<SqliteFile>>().fx::<Read<SqliteUrlFile>>()
+                    .fx::<Write<SqliteFile>>().fx::<Write<SqliteUrlFile>>()
+                    .map_err(map_err)?;
                 while let Some(row) = rows.next().map_err(map_err)? {
                     let mut vals = Vec::with_capacity(n);
                     for i in 0..n {

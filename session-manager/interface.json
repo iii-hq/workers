@@ -9,8 +9,8 @@
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:fd59e847ea28e29d90496376ebd8d042e892338fba0b08c9b7521d2a7f464861",
-    "Cargo.toml": "sha256:69bb3b2bb95e108709de57f569eaedc2c3e16c5b7b46e4996751800542ebbd02",
+    "Cargo.lock": "sha256:0330bfb08254dbadf4d2a78e08c32c937904316475323afc399c31ced338f989",
+    "Cargo.toml": "sha256:e1af3122ef3e0efa6f4af9bc8d5732a3e657a10f9223c13eac398f6146e03e96",
     "build.rs": "sha256:e7a36e6991810cea31c9b47dfbb4575129ea695e8dacaa9d2dd93ed15c3c3642",
     "cases.json": "sha256:7a235e5f41209deb23e1a883771480e3eb850291a3bfb01a10f383bfafa2a42d",
     "iii.worker.yaml": "sha256:e715b232c9be4fe547319df0c393fb4a45827c2c04336edada9370545a59a374",
@@ -18,7 +18,6 @@
     "src/config.rs": "sha256:6086dbe538199dd6cd8a76486d9d33b811c58bcdf15f88ae3a82b9b8fe912b36",
     "src/configuration.rs": "sha256:ecccacd99cfaa84f217dadc7fa486d0a54b68433929b4a8ccdbd02c77e8ff9f4",
     "src/error.rs": "sha256:ab809d4373a56a35ab6854d1d781f82fe9f34c62d8896ac106f60f3d7dcf1955",
-    "src/events/recording.rs": "sha256:a269e664ae1454533379964e420ef766997a09b6639c4f6019c13e253641e783",
     "src/events.rs": "sha256:496efa0703504ae75577e8f188e6b336a57669636ffc9731cdf94227ffe8da8d",
     "src/functions/append.rs": "sha256:6ce782e7cdc727c161f74cce7c4ca9f350153c4a2f6c4b6a6149350bbb578dff",
     "src/functions/append_many.rs": "sha256:fa36b3eaa4263ca939ff61fc0d989cd60ce41f9fafc1cc4b1023d383ebb42f7d",
@@ -65,7 +64,6 @@
     "src/search.rs": "sha256:3a9e250e62eb90a3b22a115d9125a9dc301e626a0ebeb9b5812cefa173ae09bb",
     "src/service.rs": "sha256:ec200a6f9ab80ee013eadf732361a84697a5895ea9ad1381f2619d3fbc85f835",
     "src/store/bridge.rs": "sha256:b7a3e98002c8c3a5a00f2ad0808de1ac6d014eade2882a9e6c170bc317a2cd68",
-    "src/store/counting.rs": "sha256:60c04d3dc6fdc39c2add59853a6ab0de7ca4f8c172c44a9211f3012011aabe24",
     "src/store/fs.rs": "sha256:1677e1a5c949ca26697987be07094075c87e105976120bf697ba38645665ec4b",
     "src/store/mod.rs": "sha256:aab448b78ecbf011a29b25bcd42f65e4d4f247009d60ff5d44094527e1079fd3",
     "src/surface.rs": "sha256:a857559085f2f2e7a15e6e39abbb7950dcd5ed6b48962d2b10721b237fdaef6a",
@@ -570,19 +568,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -641,10 +626,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -666,11 +648,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -722,10 +699,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -759,10 +733,7 @@
         {
           "kind": "call",
           "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -808,14 +779,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::commit-append",
           "from": {
             "function": "session::store::commit-append",
@@ -825,10 +788,7 @@
         {
           "kind": "call",
           "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -858,29 +818,6 @@
             "function": "session::store::get-active-leaf",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -1346,19 +1283,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -1417,10 +1341,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -1442,11 +1363,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -1498,155 +1414,36 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-entry",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-entry",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-entry",
+          "from": {
+            "function": "session::store::get-entry",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
@@ -1697,14 +1494,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-entry",
           "from": {
             "function": "session::store::put-entry",
@@ -1713,9 +1502,27 @@
         },
         {
           "kind": "call",
-          "function": "session::store::commit-append",
+          "function": "session::store::get-active-leaf",
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
           "from": {
-            "function": "session::store::put-entry",
+            "function": "session::store::get-active-leaf",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-active-leaf",
             "grade": "declared"
           }
         },
@@ -1723,19 +1530,9 @@
           "kind": "call",
           "function": "session::store::get-active-leaf",
           "from": {
-            "function": "session::store::put-entry",
+            "function": "session::store::get-active-leaf",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -1779,30 +1576,6 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -1991,7 +1764,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -2055,19 +1828,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -2126,10 +1886,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -2151,11 +1908,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -2203,169 +1955,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -2581,43 +2170,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-attachments",
           "grade": "in code"
         },
@@ -2649,11 +2201,6 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -2827,43 +2374,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-attachments",
           "grade": "in code"
         },
@@ -2895,11 +2405,6 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -3210,19 +2715,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -3281,10 +2773,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -3306,11 +2795,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -3358,169 +2842,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -3635,19 +2956,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -3706,10 +3014,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -3731,11 +3036,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -3779,154 +3079,6 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "from": {
             "function": "session::store::put-meta",
             "grade": "declared"
@@ -3994,16 +3146,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
           "function": "session::store::delete-entries",
           "grade": "in code"
         },
@@ -4061,11 +3203,6 @@
             "function": "session::store::delete-entries",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -4109,30 +3246,6 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::delete-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::delete-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::delete-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "from": {
             "function": "session::store::delete-active-leaf",
             "grade": "declared"
@@ -4311,164 +3424,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-entries",
           "grade": "in code"
         },
@@ -4584,11 +3539,6 @@
             "function": "session::store::get-entries",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -4597,19 +3547,6 @@
         },
         {
           "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
           "name": "session-manager:Sessions",
           "place": {
             "folder": "data/session-manager",
@@ -4637,62 +3574,6 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entries",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entry-summaries",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entries",
-          "from": {
-            "function": "session::store::delete-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "from": {
             "function": "session::store::delete-attachment",
             "grade": "declared"
@@ -4972,19 +3853,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -5043,10 +3911,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -5068,11 +3933,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -5120,169 +3980,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -5520,19 +4217,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -5591,10 +4275,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -5616,11 +4297,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -5668,159 +4344,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -5871,40 +4394,11 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-entry",
           "from": {
             "function": "session::store::put-entry",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -6026,11 +4520,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
           "function": "session::store::set-active-leaf",
           "grade": "in code"
         },
@@ -6078,30 +4567,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::set-active-leaf",
           "from": {
             "function": "session::store::set-active-leaf",
@@ -6112,19 +4577,6 @@
           "kind": "call",
           "function": "session::store::put-attachment",
           "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-attachment",
-            "grade": "declared"
-          }
         },
         {
           "kind": "write",
@@ -6141,14 +4593,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-attachment",
           "from": {
             "function": "session::store::put-attachment",
@@ -6175,61 +4619,11 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-attachment",
           "from": {
             "function": "session::store::get-attachment",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "grade": "in code"
         }
       ]
     },
@@ -6576,14 +4970,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-attachment",
           "from": {
             "function": "session::store::get-attachment",
@@ -6593,10 +4979,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -6626,11 +5009,6 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "grade": "in code"
         }
       ]
     },
@@ -7571,10 +5949,7 @@
         {
           "kind": "call",
           "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -7604,11 +5979,6 @@
             "function": "session::store::stored-sizes",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -7967,43 +6337,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-attachments",
           "grade": "in code"
         },
@@ -8035,11 +6368,6 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -8213,43 +6541,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-attachments",
           "grade": "in code"
         },
@@ -8281,11 +6572,6 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -10469,43 +8755,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-entries",
           "grade": "in code"
         },
@@ -10537,11 +8786,6 @@
             "function": "session::store::list-entries",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -10649,7 +8893,7 @@
         "title": "WithSessionMetadata_for_SessionCreatedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -10699,7 +8943,7 @@
         "title": "WithSessionMetadata_for_SessionDeletedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -11521,7 +9765,7 @@
         "title": "WithSessionMetadata_for_MessageAddedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -12295,7 +10539,7 @@
         "title": "WithSessionMetadata_for_MessageUpdatedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -12373,7 +10617,7 @@
         "title": "WithSessionMetadata_for_MetaUpdatedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -12457,7 +10701,7 @@
         "title": "WithSessionMetadata_for_StatusChangedEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -12647,7 +10891,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -12711,19 +10955,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -12782,10 +11013,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -12807,11 +11035,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -12859,169 +11082,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -13293,19 +11353,6 @@
           "grade": "in code"
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-attachment",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "write",
           "name": "session-manager:Sessions",
           "place": {
@@ -13313,14 +11360,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "from": {
-            "function": "session::store::put-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
           "from": {
             "function": "session::store::put-attachment",
             "grade": "declared"
@@ -13592,43 +11631,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-attachment",
           "grade": "in code"
         },
@@ -13647,14 +11649,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-attachment",
           "from": {
             "function": "session::store::get-attachment",
@@ -13664,10 +11658,7 @@
         {
           "kind": "call",
           "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::get-attachment",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -13697,16 +11688,6 @@
             "function": "session::store::list-attachments",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -14036,43 +12017,6 @@
         },
         {
           "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::list-entries",
           "grade": "in code"
         },
@@ -14188,11 +12132,6 @@
             "function": "session::store::get-entries",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -14324,10 +12263,7 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -14357,132 +12293,6 @@
             "function": "session::store::get-entry",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -14526,30 +12336,6 @@
         {
           "kind": "call",
           "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::set-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "from": {
             "function": "session::store::set-active-leaf",
             "grade": "declared"
@@ -14743,169 +12529,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -15116,7 +12739,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -15180,19 +12803,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -15251,10 +12861,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -15276,11 +12883,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -15328,169 +12930,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -15664,7 +13103,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -15728,19 +13167,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -15799,10 +13225,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -15824,11 +13247,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -15876,169 +13294,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -16107,7 +13362,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -16171,19 +13426,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -16242,10 +13484,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -16267,11 +13506,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -16319,169 +13553,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -16627,10 +13698,7 @@
         {
           "kind": "call",
           "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::list-metas",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -16660,11 +13728,6 @@
             "function": "session::store::stored-sizes",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
         }
       ]
     },
@@ -17766,99 +14829,7 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "grade": "in code"
         }
       ]
@@ -17899,7 +14870,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -17983,169 +14954,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -18193,16 +15001,6 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
           "grade": "in code"
         },
         {
@@ -18240,334 +15038,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entries",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entries",
-          "from": {
-            "function": "session::store::list-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entry-summaries",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entries",
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entry-summaries",
-          "from": {
-            "function": "session::store::list-entry-summaries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entries",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-entries",
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entries",
-          "from": {
-            "function": "session::store::get-entries",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -18970,68 +15440,8 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::get-attachment",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::list-attachments",
-          "from": {
-            "function": "session::store::list-attachments",
-            "grade": "declared"
-          }
         }
       ]
     },
@@ -21185,40 +17595,6 @@
           "kind": "call",
           "function": "session::store::list-metas",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::stored-sizes",
-          "from": {
-            "function": "session::store::stored-sizes",
-            "grade": "declared"
-          }
         }
       ]
     },
@@ -21268,7 +17644,7 @@
         "title": "EventEnvelope",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -21337,16 +17713,6 @@
           "grade": "ran"
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "grade": "in code"
@@ -21380,32 +17746,6 @@
           "kind": "call",
           "function": "session::store::on-events",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
         }
       ]
     },
@@ -21481,16 +17821,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "write",
           "name": "session-manager:Sessions",
           "place": {
@@ -21499,32 +17829,6 @@
             "default": "data/session-manager"
           },
           "grade": "seen"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-meta",
-            "grade": "declared"
-          }
         },
         {
           "kind": "call",
@@ -21994,7 +18298,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -22081,170 +18385,7 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
           "grade": "in code"
         }
       ]
@@ -22448,145 +18589,6 @@
           "kind": "call",
           "function": "session::store::put-meta",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -22629,7 +18631,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -22713,169 +18715,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -23151,7 +18990,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "grade": "ran"
+          "grade": "in code"
         },
         {
           "kind": "write",
@@ -23215,19 +19054,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -23286,10 +19112,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -23311,11 +19134,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -23363,169 +19181,6 @@
             "function": "session::store::put-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     },
@@ -23872,19 +19527,6 @@
           }
         },
         {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "call",
           "function": "session::on-created",
           "from": {
@@ -23943,10 +19585,7 @@
         {
           "kind": "call",
           "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::publish-events",
-            "grade": "declared"
-          }
+          "grade": "in code"
         },
         {
           "kind": "read",
@@ -23968,11 +19607,6 @@
             "function": "session::store::get-meta",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -24024,155 +19658,36 @@
         {
           "kind": "call",
           "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::get-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::put-meta",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::commit-append",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "session-manager:Sessions",
-          "place": {
-            "folder": "data/session-manager",
-            "config": "adapter.config.data_dir",
-            "default": "data/session-manager"
-          },
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-meta",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::get-active-leaf",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-meta",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-entry",
           "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Sessions",
+          "place": {
+            "folder": "data/session-manager",
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::store::get-entry",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-meta",
+          "from": {
+            "function": "session::store::get-entry",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::get-entry",
+          "from": {
+            "function": "session::store::get-entry",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
@@ -24223,45 +19738,11 @@
         },
         {
           "kind": "call",
-          "function": "session::store::get-entry",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
           "function": "session::store::put-entry",
           "from": {
             "function": "session::store::put-entry",
             "grade": "declared"
           }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "from": {
-            "function": "session::store::put-entry",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "session::store::commit-append",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "session::store::get-active-leaf",
-          "grade": "in code"
         }
       ]
     }

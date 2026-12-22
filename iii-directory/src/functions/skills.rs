@@ -27,6 +27,8 @@
 //! `directory::skills::on-change` on success, and its observers see each
 //! mutation.
 
+use crate::fx::{AgentsSkillsFolder, GlobalAgentsSkillsFolder, LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Read};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -440,7 +442,9 @@ pub async fn resolve_visible_skills(
     let agents_roots = cfg.resolved_agents_skills_roots();
     let kit_ns = crate::kits::service::kit_namespaces();
     let (merged, _skipped) =
-        fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns);
+        fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns)
+            .fx::<Read<SkillsFolder>>()
+            .fx::<Read<LocalSkillsFolder>>();
 
     let filtered = if !cfg.filter_unregistered {
         merged
@@ -472,7 +476,10 @@ pub async fn resolve_visible_skills(
         }
     };
 
-    fs_source::merge_agents_roots(filtered, &global_root, &local_root, &agents_roots).0
+    fs_source::merge_agents_roots(filtered, &global_root, &local_root, &agents_roots)
+        .fx::<Read<AgentsSkillsFolder>>()
+        .fx::<Read<GlobalAgentsSkillsFolder>>()
+        .0
 }
 
 /// The engine's own skill namespace. The iii engine is not a worker, so

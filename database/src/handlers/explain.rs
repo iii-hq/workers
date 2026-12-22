@@ -165,7 +165,7 @@ async fn driver_of(state: &AppState, db: &str) -> Result<DriverKind, String> {
     })
 }
 
-pub async fn handle(state: &AppState, req: ExplainReq) -> Result<ExplainResp, String> {
+pub async fn handle_explain(state: &AppState, req: ExplainReq) -> Result<ExplainResp, String> {
     if req.sql.trim().is_empty() {
         return Err(err_to_str(DbError::InvalidParam {
             index: 0,
@@ -195,7 +195,7 @@ pub async fn handle(state: &AppState, req: ExplainReq) -> Result<ExplainResp, St
         (DriverKind::Sqlite, _) => format!("EXPLAIN QUERY PLAN {}", req.sql),
     };
 
-    let resp = query::handle(
+    let resp = query::run_query(
         state,
         QueryReq {
             db: Some(db),

@@ -19,6 +19,7 @@
 //! entry it named), so nothing cross-tenant can leak — but a driver error
 //! that quotes a password must not turn it into log/UI text.
 
+use crate::fx::{PostgresHost, SqliteUrlFile};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,8 +28,10 @@ use std::time::{Duration, Instant};
 use super::AppState;
 use crate::config::{TlsConfig, detect_driver};
 use crate::connector::{self, ConnectError, Connector, Material, Stage};
+use crate::fx::{Postgres, SqliteFile, SshServer};
 use crate::ssh::HostKeyInfo;
 use crate::transaction::driver_system;
+use iii_sdk::fx::{Connect, Fx, Read};
 
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 30_000;
@@ -128,7 +131,7 @@ fn candidate(req: &TestConnectionReq) -> Result<Value, Box<TestConnectionResp>> 
     Ok(entry)
 }
 
-pub async fn handle(
+pub async fn handle_connection_check(
     state: &AppState,
     req: TestConnectionReq,
 ) -> Result<TestConnectionResp, crate::error::DbError> {
@@ -583,6 +586,9 @@ async fn probe_postgres(
             let (client, conn) = config
                 .connect(connector.clone())
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| pg_error(&e))?;
             tokio::spawn(async move {
                 let _ = conn.await;
@@ -593,6 +599,9 @@ async fn probe_postgres(
             let (client, conn) = config
                 .connect(tokio_postgres::NoTls)
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| pg_error(&e))?;
             tokio::spawn(async move {
                 let _ = conn.await;
@@ -696,6 +705,8 @@ async fn probe_sqlite(url: &str) -> Result<String, String> {
             &path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
+        .fx::<Read<SqliteFile>>()
+        .fx::<Read<SqliteUrlFile>>() // no create flag: the probe leaves no file
         .map_err(|e| e.to_string())?;
         version(&conn)
     })
@@ -765,13 +776,17 @@ mod tests {
         }
     }
 
-    async fn handle(req: TestConnectionReq) -> Result<TestConnectionResp, crate::error::DbError> {
-        super::handle(&st(), req).await
+    async fn handle_connection_check(
+        req: TestConnectionReq,
+    ) -> Result<TestConnectionResp, crate::error::DbError> {
+        super::handle_connection_check(&st(), req).await
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn sqlite_memory_probes_ok_with_a_version() {
-        let resp = handle(req("sqlite::memory:")).await.unwrap();
+        let resp = handle_connection_check(req("sqlite::memory:"))
+            .await
+            .unwrap();
         assert!(resp.ok, "{:?}", resp.message);
         assert_eq!(resp.driver, "sqlite");
         assert!(resp.server_version.unwrap().starts_with("SQLite "));
@@ -783,13 +798,13 @@ mod tests {
         let path = dir.path().join("probe.db");
         rusqlite::Connection::open(&path).unwrap();
 
-        let resp = handle(req(&format!("sqlite:{}", path.display())))
+        let resp = handle_connection_check(req(&format!("sqlite:{}", path.display())))
             .await
             .unwrap();
         assert!(resp.ok, "{:?}", resp.message);
 
         let missing = dir.path().join("not-yet.db");
-        let resp = handle(req(&format!("sqlite:{}", missing.display())))
+        let resp = handle_connection_check(req(&format!("sqlite:{}", missing.display())))
             .await
             .unwrap();
         assert!(!resp.ok);
@@ -800,7 +815,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn unknown_scheme_reports_without_erroring() {
-        let resp = handle(req("mongodb://nope")).await.unwrap();
+        let resp = handle_connection_check(req("mongodb://nope"))
+            .await
+            .unwrap();
         assert!(!resp.ok);
         assert_eq!(resp.driver, "unknown");
         assert!(resp.message.unwrap().contains("unknown url scheme"));
@@ -810,7 +827,7 @@ mod tests {
     async fn refused_postgres_fails_fast_and_scrubs_credentials() {
         // Port 1 refuses instantly; the error must carry neither the
         // password nor the username from the probed url.
-        let resp = handle(with_credential_url(
+        let resp = handle_connection_check(with_credential_url(
             "postgres://leaky_user:leaky_pass@127.0.0.1:1/db",
         ))
         .await
@@ -842,7 +859,9 @@ mod tests {
                 eprintln!("skipping: {env} not set");
                 continue;
             };
-            let resp = handle(with_credential_url(&url)).await.unwrap();
+            let resp = handle_connection_check(with_credential_url(&url))
+                .await
+                .unwrap();
             assert!(resp.ok, "{env}: {:?}", resp.message);
             assert_eq!(resp.driver, prefix);
             assert!(resp.server_version.is_some());
@@ -933,7 +952,9 @@ mod tests {
             timeout_ms: Some(3000),
             ..Default::default()
         };
-        let resp = super::handle(&st, probe("secret://PROD_PW")).await.unwrap();
+        let resp = super::handle_connection_check(&st, probe("secret://PROD_PW"))
+            .await
+            .unwrap();
         assert!(!resp.ok);
         assert_eq!(resp.stage, Some(Stage::Config));
         assert!(
@@ -945,7 +966,9 @@ mod tests {
             resp.message
         );
         // A fresh secret no stored connection uses (a new connection) is fine.
-        super::handle(&st, probe("secret://FRESH")).await.unwrap();
+        super::handle_connection_check(&st, probe("secret://FRESH"))
+            .await
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(
             *got.lock().unwrap(),
@@ -954,7 +977,7 @@ mod tests {
         );
 
         // The SSH passphrase of a stored bastion cannot be aimed at another one.
-        let resp = super::handle(
+        let resp = super::handle_connection_check(
             &st,
             TestConnectionReq {
                 connection: Some(serde_json::json!({
@@ -980,7 +1003,7 @@ mod tests {
             "driver": "postgres", "host": "127.0.0.1", "port": port, "user": "app",
             "password": "typed-pw", "tls": { "mode": "disable" }
         });
-        let resp = super::handle(
+        let resp = super::handle_connection_check(
             &st,
             TestConnectionReq {
                 connection: Some(entry.clone()),
@@ -998,7 +1021,7 @@ mod tests {
         );
         let mut without = entry;
         without.as_object_mut().unwrap().remove("password");
-        super::handle(
+        super::handle_connection_check(
             &st,
             TestConnectionReq {
                 connection: Some(without),
@@ -1012,7 +1035,9 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(*got.lock().unwrap(), vec!["typed-pw".to_string()]);
         // The legacy form with a password in the url is refused the same way.
-        let resp = handle(req("postgres://u:pw@127.0.0.1:1/db")).await.unwrap();
+        let resp = handle_connection_check(req("postgres://u:pw@127.0.0.1:1/db"))
+            .await
+            .unwrap();
         assert!(
             resp.message
                 .unwrap()

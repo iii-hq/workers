@@ -233,7 +233,10 @@ working without object events and is reported as `notifications_error`.
 
 The native-local listener stays transactional: the worker binds a new
 `bind_address` before publishing anything, and a port that is taken rejects the
-whole update, leaving the previous configuration serving requests.
+whole update, leaving the previous configuration serving requests. Where there is no
+loopback interface (a sealed guest), a loopback `bind_address` starts no
+server: the store works, and local signed URLs answer `PRESIGN_UNSUPPORTED`.
+Bind `0.0.0.0` to have them.
 
 A fresh install with no configured buckets runs with zero backends until a
 bucket is configured.
@@ -333,6 +336,11 @@ and a failed one every 10–15 seconds.
 literals as `"__redacted__"`, and `storage::saveBucket` / `storage::testBucket`
 refuse a literal inside `bucket` (it goes as a reference or in `credentials`).
 Literals and `${VAR}` templates that are already stored keep working.
+
+A sealed `storage` can always reach `169.254.169.254:80`, the metadata service
+of its cloud machine: the Google and AWS clients use it for the identity of the
+machine. Give keys in the configuration, and block the address at the machine
+when the worker must not use that identity.
 
 ### Per-provider notes
 

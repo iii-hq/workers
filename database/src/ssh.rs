@@ -31,7 +31,9 @@ use serde::Serialize;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::fx::SshServer;
 use crate::secrets::{SecretBytes, SecretValue};
+use iii_sdk::fx::{Connect, Fx};
 
 /// TCP connect + key exchange + authentication budget for one session.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -317,7 +319,10 @@ async fn connect(inner: &Arc<Inner>) -> Result<Handle<Checker>, TunnelError> {
         pin: s.host_key.clone(),
         seen: inner.seen.clone(),
     };
-    let mut handle = match client::connect(config, (s.host.as_str(), s.port), checker).await {
+    let mut handle = match client::connect(config, (s.host.as_str(), s.port), checker)
+        .await
+        .fx::<Connect<SshServer>>()
+    {
         Ok(handle) => handle,
         Err(russh::Error::UnknownKey) => {
             let seen = inner.seen.lock().unwrap_or_else(|e| e.into_inner()).clone();

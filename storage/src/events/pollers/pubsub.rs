@@ -2,7 +2,7 @@
 //! notification JSON, dispatches.
 
 use crate::events::normalize::{EventKind, NormalizeError, ObjectEventNormalized, normalize_gcs};
-use crate::fx::{GceMetadata, GoogleOauth, PubSub};
+use crate::fx::{GceMetadata, GoogleAccounts, GoogleApisToken, GoogleOauth, PubSub};
 use iii_sdk::fx::{Fx, Get, Post};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -73,6 +73,8 @@ pub async fn run_loop<D>(
             .pull(10, None)
             .fx::<Post<PubSub>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
         {
@@ -118,6 +120,8 @@ pub async fn run_loop<D>(
                         .ack()
                         .fx::<Post<PubSub>>()
                         .fx::<Post<GoogleOauth>>()
+                        .fx::<Post<GoogleAccounts>>()
+                        .fx::<Post<GoogleApisToken>>()
                         .fx::<Get<GceMetadata>>()
                         .await
                     {
@@ -142,6 +146,8 @@ pub async fn run_loop<D>(
                     .ack()
                     .fx::<Post<PubSub>>()
                     .fx::<Post<GoogleOauth>>()
+                    .fx::<Post<GoogleAccounts>>()
+                    .fx::<Post<GoogleApisToken>>()
                     .fx::<Get<GceMetadata>>()
                     .await
                 {
@@ -151,6 +157,8 @@ pub async fn run_loop<D>(
                 .nack()
                 .fx::<Post<PubSub>>()
                 .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
                 .fx::<Get<GceMetadata>>()
                 .await
             {

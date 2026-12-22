@@ -7,8 +7,8 @@
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "Cargo.lock": "sha256:0a9fda1b0ec95e54a1a8ee0825522b392af13a3f1361662543876865adb1c4aa",
-    "Cargo.toml": "sha256:f11337eb3b0ee9133b3883786eb27cea43565a288af3721e68c95d720061e049",
+    "Cargo.lock": "sha256:d3a4f33febc860d4456ee553183848a4245ae63e8c4380be20f3449e68bc9f29",
+    "Cargo.toml": "sha256:2342349be1f14ca29571beb5ba86fc95c2bcd91c6a4b8b11a2c072f553f700e2",
     "build.rs": "sha256:a4bc142de494e37dddb422636b27b0f9fee004e69c874fb3cf34d727ccae1a6c",
     "cases.json": "sha256:16fc5fb1c8f1bec802105c2d45632c3326bcc81574ea72c0cc4d67fa1ed8604f",
     "iii.worker.yaml": "sha256:ffe6d24ef40b7847c0da2b0c99edb785e0fca2437234f8556f216cfd9d5127fb",
@@ -358,16 +358,18 @@
         "title": "OnConfigChangeResponse",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "web::on-config-change: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/config-client/src/lib.rs:391, ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307)"
-      ],
+      "grade": "declared",
       "laws": [],
       "effects": [
         {
           "kind": "call",
           "function": "configuration::get",
           "grade": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "grade": "in code"
         }
       ]
     },

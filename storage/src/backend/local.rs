@@ -188,32 +188,38 @@ impl LocalRuntime {
 
         let (listener, resolved_addr) = match desired_http {
             Some(_) if keep_listener => (None, current_addr),
-            Some(http) => {
-                let listener = TcpListener::bind(&http.bind_address)
-                    .await
-                    .map_err(|error| {
-                        provider_error(format!(
-                            "bind local HTTP server at {}: {error}",
-                            http.bind_address
-                        ))
+            Some(http) => match TcpListener::bind(&http.bind_address).await {
+                Ok(listener) => {
+                    let addr = listener.local_addr().map_err(|error| {
+                        provider_error(format!("read local HTTP address: {error}"))
                     })?;
-                let addr = listener
-                    .local_addr()
-                    .map_err(|error| provider_error(format!("read local HTTP address: {error}")))?;
-                (Some(listener), Some(addr))
-            }
+                    (Some(listener), Some(addr))
+                }
+                // A sealed guest has no loopback interface. Only the signed
+                // transfers need the server, so the rest of the store works.
+                Err(error) if no_loopback(&error, &http.bind_address).await => {
+                    tracing::warn!(
+                        bind_address = %http.bind_address,
+                        "no loopback interface: local signed URLs are off; bind 0.0.0.0 to have them"
+                    );
+                    (None, None)
+                }
+                Err(error) => {
+                    return Err(provider_error(format!(
+                        "bind local HTTP server at {}: {error}",
+                        http.bind_address
+                    )));
+                }
+            },
             None => (None, None),
         };
 
-        let public_url = match desired_http {
-            Some(http) => Some(match http.public_url.as_deref() {
+        let public_url = match (desired_http, resolved_addr) {
+            (Some(http), Some(addr)) => Some(match http.public_url.as_deref() {
                 Some(value) => normalize_public_url(value)?,
-                None => normalize_public_url(&format!(
-                    "http://{}",
-                    browser_address(resolved_addr.expect("HTTP listener address resolved"))
-                ))?,
+                None => normalize_public_url(&format!("http://{}", browser_address(addr)))?,
             }),
-            None => None,
+            _ => None,
         };
         let service = Arc::new(LocalService {
             root,
@@ -281,7 +287,19 @@ impl LocalRuntime {
     }
 }
 
-/// Prepare the native local store and, when configured, bind its HTTP socket.
+async fn no_loopback(error: &std::io::Error, bind_address: &str) -> bool {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::AddrNotAvailable;
+    missing(error)
+        && bind_address
+            .parse::<SocketAddr>()
+            .is_ok_and(|address| address.ip().is_loopback())
+        // Else only this address is wrong.
+        && TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .is_err_and(|error| missing(&error))
+}
+
+/// For tests only; the worker uses [`LocalRuntime`]. Prepare the native local store and, when configured, bind its HTTP socket.
 /// Binding happens before backends are built so startup fails cleanly instead
 /// of handing out signed URLs for a server that never became reachable.
 pub async fn prepare(
@@ -534,7 +552,9 @@ impl LocalService {
     fn signed_url(&self, route: &str, operation: &SignedOperation) -> Result<String, BackendError> {
         let base = self.public_url.as_deref().ok_or_else(|| {
             BackendError::PresignUnsupported(
-                "local signed transfers require providers.local.http configuration".into(),
+                "local signed transfers need the providers.local.http server; it does not start \
+                 where there is no loopback interface (bind 0.0.0.0 there)"
+                    .into(),
             )
         })?;
         let token = self.issue_token(operation)?;
@@ -1663,6 +1683,16 @@ mod tests {
             .unwrap();
         let backend = build(&prepared.context, "scratch".into(), "scratch".into()).unwrap();
         (temp, backend, prepared)
+    }
+
+    #[tokio::test]
+    async fn only_a_missing_loopback_turns_the_server_off() {
+        use std::io::{Error, ErrorKind};
+        // This host has 127.0.0.1, so another loopback address that is not
+        // available is a wrong address, not a host without a loopback.
+        let missing = Error::from(ErrorKind::AddrNotAvailable);
+        assert!(!no_loopback(&missing, "[::1]:0").await);
+        assert!(!no_loopback(&missing, "192.0.2.1:0").await);
     }
 
     #[tokio::test]

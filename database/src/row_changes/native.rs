@@ -14,6 +14,7 @@
 //! connection is down are lost. Observers that cannot tolerate a gap must
 //! reconcile on their own schedule; this is a doorbell, not a ledger.
 
+use crate::fx::PostgresHost;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,6 +27,8 @@ use super::bus::{KEY_CAP, RowChangeBus, RowChangedEvent, now_ms};
 use super::sql::Op;
 use crate::config::{CaptureMode, WorkerConfig};
 use crate::connector::Connector;
+use crate::fx::{Postgres, SshServer};
+use iii_sdk::fx::{Connect, Fx};
 
 /// The NOTIFY channel the `iii_row_changed_notify()` database trigger
 /// function raises on.
@@ -429,11 +432,20 @@ async fn listen_once(db: &str, connector: &Connector, bus: &RowChangeBus) -> Res
             let (client, conn) = config
                 .connect(tls.clone())
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
         }
         None => {
-            let (client, conn) = config.connect(NoTls).await.map_err(|e| e.to_string())?;
+            let (client, conn) = config
+                .connect(NoTls)
+                .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
+                .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
         }
     }

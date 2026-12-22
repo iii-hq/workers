@@ -2,10 +2,12 @@
 
 use super::AppState;
 use crate::driver;
+use crate::fx::{Mysql, MysqlHost, Postgres, PostgresHost, SshServer};
 use crate::handle::PinnedConn;
 use crate::handlers::query::QueryResp;
 use crate::handlers::{query::err_to_str, query_rows_to_objects};
 use crate::value::JsonParam;
+use iii_sdk::fx::{Connect, Fx};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,7 +19,7 @@ pub struct RunReq {
     pub params: Vec<Value>,
 }
 
-pub async fn handle(state: &AppState, req: RunReq) -> Result<QueryResp, String> {
+pub async fn handle_run_statement(state: &AppState, req: RunReq) -> Result<QueryResp, String> {
     let params = JsonParam::from_json_slice(&req.params).map_err(err_to_str)?;
     let (sql, mut guard) = state
         .handles
@@ -27,8 +29,20 @@ pub async fn handle(state: &AppState, req: RunReq) -> Result<QueryResp, String> 
 
     let result = match &mut *guard {
         PinnedConn::Sqlite(slot) => driver::sqlite::run_prepared(slot, &sql, &params).await,
-        PinnedConn::Postgres(conn) => driver::postgres::run_prepared(conn, &sql, &params).await,
-        PinnedConn::Mysql(conn) => driver::mysql::run_prepared(conn, &sql, &params).await,
+        PinnedConn::Postgres(conn) => {
+            driver::postgres::run_prepared(conn, &sql, &params)
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
+        PinnedConn::Mysql(conn) => {
+            driver::mysql::run_prepared(conn, &sql, &params)
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
     }
     .map_err(err_to_str)?;
 
@@ -97,7 +111,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn run_unknown_handle_returns_statement_not_found() {
         let st = state_in_memory();
-        let err = handle(
+        let err = handle_run_statement(
             &st,
             run_req(json!({
                 "handle_id": "00000000-0000-0000-0000-000000000000",
@@ -115,7 +129,7 @@ mod tests {
         // pinned `prepareStatement` conn see the same database.
         let (st, _tmp) = state_on_disk();
         // execute() runs a single statement at a time, so issue them separately.
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -126,7 +140,7 @@ mod tests {
         .await
         .unwrap();
         for n in [1, 2, 3] {
-            crate::handlers::execute::handle(
+            crate::handlers::execute::handle_execute(
                 &st,
                 serde_json::from_value(json!({
                     "db": "primary",
@@ -139,7 +153,7 @@ mod tests {
             .unwrap();
         }
 
-        let prep = prepare::handle(
+        let prep = prepare::handle_prepare(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -151,7 +165,7 @@ mod tests {
         .unwrap();
         let id = prep.handle.id.clone();
 
-        let resp = handle(
+        let resp = handle_run_statement(
             &st,
             run_req(json!({
                 "handle_id": id,

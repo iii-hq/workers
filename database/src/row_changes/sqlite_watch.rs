@@ -15,6 +15,7 @@
 //! changelog head, so writes made while no worker was running are not
 //! replayed. At-most-once, a doorbell not a ledger.
 
+use crate::fx::SqliteUrlFile;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -27,7 +28,9 @@ use serde_json::{Map, Value};
 use super::bus::{KEY_CAP, RowChangedEvent, now_ms};
 use super::native::quote_table;
 use super::sql::Op;
+use crate::fx::SqliteFile;
 use crate::value::RowValue;
+use iii_sdk::fx::{Fx, Read, Write};
 
 /// The changelog every captured table's triggers append to.
 pub(crate) const CHANGELOG: &str = "_iii_row_changes";
@@ -311,7 +314,10 @@ pub(crate) struct WatchStart {
 /// changes committed after it returns are announced. `None` (logged) when
 /// the database cannot be opened.
 pub(crate) fn open_watch(db_name: &str, path: &Path) -> Option<WatchStart> {
-    let conn = match Connection::open(path) {
+    let conn = match Connection::open(path)
+        .fx::<Read<SqliteFile>>()
+        .fx::<Read<SqliteUrlFile>>()
+    {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not open database");
@@ -321,7 +327,10 @@ pub(crate) fn open_watch(db_name: &str, path: &Path) -> Option<WatchStart> {
     let _ = conn.busy_timeout(Duration::from_secs(5));
     // The changelog may not exist yet (no observer added yet); create
     // it here too so MAX(id) and data_version have something to run against.
-    if let Err(e) = ensure_changelog(&conn) {
+    if let Err(e) = ensure_changelog(&conn)
+        .fx::<Write<SqliteFile>>()
+        .fx::<Write<SqliteUrlFile>>()
+    {
         tracing::warn!(db = %db_name, error = %e, "sqlite watcher could not ensure changelog");
         return None;
     }
@@ -473,8 +482,10 @@ pub(crate) fn watch(
                     // ponytail: GC assumes this worker is the only watcher of
                     // this file; two workers watching one db would starve each
                     // other. Per-watcher cursor rows if that ever exists.
-                    let _ =
-                        conn.execute(&format!("DELETE FROM {CHANGELOG} WHERE id <= ?1"), [cursor]);
+                    let _ = conn
+                        .execute(&format!("DELETE FROM {CHANGELOG} WHERE id <= ?1"), [cursor])
+                        .fx::<Write<SqliteFile>>()
+                        .fx::<Write<SqliteUrlFile>>();
                 }
             }
             Err(e) => {

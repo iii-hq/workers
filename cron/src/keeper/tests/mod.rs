@@ -45,6 +45,8 @@ struct World {
     keeps_nulls: AtomicBool,
     connected: AtomicBool,
     targets: Mutex<HashMap<String, Target>>,
+    /// They answer, and the engine does not list them yet.
+    unlisted: AtomicBool,
     calls: Mutex<Vec<Outgoing>>,
     events: Mutex<Vec<(&'static str, Value)>>,
     on_event: Mutex<Option<Hook>>,
@@ -55,6 +57,7 @@ fn remote(code: &str, message: &str) -> Error {
         code: code.to_string(),
         message: message.to_string(),
         stacktrace: None,
+        details: None,
     }
 }
 
@@ -69,6 +72,7 @@ impl World {
             keeps_nulls: AtomicBool::new(false),
             connected: AtomicBool::new(true),
             targets: Mutex::default(),
+            unlisted: AtomicBool::new(false),
             calls: Mutex::default(),
             events: Mutex::default(),
             on_event: Mutex::default(),
@@ -98,7 +102,7 @@ impl World {
     fn calls_of(&self, function_id: &str) -> Vec<Outgoing> {
         lock(&self.calls)
             .iter()
-            .filter(|call| call.function_id == function_id)
+            .filter(|call| call.request.function_id == function_id)
             .cloned()
             .collect()
     }
@@ -238,23 +242,25 @@ impl Bus for Wire {
             if !world.connected.load(Ordering::SeqCst) {
                 return Err(Error::NotConnected);
             }
-            let id = call.function_id.clone();
+            let id = call.request.function_id.clone();
             if id.starts_with("cron::state::") || id == "state::claim-namespace" {
                 // As over the wire: never in the same instant.
                 tokio::time::sleep(Duration::from_millis(2)).await;
-                if id == "cron::state::compare-and-set" && call.payload["scope"] == SCHEDULES {
+                if id == "cron::state::compare-and-set"
+                    && call.request.payload["scope"] == SCHEDULES
+                {
                     drop(world.on_the_way.lock().await);
                 }
                 let state = *lock(&world.state);
                 return match state {
-                    StateIs::Up => world.answer_of_state(&id, &call.payload),
+                    StateIs::Up => world.answer_of_state(&id, &call.request.payload),
                     StateIs::Away => Err(remote("function_not_found", "no state worker")),
                     StateIs::Mute => {
-                        let _ = world.answer_of_state(&id, &call.payload);
+                        let _ = world.answer_of_state(&id, &call.request.payload);
                         Err(Error::Timeout)
                     }
                     StateIs::MuteToWrites => {
-                        let answer = world.answer_of_state(&id, &call.payload);
+                        let answer = world.answer_of_state(&id, &call.request.payload);
                         match id == "cron::state::compare-and-set" {
                             true => Err(Error::Timeout),
                             false => answer,
@@ -265,8 +271,11 @@ impl Bus for Wire {
             }
             if id == crate::fire::FUNCTION_INFO_FN {
                 lock(&world.calls).push(call.clone());
-                let asked = call.payload["function_id"].as_str().unwrap_or_default();
-                return match lock(&world.targets).contains_key(asked) {
+                let asked = call.request.payload["function_id"]
+                    .as_str()
+                    .unwrap_or_default();
+                let listed = !world.unlisted.load(Ordering::SeqCst);
+                return match listed && lock(&world.targets).contains_key(asked) {
                     true => Ok(json!({ "function_id": asked })),
                     false => Err(remote("NOT_FOUND", asked)),
                 };
@@ -479,7 +488,7 @@ async fn a_saved_schedule_calls_its_target_at_each_of_its_times() {
     assert!(passed_over == 0 || stalls.held(), "{:?}", log.totals);
     let call = &world.calls_of(SYNC)[0];
     assert_eq!(
-        call.payload,
+        call.request.payload,
         json!({ "full": true }),
         "the input as it was given"
     );
@@ -1397,7 +1406,7 @@ fn released(world: &World) -> Vec<String> {
     let mut released: Vec<String> = world
         .calls_of(HARNESS_RELEASE_FN)
         .iter()
-        .map(|call| call.payload["grant"].as_str().unwrap().to_string())
+        .map(|call| call.request.payload["grant"].as_str().unwrap().to_string())
         .collect();
     released.sort();
     released
@@ -1434,11 +1443,11 @@ async fn an_agents_schedule_fires_through_the_harness_and_never_around_it() {
     until("it ran", || log(&keeper, &id).totals.ok >= 1).await;
     let log = log(&keeper, &id);
     let call = &world.calls_of(crate::fire::HARNESS_FIRE_FN)[0];
-    let at = call.payload["scheduled_at"].as_i64().unwrap();
+    let at = call.request.payload["scheduled_at"].as_i64().unwrap();
     assert_eq!(at % 1000, 0);
     assert!(at <= log.last_scheduled_at.unwrap());
     assert_eq!(
-        call.payload,
+        call.request.payload,
         json!({
             "grant": "made",
             "schedule_id": id,
@@ -1626,8 +1635,8 @@ async fn pausing_resuming_and_running_keep_the_authority() {
         keeper.run_now(&id, Some(grant("runs"))).await.unwrap();
         until("it ran", || log(&keeper, &id).totals.ok == 1).await;
         let fires = world.calls_of(crate::fire::HARNESS_FIRE_FN);
-        assert_eq!(fires[0].payload["grant"], "runs");
-        assert!(fires[0].payload["scheduled_at"].as_i64().unwrap() > 0);
+        assert_eq!(fires[0].request.payload["grant"], "runs");
+        assert!(fires[0].request.payload["scheduled_at"].as_i64().unwrap() > 0);
         assert_eq!(of(&world).as_deref(), stored);
         // A person's run of it: under the schedule's own, or under none.
         keeper.run_now(&id, None).await.unwrap();
@@ -1806,5 +1815,4 @@ async fn a_target_change_racing_a_resume_never_mixes_them_up() {
     }
 }
 
-#[path = "tests/edges.rs"]
 mod edges;

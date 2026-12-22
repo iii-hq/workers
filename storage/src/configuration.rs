@@ -18,7 +18,10 @@ use crate::config::{BucketConfig, WorkerConfig};
 use crate::events::dispatcher::EngineDispatcher;
 use crate::events::pollers::{cf_queue, pubsub, sqs};
 use crate::events::source::{self, WiredBuckets};
-use crate::fx::{AdcFile, GceMetadata, GceMetadataName, GoogleOauth, LiveBuckets, PubSub};
+use crate::fx::{
+    AdcFile, GceMetadata, GceMetadataName, GoogleAccounts, GoogleApisToken, GoogleOauth,
+    LiveBuckets, PubSub,
+};
 use crate::handlers::{AppState, Catalog};
 use crate::material::{self, BucketError, Material, Stage};
 use crate::secrets::Refetch;
@@ -622,6 +625,8 @@ impl PollerSource {
                     .with_auth()
                     .fx::<Read<AdcFile>>()
                     .fx::<Post<GoogleOauth>>()
+                    .fx::<Post<GoogleAccounts>>()
+                    .fx::<Post<GoogleApisToken>>()
                     .fx::<Get<GceMetadata>>()
                     .fx::<Get<GceMetadataName>>()
                     .await

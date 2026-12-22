@@ -6,9 +6,11 @@
 
 use super::AppState;
 use crate::driver;
+use crate::fx::{Mysql, MysqlHost, Postgres, PostgresHost, SshServer};
 use crate::handle::PinnedConn;
 use crate::handlers::query::err_to_str;
 use crate::transaction::driver_system;
+use iii_sdk::fx::{Connect, Fx};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,8 +25,11 @@ pub struct CommitTxResp {
     pub committed: bool,
 }
 
-pub async fn handle(state: &AppState, req: CommitTxReq) -> Result<CommitTxResp, String> {
-    let taken = match state.transactions.take(&req.transaction_id).await {
+pub async fn handle_commit_transaction(
+    state: &AppState,
+    req: CommitTxReq,
+) -> Result<CommitTxResp, String> {
+    let taken = match state.transactions.take_tx(&req.transaction_id).await {
         Ok(t) => t,
         Err(e) => {
             state.log.warn(
@@ -49,8 +54,20 @@ pub async fn handle(state: &AppState, req: CommitTxReq) -> Result<CommitTxResp, 
 
     let result = match &mut *guard {
         PinnedConn::Sqlite(slot) => driver::sqlite::tx_commit(slot).await,
-        PinnedConn::Postgres(client) => driver::postgres::tx_commit(client).await,
-        PinnedConn::Mysql(conn) => driver::mysql::tx_commit(conn).await,
+        PinnedConn::Postgres(client) => {
+            driver::postgres::tx_commit(client)
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<PostgresHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
+        PinnedConn::Mysql(conn) => {
+            driver::mysql::tx_commit(conn)
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<MysqlHost>>()
+                .fx::<Connect<SshServer>>()
+                .await
+        }
     };
 
     let duration_ms = (chrono::Utc::now() - started_at).num_milliseconds().max(0);
@@ -83,8 +100,20 @@ pub async fn handle(state: &AppState, req: CommitTxReq) -> Result<CommitTxResp, 
             // commands ignored" until the conn is closed.
             let rb = match &mut *guard {
                 PinnedConn::Sqlite(slot) => driver::sqlite::tx_rollback(slot).await,
-                PinnedConn::Postgres(client) => driver::postgres::tx_rollback(client).await,
-                PinnedConn::Mysql(conn) => driver::mysql::tx_rollback(conn).await,
+                PinnedConn::Postgres(client) => {
+                    driver::postgres::tx_rollback(client)
+                        .fx::<Connect<Postgres>>()
+                        .fx::<Connect<PostgresHost>>()
+                        .fx::<Connect<SshServer>>()
+                        .await
+                }
+                PinnedConn::Mysql(conn) => {
+                    driver::mysql::tx_rollback(conn)
+                        .fx::<Connect<Mysql>>()
+                        .fx::<Connect<MysqlHost>>()
+                        .fx::<Connect<SshServer>>()
+                        .await
+                }
             };
             state.log.error(
                 "db_tx_commit_failed",
@@ -116,14 +145,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn commit_returns_committed_true_and_removes_from_registry() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
         let id = begin.transaction.id;
-        let resp = handle(&st, req(json!({ "transaction_id": id.clone() })))
+        let resp = handle_commit_transaction(&st, req(json!({ "transaction_id": id.clone() })))
             .await
             .unwrap();
         assert!(resp.committed);
@@ -133,17 +162,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn commit_twice_returns_transaction_not_found() {
         let st = state();
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
         .await
         .unwrap();
         let id = begin.transaction.id;
-        handle(&st, req(json!({ "transaction_id": id.clone() })))
+        handle_commit_transaction(&st, req(json!({ "transaction_id": id.clone() })))
             .await
             .unwrap();
-        let err = handle(&st, req(json!({ "transaction_id": id })))
+        let err = handle_commit_transaction(&st, req(json!({ "transaction_id": id })))
             .await
             .unwrap_err();
         assert!(err.contains("TRANSACTION_NOT_FOUND"), "got: {err}");
@@ -172,7 +201,7 @@ mod tests {
             runtime: Default::default(),
         };
 
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({ "db": "primary", "sql": "CREATE TABLE t (n INT)" }))
                 .unwrap(),
@@ -180,7 +209,7 @@ mod tests {
         .await
         .unwrap();
 
-        let begin = crate::handlers::begin_transaction::handle(
+        let begin = crate::handlers::begin_transaction::handle_begin_transaction(
             &st,
             serde_json::from_value(json!({ "db": "primary" })).unwrap(),
         )
@@ -188,7 +217,7 @@ mod tests {
         .unwrap();
         let id = begin.transaction.id;
 
-        crate::handlers::transaction_execute::handle(
+        crate::handlers::transaction_execute::handle_transaction_execute(
             &st,
             serde_json::from_value(json!({
                 "transaction_id": id.clone(),
@@ -200,11 +229,11 @@ mod tests {
         .await
         .unwrap();
 
-        handle(&st, req(json!({ "transaction_id": id })))
+        handle_commit_transaction(&st, req(json!({ "transaction_id": id })))
             .await
             .unwrap();
 
-        let q = crate::handlers::query::handle(
+        let q = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(json!({ "db": "primary", "sql": "SELECT n FROM t" })).unwrap(),
         )

@@ -118,7 +118,7 @@ fn description(db: &DatabaseConfig) -> String {
     format!("{} · {}", db.driver, location(db))
 }
 
-pub async fn search(state: &AppState, req: MentionSearchRequest) -> MentionSearchResponse {
+pub async fn search_mentions(state: &AppState, req: MentionSearchRequest) -> MentionSearchResponse {
     let query = req.trimmed_query().to_lowercase();
     let cfg = state.config.read().await;
     let mut hits: Vec<(u8, String, MentionItem)> = cfg
@@ -151,7 +151,7 @@ pub async fn search(state: &AppState, req: MentionSearchRequest) -> MentionSearc
     }
 }
 
-pub async fn get(state: &AppState, req: MentionGetRequest) -> Option<MentionView> {
+pub async fn get_mention(state: &AppState, req: MentionGetRequest) -> Option<MentionView> {
     let cfg = state.config.read().await;
     let name = req.id.trim();
     let db = cfg.databases.get(name)?;
@@ -269,9 +269,9 @@ mod tests {
     #[tokio::test]
     async fn search_ranks_prefix_matches_first_and_filters() {
         let st = state();
-        let all = search(&st, MentionSearchRequest::default()).await;
+        let all = search_mentions(&st, MentionSearchRequest::default()).await;
         assert_eq!(all.items.len(), 3);
-        let shop = search(
+        let shop = search_mentions(
             &st,
             MentionSearchRequest {
                 query: "shop".into(),
@@ -281,7 +281,7 @@ mod tests {
         .await;
         let ids: Vec<&str> = shop.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["shop_mysql", "shop_pg"]);
-        let by_host = search(
+        let by_host = search_mentions(
             &st,
             MentionSearchRequest {
                 query: "my.example".into(),
@@ -305,7 +305,7 @@ mod tests {
     #[tokio::test]
     async fn get_tells_an_agent_which_db_to_pass_and_never_shows_secrets() {
         let st = state();
-        let view = get(
+        let view = get_mention(
             &st,
             MentionGetRequest {
                 id: "shop_pg".into(),
@@ -328,7 +328,7 @@ mod tests {
             "{summary}"
         );
         // Without a folder it says so.
-        let other = get(
+        let other = get_mention(
             &st,
             MentionGetRequest {
                 id: "shop_mysql".into(),
@@ -345,7 +345,7 @@ mod tests {
         );
         assert!(!serde_json::to_string(&view).unwrap().contains("hunter2"));
         assert!(
-            get(&st, MentionGetRequest { id: "nope".into() })
+            get_mention(&st, MentionGetRequest { id: "nope".into() })
                 .await
                 .is_none()
         );
