@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ACTS, act, DESK, NOW, SANDBOX } from './data'
-import { acme, acts, app, called, read, visible, type World } from './fake'
+import { acme, acts, app, called, read, shaping, visible, type World } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -78,7 +78,7 @@ describe('a wide window', () => {
     expect(holds()).toEqual([])
     await host.press('wheel')
     await host.tick(500)
-    expect(host.prop('main-state', 'text')).toBe('You have the wheel, 0:00. No agent of a chat can click or look')
+    expect(host.prop('main-state', 'text')).toBe('You are in control, 0:00. No agent of a chat can click or look')
     expect(host.prop('watched', 'text')).toBe('A program on the computer that runs iii can still watch.')
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     expect(visible(host, 'crops')).toBe(false)
@@ -89,6 +89,19 @@ describe('a wide window', () => {
     expect(holds().at(-1)).toMatchObject({ session_id: 'c2', seconds: 0 })
     expect(host.prop('main-name', 'text')).toBe('packing-desk')
     expect(host.prop('wheel-screen', 'mode')).toBe('view')
+  })
+
+  it('gives the picture all the room there is while it takes its shape, and more without the keys', async () => {
+    await desk()
+    const tall = () => host.prop('wheel-frame', 'height') as number
+    await host.press('wheel')
+    await host.tick(500)
+    const [before, asked] = [tall(), shaping(host, 'wheel-screen', 700, tall())]
+    expect(asked?.payload).toMatchObject({ session_id: 'c2', width: 700, height: before })
+    expect(before).toBe(850 - 330)
+    await host.press('controls')
+    expect(visible(host, 'key-esc') || visible(host, 'text')).toBe(false)
+    expect(tall()).toBe(850 - 180)
   })
 
   it('answers the task without leaving', async () => {
@@ -111,7 +124,7 @@ describe('a wide window', () => {
     expect(host.prop('main-name', 'text')).toBe('packing-desk')
     host.dispose()
     await desk(acme(), 1366, 'wheel', { session: 'c3' })
-    expect(host.prop('main-state', 'text')).toMatch(/^You have the wheel/)
+    expect(host.prop('main-state', 'text')).toMatch(/^You are in control/)
   })
 
   it('another one that is stuck is a press away', async () => {

@@ -27,7 +27,7 @@ describe('one computer, live', () => {
     const screen = host.find('live').props as { mode: string; region: number[]; zoom: boolean }
     expect([screen.mode, screen.zoom]).toEqual(['view', true])
     expect(screen.region[2]).toBeLessThan(1)
-    expect(host.prop('watching', 'text')).toBe('Only watching, nothing is sent')
+    expect(host.prop('watching', 'text')).toBe('Only watching. Take control to click and type yourself.')
     await host.press('near')
     expect(host.prop('live', 'region')).toBeUndefined()
     expect(host.prop('near', 'text')).toBe('Larger')

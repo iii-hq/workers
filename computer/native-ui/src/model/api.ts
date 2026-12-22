@@ -10,6 +10,7 @@ export const FN = {
   sessions: 'computer::sessions::list',
   stop: 'computer::sessions::stop',
   hold: 'computer::sessions::hold',
+  resize: 'computer::resize',
   rename: 'computer::sessions::rename',
   act: 'computer::act',
   run: 'computer::run',
@@ -45,9 +46,10 @@ export const WATCH: JsonObject = {
  * The same with what a finger does, for whoever has the wheel: the worker
  * takes it from `holder` only, and clicks only what the picture it was made on
  * showed. A double tap comes as two taps, which the computer hears as a double
- * click.
+ * click. `fits`: the computer takes the shape the picture has here, and takes
+ * it again when that changes.
  */
-export const driveWire = (holder: string): JsonObject => {
+export const driveWire = (holder: string, fits = false): JsonObject => {
   const act = (does: JsonObject): JsonObject => ({ session_id: '$session', holder, ...does })
   return {
     ...WATCH,
@@ -58,6 +60,9 @@ export const driveWire = (holder: string): JsonObject => {
       type: act({ action: 'type', text: '$text' }),
       key: act({ action: 'press', keys: ['$key'] }),
     },
+    ...(fits
+      ? { resize: { fn: FN.resize, args: act({ width: '$w', height: '$h' }), debounceMs: 250, minChangeDp: 8 } }
+      : {}),
   }
 }
 
@@ -140,6 +145,8 @@ export interface Session extends Machine {
   blind: string | null
   /** Its apps can be read by name: what a task needs. */
   reads: boolean
+  /** It takes the shape of the screen it is driven from. */
+  resizable: boolean
   hold: Hold | null
   run: RunBrief | null
 }
@@ -287,6 +294,7 @@ function readSession(raw: unknown): Session | null {
     sees: coordinates?.supported !== false,
     blind: str(coordinates?.reason),
     reads: semantic?.supported === true,
+    resizable: s.resizable === true,
     hold: hold && until !== null ? { since: num(hold.since_ms) ?? 0, until, yours: hold.yours === true } : null,
     run: readRun(s.run),
   }
@@ -349,12 +357,30 @@ export const fileOf = (picture: Picture, onDisk: boolean): HostFile => ({
   ...(onDisk ? { key: picture.id } : {}),
 })
 
+/**
+ * What a failure says, out of what it is wrapped in: a function that was called
+ * by another one can answer with JSON inside of JSON.
+ */
+function plain(message: string): string {
+  const text = message.replace(/^(handler error|remote error)[^:]*: */i, '').trim()
+  const from = text.indexOf('{')
+  if (from < 0) return text
+  try {
+    const { message, error } = JSON.parse(text.slice(from, text.lastIndexOf('}') + 1)) as Raw
+    const inner = str(message) ?? str(error) ?? str(obj(error)?.message)
+    return inner ? plain(inner) : text
+  } catch {
+    // It only looked like it.
+    return text
+  }
+}
+
 /** Why a call failed, in one line a person can read. */
 export function why(e: unknown): string {
   const { code, message } = (e ?? {}) as { code?: JsonValue; message?: JsonValue }
   if (code === 'function_not_found') return 'The computer worker here is too old for this. Update it.'
   if (code === 'timeout') return 'It didn’t answer in time.'
-  const said = typeof message === 'string' ? message.replace(/^(handler error|remote error)[^:]*: */i, '').trim() : ''
+  const said = typeof message === 'string' ? plain(message) : ''
   // A driver can say a page of it: the start says why.
   return (said.length > 300 ? `${said.slice(0, 300)}…` : said) || 'It didn’t say why.'
 }

@@ -1,5 +1,6 @@
 /** What a person does to a computer: each says what happened, or why not. */
 import { iii, type JsonObject, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
+import { fits } from './device'
 import { type Act, FN, type Picture, type Session, why } from './model/api'
 import { asks, factsOf, isSandbox, span, works } from './model/words'
 import { call, change, holder, holds, iHold, load, loadSessions, nameOf, now, session } from './store'
@@ -112,6 +113,14 @@ export async function menu(s: Session, anchor: NodeRef | null): Promise<void> {
           ],
         ] as [MenuAction, () => unknown][])
       : []),
+    ...(s.resizable && iHold(s)
+      ? ([
+          [
+            { label: 'Fit it to this screen', icon: 'scaling', checked: fits() },
+            () => (fits() ? ownShape(s) : fits.set(true)),
+          ],
+        ] as [MenuAction, () => unknown][])
+      : []),
     [{ label: 'What it did', icon: 'history' }, () => push('did', { computer: s.computer })],
     [{ label: 'Stop', icon: 'circle-stop', destructive: true }, () => stop(s)],
   ]
@@ -121,6 +130,17 @@ export async function menu(s: Session, anchor: NodeRef | null): Promise<void> {
     actions: items.map(([action]) => action),
   })
   await items[picked]?.[1]()
+}
+
+/** The computer goes back to its own shape, and keeps it whenever it is driven from here. */
+async function ownShape(s: Session): Promise<void> {
+  // First: the picture asks for its own shape no more.
+  fits.set(false)
+  try {
+    await call(FN.resize, { session_id: s.session, holder: await holder.ready() })
+  } catch (e) {
+    fail(e)
+  }
 }
 
 /** Opens the chat an act was made for. */
@@ -145,9 +165,9 @@ export async function mayTake(s: Session): Promise<boolean> {
   asking = true
   return iii.ui
     .confirm({
-      title: `Take the wheel of ${nameOf(s)}?`,
-      message: `Something else has had it for ${span(now() - (s.hold?.since ?? now()))}: another phone or window, or a program. Its clicks stop reaching the computer.`,
-      confirm: 'Take the wheel',
+      title: `Take control of ${nameOf(s)}?`,
+      message: `Something else has been in control for ${span(now() - (s.hold?.since ?? now()))}: another phone or window, or a program. Its clicks stop reaching the computer.`,
+      confirm: 'Take control',
     })
     .finally(() => {
       asking = false

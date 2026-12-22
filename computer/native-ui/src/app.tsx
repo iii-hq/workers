@@ -13,6 +13,7 @@ import { AddPage } from './pages/add'
 import { DayPage } from './pages/day'
 import { DeskPage } from './pages/desk'
 import { DidPage } from './pages/did'
+import { KeysPage } from './pages/keys'
 import { LivePage } from './pages/live'
 import { NowPage } from './pages/now'
 import { SidewaysPage } from './pages/sideways'
@@ -41,6 +42,7 @@ defineApp({
     task: screen(TaskPage),
     add: screen(AddPage),
     now: screen(NowPage),
+    keys: screen(KeysPage),
   },
   widgets: { one, needs, did, screens, minutes },
 })

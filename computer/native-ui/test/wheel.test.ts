@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, NOW, SANDBOX } from './data'
-import { acme, acts, app, called, changes, finger, gate, held, read, visible, type World } from './fake'
+import { acme, acts, app, called, changes, finger, gate, held, read, shaping, visible, type World } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -32,7 +32,7 @@ describe('at the wheel', () => {
     await open('wheel', { session: 'c2' })
     const mine = { session_id: 'c2', seconds: 30, holder: expect.stringMatching(/^app-.{16,}/) }
     expect(holds()).toEqual([mine])
-    expect(read(host).slice(0, 2)).toEqual(['You have the wheel', 'Sandbox, 0:00'])
+    expect(read(host).slice(0, 2)).toEqual(['You are in control', 'Sandbox, 0:00'])
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     await host.tick(10_000)
     expect(holds()).toEqual([mine, { ...mine, renew: true }])
@@ -152,13 +152,13 @@ describe('at the wheel', () => {
     expect(holds()).toHaveLength(asked)
     await host.env({ visible: true })
     await host.tick(500)
-    expect(host.prop('lost-text', 'text')).toBe('Nobody has the wheel now')
+    expect(host.prop('lost-text', 'text')).toBe('Nobody is in control now')
     expect(host.prop('wheel-screen', 'mode')).toBe('view')
     await host.tick(30_000)
     expect(world.sessions.find((s) => s.session_id === 'c2')?.hold).toMatchObject({ since_ms: NOW })
     await host.press('take-again')
     await host.tick(500)
-    expect(read(host)[0]).toBe('You have the wheel')
+    expect(read(host)[0]).toBe('You are in control')
   })
 
   it('a phone that comes back finds who took it meanwhile, and leaves it to them', async () => {
@@ -170,7 +170,7 @@ describe('at the wheel', () => {
     )
     await host.env({ online: true })
     await host.tick(25_000)
-    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took control')
     expect(world.words?.c2).toBe('another phone')
   })
 
@@ -188,7 +188,7 @@ describe('at the wheel', () => {
     )
     world.broken = {}
     await host.tick(10_000)
-    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took control')
     expect(world.words?.c2).toBe('another phone')
   })
 
@@ -201,7 +201,7 @@ describe('at the wheel', () => {
     const { sessions, words } = world
     host.dispose()
     await open('wheel', { session: 'c2' }, acme({ sessions, words }), { storage })
-    expect(read(host)[0]).toBe('You have the wheel')
+    expect(read(host)[0]).toBe('You are in control')
     expect(holds().map((h) => h.holder)).toEqual([word])
   })
 
@@ -220,13 +220,13 @@ describe('at the wheel', () => {
     world.broken['computer::sessions::hold'] = new HostError('timeout', 'no answer')
     await host.tick(10_000)
     expect(holds()).toHaveLength(2)
-    expect(read(host)[0]).toBe('You have the wheel')
+    expect(read(host)[0]).toBe('You are in control')
     expect(host.prop('wheel-screen', 'mode')).toBe('interact')
     expect(host.toasts).toEqual([])
     world.broken = {}
     await host.tick(30_000)
     expect(holds().at(-1)).toMatchObject({ renew: true })
-    expect(read(host)[0]).toBe('You have the wheel')
+    expect(read(host)[0]).toBe('You are in control')
   })
 
   it('what goes wrong again and again is said once in five seconds', async () => {
@@ -299,6 +299,7 @@ describe('at the wheel', () => {
 
   it('the picture stays where the person put it, whatever they click', async () => {
     const world = await open('wheel', { session: 'c2' })
+    await host.press('near')
     const before = host.prop('wheel-screen', 'region')
     expect(before).toBeDefined()
     await acts(host, world, act(SANDBOX, NOW + 300, { action: 'click', x: 1200, y: 40, conversation: undefined }))
@@ -359,19 +360,158 @@ describe('at the wheel', () => {
   })
 })
 
+describe('a computer that takes the shape of the phone', () => {
+  const size = (world: World) => world.sessions.find((s) => s.session_id === 'c2')?.screen
+  const OWN = { width: 1280, height: 800 }
+
+  it('only once it is driven, and as the one who drives it', async () => {
+    const world = acme()
+    const { wait, open: answered } = gate()
+    world.slow = { 'computer::sessions::hold': wait }
+    await open('wheel', { session: 'c2' }, world)
+    expect(shaping(host, 'wheel-screen', 386, 460)).toBeNull()
+    answered()
+    await host.tick(500)
+    const asked = shaping(host, 'wheel-screen', 386, 460)
+    expect(asked).toEqual({
+      fn: 'computer::resize',
+      payload: { session_id: 'c2', holder: holds()[0].holder, width: 386, height: 460 },
+    })
+    world.ask?.('computer::resize', asked?.payload ?? {})
+    expect(size(world)).toEqual({ width: 784, height: 936 })
+    // It fills the phone: all of it is in view from the start.
+    expect(host.prop('near', 'text')).toBe('Larger')
+  })
+
+  it('one that keeps its size is asked for none', async () => {
+    await open('wheel', { session: 'c3' })
+    expect(shaping(host, 'wheel-screen', 386, 460)).toBeNull()
+  })
+
+  it('a keyboard on the phone is no other shape', async () => {
+    await open('wheel', { session: 'c2' })
+    const asks = () => shaping(host, 'wheel-screen', 386, 120) !== null
+    await host.emit('text', 'focus', [true])
+    expect(asks()).toBe(false)
+    await host.emit('text', 'focus', [false])
+    await host.tick(100)
+    expect(asks()).toBe(false)
+    await host.tick(600)
+    expect(asks()).toBe(true)
+  })
+
+  it('a person who wants its own shape gets it, now and the next time', async () => {
+    let checked: unknown
+    const ui = {
+      actionMenu: (args: unknown) => {
+        const { actions } = args as { actions: { label: string; checked?: boolean }[] }
+        const at = actions.findIndex((a) => a.label === 'Fit it to this screen')
+        checked = actions[at]?.checked
+        return at
+      },
+    }
+    const world = await open('wheel', { session: 'c2' }, acme(), { ui })
+    world.ask?.('computer::resize', shaping(host, 'wheel-screen', 386, 460)?.payload ?? {})
+    await host.press('more')
+    await host.tick(100)
+    expect([checked, size(world), shaping(host, 'wheel-screen', 386, 460)]).toEqual([true, OWN, null])
+    const storage = Object.fromEntries(host.storage)
+    host.dispose()
+    await open('wheel', { session: 'c2' }, acme(), { storage, ui })
+    expect(shaping(host, 'wheel-screen', 386, 460)).toBeNull()
+    await host.press('more')
+    await host.tick(100)
+    expect(checked).toBe(false)
+    expect(shaping(host, 'wheel-screen', 386, 460)).not.toBeNull()
+  })
+})
+
+describe('the keys', () => {
+  const shown = () => host.findAll('keys').length > 0 && visible(host, 'key-esc')
+
+  it('go away for the picture, and stay away the next time', async () => {
+    await open('wheel', { session: 'c2' })
+    expect(shown() && visible(host, 'text')).toBe(true)
+    await host.press('controls')
+    expect(shown() || visible(host, 'text') || visible(host, 'how')).toBe(false)
+    expect(visible(host, 'give-back')).toBe(true)
+    const storage = Object.fromEntries(host.storage)
+    host.dispose()
+    for (const env of [undefined, { width: 844, height: 390 }]) {
+      await open('sideways', { session: 'c2' }, acme(), { storage, ...(env ? { env } : {}) })
+      expect(visible(host, 'key-esc')).toBe(false)
+      expect(visible(host, 'leave') && visible(host, 'controls')).toBe(true)
+      await host.press('controls')
+      expect(visible(host, 'key-esc') && visible(host, 'give-back')).toBe(true)
+      host.dispose()
+    }
+    await open('wheel', { session: 'c2' }, acme(), { storage })
+    expect(shown()).toBe(false)
+  })
+
+  it('who has it now is said also while they are away', async () => {
+    const world = await open('wheel', { session: 'c2' })
+    await host.press('controls')
+    await changes(host, world, 'c2', held(world, 'c2', NOW + 200, 'another phone', 600))
+    expect(visible(host, 'lost') && visible(host, 'how')).toBe(true)
+  })
+
+  it('are the person’s: taken away, added, put in order, and kept', async () => {
+    await open('wheel', { session: 'c2' })
+    await host.press('keys-edit')
+    await host.tick(100)
+    expect(host.deck.at(-1)?.name).toBe('keys')
+    const chords = () => host.keys('my-keys')
+    expect(chords().slice(0, 4)).toEqual(['esc', 'tab', 'enter', 'backspace'])
+    await host.itemPress('my-keys', 'tab', 'key-remove')
+    await host.type('chord', 'Ctrl + Shift + T')
+    await host.press('chord-add')
+    await host.type('chord', 'what is this')
+    await host.press('chord-add')
+    expect(host.toasts.at(-1)?.text).toBe('Write it like ctrl+shift+t')
+    expect(chords()).not.toContain('tab')
+    expect(chords().at(-1)).toBe('ctrl+shift+t')
+    await host.emit('my-keys', 'drop', ['ctrl+shift+t', 0, host.find('my-keys').id])
+    expect(chords()[0]).toBe('ctrl+shift+t')
+    // Whoever chooses them goes on driving.
+    await host.tick(40_000)
+    await host.back()
+    await host.tick(500)
+    expect(visible(host, 'lost')).toBe(false)
+    expect(visible(host, 'key-tab')).toBe(false)
+    await host.press('chord-ctrl+shift+t')
+    expect(did().at(-1)).toMatchObject({ action: 'press', keys: ['ctrl', 'shift', 't'] })
+    const storage = Object.fromEntries(host.storage)
+    host.dispose()
+    await open('sideways', { session: 'c2' }, acme(), { storage, env: { width: 844, height: 390 } })
+    expect(visible(host, 'chord-ctrl+shift+t')).toBe(true)
+    expect(host.findAll('key-tab')).toHaveLength(0)
+  })
+
+  it('what a device kept and nobody can press is left out', async () => {
+    const storage = { keys: ['esc', 'esc', 7, 'Not A Key', 'ctrl+c', 'a+b+c+d+e'], controls: 'maybe' }
+    await open('wheel', { session: 'c2' }, acme(), { storage })
+    await host.press('keys-edit')
+    await host.tick(100)
+    expect(host.keys('my-keys')).toEqual(['esc', 'ctrl+c'])
+    await host.press('keys-reset')
+    expect(host.keys('my-keys')).toHaveLength(16)
+  })
+})
+
 describe('something else has the wheel', () => {
   it('nothing is taken from them until the person says so', async () => {
     await open('wheel', { session: 'c2' }, theirs())
     await host.tick(30_000)
     expect(holds()).toEqual([])
-    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took control')
     expect(host.prop('wheel-screen', 'mode')).toBe('view')
     expect(host.prop('key-esc', 'enabled')).toBe(false)
     expect(host.prop('take-again', 'text')).toBe('Take it over')
     await host.press('take-again')
     await host.tick(100)
     expect(holds()).toHaveLength(1)
-    expect(read(host)[0]).toBe('You have the wheel')
+    expect(read(host)[0]).toBe('You are in control')
   })
 
   it('the wall says what taking it does to them, and a no leaves it', async () => {
@@ -386,14 +526,14 @@ describe('something else has the wheel', () => {
     await open('root', {}, theirs(), { ui })
     await host.press('wheel')
     expect(asked).toEqual([
-      'Something else has had it for 2 min: another phone or window, or a program. Its clicks stop reaching the computer.',
+      'Something else has been in control for 2 min: another phone or window, or a program. Its clicks stop reaching the computer.',
     ])
     expect(host.deck).toHaveLength(1)
     yes = true
     await host.press('wheel')
     await host.tick(200)
     expect(host.deck.at(-1)?.name).toBe('wheel')
-    expect(read(host)[0]).toBe('You have the wheel')
+    expect(read(host)[0]).toBe('You are in control')
   })
 
   it('the yes is about the one who had it, not about one who took it since', async () => {
@@ -408,7 +548,7 @@ describe('something else has the wheel', () => {
     await host.press('wheel')
     await host.tick(500)
     expect(host.deck.at(-1)?.name).toBe('wheel')
-    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took control')
     expect(holds()).toEqual([])
     expect(world.words?.c2).toBe('a third phone')
   })
@@ -419,10 +559,10 @@ describe('something else has the wheel', () => {
     const asked = holds().length
     await host.tick(30_000)
     expect(holds()).toHaveLength(asked)
-    expect(host.prop('lost-text', 'text')).toBe('Something else took the wheel')
+    expect(host.prop('lost-text', 'text')).toBe('Something else took control')
     expect(host.prop('how', 'text')).toBe('Only watching, nothing is sent')
     await changes(host, world, 'c2', { hold: undefined })
-    expect(host.prop('lost-text', 'text')).toBe('Nobody has the wheel now')
+    expect(host.prop('lost-text', 'text')).toBe('Nobody is in control now')
     expect(host.prop('take-again', 'text')).toBe('Take it')
     // There is nothing of theirs to give back, and nothing says that it was.
     expect(host.prop('give-back', 'text')).toBe('Leave')
@@ -441,7 +581,7 @@ describe('only the screen', () => {
     expect(host.find({ type: 'Page' }).props?.topBar).toBe(false)
     expect(host.prop('leave', 'label')).toBe('Show the whole page')
     await host.press('key-enter')
-    await host.press('paste')
+    await host.press('chord-paste')
     await host.press('key-space')
     expect(did().map((c) => c.keys)).toEqual([['enter'], ['ctrl', 'v'], ['space']])
     expect(visible(host, 'text')).toBe(false)

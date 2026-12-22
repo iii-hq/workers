@@ -6,20 +6,25 @@
 import {
   Button,
   Column,
+  createMemo,
   createSignal,
+  For,
   IconButton,
   iii,
   type JsonObject,
   Page,
   type PageRef,
   Row,
+  Scroll,
   Show,
   Spacer,
   Text,
   usePage,
 } from '@iii-dev/native-ui'
-import { ARROWS, ChordRow, chord, Driven, KEYS, NotYours, press, SPACE, TypeField, useWheel } from '../drive'
+import { controls, keys } from '../device'
+import { ChordRow, ControlsButton, chooseKeys, Driven, Key, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
+import { type Chord, iconOf, isCap } from '../model/keys'
 import { nameOf, session, sessions } from '../store'
 import { LiveScreen, stateOf, useBusy, useView, Waiting } from '../ui'
 import { Gone } from './gone'
@@ -78,34 +83,16 @@ function Wheel(props: { of: Session }) {
   const on = () => wheel.mine()
   /** Held upright there is no room at the sides: the keys go under it. */
   const upright = () => iii.env.height > iii.env.width
-  const key = (id: string) => {
-    const [, face, name, key] = KEYS.find(([one]) => one === id) ?? SPACE
-    return (
-      <Button
-        testTag={`key-${id}`}
-        a11yLabel={name}
-        kind="outline"
-        small
-        weight={1}
-        enabled={on()}
-        onPress={() => void press(props.of, [key])}
-      >
-        {face}
-      </Button>
-    )
-  }
-  const arrow = (id: string) => {
-    const [key, icon, name] = ARROWS.find(([one]) => one === id) ?? ARROWS[0]
-    return (
-      <IconButton
-        testTag={`key-${key}`}
-        icon={icon}
-        label={name}
-        enabled={on()}
-        onPress={() => void press(props.of, [key])}
-      />
-    )
-  }
+  const cap = (chord: Chord) => <Key of={props.of} chord={chord} enabled={on()} weight={1} />
+  /** The ones at the start side: the arrows are at the end, where the other thumb is. */
+  const caps = createMemo(() => keys().filter((chord) => isCap(chord) && !iconOf(chord)))
+  const words = createMemo(() => keys().filter((chord) => !isCap(chord)))
+  const pairs = createMemo(() => caps().flatMap((_, i, all) => (i % 2 ? [] : [all.slice(i, i + 2)])))
+  const arrow = (chord: Chord) => (
+    <Show when={keys().includes(chord)}>
+      <Key of={props.of} chord={chord} enabled={on()} />
+    </Show>
+  )
   const zoomButton = () => (
     <IconButton
       testTag="near"
@@ -152,64 +139,52 @@ function Wheel(props: { of: Session }) {
               </Text>
               {zoomButton()}
               {keyboardButton()}
+              <ControlsButton />
             </Row>
             <Driven of={props.of} mine={on()} view={view} weight={1} />
-            <Column gap={8} padding={12}>
+            <Column gap={8} padding={12} visible={controls() || typing() || wheel.lost()}>
               <NotYours of={props.of} wheel={wheel} />
               <Show when={typing()}>
                 <TypeField of={props.of} enabled={on()} />
               </Show>
-              <Row gap={6}>
-                {key('esc')}
-                {key('tab')}
-                {key('enter')}
-                {key('del')}
-              </Row>
-              <ChordRow of={props.of} enabled={on()} />
-              {back()}
+              <Show when={controls()}>
+                <KeyRow of={props.of} enabled={on()} />
+                <ChordRow of={props.of} enabled={on()} />
+                {back()}
+              </Show>
             </Column>
           </Column>
         }
       >
         <Row weight={1} align="stretch">
-          <Column width={132} gap={8} padding={10}>
-            <Row justify="center">
-              <Leave label="Show the whole page" />
-            </Row>
-            <Row gap={8}>
-              {key('esc')}
-              {key('tab')}
-            </Row>
-            <Row gap={8}>
-              {key('enter')}
-              {key('del')}
-            </Row>
-            <Row>{key('space')}</Row>
-            <Button
-              testTag="copy"
-              kind="outline"
-              small
-              width={-1}
-              enabled={on()}
-              onPress={() => void chord(props.of, 'copy')}
-            >
-              Copy
-            </Button>
-            <Button
-              testTag="paste"
-              kind="outline"
-              small
-              width={-1}
-              enabled={on()}
-              onPress={() => void chord(props.of, 'paste')}
-            >
-              Paste
-            </Button>
-            <Spacer weight={1} />
-            <Text role="codeSmall" tone="muted" align="center" width={-1} testTag="time" visible={on()}>
-              {wheel.time()}
-            </Text>
-          </Column>
+          <Show when={controls()}>
+            <Column width={132} gap={8} padding={10}>
+              <Row justify="spaceBetween">
+                <Leave label="Show the whole page" />
+                <IconButton
+                  testTag="keys-edit"
+                  icon="pencil"
+                  label="Choose your keys"
+                  onPress={() => chooseKeys(props.of)}
+                />
+              </Row>
+              <Scroll weight={1}>
+                <Column gap={8}>
+                  <For each={pairs()}>
+                    {(pair) => (
+                      <Row gap={8}>
+                        <For each={pair}>{cap}</For>
+                      </Row>
+                    )}
+                  </For>
+                  <For each={words()}>{(chord) => <Key of={props.of} chord={chord} enabled={on()} width={-1} />}</For>
+                </Column>
+              </Scroll>
+              <Text role="codeSmall" tone="muted" align="center" width={-1} testTag="time" visible={on()}>
+                {wheel.time()}
+              </Text>
+            </Column>
+          </Show>
           <Column weight={1}>
             <Driven of={props.of} mine={on()} view={view} weight={1} />
             <Column gap={8} padding={8} visible={typing() || wheel.lost()}>
@@ -219,20 +194,34 @@ function Wheel(props: { of: Session }) {
               </Show>
             </Column>
           </Column>
-          <Column width={132} gap={4} padding={10} align="center">
-            <Row gap={8}>
-              {zoomButton()}
-              {keyboardButton()}
-            </Row>
-            {arrow('up')}
-            <Row gap={4}>
-              {arrow('left')}
-              {arrow('down')}
-              {arrow('right')}
-            </Row>
-            <Spacer weight={1} />
-            {back()}
-          </Column>
+          <Show
+            when={controls()}
+            fallback={
+              <Column width={64} gap={4} padding={10} align="center">
+                <Leave label="Show the whole page" />
+                {zoomButton()}
+                {keyboardButton()}
+                <Spacer weight={1} />
+                <ControlsButton />
+              </Column>
+            }
+          >
+            <Column width={132} gap={4} padding={10} align="center">
+              <Row gap={2}>
+                {zoomButton()}
+                {keyboardButton()}
+                <ControlsButton />
+              </Row>
+              {arrow('up')}
+              <Row gap={4}>
+                {arrow('left')}
+                {arrow('down')}
+                {arrow('right')}
+              </Row>
+              <Spacer weight={1} />
+              {back()}
+            </Column>
+          </Show>
         </Row>
       </Show>
     </Page>

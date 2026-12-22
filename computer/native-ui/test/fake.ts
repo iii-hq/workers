@@ -157,6 +157,17 @@ export async function app(world: World, options: Partial<TestHostOptions> = {}):
       }
       return { hold: told(open(id), holder, host).hold }
     },
+    'computer::resize': ({ session_id, width, height, holder }, host) => {
+      const id = String(session_id)
+      if (!holding(open(id), host)) refuse('invalid_input', 'nobody has the wheel of this computer')
+      if (world.words?.[id] !== holder) refuse('busy', 'a person has the wheel of this computer')
+      // Its own size without one; else the shape of the view, at least 784 on the shorter side.
+      const scale = width ? Math.max(1, 784 / Math.min(Number(width), Number(height))) : 0
+      const size = (v: unknown) => Math.round((Number(v) * scale) / 8) * 8
+      const screen = scale ? { width: size(width), height: size(height) } : { width: 1280, height: 800 }
+      if (open(id).resizable) change(id, { screen })
+      return { ...(open(id).screen as Json), resized: open(id).resizable === true }
+    },
     'computer::act': ({ session_id, holder, seen_frame }, host) => {
       const hold = holding(open(session_id), host)
       if (hold && world.words?.[String(session_id)] !== holder) {
@@ -233,6 +244,17 @@ export function finger(host: TestHost, tag: string, does: string, values: Json):
     typeof value === 'string' && value.startsWith('$') ? values[value.slice(1)] : value,
   )
   return { fn: String(input.fn), payload: filled }
+}
+
+/** What the host asks for once the picture has `w` × `h` points, or null when the app wants no shape. */
+export function shaping(host: TestHost, tag: string, w: number, h: number): { fn: string; payload: Json } | null {
+  const { resize } = host.prop(tag, 'wire') as { resize?: Json }
+  if (!resize) return null
+  const values: Json = { session: host.prop(tag, 'session'), w, h }
+  const filled = JSON.parse(JSON.stringify(resize.args), (_, value) =>
+    typeof value === 'string' && value.startsWith('$') ? values[value.slice(1)] : value,
+  )
+  return { fn: String(resize.fn), payload: filled }
 }
 
 /** Something is done: the worker's journal has it, and its event says it. */

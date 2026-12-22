@@ -16,10 +16,11 @@ const machine = (session: string, more: Json): Json => ({
   screencast_active: false,
   coordinates: { supported: true },
   semantic: { supported: false, reason: 'only the computer the worker runs on' },
+  resizable: false,
   ...more,
 })
 
-export const SANDBOX = machine('c2', { endpoint: 'sandbox:5b1f' })
+export const SANDBOX = machine('c2', { endpoint: 'sandbox:5b1f', resizable: true })
 export const MAC = machine('c1', {
   endpoint: 'native',
   os: 'macos',

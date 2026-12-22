@@ -26,8 +26,10 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { askWheel, giveBack } from './actions'
+import { askWheel, giveBack, push } from './actions'
+import { controls, fits, keys, known } from './device'
 import { driveWire, FN, type Session, why } from './model/api'
+import { type Chord, faceOf, iconOf, isCap, keysOf, saidOf, tagOf } from './model/keys'
 import { isSandbox, readable, running } from './model/words'
 import { call, holder, holds, iHold, lastPlaced, loadSessions, nameOf, now, OnScreen, session } from './store'
 import { pointOf, REACTION_MS, type View } from './ui'
@@ -166,13 +168,24 @@ async function act(s: Session, payload: { action: string; keys?: string[]; text?
     return false
   }
 }
-export const press = (s: Session, keys: string[]) => act(s, { action: 'press', keys })
+/** Presses it as the computer's own system has it. */
+export const press = (s: Session, chord: Chord) => act(s, { action: 'press', keys: keysOf(chord, s.os) })
+
+/** Something is being written here: on a phone, half of the screen is a keyboard now. */
+const [writing, setWriting] = createSignal(false)
+/** A keyboard takes this long to go away again (ms). */
+const KEYBOARD_MS = 600
+
+/** `s` takes the shape of the screen it is driven from. */
+export const fitting = (s: Session): boolean => s.resizable && known() && fits()
 
 /** The screen, in the hands of the person: a tap clicks, a drag moves the picture. */
 export function Driven(props: { of: Session; mine: boolean; view: View; weight?: number; height?: number }) {
   let said = 0
-  const wire = createMemo(() => driveWire(holder.mine()))
-  // The second tap on "Take the wheel" is not a click on the screen that came under it.
+  // Not the shape of what a keyboard leaves of this one: it keeps the one it has.
+  const shape = createMemo(() => props.mine && fitting(props.of) && !writing())
+  const wire = createMemo(() => driveWire(holder.mine(), shape()))
+  // The second tap on "Take control" is not a click on the screen that came under it.
   const [open, setOpen] = createSignal(false)
   createEffect(() => {
     if (!props.mine) {
@@ -219,91 +232,102 @@ export function Driven(props: { of: Session; mine: boolean; view: View; weight?:
   )
 }
 
-export const KEYS: readonly [id: string, face: string, name: string, key: string][] = [
-  ['esc', 'esc', 'Escape', 'esc'],
-  ['tab', 'tab', 'Tab', 'tab'],
-  ['enter', 'enter', 'Enter', 'enter'],
-  ['del', 'del', 'Delete', 'backspace'],
-]
-/** Plays and pauses: a film never takes a tap on what moves in it. */
-export const SPACE: (typeof KEYS)[number] = ['space', 'Space', 'Space', 'space']
-export const ARROWS = [
-  ['left', 'arrow-left', 'Left'],
-  ['up', 'arrow-up', 'Up'],
-  ['down', 'arrow-down', 'Down'],
-  ['right', 'arrow-right', 'Right'],
-] as const
-
-/** The keys a phone's keyboard doesn't have. */
-export const KeyRow = (props: { of: Session; enabled: boolean }) => (
-  <Row gap={6} align="center" testTag="keys">
-    <For each={KEYS}>
-      {([id, face, name, key]) => (
-        <Button
-          testTag={`key-${id}`}
-          a11yLabel={name}
-          kind="outline"
-          small
-          weight={1}
-          enabled={props.enabled}
-          onPress={() => void press(props.of, [key])}
-        >
-          {face}
-        </Button>
-      )}
-    </For>
-    <For each={ARROWS}>
-      {([key, icon, name]) => (
-        <IconButton
-          testTag={`key-${key}`}
-          icon={icon}
-          label={name}
-          enabled={props.enabled}
-          onPress={() => void press(props.of, [key])}
-        />
-      )}
-    </For>
-  </Row>
+/** One of the person's keys, of a size with those beside it: on a phone, or `wide` in a column at the side. */
+export const Key = (props: { of: Session; chord: Chord; enabled: boolean; width?: number; weight?: number }) => (
+  <Show
+    when={iconOf(props.chord)}
+    fallback={
+      <Button
+        testTag={tagOf(props.chord)}
+        a11yLabel={saidOf(props.chord)}
+        kind="outline"
+        small
+        width={props.width}
+        weight={props.weight}
+        enabled={props.enabled}
+        onPress={() => void press(props.of, props.chord)}
+      >
+        {faceOf(props.chord)}
+      </Button>
+    }
+  >
+    {(icon) => (
+      <IconButton
+        testTag={tagOf(props.chord)}
+        icon={icon()}
+        label={saidOf(props.chord)}
+        enabled={props.enabled}
+        onPress={() => void press(props.of, props.chord)}
+      />
+    )}
+  </Show>
 )
 
-const CHORDS = [
-  ['copy', 'Copy', 'c'],
-  ['paste', 'Paste', 'v'],
-  ['undo', 'Undo', 'z'],
-  ['select-all', 'Select all', 'a'],
-  ['address', 'Address', 'l'],
-  ['find', 'Find', 'f'],
-  ['close-tab', 'Close tab', 'w'],
-] as const
-export type Chord = (typeof CHORDS)[number][0]
+/** This many share the width of a phone; more of them are a line one pushes. */
+const IN_LINE = 8
 
-/** Two keys at once, as the computer's own system has them. */
-export const chord = (s: Session, id: Chord): Promise<boolean> => {
-  const key = CHORDS.find(([one]) => one === id)?.[2] ?? 'c'
-  return press(s, [s.os.toLowerCase() === 'macos' ? 'cmd' : 'ctrl', key])
+/** The single keys. */
+export const KeyRow = (props: { of: Session; enabled: boolean }) => {
+  const caps = createMemo(() => keys().filter(isCap))
+  return (
+    <Show when={caps().length}>
+      <Show
+        when={caps().length > IN_LINE}
+        fallback={
+          <Row gap={6} align="center" testTag="keys">
+            <For each={caps()}>
+              {(chord) => (
+                <Key of={props.of} chord={chord} enabled={props.enabled} weight={iconOf(chord) ? undefined : 1} />
+              )}
+            </For>
+          </Row>
+        }
+      >
+        <Scroll axis="horizontal" testTag="keys">
+          <Row gap={6} align="center">
+            <For each={caps()}>{(chord) => <Key of={props.of} chord={chord} enabled={props.enabled} />}</For>
+          </Row>
+        </Scroll>
+      </Show>
+    </Show>
+  )
 }
 
-export const ChordRow = (props: { of: Session; enabled: boolean; padding?: number }) => (
+export const chooseKeys = (s: Session): void => push('keys', { session: s.session })
+
+/** The ones that are words, and the way to choose others. */
+export const ChordRow = (props: { of: Session; enabled: boolean }) => (
   <Scroll axis="horizontal">
-    <Row gap={8} padding={[0, props.padding ?? 0]}>
-      <Chip testTag="key-space" enabled={props.enabled} onPress={() => void press(props.of, ['space'])}>
-        Space
-      </Chip>
-      <For each={CHORDS}>
-        {([id, name]) => (
-          <Chip testTag={`chord-${id}`} enabled={props.enabled} onPress={() => void chord(props.of, id)}>
-            {name}
+    <Row gap={8} align="center">
+      <For each={keys().filter((chord) => !isCap(chord))}>
+        {(chord) => (
+          <Chip testTag={tagOf(chord)} enabled={props.enabled} onPress={() => void press(props.of, chord)}>
+            {faceOf(chord)}
           </Chip>
         )}
       </For>
+      <Chip testTag="keys-edit" icon="pencil" a11yLabel="Choose your keys" onPress={() => chooseKeys(props.of)}>
+        Keys
+      </Chip>
     </Row>
   </Scroll>
+)
+
+/** Puts the keys away, or shows them again: the picture has their room meanwhile, also the next time. */
+export const ControlsButton = () => (
+  <IconButton
+    testTag="controls"
+    icon={controls() ? 'panel-bottom' : 'command'}
+    label={controls() ? 'Hide the keys' : 'Show the keys'}
+    active={controls()}
+    onPress={() => controls.set(!controls())}
+  />
 )
 
 /** Of an address without encryption. */
 export const READABLE = 'The way there isn’t encrypted: what you type can be read on that network.'
 
-/** Of any computer: the wheel keeps out chats, and nothing tells the app from a program (the README's "What it can't do"). */
+/** Of any computer: a hold keeps out chats, and nothing tells the app from a program (the README's "What it can't do"). */
 export const WATCHED = 'A program on the computer that runs iii can still watch.'
 
 /** What the wheel does keep out. */
@@ -321,6 +345,14 @@ export function TypeField(props: {
   // A password is the likely thing: nobody beside the person reads it before they say so.
   const [hidden, setHidden] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
+  let away: ReturnType<typeof setTimeout> | undefined
+  const focused = (here: boolean) => {
+    clearTimeout(away)
+    // A computer's own keyboard takes no room.
+    if (here) setWriting(iii.env.platform !== 'macos' && iii.env.platform !== 'web')
+    else away = setTimeout(() => setWriting(false), KEYBOARD_MS)
+  }
+  onCleanup(() => focused(false))
   // Written for one computer: never typed on the next one.
   createEffect(
     on(
@@ -350,6 +382,7 @@ export function TypeField(props: {
           autocorrect={false}
           enabled={props.enabled}
           onChange={setText}
+          onFocus={(here: boolean) => focused(here)}
           onSubmit={() => void send()}
         />
         <IconButton
@@ -385,7 +418,7 @@ export const NotYours = (props: { of: Session; wheel: Wheel }) => (
   <Show when={props.wheel.lost()}>
     <Row gap={12} align="center" testTag="lost">
       <Text weight={1} tone="attention" testTag="lost-text">
-        {holds(props.of) ? 'Something else took the wheel' : 'Nobody has the wheel now'}
+        {holds(props.of) ? 'Something else took control' : 'Nobody is in control now'}
       </Text>
       <Button testTag="take-again" small onPress={() => props.wheel.take()}>
         {holds(props.of) ? 'Take it over' : 'Take it'}

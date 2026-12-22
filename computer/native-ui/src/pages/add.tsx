@@ -50,12 +50,12 @@ export function addressError(text: string): string | null {
   return 'Write the whole address, for instance ws://front-desk.acme.internal:8000'
 }
 
-function said(message: string): string {
+function said(message: string, kind: Kind): string {
   const cap = /session cap reached \((\d+)\)/.exec(message)
   if (cap) {
     return `${cap[1] === '1' ? 'One computer is' : `${cap[1]} computers are`} open, the most this worker allows. Stop one, or raise max_sessions in its configuration.`
   }
-  return message
+  return kind === 'sandbox' ? `The sandbox didn’t start. ${message}` : message
 }
 
 /** The system of the engine's computer, which names it before it is open. */
@@ -73,8 +73,8 @@ async function readOs(): Promise<void> {
 function Form(props: { onOpen: (session: string) => void }) {
   onMount(() => void readOs())
   const native = createMemo((): Session | undefined => sessions()?.find(isNative))
-  // A sandbox is the one a hurried press does no harm with.
-  const picked = (): Kind => kind() ?? 'sandbox'
+  // The one people come for; a sandbox once it is open.
+  const picked = (): Kind => kind() ?? (native() ? 'sandbox' : 'native')
   const here = () => (native() ? nameOf(native()) : nativeName(os()))
   const [touched, setTouched] = createSignal(false)
   const wrong = () =>
@@ -239,7 +239,7 @@ function Form(props: { onOpen: (session: string) => void }) {
             </Show>
             <Show when={failed() && grant() < 0}>
               <Text tone="danger" selectable testTag="failure">
-                {said(failed() ?? '')}
+                {said(failed() ?? '', picked())}
               </Text>
             </Show>
           </Column>

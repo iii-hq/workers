@@ -24,7 +24,8 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { mayTake, push, stop } from '../actions'
-import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
+import { controls } from '../device'
+import { ChordRow, ControlsButton, Driven, fitting, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import { groups } from '../model/acts'
 import type { Act, Session, Task } from '../model/api'
 import { actions, asks, MINUTE, wentNowhere } from '../model/words'
@@ -77,6 +78,8 @@ const GAP = 12
 const NARROW = 620
 /** The page's bar, the name over the screen, and what is under it. */
 const AROUND = 330
+/** The same while the keys are away. */
+const BARE = 180
 
 /** `open`: the computer to look at first; `drive`: with the wheel; `over`: taken from whoever has had it since then. */
 export function DeskPage(props: { open?: string; drive?: boolean; over?: number }) {
@@ -217,12 +220,14 @@ function Middle(props: {
   const height = () => {
     const { width: w, height: h } = props.of
     const whole = width() / (w && h ? w / h : 1.6)
-    return Math.round(Math.min(whole, Math.max(260, iii.env.height - AROUND)))
+    const room = Math.max(260, iii.env.height - (props.driving && !controls() ? BARE : AROUND))
+    // It takes the shape of the room there is, and not the room its shape needs.
+    return Math.round(props.driving && fitting(props.of) ? room : Math.min(whole, room))
   }
   const said = () => {
     if (!props.driving) return stuckText(props.of) ?? stateOf(props.of).text
-    if (wheel.mine()) return `You have the wheel, ${wheel.said()}`
-    return wheel.lost() ? 'Only watching' : 'Taking the wheel'
+    if (wheel.mine()) return `You are in control, ${wheel.said()}`
+    return wheel.lost() ? 'Only watching' : 'Taking control'
   }
   const name = () => (
     <Column weight={narrow() ? undefined : 1} gap={2}>
@@ -247,20 +252,23 @@ function Middle(props: {
       <Show
         when={!props.driving}
         fallback={
-          <Button
-            testTag="give-back"
-            kind="primary"
-            loading={busy()}
-            onPress={() =>
-              meant() &&
-              void once(async () => {
-                await wheel.back()
-                props.onDrive(false)
-              })
-            }
-          >
-            {wheel.end()}
-          </Button>
+          <>
+            <ControlsButton />
+            <Button
+              testTag="give-back"
+              kind="primary"
+              loading={busy()}
+              onPress={() =>
+                meant() &&
+                void once(async () => {
+                  await wheel.back()
+                  props.onDrive(false)
+                })
+              }
+            >
+              {wheel.end()}
+            </Button>
+          </>
         }
       >
         <Button testTag="stop" kind="outline" loading={stopping()} onPress={() => void stopIt(() => stop(props.of))}>
@@ -280,7 +288,7 @@ function Middle(props: {
             })
           }
         >
-          Take the wheel
+          Take control
         </Button>
       </Show>
       <More of={props.of} />
@@ -310,7 +318,7 @@ function Middle(props: {
       <Scroll weight={1}>
         <Column gap={GAP} padding={[0, 0, 24, 0]}>
           <NotYours of={props.of} wheel={wheel} />
-          <Show when={props.driving}>
+          <Show when={props.driving && controls()}>
             <Column gap={8}>
               <Show
                 when={!narrow()}

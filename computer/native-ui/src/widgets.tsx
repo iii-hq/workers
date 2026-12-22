@@ -117,7 +117,7 @@ function One() {
                     Larger
                   </Button>
                   <Button testTag="wheel" kind="primary" weight={1} visible={s().sees} onPress={() => go('wheel')}>
-                    Take the wheel
+                    Take control
                   </Button>
                 </Row>
               </Show>
@@ -202,7 +202,7 @@ function First(props: { of: Session; width: number; height: number }) {
           width={-1}
           onPress={() => open(asks(pressed()) ? 'task' : 'wheel', pressed())}
         >
-          {st() ? 'Take the wheel' : 'Answer'}
+          {st() ? 'Take control' : 'Answer'}
         </Button>
       </Column>
     </Row>

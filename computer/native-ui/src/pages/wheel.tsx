@@ -11,10 +11,12 @@ import {
   Row,
   Show,
   Text,
+  untrack,
   usePage,
 } from '@iii-dev/native-ui'
 import { push } from '../actions'
-import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
+import { controls, fits } from '../device'
+import { ChordRow, ControlsButton, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
 import { isWide, More, useBusy, useMeant, useView, Waiting } from '../ui'
@@ -43,8 +45,9 @@ export function WheelPage(props: { params: JsonObject }) {
   )
 }
 
-/** What is over and under the screen: the bar, the keys, the field and the button. */
+/** What is over and under the screen: the bar, the keys, the field and the button; or the bar and the button. */
 const UNDER = 380
+const BARE = 150
 
 function AtTheWheel(props: { of: Session; over: number }) {
   const page: PageRef = usePage()
@@ -53,15 +56,21 @@ function AtTheWheel(props: { of: Session; over: number }) {
     () => true,
     props.over,
   )
-  const view = useView(() => props.of, true, { shape: () => iii.env.width / Math.max(200, iii.env.height - UNDER) })
+  const under = () => (controls() ? UNDER : BARE)
+  // One in the shape of this screen fills it whole: there is nothing to go near for.
+  const view = useView(
+    () => props.of,
+    untrack(() => !(props.of.resizable && fits())),
+    { shape: () => iii.env.width / Math.max(200, iii.env.height - under()) },
+  )
   const [busy, once] = useBusy()
-  // It is where "Take the wheel" was on the page before.
+  // It is where "Take control" was on the page before.
   const meant = useMeant()
   return (
     <Page
-      title={wheel.mine() ? 'You have the wheel' : nameOf(props.of)}
+      title={wheel.mine() ? 'You are in control' : nameOf(props.of)}
       subtitle={
-        wheel.mine() ? `${nameOf(props.of)}, ${wheel.brief()}` : wheel.lost() ? 'Only watching' : 'Taking the wheel'
+        wheel.mine() ? `${nameOf(props.of)}, ${wheel.brief()}` : wheel.lost() ? 'Only watching' : 'Taking control'
       }
       actions={
         <>
@@ -77,30 +86,35 @@ function AtTheWheel(props: { of: Session; over: number }) {
       bottom={
         <Column gap={10} padding={[10, 16, 12, 16]}>
           <NotYours of={props.of} wheel={wheel} />
-          <KeyRow of={props.of} enabled={wheel.mine()} />
-          <ChordRow of={props.of} enabled={wheel.mine()} />
-          <TypeField of={props.of} enabled={wheel.mine()} />
-          <Button
-            testTag="give-back"
-            kind="primary"
-            width={-1}
-            loading={busy()}
-            onPress={() =>
-              meant() &&
-              void once(async () => {
-                await wheel.back()
-                iii.nav.pop(page)
-              })
-            }
-          >
-            {wheel.end()}
-          </Button>
+          <Show when={controls()}>
+            <KeyRow of={props.of} enabled={wheel.mine()} />
+            <ChordRow of={props.of} enabled={wheel.mine()} />
+            <TypeField of={props.of} enabled={wheel.mine()} />
+          </Show>
+          <Row gap={8} align="center">
+            <ControlsButton />
+            <Button
+              testTag="give-back"
+              kind="primary"
+              weight={1}
+              loading={busy()}
+              onPress={() =>
+                meant() &&
+                void once(async () => {
+                  await wheel.back()
+                  iii.nav.pop(page)
+                })
+              }
+            >
+              {wheel.end()}
+            </Button>
+          </Row>
         </Column>
       }
     >
       <Column weight={1}>
         <Driven of={props.of} mine={wheel.mine()} view={view} weight={1} />
-        <Row gap={8} padding={[4, 16]} align="center">
+        <Row gap={8} padding={[4, 16]} align="center" visible={controls() || wheel.lost()}>
           <Text role="small" tone="muted" weight={1} testTag="how">
             {wheel.lost()
               ? 'Only watching, nothing is sent'

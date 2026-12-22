@@ -182,14 +182,14 @@ describe('once', () => {
     await host.tick(120)
     await host.press('give-back')
     await host.tick(500)
-    expect(host.prop('main-state', 'text')).toMatch(/^You have the wheel/)
+    expect(host.prop('main-state', 'text')).toMatch(/^You are in control/)
     expect(holds().every((h) => h.seconds === 30)).toBe(true)
     // Nor is it a click on the screen: that takes them a moment later.
     await host.press('give-back')
     await host.tick(120)
     await host.press('wheel')
     await host.tick(500)
-    expect(host.prop('main-state', 'text')).not.toMatch(/wheel/)
+    expect(host.prop('main-state', 'text')).not.toMatch(/control/)
     host.dispose()
 
     // On a phone each is a page of its own.
@@ -225,7 +225,7 @@ describe('what was read before a change', () => {
   it('is not new, however late it comes', async () => {
     const world = await open('wheel', { session: 'c2' }, acme(), WIDE)
     await host.tick(200)
-    expect(host.prop('main-state', 'text')).toMatch(/^You have the wheel/)
+    expect(host.prop('main-state', 'text')).toMatch(/^You are in control/)
     // A reading that has the hold in it is on its way as the wheel is given back.
     const { wait, open: go } = gate()
     world.slow = { 'computer::sessions::list': wait }
@@ -236,8 +236,8 @@ describe('what was read before a change', () => {
     await host.tick(200)
     go()
     await host.tick(200)
-    expect(host.prop('main-state', 'text')).not.toMatch(/wheel/)
-    expect(host.prop('wheel', 'text')).toBe('Take the wheel')
+    expect(host.prop('main-state', 'text')).not.toMatch(/control/)
+    expect(host.prop('wheel', 'text')).toBe('Take control')
     host.dispose()
     // And one that was asked for first and comes last changes nothing back.
     const other = await open('root')

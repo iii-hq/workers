@@ -33,6 +33,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { menu } from './actions'
+import { readDevice } from './device'
 import { type Group, NEAR_IT, triedText } from './model/acts'
 import { type Act, fileOf, type Picture, type Session, WATCH } from './model/api'
 import { actTitle, ago, asks, outcome, outcomeOn, spotOf, verb, wentNowhere, works } from './model/words'
@@ -59,6 +60,8 @@ import {
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
   useComputers()
+  // Before the first page that is laid out by it opens.
+  void readDevice()
   return (
     <OnScreen.Provider value={usePlace()}>
       <View params={props.params} />
@@ -145,8 +148,8 @@ export interface State {
 export function stateOf(s: Session): State {
   const last = lastAct(s)
   if (asks(s)) return { text: 'Waits for your answer', tone: 'attention', live: false }
-  if (iHold(s)) return { text: 'You have the wheel', tone: 'default', live: true }
-  if (holds(s)) return { text: 'The wheel is taken', tone: 'default', live: true }
+  if (iHold(s)) return { text: 'You are in control', tone: 'default', live: true }
+  if (holds(s)) return { text: 'Something else is in control', tone: 'default', live: true }
   if (works(s) && !last) return { text: `A task is on ${s.run?.app || 'it'}`, tone: 'muted', live: true }
   if (last && inUse(s)) return { text: `${did(last)} ${ago(last.at, now())}`, tone: 'muted', live: true }
   if (last) return { text: `Quiet for ${ago(last.at, now()).replace(' ago', '')}`, tone: 'muted', live: false }

@@ -110,7 +110,7 @@ function Live(props: { of: Session }) {
             visible={props.of.sees}
             onPress={() => meant() && go.wheel(props.of)}
           >
-            Take the wheel
+            Take control
           </Button>
         </Row>
       }
@@ -119,7 +119,7 @@ function Live(props: { of: Session }) {
         <LiveScreen of={props.of} view={view} height={height()} />
         <Row gap={8} padding={[4, 16]} align="center" visible={props.of.sees}>
           <Text role="small" tone="muted" weight={1} testTag="watching">
-            Only watching, nothing is sent
+            Only watching. Take control to click and type yourself.
           </Text>
           <Button testTag="near" kind="ghost" small onPress={() => view.toggle()}>
             {view.near() ? 'Whole screen' : 'Larger'}

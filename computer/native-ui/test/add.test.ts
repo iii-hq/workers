@@ -22,8 +22,14 @@ async function add(world: World = acme({ sessions: [SANDBOX, DESK] })): Promise<
 const starts = () => called(host, 'computer::sessions::start')
 
 describe('open a computer', () => {
-  it('starts at a sandbox: a hurried press opens nothing of the person’s own', async () => {
+  it('starts at the computer the engine runs on, and at a sandbox once that is open', async () => {
     await add()
+    expect(host.prop('choose-native', 'selected')).toBe(true)
+    await host.press('open')
+    await host.tick(100)
+    expect(starts()).toEqual([{ native: true }])
+    host.dispose()
+    await add(acme())
     expect(host.prop('choose-sandbox', 'selected')).toBe(true)
     expect(host.prop('image', 'value')).toBe('desktop')
     await host.press('open')
@@ -49,6 +55,18 @@ describe('open a computer', () => {
     expect(steps.map((s) => s.state)).toEqual(['done', 'failed', 'pending', 'pending'])
     expect(steps[1].detail).toMatch(/Privacy & Security, Screen Recording/)
     expect(host.prop('open', 'text')).toBe('I turned it on, check again')
+  })
+
+  it('a sandbox that does not start says why, in words', async () => {
+    const world = await add()
+    const said = { type: 'config', code: 'S100', message: 'image "desktop" is not in custom_images', retryable: false }
+    world.start = () => {
+      throw new HostError('handler_error', `sandbox::create(desktop) failed: remote error: ${JSON.stringify(said)}`)
+    }
+    await host.press('choose-sandbox')
+    await host.press('open')
+    await host.tick(100)
+    expect(host.prop('failure', 'text')).toBe(`The sandbox didn’t start. ${said.message}`)
   })
 
   it('one that is open can’t be opened twice', async () => {

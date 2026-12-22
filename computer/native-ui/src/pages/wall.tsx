@@ -186,7 +186,7 @@ function Main(props: { of: Session }) {
           when={asks(props.of)}
           fallback={
             <Button testTag="wheel" kind="primary" visible={props.of.sees} onPress={() => go.wheel(props.of)}>
-              Take the wheel
+              Take control
             </Button>
           }
         >

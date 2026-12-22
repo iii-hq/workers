@@ -141,7 +141,7 @@ describe('what happens while it is open', () => {
   it('somebody takes the wheel, and gives it back', async () => {
     const world = await wall()
     await changes(host, world, 'c2', held(world, 'c2', NOW))
-    expect(host.prop('main-state', 'text')).toBe('The wheel is taken')
+    expect(host.prop('main-state', 'text')).toBe('Something else is in control')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('main-state', 'text')).toMatch(/^An agent clicked/)
   })
@@ -200,8 +200,8 @@ describe('when there is nothing to show', () => {
     )
     await host.press('open')
     await host.tick(100)
-    expect(called(host, 'computer::sessions::start')).toEqual([{ image: 'desktop' }])
-    expect(host.prop('main-name', 'text')).toBe('Sandbox')
+    expect(called(host, 'computer::sessions::start')).toEqual([{ native: true }])
+    expect(host.prop('main-name', 'text')).toBe('This Mac')
   })
 
   it('nothing done yet, a screen that can’t be shown, and a worker that doesn’t answer', async () => {
