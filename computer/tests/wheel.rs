@@ -169,6 +169,25 @@ async fn while_a_person_drives_every_function_keeps_the_others_out() {
         follows(&json!("c99"), "phone::frame").await.as_deref(),
         Some("UNKNOWN_SESSION")
     );
+    // Whose an act is: the harness's word on the call itself, before the turn
+    // whose doing caused it.
+    let made_for = async |who: Value| {
+        assert_eq!(ask(who, "act", act.clone()).await, "answered");
+        let list = engine.call("computer::journal::list", json!({ "limit": 1 }));
+        list.await["result"]["acts"][0]["conversation"].clone()
+    };
+    let named = |id: &str| format!("iii.session.id={id},iii.session.name=Deliveries");
+    let stamp = json!({ "__harness_session": "s-agent" });
+    let deliveries = json!({ "id": "s-agent", "name": "Deliveries" });
+    let by = |id: &str| json!({ "baggage": named(id), "metadata": stamp });
+    assert_eq!(made_for(person()).await, Value::Null);
+    assert_eq!(
+        made_for(json!({ "baggage": named("s-agent") })).await,
+        deliveries
+    );
+    assert_eq!(made_for(by("s-agent")).await, deliveries);
+    // The name is the other one's.
+    assert_eq!(made_for(by("s-other")).await, json!({ "id": "s-agent" }));
     // Given back, everybody goes on.
     for (who, function_id, data) in [
         (person(), "screenshot", json!({})),

@@ -33,6 +33,11 @@ pub struct Engine {
     calls: Mutex<u64>,
     /// The sandbox types nothing.
     pub cannot_type: AtomicBool,
+    /// What the worker wrote down before it started again.
+    pub records: Mutex<Value>,
+    /// Who observes `.0` since before then: told as soon as it is registered,
+    /// as the engine does.
+    pub observers: Mutex<Vec<(String, Value)>>,
 }
 
 /// The worker, ended with the test however that ends.
@@ -52,7 +57,6 @@ fn reply(function_id: &str, data: &Value, port: u16, cannot_type: bool) -> Value
             let end = |direction: &str| json!({ "channel_id": format!("chan-{port}"), "access_key": "k", "direction": direction });
             json!({ "writer": end("write"), "reader": end("read") })
         }
-        "state::list" => json!([]),
         "sandbox::create" => json!({ "sandbox_id": "7d3f1f0e-0000-4000-8000-000000000001" }),
         "sandbox::exec" => {
             let runs = data.to_string();
@@ -80,6 +84,8 @@ impl Engine {
             registered: Arc::default(),
             calls: Mutex::new(0),
             cannot_type: AtomicBool::new(false),
+            records: Mutex::new(json!([])),
+            observers: Mutex::default(),
         });
         let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
         let accepting = engine.clone();
@@ -147,11 +153,18 @@ impl Engine {
                 continue;
             }
             match frame["type"].as_str() {
-                Some("registerfunction") => self
-                    .registered
-                    .lock()
-                    .unwrap()
-                    .push(frame["id"].as_str().unwrap().to_string()),
+                Some("registerfunction") => {
+                    let id = frame["id"].as_str().unwrap().to_string();
+                    let known: Vec<Value> = {
+                        let observers = self.observers.lock().unwrap();
+                        let here = observers.iter().filter(|(of, _)| *of == id);
+                        here.map(|(_, added)| added.clone()).collect()
+                    };
+                    for added in known {
+                        let _ = ws.send(WsMessage::Text(added.to_string().into())).await;
+                    }
+                    self.registered.lock().unwrap().push(id);
+                }
                 Some("observerack") => {
                     let id = frame["id"].as_str().unwrap().to_string();
                     self.answers.lock().unwrap().insert(id, frame);
@@ -162,16 +175,16 @@ impl Engine {
                 }
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
                     let function_id = frame["function_id"].as_str().unwrap();
+                    let cannot_type = self.cannot_type.load(Ordering::SeqCst);
+                    let result = match function_id {
+                        "state::list" => self.records.lock().unwrap().clone(),
+                        _ => reply(function_id, &frame["data"], self.port, cannot_type),
+                    };
                     let answer = json!({
                         "type": "invocationresult",
                         "invocation_id": frame["invocation_id"],
                         "function_id": function_id,
-                        "result": reply(
-                            function_id,
-                            &frame["data"],
-                            self.port,
-                            self.cannot_type.load(Ordering::SeqCst),
-                        ),
+                        "result": result,
                     });
                     let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                 }
@@ -240,17 +253,29 @@ impl Engine {
 
     /// Observes one of the worker's functions as `target`; its acknowledgement.
     pub async fn observe(&self, function_id: &str, args: Value, target: &str) -> Value {
+        let (id, added) = self.added(function_id, args, target);
+        self.to_worker.send(added).unwrap();
+        self.answer(&id, function_id).await
+    }
+
+    /// The same by somebody who observed it before the worker started; its id.
+    pub fn observed(&self, function_id: &str, args: Value, target: &str) -> String {
+        let (id, added) = self.added(function_id, args, target);
+        let of = function_id.to_string();
+        self.observers.lock().unwrap().push((of, added));
+        id
+    }
+
+    fn added(&self, function_id: &str, args: Value, target: &str) -> (String, Value) {
         let count = self.count();
         let id = format!("observer-{count}");
-        self.to_worker
-            .send(json!({
-                "type": "observeradded",
-                "function_id": function_id,
-                "revision": count,
-                "observer": { "id": id, "args": args, "filters": {}, "target": target },
-            }))
-            .unwrap();
-        self.answer(&id, function_id).await
+        let added = json!({
+            "type": "observeradded",
+            "function_id": function_id,
+            "revision": count,
+            "observer": { "id": id, "args": args, "filters": {}, "target": target },
+        });
+        (id, added)
     }
 
     fn count(&self) -> u64 {
@@ -259,7 +284,8 @@ impl Engine {
         *calls
     }
 
-    async fn answer(&self, id: &str, whose: &str) -> Value {
+    /// What came back for `id`.
+    pub async fn answer(&self, id: &str, whose: &str) -> Value {
         for _ in 0..600 {
             if let Some(answer) = self.answers.lock().unwrap().remove(id) {
                 return answer;
