@@ -139,6 +139,24 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "cleanup_blocked_http_status": {
+            "description": "Automatic cleanup is paused until an operator retries with github::pr::recover.",
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cleanup_hook_id": {
+            "description": "Known hook ID for independent verification by a repository administrator.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "delivery_guarantee": {
             "description": "Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.",
             "type": "string"

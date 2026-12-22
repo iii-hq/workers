@@ -61,6 +61,36 @@
 
 ### Fixed
 
+- **A pasted message can't end its own paste.** The marker that ends a paste
+  was taken out of the text once, so one inside another was put together
+  again, and Claude Code read the rest as keys: a line that starts with `!`
+  runs in the shell without a permission question. Every control character
+  but a newline and a tab is left out now, in the one place that types. An
+  agent's message to its sub-agent was refused already when it had one.
+
+- **A character nobody sees no longer leaves a turn waiting.** Claude Code
+  takes such characters out at the Enter and then may wait for a second one
+  ("review your prompt"): any of them in 2.1.277 to 2.1.315, the marks around
+  a phone number copied on a phone in 2.1.355. The worker takes them out
+  before it types. An emoji made of several, a flag, and the joiners of
+  Persian, Hindi and other scripts are typed as they are. Each of Unicode's
+  ends of a line is a new line, the one Word puts inside a paragraph too. A
+  `/` behind such a character is the command it shows, and a `!` stays text:
+  what runs in the shell without a permission question is only what was
+  written with a `!` first. An agent's message to its sub-agent is refused
+  with either.
+
+- **The Enter sends the message, whatever it ends in.** After a last `\` it
+  made a new line, and after an unfinished `:tada` or `@./src` it picked an
+  emoji or a file: the turn never began, and the next message was added to
+  this one. A `/name` alone that is no command ran the one most like it
+  (`/ex` closed Claude Code, `/cl` cleared the conversation); Claude Code
+  says now that it doesn't know it. A `/` with no name after it is sent as
+  text.
+
+- **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
+  Claude Code.** It is typed with a full stop, and the model answers it.
+
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
@@ -87,7 +117,20 @@
   sign-in names the background commands that ended with it, as one for
   another setting does.
 
+- **The Chat's list has the commands of the person's plugins.** They were left
+  out: the worker looked for their descriptions in the person's own commands
+  folder, and a command without one isn't listed. They are read in the
+  plugin's folder now, the ones of its skills too, and a command that has no
+  description says which plugin it is from. The person's own commands in a
+  subfolder (`git:push`) are listed as well.
+
 ### Changed
+
+- **A plugin's command takes its whole name, `/plugin:name`.** Alone in a
+  message, its short name (`/greet` for `/demo:greet`) ran it, because the
+  Enter picked it from Claude Code's list. The Chat shows Claude Code's
+  answer now, "Unknown command: /greet", as it did for one with arguments. A
+  skill's short name works as before.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,

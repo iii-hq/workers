@@ -5,6 +5,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
+#[path = "send_held_tests.rs"]
+mod held;
+
 #[derive(Default)]
 struct Data {
     state: BTreeMap<(String, String), Value>,
@@ -47,6 +50,17 @@ struct Data {
 }
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
+    /// `metadata`, with the parent of a session that is somebody's child.
+    fn of_child(&self, session: &str, metadata: &Value) -> Value {
+        let mut metadata = metadata.clone();
+        let is_child =
+            |(_, children): &(&String, &Vec<String>)| children.iter().any(|child| child == session);
+        if let Some((parent, _)) = self.children.iter().find(is_child) {
+            metadata["parent_session_id"] = json!(parent);
+        }
+        metadata
+    }
+
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -146,10 +160,10 @@ impl Data {
             }
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => Ok(
-                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness}}),
+                json!({"meta":{"session_id":session,"metadata":self.of_child(session, &self.metadata),"harness":self.harness}}),
             ),
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
             ),
             "session::create" => Ok(json!({"session_id":"created-child"})),
             "session::list" => {
@@ -209,6 +223,8 @@ impl Data {
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            // No approval-gate on this stack.
+            "approval::evaluate" => Err(format!("function_not_found: {function}")),
             _ => Err(format!("unexpected isolated delivery RPC {function}")),
         }
     }

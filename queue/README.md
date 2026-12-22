@@ -354,6 +354,50 @@ adapter:
 Per-subscriber queue tuning uses the subscriber's `queue_config` arg below;
 `maxPriority` is RabbitMQ-only and ignored by the other adapters.
 
+##### Dead letters in quorum queues
+
+RabbitMQ deletes a message that was returned to a quorum queue more often than
+the queue's delivery limit allows, when the queue has no dead-letter exchange,
+and a DLQ has none. The limit is 20 by default from RabbitMQ 4.0 on, and any
+number by policy; 3.13 has none unless a policy sets one. Browsing a DLQ, and
+finding one message in it by its id, returns every message on the way.
+
+This worker doesn't return a message twice: one that was returned before is
+published to the DLQ again, as it was, and the old one is acked once the broker
+has the new one, so the count starts anew. What is left:
+
+- **Up to RabbitMQ 4.2, with a limit of 0, one look or search by id with this
+  worker deletes everything it passes.** Set the policy below first, or on 3.13
+  remove the limit.
+- A look that is cut in the middle (the worker is killed, the connection drops)
+  returns what it held, on every version. So many cut looks in a row as the
+  limit allows still delete.
+- A worker killed between the two steps leaves up to 30 messages in the DLQ
+  twice, and both run when both are put back in line: delivery is
+  at-least-once here too.
+- In a DLQ with more messages than one page, what was looked at goes behind the
+  others. The next look has others, also at `offset` 0, and pages by `offset`
+  repeat some and miss others: six pages of 50 showed 179 to 255 of 300. To see
+  them all, ask for all of them in one call.
+- What is published again begins its time to live anew, where a policy sets one
+  for the DLQ: looked at often enough, a dead letter never expires.
+- While the broker is low on memory or disk it takes no messages, and a look
+  that has to publish some waits until it has room again. The other calls about
+  queues and dead letters wait with it.
+
+On RabbitMQ 4.0 and later, turning the limit off for the dead-letter queues
+removes the first two. It applies to the queues that exist too:
+
+```sh
+rabbitmqctl set_policy --vhost / --apply-to queues --priority 10 \
+  iii-dead-letters '^iii\..*(\.dlq|::dlq\.queue)$' '{"delivery-limit": -1}'
+```
+
+A queue follows one policy, the matching one of the highest priority. If you
+have one that matches these queues, add the key to it instead. RabbitMQ 3.13
+refuses `-1`: there, leave these queues out of any policy with a
+`delivery-limit`.
+
 #### `memory` (dev/test only)
 
 An in-process, test-only transport (`adapters::memory::MemoryAdapter`)
