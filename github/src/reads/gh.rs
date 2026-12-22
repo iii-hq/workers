@@ -9,12 +9,14 @@ use serde_json::{Value, json};
 
 use crate::config::Config;
 use crate::gh::{self, GhError, GhOutcome};
+use crate::repo;
 
 /// gh's stdout for these reads, whatever `max_output_bytes` says: a pull
 /// request's files with their patches pass the 1 MiB of the default.
 const READ_BYTES: usize = 24 * 1024 * 1024;
 
-/// A repository a read was asked about: `owner/name`, or `host/owner/name`.
+/// The parts of a repository that a read was asked about. It is only made
+/// from a [`repo::Repo`], which was checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Repo {
     pub host: Option<String>,
@@ -22,18 +24,18 @@ pub(crate) struct Repo {
     pub name: String,
 }
 
-impl Repo {
-    pub fn parse(text: &str) -> Result<Self, Error> {
-        let (host, owner, name) = crate::functions::attention::split_repo(text)
-            .filter(|(host, _, _)| host.is_none_or(is_host))
-            .ok_or_else(|| failure("invalid_repo", crate::functions::attention::bad_repo(text)))?;
-        Ok(Self {
+impl From<&repo::Repo> for Repo {
+    fn from(checked: &repo::Repo) -> Self {
+        let (host, owner, name) = checked.parts();
+        Self {
             host: host.map(str::to_string),
             owner: owner.to_string(),
             name: name.to_string(),
-        })
+        }
     }
+}
 
+impl Repo {
     /// `owner/name`, as the answers write it, with the host of an Enterprise
     /// one so that the name can be sent back.
     pub fn full(&self) -> String {
@@ -47,14 +49,6 @@ impl Repo {
     pub fn path(&self, rest: &str) -> String {
         format!("repos/{}/{}/{rest}", self.owner, self.name)
     }
-}
-
-/// A host goes to `gh --hostname`: a name with its dots and maybe a port.
-fn is_host(host: &str) -> bool {
-    host.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
 }
 
 pub(crate) fn failure(code: &'static str, message: impl Into<String>) -> Error {
@@ -467,21 +461,14 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_names_no_other_endpoint() {
-        assert_eq!(Repo::parse("acme/shop").unwrap().full(), "acme/shop");
-        let own = Repo::parse("git.acme.test:8443/acme/shop").unwrap();
-        assert_eq!(own.host.as_deref(), Some("git.acme.test:8443"));
-        assert_eq!(own.full(), "git.acme.test:8443/acme/shop");
-        for bad in [
-            "shop",
-            "acme/shop/x/y",
-            "acme/..",
-            "acme/shop?x=1",
-            "-h/acme/shop",
-            "a b/acme/shop",
-        ] {
-            assert!(Repo::parse(bad).is_err(), "{bad}");
-        }
+    fn a_repo_goes_back_as_it_came() {
+        let of = |text: &str| Repo::from(&text.parse().unwrap());
+        assert_eq!(of("acme/shop").full(), "acme/shop");
+        crate::repo::allow_hosts(&["ghe.example.com".into()]);
+        let own = of("ghe.example.com/acme/shop");
+        assert_eq!(own.host.as_deref(), Some("ghe.example.com"));
+        assert_eq!(own.full(), "ghe.example.com/acme/shop");
+        assert_eq!(own.path("pulls/7"), "repos/acme/shop/pulls/7");
     }
 
     #[test]

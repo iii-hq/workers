@@ -9,7 +9,6 @@ use anyhow::Result;
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
-use tokio::sync::RwLock;
 
 use github::config::Config;
 use github::configuration;
@@ -95,7 +94,7 @@ async fn serve() -> Result<()> {
         }
     };
 
-    let cell: configuration::ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
+    let cell = configuration::config_cell(cfg);
 
     configuration::observe_config_changes(&iii, cell.clone());
     configuration::reconcile(&iii, &cell).await;

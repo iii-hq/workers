@@ -16,6 +16,7 @@ use super::gh::{Answer, Problem, Rate, Repo, failure, graphql};
 use super::kept::Kept;
 use super::who::answered;
 use crate::config::Config;
+use crate::repo;
 
 pub const PENDING_ID: &str = "github::pending";
 pub const PENDING_DESC: &str = "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.";
@@ -47,7 +48,7 @@ pub struct PendingRequest {
     /// Only these repositories ("owner/name", 30 at most), listed even when
     /// nothing waits in them. Empty or omitted: every one where something
     /// waits, and the ones the person worked in last.
-    pub repos: Option<Vec<String>>,
+    pub repos: Option<Vec<repo::Repo>>,
     /// How many items at most, the most useful first (50 by default, 100 at
     /// most). The others count in `left_out`.
     pub limit: Option<usize>,
@@ -352,12 +353,7 @@ pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> Pending
 pub(crate) static KEPT: LazyLock<Kept<PendingResponse>> = LazyLock::new(Kept::new);
 
 pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingResponse, Error> {
-    let mut repos = r
-        .repos
-        .iter()
-        .flatten()
-        .map(|text| Repo::parse(text))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut repos: Vec<_> = r.repos.iter().flatten().map(Repo::from).collect();
     repos.sort_by_key(Repo::full);
     repos.dedup();
     if repos.len() > REPOS {
@@ -559,8 +555,8 @@ mod tests {
     #[test]
     fn the_query_names_its_repositories_in_variables() {
         let repos = [
-            Repo::parse("acme/shop").unwrap(),
-            Repo::parse("acme/docs").unwrap(),
+            Repo::from(&"acme/shop".parse().unwrap()),
+            Repo::from(&"acme/docs".parse().unwrap()),
         ];
         let q = query(2);
         assert!(q.contains("r1: repository(owner: $o1, name: $n1)"));

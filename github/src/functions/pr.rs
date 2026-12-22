@@ -6,6 +6,7 @@ use serde::Deserialize;
 
 use super::writes::LineComment;
 use super::{argv, push_bool, push_each, push_opt};
+use crate::repo::Repo;
 
 pub const LIST_ID: &str = "github::pr::list";
 pub const LIST_DESC: &str = "List pull requests in a repository. Filter by state, author, labels, base branch, or a search query.";
@@ -111,7 +112,7 @@ impl ReviewEvent {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Filter by state (gh default: open).
     pub state: Option<PrState>,
     /// Maximum number of results (gh default: 30).
@@ -140,7 +141,7 @@ pub fn list_args(r: &ListRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }
@@ -160,7 +161,7 @@ pub fn view_args(r: &ViewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request title.
     pub title: String,
     /// Pull request body (markdown).
@@ -195,7 +196,7 @@ pub fn create_args(r: &CreateRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EditRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// New title.
@@ -229,7 +230,7 @@ pub fn edit_args(r: &EditRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MergeRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Merge method.
@@ -265,7 +266,7 @@ pub fn merge_args(r: &MergeRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CommentRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Comment body (markdown).
@@ -287,7 +288,7 @@ pub fn comment_args(r: &CommentRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReviewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
     /// Review event.
@@ -318,7 +319,7 @@ pub fn review_args(r: &ReviewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DiffRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }
@@ -336,7 +337,7 @@ pub fn diff_args(r: &DiffRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ChecksRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Pull request number.
     pub number: u64,
 }

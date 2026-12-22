@@ -16,6 +16,7 @@ use super::item::{ANSWER_CHARS, Ask, Thread, asked, fit, threads, threads_of};
 use super::kept::Kept;
 use super::who::answered;
 use crate::config::Config;
+use crate::repo;
 
 pub const FILES_ID: &str = "github::pr::files";
 pub const FILES_DESC: &str = "Read-only. The files a pull request changes, with their lines added and removed, whether the signed-in person marked each as viewed, and how many open review threads it has. `path` adds that file's patch and threads, `patches` every one's.";
@@ -32,7 +33,7 @@ const PATCH_BYTES: usize = 600_000;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FilesRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
     /// Only this file, with its patch and its threads.
@@ -237,7 +238,7 @@ async fn read(cfg: &Config, repo: &Repo, number: u64) -> Result<Whole, Error> {
 }
 
 pub(crate) async fn files(cfg: &Config, r: &FilesRequest) -> Result<FilesResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
     let of = json!([repo.full(), r.number]);
     let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
@@ -260,7 +261,7 @@ pub(crate) async fn files(cfg: &Config, r: &FilesRequest) -> Result<FilesRespons
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FailedLogRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Workflow run id, as github::item and github::run::list give it.
     pub run_id: u64,
     /// Lines of each failed step, from its end (60 by default, 400 at most).
@@ -379,7 +380,7 @@ pub(crate) async fn failed_log(
     cfg: &Config,
     r: &FailedLogRequest,
 ) -> Result<FailedLogResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let out = run(cfg, &log_args(&repo, r.run_id), None).await?;
     if out.exit_code != Some(0) {
         // Not a failure of the call: there is no log to read yet, or any more.

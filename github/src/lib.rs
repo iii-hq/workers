@@ -12,6 +12,7 @@ pub mod functions;
 pub mod gh;
 pub mod native_ui;
 pub mod reads;
+pub mod repo;
 pub mod token;
 pub mod ui;
 pub mod webhooks;

@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{argv, push_bool, push_opt};
+use crate::repo::{Repo, Word};
 
 pub const RUN_LIST_ID: &str = "github::run::list";
 pub const RUN_LIST_DESC: &str = "List recent GitHub Actions runs (CI builds) in a repository. Filter by workflow, branch, or status.";
@@ -31,7 +32,7 @@ pub const WORKFLOW_RUN_DESC: &str = "Trigger a workflow run (workflow_dispatch) 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunListRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Filter by workflow (file name, e.g. "ci.yml").
     pub workflow: Option<String>,
     /// Filter by branch.
@@ -54,7 +55,7 @@ pub fn run_list_args(r: &RunListRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunViewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Workflow run id (databaseId from github::run::list).
     pub run_id: u64,
 }
@@ -75,7 +76,7 @@ pub fn run_view_args(r: &RunViewRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunRerunRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Workflow run id.
     pub run_id: u64,
     /// Rerun only the failed jobs.
@@ -97,7 +98,7 @@ pub fn run_rerun_args(r: &RunRerunRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RunCancelRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Workflow run id.
     pub run_id: u64,
 }
@@ -115,7 +116,7 @@ pub fn run_cancel_args(r: &RunCancelRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkflowListRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Include disabled workflows.
     pub all: Option<bool>,
 }
@@ -136,9 +137,9 @@ pub fn workflow_list_args(r: &WorkflowListRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WorkflowRunRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: Repo,
     /// Workflow file name (e.g. "release.yml") or numeric id.
-    pub workflow: String,
+    pub workflow: Word,
     /// Branch or tag to run on (gh default: the repo default branch).
     #[serde(rename = "ref")]
     pub r#ref: Option<String>,

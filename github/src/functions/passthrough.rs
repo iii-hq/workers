@@ -334,6 +334,8 @@ mod tests {
             "api repos/o/r/issues --input=body.json",
             "api -iXPOST repos/o/r/issues",
             "api -X=POST repos/o/r/issues",
+            // Whatever is not a GET, known here or not.
+            "api -X LOCK repos/o/r/issues/7",
             "api repos/o/r/issues -t -XGET -f title=x",
             // gh takes the word after a flag it doesn't know yet for its value.
             "pr --title list edit 7",

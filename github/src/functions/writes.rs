@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
-use super::{argv, attention, push_bool, push_opt};
+use super::{argv, push_bool, push_opt};
 use crate::config::Config;
 use crate::reads::gh::{Repo, classify, failure, graphql, push_host, run};
+use crate::repo;
 
 pub const DISMISS_ID: &str = "github::pr::dismiss-review";
 pub const DISMISS_DESC: &str = "Dismiss a review of a pull request: its approval, or its request for changes, no longer counts, and GitHub writes it in the conversation with `message`. Needs write access. Returns the review's URL.";
@@ -89,7 +90,7 @@ pub(crate) async fn same_base(cfg: &Config, r: &MergeRequest) -> Result<(), Erro
     let Some(read) = r.base.as_deref() else {
         return Ok(());
     };
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let now = of_pull(cfg, &repo, r.number, ".base.ref").await?;
     if now != read {
         return Err(failure(
@@ -107,7 +108,7 @@ pub(crate) async fn same_base(cfg: &Config, r: &MergeRequest) -> Result<(), Erro
 /// A review of the commit that was read. GitHub takes an approval of an older
 /// one and counts it as one of the pull request: here it stops instead.
 pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let commit = whole_commit("commit_sha", r.commit_sha.as_deref())?;
     if let Some(read) = commit.as_deref()
         && !matches!(r.event, ReviewEvent::Comment)
@@ -170,8 +171,7 @@ pub(crate) fn review_with_comments(
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DismissRequest {
     /// Target repository, "owner/name".
-    #[serde(deserialize_with = "attention::reply_repo")]
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
     /// The review's id, as github::item gives it.
@@ -181,7 +181,7 @@ pub struct DismissRequest {
 }
 
 pub fn dismiss_args(r: &DismissRequest) -> Vec<String> {
-    let (host, owner, name) = attention::split_repo(&r.repo).unwrap_or((None, "", ""));
+    let (host, owner, name) = r.repo.parts();
     let mut a = argv([
         "api",
         "-X",
@@ -202,7 +202,7 @@ pub fn dismiss_args(r: &DismissRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DisableAutoRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
 }
@@ -221,7 +221,7 @@ pub fn disable_auto_args(r: &DisableAutoRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RevertRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Number of the merged pull request.
     pub number: u64,
     /// Title of the new pull request (GitHub's default: Revert "…").
@@ -249,7 +249,7 @@ pub fn revert_args(r: &RevertRequest) -> Vec<String> {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ViewedRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
     /// The file, as github::pr::files names it.
@@ -277,7 +277,7 @@ pub(crate) fn viewed_mutation(viewed: bool) -> String {
 
 /// Answers the path it marked.
 pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": r.number });
     let found = graphql(cfg, host, PULL_ID_QUERY, vars).await?;
@@ -341,7 +341,7 @@ mod tests {
             { "path": "b.ts", "line": 9, "start_line": 7, "side": "LEFT", "body": "Gone?" }
         ]))
         .unwrap();
-        let repo = Repo::parse("acme/shop").unwrap();
+        let repo = Repo::from(&"acme/shop".parse().unwrap());
         let (args, stdin) =
             review_with_comments(&repo, 482, "COMMENT", None, Some("9f2c1ab"), &comments);
         assert_eq!(

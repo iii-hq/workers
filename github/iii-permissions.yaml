@@ -32,6 +32,7 @@ rules:
   # widget's form offers.
   - '!github::native-ui'
   - '!github::repo::options'
+  - github::info
   - github::pr::list
   - github::pr::view
   - github::pr::diff

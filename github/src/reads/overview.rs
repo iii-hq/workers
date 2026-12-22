@@ -16,6 +16,7 @@ use super::kept::Kept;
 use super::pending::new_for;
 use super::who::answered;
 use crate::config::Config;
+use crate::repo;
 
 pub const OVERVIEW_ID: &str = "github::repo::overview";
 pub const OVERVIEW_DESC: &str = "Read-only. One repository: its open pull requests and issues, the last updated first and 50 of each at most, with checks, reviews and what waits for the signed-in person, and its open milestones with how much of each is done. `closed` lists the closed ones, `search` the ones that match.";
@@ -30,7 +31,7 @@ const SEARCH_CHARS: usize = 200;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OverviewRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// The closed and merged ones instead of the open ones.
     pub closed: Option<bool>,
     /// Only what matches: words, a number, or GitHub's search qualifiers
@@ -223,7 +224,7 @@ pub(crate) fn assess(data: &Value) -> Option<OverviewResponse> {
 pub(crate) static KEPT: LazyLock<Kept<OverviewResponse>> = LazyLock::new(Kept::new);
 
 pub(crate) async fn overview(cfg: &Config, r: &OverviewRequest) -> Result<OverviewResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let closed = r.closed == Some(true);
     let words = r.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if words.is_some_and(|w| w.chars().count() > SEARCH_CHARS) {
@@ -254,7 +255,7 @@ pub(crate) async fn overview(cfg: &Config, r: &OverviewRequest) -> Result<Overvi
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ChoicesRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
 }
 
 /// `github::repo::choices` response.
@@ -322,7 +323,7 @@ pub(crate) fn assess_choices(repo: &Value) -> ChoicesResponse {
 pub(crate) static CHOICES: LazyLock<Kept<ChoicesResponse>> = LazyLock::new(Kept::new);
 
 pub(crate) async fn choices(cfg: &Config, r: &ChoicesRequest) -> Result<ChoicesResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
     let of = json!(repo.full());
     let got = answered(&CHOICES, cfg, host, &of, false, || async {
@@ -377,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_search_keeps_to_the_repository() {
-        let repo = Repo::parse("acme/shop").unwrap();
+        let repo = Repo::from(&"acme/shop".parse().unwrap());
         let vars = variables(&repo, false, Some("#482"));
         assert_eq!(
             vars["prSearch"],

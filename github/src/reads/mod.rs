@@ -444,7 +444,7 @@ mod demo {
         let day = Day::new().await;
         let cfg = &day.cfg;
         // A review with a comment on a line.
-        let repo = gh::Repo::parse("acme/shop").unwrap();
+        let repo = gh::Repo::from(&"acme/shop".parse().unwrap());
         let comments = [asked(
             json!({ "path": "inventory/src/backoff.ts", "line": 2, "body": "Why 1_000?" }),
         )];

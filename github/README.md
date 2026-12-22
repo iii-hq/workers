@@ -137,7 +137,7 @@ observe them. Each handler returns the event it is called with.
 **`github::on-called`.** The worker calls it after every `github::*` function
 runs, only while something observes it; the reads of the [native
 UI](#the-reads-behind-the-native-ui) are left out, since a screen asks for
-them again and again. The event carries the call that ran
+them again and again, and so is `github::info`. The event carries the call that ran
 and a short, bounded result summary; the console's GitHub page observes it for
 its activity feed and live git graph. `wrote` tells what can have changed
 something on GitHub from what only reads, also for a command of
@@ -237,6 +237,7 @@ active.
 ```yaml
 gh_executable: ""            # path to gh; empty = `gh` on PATH
 token: "${GH_TOKEN}"         # secret://NAME, env://NAME, ${VAR} or the token; empty = ambient `gh auth login`
+allowed_hosts: []            # other hosts a call may name; empty = "owner/name" only
 default_timeout_ms: 30000    # per-call timeout when timeout_ms is omitted
 max_timeout_ms: 120000       # upper clamp for any per-call timeout_ms
 max_output_bytes: 1048576    # per-stream capture cap (flags *_truncated)
@@ -246,6 +247,33 @@ media:                       # the disk cache of github::pr::artifact-media
 ```
 
 Other keys (and their defaults) live in [`src/config.rs`](src/config.rs).
+
+### Which server a call reaches
+
+gh calls whatever host a repository names (`HOST/OWNER/REPO`, or a whole
+address), with the names in the path and with `GH_ENTERPRISE_TOKEN` when it is
+set. An agent that something it read talked into such a call would hand data
+to a stranger's server. So `repo` is `owner/name` in every function that takes
+one, and the call goes to the host gh itself uses: github.com, or `GH_HOST` of
+the worker's environment.
+
+To name another host in a call (`ghe.example.com/owner/name`), list it in
+`allowed_hosts` of the worker's entry (`github`) in the configuration worker:
+`configuration::set` writes it, and replaces the whole entry, so read it first
+with `configuration::get` and `raw: true` (without that, a `${GH_TOKEN}` in it
+comes back as the token itself). The ADE's form keeps the list and does not
+show it. Only that host is taken: no pattern, no subdomain, no other port
+(what goes through `gh api`, as the reads of the native UI,
+`github::pr::attention` and `github::pr::reply`, needs a host without one). gh
+sends `GH_ENTERPRISE_TOKEN` to every host listed. The next call follows a
+change. Everything else is refused before gh starts, with an error that names
+the setting and does not repeat the value.
+
+`github::info` answers `repo_boundary: true` when the worker holds to this; an
+older worker has no such function and passes any host on.
+
+`github::exec` and `github::api` are outside it: they run what they are given,
+so they can reach any host. That is one reason they wait for an approval.
 
 ### The token
 

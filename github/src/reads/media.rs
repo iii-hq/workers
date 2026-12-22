@@ -32,6 +32,7 @@ use super::gh::{Repo, failure};
 use super::who;
 use crate::config::Config;
 use crate::gh::GhError;
+use crate::repo;
 
 pub const MEDIA_ID: &str = "github::pr::artifact-media";
 pub const MEDIA_DESC: &str = "Read-only. Part of a file a pull request or an issue shows, as `{ data, size, mime }` with `data` in base64: a picture or a video attached on GitHub (`url`), or an artifact that is an HTML page (`artifact`). Only GitHub's own hosts are read. Ask for it part by part with `offset` and `length`.";
@@ -72,7 +73,7 @@ const STORES: [&str; 3] = [
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MediaRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request or issue it is shown in.
     pub number: u64,
     /// Address of a picture or a video, as github::pr::artifact gives it in
@@ -822,7 +823,7 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
 }
 
 pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let offset = r.offset.unwrap_or(0);
     let length = r.length.unwrap_or(PART).clamp(1, PART);
     match (&r.url, r.artifact) {

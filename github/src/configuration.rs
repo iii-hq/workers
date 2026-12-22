@@ -94,7 +94,14 @@ async fn try_get_value(iii: &IIIClient) -> Result<Option<Value>, String> {
     }
 }
 
+/// The cell the worker starts with.
+pub fn config_cell(cfg: Config) -> ConfigCell {
+    crate::repo::allow_hosts(&cfg.allowed_hosts);
+    Arc::new(RwLock::new(Arc::new(cfg)))
+}
+
 pub async fn apply_config(cell: &ConfigCell, cfg: Config) {
+    crate::repo::allow_hosts(&cfg.allowed_hosts);
     *cell.write().await = Arc::new(cfg);
 }
 

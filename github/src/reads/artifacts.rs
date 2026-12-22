@@ -18,6 +18,7 @@ use super::kept::Kept;
 use super::media::{self, Media};
 use super::who::answered;
 use crate::config::Config;
+use crate::repo;
 
 pub const ARTIFACTS_ID: &str = "github::pr::artifacts";
 pub const ARTIFACTS_DESC: &str = "Read-only. The artifacts of a pull request (its Artifacts tab on GitHub: reports with pictures and videos, or HTML pages), the last updated first, each with the commit it was made for and how many commits came after. `available: false` says why there is no such tab.";
@@ -33,7 +34,7 @@ const COMMITS: usize = 100;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ArtifactsRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
     /// Read GitHub again instead of answering what was read in the last 20
@@ -97,7 +98,7 @@ pub enum ArtifactKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ArtifactRequest {
     /// Target repository, "owner/name".
-    pub repo: String,
+    pub repo: repo::Repo,
     /// Pull request number.
     pub number: u64,
     /// The artifact's number, as github::pr::artifacts gives it.
@@ -290,7 +291,7 @@ pub(crate) async fn artifacts(
     cfg: &Config,
     r: &ArtifactsRequest,
 ) -> Result<ArtifactsResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let host = repo.host.as_deref();
     let of = json!([repo.full(), r.number]);
     let got = answered(&LISTS, cfg, host, &of, r.fresh == Some(true), || async {
@@ -421,7 +422,7 @@ pub(crate) async fn whole(
 }
 
 pub(crate) async fn artifact(cfg: &Config, r: &ArtifactRequest) -> Result<ArtifactResponse, Error> {
-    let repo = Repo::parse(&r.repo)?;
+    let repo = Repo::from(&r.repo);
     let got = whole(cfg, &repo, r.number, r.artifact, r.fresh == Some(true)).await?;
     let whole = &got.value;
     let (version, name, body) = whole.version(r.version).ok_or_else(|| {
