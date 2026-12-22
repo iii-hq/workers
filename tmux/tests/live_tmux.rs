@@ -91,6 +91,7 @@ fn world() -> World {
             collector: collector.clone(),
             monitor,
             transcripts: Default::default(),
+            projects: Default::default(),
         },
         collector,
     }

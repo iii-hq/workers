@@ -5,6 +5,7 @@ use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
+use tmux::accounts::project::Projects;
 use tmux::collector::{Collector, ConsoleClients};
 use tmux::config::WorkerConfig;
 use tmux::events::{self, Monitor};
@@ -149,6 +150,7 @@ async fn main() -> Result<()> {
             collector: collector.clone(),
             monitor: monitor.clone(),
             transcripts: Default::default(),
+            projects: Projects::of((*iii).clone()),
         }),
     );
     terminal::register(&iii, terminals.clone());

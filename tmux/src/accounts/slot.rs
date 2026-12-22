@@ -576,7 +576,7 @@ pub fn swap(
 ) -> Result<(), SwapError> {
     if from == to {
         return Err(SwapError::Failed(
-            "It is the global account already.".into(),
+            "It is the default account already.".into(),
         ));
     }
     // One swap at a time across processes too.

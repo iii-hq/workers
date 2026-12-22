@@ -593,7 +593,12 @@ impl Collector {
         let move_errors = self.accounts.move_errors(&alive);
         let mut out = HashMap::new();
         for pane in &raw.panes {
-            let marks = Marks::from_raw(&pane.claude_mark, pane.skip_mark, &pane.pending_mark);
+            let marks = Marks::from_raw(
+                &pane.claude_mark,
+                &pane.from_mark,
+                pane.skip_mark,
+                &pane.pending_mark,
+            );
             let agent = statuses.get(&pane.id);
             let claude = match agent {
                 Some(agent) if agent.id == "claude" => Some(ClaudeProc {
@@ -1057,6 +1062,7 @@ mod tests {
                     height: 24,
                     dead: false,
                     claude_mark: String::new(),
+                    from_mark: String::new(),
                     skip_mark: false,
                     pending_mark: String::new(),
                     title: "✳ x".into(),
@@ -1074,6 +1080,7 @@ mod tests {
                     height: 24,
                     dead: false,
                     claude_mark: String::new(),
+                    from_mark: String::new(),
                     skip_mark: false,
                     pending_mark: String::new(),
                     title: "".into(),

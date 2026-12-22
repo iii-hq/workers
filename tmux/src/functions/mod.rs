@@ -15,6 +15,7 @@ use iii_sdk::IIIClient;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::accounts::project::Projects;
 use crate::collector::Collector;
 use crate::events::Monitor;
 use crate::model::{PortsSnapshot, SessionsSnapshot, TmuxInfo};
@@ -27,6 +28,8 @@ pub struct Ctx {
     pub monitor: Arc<Monitor>,
     /// The sub-agent transcripts viewers follow.
     pub transcripts: Arc<Mutex<Transcripts>>,
+    /// The accounts projects pin, as the harness says them.
+    pub projects: Projects,
 }
 
 impl Ctx {

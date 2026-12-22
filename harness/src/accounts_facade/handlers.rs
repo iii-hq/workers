@@ -486,7 +486,7 @@ pub(super) async fn remove(
     let answer = if request.delete_files.unwrap_or(false) {
         // A turn that starts there meanwhile is refused.
         let reserved = reserved(deps, account).await?;
-        remove_with_files(deps, account, reserved).await
+        remove_with_files(deps, account, reserved, false).await
     } else {
         let payload = json!({ "account": account, "delete_files": false });
         calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await
@@ -503,13 +503,19 @@ pub(super) async fn remove(
 /// Have tmux delete `account` with its folder, and hold it until tmux is
 /// through: tmux goes on when its answer is lost, and this does when its own
 /// caller goes away.
+/// With `only_if_signed_out`, tmux keeps an account that holds a sign-in,
+/// or may (W2 on; an older tmux ignores it).
 pub(super) async fn remove_with_files(
     deps: &Deps,
     account: &str,
     reserved: Reserved,
+    only_if_signed_out: bool,
 ) -> Result<Value, CallError> {
     let deps = deps.clone();
-    let payload = json!({ "account": account, "delete_files": true });
+    let mut payload = json!({ "account": account, "delete_files": true });
+    if only_if_signed_out {
+        payload["only_if_signed_out"] = json!(true);
+    }
     let removal = tokio::spawn(async move {
         let answer = calls::call(&deps.iii, tmux::REMOVE_ID, payload, SWITCH_MS).await;
         match &answer {

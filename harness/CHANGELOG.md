@@ -19,6 +19,24 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
+  `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, unless tmux's schema
+  says it takes only `code` (read once until tmux's functions change); with no schema to read,
+  `code` goes only after tmux turned `secret_code` down for its shape. A sign-in is told on the account tmux says it landed on
+  (`landed_on`) before what the switches since tell, and one tmux signed in but can't place
+  (`failed` with `unreadable`) is `done` with no `result` and the problem `unreadable`: never
+  failed, its account never removed, also when a cancel finds it so. While tmux's list can't
+  be read after a `failed` code, it stays `checking`. Without tmux's account to read after a
+  sign-in, `result.default` is whether the account it landed on was the default.
+- An account made for a sign-in is removed with `only_if_signed_out`: one tmux says is signed in
+  stays, the person's; one it can't tell yet (`signing_in`, `unreadable`) is tried again later.
+  A tmux whose schema doesn't take it has none removed: the account stays, signed out.
+- `pin` of a window to `null` sends `over_project: false`: the window goes back to its folder's
+  project's account (to an older tmux, which would move it to the default one, it answers
+  `not_supported` and changes nothing), and the answer says
+  `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
+  only their project pins.
+
 ### Added
 
 - The local control plane's provider (`harness::activities::*`, provider `harness`, kind

@@ -1974,8 +1974,11 @@ the sign-in's `version` is above the one given, or when `wait_ms` (at most
 waits) or `rejected` / `expired` (`retry: "new_link"`: start again with the
 same `account`). An ended sign-in is kept a minute, then `gone`. The field is
 `secret_value` because iii's traces keep a call's payload and mask a field by
-its name; the call it makes to tmux (`tmux::accounts::login_code`) is still
-recorded there, as `code`. A sign-in asked about before its `start` answered
+its name; the call it makes to tmux (`tmux::accounts::login_code`) sends it as
+`secret_code`, masked too, unless tmux's schema says it takes only `code`
+(read once until tmux's functions change); then as `code`, kept in the clear.
+When the schema can't be read, `secret_code` goes first, and `code` only to a
+tmux that turns that down for its shape. A sign-in asked about before its `start` answered
 is told with `version: 0`.
 
 The rest of this section, and **Removing**, is how Claude Code's go; the other
@@ -1994,7 +1997,8 @@ ends `cancelled`, and the account works either way. A sign-in given up is
 never made the default account.
 
 A sign-in on `~/.claude` as another account lands on that account, which
-becomes the default: `result.account` names it. `result.default` is whether
+becomes the default: `result.account` names it, as tmux says
+(`landed_on`), or, from an older tmux, as the switches since it began tell. `result.default` is whether
 that account is the default one now, as tmux says, or said last when it can't
 be asked: a client that sent `make_default` compares the two. When tmux
 refused the switch, or somebody chose another account while the default one
@@ -2004,8 +2008,11 @@ way to try again. A switch that waits has none: `switch.pending` in `list`
 shows it. When nothing tells which
 account it landed on (the default changed again meanwhile, or the account
 became the default before tmux placed the sign-in, or tmux's accounts can't be
-read), it is `done` with no `result`, a `problem` with the code `unreadable`,
-and no switch of the default account. One finished in the browser of
+read, or tmux signed somebody in and can't tell as whom: `failed` with
+`unreadable`), it is `done` with no `result`, a `problem` with the code
+`unreadable`, and no switch of the default account. A code tmux answers
+`failed` while its list can't be read leaves the sign-in `checking` until the
+list tells which it was. One finished in the browser of
 the engine's computer is completed (`make_default` included) within 15 s when
 no client asks.
 
@@ -2014,8 +2021,11 @@ cancel, once its Claude Code is gone, and after that minute for any other end
 without `done`, unless another sign-in of it started. **An account that holds
 a sign-in is never removed by itself**, the person's own cancel included: it
 stays, signed in, for the person to use or remove. So the facade reads tmux's
-list last, right before it removes one, and keeps what tmux doesn't answer
-about or can't read. It tries again after 2 s, 15 s and 60 s (tmux also
+list last, right before it removes one, keeps what tmux doesn't answer
+about or can't read, and asks tmux to keep it too when it holds a sign-in or
+may (`only_if_signed_out`): one tmux says is signed in stays, the person's.
+Only a tmux whose schema takes `only_if_signed_out` has one removed: with an
+older one the account stays, signed out, for the person to remove. It tries again after 2 s, 15 s and 60 s (tmux also
 refuses while Claude Code runs there), then leaves a signed-out account the
 person can remove. When tmux does not answer the request for a new account,
 or not readably, `start` fails and says that the account may be there all the
@@ -2103,7 +2113,12 @@ or "Switch now" again, starts it there).
 
 **Pins.** `target` is one of `{ conversation }`, `{ project }` and
 `{ window }` (a tmux pane id). `account` is an id, `"global"` (follow the
-default account, even in a pinned project) or `null` (no pin: inherit). A pin
+default account, even in a pinned project) or `null` (no pin: inherit). A
+window that inherits runs on its folder's project's account, or the default
+one: its `effective.source` is `project`, with `project_id`, when tmux says
+its project pins it. An older tmux, which can't give a window back to its
+project, gets no such call: `not_supported`, and nothing changes. `pins`
+leaves out the windows only their project pins. A pin
 is written where it is read today: the conversation's
 `metadata.claude_account`, the project's `account`, tmux's pane. The other
 families' are an entry of `accounts` by family id, in the conversation's
