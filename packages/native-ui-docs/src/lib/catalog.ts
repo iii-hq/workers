@@ -170,6 +170,7 @@ export const SINCE: Readonly<Record<string, number>> = {
   'Markdown.images': 6,
   'Markdown.onOpen': 6,
   'ListRow.subtitleTone': 6,
+  'CodeView.numbers': 6,
   'DataGrid.checked': 6,
   'DataGrid.onCheck': 6,
   'Diff.role': 6,

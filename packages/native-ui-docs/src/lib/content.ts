@@ -198,7 +198,7 @@ const recording = await iii.mic.start({
 const { reason, seconds } = await recording.done // resolves however it ended, once the worker has all of it
 \`\`\`
 
-- The app itself asks the person before the worker's first recording in an environment, and remembers a yes.
+- The app itself asks the person before the worker's first recording in an environment, and remembers a yes. The question ends an \`onHold\` with \`cancel\`: they hold the button again to talk.
 - It works within 5 s of something the person did in the app, and rejects with \`denied\` (they or the system said no; the next one asks again), \`busy\` (a recording runs already), \`forbidden\` or \`unsupported\`.
 - \`seconds\` is at most ${catalog.limits.micSecondsMax} (${catalog.limits.micSecondsDefault} by default). \`recording.stop()\` ends it; so do the app's own Stop, leaving the page, a call. \`reason\` is \`stopped\`, \`limit\`, \`left\`, \`interrupted\` or \`failed\`.
 - Without \`to\`, the app keeps the sound for up to 10 s until \`recording.sendTo(to)\` says where it goes: record at once, open the worker's session meanwhile.

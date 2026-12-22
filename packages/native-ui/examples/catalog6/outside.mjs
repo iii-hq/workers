@@ -55,6 +55,22 @@ function bound(request, { address, port }) {
   return answer
 }
 
+/** Opens `http` and a UDP socket on the same port. A port free for the one may be taken for the other: with 0, another is tried. */
+async function bothOn(http, host, port, tries = 20) {
+  await new Promise((done, failed) => http.once('error', failed).listen(port, host, done))
+  const bind = http.address().port
+  const stun = createSocket('udp4')
+  try {
+    await new Promise((done, failed) => stun.once('error', failed).bind(bind, host, done))
+    return { stun, bind }
+  } catch (err) {
+    stun.close()
+    await new Promise((done) => http.close(done))
+    if (port !== 0 || tries === 1) throw err
+    return bothOn(http, host, port, tries - 1)
+  }
+}
+
 /**
  * Serves HTTP, WebSocket and STUN on one port. `came` has every visit in
  * order: `connection` for one that opens, then `GET /fetch`, `stun`.
@@ -85,14 +101,11 @@ export async function serveOutside({ host = '127.0.0.1', port = 0, visit = () =>
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
     )
   })
-  await new Promise((done, failed) => http.once('error', failed).listen(port, host, done))
-  const bind = http.address().port
-  const stun = createSocket('udp4')
+  const { stun, bind } = await bothOn(http, host, port)
   stun.on('message', (request, from) => {
     see('stun')
     if (request.length >= 20 && request.readUInt16BE(0) === 1) stun.send(bound(request, from), from.port, from.address)
   })
-  await new Promise((done, failed) => stun.once('error', failed).bind(bind, host, done))
   const close = async () => {
     for (const socket of open) socket.destroy()
     await Promise.all([new Promise((done) => http.close(done)), new Promise((done) => stun.close(done))])

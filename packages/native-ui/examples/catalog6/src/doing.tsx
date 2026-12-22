@@ -1,9 +1,10 @@
-/** The pages of what the person does: snap, words, marked rows, bars ahead, hold, keys, the Chat, the microphone. */
+/** The pages of what the person does: snap, words, a patch, marked rows, bars ahead, hold, keys, the Chat, the microphone. */
 import {
   Button,
   Card,
   Chart,
   Chip,
+  CodeView,
   Column,
   createList,
   createMemo,
@@ -179,6 +180,80 @@ export function WordsPage() {
           before={Array.from({ length: 160 }, (_, i) => `word${i}`).join(' ')}
           after={Array.from({ length: 160 }, (_, i) => (i % 23 === 7 ? 'another' : `word${i}`)).join(' ')}
         />
+      </Section>
+    </Sheet>
+  )
+}
+
+// ── CodeView, numbers ───────────────────────────────────────────────────────
+
+const PATCH = `@@ -12,7 +12,8 @@ export function total(lines: Line[]) {
+   let sum = 0
+   const seen = new Set<string>()
+   for (const line of lines) {
+-    if (line.coupon) sum -= line.coupon.value
++    if (line.coupon && !seen.has(line.coupon.id)) sum -= line.coupon.value
++    if (line.coupon) seen.add(line.coupon.id)
+     sum += line.price * line.count
+   }
+   return sum
+@@ -1038,5 +1039,5 @@ export function receipt(order: Order) {
+   const rows = order.lines.map(row)
+   rows.push(line('Coupon', order.coupon))
+-  rows.push(line('Total', order.total))
++  rows.push(line('Total', total(order.lines)))
+   return rows.join('\\n')
+ }`
+
+/** Each line's number in its own file: the old one's for what went, the new one's for the rest, none for a hunk's title. */
+function ownLines(patch: string): (number | null)[] {
+  let before = 0
+  let after = 0
+  return patch.split('\n').map((line) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
+    if (hunk) {
+      before = Number(hunk[1])
+      after = Number(hunk[2])
+      return null
+    }
+    if (line.startsWith('-')) return before++
+    if (!line.startsWith('+')) before++
+    return after++
+  })
+}
+
+export function PatchPage() {
+  const own = ownLines(PATCH)
+  const [last, setLast] = createSignal('none')
+  return (
+    <Sheet title="CodeView, a patch" tag="pt" last={last()}>
+      <Section title="THE FILE'S OWN LINES, THE SECOND HUNK'S TITLE MARKED">
+        <CodeView
+          testTag="pt-own"
+          language="diff"
+          lineNumbers
+          numbers={own}
+          highlight={[11]}
+          selectable
+          onSelect={(line) => setLast(`${line} shows ${own[line - 1] ?? 'nothing'}`)}
+        >
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="WRAPPED">
+        <CodeView testTag="pt-wrap" language="diff" lineNumbers numbers={own} wrap>
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="NUMBERS FOR THE FIRST HUNK ONLY">
+        <CodeView testTag="pt-short" language="diff" lineNumbers numbers={own.slice(0, 10)}>
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="COUNTED, AS BEFORE">
+        <CodeView testTag="pt-counted" language="diff" lineNumbers startLine={98}>
+          {PATCH}
+        </CodeView>
       </Section>
     </Sheet>
   )
