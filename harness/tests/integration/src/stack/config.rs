@@ -71,7 +71,10 @@ pub fn render_seed(worker: &str, layout: &RunLayout) -> Option<Value> {
                 }
             }
         })),
+        // The skill of a worker that connects comes from the network: it can land
+        // between two sessions that have to share one prompt.
         "iii-directory" => Some(json!({
+            "auto_download": false,
             "skills_folder": layout.skills_dir().to_string_lossy(),
             "agents_folder": layout.agents_dir().to_string_lossy(),
             "agents_skills_folder": layout.root.join(".agents/skills").to_string_lossy(),
