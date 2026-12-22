@@ -510,8 +510,15 @@ Each proxy after the first needs three names of its own:
 Compose sets the first two from the container's key, so there only the
 instance name is left to set. Leave the proxy that the `mesh` worker manages
 without an instance name: mesh calls `rbac-proxy::on-config-change` by that
-id. A proxy with one registers its functions under `rbac-proxy::<name>::`,
-and its observers target those ids:
+id. Its configuration entry must also be the one mesh prefers (`rbac-proxy`
+beside a mesh entry named `mesh`, `<namespace>-rbac-proxy` beside
+`<namespace>-mesh`): with several entries and none of that name, mesh picks
+none, and its gateway goes inactive and closes its sessions.
+
+A proxy with an instance name registers its functions under
+`rbac-proxy::<name>::`, and its observers target those ids. Where other
+instructions check a proxy with `rbac-proxy::status`, use the status function
+of the proxy your clients connect to. The ids:
 
 | Without an instance name | With `--instance clients` |
 |---|---|

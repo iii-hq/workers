@@ -283,6 +283,8 @@ async fn boot_env(rbac: &str, seed: &str, engine_env: &[(&str, &str)]) -> Option
         .env_remove("III_URL")
         // The reload probe sets the entry under the built-in id.
         .env_remove("III_CONFIG_NAME")
+        // The probes call the functions by their ids without an instance name.
+        .env_remove("RBAC_PROXY_INSTANCE")
         .env("HOME", &dir)
         .stdout(proxy_log.try_clone().expect("clone proxy log"))
         .stderr(proxy_log)
