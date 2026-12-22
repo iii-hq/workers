@@ -12,7 +12,9 @@ use crate::error::MemoryError;
 use crate::events::ItemEvent;
 use crate::journal::{By, Cause, Kind};
 use crate::store::{Bank, Change};
-use crate::types::{Confidence, Memory, Provenance, fingerprint, now_ms, stated_now_ms};
+use crate::types::{
+    Confidence, Memory, Provenance, TRANSIENT_TAG, fingerprint, now_ms, stated_now_ms,
+};
 
 /// Normalized entity handles: trimmed, lowercased, empty dropped, capped at
 /// eight plus `user`, which the cap never drops (extraction writes eight
@@ -559,6 +561,11 @@ pub struct UpdateRequest {
     /// forgotten one is told again. Refused from inside a turn.
     #[serde(default)]
     pub again: bool,
+    /// True: told for a week from now, then no more (the `transient` tag,
+    /// stated now). False: told until a person says otherwise, unless its
+    /// text names a ticket, a pull request or a commit, which ends with it.
+    #[serde(default)]
+    pub week: Option<bool>,
     /// Optional snapshot of the memory as the caller read it (a full record
     /// or a revision-bound projection): the write is refused when the memory
     /// changed since.
@@ -674,6 +681,14 @@ async fn update_once(
             refuse_label(&tags, crate::learned::DEMOTED_TAG, "tag")?;
         }
         memory.tags = tags;
+    }
+    if let Some(week) = req.week {
+        memory.tags.retain(|t| t != TRANSIENT_TAG);
+        if week {
+            memory.tags.insert(0, TRANSIENT_TAG.into());
+            memory.tags.truncate(8);
+            memory.stated_at = Some(stated_now_ms());
+        }
     }
     if let Some(pinned) = req.pinned {
         memory.pinned = pinned;
@@ -841,6 +856,7 @@ pub async fn pin(deps: &Deps, req: PinRequest) -> Result<MemoryResponse, MemoryE
             tags: None,
             pinned: Some(req.pinned),
             again: false,
+            week: None,
             expected_memory: None,
             reason: None,
         },
@@ -1451,6 +1467,21 @@ mod tests {
             .map(|(id, at)| (id.clone(), at + week))
             .collect();
         assert_eq!(until, expected);
+        // Set by a person, the week starts then, and ends when they say so.
+        let old = save_to(&deps, "shop", "Mira is at the fair.", "x").await;
+        let set = async |week: bool| {
+            let req = json!({ "bank": "shop", "id": old.id, "week": week, "pinned": false });
+            update(&deps, serde_json::from_value(req).unwrap())
+                .await
+                .unwrap()
+                .memory
+        };
+        let on = set(true).await;
+        assert_eq!(on.corroboration, 0, "not said again");
+        assert!(on.last_stated() > old.last_stated());
+        assert_eq!(on.told_until(), Some(on.last_stated() + week));
+        let off = set(false).await;
+        assert_eq!((off.told_until(), off.tags.len()), (None, 0));
         // A turn never gets the titles of other conversations.
         let from_a_turn = crate::scope::in_turn("s", "t", list_of(json!({ "titles": true }))).await;
         assert!(from_a_turn.titles.is_none());
@@ -1734,6 +1765,7 @@ mod tests {
             tags: None,
             pinned: None,
             again: false,
+            week: None,
             expected_memory: None,
             reason: None,
         }
