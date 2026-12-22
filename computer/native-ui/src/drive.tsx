@@ -47,7 +47,10 @@ export interface Wheel {
   /** `0:42. No agent can click` */
   said: Accessor<string>
   time: Accessor<string>
+  /** Gives back what this page has; of somebody else's there is nothing to give. */
   back: () => Promise<void>
+  /** What the button that ends it says. */
+  end: Accessor<string>
 }
 
 /** How many pages have the wheel of a session on them: only the screen lies over the page it was opened from. */
@@ -70,9 +73,13 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     return !!s && iHold(s)
   })
   const id = createMemo(() => of()?.session ?? '')
+  /** The session this page asked for: its answer may still be on the way when the person leaves. */
+  let asked = ''
   const ask = () => {
     const s = untrack(of)
-    if (s) void takeWheel(s)
+    if (!s) return
+    asked = s.session
+    void takeWheel(s)
   }
   // Somebody else has it now: this page stops asking, or the two would take it from each other for ever.
   createEffect((had: boolean) => {
@@ -97,7 +104,7 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
       wheels.set(s.session, left)
       // By its id: what the page looks at may be another one by now.
       const theirs = untrack(() => session(s.session))
-      if (!left && theirs && iHold(theirs)) void giveBack(theirs)
+      if (!left && theirs && (iHold(theirs) || (asked === s.session && !holds(theirs)))) void giveBack(theirs)
     })
   })
   const time = () => running(now() - (of()?.hold?.since ?? now()))
@@ -110,10 +117,11 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     said: () => `${time()}. ${iii.env.online ? 'No agent can click' : 'Not connected'}`,
     back: async () => {
       const s = untrack(of)
-      if (!s) return
+      if (!s || !untrack(mine)) return
       await giveBack(s)
       iii.ui.toast('Given back. It finds the screen as you left it.')
     },
+    end: () => (lost() ? 'Leave' : 'Give it back'),
   }
 }
 

@@ -163,8 +163,15 @@ describe('somebody else has the wheel', () => {
     await host.tick(30_000)
     expect(holds()).toHaveLength(asked)
     expect(host.prop('lost-text', 'text')).toBe('Somebody else has the wheel')
+    expect(host.prop('how', 'text')).toBe('Only watching, nothing is sent')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('lost-text', 'text')).toBe('Nobody has the wheel now')
+    // There is nothing of theirs to give back, and nothing says that it was.
+    expect(host.prop('give-back', 'text')).toBe('Leave')
+    const said = host.toasts.length
+    await host.press('give-back')
+    await host.tick(100)
+    expect([holds().length, host.toasts.length]).toEqual([asked, said])
   })
 })
 

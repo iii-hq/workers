@@ -136,7 +136,7 @@ function Wheel(props: { of: Session }) {
         })
       }
     >
-      Give it back
+      {wheel.end()}
     </Button>
   )
   return (

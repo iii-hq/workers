@@ -231,7 +231,7 @@ function Middle(props: { of: Session; driving: boolean; over?: number; onDrive: 
                 })
               }
             >
-              Give it back
+              {wheel.end()}
             </Button>
           }
         >

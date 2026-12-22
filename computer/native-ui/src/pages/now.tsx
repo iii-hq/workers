@@ -37,7 +37,11 @@ const BARS = 56
 const COUNTS = ['', 'One computer needs you', 'Two computers need you', 'Three computers need you']
 
 export function NowPage() {
-  const waiting = createMemo(() => wall().filter(needsYou))
+  /** A question first: nothing goes on until it is answered. */
+  const waiting = createMemo(() => {
+    const all = wall().filter(needsYou)
+    return [...all.filter(asks), ...all.filter((s) => !asks(s))]
+  })
   const title = () => COUNTS[waiting().length] || `${waiting().length} computers need you`
   return (
     <Page

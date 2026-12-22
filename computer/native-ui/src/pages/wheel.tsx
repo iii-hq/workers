@@ -89,7 +89,7 @@ function AtTheWheel(props: { of: Session; over: number }) {
               })
             }
           >
-            Give it back
+            {wheel.end()}
           </Button>
         </Column>
       }
@@ -98,7 +98,11 @@ function AtTheWheel(props: { of: Session; over: number }) {
         <Driven of={props.of} mine={wheel.mine()} view={view} weight={1} />
         <Row gap={8} padding={[4, 16]} align="center">
           <Text role="small" tone="muted" weight={1} testTag="how">
-            {view.near() ? 'A tap clicks. A drag moves the picture.' : 'A tap clicks. A drag scrolls.'}
+            {wheel.lost()
+              ? 'Only watching, nothing is sent'
+              : view.near()
+                ? 'A tap clicks. A drag moves the picture.'
+                : 'A tap clicks. A drag scrolls.'}
           </Text>
           <Button testTag="near" kind="ghost" small onPress={() => view.toggle()}>
             {view.near() ? 'Whole screen' : 'Larger'}
