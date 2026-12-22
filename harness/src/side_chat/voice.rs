@@ -81,10 +81,11 @@ pub fn adopt(running: &mut TurnOptions, incoming: &TurnOptions) -> bool {
 /// The turn takes these messages out of its queue: whether one of them was
 /// said aloud.
 pub fn mark_delivered(options: &mut TurnOptions, rows: &[QueuedMessage]) -> bool {
-    let spoken = rows
+    let Some((row, voice)) = rows
         .iter()
-        .filter_map(|row| Some((row, row.voice.as_ref()?)));
-    let Some((row, voice)) = spoken.last() else {
+        .rev()
+        .find_map(|row| Some((row, row.voice.as_ref()?)))
+    else {
         return false;
     };
     mark(options, voice, Some(&row.entry_id));

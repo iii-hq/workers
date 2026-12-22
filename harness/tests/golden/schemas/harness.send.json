@@ -334,6 +334,10 @@
               "string",
               "null"
             ]
+          },
+          "returnable": {
+            "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
+            "type": "boolean"
           }
         },
         "type": "object"
