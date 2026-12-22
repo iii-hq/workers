@@ -134,7 +134,11 @@ describe('Next step', () => {
     await host.press('step-go')
     expect(called(host, 'sentinel::investigate')).toEqual([{ group_id: 'grp_smtp' }])
     await changed(host, 'smtp')
-    expect(read(host, 'step-go')).toEqual(['Stop'])
+    // Stopping it can't be taken back: that is on its page.
+    expect(read(host, 'step-go')).toEqual(['See how it goes'])
+    await host.press('step-go')
+    expect(called(host, 'sentinel::investigations::cancel')).toEqual([])
+    expect(host.find('problem').props?.title).toBe('SMTP 421 too many connections')
     await host.press('step-next')
     expect(read(host, 'step-go')).toEqual(['See why and fix it'])
   })

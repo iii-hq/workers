@@ -2,9 +2,8 @@
 
 import { iii, type JsonObject } from '@iii-dev/native-ui'
 import type { Cause, Look, Problem, Rule } from './model/api'
-import { clockTime } from './model/time'
 import { codeOfError, ruleSaid, why } from './model/words'
-import { clock, FN, forget, load, once, remember, settled, toast, wrote } from './store'
+import { FN, forget, load, once, remember, settled, toast, wrote } from './store'
 
 /** Calls a write; a failure is a toast that begins with `Couldn’t` and `what`, unless it is `expected`. */
 async function act(
@@ -94,17 +93,6 @@ export async function stopLooking(look: Look): Promise<boolean> {
   // The answer is how it ended: it may have been done before this came.
   if (it && it.status !== 'cancelled') toast('It had ended already')
   return it !== null
-}
-
-/** From a widget, where its name may be cut and one touch is easy: what is stopped is said whole first. */
-export async function stopFromHome(p: Problem, look: Look): Promise<void> {
-  const sure = await iii.ui.confirm({
-    title: 'Stop the agent?',
-    message: `It has been looking into “${p.title}” in ${p.worker} since ${clockTime(clock(), look.startedAt).slice(0, 5)}. What it has not written down yet is lost.`,
-    confirm: 'Stop it',
-    destructive: true,
-  })
-  if (sure) await stopLooking(look)
 }
 
 /** What the worker answers when there was nothing to do: somebody had done the same. */

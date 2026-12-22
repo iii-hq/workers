@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { HOUR, MINUTE, SECOND } from '../src/model/time'
-import { look, NOW } from './data'
+import { NOW } from './data'
 import { called, changed, read, type World, world } from './fake'
 import { home, on, shown, tagged, WIDE } from './kit'
 
@@ -196,23 +196,6 @@ describe('a press', () => {
     await host.tick(500)
     expect(shown(host, 'need:grp_wh')).toBe(false)
     expect(shown(host, 'done:grp_wh')).toBe(true)
-  })
-
-  it('that stops an agent from Home says of what first, whole', async () => {
-    for (const yes of [false, true]) {
-      const w = two()
-      w.groups.smtp.row.status = 'investigating'
-      w.groups.wh.row.status = 'resolved'
-      w.looks.unshift(look('smtp', { status: 'running', created_ms: NOW - 38_000, finished_ms: undefined }))
-      const host = await home('step', 'M', {}, w, { ui: { confirm: () => yes } })
-      await host.press('step-go')
-      expect(host.dialogs.at(-1)).toMatchObject({
-        title: 'Stop the agent?',
-        message:
-          'It has been looking into “SMTP 421 too many connections” in mailer since 14:25. What it has not written down yet is lost.',
-      })
-      expect(called(host, 'sentinel::investigations::cancel')).toHaveLength(yes ? 1 : 0)
-    }
   })
 })
 

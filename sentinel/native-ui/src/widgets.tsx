@@ -32,7 +32,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
-import { close, findOutFromHome, openProblem, silence, stopFromHome, undo } from './actions'
+import { close, findOutFromHome, openProblem, silence, undo } from './actions'
 import { type Details, type Problem, readDetails } from './model/api'
 import { heatOf, hoursOf } from './model/hours'
 import { LANES, laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
@@ -576,12 +576,13 @@ function StepView() {
     if (c.found) return files?.hasFix ? 'The cause is found, with a fix.' : 'The cause is found.'
     return `${problemHero(c, clock(), now()).title}. ${lookedText(c)}.`
   }
-  const act = async (c: Card) => {
-    if (c.found && !isLooking(c)) return openProblem(c.problem.id)
+  // An agent is stopped on its page: that can't be taken back, a name may be cut here, and Home shows no dialog.
+  const opens = (c: Card) => isLooking(c) || c.found
+  const act = (c: Card) => {
+    if (opens(c)) return openProblem(c.problem.id)
     // It stays on this one while the agent looks.
     setPicked(c.problem.id)
-    if (!isLooking(c)) await findOutFromHome(c.problem)
-    else if (c.look) await stopFromHome(c.problem, c.look)
+    void findOutFromHome(c.problem)
   }
   return (
     <Widget
@@ -607,15 +608,11 @@ function StepView() {
                   kind={isLooking(c()) ? 'outline' : 'primary'}
                   weight={1}
                   loading={busy()}
-                  enabled={
-                    steady() &&
-                    ((c().found && !isLooking(c())) ||
-                      (iii.env.online && (!isLooking(c()) || c().look?.status === 'running')))
-                  }
-                  onPress={() => void act(c())}
+                  enabled={steady() && (opens(c()) || iii.env.online)}
+                  onPress={() => act(c())}
                 >
                   {isLooking(c())
-                    ? 'Stop'
+                    ? 'See how it goes'
                     : c().found
                       ? c().problem.brief?.hasFix
                         ? 'See why and fix it'
