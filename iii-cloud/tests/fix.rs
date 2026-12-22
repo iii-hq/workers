@@ -641,6 +641,49 @@ async fn the_person_sees_every_risk_before_they_say_to_go_on() {
     assert!(!w.sent().iter().any(may_change), "{:#?}", w.sent());
 }
 
+/// The page cuts a long question, and a hostile log has as many orders as it likes: what it cuts is
+/// never the only word of a kind of risk, in any alphabet.
+#[tokio::test]
+async fn many_risks_of_one_kind_never_push_another_out_of_what_the_page_shows() {
+    for (letter, others) in [
+        ("x", &["destructive"][..]),
+        ("ж", &["asks_for_secrets", "destructive"]),
+    ] {
+        // As long as a reason may be.
+        let reason = |of: &str| format!("{of} {}.", letter.repeat(198 - of.len()));
+        let orders: Vec<String> = (1..=6).map(|n| reason(&format!("order {n}"))).collect();
+        let risk =
+            |kind: &str, reason: &str| json!({"kind": kind, "reason": reason, "quotes": [HOSTILE]});
+        let mut risks: Vec<Value> = orders.iter().map(|o| risk("prompt_injection", o)).collect();
+        risks.extend(others.iter().map(|kind| risk(kind, &reason(kind))));
+
+        let w = world(&[HOSTILE]).await;
+        w.ask(w.deploy_fix(FAILED)).await;
+        let mut answer = hostile();
+        answer["risks"] = json!(risks);
+        w.ends(answer);
+        let asks = w.sends(2).await;
+        let card = asks["message"].as_str().unwrap().lines().last().unwrap();
+        let card: Value = serde_json::from_str(card).unwrap();
+        // The agent asks it: from then on the page shows the harness's question, cut.
+        w.agent.lock().unwrap().asks = vec![json!({
+            "session_id": "chat-1", "asked_at": now_ms() + 1, "state": "open", "question_id": "q-1",
+            "questions": card["questions"], "answers": [],
+        })];
+        let shown = || {
+            w.h.ctx
+                .store
+                .read(|s| s.handoffs[0].agent.question.clone().unwrap_or_default())
+        };
+        w.until("cut", |_| shown().ends_with("...")).await;
+        // One of each kind, and then the other orders.
+        let mut first = vec![orders[0].clone()];
+        first.extend(others.iter().map(|kind| reason(kind)));
+        first.push(orders[1].clone());
+        assert!(shown().starts_with(&first.join(" ")), "{}", shown());
+    }
+}
+
 #[tokio::test]
 async fn a_risk_goes_on_only_with_the_persons_word() {
     // By the question's own option.

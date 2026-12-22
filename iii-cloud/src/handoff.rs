@@ -2374,7 +2374,12 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         Some(asks) => asks
             .pointer("/entries/0/questions/0/question")
             .and_then(Value::as_str)
-            .map(|q| cut(q.trim(), QUESTION_MAX)),
+            .map(str::trim)
+            .map(|q| {
+                // In characters: a question has the same room in any alphabet.
+                let end = q.char_indices().nth(QUESTION_MAX);
+                cut(q, end.map_or(q.len(), |(at, _)| at))
+            }),
         // No way to ask the harness: the question stays what was stored.
         None => handoff
             .agent

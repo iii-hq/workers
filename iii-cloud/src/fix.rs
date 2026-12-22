@@ -5,6 +5,7 @@
 //! whether the fix goes on or waits for the person. And its worktree refuses a push to a branch an
 //! environment deploys. It ends ready; only the person deploys it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -867,8 +868,9 @@ fn as_object(result: &Value) -> Value {
 }
 
 /// What the agent found. `None` is an answer there is nothing to go by. The person answers once, so
-/// all the risks are one: the first kind in the order of `RISKS`, with every reason and quote. What
-/// does not read as one of the three is still a risk.
+/// all the risks are one: the first kind in the order of `RISKS`, with every reason and quote. One
+/// reason of each kind comes before the rest, because the page cuts a long question. What does not
+/// read as one of the three is still a risk.
 fn found(result: &Value, evidence: &[String]) -> Option<Option<Risk>> {
     let result = as_object(result);
     result["cause"].as_str().filter(|c| !c.trim().is_empty())?;
@@ -883,8 +885,11 @@ fn found(result: &Value, evidence: &[String]) -> Option<Option<Risk>> {
         return Some(None);
     };
     let kind = RISKS[rank(first)].to_string();
+    let mut kinds = HashSet::new();
+    let (one_of_each, more): (Vec<_>, Vec<_>) =
+        risks.into_iter().partition(|risk| kinds.insert(rank(risk)));
     let (mut reasons, mut quotes) = (Vec::new(), Vec::new());
-    for risk in risks {
+    for risk in one_of_each.into_iter().chain(more) {
         let words = risk["reason"].as_str().unwrap_or_default();
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut reason: String = words.chars().take(REASON_MAX).collect();
