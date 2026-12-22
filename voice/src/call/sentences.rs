@@ -60,7 +60,7 @@ impl Reader {
         let taken = &rest[..consumed];
         if let Some((last, at)) = taken.last() {
             let end = match rest.get(consumed) {
-                Some((_, next)) => *next,
+                Some((_, next)) => raw.floor_char_boundary(*next),
                 None => raw.ceil_char_boundary(at + last.len_utf8()),
             };
             self.taken = raw[..end].to_string();
@@ -377,6 +377,15 @@ mod tests {
                 "Emojis 🎉 *são* lidos. Olá [Tomé](https://e.test) à noite. Sim.",
                 3,
             ),
+            // Code broken across lines, where a list or a quote has its marks.
+            (
+                "1. Run `npm run sync -- --note\n   \"não é. Só isso\"` first. Then test. End.",
+                4,
+            ),
+            (
+                "> Run ``a é\n> > b\u{a0}é. É só`` first. Then test. End.",
+                4,
+            ),
         ] {
             let whole = Reader::default().read(raw, true);
             assert_eq!(whole.len(), sentences, "{:?}", texts(&whole));
@@ -393,6 +402,34 @@ mod tests {
                 in_time + 1 >= sentences,
                 "{in_time} of {sentences} in time: {raw}"
             );
+        }
+    }
+
+    /// Whatever an agent writes: every letter has a place in the message, in
+    /// its order, and a call never breaks over it.
+    #[test]
+    fn any_text_can_be_read_as_it_grows() {
+        const PIECES: [&str; 24] = [
+            "a", "é. ", "Só", " ", "\u{a0}", "\n", "\n\n", "\n   ", "\n> ", "> ", "- ", "1. ", "`",
+            "``", "*", "**", "_", "[", "](", ")", "][", "]", "| ", "\r\n",
+        ];
+        let mut seed = 7u64;
+        let mut any = |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % most
+        };
+        for _ in 0..4_000 {
+            let mut raw = String::new();
+            let mut reader = Reader::default();
+            for _ in 0..any(24) {
+                raw.push_str(PIECES[any(PIECES.len())]);
+                let prose = growing(&raw, false);
+                assert!(prose.is_sorted_by_key(|(_, at)| *at), "{raw:?}: {prose:?}");
+                let placed = prose.iter().all(|(_, at)| raw.is_char_boundary(*at));
+                assert!(placed, "{raw:?}: {prose:?}");
+                reader.read(&raw, false);
+            }
+            reader.read(&raw, true);
         }
     }
 

@@ -2,6 +2,8 @@
 //! A Markdown parser, rather than deleting every `*`/`_`, preserves literal
 //! symbols, escaped characters and inline code. Nothing is rendered or fetched.
 
+use std::ops::Range;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -66,7 +68,10 @@ pub fn growing(text: &str, complete: bool) -> Prose {
     } else {
         &text[..first_unsure(text)]
     };
-    let mut prose = prose(text, |at| !stray(text, at));
+    let labels = labels(text);
+    let mut prose = prose(text, |at| {
+        !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
+    });
     if let Some((at, c)) = text.char_indices().next_back()
         && !complete
         && c.is_whitespace()
@@ -205,6 +210,48 @@ fn stray(text: &str, at: usize) -> bool {
     }
 }
 
+/// The characters of inline code, each with its place in `range` of `text`. A
+/// line that is broken there is a space, and the marks of the list or quote it
+/// is in come before what follows.
+fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
+    let raw = &text[range.clone()];
+    let mut from = raw.len() - raw.trim_start_matches('`').len();
+    let place = |c: char| {
+        let is_it = |raw: char| raw == c || (c == ' ' && matches!(raw, '\n' | '\r'));
+        let start = from + raw[from..].find(is_it).unwrap_or(0);
+        let found = raw[start..].chars().next().filter(|raw| is_it(*raw));
+        from = start + found.map_or(0, char::len_utf8);
+        (c, range.start + start)
+    };
+    value.chars().map(place).collect()
+}
+
+/// What has no sound in the links whose address the message gives at its end,
+/// `[text][label]`: the brackets and the label. Not in `m[0][1]`, nor when two
+/// places in the code stand together.
+fn labels(text: &str) -> Vec<Range<usize>> {
+    let mut silent = Vec::new();
+    for (close, _) in text.match_indices("][") {
+        let label = &text[close + 2..];
+        let Some(len) = label.find([']', '[', ':', '\n']) else {
+            continue;
+        };
+        let mut depth = 1;
+        let open = text[..close].char_indices().rev().find(|(_, c)| {
+            depth += i32::from(*c == ']') - i32::from(*c == '[');
+            depth == 0
+        });
+        if let Some((open, _)) = open
+            && label[len..].starts_with(']')
+            && !text[..open].ends_with(|c: char| c.is_alphanumeric() || c == ']')
+        {
+            silent.push(open..open + 1);
+            silent.push(close..close + 2 + len + 1);
+        }
+    }
+    silent
+}
+
 fn markdown_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
@@ -242,11 +289,7 @@ fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
                 output.extend(literal.filter(|(_, at)| keeps(*at)));
             }
             Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start))),
-            Event::Code(value) => {
-                // As many marks before it as after it.
-                let start = range.start + (range.len().saturating_sub(value.len())) / 2;
-                output.extend(value.char_indices().map(|(at, c)| (c, start + at)));
-            }
+            Event::Code(value) => output.extend(code(&value, text, range)),
             Event::SoftBreak | Event::HardBreak | Event::Rule => output.push((' ', range.start)),
             Event::End(
                 TagEnd::Paragraph
@@ -367,6 +410,11 @@ mod tests {
             ),
             ("| x | y\nDepois", "| x | y Depois"),
             ("A nota[^1] diz", "A nota diz"),
+            // A link whose address comes at the end of the message.
+            ("Leia [o guia][r1]. Depois", "Leia o guia. Depois"),
+            ("Leia [**o** guia][]. Depois", "Leia o guia. Depois"),
+            ("É m[0][1]. Depois", "É m[0][1]. Depois"),
+            ("É [a.ts:1][b.ts:2]. Depois", "É [a.ts:1][b.ts:2]. Depois"),
             // Never the start of anything.
             (
                 "2 * 3, snake_case, 5*3 = 15, a < b & c",
