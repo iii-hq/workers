@@ -1908,3 +1908,48 @@ async fn what_a_big_trace_leaves_out_is_counted_once_and_its_evidence_kept_once(
         "the last one, which the page shows"
     );
 }
+
+/// Two spans that name each other as parent, and what failed under them: read,
+/// kept, read again, and over.
+#[test]
+fn a_trace_whose_spans_form_a_loop_is_recorded_once_and_done_with() {
+    let (done, over) = std::sync::mpsc::channel();
+    // On a thread of its own: a walk without an end fails the test before it
+    // fills the memory.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let kept = |ignored: Vec<String>| async {
+            let part = |id: &str, name: &str, parent: &str| {
+                with_parent(span(id, name, "state", "error", json!([])), parent)
+            };
+            let mut telemetry = FakeEngineTelemetry::default();
+            let summary = summary("t1", "harness", "harness::send", &[]);
+            telemetry.summaries.insert("t1".into(), summary);
+            let spans = vec![
+                part("a", "call a", "b"),
+                part("b", "call b", "a"),
+                part("leaf", "execute state::compare-and-set", "a"),
+            ];
+            telemetry.trees.insert("t1".into(), spans);
+            let mut harness = harness(telemetry).await;
+            harness.config.ignore_services = ignored;
+            let job = IngestJob::Trace {
+                trace_id: "t1".into(),
+            };
+            harness.ingest.handle(job, &harness.config).await.unwrap();
+            settle(&harness.ingest, "t1", &harness.config).await;
+            let kept = "SELECT COUNT(*) FROM sentinel_occurrences WHERE settled = 1";
+            count(&harness.store, kept).await
+        };
+        let kept = runtime.block_on(async {
+            // With its worker ignored, the way up looks for a caller to blame.
+            (kept(vec![]).await, kept(vec!["state".into()]).await)
+        });
+        done.send(kept)
+    });
+    let kept = over.recv_timeout(Duration::from_secs(10));
+    assert_eq!(kept.expect("the trace is done with"), (1, 0));
+}

@@ -355,15 +355,17 @@ fn is_code(part: &str) -> bool {
                 || part.ends_with("Exception"))
 }
 
-/// The ancestors that carry the same failure upward.
+/// The ancestors that carry the same failure upward, each once: a tracer can
+/// send spans that name each other as parent.
 pub fn propagated_through<'a>(spans: &'a [SpanNode], leaf: &SpanNode) -> Vec<&'a SpanNode> {
     let by_id: BTreeMap<&str, &SpanNode> = spans
         .iter()
         .map(|span| (span.span_id.as_str(), span))
         .collect();
     let mut chain = Vec::new();
+    let mut seen = HashSet::from([leaf.span_id.as_str()]);
     let mut current = leaf.parent_span_id.as_deref();
-    while let Some(parent_id) = current {
+    while let Some(parent_id) = current.filter(|id| seen.insert(id)) {
         let Some(parent) = by_id.get(parent_id) else {
             break;
         };
