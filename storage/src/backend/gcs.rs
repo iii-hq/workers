@@ -8,7 +8,10 @@
 //! (no process-wide env mutation — see review CRITICAL #1).
 
 use super::*;
-use crate::fx::{AdcFile, GceMetadata, GceMetadataName, Gcs, GcsKeyFile, GoogleIam, GoogleOauth};
+use crate::fx::{
+    AdcFile, GceMetadata, GceMetadataName, Gcs, GcsKeyFile, GoogleAccounts, GoogleApisToken,
+    GoogleIam, GoogleOauth,
+};
 use chrono::TimeZone;
 use gcloud_storage::client::{Client, ClientConfig};
 use gcloud_storage::http::Error as GcsHttpError;
@@ -69,6 +72,8 @@ impl GcsBackend {
             ClientConfig::default()
                 .with_credentials(creds)
                 .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
                 .await
                 .map_err(|e| {
                     BackendError::AuthFailed(format!("gcs auth (credentials_json): {e}"))
@@ -90,6 +95,8 @@ impl GcsBackend {
             ClientConfig::default()
                 .with_credentials(creds)
                 .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
                 .await
                 .map_err(|_| unusable_key_file())?
         } else {
@@ -97,6 +104,8 @@ impl GcsBackend {
                 .with_auth()
                 .fx::<Read<AdcFile>>()
                 .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
                 .fx::<Get<GceMetadata>>()
                 .fx::<Get<GceMetadataName>>()
                 .await
@@ -171,6 +180,8 @@ impl Backend for GcsBackend {
             )
             .fx::<Post<Gcs>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
@@ -197,6 +208,8 @@ impl Backend for GcsBackend {
             .get_object(&get_req)
             .fx::<Get<Gcs>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
@@ -227,6 +240,8 @@ impl Backend for GcsBackend {
                 .download_object(&download_req, &range)
                 .fx::<Get<Gcs>>()
                 .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
                 .fx::<Get<GceMetadata>>()
                 .await
                 .map_err(|e| self.map_error(e))?
@@ -267,6 +282,8 @@ impl Backend for GcsBackend {
             .get_object(&get_req)
             .fx::<Get<Gcs>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
@@ -307,6 +324,8 @@ impl Backend for GcsBackend {
             .delete_object(&del_req)
             .fx::<Post<Gcs>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
         {
@@ -331,6 +350,8 @@ impl Backend for GcsBackend {
             })
             .fx::<Get<Gcs>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
@@ -391,6 +412,8 @@ impl Backend for GcsBackend {
             // Signs through the IAM API when the key cannot sign.
             .fx::<Post<GoogleIam>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| BackendError::PresignUnsupported(format!("gcs signed_url: {e}")))?;
@@ -423,6 +446,8 @@ impl Backend for GcsBackend {
             })
             .fx::<Get<Gcs>>()
             .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
             .fx::<Get<GceMetadata>>()
             .await;
         match result {

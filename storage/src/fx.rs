@@ -17,7 +17,8 @@
 //!   takes from its own env or profile (`AWS_ENDPOINT_URL*`);
 //! - the regions of the other AWS partitions (`amazonaws.com.cn`, ...);
 //! - a token endpoint taken from a credentials JSON (the `token_uri` of a
-//!   `credentials_json` or of an ADC file); the types have Google's;
+//!   `credentials_json` or of an ADC file, which the code does not check); the
+//!   types have the hosts that it accepts in a `credentials_file`;
 //! - `GCE_METADATA_HOST`, which replaces the metadata server, and
 //!   `PUBSUB_EMULATOR_HOST`, which replaces the Pub/Sub host;
 //! - the file of `--config`, which the start reads;
@@ -117,6 +118,26 @@ pub struct GoogleOauth;
 impl Host for GoogleOauth {
     const ADDRESS: Address = Address::Fixed {
         host: "oauth2.googleapis.com",
+        port: 443,
+    };
+}
+
+/// The other token endpoints of a `credentials_file` key that the code accepts
+/// (`google_token_uri`): each Google request line has these two too.
+pub struct GoogleAccounts;
+
+impl Host for GoogleAccounts {
+    const ADDRESS: Address = Address::Fixed {
+        host: "accounts.google.com",
+        port: 443,
+    };
+}
+
+pub struct GoogleApisToken;
+
+impl Host for GoogleApisToken {
+    const ADDRESS: Address = Address::Fixed {
+        host: "*.googleapis.com",
         port: 443,
     };
 }
