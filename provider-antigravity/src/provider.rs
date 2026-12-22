@@ -914,6 +914,7 @@ fn catalog_entry(id: &str, label: &str, model: &AgentModel) -> Model {
         thinking_budgets: None,
         pricing: None,
         speeds: None,
+        inputs: None,
         speech: None,
     }
 }

@@ -164,6 +164,7 @@ mod tests {
             thinking_budgets: None,
             pricing: None,
             speeds: None,
+            inputs: None,
             speech: None,
         }
     }
@@ -179,6 +180,7 @@ mod tests {
             supports_thinking_off: None,
             supports_tools: None,
             supports_vision: None,
+            inputs: None,
             speech: Some(crate::types::model::SpeechModel {
                 modality: SpeechModality::Stt,
                 languages: vec!["en".into()],
