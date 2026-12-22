@@ -304,37 +304,42 @@ process starts.
   time: during a sync, its other exact-file calls wait.
 - **An SQLite database as an exact file.** To write, a worker needs two
   read-write files that exist before the start: the database and its
-  `<database>-journal`. It must set `journal_mode=PERSIST` or `TRUNCATE` on
-  each connection: the default (`DELETE`) and `WAL` fail, because they delete
-  or make files. After a crash, the first connection must set
-  `locking_mode=EXCLUSIVE` before its first read, or the recovery fails. A
-  host program that uses the database between two starts deletes the journal.
-  Make an empty one only if it is missing: after a crash, the journal that is
-  there has the only copy of the old rows. With `journal_mode=MEMORY` or `OFF`
-  no journal is needed, and a crash can corrupt the database.
+  `<database>-journal`, with such paths on the host and in the worker. It must
+  set `journal_mode=PERSIST` or `TRUNCATE` on each connection: the default
+  (`DELETE`) and `WAL` fail, because they delete or make files. After a crash,
+  the first connection must set `locking_mode=EXCLUSIVE` before its first
+  read, or the recovery fails. A host program that uses the database between
+  two starts deletes the journal. Make an empty one only if it is missing:
+  after a crash, the journal that is there has the only copy of the old rows.
+  With `journal_mode=MEMORY` or `OFF` no journal is needed, and a crash can
+  corrupt the database.
 - **What the start checks.** It is refused (S501), and the error names the
   file, when a database has a transaction that did not end and the worker
   cannot roll it back: its journal is not granted read-write with it, or the
   transaction was of more than one database. Open the database with SQLite on
-  the host first. A read-write `-journal`, `-wal` or `-shm` file without its
-  read-write database is refused too, because SQLite on the host writes from
-  it into the database. This check knows a database by SQLite's header, so
-  such a file of an encrypted database is accepted alone.
+  the host first; after a transaction of more than one database, with SQLite
+  3.54 or later, because an older version deletes any file that a journal
+  names. A database and a journal that belong together on one side only (the
+  host, or the worker) are refused too: SQLite finds a journal only by the
+  path of its database, so a rollback would miss it. A read-write `-journal`,
+  `-wal` or `-shm` file without its read-write database is refused too,
+  because SQLite on the host writes from it into the database. This check
+  knows a database by SQLite's header, so such a file of an encrypted database
+  is accepted alone.
 - **What a worker can write in a journal.** A journal can name a
   super-journal, and SQLite on the host deletes the file of that name when it
   plays the journal: any file of the host user. So in a read-write exact file
   with a name that ends in `-journal`, a write or a truncate fails (EIO) when
   the file would then hold a record of such a name, at any place, also one
-  that is not complete. When a full disk cuts a write and the bytes that are
-  there make such a record, the adapter empties the journal. SQLite in the
-  worker needs one only for a transaction over two attached databases, which
-  fails here. Limits:
+  that is not complete, or when a full disk or a kill of the adapter could cut
+  the write so that such a record is there. SQLite in the worker needs one only
+  for a transaction over two attached databases, which fails here. Limits:
   - A row that itself holds a record can be written, but then each change of
     its page fails (EIO). A row that holds only the first 8 bytes of a journal
     is a normal row, unless a small number stands just before them.
-  - A power cut, or a kill of the adapter or of a host program, can leave a
-    part of one write beside old bytes. The adapter does not search the whole
-    file for such a mix.
+  - A power cut, or a kill of a host program, can leave a part of one write
+    beside old bytes. The adapter does not search the whole file for such a
+    mix.
   - Do not set a `journal_size_limit` that is not a multiple of 512 in a host
     program that uses the database.
   - SQLite 3.54 and later on the host delete only a file that has the name

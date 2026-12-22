@@ -9,7 +9,7 @@
 
 use iii_filesystem::GrantMode;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io,
     os::{
@@ -64,6 +64,12 @@ fn flock(kind: libc::c_short, (start, len): (libc::off_t, libc::off_t)) -> libc:
     lock
 }
 
+/// The paths of one exact file.
+pub(crate) struct Paths {
+    pub(crate) host: String,
+    pub(crate) guest: String,
+}
+
 /// What a start holds and knows of its exact files.
 pub(crate) struct Admitted {
     pub(crate) locks: Vec<HostLock>,
@@ -71,11 +77,72 @@ pub(crate) struct Admitted {
     pub(crate) journals: HashSet<usize>,
 }
 
-/// The last checks of a start on its pinned files; `hosts` are their host
-/// paths. The error names the file.
-pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Admitted, String> {
-    let locks = lock_databases(files, hosts).map_err(|(i, e)| {
-        let path = &hosts[i];
+/// The files of a start, and how SQLite finds one by its path.
+struct Grants<'a> {
+    files: &'a [(File, GrantMode)],
+    paths: &'a [Paths],
+    hosts: HashMap<&'a str, usize>,
+    guests: HashMap<&'a str, usize>,
+    ids: HashMap<(u64, u64), usize>,
+}
+impl<'a> Grants<'a> {
+    fn new(files: &'a [(File, GrantMode)], paths: &'a [Paths]) -> io::Result<Self> {
+        let ids = files.iter().enumerate().map(|(i, (file, _))| {
+            let m = file.metadata()?;
+            Ok(((m.dev(), m.ino()), i))
+        });
+        let by = |path: fn(&Paths) -> &str| paths.iter().map(path).zip(0..).collect();
+        Ok(Self {
+            files,
+            paths,
+            hosts: by(|p| &p.host),
+            guests: by(|p| &p.guest),
+            ids: ids.collect::<io::Result<_>>()?,
+        })
+    }
+    fn writable(&self, i: usize) -> bool {
+        self.files[i].1 == GrantMode::ReadWrite
+    }
+    /// The file that SQLite on the host finds at `path`: also with another
+    /// spelling (macOS finds a name in any case of the letters).
+    fn at(&self, path: &str) -> io::Result<Option<usize>> {
+        if let Some(&i) = self.hosts.get(path) {
+            return Ok(Some(i));
+        }
+        match std::fs::metadata(path) {
+            Ok(m) => Ok(self.ids.get(&(m.dev(), m.ino())).copied()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    /// The journal of the database `i`, for SQLite on the host.
+    fn journal(&self, i: usize) -> io::Result<Option<usize>> {
+        self.at(&format!("{}-journal", self.paths[i].host))
+    }
+    /// The same, for SQLite in the worker.
+    fn guest_journal(&self, i: usize) -> Option<usize> {
+        let path = format!("{}-journal", self.paths[i].guest);
+        self.guests.get(path.as_str()).copied()
+    }
+    /// The database `i` has a writable journal on one side only, or two
+    /// different ones: a rollback of the worker or of the host then misses it.
+    fn split_pair(&self, i: usize) -> io::Result<Option<usize>> {
+        let writable = |j: &usize| self.writable(*j);
+        let host = self.journal(i)?.filter(writable);
+        let guest = self.guest_journal(i).filter(writable);
+        let Some(j) = host.or(guest).filter(|_| host != guest) else {
+            return Ok(None);
+        };
+        let database = is_database(&self.files[i].0, || Ok(host.is_some()))?;
+        Ok((database || hot(&head(&self.files[j].0)?)).then_some(j))
+    }
+}
+
+/// The last checks of a start on its pinned files. The error names the file.
+pub(crate) fn admit(files: &[(File, GrantMode)], paths: &[Paths]) -> Result<Admitted, String> {
+    let grants = Grants::new(files, paths).map_err(|e| format!("cannot check exact files: {e}"))?;
+    let locks = lock_databases(&grants).map_err(|(i, e)| {
+        let path = &paths[i].host;
         if in_use(&e) {
             format!(
                 "exact file {path} is an SQLite database in use on the host, by another program \
@@ -86,11 +153,11 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
         }
     })?;
     // After the locks: from here on, no host SQLite commits.
-    let writable = writable(files, hosts);
     let mut journals = HashSet::new();
-    for (i, ((file, mode), path)) in files.iter().zip(hosts).enumerate() {
+    for (i, (file, _)) in files.iter().enumerate() {
+        let Paths { host: path, guest } = &paths[i];
         let failed = |e| format!("exact file {path}: cannot check it: {e}");
-        if *mode == GrantMode::ReadWrite {
+        if grants.writable(i) {
             // SQLite deletes its journal at a commit, and the guest would
             // undo that commit from the pinned one.
             if !names(Path::new(path), file).map_err(failed)? {
@@ -105,11 +172,13 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
                 if journal && ends_with_super_journal(file, size).map_err(failed)? {
                     return Err(format!(
                         "exact file {path} is the journal of a transaction of more than one \
-                         database that did not end: open the database with SQLite on the host, \
-                         then start this worker again"
+                         database that did not end: open the database on the host with SQLite \
+                         3.54 or later (an older version deletes any file that a journal \
+                         names), then start this worker again"
                     ));
                 }
-                if !writable.contains(database)
+                let granted = grants.at(database).map_err(failed)?;
+                if !granted.is_some_and(|i| grants.writable(i))
                     && head_at(Path::new(database)).map_err(failed)? == HEADER
                 {
                     return Err(format!(
@@ -122,8 +191,16 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
                     journals.insert(i);
                 }
             }
+            if let Some(j) = grants.split_pair(i).map_err(failed)? {
+                let Paths { host, guest: name } = &paths[j];
+                return Err(format!(
+                    "exact file {path} is {guest} in the worker, and exact file {host} is {name}: \
+                     SQLite finds a journal only by the path of its database and -journal, so \
+                     give the two files such paths on the host and in the worker"
+                ));
+            }
         }
-        if needs_recovery(file, *mode, path, &writable).map_err(failed)? {
+        if needs_recovery(&grants, i).map_err(failed)? {
             return Err(format!(
                 "exact file {path} has a transaction that did not end in {path}-journal (a \
                  program crashed, or uses it now): open the database with SQLite on the host, \
@@ -132,16 +209,6 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
         }
     }
     Ok(Admitted { locks, journals })
-}
-
-fn writable<'a>(files: &[(File, GrantMode)], hosts: &'a [String]) -> HashSet<&'a str> {
-    let modes = files.iter().map(|(_, mode)| *mode);
-    hosts
-        .iter()
-        .zip(modes)
-        .filter(|(_, mode)| *mode == GrantMode::ReadWrite)
-        .map(|(host, _)| host.as_str())
-        .collect()
 }
 
 /// The database of a file that SQLite puts beside it, and whether the file is
@@ -156,27 +223,32 @@ fn database_of(path: &str) -> Option<(&str, bool)> {
 
 /// Whether a transaction did not end and this grant cannot roll it back: the
 /// guest would read rows that nobody committed, or write between them.
-fn needs_recovery(
-    file: &File,
-    mode: GrantMode,
-    path: &str,
-    writable: &HashSet<&str>,
-) -> io::Result<bool> {
-    let journal = format!("{path}-journal");
-    if mode == GrantMode::ReadWrite && writable.contains(journal.as_str()) {
+fn needs_recovery(grants: &Grants, i: usize) -> io::Result<bool> {
+    let journal = grants.journal(i)?;
+    if grants.writable(i) && journal.is_some_and(|j| grants.writable(j)) {
         return Ok(false);
     }
+    let path = format!("{}-journal", grants.paths[i].host);
+    // The database is in the state that the journal at the path says. The
+    // guest has the pinned one, and a host program can replace that name.
+    let is_hot = || {
+        let pinned = journal.map(|j| head(&grants.files[j].0)).transpose()?;
+        Ok::<_, io::Error>(hot(&head_at(Path::new(&path))?) || pinned.is_some_and(|h| hot(&h)))
+    };
     // A live host transaction has such a journal too, and holds the reserved
     // byte. It can begin or roll back between the two questions: ask again.
     for _ in 0..3 {
-        if !head_at(Path::new(&journal))?.starts_with(&MAGIC)
-            || (mode == GrantMode::ReadOnly && reserved(file)?)
-        {
+        if !is_hot()? || (!grants.writable(i) && reserved(&grants.files[i].0)?) {
             return Ok(false);
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     Ok(true)
+}
+
+/// A journal that starts so has a transaction that did not end.
+fn hot(head: &[u8]) -> bool {
+    head.starts_with(&MAGIC)
 }
 
 /// Another program has the reserved byte: its transaction is live.
@@ -270,31 +342,53 @@ pub(super) fn ends_with_super_journal(file: &File, size: u64) -> io::Result<bool
 /// Whether a write of `new` at `offset` makes such a record, with the bytes
 /// around it. At any place, not only at the end of the file: the end can move
 /// without a write of the guest (the `journal_size_limit` of the host's
-/// SQLite, a write cut by a full disk).
+/// SQLite). Also when the write stops after one of its blocks (a full disk, a
+/// kill): old bytes then follow the new ones.
 pub(super) fn makes_super_journal(file: &File, offset: u64, new: &[u8]) -> io::Result<bool> {
+    const BLOCK: u64 = 512;
     let before = offset.min(REACH as u64) as usize;
     let start = offset - before as u64;
-    let (last, end) = (before + new.len(), offset + new.len() as u64);
-    let mut bytes = vec![0; last + REACH];
-    read_at_most(file, &mut bytes[..before], start)?;
+    let last = before + new.len();
+    let mut old = vec![0; last + REACH];
+    let n = read_at_most(file, &mut old, start)?;
+    old.truncate(n);
+    let mut bytes = old.clone();
+    bytes.resize(n.max(last), 0);
     bytes[before..last].copy_from_slice(new);
-    let after = read_at_most(file, &mut bytes[last..], end)?;
-    bytes.truncate(last + after);
-    let size = file.metadata()?.len().max(end);
-    Ok(names_super_journal(&bytes, start, size))
+    let there = file.metadata()?.len();
+    let bad = |bytes: &[u8], at: usize, end: usize| {
+        names_super_journal(bytes, start + at as u64, there.max(start + end as u64))
+    };
+    if bad(&bytes, 0, last) {
+        return Ok(true);
+    }
+    // The old bytes have at least the end of the magic.
+    let whole = old.windows(MAGIC.len()).any(|w| w == MAGIC);
+    let first = ((offset / BLOCK + 1) * BLOCK - start) as usize;
+    let mut cuts = (first..last.min(old.len())).step_by(BLOCK as usize);
+    Ok(cuts.any(|cut| {
+        let rest = &old[cut..old.len().min(cut + REACH)];
+        let from = cut.saturating_sub(REACH);
+        (whole || (1..MAGIC.len()).any(|k| rest.starts_with(&MAGIC[k..])))
+            && bad(&[&bytes[from..cut], rest].concat(), from, cut)
+    }))
 }
 
-/// After a write of `len` bytes that stopped inside: old bytes follow the new
-/// ones. If these make such a record, no transaction needs this journal, and
-/// it is emptied.
+/// After a write of `len` bytes that stopped at any other place: when old and
+/// new bytes make such a record, no transaction needs this journal. It is
+/// emptied, or without the new bytes when it cannot shrink.
 pub(super) fn settle_cut_write(file: &File, offset: u64, len: usize) -> io::Result<()> {
+    let refused = || io::Error::from_raw_os_error(libc::EIO);
     let mut there = vec![0; len];
-    let n = read_at_most(file, &mut there, offset)?;
-    if makes_super_journal(file, offset, &there[..n])? {
-        file.set_len(0)?;
-        return Err(io::Error::from_raw_os_error(libc::EIO));
+    let n = read_at_most(file, &mut there, offset).map_err(|_| refused())?;
+    if !makes_super_journal(file, offset, &there[..n]).map_err(|_| refused())? {
+        return Ok(());
     }
-    Ok(())
+    if file.set_len(0).is_err() {
+        there.fill(0);
+        let _ = file.write_all_at(&there[..n], offset);
+    }
+    Err(refused())
 }
 
 /// Whether `path` is still a name of the pinned file. The pin keeps its
@@ -308,20 +402,21 @@ fn names(path: &Path, pin: &File) -> io::Result<bool> {
     }
 }
 
-/// Locks each database of `files`; `hosts` are their host paths. Read-write:
-/// every lock byte, so no other SQLite reads or writes it. Read-only: SQLite's
-/// shared lock, which writes nothing; the others can read it, but only a WAL
-/// writer can commit. The first one that cannot be locked is an error with
-/// its index, and no lock stays.
-fn lock_databases(
-    files: &[(File, GrantMode)],
-    hosts: &[String],
-) -> Result<Vec<HostLock>, (usize, io::Error)> {
-    let writable = writable(files, hosts);
+/// Locks each database of a start. Read-write: every lock byte, so no other
+/// SQLite reads or writes it. Read-only: SQLite's shared lock, which writes
+/// nothing; the others can read it, but only a WAL writer can commit. The
+/// first one that cannot be locked is an error with its index, and no lock
+/// stays.
+fn lock_databases(grants: &Grants) -> Result<Vec<HostLock>, (usize, io::Error)> {
     let mut locks = Vec::new();
-    for (i, ((file, mode), host)) in files.iter().zip(hosts).enumerate() {
+    for (i, (file, mode)) in grants.files.iter().enumerate() {
         let has_journal = || {
-            *mode == GrantMode::ReadWrite && writable.contains(format!("{host}-journal").as_str())
+            let journal = || Ok(grants.journal(i)?.is_some_and(|j| grants.writable(j)));
+            if grants.writable(i) {
+                journal()
+            } else {
+                Ok(false)
+            }
         };
         let lock = || {
             if !is_database(file, has_journal)? {
@@ -341,8 +436,8 @@ fn lock_databases(
 
 /// SQLite's header; or a file without it (empty, or encrypted) that has its
 /// journal.
-fn is_database(file: &File, has_journal: impl Fn() -> bool) -> io::Result<bool> {
-    Ok(head(file)? == HEADER || has_journal())
+fn is_database(file: &File, has_journal: impl Fn() -> io::Result<bool>) -> io::Result<bool> {
+    Ok(head(file)? == HEADER || has_journal()?)
 }
 
 /// Another program or another grant has the lock.
@@ -402,20 +497,37 @@ mod tests {
             self.0.path().join(name)
         }
         fn lock(&self, slots: &[(&str, GrantMode)]) -> Result<Vec<HostLock>, (usize, io::Error)> {
-            let (files, guests) = self.slots(slots);
-            lock_databases(&files, &guests)
+            let (files, paths) = self.slots(slots);
+            lock(&files, &paths)
         }
-        fn slots(&self, slots: &[(&str, GrantMode)]) -> (Vec<(File, GrantMode)>, Vec<String>) {
+        fn slots(&self, slots: &[(&str, GrantMode)]) -> (Vec<(File, GrantMode)>, Vec<Paths>) {
+            let same = |&(name, mode)| (name, name, mode);
+            self.mapped(&slots.iter().map(same).collect::<Vec<_>>())
+        }
+        /// Each file by its name on the host, and in the worker.
+        fn mapped(
+            &self,
+            slots: &[(&str, &str, GrantMode)],
+        ) -> (Vec<(File, GrantMode)>, Vec<Paths>) {
             slots
                 .iter()
-                .map(|&(name, mode)| {
+                .map(|&(name, guest, mode)| {
                     let mut opts = File::options();
                     let file = opts.read(true).write(mode == ReadWrite);
                     let file = file.open(self.path(name)).unwrap();
-                    ((file, mode), format!("/data/{name}"))
+                    let host = self.path(name).to_str().unwrap().to_owned();
+                    let guest = format!("/data/{guest}");
+                    ((file, mode), Paths { host, guest })
                 })
                 .unzip()
         }
+    }
+
+    fn lock(
+        files: &[(File, GrantMode)],
+        paths: &[Paths],
+    ) -> Result<Vec<HostLock>, (usize, io::Error)> {
+        lock_databases(&Grants::new(files, paths).unwrap())
     }
 
     #[test]
@@ -423,8 +535,8 @@ mod tests {
         let files = Files::new(&[("a.db", DATABASE)]);
         let db = files.path("a.db");
         assert!(free(&db, Sqlite::Commit));
-        let (slots, guests) = files.slots(&[("a.db", ReadWrite)]);
-        let locks = lock_databases(&slots, &guests).unwrap();
+        let (slots, paths) = files.slots(&[("a.db", ReadWrite)]);
+        let locks = lock(&slots, &paths).unwrap();
         let g = [1; 32];
         let (owner, lanes) = Owner::new(g, slots)?;
         owner.hold(locks);
@@ -542,10 +654,8 @@ mod tests {
         [&MAGIC[..], &[0; 504], b"pages"].concat()
     }
     fn admitted(files: &Files, slots: &[(&str, GrantMode)]) -> Result<Admitted, String> {
-        let (pins, _) = files.slots(slots);
-        let path = |(name, _): &(&str, _)| files.path(name).to_str().unwrap().to_owned();
-        let hosts: Vec<_> = slots.iter().map(path).collect();
-        admit(&pins, &hosts)
+        let (pins, paths) = files.slots(slots);
+        admit(&pins, &paths)
     }
 
     /// The writable files with the name of a journal are the owner's to
@@ -643,6 +753,57 @@ mod tests {
         }
     }
 
+    /// Any block of a write can be the last one on the disk. The bytes after
+    /// it are the old ones, so no cut may make a record.
+    #[test]
+    fn a_write_whose_cut_makes_a_super_journal_is_refused() -> io::Result<()> {
+        let name = b"/etc/victim";
+        let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+        let len = [0, 0, 0, name.len() as u8];
+        let record = [&name[..], &len, &sum.to_be_bytes(), &MAGIC].concat();
+        for cut in [512, 1536, 4096] {
+            for part in 1..record.len() {
+                let (new, old) = record.split_at(part);
+                let file = tempfile::tempfile()?;
+                file.write_all_at(&[&vec![7; cut][..], old, &[7; 5000]].concat(), 0)?;
+                let write = [&vec![0; cut - part][..], new, &[7; 600]].concat();
+                assert!(makes_super_journal(&file, 0, &write)?, "{cut} {part}");
+                // Without the length in the new bytes, there is no record.
+                if part >= name.len() + len.len() {
+                    assert!(!makes_super_journal(&file, 1, &write)?, "{cut} {part}");
+                    assert!(!makes_super_journal(&file, 0, &write[..cut - part])?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The last way out of a cut write also fails: the journal cannot shrink.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_cut_write_that_cannot_be_undone_keeps_no_super_journal() -> io::Result<()> {
+        use nix::{
+            fcntl::{FcntlArg, SealFlag, fcntl},
+            sys::memfd::{MFdFlags, memfd_create},
+        };
+        let name = b"/etc/victim";
+        let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+        let len = [0, 0, 0, name.len() as u8];
+        let record = [&name[..], &len, &sum.to_be_bytes(), &MAGIC].concat();
+        let file = File::from(memfd_create(c"journal", MFdFlags::MFD_ALLOW_SEALING)?);
+        file.write_all_at(&[&[7; 700][..], &record].concat(), 0)?;
+        fcntl(&file, FcntlArg::F_ADD_SEALS(SealFlag::F_SEAL_SHRINK))?;
+        let size = file.metadata()?.len();
+        // The last new byte is the end of the length.
+        let new = 700 + name.len() + len.len();
+        let e = settle_cut_write(&file, 0, new).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(libc::EIO));
+        assert_eq!(file.metadata()?.len(), size);
+        assert!(!ends_with_super_journal(&file, size)?);
+        // A cut that makes no record is a short write, as on any file.
+        settle_cut_write(&file, 0, 20)
+    }
+
     /// A journal that already ends as the owner never lets it end: a cut
     /// transaction of several databases. The guest cannot recover it.
     #[test]
@@ -657,7 +818,9 @@ mod tests {
         let e = admitted(&files, &slots).map(drop).unwrap_err();
         let named = format!("exact file {}", files.path("a.db-journal").display());
         assert!(
-            e.contains(&named) && e.contains("more than one database"),
+            e.contains(&named)
+                && e.contains("more than one database")
+                && e.contains("SQLite 3.54 or later"),
             "{e}"
         );
         // The magic alone is a header, or a row that holds these bytes.
@@ -686,6 +849,82 @@ mod tests {
             std::fs::write(files.path("a.db"), b"encrypted").unwrap();
             admitted(&files, &[(side, ReadWrite)]).unwrap();
         }
+    }
+
+    /// SQLite finds a journal by its name only. With another name on one side,
+    /// the guest reads rows that nobody committed, or the host does after it.
+    #[test]
+    fn a_pair_has_its_names_on_the_host_and_in_the_worker() {
+        let files = Files::new(&[
+            ("a.db", DATABASE),
+            ("a.db-journal", b""),
+            ("other", b""),
+            ("notes", b"notes"),
+        ]);
+        let pair = |journal: &str, guest: &str| {
+            let slots = [("a.db", "x.db", ReadWrite), (journal, guest, ReadWrite)];
+            let (pins, paths) = files.mapped(&slots);
+            admit(&pins, &paths).map(drop)
+        };
+        for start in [&b""[..], &hot()] {
+            for journal in ["a.db-journal", "other"] {
+                std::fs::write(files.path(journal), start).unwrap();
+            }
+            pair("a.db-journal", "x.db-journal").unwrap();
+            for (journal, guest) in [
+                ("a.db-journal", "a.db-journal"),
+                ("a.db-journal", "sub/x.db-journal"),
+                ("a.db-journal", "x.db-Journal"),
+                ("other", "x.db-journal"),
+            ] {
+                let e = pair(journal, guest).unwrap_err();
+                let host = |name| files.path(name).display().to_string();
+                let texts = [&host("a.db"), "/data/x.db", &host(journal), guest];
+                assert!(texts.iter().all(|t| e.contains(t)), "{e}");
+            }
+        }
+        // No pair on any side, and no database.
+        std::fs::write(files.path("a.db-journal"), b"").unwrap();
+        pair("other", "other").unwrap();
+        let (pins, paths) = files.mapped(&[("notes", "n", ReadWrite), ("other", "o", ReadWrite)]);
+        admit(&pins, &paths).unwrap();
+    }
+
+    /// The guest has the journal that the start pinned, and the database is
+    /// in the state that the journal at the path says: neither may be hot.
+    #[test]
+    fn a_read_only_pair_is_judged_by_the_pinned_journal_and_by_the_path() {
+        for (pinned, at_path) in [(hot(), vec![]), (vec![], hot())] {
+            let files = Files::new(&[("a.db", DATABASE), ("a.db-journal", &pinned)]);
+            let (pins, paths) = files.slots(&[("a.db", ReadOnly), ("a.db-journal", ReadOnly)]);
+            let journal = files.path("a.db-journal");
+            std::fs::remove_file(&journal).unwrap();
+            std::fs::write(&journal, at_path).unwrap();
+            let e = admit(&pins, &paths).map(drop).unwrap_err();
+            assert!(e.contains("did not end"), "{e}");
+            std::fs::write(&journal, b"").unwrap();
+            admitted(&files, &[("a.db", ReadOnly), ("a.db-journal", ReadOnly)]).unwrap();
+        }
+    }
+
+    /// macOS finds a file in any case of the letters. A hard link shows it on
+    /// each system: one file, with two names.
+    #[test]
+    fn a_journal_with_another_spelling_is_the_same_journal() {
+        let files = Files::new(&[("enc.db", b"encrypted"), ("enc.db-journal", &hot())]);
+        let other = files.path("enc.db-JOURNAL");
+        if !other.exists() {
+            std::fs::hard_link(files.path("enc.db-journal"), other).unwrap();
+        }
+        let slots = [
+            ("enc.db", "enc.db", ReadWrite),
+            ("enc.db-JOURNAL", "enc.db-journal", ReadWrite),
+        ];
+        let (pins, paths) = files.mapped(&slots);
+        let admitted = admit(&pins, &paths).unwrap();
+        assert_eq!(admitted.locks.len(), 1);
+        assert_eq!(admitted.journals, HashSet::from([1]));
+        assert!(!free(&files.path("enc.db"), Sqlite::Read));
     }
 
     /// Files that only look like a pair, and a neighbour that is no file.

@@ -60,8 +60,8 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
-/// `exact_file::admit` by the host paths, off the executor (it reads every
-/// file). Its refusal names the file.
+/// `exact_file::admit`, off the executor (it reads every file). Its refusal
+/// names the file.
 #[cfg(any(target_os = "linux", sealed_hvf))]
 async fn admit_exact(
     files: Vec<(File, iii_filesystem::GrantMode)>,
@@ -74,15 +74,17 @@ async fn admit_exact(
     ),
     SandboxError,
 > {
-    let hosts: Vec<_> = slots
+    let paths: Vec<_> = slots
         .iter()
         .map(|slot| {
-            let mount = mounts.iter().find(|m| m.guest_path == slot.guest_path);
-            mount.map_or(&slot.guest_path, |m| &m.host_path).clone()
+            let guest = slot.guest_path.clone();
+            let mount = mounts.iter().find(|m| m.guest_path == guest);
+            let host = mount.map_or(&guest, |m| &m.host_path).clone();
+            crate::sealed::exact_file::Paths { host, guest }
         })
         .collect();
     tokio::task::spawn_blocking(move || {
-        let admitted = crate::sealed::exact_file::admit(&files, &hosts)
+        let admitted = crate::sealed::exact_file::admit(&files, &paths)
             .map_err(SandboxError::SourceRejected)?;
         Ok((files, admitted))
     })

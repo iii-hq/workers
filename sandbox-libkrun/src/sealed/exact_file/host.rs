@@ -616,6 +616,13 @@ async fn serve(
                         }
                         piece = std::mem::take(&mut whole).into();
                     }
+                    // Before the admission gate: only this thread changes the
+                    // file, and a revoke must not wait for the check.
+                    let checked = match journal.then(|| makes_super_journal(file, offset, &piece)) {
+                        None | Some(Ok(false)) => Ok(()),
+                        Some(Ok(true)) => Err(ERR(libc::EIO)),
+                        Some(Err(e)) => Err(e),
+                    };
                     if !stopped {
                         // Never hold admission while waiting for peer bytes.
                         let _gate = channels.admission.lock().unwrap_or_else(|p| p.into_inner());
@@ -628,13 +635,7 @@ async fn serve(
                             killed = true;
                             kill_set_id(file)
                         };
-                        let allowed = ready.and_then(|()| {
-                            if journal && makes_super_journal(file, offset, &piece)? {
-                                return Err(ERR(libc::EIO));
-                            }
-                            Ok(())
-                        });
-                        let wrote = allowed.and_then(|()| {
+                        let wrote = ready.and(checked).and_then(|()| {
                             let n = file.write_at(&piece, offset + written)?;
                             if journal && n < piece.len() {
                                 settle_cut_write(file, offset, piece.len())?;

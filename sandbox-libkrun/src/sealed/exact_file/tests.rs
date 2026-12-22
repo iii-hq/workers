@@ -555,7 +555,7 @@ fn a_truncate_never_ends_a_journal_with_a_super_journal() -> io::Result<()> {
 }
 
 /// A write that a full disk cuts leaves old bytes after new ones. When these
-/// make the record, the owner empties the journal.
+/// would make the record, the owner refuses the write before its first byte.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_cut_write_makes_no_super_journal() -> io::Result<()> {
@@ -578,11 +578,12 @@ fn a_cut_write_makes_no_super_journal() -> io::Result<()> {
         let wrote = write(&slot, h, 0, &bytes);
         if old.ends_with(&MAGIC) {
             refused(wrote.unwrap_err());
-            assert_eq!(slot.size()?, 0);
+            assert_eq!(witness(&file)[..4096], [7; 4096]);
         } else {
             assert_eq!(wrote?, 4096);
-            assert_eq!(slot.size()?, 4096 + old.len() as u64);
+            assert_eq!(witness(&file)[..4096], bytes[..4096]);
         }
+        assert_eq!(slot.size()?, 4096 + old.len() as u64);
     }
     Ok(())
 }
