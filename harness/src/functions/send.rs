@@ -8,19 +8,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
+use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
 use crate::types::turn::{
-    FunctionContractLedgerEntry, FunctionPolicy, IdemRecord, ParentLink, ResponseLanguage,
+    FunctionContractLedgerEntry, FunctionPolicy, Hold, IdemRecord, ParentLink, ResponseLanguage,
     SkillContext, TurnOptions, TurnRecord, TurnStatus,
 };
 
@@ -994,6 +996,15 @@ async fn start_with_delivery_lock(
         options.thinking_level = provider_default_thinking(deps, &options, provider_defaults).await;
     }
     options.functions = functions;
+    // Before anything of this message is stored.
+    if let Some(prev) = prev.as_ref() {
+        check_hold(prev, &options)?;
+    } else if options.filesystem_root().is_some()
+        && let Some(session_id) = req.session_id.as_deref()
+        && let Some(hold) = hold_of_a_copy(deps, &cfg, session_id).await?
+    {
+        check_folder(&hold, &options)?;
+    }
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
     }
@@ -1730,6 +1741,7 @@ async fn try_enqueue(
     else {
         return Ok(None);
     };
+    check_hold(&existing, options)?;
     if existing.status != TurnStatus::Running
         && !crate::side_chat::voice::parks(d.voice, existing.status)
     {
@@ -1792,22 +1804,30 @@ async fn try_enqueue(
     }
 
     let recheck = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let merged = |turn_id: String| StartOutcome {
+        session_id: session_id.to_string(),
+        turn_id,
+        merged: true,
+        queued: true,
+        deduplicated: false,
+        reasoning: None,
+    };
     let outcome = match recheck {
-        Some(r) if !r.status.is_terminal() => {
-            if merge_refresh_needed(&r.options, options) {
-                seed_or_merge_queued(deps, cfg, session_id, options, &d).await?
-            } else {
-                StartOutcome {
-                    session_id: session_id.to_string(),
-                    turn_id: r.turn_id,
-                    merged: true,
-                    queued: true,
-                    deduplicated: false,
-                    reasoning: None,
-                }
-            }
+        Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
+            merged(r.turn_id)
         }
-        _ => seed_or_merge_queued(deps, cfg, session_id, options, &d).await?,
+        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
+            // A turn that holds the session began meanwhile: what it refuses
+            // doesn't wait for it to read either.
+            Err(refused @ HarnessError::InvalidRequest(_)) => {
+                if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+                    return Err(refused);
+                }
+                // It has read the message already, in the folder it is held to.
+                merged(existing.turn_id)
+            }
+            outcome => outcome?,
+        },
     };
     Ok(Some((outcome, entry_id)))
 }
@@ -1831,6 +1851,42 @@ fn refuse_other_ledger(turn: &TurnRecord, requested: Option<&str>) -> Result<(),
             || "no budget ledger".into(),
             |s| format!("budget ledger {s}")
         )
+    )))
+}
+
+/// What holds a session is not for a message to undo, and one that asks for a
+/// hold gets it or is refused, never taken without it.
+///
+/// Its functions are narrowed without a word ([`TurnOptions::stay_held_as`]):
+/// every client sends all of them with every message. A folder is somebody's
+/// choice, and theirs would show one while the agent reads another.
+fn check_hold(prior: &TurnRecord, incoming: &TurnOptions) -> Result<(), HarnessError> {
+    if let Some(hold) = prior.options.hold() {
+        return check_folder(&hold, incoming);
+    }
+    // Its turn would go on with the functions it started with, half held.
+    if incoming.keeps_to_folder() && !prior.status.is_terminal() {
+        return Err(HarnessError::InvalidRequest(format!(
+            "session {} is running a turn that is not held to its folder. Send this when the \
+             turn has ended, or to a new session.",
+            prior.session_id
+        )));
+    }
+    Ok(())
+}
+
+/// A folder outside the one a session is held to is refused.
+fn check_folder(hold: &Hold, incoming: &TurnOptions) -> Result<(), HarnessError> {
+    let root = incoming.filesystem_root();
+    let Some(root) = root.filter(|root| !hold.may_move_to(root)) else {
+        return Ok(());
+    };
+    let stays = match &hold.root {
+        Some(own) => format!("this chat stays in {own}, and {root} is not inside it"),
+        None => format!("this chat has no folder, and {root} would be one"),
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "{stays}. Open a new chat to work there."
     )))
 }
 
@@ -2031,9 +2087,10 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    // Both checks read the turn under the lock its seed or merge takes, so
+    // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
-    if d.skills_explicit || d.budget_ledger.is_some() {
+    let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
+    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
         return with_delivery_guard(
             &deps.locks,
             session_id,
@@ -2046,6 +2103,7 @@ pub(crate) async fn deliver(
                     crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
                 if let Some(previous) = previous.as_ref() {
                     refuse_other_ledger(previous, d.budget_ledger)?;
+                    check_hold(previous, &options)?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
@@ -2840,6 +2898,74 @@ fn apply_default_filesystem_root(
     }
 }
 
+/// Session metadata: what holds the session to its folder, as its last turn
+/// was held. `session::fork` copies it with the rest, so a copy stays held
+/// whatever becomes of the conversation it was made from.
+const HELD_TO_FOLDER: &str = "held_to_folder";
+
+/// What holds a session with no turn yet, which is what a copy is: it has the
+/// words of a conversation and would otherwise start with whatever its message
+/// brings. Its own metadata says so, or, in a copy of a conversation no turn
+/// of this version ran in, the last turn of that one.
+async fn hold_of_a_copy(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+) -> Result<Option<Hold>, HarnessError> {
+    let session = deps.session().await;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut at = session_id.to_string();
+    // A copy of a copy of a copy, none of which was written in.
+    while seen.insert(at.clone()) {
+        let Some((source, metadata)) = session.origin(&at).await? else {
+            return Ok(None);
+        };
+        if let Some(hold) = metadata.get(HELD_TO_FOLDER) {
+            // One that can't be read holds the session to nothing at all.
+            return Ok(Some(
+                serde_json::from_value(hold.clone()).unwrap_or_default(),
+            ));
+        }
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let turn = crate::state::get_turn(&deps.iii, &source, cfg.session_timeout_ms).await?;
+        if let Some(turn) = turn {
+            return Ok(turn.options.hold());
+        }
+        at = source;
+    }
+    Ok(None)
+}
+
+/// Write what holds this turn into its session's metadata, for the copies a
+/// person makes of it, and give a copy that says it only reads its own name
+/// there. Best effort: a copy also looks at the conversation it came from.
+async fn say_what_holds(deps: &Deps, session_id: &str, hold: &Hold) {
+    let session = deps.session().await;
+    let write = async {
+        let Some((_, metadata)) = session.origin(session_id).await? else {
+            return Ok(());
+        };
+        let mut patch = MetaPatch::default().quiet();
+        let hold = json!(hold);
+        if metadata.get(HELD_TO_FOLDER) != Some(&hold) {
+            patch.set.insert(HELD_TO_FOLDER.into(), hold);
+        }
+        let named = metadata.get(HELD_TO_READS).and_then(Value::as_str);
+        if named.is_some_and(|of| of != session_id) {
+            patch.set.insert(HELD_TO_READS.into(), json!(session_id));
+        }
+        if !patch.set.is_empty() {
+            session.patch_meta(session_id, &patch).await?;
+        }
+        Ok::<_, HarnessError>(())
+    };
+    if let Err(error) = write.await {
+        tracing::warn!(session_id, %error, "could not write what holds the session to its folder");
+    }
+}
+
 /// The turn CAS + merge double-check (harness.md § Concurrency & steering).
 async fn seed_or_merge(
     deps: &Deps,
@@ -2851,9 +2977,17 @@ async fn seed_or_merge(
     let skills_explicit = d.skills_explicit;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let copy = match &existing {
+        None => hold_of_a_copy(deps, cfg, session_id).await?,
+        Some(_) => None,
+    };
+    if let Some(hold) = &copy {
+        check_folder(hold, &options)?;
+        options.stay_held_by(hold);
+    }
     apply_default_filesystem_root(
         &mut options,
-        existing.is_none(),
+        existing.is_none() && copy.is_none(),
         cfg.resolved_default_filesystem_root().as_deref(),
     );
     match existing {
@@ -2865,6 +2999,7 @@ async fn seed_or_merge(
                 crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
             match recheck {
                 Some(mut r) if !r.status.is_terminal() => {
+                    check_hold(&r, &options)?;
                     // The merged turn takes an observer's fire: it reads the entry
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
@@ -3034,7 +3169,9 @@ pub(crate) async fn seed_new(
 ) -> Result<StartOutcome, HarnessError> {
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(prior) = prior {
+        check_hold(prior, &options)?;
         inherit_prior_filesystem_root(&mut options, &prior.options);
+        options.stay_held_as(&prior.options);
         // A pinned language outlives every turn of its session, whichever
         // path seeds the next one.
         if options.response_language.is_none() {
@@ -3045,6 +3182,9 @@ pub(crate) async fn seed_new(
         if prior.options.budget_ledger.is_some() {
             options.budget_ledger = prior.options.budget_ledger.clone();
         }
+    }
+    if let Some(hold) = options.hold() {
+        say_what_holds(deps, session_id, &hold).await;
     }
     let lineage = lineage.for_seed(prior);
     let turn_id = ids::new_turn_id();

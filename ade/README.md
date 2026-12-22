@@ -136,7 +136,7 @@ A purpose-built agentic chat UI on top of [Lexical](https://lexical.dev). Lives 
 - **Background shells and monitors** — a conversation on a harness whose `harness::harnesses::list` row declares `capabilities.background` (Claude Code, `claude-code`), on an engine with all four of that harness's background functions (`<harness>::background::list`, `read`, `stop`, `on-changed`; internal; the chat harnesses spec, H26), shows what the agent left running: a row in the composer strip while something runs ("2 shells · 1 monitor", the oldest one's clock) opens the list (a bottom sheet on a phone); an item opens its live output or a monitor's events, with Stop; a shell's call gets a chip ("Running in background · shell 2", "Exited 1", "Lost", "Stopped by you") and a monitor's call a card with its last five events. Only a running item is green; a nonzero exit, a lost item and a failed stop are red. A sub-agent's conversation shows the items it started. Without the capability or any of the four functions, nothing shows
 - **Checklist** — the agent's execution list (`harness::todo`, read from `harness::status` → `todo`) is a strip above the composer: the done count and the current step, opening onto the whole list by group. It stays while a step is open; a finished list leaves the strip at once and is kept under **Checklists** in the context pane, newest first, each opening onto its steps. The transcript draws no rows for the todo calls, only one "Checklist started · 4 steps" (or "updated", "completed", "cleared") notice per exchange. A screen reader hears the done count and the current step each time the list moves, and "Checklist completed" when it leaves the strip
 - **Streaming** — abortable mid-flight; live thought stream removed from the DOM on completion
-- **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs
+- **Markdown** — GFM, code blocks with [prism-react-renderer](https://github.com/FormidableLabs/prism-react-renderer), syntax-highlighted JSON inputs and outputs; a picture from another origin is a chip naming its host until you tap "Show picture"
 - **Conversation sidebar** — create, delete, auto-title from the first message; **Conversation details** (F2, a double-click or the row menu) edits the name, the one-line description, the agent's switch and the project in one `session::patch-meta` (`session::set-meta` on an older session-manager). On an engine with chat projects (`harness::projects`, chat-projects phase 1) the list groups by project — a colour dot, the folder count, the 3 newest conversations then "N more", "No project" last — with **New project**, **Edit project**, **Move to project** and a second line per row (the status, else the description, else the folder); without them it groups by folder as before. Saved folders live in `harness::folders` ("Add folder"), with the old `harness::projects` ids on an older harness
 - **Chat header** — the name, the description in a muted line with "by agent · 2m" when the agent wrote it (`harness::set-description`, whose calls the transcript hides), the project and folder chips, and the context pane button (⌘⌥0 / Ctrl+Alt+0)
 - **Context pane** — Checklists first (the lists the agent finished, read from `harness::status`), then Agents, Pull requests, Links, Attachments and Images, read from `harness::context-items` when the engine has it (the whole conversation, not only the loaded window; the pane parses the loaded transcript otherwise), then Tracking, Project, Tickets and Observers; every row has "Show in conversation". On a phone it is a drawer from the right with filter chips and the item count on the header button
@@ -475,9 +475,12 @@ fired, retired — with host fallbacks for every slot), and
 inside global Settings; dirty/save/reset and schema validation stay
 host-owned), and `host.mentions` (draw the hover preview of the worker's own
 `@<provider>(id=…)` chat mentions; the generic card covers a renderer that
-is absent or throws). There is no generic schema-generated form fallback. A
-configuration form can opt into `{ layout: 'full' }` to receive the entire
-available editor width and height; contained layout remains the default.
+is absent or throws). Settings lists operator configurations even when no
+form is registered. You can find those entries by name and read their
+descriptions, but Settings does not fetch their values or offer field links.
+There is no generic schema-generated form fallback. A configuration form
+can opt into `{ layout: 'full' }` to receive the entire available editor
+width and height; contained layout remains the default.
 Renders are fenced by an ErrorBoundary and scoped under
 `data-iii-ui="<worker>"`. `ade::ui-manifest` (internal) lists the
 loadable assets. The `state` worker's `ui/` directory is the broad delivery

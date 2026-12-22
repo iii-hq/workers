@@ -9,6 +9,10 @@
 
 ### Added
 
+- **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
+  was opened with, whatever is typed in it. The line above its composer says "This chat only reads.
+  Open a new chat to change things." (session metadata `held_to_reads`, the
+  chat's own id, so a fork doesn't say it).
 - **An ACP agent's mode and its other options in the composer.** For a harness that serves
   acp-client's options functions, a pill after the memory picker names the mode the agent is in
   ("Auto review · Plan") and opens a menu of its modes with the agent's own descriptions, its
@@ -53,6 +57,28 @@
 
 ### Fixed
 
+- **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
+  ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
+  page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
+  to that site. The picture is now the file chip with its host beside it and, once the reply is
+  written, a "Show picture" button; nothing is asked of the host before the tap, on hover neither, and
+  the tap loads that picture only.
+  A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
+  browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
+  storage link is one too.
+- **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
+  and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
+  finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
+  its script and `data:` through; a diagram with a remote `img` shows its source instead.
+- The ADE's pages tell the browser not to look up the hosts of their links at rest
+  (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
+- One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
+  its source until a reload.
+- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
+  pane the group of controls on the left shrank under its own buttons, and the harness picker
+  and the model sat on top of them. That group now keeps the width of its buttons, the harness
+  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
+  gives way.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after

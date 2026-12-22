@@ -8,21 +8,28 @@
 //! says the value redactor is actually firing.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
+
+use tokio::sync::Notify;
 
 use crate::{
     EngineStatusV1, GroupCountsV1, IngestStatusV1, InvestigationCountsV1, RepositoryStatusV1,
-    SourcesStatusV1, StatusResponseV1, TraceStoreStateV1, WorkerConfig,
+    SourcesStatusV1, StatusResponseV1, StoredPassV1, TraceStoreStateV1, WorkerConfig,
 };
 
 const TRACE_STORE_UNKNOWN: u8 = 0;
 const TRACE_STORE_MEMORY: u8 = 1;
 const TRACE_STORE_DISABLED: u8 = 2;
 
-/// Shared, lock-free worker counters.
+/// Shared worker counters. Only the pass over the store, which moves once a
+/// row, takes a lock.
 #[derive(Debug)]
 pub struct Counters {
     ready: AtomicBool,
+    jobs_go: AtomicBool,
+    jobs_went: Notify,
+    pass: Mutex<StoredPassV1>,
     trace_store: AtomicU8,
     engine_logs: AtomicBool,
     queued: AtomicU64,
@@ -46,6 +53,9 @@ impl Default for Counters {
     fn default() -> Self {
         Self {
             ready: AtomicBool::new(false),
+            jobs_go: AtomicBool::new(false),
+            jobs_went: Notify::new(),
+            pass: Mutex::default(),
             trace_store: AtomicU8::new(TRACE_STORE_UNKNOWN),
             // The engine ships with its log store on; a failed
             // `engine::logs::list` corrects this.
@@ -104,6 +114,33 @@ impl Counters {
 
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
+    }
+
+    /// The groups already stored read the way a failure reads now, or took too
+    /// long: a job may look for the group of its failure.
+    pub fn let_jobs_go(&self) {
+        self.jobs_go.store(true, Ordering::Release);
+        self.jobs_went.notify_waiters();
+    }
+
+    pub fn may_jobs_go(&self) -> bool {
+        self.jobs_go.load(Ordering::Acquire)
+    }
+
+    pub async fn jobs_may_go(&self) {
+        // Asked for before looking, so that one said in between is not missed.
+        let went = self.jobs_went.notified();
+        if !self.may_jobs_go() {
+            went.await;
+        }
+    }
+
+    pub fn pass(&self) -> StoredPassV1 {
+        self.pass.lock().expect("no one panics with it").clone()
+    }
+
+    pub fn set_pass(&self, change: impl FnOnce(&mut StoredPassV1)) {
+        change(&mut self.pass.lock().expect("no one panics with it"));
     }
 
     pub fn set_trace_store(&self, state: TraceStoreStateV1) {
@@ -197,6 +234,7 @@ impl Counters {
                 log: config.sources.log.enabled,
             },
             ingest: self.ingest_snapshot(now_ms),
+            stored: self.pass(),
             groups,
             investigations,
             repositories: config

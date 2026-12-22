@@ -122,7 +122,21 @@ happen — no reload, no polling. Renders sketch themselves in with a stroke ani
 ships the hand-drawn look, and both panes export SVG and PNG with a
 background-or-transparent and light-or-dark choice independent of the
 console theme. In chat, a `canvas::*` call renders as the diagram it
-touched, not as JSON.
+touched, not as JSON. Mermaid draws in a document of its own, which loads
+nothing from another site, and a diagram is shown as a picture; Mermaid text
+pasted on a whiteboard goes the same way.
+
+A whiteboard loads nothing from another site by itself, wherever its
+elements came from (an agent, a paste, a dropped file, a library). A picture
+is drawn when its bytes are in the scene (`files[].dataURL` as a `data:`
+address); one that points at another server shows as a box with the host. An
+embed, such as a video, is a box with its host and a button that shows that
+one, or opens it in a new tab when the embed would bring a script along. An
+`iframe` element with HTML of its own never runs. The scene keeps all of
+them as they were written. A page copied from the web pastes as its text.
+From a scene's `appState` the board takes its grid and its background; what
+is open or selected in the editor is the person's. The editor's own fonts
+come from unpkg.com.
 
 ## Configuration
 

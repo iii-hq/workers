@@ -244,6 +244,51 @@
         ],
         "type": "object"
       },
+      "StoredPassV1": {
+        "additionalProperties": false,
+        "description": "The pass over what is already stored, after each start and once a day: what an older version let in goes through the redactor again.",
+        "properties": {
+          "error": {
+            "description": "Why the last try ended before the end. It is tried again by itself, within minutes, and this goes once one ends well.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_ms": {
+            "description": "When a pass last ended well. Absent: none has since this worker started.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "groups_same_as_another": {
+            "default": 0,
+            "description": "Groups that read the same as another since then, which counts their failures now. `sentinel::groups::get` says which one, as `same_as`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rows_read": {
+            "description": "Rows gone through by the pass that is running, or by the last one.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "rows_rewritten": {
+            "description": "Rows that lost something since this worker started.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows_read",
+          "rows_rewritten"
+        ],
+        "type": "object"
+      },
       "TraceStoreStateV1": {
         "description": "State of the engine's in-memory telemetry stores, as the worker last observed them.",
         "oneOf": [
@@ -303,6 +348,18 @@
       },
       "sources": {
         "$ref": "#/definitions/SourcesStatusV1"
+      },
+      "stored": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/StoredPassV1"
+          }
+        ],
+        "default": {
+          "groups_same_as_another": 0,
+          "rows_read": 0,
+          "rows_rewritten": 0
+        }
       }
     },
     "required": [

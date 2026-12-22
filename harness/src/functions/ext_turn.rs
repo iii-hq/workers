@@ -1425,7 +1425,10 @@ pub struct AskOpenRequest {
     /// The card's id, unique in the session.
     pub question_id: String,
     /// The question, plus at most one v2 object (`permission`, `trust` or
-    /// `terminal`, each at most 16 KiB) the harness keeps as given.
+    /// `terminal`, each at most 16 KiB) the harness keeps as given. The
+    /// limits this schema gives a question's `options` are a model's: here a
+    /// question may have none (the person types the answer) or up to 12, and
+    /// `free_text: false` makes it take only its options.
     pub request: crate::ask::CardRequest,
 }
 

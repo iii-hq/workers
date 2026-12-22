@@ -9,10 +9,10 @@ export ORT_LIB_PATH="${ORT_LIB_PATH:-/home/doggao/.cache/ort.pyke.io/dfbin/x86_6
 export ORT_PREFER_DYNAMIC_LINK=0
 unset III_CONFIG_NAME
 cargo test --manifest-path "$ROOT/crates/config-client/Cargo.toml" --locked --offline --lib
-for worker in a2ui ade approval-gate bridge browser canvas code-runner codex computer \
+for worker in ade approval-gate bridge browser canvas code-runner codex computer \
   context-manager database devin document email github grok harness http ide \
   iii-directory ios-simulator memory memory-consolidate pdf provider-xai pubsub queue rbac-proxy \
-  security-scan session-manager slack state storage tailscale telegram-bot voice \
+  session-manager slack state storage tailscale voice \
   worktree fp web workflow sandbox-code-runner kanban; do
   printf '\n=== %s: configuration library tests ===\n' "$worker"
   timeout 120s cargo test --manifest-path "$ROOT/$worker/Cargo.toml" \
@@ -22,7 +22,7 @@ cargo test --manifest-path "$ROOT/ade/Cargo.toml" --locked --offline \
   --test configuration_delivery
 cargo test --manifest-path "$ROOT/approval-gate/Cargo.toml" --locked --offline \
   --test repository_permissions
-for worker in claude-code opencode pi vscode cursor; do
+for worker in claude-code opencode pi cursor; do
   pnpm --dir "$ROOT/$worker" exec vitest run \
     tests/configuration.test.ts tests/configuration-identity.test.ts
   pnpm --dir "$ROOT/$worker" exec biome check src/configuration.ts \
@@ -30,7 +30,7 @@ for worker in claude-code opencode pi vscode cursor; do
 done
 node --test "$ROOT/openwiki/tests/config.test.mjs" \
   "$ROOT/openwiki/tests/configuration-identity.test.mjs"
-for worker in opencode vscode cursor; do
+for worker in opencode cursor; do
   pnpm --dir "$ROOT/$worker" exec tsc -p tsconfig.json --noEmit --incremental false
 done
 pnpm --dir "$ROOT/cursor" exec tsc -p tsconfig.test.json
