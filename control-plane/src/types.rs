@@ -517,6 +517,9 @@ pub struct FederationSetRequest {
     pub chat: Option<bool>,
     /// Block or allow one browser's chat key.
     pub chat_key: Option<ChatKeyChange>,
+    /// The iii cloud projects a project of this machine is linked to, or is not, by the id of
+    /// the machine's project. It holds against what the folders and their repositories say.
+    pub cloud_links: Option<crate::federation::cloud::Changes>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

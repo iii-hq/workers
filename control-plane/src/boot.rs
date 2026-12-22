@@ -116,6 +116,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     }
 
     observers.push(crate::messages::brief::observe(&iii));
+    observers.push(crate::federation::cloud::observe(&iii));
 
     // 3-9. Discover, observe before the snapshot, merge, reconcile.
     ctx.set_state(RunState::Reconciling);
@@ -142,9 +143,11 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
     }));
     tasks.push(tokio::spawn(recovery::maintenance_loop(ctx.clone())));
     tasks.push(tokio::spawn(crate::federation::run(ctx.clone())));
+    tasks.push(tokio::spawn(crate::federation::cloud::run(ctx.clone())));
     tasks.push(tokio::spawn(crate::channels::run(ctx.clone())));
     tasks.push(tokio::spawn(crate::federation::chat::run(ctx.clone())));
     ctx.federation.kick();
+    ctx.federation.cloud.kick();
     tasks.push(tokio::spawn(crate::resources::sample::run(ctx.clone())));
     tasks.push(tokio::spawn(recovery::safety_loop(
         ctx.clone(),

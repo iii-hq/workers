@@ -1945,6 +1945,12 @@ impl Rig {
 
     /// Opens a browser's set, as its page does: `(names, items)`.
     fn open_names(&self, browser: &Browser, view: &Value) -> Option<(Value, Value)> {
+        let set = self.open_set(browser, view)?;
+        Some((set["names"].clone(), set["items"].clone()))
+    }
+
+    /// The maps of a browser's set, each joined from its parts.
+    fn open_set(&self, browser: &Browser, view: &Value) -> Option<Value> {
         let set = view["names"]
             .as_array()
             .unwrap()
@@ -1955,7 +1961,7 @@ impl Rig {
             set["rev"].as_i64().unwrap(),
             set["parts"].as_array().unwrap(),
         );
-        let (mut names, mut items) = (json!({}), json!({}));
+        let mut maps = json!({ "names": {}, "items": {}, "places": {}, "made": {}, "fixes": {} });
         for (i, part) in parts.iter().enumerate() {
             let opened = open_auth(
                 &browser.secret,
@@ -1973,13 +1979,14 @@ impl Rig {
             assert_eq!((&body["rev"], &body["part"]), (&json!(rev), &json!(i)));
             assert_eq!(body["of"], json!(parts.len()));
             assert!(body["at"].as_i64().unwrap() > 0);
-            for (into, from) in [(&mut names, "names"), (&mut items, "items")] {
-                for (id, value) in body[from].as_object().unwrap() {
-                    into[id] = value.clone();
+            assert!(body["names"].is_object() && body["items"].is_object());
+            for (map, all) in maps.as_object_mut().unwrap() {
+                for (id, value) in body[map].as_object().into_iter().flatten() {
+                    all[id] = value.clone();
                 }
             }
         }
-        Some((names, items))
+        Some(maps)
     }
 
     /// Counts `on-federation-changed`, as the iii-cloud worker observes it.
@@ -2190,6 +2197,265 @@ async fn the_names_go_sealed_for_each_browser_when_they_change_and_never_in_the_
             assert!(!answer.to_string().contains(secret.as_str()), "{answer}");
         }
         assert!(!log.contains(secret.as_str()), "the log has {secret}");
+    }
+}
+
+// --- what iii cloud runs of a project ------------------------------------------------------------------
+
+const SHOP: &str = "a0000000-0000-4000-8000-000000000001";
+const BLOG: &str = "a0000000-0000-4000-8000-000000000002";
+const PRODUCTION: &str = "e0000000-0000-4000-8000-000000000001";
+
+/// The stand-in for the iii-cloud worker's `project::status`: it finds `SHOP` by the repository of
+/// `/work/app`, and the person's account has `BLOG` too.
+struct Linked {
+    account: Arc<Mutex<&'static str>>,
+    commits: Arc<Mutex<Value>>,
+    asked: Arc<Mutex<Vec<Value>>>,
+    function: iii_sdk::runtime::FunctionRef,
+}
+
+impl Rig {
+    fn linked(&self, repository: &str, branch: &str, subject: &str, served: &str) -> Linked {
+        let account = Arc::new(Mutex::new("connected"));
+        let commits = Arc::new(Mutex::new(json!([])));
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let (who, made, sink) = (account.clone(), commits.clone(), asked.clone());
+        let (repository, branch, subject, served) = (
+            repository.to_owned(),
+            branch.to_owned(),
+            subject.to_owned(),
+            served.to_owned(),
+        );
+        let function = self.cloud.register_function(
+            "iii-cloud::project::status",
+            RegisterFunction::new(move |request: Value| {
+                sink.lock().unwrap().push(request.clone());
+                let account = *who.lock().unwrap();
+                let folders: Vec<Value> = request["folders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|folder| {
+                        let app = folder == "/work/app";
+                        let mut projects: Vec<Value> = request["chosen"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|id| account == "connected" && (*id == BLOG || *id == SHOP))
+                            .map(|id| json!({ "id": id, "name": subject, "how": "chosen", "environments": [] }))
+                            .collect();
+                        if app && account == "connected" {
+                            projects.push(json!({ "id": SHOP, "name": subject, "how": "repository", "environments": [{
+                                "id": PRODUCTION, "name": "production", "production": true, "branch": branch,
+                                "current": { "id": "d", "number": 41, "sha": served, "commits": [] },
+                                "not_live": { "served": served, "count": 1, "on_github": 0,
+                                    "commits": [{ "sha": served, "message": subject }] },
+                            }] }));
+                        }
+                        json!({
+                            "folder": folder, "root": app.then_some(folder),
+                            "repository": app.then_some(&repository),
+                            "why": (projects.is_empty()).then_some("no_git"),
+                            "checkout": app.then(|| json!({ "branch": branch, "head": served, "changed": 2, "unpushed": 1 })),
+                            "projects": projects,
+                            "commits": if app { made.lock().unwrap().clone() } else { json!([]) },
+                        })
+                    })
+                    .collect();
+                Ok::<_, Error>(json!({ "account": account, "read_at": "2026-12-22T10:00:00Z",
+                    "iii_version": "0.28.0", "folders": folders, "fixes": [] }))
+            }),
+        );
+        // The worker's event function returns the event it is called with.
+        self.cloud.register_function(
+            "iii-cloud::on-change",
+            RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+        );
+        Linked {
+            account,
+            commits,
+            asked,
+            function,
+        }
+    }
+
+    /// The first view that passes `check`, asked for as the iii-cloud worker does.
+    async fn view_where(&self, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+        until(15, || async {
+            let view = self.names(json!([])).await;
+            check(&view).then_some(view)
+        })
+        .await
+        .unwrap_or_else(|| panic!("never: {what}"))
+    }
+}
+
+/// §6.1: the ids leave in the clear and the rest sealed; the person corrects the links from the
+/// chat; and without the worker, or with one that lacks the function, the view is the one of before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_says_its_iii_cloud_projects_by_id_and_the_rest_only_sealed() {
+    let Some(mut w) = rig().await else { return };
+    w.chat_on().await;
+    let a = w.a.clone();
+    let (repository, branch, subject) = (
+        format!("ada/{}", sentinel("repository")),
+        sentinel("branch"),
+        sentinel("subject"),
+    );
+    let (served, sha) = ("3f9d2c71".repeat(5), "b81e4f07".repeat(5));
+    let folder_key = "0123456789abcdef";
+    let mut worker = session("s1", Some("p1"));
+    worker
+        .attributes
+        .insert("workspace_key".into(), json!(folder_key));
+    w.put(worker).await;
+    let id = session_id("s1");
+    let mut answers = vec![
+        w.view_where("the session is in the view", |v| {
+            v["activities"].as_array().is_some_and(|a| a.len() == 1)
+        })
+        .await,
+    ];
+    assert!(
+        answers[0]["projects"][0].get("cloud").is_none(),
+        "no worker that knows: {}",
+        answers[0]["projects"]
+    );
+    let before = w.open_set(&a, &answers[0]).unwrap();
+    assert_eq!(
+        (&before["places"], &before["made"]),
+        (&json!({}), &json!({}))
+    );
+
+    // The worker appears: the link is read without anybody asking.
+    let linked = w.linked(&repository, &branch, &subject, &served);
+    let cloud = |view: &Value| view["projects"][0]["cloud"].clone();
+    let found = w
+        .view_where("the link by the repository", |v| cloud(v) == json!([SHOP]))
+        .await;
+    let place = w.open_set(&a, &found).unwrap()["places"].clone();
+    assert_eq!(
+        place,
+        json!({ "p1": [{
+            "repository": repository, "why": null, "cloud": [SHOP], "branch": branch, "head": served,
+            "changed": 2, "unpushed": 1,
+            "not_live": { PRODUCTION: { "served": served, "count": 1, "on_github": 0, "first": [subject] } },
+        }] }),
+        "only the shared project, and no folder"
+    );
+    answers.push(found);
+
+    // A commit made while the session worked in that folder, told after an event.
+    *linked.commits.lock().unwrap() =
+        json!([{ "sha": sha, "at": iii_activity::now_ms(), "folder_key": folder_key }]);
+    let tell = |kind: &'static str| {
+        let cloud = w.cloud.clone();
+        async move {
+            call(
+                &cloud,
+                "iii-cloud::on-change",
+                json!({ "kind": kind, "terminal": true }),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let reads = || linked.asked.lock().unwrap().len();
+    tell("deploy").await;
+    let made = w
+        .view_where("the author of the commit", |v| {
+            w.open_set(&a, v)
+                .is_some_and(|set| set["made"] == json!({ sha.clone(): id }))
+        })
+        .await;
+    answers.push(made);
+
+    // The person corrects it: a project of their account, and not another.
+    let link = |changes: Value| w.chat("link", json!({ "cloud_links": changes }));
+    let unknown = "a0000000-0000-4000-8000-00000000000f";
+    for (changes, refused) in [
+        (json!({}), "invalid_input"),
+        (json!({ "p1": { "add": ["not-an-id"] } }), "invalid_input"),
+        (json!({ "p1": { "link": [BLOG] } }), "invalid_input"),
+        (json!({ "p2": { "add": [BLOG] } }), "project_not_shared"),
+        (json!({ "p1": { "add": [unknown] } }), "not_found"),
+    ] {
+        let (_, answer) = link(changes.clone()).await;
+        assert_eq!(reason(&answer), refused, "{changes}");
+    }
+    *linked.account.lock().unwrap() = "signed_out";
+    let (_, answer) = link(json!({ "p1": { "add": [BLOG] } })).await;
+    assert_eq!(reason(&answer), "signed_out");
+    *linked.account.lock().unwrap() = "connected";
+    let (msg, answer) = link(json!({ "p1": { "add": [BLOG.to_uppercase()] } })).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    assert_eq!(w.reply(&a, &msg).await[0]["type"], "ack");
+    let both = w
+        .view_where("the project the person chose, first", |v| {
+            cloud(v) == json!([BLOG, SHOP])
+        })
+        .await;
+    answers.push(both);
+    // What they take out is out at once, before anything is read again.
+    let (_, answer) = link(json!({ "p1": { "remove": [SHOP] } })).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let without = w.names(json!([])).await;
+    assert_eq!(cloud(&without), json!([BLOG]));
+    let places = w.open_set(&a, &without).unwrap()["places"].clone();
+    assert_eq!(places["p1"][0]["cloud"], json!([BLOG]));
+    answers.push(without);
+    // On the machine it is `federation::set`, of a project shared or not.
+    call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "cloud_links": { "p1": { "add": [SHOP], "remove": [BLOG] }, "p2": { "add": [BLOG] } } }),
+    )
+    .await
+    .unwrap();
+    let back = w
+        .view_where("the link undone", |v| cloud(v) == json!([SHOP]))
+        .await;
+    assert_eq!(back["projects"].as_array().unwrap().len(), 1);
+    answers.push(back);
+    let asked = until(10, || async {
+        let asked = linked.asked.lock().unwrap().clone();
+        asked
+            .into_iter()
+            .find(|r| r["folders"] == json!(["/work/other"]) && r["chosen"] == json!([BLOG]))
+    })
+    .await;
+    assert!(asked.is_some(), "a project that is not shared is read too");
+
+    // An event that cannot move the link reads nothing.
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let before = reads();
+    tell("run").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(reads(), before);
+
+    // The function goes, as with an older worker: so do the fields.
+    linked.function.unregister();
+    tell("deploy").await;
+    let gone = w
+        .view_where("the view of before", |v| {
+            v["projects"][0].get("cloud").is_none()
+        })
+        .await;
+    let set = w.open_set(&a, &gone).unwrap();
+    assert_eq!(set["places"], json!({}));
+    let (_, answer) = link(json!({ "p1": { "add": [BLOG] } })).await;
+    assert_eq!(reason(&answer), "worker_missing");
+    answers.push(gone);
+
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    assert!(log.contains("control-plane"), "the log was captured");
+    for secret in [&repository, &branch, &subject, &served, &sha, "/work/app"] {
+        for answer in &answers {
+            assert!(!answer.to_string().contains(secret), "{secret}: {answer}");
+        }
+        assert!(!log.contains(secret), "the log has {secret}");
     }
 }
 

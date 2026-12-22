@@ -8,6 +8,7 @@
 //! cloud may ask or send has a grant of its own, all off by default (§7.10).
 
 pub mod chat;
+pub mod cloud;
 pub mod names;
 pub mod others;
 pub mod remote;
@@ -65,6 +66,8 @@ pub struct State {
     announced: Mutex<Announced>,
     /// The names of the work, sealed for the browsers.
     pub names: names::State,
+    /// What iii cloud runs of the projects of this machine.
+    pub cloud: cloud::State,
     /// One `set` at a time: each reads, changes and writes the whole
     /// configuration, so two at once would each drop the other's change.
     setting: tokio::sync::Mutex<()>,
@@ -456,12 +459,22 @@ fn person_only(ctx: &Ctx) -> Result<(), Error> {
     }
 }
 
+/// The person links a project of this machine to projects of iii cloud, or takes one out, from
+/// the chat: what [`set`] does with `cloud_links`.
+pub(crate) async fn link_cloud(ctx: &Ctx, changes: cloud::Changes) -> Result<(), Error> {
+    let _one_at_a_time = ctx.federation.setting.lock().await;
+    cloud::set_links(ctx, changes).await
+}
+
 /// Changes what is shared, and what iii cloud may do. People only.
 pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationResponse, Error> {
     person_only(ctx)?;
     let _one_at_a_time = ctx.federation.setting.lock().await;
     if let Some(change) = &req.chat_key {
         chat::set_blocked(ctx, &change.id, change.blocked)?;
+    }
+    if let Some(changes) = req.cloud_links {
+        cloud::set_links(ctx, changes).await?;
     }
     let mut config = config::current(&ctx.policy);
     let before = grants(&config);

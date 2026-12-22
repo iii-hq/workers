@@ -70,6 +70,8 @@ pub fn pass(conn: &Connection, now: i64, policy: &Retention) -> rusqlite::Result
         "chat_results WHERE conversation",
         "chat_listed WHERE conversation",
         "started_work WHERE activity_id",
+        "commit_made WHERE activity_id",
+        "fixes WHERE activity_id",
     ] {
         conn.execute(&format!("DELETE FROM {table} IN ({old})"), [cutoff])?;
     }

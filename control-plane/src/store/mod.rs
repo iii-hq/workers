@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_6.sql"),
     include_str!("schema_7.sql"),
     include_str!("schema_8.sql"),
+    include_str!("schema_9.sql"),
 ];
 
 /// The columns [`summary_row`] reads.
@@ -461,7 +462,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 8);
+        assert_eq!(first.schema_version().unwrap(), 9);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

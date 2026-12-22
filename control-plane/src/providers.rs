@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::ctx::Ctx;
+use crate::federation::cloud;
 use crate::ingest;
 use crate::store::rows::{self, ProviderRec};
 
@@ -28,9 +29,10 @@ pub const WORKERS_CHANGED_FN: &str = "control-plane::workers-changed";
 pub const PROJECTS_CHANGED_FN: &str = "control-plane::projects-changed";
 /// Sources that may or may not exist (the workers behind them are optional):
 /// observed when they appear, forgotten when they go.
-const OPTIONAL_SOURCES: [(&str, &str); 2] = [
+const OPTIONAL_SOURCES: [(&str, &str); 3] = [
     ("compose::on-operation-progress", WORKERS_CHANGED_FN),
     ("harness::projects::on-changed", PROJECTS_CHANGED_FN),
+    (cloud::EVENT, cloud::CHANGED_FN),
 ];
 /// Internal providers live inside this worker (no functions of their own):
 /// discovery never takes them for a worker that went away (D-47).
@@ -377,6 +379,10 @@ impl Discovery {
             let present = functions
                 .iter()
                 .any(|f| field(f, "function_id") == Some(source));
+            if source == cloud::EVENT && present != optional.contains_key(source) {
+                // The iii-cloud worker came or went: so did what it knows.
+                ctx.federation.cloud.kick();
+            }
             match (present, optional.contains_key(source)) {
                 (true, false) => {
                     let handle = ctx
