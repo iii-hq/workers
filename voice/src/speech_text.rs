@@ -228,7 +228,7 @@ fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
 
 /// What has no sound in the links whose address the message gives at its end,
 /// `[text][label]`: the brackets and the label. Not in `m[0][1]`, nor when two
-/// places in the code stand together.
+/// places in the code or two notes, `[1][2]`, stand together.
 fn labels(text: &str) -> Vec<Range<usize>> {
     let mut silent = Vec::new();
     for (close, _) in text.match_indices("][") {
@@ -241,8 +241,13 @@ fn labels(text: &str) -> Vec<Range<usize>> {
             depth += i32::from(*c == ']') - i32::from(*c == '[');
             depth == 0
         });
+        let numbered = |open: usize| {
+            let text = &text[open + 1..close];
+            !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+        };
         if let Some((open, _)) = open
             && label[len..].starts_with(']')
+            && !numbered(open)
             && !text[..open].ends_with(|c: char| c.is_alphanumeric() || c == ']')
         {
             silent.push(open..open + 1);
@@ -414,6 +419,7 @@ mod tests {
             ("Leia [o guia][r1]. Depois", "Leia o guia. Depois"),
             ("Leia [**o** guia][]. Depois", "Leia o guia. Depois"),
             ("É m[0][1]. Depois", "É m[0][1]. Depois"),
+            ("São cinco [1][2]. Depois", "São cinco [1][2]. Depois"),
             ("É [a.ts:1][b.ts:2]. Depois", "É [a.ts:1][b.ts:2]. Depois"),
             // Never the start of anything.
             (
