@@ -23,10 +23,10 @@ export function ToldWide() {
   }
   return (
     <Column weight={1} testTag="told-wide">
-      <Column gap={10} padding={[16, 20, 14, 20]}>
+      <Column gap={10} padding={[16, 16, 14, 16]}>
         <Question asking={asking} />
         <Row gap={16} align="center">
-          <Column weight={1}>
+          <Column weight={1} visible={questions().length > 0}>
             <Tried asking={asking} />
           </Column>
           <Text role="small" tone="muted">

@@ -85,7 +85,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
   const lit = (tone: Tone) => days().map((_, i) => (i >= from() && i < to() ? tone : 'faint')) as Tone[]
   return (
     <Column weight={1} testTag="learnt-wide">
-      <Row gap={20} align="start" padding={[16, 20, 12, 20]}>
+      <Row gap={20} align="start" padding={[16, 16, 12, 16]}>
         <Column width={232} gap={2}>
           <Text testTag="span-learnt" role="display" text={String(sum('learnt'))} />
           <Text testTag="span-said" role="strong" text={said()} />
@@ -124,7 +124,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
       </Row>
       <Divider />
       <Row weight={1}>
-        <Scroll width={iii.env.width && iii.env.width < 1240 ? 400 : 620} padding={[16, 20]} testTag="flow-side">
+        <Scroll width={iii.env.width && iii.env.width < 1240 ? 400 : 620} padding={16} testTag="flow-side">
           <Show
             when={flow().links.length}
             fallback={
