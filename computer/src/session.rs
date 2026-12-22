@@ -192,6 +192,8 @@ const WHEEL_REST_MS: i64 = 1_500;
 
 /// The longest label of an operating system.
 const OS_CHARS: usize = 40;
+/// Shown to a person as it is.
+const OTHER_SIZE: &str = "The screen has another size, nothing was done";
 /// A person's tap gets a look of its own while one takes at most this (ms).
 /// Where it takes longer, a picture this young is the screen as it is.
 const OWN_LOOK_MS: u64 = 50;
@@ -628,11 +630,15 @@ impl Session {
         lock(&self.aim).clicked(tap, now_ms());
     }
 
-    /// Whether the picture numbered `seen` has the size the screen has now. One
-    /// that is not here any more says nothing.
-    pub fn same_size(&self, seen: u64) -> bool {
+    /// Why a place on the picture numbered `seen` is no place on the screen as
+    /// it is now, when it isn't.
+    pub fn misplaced(&self, seen: u64) -> Option<&'static str> {
         let of = lock(&self.aim).size_of(seen);
-        of.is_none_or(|size| size == self.screen())
+        match of {
+            None => Some("That picture was old, nothing was done"),
+            Some(size) if size != self.screen() => Some(OTHER_SIZE),
+            Some(_) => None,
+        }
     }
 
     /// An agent was answered a picture, whose pixels it will aim in.
@@ -640,9 +646,11 @@ impl Session {
         *lock(&self.told_size) = size;
     }
 
-    /// The screen has another size than in the last picture an agent got.
-    pub fn resized(&self) -> bool {
-        lock(&self.told_size).is_some_and(|told| told != self.screen())
+    /// The same for an agent, which aims on the last picture it was answered.
+    pub fn resized(&self) -> Option<&'static str> {
+        lock(&self.told_size)
+            .is_some_and(|told| told != self.screen())
+            .then_some(OTHER_SIZE)
     }
 
     pub fn act_begins(&self) {

@@ -399,17 +399,24 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
         }
         None => None,
     };
-    let other_size = match req.seen_frame {
-        Some(seen) => !session.same_size(seen),
-        None => who.is_some() && session.resized(),
-    };
-    if other_size && planned.is_placed() {
-        return Err(SemanticError::with_recovery(
-            Code::ScreenChanged,
-            "The screen has another size, nothing was done",
-            "take a new computer::screenshot: x and y are in its pixels",
-        )
-        .into_iii());
+    if planned.is_placed() {
+        if req.seen_frame.is_none() && who.is_some() {
+            // The picture from before the act, taken now: it has the size.
+            session.before().await;
+        }
+        let (elsewhere, recovery) = match (req.seen_frame, &who) {
+            (Some(seen), _) => (session.misplaced(seen), ""),
+            (None, Some(_)) => (
+                session.resized(),
+                "take a new computer::screenshot: x and y are in its pixels",
+            ),
+            (None, None) => (None, ""),
+        };
+        if let Some(why) = elsewhere {
+            return Err(
+                SemanticError::with_recovery(Code::ScreenChanged, why, recovery).into_iii(),
+            );
+        }
     }
     let started = session.journal().starts(session, told).await;
     // Refs taken before this input die now; `_after` (dropped before
@@ -720,6 +727,9 @@ mod tests {
         };
         let refused = handle(&phone.s, req(scroll(first))).await.unwrap_err();
         assert_eq!(code(refused), "screen_changed");
+        // Nor one on a picture nobody has any more: its size is not known.
+        let refused = handle(&phone.s, req(scroll(9_999))).await.unwrap_err();
+        assert_eq!(code(refused), "screen_changed");
         assert_eq!(phone.clicks(), 0);
         handle(&phone.s, req(scroll(second))).await.unwrap();
         assert_eq!(phone.tap(400, second).await, Ok(()));
@@ -742,8 +752,8 @@ mod tests {
         looks().await.unwrap();
         click().await.unwrap();
         *desktop.screen.lock().unwrap() = Some(painted_at((800, 1_280), &[BUTTON]));
-        // Somebody else's look tells the worker, and not the agent.
-        s.shoot().await.unwrap();
+        // Nobody looked since: the worker does, a second later.
+        tokio::time::sleep(Duration::from_millis(1_050)).await;
         assert_eq!(code(click().await.unwrap_err()), "screen_changed");
         // What has no place needs no picture.
         does(json!({ "action": "press", "keys": ["enter"] }))
