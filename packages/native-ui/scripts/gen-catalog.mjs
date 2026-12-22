@@ -187,7 +187,12 @@ const HAND_TYPED = {
   Waveform: { peaks: 'Prop<readonly number[]>', markers: 'Prop<readonly number[]>' },
   Slider: { marks: 'Prop<readonly number[]>' },
   Sentence: { parts: 'Prop<readonly SentencePart[]>' },
-  DataGrid: { columns: null, sort: 'Prop<GridSort>', selected: 'Prop<string | number>', checked: 'Prop<readonly (string | number)[]>' },
+  DataGrid: {
+    columns: null,
+    sort: 'Prop<GridSort>',
+    selected: 'Prop<string | number>',
+    checked: 'Prop<readonly (string | number)[]>',
+  },
   Timeline: {
     tracks: 'Prop<readonly TimelineTrack[]>',
     highlights: 'Prop<readonly TimelineHighlight[]>',

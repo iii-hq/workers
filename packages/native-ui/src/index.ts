@@ -131,6 +131,7 @@ export {
   type ListProps,
   type ListSource,
 } from './list'
+export { regionAround } from './region'
 export type {
   Binding,
   Bound,
@@ -172,7 +173,6 @@ export type {
   ValueProp,
   VideoMark,
 } from './types'
-export { regionAround } from './region'
 export { parseUrl } from './url'
 export { valueAt, withValueAt } from './value'
 export { SDK_VERSION } from './version'

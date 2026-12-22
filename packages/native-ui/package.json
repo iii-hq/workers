@@ -36,6 +36,7 @@
     "src",
     "scripts",
     "conformance",
+    "vectors",
     "tsconfig.app.json",
     "tsconfig.test.json",
     "README.md"
