@@ -8,6 +8,9 @@ use anyhow::Result;
 use clap::Parser;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
+use tracing::Level;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::prelude::*;
 
 use iii_ui_runtime::events::{self, EventPump};
 use iii_ui_runtime::functions;
@@ -54,6 +57,20 @@ unsafe fn disable_trace_payloads() {
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
 }
 
+/// Logs what `RUST_LOG` asks for, `info` without it, but for the WebSocket library's `trace`: whole messages, with what
+/// the person types in them.
+fn init_logs() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let no_messages =
+        filter_fn(|m| *m.level() != Level::TRACE || !m.target().starts_with("tungstenite"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(no_messages)
+        .init();
+}
+
 fn main() -> Result<()> {
     // SAFETY: runs first in main, before the runtime or any other thread.
     unsafe { disable_trace_payloads() };
@@ -64,9 +81,7 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    init_logs();
 
     let cli = Cli::parse();
     let iii = Arc::new(register_worker(

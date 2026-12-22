@@ -1,6 +1,6 @@
 //! What a person types in a worker's screen, and what the screen shows, stay out of the traces. The real
 //! `ui-runtime` binary runs against a loopback engine that keeps every byte the worker sends it, on every
-//! connection, asked by its environment to keep payloads and to log at debug. Only the calls and the VM's events
+//! connection, asked by its environment to keep payloads and to log everything. Only the calls and the VM's events
 //! may hold any of it.
 
 #![cfg(unix)]
@@ -253,7 +253,7 @@ async fn nothing_typed_or_shown_goes_to_the_traces() {
         .env("III_URL", format!("ws://127.0.0.1:{}", engine.port))
         // Asked to keep payloads and to log more: neither may bring them back.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
-        .env("RUST_LOG", "debug")
+        .env("RUST_LOG", "trace")
         .env_remove("OTEL_ENABLED")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
