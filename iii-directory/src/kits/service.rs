@@ -2,6 +2,8 @@
 //! against the [`KitRegistry`] and [`ComposeControl`] seams so every flow
 //! runs in tests without an engine or a registry.
 
+use crate::fx::{AgentsFolder, ProjectFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Read, Write};
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
@@ -121,7 +123,7 @@ async fn compose_ok(compose: &dyn ComposeControl) -> bool {
 }
 
 fn save_plan(env: &KitsEnv, plan: &Plan, contents: PlanContents) -> Result<(), String> {
-    store::save(
+    store::save_plan(
         &env.plans_dir,
         &PlanRecord {
             plan: plan.clone(),
@@ -136,7 +138,7 @@ fn save_plan(env: &KitsEnv, plan: &Plan, contents: PlanContents) -> Result<(), S
 fn supersede(env: &KitsEnv, kit: &str, kind: PlanKind, keep: &str) {
     for record in store::for_kit(&env.plans_dir, kit, chrono::Utc::now()) {
         if record.plan.kind == kind && record.plan.plan_id != keep {
-            let _ = store::delete(&env.plans_dir, &record.plan.plan_id);
+            let _ = store::delete_plan(&env.plans_dir, &record.plan.plan_id);
         }
     }
 }
@@ -299,7 +301,7 @@ pub async fn download_kit(
     };
     let detail = resolve_version(registry, &kit, &version).await?;
     let available = compose_ok(compose).await;
-    let view = LocalView::load(env, &lock, available);
+    let view = LocalView::load_view(env, &lock, available);
     let now = chrono::Utc::now();
     let (plan, contents) = match &installed {
         Some(locked) if locked.version == detail.version => {
@@ -364,7 +366,7 @@ pub async fn plan_update(
     };
     let detail = resolve_version(registry, kit, &wanted).await?;
     let available = compose_ok(compose).await;
-    let view = LocalView::load(env, &lock, available);
+    let view = LocalView::load_view(env, &lock, available);
     let (plan, contents) = if detail.version == locked.version {
         match same_version_plan(env, registry, &view, &locked, &detail, &requested).await? {
             Some(repair) => repair,
@@ -421,7 +423,7 @@ pub async fn plan_remove(
         .cloned()
         .ok_or_else(|| not_installed(kit))?;
     let available = compose_ok(compose).await;
-    let view = LocalView::load(env, &lock, available);
+    let view = LocalView::load_view(env, &lock, available);
     let (plan, contents) = build_remove_plan(&view, kit, &locked, chrono::Utc::now()).await?;
     save_plan(env, &plan, contents)?;
     supersede(env, kit, plan.kind, &plan.plan_id);
@@ -441,14 +443,14 @@ async fn replan(
     compose: &dyn ComposeControl,
     old: &Plan,
 ) -> Result<KitPlanResponse, String> {
-    let _ = store::delete(&env.plans_dir, &old.plan_id);
+    let _ = store::delete_plan(&env.plans_dir, &old.plan_id);
     match old.kind {
         PlanKind::Remove => plan_remove(env, compose, &old.kit).await,
         PlanKind::Install | PlanKind::Update => {
             let target = old.to.clone().unwrap_or_else(|| old.requested.clone());
             let lock = env.read_lock()?;
             let detail = resolve_version(registry, &old.kit, &VersionRef::parse(&target)?).await?;
-            let view = LocalView::load(env, &lock, compose_ok(compose).await);
+            let view = LocalView::load_view(env, &lock, compose_ok(compose).await);
             let now = chrono::Utc::now();
             let (plan, contents) = match lock.kits.get(&old.kit) {
                 Some(locked) if locked.version == detail.version => {
@@ -488,7 +490,7 @@ pub async fn run_apply(
     timing: ApplyTiming,
     on_progress: &(dyn Fn(&ApplyProgress) + Send + Sync),
 ) -> Result<KitPlanResponse, String> {
-    let record = store::load(&env.plans_dir, plan_id)?.ok_or_else(|| {
+    let record = store::load_plan(&env.plans_dir, plan_id)?.ok_or_else(|| {
         format!(
             "D512 not_found: plan {plan_id:?} does not exist (applied, discarded or expired). \
              Next: call directory::kits::list to see pending plans."
@@ -574,7 +576,7 @@ pub(crate) fn applied_message(plan: &Plan, report: &ApplyReport) -> String {
 
 /// `directory::kits::discard`.
 pub fn discard(env: &KitsEnv, plan_id: &str) -> Result<bool, String> {
-    store::delete(&env.plans_dir, plan_id)
+    store::delete_plan(&env.plans_dir, plan_id)
 }
 
 // ───────────────────────── update checks ─────────────────────────────
@@ -606,6 +608,7 @@ pub struct UpdatesCache {
 
 pub fn read_updates(env: &KitsEnv) -> UpdatesCache {
     std::fs::read(&env.updates_cache)
+        .fx::<Read<ProjectFolder>>()
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -614,6 +617,7 @@ pub fn read_updates(env: &KitsEnv) -> UpdatesCache {
 fn write_updates(env: &KitsEnv, cache: &UpdatesCache) {
     if let Ok(bytes) = serde_json::to_vec_pretty(cache)
         && let Err(e) = crate::sources::write_file_atomic(&env.updates_cache, &bytes)
+            .fx::<Write<ProjectFolder>>()
     {
         tracing::warn!(error = %e, "could not cache kit update check");
     }
@@ -880,10 +884,10 @@ fn counts_for(env: &KitsEnv, kit: &str, locked: &LockedKit) -> (FileCounts, Vec<
 }
 
 /// `directory::kits::list`.
-pub fn list(env: &KitsEnv) -> Result<KitsListing, String> {
+pub fn installed_kits(env: &KitsEnv) -> Result<KitsListing, String> {
     let lock = env.read_lock()?;
     let now = chrono::Utc::now();
-    let pending = store::list(&env.plans_dir, now);
+    let pending = store::list_plans(&env.plans_dir, now);
     let updates = read_updates(env);
     let kits: Vec<InstalledKit> = lock
         .kits
@@ -989,13 +993,13 @@ pub struct KitInfo {
 }
 
 /// `directory::kits::get`.
-pub async fn get(
+pub async fn kit_detail(
     env: &KitsEnv,
     registry: &dyn KitRegistry,
     kit: &str,
     include_registry: bool,
 ) -> Result<KitInfo, String> {
-    let listing = list(env)?;
+    let listing = installed_kits(env)?;
     let installed = listing
         .kits
         .into_iter()
@@ -1082,7 +1086,15 @@ pub async fn file_sides(
     // the bytes on disk, as the planner hashes them; only the text shown is
     // decoded (lossily).
     let (bytes, unreadable) = match FileTarget::of(path) {
-        None => (env.abs(path).and_then(|p| std::fs::read(p).ok()), false),
+        None => (
+            env.abs(path).and_then(|p| {
+                std::fs::read(p)
+                    .fx::<Read<AgentsFolder>>()
+                    .fx::<Read<SkillsFolder>>()
+                    .ok()
+            }),
+            false,
+        ),
         Some(target) => {
             let Some(root) = env.target_root(target) else {
                 return Err(format!(

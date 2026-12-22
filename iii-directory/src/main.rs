@@ -39,7 +39,6 @@ use iii_sdk::{Capture, IIIClient, InitOptions, RegisterFunction, Source, registe
 use serde_json::Value;
 
 use iii_directory::config::{FunctionSearchMode, SharedConfig, SkillsConfig};
-use iii_directory::events::ChangeSources;
 use iii_directory::functions::download::{
     ClassifiedInput, InFlightGuard, download_worker_skills, fan_out, reconcile_decision,
     refresh_decision,
@@ -190,11 +189,10 @@ async fn main() -> Result<()> {
 
     // The change functions come first: the write functions call them on
     // success.
-    let sources = events::register_all(&iii);
+    events::register_all(&iii);
     functions::register_all_with_cache(
         &iii,
         &cfg_handle,
-        &sources,
         &registered_cache,
         registry_cache.clone(),
     );
@@ -293,13 +291,12 @@ async fn main() -> Result<()> {
     // `auto_download` (a topology field — changing it requires a restart).
     if auto_download {
         let in_flight = Arc::new(InFlightGuard::new());
-        setup_auto_download(&iii, &cfg_handle, &registered_cache, &in_flight, sources);
+        setup_auto_download(&iii, &cfg_handle, &registered_cache, &in_flight);
         spawn_boot_reconcile(
             iii.clone(),
             cfg_handle.clone(),
             registered_cache.clone(),
             in_flight,
-            sources,
         );
     }
 
@@ -360,14 +357,22 @@ async fn main() -> Result<()> {
     let watch_iii = iii.clone();
     let rt = tokio::runtime::Handle::current();
     let _fs_watch = match iii_directory::watch::spawn_fs_watch(watch_roots, move |kind| {
-        let source = match kind {
-            iii_directory::fs_source::SourceKind::Skill => sources.skills,
-            iii_directory::fs_source::SourceKind::SystemPrompt => sources.system_prompts,
-            iii_directory::fs_source::SourceKind::Agent => sources.agents,
-        };
         let iii = watch_iii.clone();
         rt.spawn(async move {
-            events::emit(&iii, source, serde_json::json!({ "op": "external" })).await;
+            use iii_directory::fs_source::SourceKind;
+            let external = serde_json::json!({ "op": "external" });
+            // One literal id per call, for the fx scan.
+            match kind {
+                SourceKind::Skill => {
+                    events::send_change(&iii, events::SKILLS_ON_CHANGE, external).await
+                }
+                SourceKind::SystemPrompt => {
+                    events::send_change(&iii, events::SYSTEM_PROMPTS_ON_CHANGE, external).await
+                }
+                SourceKind::Agent => {
+                    events::send_change(&iii, events::AGENTS_ON_CHANGE, external).await
+                }
+            }
         });
     }) {
         Ok(h) => {
@@ -445,7 +450,6 @@ fn setup_auto_download(
     cfg: &SharedConfig,
     cache: &Arc<RegisteredWorkersCache>,
     in_flight: &Arc<InFlightGuard>,
-    sources: ChangeSources,
 ) {
     let iii_inner = iii.clone();
     let cfg_inner = cfg.clone();
@@ -472,7 +476,7 @@ fn setup_auto_download(
                                 return;
                             }
                         };
-                        let notify = Some((iii.as_ref(), &sources));
+                        let notify = Some(iii.as_ref());
                         if worker_pass(&cfg, &in_flight, &status, notify).await > 0 {
                             cache.invalidate().await;
                         }
@@ -521,7 +525,7 @@ fn worker_versions(status: &Value) -> Option<Vec<(String, String)>> {
 }
 
 /// Where a download reports the change; `None` (the tests) reports nothing.
-type Notify<'a> = Option<(&'a IIIClient, &'a ChangeSources)>;
+type Notify<'a> = Option<&'a IIIClient>;
 
 /// A worker connection's pass over `compose::status`. Only a worker version
 /// this process has not tried reaches the registry, so a connection that
@@ -606,12 +610,12 @@ async fn reconcile_one(
     match download_worker_skills(cfg, name, spec).await {
         Ok(Some(result)) => {
             tracing::info!(worker = name, "auto-download: downloaded skills");
-            if let Some((iii, sources)) = notify {
+            if let Some(iii) = notify {
                 let source = ClassifiedInput::Registry {
                     worker: name.to_string(),
                     spec: spec.clone(),
                 };
-                fan_out(iii, sources, &source, &result).await;
+                fan_out(iii, &source, &result).await;
             }
             true
         }
@@ -683,7 +687,6 @@ fn spawn_boot_reconcile(
     cfg: SharedConfig,
     cache: Arc<RegisteredWorkersCache>,
     in_flight: Arc<InFlightGuard>,
-    sources: ChangeSources,
 ) {
     tokio::spawn(async move {
         // Snapshot the live config for this one-shot boot pass. The fields it
@@ -698,7 +701,7 @@ fn spawn_boot_reconcile(
 
         // The engine's own skill comes before the worker list, so it lands
         // even when `compose::status` isn't ready yet on a cold start.
-        let notify = Some((iii.as_ref(), &sources));
+        let notify = Some(iii.as_ref());
         if refresh_engine_skill(&cfg, &in_flight, notify).await {
             reconciled += 1;
         }

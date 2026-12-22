@@ -120,7 +120,7 @@ pub async fn run(
     }
     let now = chrono::Utc::now();
     store::delete_auto(&env.plans_dir, job.kit(), now);
-    let view = LocalView::load(env, &lock, compose.available().await.is_ok());
+    let view = LocalView::load_view(env, &lock, compose.available().await.is_ok());
     let (plan, contents) = match job {
         Job::Base => {
             let latest = VersionRef::Tag("latest".into());
@@ -192,7 +192,7 @@ async fn apply_now(
             report: Some(report),
         }),
         Err(e) => {
-            let _ = store::delete(&env.plans_dir, &plan.plan_id);
+            let _ = store::delete_plan(&env.plans_dir, &plan.plan_id);
             Err(match e {
                 ApplyError::Stale(why) => format!("the project changed meanwhile: {why}"),
                 ApplyError::Failed(why) => why,

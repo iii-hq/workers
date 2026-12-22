@@ -1,6 +1,8 @@
 //! `directory::search_functions` — lexical, local hybrid, or judge-worker
 //! function discovery, with shared catalog, registry and session policies.
 
+use crate::fx::{AgentsSkillsFolder, GlobalAgentsSkillsFolder, LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Read};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
@@ -1641,7 +1643,9 @@ async fn installed_skill_docs(
     let agents_roots = cfg.resolved_agents_skills_roots();
     let kit_ns = crate::kits::service::kit_namespaces();
     let (merged, _skipped) =
-        crate::fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns);
+        crate::fs_source::scan_skills_merged_with_kits(&global_root, &local_root, &kit_ns)
+            .fx::<Read<SkillsFolder>>()
+            .fx::<Read<LocalSkillsFolder>>();
     // Same policy as `resolve_visible_skills`: a wired daemon that cannot be
     // reached (no cached set either) yields the unfiltered set; without a
     // daemon (tests, benchmarks) the catalog namespaces are the floor.
@@ -1660,14 +1664,23 @@ async fn installed_skill_docs(
             );
             let agents_ns: Vec<String> = agents_roots
                 .iter()
-                .flat_map(|root| crate::fs_source::agents_namespaces(root))
+                .flat_map(|root| {
+                    crate::fs_source::agents_namespaces(root)
+                        .fx::<Read<AgentsSkillsFolder>>()
+                        .fx::<Read<GlobalAgentsSkillsFolder>>()
+                })
                 .collect();
             crate::functions::skills::filter_to_registered(merged, &registered, &agents_ns, &kit_ns)
         }
         None => merged,
     };
     let visible =
-        crate::fs_source::merge_agents_roots(visible, &global_root, &local_root, &agents_roots).0;
+        crate::fs_source::merge_agents_roots(visible, &global_root, &local_root, &agents_roots)
+            .fx::<Read<SkillsFolder>>()
+            .fx::<Read<LocalSkillsFolder>>()
+            .fx::<Read<AgentsSkillsFolder>>()
+            .fx::<Read<GlobalAgentsSkillsFolder>>()
+            .0;
     let siblings = crate::functions::skills::id_set(&visible);
     visible
         .into_iter()
@@ -2642,7 +2655,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let search_deps = deps.clone();
     iii.register_function(
-        specs[0].function_id,
+        "directory::search_functions", // the id of specs[0]
         RegisterFunction::new_async(move |request: SearchFunctionsRequest| {
             let deps = search_deps.clone();
             async move { search_functions(&deps, request).await }
@@ -2652,7 +2665,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 
     let hook_deps = deps.clone();
     iii.register_function(
-        specs[1].function_id,
+        "directory::pre-generate", // the id of specs[1]
         RegisterFunction::new_async(move |request: crate::hook::PreGenerateHookRequest| {
             let deps = hook_deps.clone();
             async move { Ok::<_, Error>(crate::hook::pre_generate(&deps, request).await) }
@@ -2662,7 +2675,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     );
 
     iii.register_function(
-        specs[3].function_id,
+        "directory::hint-preview", // the id of specs[3]
         RegisterFunction::new_async(
             move |_request: crate::hook::HintPreviewRequest| async move {
                 Ok::<_, Error>(crate::hook::hint_preview())
@@ -2676,7 +2689,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     let refresh_cell = deps.catalog.clone();
     let refresh_semantic = deps.semantic.clone();
     iii.register_function(
-        specs[2].function_id,
+        "directory::on-functions-change", // the id of specs[2]
         RegisterFunction::new_async(move |_event: OnFunctionsChangeEvent| {
             let iii = refresh_iii.clone();
             let cell = refresh_cell.clone();
@@ -2700,6 +2713,21 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `register` gives each literal id the spec of the same position.
+    #[test]
+    fn literal_ids_match_their_catalog_position() {
+        let ids: Vec<&str> = catalog().iter().map(|spec| spec.function_id).collect();
+        assert_eq!(
+            ids,
+            [
+                "directory::search_functions",
+                "directory::pre-generate",
+                "directory::on-functions-change",
+                "directory::hint-preview",
+            ]
+        );
+    }
 
     /// `directory::on-functions-change` ignores the event: an Observed
     /// envelope (captured output) is accepted, and the observer captures the

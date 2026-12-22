@@ -105,62 +105,24 @@ pub struct KitsChangeEvent {
     pub error: Option<String>,
 }
 
-/// One of this worker's change functions, by id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChangeSource(&'static str);
-
-impl ChangeSource {
-    pub fn id(self) -> &'static str {
-        self.0
-    }
-}
-
-/// The four change functions, passed into the write modules (`download`,
-/// `update`, `agents`, `kits`) so they call the matching
-/// `directory::*::on-change` after a successful write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ChangeSources {
-    pub skills: ChangeSource,
-    pub system_prompts: ChangeSource,
-    pub agents: ChangeSource,
-    pub kits: ChangeSource,
-}
-
-impl ChangeSources {
-    pub const fn new() -> Self {
-        Self {
-            skills: ChangeSource(SKILLS_ON_CHANGE),
-            system_prompts: ChangeSource(SYSTEM_PROMPTS_ON_CHANGE),
-            agents: ChangeSource(AGENTS_ON_CHANGE),
-            kits: ChangeSource(KITS_ON_CHANGE),
-        }
-    }
-}
-
-impl Default for ChangeSources {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Call `source` with `payload` as a fire-and-forget `CallAction::Void`, so
+/// Call the change function `function_id` with `payload` as a fire-and-forget `CallAction::Void`, so
 /// the mutation that produced the change is not held by its observers. The
 /// call is skipped when nothing observes the function (one atomic load), and
 /// a failure is logged and swallowed: an observer must not break the write
 /// path.
-pub async fn emit(iii: &IIIClient, source: ChangeSource, payload: Value) {
-    if !iii.is_observed(source.id()) {
+pub async fn send_change(iii: &IIIClient, function_id: &str, payload: Value) {
+    if !iii.is_observed(function_id) {
         return;
     }
     let request = CallRequest {
-        function_id: source.id().to_string(),
+        function_id: function_id.to_string(),
         payload,
         action: Some(CallAction::Void),
         timeout_ms: None,
     };
     if let Err(e) = iii.call(request).await {
         tracing::warn!(
-            function_id = source.id(),
+            function_id,
             error = %e,
             "on-change call failed"
         );
@@ -169,9 +131,7 @@ pub async fn emit(iii: &IIIClient, source: ChangeSource, payload: Value) {
 
 /// Register the four change functions. Each is private (only this worker
 /// calls it), takes no args, and returns the event it is called with.
-pub fn register_all(iii: &IIIClient) -> ChangeSources {
-    let sources = ChangeSources::new();
-
+pub fn register_all(iii: &IIIClient) {
     iii.register_function(
         SKILLS_ON_CHANGE,
         RegisterFunction::new(|event: ChangeEvent| Ok::<_, Error>(event))
@@ -233,22 +193,12 @@ pub fn register_all(iii: &IIIClient) -> ChangeSources {
         ],
         "registered change functions"
     );
-    sources
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn sources_name_their_functions() {
-        let sources = ChangeSources::new();
-        assert_eq!(sources.skills.id(), SKILLS_ON_CHANGE);
-        assert_eq!(sources.system_prompts.id(), SYSTEM_PROMPTS_ON_CHANGE);
-        assert_eq!(sources.agents.id(), AGENTS_ON_CHANGE);
-        assert_eq!(sources.kits.id(), KITS_ON_CHANGE);
-    }
 
     #[test]
     fn change_events_round_trip_every_emitted_shape() {

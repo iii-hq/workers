@@ -1,5 +1,7 @@
 //! Filesystem-backed system-prompt reader.
 
+use crate::fx::{LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Read};
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
@@ -71,7 +73,9 @@ pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
                 let (prompts, _skipped) = fs_source::scan_system_prompts_merged(
                     &cfg.resolved_skills_folder(),
                     &cfg.local_skills_folder(),
-                );
+                )
+                .fx::<Read<SkillsFolder>>()
+                .fx::<Read<LocalSkillsFolder>>();
                 let mut entries: Vec<SystemPromptEntry> = prompts
                     .into_iter()
                     .map(|p| SystemPromptEntry {
@@ -123,7 +127,9 @@ pub async fn get_system_prompt(
     let (prompts, _skipped) = fs_source::scan_system_prompts_merged(
         &cfg.resolved_skills_folder(),
         &cfg.local_skills_folder(),
-    );
+    )
+    .fx::<Read<SkillsFolder>>()
+    .fx::<Read<LocalSkillsFolder>>();
     let Some(fs) = prompts.iter().find(|p| p.name == req.name).cloned() else {
         // No local file — a bundled copy still serves (and `raw` round-trips
         // the full file form an update would copy-on-write to disk).

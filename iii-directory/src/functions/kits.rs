@@ -6,6 +6,8 @@
 //! `.iii/directory/kit-plans/`), and `apply` executes one. The plan JSON is
 //! the contract the Kits page and the chat cards render.
 
+use crate::fx::ProjectFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -193,7 +195,11 @@ struct CellState {
 const VERSION_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 impl RegistryCell {
-    pub(super) async fn get(&self, iii: &IIIClient, cfg: &SkillsConfig) -> Arc<HttpKitRegistry> {
+    pub(super) async fn client_for(
+        &self,
+        iii: &IIIClient,
+        cfg: &SkillsConfig,
+    ) -> Arc<HttpKitRegistry> {
         self.get_with(cfg, || async {
             let res = iii
                 .call(CallRequest {
@@ -214,7 +220,7 @@ impl RegistryCell {
         .await
     }
 
-    async fn get_with<F, Fut>(&self, cfg: &SkillsConfig, fetch: F) -> Arc<HttpKitRegistry>
+    async fn get_with<F, Fut>(&self, cfg: &SkillsConfig, load_version: F) -> Arc<HttpKitRegistry>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Option<String>>,
@@ -236,7 +242,7 @@ impl RegistryCell {
                     .is_none_or(|t| t.elapsed() >= VERSION_RETRY_AFTER)
         };
         if need_fetch {
-            let fetched = fetch().await;
+            let fetched = load_version().await;
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             match fetched {
                 Some(v) => {
@@ -267,7 +273,6 @@ impl RegistryCell {
 struct Ctx {
     iii: Arc<IIIClient>,
     cfg: SharedConfig,
-    sources: super::ChangeSources,
     cache: Arc<RegisteredWorkersCache>,
     registry: Arc<RegistryCell>,
     /// One apply at a time.
@@ -284,11 +289,11 @@ impl Ctx {
     /// The registry client; reads the engine version on first use, so only
     /// functions that talk to the registry wait for it.
     async fn registry(&self, cfg: &SkillsConfig) -> Arc<HttpKitRegistry> {
-        self.registry.get(&self.iii, cfg).await
+        self.registry.client_for(&self.iii, cfg).await
     }
 
-    async fn emit(&self, payload: Value) {
-        events::emit(&self.iii, self.sources.kits, payload).await;
+    async fn send_kits_change(&self, payload: Value) {
+        events::send_change(&self.iii, events::KITS_ON_CHANGE, payload).await;
     }
 
     fn progress_emitter(
@@ -297,7 +302,6 @@ impl Ctx {
         kit: String,
     ) -> impl Fn(&ApplyProgress) + Send + Sync + use<> {
         let iii = self.iii.clone();
-        let kits = self.sources.kits;
         let rt = tokio::runtime::Handle::current();
         move |progress: &ApplyProgress| {
             let payload = json!({
@@ -309,37 +313,41 @@ impl Ctx {
             });
             let iii = iii.clone();
             rt.spawn(async move {
-                events::emit(&iii, kits, payload).await;
+                events::send_change(&iii, events::KITS_ON_CHANGE, payload).await;
             });
+        }
+    }
+
+    /// The change call of a new plan. `plan-update` and `remove` only plan, so
+    /// they use this: the fx scan then declares none of an apply's writes.
+    async fn announce_plan(&self, response: &KitPlanResponse) {
+        if let Some(plan) = &response.plan {
+            self.send_kits_change(json!({
+                "op": "plan",
+                "kit": plan.kit,
+                "plan_id": plan.plan_id,
+                "kind": plan.kind,
+            }))
+            .await;
         }
     }
 
     /// Call the change functions after a plan was created or applied.
     async fn after(&self, response: &KitPlanResponse, cfg: &SkillsConfig) {
         match response.status {
-            PlanStatus::Planned | PlanStatus::Replanned => {
-                if let Some(plan) = &response.plan {
-                    self.emit(json!({
-                        "op": "plan",
-                        "kit": plan.kit,
-                        "plan_id": plan.plan_id,
-                        "kind": plan.kind,
-                    }))
-                    .await;
-                }
-            }
+            PlanStatus::Planned | PlanStatus::Replanned => self.announce_plan(response).await,
             PlanStatus::Applied => {
                 let Some(report) = &response.report else {
                     return;
                 };
                 let payload = json!({ "op": "kit", "kit": report.kit, "plan_id": report.plan_id });
                 if report.agents_changed {
-                    events::emit(&self.iii, self.sources.agents, payload.clone()).await;
+                    events::send_change(&self.iii, events::AGENTS_ON_CHANGE, payload.clone()).await;
                 }
                 if report.skills_changed {
-                    events::emit(&self.iii, self.sources.skills, payload.clone()).await;
+                    events::send_change(&self.iii, events::SKILLS_ON_CHANGE, payload.clone()).await;
                 }
-                self.emit(json!({
+                self.send_kits_change(json!({
                     "op": "apply",
                     "kit": report.kit,
                     "plan_id": report.plan_id,
@@ -375,7 +383,10 @@ impl Ctx {
             let (cfg, env) = ctx.env();
             let reg = ctx.registry(&cfg).await;
             match service::check_updates(&env, reg.as_ref(), Some(&kit)).await {
-                Ok((_, true)) => ctx.emit(json!({ "op": "updates", "kit": kit })).await,
+                Ok((_, true)) => {
+                    ctx.send_kits_change(json!({ "op": "updates", "kit": kit }))
+                        .await
+                }
                 Ok(_) => {}
                 Err(e) => tracing::debug!(kit, error = %e, "kit update check after apply failed"),
             }
@@ -482,23 +493,17 @@ impl Ctx {
             if any {
                 ctx.cache.invalidate().await;
                 let payload = json!({ "op": "download", "source": "registry" });
-                events::emit(&ctx.iii, ctx.sources.skills, payload.clone()).await;
-                events::emit(&ctx.iii, ctx.sources.agents, payload).await;
+                events::send_change(&ctx.iii, events::SKILLS_ON_CHANGE, payload.clone()).await;
+                events::send_change(&ctx.iii, events::AGENTS_ON_CHANGE, payload).await;
             }
         });
     }
 }
 
-pub fn register(
-    iii: &Arc<IIIClient>,
-    cfg: &SharedConfig,
-    sources: &super::ChangeSources,
-    cache: &Arc<RegisteredWorkersCache>,
-) {
+pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<RegisteredWorkersCache>) {
     let ctx = Ctx {
         iii: iii.clone(),
         cfg: cfg.clone(),
-        sources: *sources,
         cache: cache.clone(),
         registry: Arc::new(RegistryCell::default()),
         apply_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -560,7 +565,7 @@ pub fn register(
                 let reg = ctx.registry(&cfg).await;
                 let compose = EngineCompose::new(ctx.iii.clone());
                 let _guard = ctx.apply_lock.clone().lock_owned().await;
-                let kit = store::load(&env.plans_dir, &req.plan_id)
+                let kit = store::load_plan(&env.plans_dir, &req.plan_id)
                     .ok()
                     .flatten()
                     .map(|r| r.plan.kit)
@@ -613,7 +618,7 @@ pub fn register(
                 )
                 .await
                 .map_err(Error::Handler)?;
-                ctx.after(&out, &cfg).await;
+                ctx.announce_plan(&out).await;
                 Ok::<_, Error>(out)
             }
         })
@@ -638,7 +643,7 @@ pub fn register(
                         .await
                         .map_err(Error::Handler)?;
                 if changed {
-                    ctx.emit(json!({ "op": "updates" })).await;
+                    ctx.send_kits_change(json!({ "op": "updates" })).await;
                 }
                 Ok::<_, Error>(updates_output(&cache))
             }
@@ -658,7 +663,7 @@ pub fn register(
             let ctx = c.clone();
             async move {
                 let (_cfg, env) = ctx.env();
-                service::list(&env).map_err(Error::Handler)
+                service::installed_kits(&env).map_err(Error::Handler)
             }
         })
         .description(
@@ -675,7 +680,7 @@ pub fn register(
             async move {
                 let (cfg, env) = ctx.env();
                 let reg = ctx.registry(&cfg).await;
-                service::get(&env, reg.as_ref(), &req.kit, req.registry.unwrap_or(false))
+                service::kit_detail(&env, reg.as_ref(), &req.kit, req.registry.unwrap_or(false))
                     .await
                     .map_err(Error::Handler)
             }
@@ -693,12 +698,12 @@ pub fn register(
         RegisterFunction::new_async(move |req: KitInput| {
             let ctx = c.clone();
             async move {
-                let (cfg, env) = ctx.env();
+                let (_cfg, env) = ctx.env();
                 let compose = EngineCompose::new(ctx.iii.clone());
                 let out = service::plan_remove(&env, &compose, &req.kit)
                     .await
                     .map_err(Error::Handler)?;
-                ctx.after(&out, &cfg).await;
+                ctx.announce_plan(&out).await;
                 Ok::<_, Error>(out)
             }
         })
@@ -717,14 +722,16 @@ pub fn register(
             let ctx = c.clone();
             async move {
                 let (_cfg, env) = ctx.env();
-                let kit = store::load(&env.plans_dir, &req.plan_id)
+                let kit = store::load_plan(&env.plans_dir, &req.plan_id)
                     .ok()
                     .flatten()
                     .map(|r| r.plan.kit);
                 let discarded = service::discard(&env, &req.plan_id).map_err(Error::Handler)?;
                 if discarded {
-                    ctx.emit(json!({ "op": "discard", "plan_id": req.plan_id, "kit": kit }))
-                        .await;
+                    ctx.send_kits_change(
+                        json!({ "op": "discard", "plan_id": req.plan_id, "kit": kit }),
+                    )
+                    .await;
                 }
                 Ok::<_, Error>(DiscardOutput {
                     plan_id: req.plan_id,
@@ -742,7 +749,7 @@ pub fn register(
             let ctx = c.clone();
             async move {
                 let (_cfg, env) = ctx.env();
-                let record = store::load(&env.plans_dir, &req.plan_id)
+                let record = store::load_plan(&env.plans_dir, &req.plan_id)
                     .map_err(Error::Handler)?
                     .ok_or_else(|| {
                         Error::Handler(format!(
@@ -787,7 +794,8 @@ pub fn register(
                     req.ignore.unwrap_or(true),
                 )
                 .map_err(Error::Handler)?;
-                lock.write(&env.lock_path).map_err(Error::Handler)?;
+                lock.write_lock_file(&env.lock_path)
+                    .map_err(Error::Handler)?;
                 let ignored = lock.kits[&req.kit].ignored_versions.clone();
                 // Ignoring the version an update plan targets retires the plan.
                 if req.ignore.unwrap_or(true) {
@@ -795,7 +803,7 @@ pub fn register(
                         if record.plan.kind == PlanKind::Update
                             && record.plan.to.as_deref() == Some(req.version.as_str())
                         {
-                            let _ = store::delete(&env.plans_dir, &record.plan.plan_id);
+                            let _ = store::delete_plan(&env.plans_dir, &record.plan.plan_id);
                         }
                     }
                 }
@@ -813,10 +821,12 @@ pub fn register(
                         update.available = update.ignored.take();
                     }
                     if let Ok(bytes) = serde_json::to_vec_pretty(&cache) {
-                        let _ = crate::sources::write_file_atomic(&env.updates_cache, &bytes);
+                        let _ = crate::sources::write_file_atomic(&env.updates_cache, &bytes)
+                            .fx::<Write<ProjectFolder>>();
                     }
                 }
-                ctx.emit(json!({ "op": "updates", "kit": req.kit })).await;
+                ctx.send_kits_change(json!({ "op": "updates", "kit": req.kit }))
+                    .await;
                 Ok::<_, Error>(IgnoreOutput {
                     kit: req.kit,
                     ignored_versions: ignored,
@@ -864,7 +874,7 @@ pub fn register(
             let reg = c.registry(&cfg).await;
             if env.read_lock().map(|l| !l.kits.is_empty()).unwrap_or(false) {
                 match service::check_updates(&env, reg.as_ref(), None).await {
-                    Ok((_, true)) => c.emit(json!({ "op": "updates" })).await,
+                    Ok((_, true)) => c.send_kits_change(json!({ "op": "updates" })).await,
                     Ok(_) => {}
                     Err(e) => tracing::debug!(error = %e, "kit update check failed"),
                 }

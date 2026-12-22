@@ -31,6 +31,8 @@
 //! already there (or that another kit took the path over); the kit never
 //! writes it until that choice is reverted.
 
+use crate::fx::{AgentsFolder, ProjectFolder, SkillsFolder};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -93,8 +95,8 @@ pub struct LockedFile {
 
 impl KitsLock {
     /// Read the lock; a missing file is an empty lock.
-    pub fn read(path: &Path) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
+    pub fn read_lock_file(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path).fx::<Read<ProjectFolder>>() {
             Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("read {}: {e}", path.display())),
@@ -104,7 +106,7 @@ impl KitsLock {
     /// Read the lock, treating an unreadable or malformed one as empty
     /// (logged). For read paths that must never fail over the lock.
     pub fn read_lenient(path: &Path) -> Self {
-        Self::read(path).unwrap_or_else(|e| {
+        Self::read_lock_file(path).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "kits.lock unreadable; treating as empty");
             Self::default()
         })
@@ -132,15 +134,16 @@ impl KitsLock {
 
     /// Write atomically. An empty lock (no kits, none removed) removes the
     /// file.
-    pub fn write(&self, path: &Path) -> Result<(), String> {
+    pub fn write_lock_file(&self, path: &Path) -> Result<(), String> {
         if self.kits.is_empty() && self.removed.is_empty() {
-            return match std::fs::remove_file(path) {
+            return match std::fs::remove_file(path).fx::<Delete<ProjectFolder>>() {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(format!("remove {}: {e}", path.display())),
             };
         }
         crate::sources::write_file_atomic(path, self.render()?.as_bytes())
+            .fx::<Write<ProjectFolder>>()
     }
 
     /// Two-segment skill namespaces (`<handle>/<kit>`) of installed kits.
@@ -198,7 +201,11 @@ pub enum FileState {
 
 /// sha256 of the file on disk, `None` when it does not exist.
 pub fn local_sha(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|b| sha256_hex(&b))
+    std::fs::read(path)
+        .fx::<Read<AgentsFolder>>()
+        .fx::<Read<SkillsFolder>>()
+        .ok()
+        .map(|b| sha256_hex(&b))
 }
 
 pub fn file_state(locked: &LockedFile, local: Option<&str>) -> FileState {
@@ -275,10 +282,13 @@ mod tests {
     fn missing_lock_reads_as_empty_and_empty_lock_removes_the_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("kits.lock");
-        assert_eq!(KitsLock::read(&path).unwrap(), KitsLock::default());
-        sample().write(&path).unwrap();
+        assert_eq!(
+            KitsLock::read_lock_file(&path).unwrap(),
+            KitsLock::default()
+        );
+        sample().write_lock_file(&path).unwrap();
         assert!(path.is_file());
-        KitsLock::default().write(&path).unwrap();
+        KitsLock::default().write_lock_file(&path).unwrap();
         assert!(!path.exists());
     }
 
@@ -334,10 +344,10 @@ mod tests {
             removed: vec!["iii/base".into()],
             ..Default::default()
         };
-        lock.write(&path).unwrap();
-        assert_eq!(KitsLock::read(&path).unwrap(), lock);
+        lock.write_lock_file(&path).unwrap();
+        assert_eq!(KitsLock::read_lock_file(&path).unwrap(), lock);
         lock.removed.clear();
-        lock.write(&path).unwrap();
+        lock.write_lock_file(&path).unwrap();
         assert!(!path.exists());
         assert_eq!(
             KitsLock::parse("version: 1\nkits: {}\n").unwrap(),

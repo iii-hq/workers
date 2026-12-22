@@ -71,7 +71,7 @@ pub struct OriginIndex {
 }
 
 impl OriginIndex {
-    pub fn load(lock: KitsLock, skills_folder: &Path) -> Self {
+    pub fn load_index(lock: KitsLock, skills_folder: &Path) -> Self {
         let mut worker_agents = BTreeMap::new();
         for marker in read_worker_markers(skills_folder) {
             for (id, sha) in &marker.agents {
@@ -162,7 +162,7 @@ mod tests {
                 ignored_versions: vec![],
             },
         );
-        let index = OriginIndex::load(lock, &skills);
+        let index = OriginIndex::load_index(lock, &skills);
 
         let planner = index.classify_project_agent("planner", &agents.join("planner.md"));
         assert_eq!(planner.kind, SourceKind::Kit);

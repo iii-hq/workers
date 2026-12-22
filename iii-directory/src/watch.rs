@@ -11,6 +11,8 @@
 //! (NFS and friends) leaves an open tab stale until its next
 //! interaction; nothing is lost because every read re-scans.
 
+use crate::fx::{AgentsFolder, LocalSkillsFolder, SkillsFolder};
+use iii_sdk::fx::{Fx, Write};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -57,7 +59,10 @@ pub fn spawn_fs_watch(
     let mut watched: Vec<(PathBuf, WatchRoot)> = Vec::new();
     for root in roots {
         if root.kind != WatchRootKind::AgentSkills {
-            let _ = std::fs::create_dir_all(&root.path);
+            let _ = std::fs::create_dir_all(&root.path)
+                .fx::<Write<SkillsFolder>>()
+                .fx::<Write<LocalSkillsFolder>>()
+                .fx::<Write<AgentsFolder>>();
         }
         if root.path.is_dir() {
             // FSEvents reports resolved paths (`/var/..` arrives as

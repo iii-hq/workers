@@ -5,6 +5,8 @@
 //! `skills_folder`, so two parallel downloads of different skills from
 //! the same repo never collide on disk.
 
+use crate::fx::SkillsFolder;
+use iii_sdk::fx::{Fx, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -82,7 +84,7 @@ pub fn validate_repo_url(repo: &str) -> Result<(), String> {
 /// `timeout_ms` caps the entire operation (clone + copy). The tempdir
 /// is cleaned up on every exit path because [`tempfile::TempDir`] does
 /// it on drop.
-pub async fn download(
+pub async fn download_repo(
     repo: &str,
     skill: &str,
     branch: &str,
@@ -116,6 +118,7 @@ pub async fn download(
 
     let dest_root = skills_folder.join(skill);
     std::fs::create_dir_all(&dest_root)
+        .fx::<Write<SkillsFolder>>()
         .map_err(|e| format!("create_dir_all {}: {e}", dest_root.display()))?;
 
     let mut result = DownloadResult::new(skill);
@@ -216,7 +219,7 @@ fn copy_recursive(
             }
             let bytes = std::fs::read(entry.path())
                 .map_err(|e| format!("read {}: {e}", entry.path().display()))?;
-            write_file_atomic(&dest, &bytes)?;
+            write_file_atomic(&dest, &bytes).fx::<Write<SkillsFolder>>()?;
             // Re-validate the relative path for sanity, even though
             // we built it ourselves.
             let rel_str = next_rel.to_string_lossy().replace('\\', "/");
