@@ -6,7 +6,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "Bounded HTTP transport, caller-scoped cancellation and secret:// keys shared by the judge-<provider> workers"
+description = "Private boot, bounded HTTP transport, caller-scoped cancellation and secret:// keys shared by the judge-<provider> workers"
 
 [dependencies]
 judge-contract = { path = "../judge-contract" }
@@ -16,15 +16,15 @@ judge-contract = { path = "../judge-contract" }
 iii-sdk = "=0.27.0"
 # The worker picks TLS and the other reqwest features.
 reqwest = { version = "0.12", default-features = false }
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 httpdate = "1"
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "0.8"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "net", "io-util"] }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
