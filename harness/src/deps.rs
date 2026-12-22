@@ -128,11 +128,16 @@ impl Deps {
     }
 
     /// The boundary stamped on a scoped call to `function_id`: the configured
-    /// [`WorkerConfig::filesystem_boundary`] over the hook-detected one.
+    /// [`WorkerConfig::filesystem_boundary`] over the hook-detected one. A turn
+    /// that asked to be held to its folder is, over both.
     pub async fn filesystem_boundary(
         &self,
         function_id: &str,
+        turn: Option<&crate::types::turn::TurnOptions>,
     ) -> crate::filesystem_scope::FilesystemBoundary {
+        if turn.is_some_and(|options| options.keeps_to_folder()) {
+            return crate::filesystem_scope::FilesystemBoundary::Workspace;
+        }
         crate::filesystem_scope::effective_boundary(
             self.cfg().await.filesystem_boundary,
             self.hooks.filesystem_boundary(function_id),

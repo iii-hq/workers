@@ -738,7 +738,9 @@ async fn seed_child(
         parent_record.and_then(|r| r.options.filesystem_root()),
     ) {
         (Some(_), Some(p), Some(root))
-            if deps.filesystem_boundary("shell::exec").await
+            if deps
+                .filesystem_boundary("shell::exec", parent_record.map(|r| &r.options))
+                .await
                 == crate::filesystem_scope::FilesystemBoundary::Workspace =>
         {
             let mut roots =
@@ -809,6 +811,10 @@ async fn seed_child(
             .unwrap_or(cfg.max_validation_retries),
         max_transient_resumes: cfg.max_transient_resumes,
     };
+    // The child of a session held to its folder is held to its own.
+    if let Some(parent) = parent_record {
+        options.keep_to_folder_as(&parent.options);
+    }
     // A child continuing the parent's profile takes the profiles the parent
     // added to it too (`harness::agent::extend`), resolved for the child like
     // its own profile: under its policy, after its own contracts.

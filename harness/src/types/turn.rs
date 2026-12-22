@@ -8,11 +8,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::filesystem_scope::FilesystemBoundary;
 use crate::types::model::ThinkingLevel;
 use crate::types::output::OutputContract;
 
 pub const FS_SCOPE_KEY: &str = "fs_scope";
 pub const FS_SCOPE_ROOT_KEY: &str = "root";
+/// `"workspace"` holds the session to its root and grants whatever the
+/// harness's own boundary is ([`TurnOptions::keeps_to_folder`]).
+pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
 
 /// Standalone `{ fs_scope: { root } }` metadata value — the shape
 /// [`TurnOptions::filesystem_root`] reads back.
@@ -287,6 +291,46 @@ impl TurnOptions {
             .and_then(Value::as_str)
     }
 
+    /// Whether the send asked for the narrow boundary
+    /// (`metadata.fs_scope.boundary: "workspace"`): scoped calls then reach
+    /// the root and the session's grants only, with or without approval-gate.
+    /// It can only narrow: any other value asks for nothing.
+    pub fn keeps_to_folder(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.get(FS_SCOPE_KEY)?.get(FS_SCOPE_BOUNDARY_KEY)?.as_str())
+            == Some(FilesystemBoundary::Workspace.as_str())
+    }
+
+    /// Hold this turn to a folder when `prior` was held to one: a session
+    /// that asked for the narrow boundary keeps it, and never ends up with no
+    /// root, which would leave its calls unscoped.
+    pub fn keep_to_folder_as(&mut self, prior: &TurnOptions) -> bool {
+        if !prior.keeps_to_folder() || (self.keeps_to_folder() && self.filesystem_root().is_some())
+        {
+            return false;
+        }
+        let Some(root) = self
+            .filesystem_root()
+            .or(prior.filesystem_root())
+            .map(str::to_string)
+        else {
+            return false;
+        };
+        self.set_filesystem_root(&root);
+        if let Some(scope) = self
+            .metadata
+            .as_mut()
+            .and_then(|m| m.get_mut(FS_SCOPE_KEY)?.as_object_mut())
+        {
+            scope.insert(
+                FS_SCOPE_BOUNDARY_KEY.to_string(),
+                FilesystemBoundary::Workspace.as_str().into(),
+            );
+        }
+        true
+    }
+
     /// Adopt `incoming`'s response language when this turn has none yet — a
     /// steer merged into a running turn whose first message was too short to
     /// detect. A pinned language never changes this way.
@@ -303,14 +347,17 @@ impl TurnOptions {
             return false;
         };
         if self.filesystem_root() == Some(root) {
-            return false;
+            return self.keep_to_folder_as(incoming);
         }
         self.set_filesystem_root(root);
+        self.keep_to_folder_as(incoming);
         true
     }
 
-    /// Set `metadata.fs_scope.root`, preserving every other metadata key.
+    /// Set `metadata.fs_scope.root`, preserving every other metadata key and
+    /// the narrow boundary.
     pub fn set_filesystem_root(&mut self, root: &str) {
+        let narrow = self.keeps_to_folder();
         let metadata = self
             .metadata
             .get_or_insert_with(|| Value::Object(Default::default()));
@@ -323,6 +370,12 @@ impl TurnOptions {
                 FS_SCOPE_ROOT_KEY.to_string(),
                 Value::String(root.to_string()),
             );
+            if narrow {
+                fs_scope.insert(
+                    FS_SCOPE_BOUNDARY_KEY.to_string(),
+                    FilesystemBoundary::Workspace.as_str().into(),
+                );
+            }
             map.insert(FS_SCOPE_KEY.to_string(), Value::Object(fs_scope));
         }
     }
@@ -1271,6 +1324,75 @@ pub(crate) mod tests {
             "a pinned language never changes on a merge"
         );
         assert_eq!(running.response_language.unwrap().name, "English");
+    }
+
+    fn scoped(fs_scope: Value) -> TurnOptions {
+        let mut options = record().options;
+        options.metadata = Some(json!({ "trace": "keep", "fs_scope": fs_scope }));
+        options
+    }
+
+    #[test]
+    fn a_send_can_only_narrow_its_boundary() {
+        assert!(scoped(json!({ "root": "/repo", "boundary": "workspace" })).keeps_to_folder());
+        for other in [
+            json!({ "root": "/repo" }),
+            json!({ "root": "/repo", "boundary": "configured_roots" }),
+            json!({ "root": "/repo", "boundary": "Workspace" }),
+            json!({ "root": "/repo", "boundary": true }),
+            json!("workspace"),
+        ] {
+            assert!(!scoped(other.clone()).keeps_to_folder(), "{other}");
+        }
+        assert!(!record().options.keeps_to_folder());
+    }
+
+    #[test]
+    fn a_session_held_to_its_folder_stays_held_when_the_folder_moves() {
+        let held = scoped(json!({ "root": "/repo", "boundary": "workspace" }));
+
+        let mut moved = held.clone();
+        moved.set_filesystem_root("/repo.feat");
+        assert_eq!(
+            moved.metadata.as_ref().unwrap()["fs_scope"],
+            json!({ "root": "/repo.feat", "boundary": "workspace" })
+        );
+
+        // The next turn's own scope: omitted, named without the boundary, or
+        // cleared. None of them lets go, and none is left without a root.
+        for (next, root) in [
+            (json!({ "root": "/other" }), "/other"),
+            (
+                json!({ "root": "/other", "boundary": "configured_roots" }),
+                "/other",
+            ),
+            (json!({}), "/repo"),
+            (json!({ "boundary": "workspace" }), "/repo"),
+        ] {
+            let mut next = scoped(next);
+            assert!(next.keep_to_folder_as(&held));
+            assert!(next.keeps_to_folder());
+            assert_eq!(next.filesystem_root(), Some(root));
+            assert_eq!(next.metadata.as_ref().unwrap()["trace"], "keep");
+            assert!(!next.keep_to_folder_as(&held), "nothing left to change");
+        }
+
+        let mut free = scoped(json!({ "root": "/repo" }));
+        assert!(!free.keep_to_folder_as(&scoped(json!({ "root": "/repo" }))));
+        assert!(!free.keeps_to_folder());
+    }
+
+    #[test]
+    fn a_message_that_joins_a_running_turn_can_hold_it_and_never_let_it_go() {
+        let held = json!({ "root": "/repo", "boundary": "workspace" });
+        let mut running = scoped(json!({ "root": "/repo" }));
+        assert!(running.refresh_filesystem_root_from(&scoped(held.clone())));
+        assert!(running.keeps_to_folder());
+
+        assert!(!running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo" }))));
+        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/other" }))));
+        assert_eq!(running.filesystem_root(), Some("/other"));
+        assert!(running.keeps_to_folder());
     }
 
     #[test]
