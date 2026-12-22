@@ -19,7 +19,7 @@
       "EmbedProviderInfo": {
         "properties": {
           "configured": {
-            "description": "Whether a registered provider has what it needs to be called. Always true for an embed-only worker: only a call can tell.",
+            "description": "Whether a registered provider has what it needs to be called. Always true for an embed-only worker: only a call can tell. With `local_only`, a provider that is not local is told from what the router already knows: its secret is not looked up.",
             "type": "boolean"
           },
           "display_name": {

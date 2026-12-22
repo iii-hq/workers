@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
-use crate::embed_client::{current_model, query_error};
+use crate::embed_client::{backfill_error, query_error, reported_model};
 use crate::error::MemoryError;
 use crate::extract::{ModelPick, NoModel, PassHealth, pass_health, pick_model};
 use crate::providers::{EmbedProvider, EmbedProviders, Locality, embed_providers};
@@ -108,6 +108,20 @@ pub struct FeatureStatus {
     /// succeeds (an exhausted quota, say).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Embeddings only: why memories still wait for a vector. Recall matches
+    /// those by words, the others as usual.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backfill_error: Option<String>,
+    /// Embeddings only: whether this provider has answered for this choice
+    /// since the worker started. Until then nobody knows that it serves
+    /// `embedding_model`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<bool>,
+}
+
+/// A provider's error as the status tells it: it may quote a key it refused.
+fn told(error: String) -> String {
+    crate::redact::redact(&error).text
 }
 
 impl FeatureStatus {
@@ -121,6 +135,8 @@ impl FeatureStatus {
             reason: None,
             detail,
             last_error: None,
+            backfill_error: None,
+            confirmed: None,
         }
     }
 }
@@ -174,7 +190,7 @@ pub async fn providers(
     );
     Ok(ProvidersResponse {
         local_only: cfg.local_only,
-        extraction: extraction_status(pick, &pass_health()),
+        extraction: extraction_status(pick, &cfg.extraction_model, &pass_health()),
         embeddings: embedding_status(&cfg, listed),
         embedding_choices,
     })
@@ -183,6 +199,7 @@ pub async fn providers(
 /// `None` when extraction is off.
 fn extraction_status(
     pick: Option<Result<ModelPick, NoModel>>,
+    configured: &str,
     health: &PassHealth,
 ) -> FeatureStatus {
     let pick = match pick {
@@ -196,11 +213,17 @@ fn extraction_status(
         Some(Ok(pick)) => pick,
     };
     // A pass names its model at the end of its error: another model's failure
-    // says nothing about this one.
+    // says nothing about this one. A pin is named there as it is configured,
+    // with or without its provider.
+    let of = |model: &str| format!("(model {model})");
     let last_error = health
         .last_error
         .clone()
-        .filter(|e| e.ends_with(&format!("(model {})", pick.model)));
+        .filter(|e| {
+            e.ends_with(&of(&pick.model))
+                || (!configured.is_empty() && e.ends_with(&of(configured)))
+        })
+        .map(told);
     FeatureStatus {
         state: FeatureState::Ready,
         provider: Some(pick.provider),
@@ -210,6 +233,8 @@ fn extraction_status(
         reason: Some(pick.reason.into()),
         detail: None,
         last_error,
+        backfill_error: None,
+        confirmed: None,
     }
 }
 
@@ -223,17 +248,22 @@ fn embedding_status(cfg: &WorkerConfig, listed: Result<EmbedProviders, String>) 
     };
     let target = cfg.embed_target();
     let find = |id: &str| listed.providers.iter().find(|p| p.id == id);
-    let ready = |provider: &EmbedProvider, reason| FeatureStatus {
-        state: FeatureState::Ready,
-        provider: Some(provider.id.clone()),
-        provider_name: Some(provider.display_name.clone()),
-        model: Some(target.model.clone())
-            .filter(|model| !model.is_empty())
-            .or_else(|| current_model(&target)),
-        locality: provider.locality,
-        reason: Some(reason),
-        detail: None,
-        last_error: query_error(&target),
+    let ready = |provider: &EmbedProvider, reason| {
+        let reported = reported_model(&target, &provider.id);
+        FeatureStatus {
+            state: FeatureState::Ready,
+            provider: Some(provider.id.clone()),
+            provider_name: Some(provider.display_name.clone()),
+            confirmed: Some(reported.is_some()),
+            model: Some(target.model.clone())
+                .filter(|model| !model.is_empty())
+                .or(reported),
+            locality: provider.locality,
+            reason: Some(reason),
+            detail: None,
+            last_error: query_error(&target).map(told),
+            backfill_error: backfill_error(&target).map(told),
+        }
     };
     if !target.provider.is_empty() {
         let Some(provider) = find(&target.provider) else {
@@ -403,19 +433,23 @@ mod tests {
             last_error: Some(format!("provider error 429: quota (model {model})")),
             ..PassHealth::default()
         };
-        let status = extraction_status(pick(), &failed("openai::gpt-fixture"));
+        let status = extraction_status(pick(), "", &failed("openai::gpt-fixture"));
         assert_eq!(status.state, FeatureState::Ready);
         assert!(status.last_error.unwrap().contains("429"));
-        let status = extraction_status(pick(), &failed("anthropic::claude-fixture"));
+        let status = extraction_status(pick(), "", &failed("anthropic::claude-fixture"));
         assert_eq!(status.last_error, None);
+        // A pin without its provider is named so in the pass's error.
+        let status = extraction_status(pick(), "gpt-fixture", &failed("gpt-fixture"));
+        assert!(status.last_error.is_some());
 
         let held = extraction_status(
             Some(Err(NoModel::Held("local-only mode: none".into()))),
+            "",
             &PassHealth::default(),
         );
         assert_eq!(held.state, FeatureState::Blocked);
         assert_eq!(
-            extraction_status(None, &PassHealth::default()).state,
+            extraction_status(None, "", &PassHealth::default()).state,
             FeatureState::Off
         );
     }

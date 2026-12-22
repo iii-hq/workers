@@ -3901,6 +3901,24 @@ pub(crate) async fn pick_model(
         )
     };
     if !configured.is_empty() {
+        let refused = |provider: &str| {
+            let (name, locality) = place(&providers, provider);
+            (local_only && locality != Locality::Local).then(|| {
+                NoModel::Held(format!(
+                    "local-only mode blocks the extraction model {configured}: {name} {}; \
+                     choose a model that runs on this machine",
+                    locality.why_not_local()
+                ))
+            })
+        };
+        // Before the route, which refuses a provider that is down: a remote
+        // pin is held then too, not retried until local-only mode is off.
+        let named = configured.split_once("::").map(|(provider, _)| provider);
+        if let Some(provider) = named.filter(|id| providers.iter().any(|p| p["id"] == *id))
+            && let Some(held) = refused(provider)
+        {
+            return Err(held);
+        }
         let route = iii
             .call(CallRequest {
                 function_id: "router::route".into(),
@@ -3913,13 +3931,10 @@ pub(crate) async fn pick_model(
         let provider = route["provider"]
             .as_str()
             .ok_or_else(|| "router::route named no provider".to_string())?;
-        let (provider_name, locality) = place(&providers, provider);
-        if local_only && locality != Locality::Local {
-            return Err(NoModel::Held(format!(
-                "local-only mode blocks the extraction model {configured}: {provider_name} {};                  choose a model that runs on this machine",
-                locality.why_not_local()
-            )));
+        if let Some(held) = refused(provider) {
+            return Err(held);
         }
+        let (provider_name, locality) = place(&providers, provider);
         // The provider that was checked is the one called.
         let model = if configured.starts_with(&format!("{provider}::")) {
             configured.to_string()
@@ -4133,8 +4148,8 @@ fn listed_agents(reply: &Value, out: &mut Vec<String>) {
 }
 
 /// What a pass sends its model calls through. A pass can run for minutes, so
-/// the live configuration is read before each call: local-only mode turned on
-/// meanwhile stops the next one.
+/// each call is checked again: local-only mode turned on meanwhile, or a local
+/// provider pointed at a remote endpoint, stops the next one.
 struct ModelCalls<'a> {
     iii: &'a IIIClient,
     /// `None` in the evals, which have no configuration.
@@ -4144,13 +4159,19 @@ struct ModelCalls<'a> {
 }
 
 impl ModelCalls<'_> {
-    async fn still_allowed(&self) -> Result<(), String> {
+    async fn still_allowed(&self, model: &str) -> Result<(), String> {
         let Some(config) = self.config else {
             return Ok(());
         };
-        if !self.local_only && config.read().await.local_only {
-            return Err("local-only mode was turned on during the pass".into());
+        if !self.local_only {
+            return if config.read().await.local_only {
+                Err("local-only mode was turned on during the pass".into())
+            } else {
+                Ok(())
+            };
         }
+        // The provider's endpoint can be edited to a remote one meanwhile.
+        pick_model(self.iii, model, true, 5_000).await?;
         Ok(())
     }
 }
@@ -4329,7 +4350,9 @@ async fn complete_items(
     session_id: &str,
     tally: &mut PassTally,
 ) -> Result<Vec<ExtractedItem>, String> {
-    calls.still_allowed().await?;
+    calls
+        .still_allowed(request.payload["model"].as_str().unwrap_or_default())
+        .await?;
     tally.calls += 1;
     let reply = calls
         .iii

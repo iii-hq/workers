@@ -75,6 +75,7 @@ const featureStatusSchema = z.object({
   state: z.string(),
   detail: z.string().optional(),
   last_error: z.string().optional(),
+  backfill_error: z.string().optional(),
 })
 const providersSchema = z.object({
   extraction: featureStatusSchema,
@@ -103,7 +104,10 @@ export function noticeFrom(reply: unknown): MemoryNotice | null {
         : undefined
   const capture = problem(extraction)
   const meaning = problem(embeddings)
-  if (capture === undefined && meaning === undefined) return null
+  if (capture === undefined && meaning === undefined) {
+    const waiting = embeddings.state === 'ready' ? embeddings.backfill_error : undefined
+    return waiting === undefined ? null : { headline: 'Some memories are recalled by words only', detail: waiting }
+  }
   const blocked = extraction.state === 'blocked' || embeddings.state === 'blocked'
   return {
     headline:

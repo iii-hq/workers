@@ -18,6 +18,10 @@ export interface FeatureStatus {
   reason: string
   detail: string
   lastError: string
+  /** Memories still wait for a vector, and why. */
+  backfillError: string
+  /** False until the provider answers for this embedding choice. */
+  confirmed: boolean
 }
 
 export type MemoryProviders = Record<Feature, FeatureStatus>
@@ -39,6 +43,8 @@ function featureStatus(value: unknown): FeatureStatus | null {
     reason: text(row.reason),
     detail: text(row.detail),
     lastError: text(row.last_error),
+    backfillError: text(row.backfill_error),
+    confirmed: row.confirmed !== false,
   }
 }
 
@@ -52,13 +58,16 @@ export function memoryProvidersFrom(reply: unknown): MemoryProviders | null {
 
 /**
  * The draft as `memory::providers` takes it. A cleared model or provider is
- * sent as empty (automatic). A switch holding an environment template is left
+ * sent as empty (automatic). A field holding an environment template is left
  * out, so the worker answers for the value it runs with.
  */
 export function providersRequest(value: JsonValue): Record<string, JsonValue> {
   const draft = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   const request: Record<string, JsonValue> = {}
-  for (const key of ['extraction_model', 'embedding_provider', 'embedding_model']) request[key] = text(draft[key])
+  for (const key of ['extraction_model', 'embedding_provider', 'embedding_model']) {
+    const stored = text(draft[key])
+    if (!stored.includes('${')) request[key] = stored
+  }
   for (const key of ['local_only', 'extraction_enabled', 'embeddings_enabled']) {
     if (typeof draft[key] === 'boolean') request[key] = draft[key]
   }
@@ -109,16 +118,19 @@ export function featureView(feature: Feature, status: FeatureStatus, withRemote?
   }
   const reason = REASONS[status.reason]
   const lines = [named(status), ...(reason ? [reason] : [])]
+  if (!status.confirmed) lines.push('Not confirmed yet: it has not answered with these settings.')
+  const problem =
+    status.lastError || (status.backfillError ? `Some memories are not embedded yet. ${status.backfillError}` : '')
   if (status.locality === 'local') {
     lines.push('Runs on this machine, with no provider charge.')
-    return { badge: { label: 'Local', variant: 'ok' }, lines, problem: status.lastError }
+    return { badge: { label: 'Local', variant: 'ok' }, lines, problem }
   }
   if (status.locality === 'remote') {
     lines.push('Leaves this machine. The provider may charge for each call.')
-    return { badge: { label: 'Remote', variant: 'default' }, lines, problem: status.lastError }
+    return { badge: { label: 'Remote', variant: 'default' }, lines, problem }
   }
   lines.push('This provider does not say where it runs. Treat it as remote: it may charge for each call.')
-  return { badge: { label: 'Unknown', variant: 'warn' }, lines, problem: status.lastError }
+  return { badge: { label: 'Unknown', variant: 'warn' }, lines, problem }
 }
 
 const PLACES: Record<Locality, string> = { local: 'local', remote: 'remote', unknown: 'location unknown' }

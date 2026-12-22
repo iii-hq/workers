@@ -113,6 +113,20 @@
       "FeatureStatus": {
         "description": "Where one feature sends its calls.",
         "properties": {
+          "backfill_error": {
+            "description": "Embeddings only: why memories still wait for a vector. Recall matches those by words, the others as usual.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirmed": {
+            "description": "Embeddings only: whether this provider has answered for this choice since the worker started. Until then nobody knows that it serves `embedding_model`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "detail": {
             "description": "What is wrong, when `state` is `blocked` or `unavailable`.",
             "type": [

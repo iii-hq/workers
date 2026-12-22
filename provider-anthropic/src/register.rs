@@ -155,7 +155,7 @@ pub(crate) fn http_client() -> reqwest::Client {
     // past its idle guard until the engine kills the call at stream_timeout
     // ("stream ended without a terminal frame"). Healthy streams emit SSE
     // pings, so prolonged socket silence means a dead connection.
-    reqwest::Client::builder()
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
         // x-api-key is not stripped on cross-host redirects, so never follow one.

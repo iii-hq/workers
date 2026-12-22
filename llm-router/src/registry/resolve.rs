@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use crate::config::entry::{EntryWriteLock, read_entry_value, write_entry_value};
 use crate::config::state::{ConfigCell, ConfigSnapshot, apply_config, snapshot};
+use crate::provider_scaffold::http::is_loopback;
 use crate::registry::store::RegistryStore;
 use crate::secrets::{SecretCache, SecretError, parse_ref};
 
@@ -188,16 +189,7 @@ fn locality_of(api_url: Option<&str>, declared: Option<ProviderLocality>) -> Pro
     let Ok(url) = reqwest::Url::parse(api_url) else {
         return ProviderLocality::Unknown;
     };
-    let Some(host) = url.host_str() else {
-        return ProviderLocality::Unknown;
-    };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let loopback = match host.parse::<std::net::IpAddr>() {
-        // Connecting to the unspecified address reaches this machine.
-        Ok(ip) => ip.to_canonical().is_loopback() || ip.is_unspecified(),
-        Err(_) => host == "localhost" || host.ends_with(".localhost"),
-    };
-    if loopback {
+    if is_loopback(&url) {
         ProviderLocality::Local
     } else {
         ProviderLocality::Remote

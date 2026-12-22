@@ -138,7 +138,7 @@ pub(crate) fn http_client() -> reqwest::Client {
     // past its idle guard until the engine kills the call at stream_timeout.
     // Keepalive comments count as reads, so upstream.rs also enforces this
     // budget until generation actually starts.
-    reqwest::Client::builder()
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(upstream_timeout())
         // x-goog-api-key is not stripped on cross-host redirects, so never follow one.

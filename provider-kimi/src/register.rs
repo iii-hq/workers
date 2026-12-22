@@ -126,7 +126,7 @@ pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client) {
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // Streaming uses no total timeout (the router owns stream budgets);
     // connect failures surface fast.
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .build()
         .expect("reqwest client");

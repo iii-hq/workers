@@ -23,6 +23,14 @@ describe('noticeFrom', () => {
     })
   })
 
+  it('tells memories that wait for a vector apart from a failing recall', () => {
+    const waiting = { state: 'ready', backfill_error: 'bank main: 429' }
+    expect(noticeFrom({ extraction: ready, embeddings: waiting })).toEqual({
+      headline: 'Some memories are recalled by words only',
+      detail: 'bank main: 429',
+    })
+  })
+
   it('tells a failing embedder apart from a failing extraction', () => {
     const quota = { state: 'ready', last_error: '429 insufficient_quota' }
     expect(noticeFrom({ extraction: ready, embeddings: quota })).toEqual({

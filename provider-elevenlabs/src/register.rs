@@ -116,7 +116,7 @@ pub async fn declare_and_refresh(iii: IIIClient, http: reqwest::Client) {
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         // xi-api-key is not stripped on cross-host redirects, so never follow one.
         .redirect(reqwest::redirect::Policy::none())

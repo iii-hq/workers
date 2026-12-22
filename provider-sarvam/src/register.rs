@@ -130,7 +130,7 @@ fn read_timeout() -> Duration {
 }
 
 pub(crate) fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
         // api-subscription-key is not stripped on cross-host redirects, so never follow one.

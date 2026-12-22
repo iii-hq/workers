@@ -20,7 +20,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, join_all};
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
@@ -82,7 +82,9 @@ pub struct EmbedProviderInfo {
     /// tried after every registered provider.
     pub registered: bool,
     /// Whether a registered provider has what it needs to be called. Always
-    /// true for an embed-only worker: only a call can tell.
+    /// true for an embed-only worker: only a call can tell. With `local_only`,
+    /// a provider that is not local is told from what the router already
+    /// knows: its secret is not looked up.
     pub configured: bool,
     pub locality: ProviderLocality,
 }
@@ -239,13 +241,15 @@ pub fn make_embed(
     }
 }
 
-/// Registered providers in the order an automatic pick tries them: `openai`
-/// first, so the default choice is deterministic, then by id.
+/// Registered providers in the order an automatic pick tries them: by id, with
+/// `openai` swapped to the front so the default choice is deterministic. The
+/// swap is kept as it always was: another order would move callers that name
+/// no provider to a different one.
 fn in_auto_order(mut records: Vec<ProviderRecord>) -> Vec<ProviderRecord> {
-    records.sort_by(|a, b| {
-        let key = |r: &ProviderRecord| (r.declaration.id != "openai", r.declaration.id.clone());
-        key(a).cmp(&key(b))
-    });
+    records.sort_by(|a, b| a.declaration.id.cmp(&b.declaration.id));
+    if let Some(pos) = records.iter().position(|r| r.declaration.id == "openai") {
+        records.swap(0, pos);
+    }
     records
 }
 
@@ -323,25 +327,34 @@ pub fn make_embed_providers(
             let live = |id: &str| surfaces.contains(&(id, "embed"));
             let records = in_auto_order(registry.list().await);
             let awaited = registry.awaited_embedders().await;
+            let eligible = |locality| !req.local_only || locality == ProviderLocality::Local;
+            // One concurrent round for the secrets of the providers that count.
+            join_all(
+                records
+                    .iter()
+                    .map(|record| &record.declaration)
+                    .filter(|d| live(&d.id) && eligible(provider_locality(&config, d)))
+                    .map(|d| ensure_provider_secret(&config, &d.id, &secrets)),
+            )
+            .await;
             let mut providers = Vec::new();
             let mut waiting = Vec::new();
             for record in &records {
                 let declaration = &record.declaration;
                 let locality = provider_locality(&config, declaration);
                 if !live(&declaration.id) {
-                    let counts = !req.local_only || locality == ProviderLocality::Local;
-                    if counts && awaited.contains(&declaration.id) {
+                    if eligible(locality) && awaited.contains(&declaration.id) {
                         waiting.push(declaration.id.clone());
                     }
                     continue;
                 }
-                ensure_provider_secret(&config, &declaration.id, &secrets).await;
                 // As the automatic pick: only a provider that stays without a
                 // credential is passed over, not one whose secret is late.
                 let configured = resolve_provider_config(&config, declaration, &secrets)
                     .resolved
                     .configured
-                    || !unconfigured_for_good(&config, &declaration.id, &secrets).await;
+                    || (eligible(locality)
+                        && !unconfigured_for_good(&config, &declaration.id, &secrets).await);
                 providers.push(EmbedProviderInfo {
                     id: declaration.id.clone(),
                     display_name: declaration
@@ -834,6 +847,28 @@ mod tests {
             listed_locality(&listed, "other", "minilm"),
             ProviderLocality::Unknown
         );
+    }
+
+    #[test]
+    fn the_automatic_order_swaps_openai_to_the_front() {
+        let record = |id: &str| -> ProviderRecord {
+            serde_json::from_value(json!({
+                "declaration": { "id": id }, "token_hash": "", "worker_id": null,
+                "available": true, "registered_at": 0,
+            }))
+            .unwrap()
+        };
+        let order = |list: &[&str]| -> Vec<String> {
+            in_auto_order(list.iter().map(|id| record(id)).collect())
+                .into_iter()
+                .map(|r| r.declaration.id)
+                .collect()
+        };
+        assert_eq!(
+            order(&["xai", "openai", "llamacpp", "custom"]),
+            ["openai", "llamacpp", "custom", "xai"]
+        );
+        assert_eq!(order(&["xai", "custom"]), ["custom", "xai"]);
     }
 
     #[test]

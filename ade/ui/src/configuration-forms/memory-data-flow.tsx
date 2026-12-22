@@ -95,6 +95,7 @@ function DataFlow({ host, value }: { host: Host; value: JsonValue }) {
       {failed ? (
         <StatusPanel
           variant="warn"
+          role="status"
           headline="Could not check the providers"
           detail="The memory worker did not answer, or is too old to say where data goes."
           action={

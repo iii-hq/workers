@@ -757,11 +757,11 @@ test('memory asks about the draft: cleared choices are automatic, templates stay
       embeddings_enabled: true,
       extraction_model: null,
       embedding_provider: ' minilm ',
+      embedding_model: '${EMBEDDING_MODEL:nomic}',
     }),
     {
       extraction_model: '',
       embedding_provider: 'minilm',
-      embedding_model: '',
       extraction_enabled: false,
       embeddings_enabled: true,
     },
@@ -797,6 +797,12 @@ test('memory says where each feature sends data and when that can cost money', a
   const silent = read({ state: 'ready', provider: 'custom' })
   assert.equal(featureView('extraction', silent.extraction).badge.label, 'Unknown')
   assert.match(featureView('extraction', silent.extraction).lines.join(' '), /Treat it as remote/)
+
+  // A backfill failure is not a recall failure, and an untried model is not called confirmed.
+  const waiting = read({ state: 'off' }, { ...remote.embeddings, state: 'ready', provider: 'openai', model: 'm', confirmed: false, backfill_error: 'bank main: 429' })
+  const pending = featureView('embeddings', waiting.embeddings)
+  assert.match(pending.lines.join(' '), /Not confirmed yet/)
+  assert.equal(pending.problem, 'Some memories are not embedded yet. bank main: 429')
 
   // Blocked: what stops, and where it would go once allowed, before it is allowed.
   const blocked = read({ state: 'blocked', detail: 'local-only mode: none' })

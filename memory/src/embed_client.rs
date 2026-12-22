@@ -85,7 +85,29 @@ pub async fn embed_texts(
             texts.len()
         ));
     }
+    let provider = reply["provider"].as_str().unwrap_or_default().to_string();
+    answered_by()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(target.clone(), (provider, reported.clone()));
     Ok((reported, embeddings))
+}
+
+/// Per target, the provider that last answered and the model it reported.
+fn answered_by() -> &'static Mutex<HashMap<EmbedTarget, (String, String)>> {
+    static ANSWERED: OnceLock<Mutex<HashMap<EmbedTarget, (String, String)>>> = OnceLock::new();
+    ANSWERED.get_or_init(Default::default)
+}
+
+/// The model `provider` reported for `target`, if it is the one that last
+/// answered it: another provider's model says nothing about this one.
+pub(crate) fn reported_model(target: &EmbedTarget, provider: &str) -> Option<String> {
+    answered_by()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(target)
+        .filter(|(answered, _)| answered == provider)
+        .map(|(_, model)| model.clone())
 }
 
 /// Per configured target (an empty model = the provider's default), the model
@@ -222,7 +244,7 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
                 .await
                 .inspect_err(|e| {
                     tracing::debug!(error = %e, "router::embed failed");
-                    embed_errors().insert(name, e.clone());
+                    embed_errors().insert(name, (configured.clone(), e.clone()));
                 })
                 .ok();
             if let Some((reported, _)) = &reply {
@@ -242,10 +264,10 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     }
 }
 
-/// Per bank, the latest `router::embed` failure of a backfill pass, kept
-/// until a pass leaves the bank with nothing to embed.
-fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
-    static ERRORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// Per bank, the latest `router::embed` failure of a backfill pass and its
+/// target, kept until a pass leaves the bank with nothing to embed.
+fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, (EmbedTarget, String)>> {
+    static ERRORS: OnceLock<Mutex<HashMap<String, (EmbedTarget, String)>>> = OnceLock::new();
     ERRORS
         .get_or_init(Default::default)
         .lock()
@@ -254,7 +276,16 @@ fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
 
 /// Why `bank`'s backfill last failed to embed, while it still has work left.
 pub fn last_embed_error(bank: &str) -> Option<String> {
-    embed_errors().get(bank).cloned()
+    embed_errors().get(bank).map(|(_, why)| why.clone())
+}
+
+/// Why some bank still waits for vectors under `target`, the first by name.
+pub(crate) fn backfill_error(target: &EmbedTarget) -> Option<String> {
+    embed_errors()
+        .iter()
+        .filter(|(_, (failed, _))| failed == target)
+        .min_by_key(|(bank, _)| bank.as_str())
+        .map(|(bank, (_, why))| format!("bank {bank}: {why}"))
 }
 
 /// One mutex per bank name. Parallel saves, extraction, and the boot
@@ -886,7 +917,10 @@ mod tests {
             .ensure_bank("covered", None)
             .await
             .unwrap();
-        embed_errors().insert("covered".into(), "router::embed timed out".into());
+        embed_errors().insert(
+            "covered".into(),
+            (EmbedTarget::default(), "router::embed timed out".into()),
+        );
         assert!(last_embed_error("covered").is_some());
         backfill_bank(Arc::new(deps), "covered".into()).await;
         assert_eq!(last_embed_error("covered"), None);

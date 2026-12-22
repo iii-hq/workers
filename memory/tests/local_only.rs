@@ -76,6 +76,10 @@ struct Engine {
     embed_error: Option<&'static str>,
     /// Turned local-only by the first model call.
     flip: Option<ConfigCell>,
+    /// The first model call points this provider at a remote endpoint.
+    moves_away: Option<&'static str>,
+    /// Down: `router::route` refuses it.
+    down: Option<&'static str>,
     transcript: Vec<Value>,
     calls: Vec<(String, Value)>,
     /// The provider behind each model call.
@@ -120,6 +124,9 @@ impl Engine {
             "router::route" => {
                 let model = data["model"].as_str().unwrap();
                 let id = model.split_once("::").map_or("openai", |(p, _)| p);
+                if self.down == Some(id) {
+                    return Err(("router/provider_unavailable", format!("{id} is down")));
+                }
                 Ok(json!({ "provider": id, "candidates": [id] }))
             }
             "router::embed::providers" if !self.old_router => {
@@ -150,6 +157,10 @@ impl Engine {
                 let id = model.split_once("::").map_or("openai", |(p, _)| p);
                 let provider = self.providers.iter().find(|p| p.id == id).unwrap();
                 self.reached.push(provider.id);
+                if let Some(id) = self.moves_away.take() {
+                    let provider = self.providers.iter_mut().find(|p| p.id == id).unwrap();
+                    provider.locality = "remote";
+                }
                 if let Some(config) = self.flip.take() {
                     let mut config = config.try_write().unwrap();
                     *config = Arc::new(WorkerConfig {
@@ -519,6 +530,73 @@ async fn local_only_turned_on_mid_pass_stops_the_next_call() {
     let error = stack.extract().await.unwrap_err();
     assert!(error.contains("local-only mode was turned on"), "{error}");
     assert_eq!(stack.engine.lock().unwrap().reached, ["openai"]);
+}
+
+#[tokio::test]
+async fn a_local_provider_moved_to_a_remote_endpoint_mid_pass_gets_no_more_calls() {
+    let _alone = ALONE.lock().await;
+    let mut fixture = engine(&[LLAMACPP]);
+    fixture.transcript =
+        said(&"The synthetic ledger is rebuilt every Tuesday at noon. ".repeat(700));
+    fixture.moves_away = Some("llamacpp");
+    let cfg = WorkerConfig {
+        embeddings_enabled: false,
+        ..local_only()
+    };
+    let stack = Stack::new(fixture, cfg).await;
+    let error = stack.extract().await.unwrap_err();
+    assert!(error.contains("is a remote provider"), "{error}");
+    assert_eq!(stack.engine.lock().unwrap().reached, ["llamacpp"]);
+}
+
+#[tokio::test]
+async fn a_pin_that_is_down_is_held_when_remote_and_retried_when_local() {
+    let _alone = ALONE.lock().await;
+    for (id, model, captures) in [
+        ("openai", "openai::gpt-fixture", false),
+        ("llamacpp", "llamacpp::qwen-fixture", true),
+    ] {
+        let mut fixture = engine(&[OPENAI, LLAMACPP]);
+        fixture.down = Some(id);
+        let cfg = WorkerConfig {
+            extraction_model: model.into(),
+            ..local_only()
+        };
+        let stack = Stack::new(fixture, cfg).await;
+        let cfg = stack.deps.capture_config().await;
+        assert_eq!(cfg.extraction_enabled, captures, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_backfill_is_told_and_another_providers_model_is_not() {
+    let _alone = ALONE.lock().await;
+    let cfg = WorkerConfig {
+        extraction_enabled: false,
+        ..WorkerConfig::default()
+    };
+    let stack = Stack::new(engine(&[LOCAL_EMBEDDER]), cfg).await;
+    stack.recall().await;
+    let status = stack.call("memory::providers", json!({})).await;
+    assert_eq!(status["embeddings"]["model"], "minilm-embed", "{status}");
+    assert_eq!(status["embeddings"]["confirmed"], true);
+
+    // OpenAI takes over: MiniLM's model is not shown beside its name.
+    {
+        let mut engine = stack.engine.lock().unwrap();
+        engine.providers.push(OPENAI);
+        engine.embed_error = Some("provider/upstream_status: 429 insufficient_quota");
+    }
+    stack.backfill().await;
+    let status = stack.call("memory::providers", json!({})).await;
+    let embeddings = &status["embeddings"];
+    assert_eq!(embeddings["provider"], "openai", "{status}");
+    assert!(embeddings.get("model").is_none(), "{status}");
+    assert_eq!(embeddings["confirmed"], false);
+    assert!(embeddings.get("last_error").is_none(), "no query failed");
+    let waiting = embeddings["backfill_error"].as_str().unwrap();
+    assert!(waiting.starts_with("bank private: "), "{waiting}");
+    assert!(waiting.contains("429"), "{waiting}");
 }
 
 #[tokio::test]

@@ -139,7 +139,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // past its idle guard until the engine kills the call at stream_timeout.
     // DeepSeek's keepalive comments count as reads, so upstream.rs also
     // enforces this budget until generation actually starts.
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(upstream_timeout())
         .build()

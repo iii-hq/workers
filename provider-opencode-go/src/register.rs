@@ -127,7 +127,7 @@ fn read_timeout() -> Duration {
 
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let cache = ScaffoldCache::new();
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
         .build()

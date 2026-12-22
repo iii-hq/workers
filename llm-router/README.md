@@ -193,6 +193,11 @@ refused with `router/not_local`, and an automatic pick skips the rest. A router
 without `router::embed::providers` ignores the field, so check for that
 function first.
 
+Provider workers build their HTTP client with
+`provider_scaffold::http::client_builder`, so a request to a loopback endpoint
+skips the environment's proxies and fails if the endpoint redirects it to
+another host.
+
 Limits: a proxy on loopback that forwards to a cloud API reads as `local`, and
 a provider can keep using the previous `api_url` for up to 30 seconds after an
 edit.
