@@ -26,10 +26,11 @@ import { ModelDownload } from '../lib/ModelDownload'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
-import { booleanAt, DEFAULTS, dictionarySetting, NONE, numberAt, setPath, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
 import type { ModelInfo } from '../lib/types'
+import { DictionaryWorker, type InvalidWorker } from './DictionaryWorker'
 
 function describeModel(m: ModelInfo): string {
   return `${m.name} · ${formatBytes(m.size_bytes)} · ${m.installed ? 'installed' : 'not downloaded'}`
@@ -89,7 +90,7 @@ export function createVoiceConfigForm(host: Host) {
       if (!Number.isFinite(n) || n < min || (integer && !Number.isInteger(n))) return
       set(path, n)
     }
-    const [invalidWorker, setInvalidWorker] = useState<string | null>(null)
+    const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
     const [drafts, setDrafts] = useState<Record<string, string>>({})
     const numberField = (path: readonly string[], fallback: number, integer: boolean, min = 0) => {
       const key = path.join('.')
@@ -689,30 +690,8 @@ export function createVoiceConfigForm(host: Host) {
         </SettingsSection>
 
         <SettingsSection title="Dictionary">
-          {invalidWorker !== null ? (
-            <StatusPanel
-              variant="alert"
-              headline="Saving will turn off the dictionary"
-              detail="Enter a worker name without spaces, control characters, the iii-cli: prefix or a function suffix."
-            />
-          ) : null}
           <SettingsList>
-            <SettingsField
-              label="Trusted worker"
-              description="Leave blank to turn off. This worker can change dictated text in any app, including terminals. Its words may go to your transcription provider."
-              renderControl={(c) => (
-                <Input
-                  id={c.id}
-                  value={invalidWorker ?? stringAt(value, ['dictionary', 'worker'])}
-                  onChange={(raw) => {
-                    const next = dictionarySetting(raw)
-                    setInvalidWorker(next === null ? raw : null)
-                    set(['dictionary'], next ?? undefined)
-                  }}
-                  preserveCase
-                />
-              )}
-            />
+            <DictionaryWorker value={value} onChange={onChange} invalid={invalidWorker} onInvalid={setInvalidWorker} />
           </SettingsList>
         </SettingsSection>
 
