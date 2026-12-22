@@ -111,6 +111,17 @@ iii.observe_with(
   consumer while any member remains. A call through an observer that is not
   active (its target unregistered, say) fails with `OBSERVER_NOT_ACTIVE`: the
   message stays queued and is retried.
+- **Delivery is at-least-once.** A message is acked after its target
+  succeeds, or after its retry or DLQ copy is published, never before. When
+  the worker stops (SIGTERM or Ctrl-C) it stops consuming and lets running
+  jobs finish for up to 8 s (an iii cloud pod gets 30 s in all, and its code containers stop first, up to
+  10 s); a job still running after that goes back to the queue with its
+  attempt count and runs again on the next worker. Write targets so a second
+  run of the same message is safe.
+- **Known limit.** A retry can wait behind a longer one in the same
+  subscription: RabbitMQ expires a message only at the head of its queue, so
+  the delay is at least the configured backoff and at most the longest pending
+  one. Jobs are late, never lost.
 - **Timeouts.** The worker calls each target through its observer, and the
   engine bounds every call through an observer by
   `observers.activation_timeout_ms` (30 s by default). A target that has not

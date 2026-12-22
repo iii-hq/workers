@@ -219,6 +219,11 @@ pub struct ProviderDeclaration {
     pub config_schema: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supports_model_listing: Option<bool>,
+    /// `true` when the provider serves `provider::<id>::voices`, so
+    /// `router::voices::list` asks it. Absent means it is not asked unless
+    /// a caller names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_voice_listing: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<Model>>, // static catalog slice; reconciled at registration
     #[serde(skip_serializing_if = "Option::is_none")]

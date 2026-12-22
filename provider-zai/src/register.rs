@@ -37,6 +37,7 @@ pub fn declaration() -> ProviderDeclaration {
         // router's refresh-on-config-change call — which must fire so the
         // curated slice appears the moment an operator adds a key.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model: the current
         // mid-range model first, then its predecessors (router picks the
         // first one the live catalog holds).

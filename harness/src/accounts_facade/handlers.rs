@@ -140,10 +140,7 @@ async fn owned_family(deps: &Deps, owned: &owners::Owned, since: Instant) -> Opt
     family.runs.extend(more);
     // The windows' accounts are tmux's to pin.
     family.can.pin.retain(|kind| *kind != PinKind::Window);
-    // Of several accounts, a turn doesn't say yet which one it ran on.
-    if let ([account], false) = (&mut family.accounts[..], family.multi) {
-        account.used_by.conversations = conversations.by(&family.runs);
-    }
+    conversations.count_into(&mut family);
     Some(family)
 }
 

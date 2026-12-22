@@ -1,6 +1,7 @@
 //! llm-router: routing, provider registry, credentials, model catalog, and the
 //! failure contract — spec: tech-specs/2026-06-agentic/llm-router.md.
 
+mod audio_duration;
 pub mod catalog;
 pub mod channels;
 pub mod chat;
@@ -23,3 +24,4 @@ pub mod testkit;
 pub mod types;
 #[cfg(feature = "console-ui")]
 pub mod ui;
+pub mod voices;

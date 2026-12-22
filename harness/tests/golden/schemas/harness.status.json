@@ -30,14 +30,35 @@
     ],
     "definitions": {
       "AccountRef": {
-        "description": "`account {id, source}`: what the verbose `harness::status` and the turn events show.",
+        "description": "`account {id, source, family?, name?}`: what the verbose `harness::status`, the turn events and another harness's turn show.",
         "properties": {
+          "family": {
+            "description": "The account family (harness-hub D101) when it isn't Claude Code's: `codex`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
-            "description": "The tmux account id.",
+            "description": "The account id in its family.",
             "type": "string"
+          },
+          "name": {
+            "description": "The name people gave it, for the words of a turn that can't run on it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
             "$ref": "#/definitions/AccountSource"
+          },
+          "why": {
+            "description": "Why a `fallback` turn runs on the built-in account, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -67,6 +88,13 @@
             "description": "It is the global account (nothing pins the conversation, or it names `\"global\"`).",
             "enum": [
               "global"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The family's built-in account, Codex's own sign-in: the worker that holds the family didn't answer, and the default it listed last is another account (harness-hub W8, D479). `why` says so.",
+            "enum": [
+              "fallback"
             ],
             "type": "string"
           }

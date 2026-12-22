@@ -87,14 +87,28 @@ impl RpcError {
 }
 
 impl std::fmt::Display for RpcError {
-    /// `rpc_error_text`, copied from `provider-antigravity/src/acp.rs`.
+    /// The agent's message, then its data: as the text it is when it is only
+    /// a text (a string, or `{"details": "..."}` as ACP's SDK sends), else
+    /// as JSON.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Remote {
                 message,
                 data: Some(data),
                 ..
-            } => write!(f, "{message} {data}"),
+            } => {
+                let text = match data {
+                    Value::String(text) => Some(text.as_str()),
+                    Value::Object(object) if object.len() == 1 => {
+                        object.get("details").and_then(Value::as_str)
+                    }
+                    _ => None,
+                };
+                match text.filter(|text| !text.trim().is_empty()) {
+                    Some(text) => write!(f, "{message}: {text}"),
+                    None => write!(f, "{message} {data}"),
+                }
+            }
             Self::Remote { message, .. } => f.write_str(message),
             Self::Closed => f.write_str("the agent closed its output"),
         }
@@ -706,6 +720,34 @@ mod tests {
         assert_eq!(with_data.to_string(), r#"bad {"why":"x"}"#);
         assert!(!with_data.is_auth_required());
         assert_eq!(RpcError::Closed.to_string(), "the agent closed its output");
+    }
+
+    // Prevents: an agent's own sentence shown to the person as raw JSON,
+    // with `\n` where its lines break.
+    #[test]
+    fn an_error_whose_data_is_only_a_text_reads_as_that_text() {
+        let error = |data: Value| RpcError::Remote {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(data),
+        };
+        assert_eq!(
+            error(json!({"details": "No model selected.\n\nUse /login."})).to_string(),
+            "Internal error: No model selected.\n\nUse /login."
+        );
+        assert_eq!(
+            error(json!("No model selected.")).to_string(),
+            "Internal error: No model selected."
+        );
+        // Anything more than a text, and a blank one, stay as they came.
+        assert_eq!(
+            error(json!({"details": "x", "reason": "y"})).to_string(),
+            r#"Internal error {"details":"x","reason":"y"}"#
+        );
+        assert_eq!(
+            error(json!({"details": " "})).to_string(),
+            r#"Internal error {"details":" "}"#
+        );
     }
 
     #[tokio::test]

@@ -178,6 +178,16 @@ pub struct WatchId {
     /// Identifier returned by/used with watch.
     pub watch_id: String,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnwatchRequest {
+    /// Identifier returned by/used with watch.
+    pub watch_id: String,
+    /// Supply the exact hook ID only after a repository admin verifies removal.
+    /// Resolves blocked cleanup locally for all pending watches on this repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_hook_removed: Option<u64>,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WatchState {
@@ -218,6 +228,12 @@ pub struct Health {
     pub hook_ready: bool,
     pub tunnel_status: String,
     pub cleanup_attempts: u32,
+    /// Automatic cleanup is paused until an operator retries with github::pr::recover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_blocked_http_status: Option<u16>,
+    /// Known hook ID for independent verification by a repository administrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_hook_id: Option<u64>,
     /// Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.
     pub delivery_guarantee: String,
 }
@@ -320,6 +336,8 @@ pub struct RepoHook {
     pub generation: Option<String>,
     pub create_started: bool,
     pub cleanup_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_blocked_http_status: Option<u16>,
     pub error: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]

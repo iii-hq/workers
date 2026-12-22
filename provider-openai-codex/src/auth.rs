@@ -208,8 +208,15 @@ fn own_home(
             set.starts_with(accounts) || real(set).starts_with(real(accounts))
         })
     };
-    set.filter(|set| !added(set))
+    set.map(absolute)
+        .filter(|set| !added(set))
         .or_else(|| Some(user?.join(".codex")))
+}
+
+/// `path` from this worker's folder, when relative: the other workers and
+/// the links an added account gets need it whole.
+pub fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Read the credential from a CLI login without copying its refresh token.
@@ -381,6 +388,9 @@ pub(crate) mod tests {
             path("/home/ana/.codex")
         );
         assert_eq!(own_home(None, None, None), None);
+        // Relative: from this worker's folder (CodeRabbit on #2495).
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(own(path("codex-home")), Some(here.join("codex-home")));
     }
 
     #[cfg(unix)]

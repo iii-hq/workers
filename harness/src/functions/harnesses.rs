@@ -1068,6 +1068,10 @@ pub struct ForeignTarget {
     pub worker: String,
     /// The harness declares `accounts`: each turn gets a Claude Code account.
     pub accounts: bool,
+    /// The account family its turns resolve an account in (harness-hub
+    /// W8): `claude-code` with `accounts`, else what it declares
+    /// (`codex`); none: no account.
+    pub account_family: Option<String>,
     /// The harness declares `retry`: `harness::retry` re-runs a failed turn.
     pub retry: bool,
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
@@ -1132,6 +1136,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 name: entry.name,
                 worker: entry.worker,
                 accounts: entry.capabilities.accounts,
+                account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
@@ -2031,6 +2036,7 @@ mod tests {
                 name: "OpenCode".into(),
                 worker: "acp-client".into(),
                 accounts: false,
+                account_family: None,
                 retry: false,
                 compact: false,
                 steer: false,

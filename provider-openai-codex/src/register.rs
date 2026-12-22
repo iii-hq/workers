@@ -44,6 +44,7 @@ pub fn declaration() -> ProviderDeclaration {
         // The authenticated Codex `/models` endpoint is reconciled after
         // registration and periodically while the worker is running.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (Terra, then Sol, then Astra, then Luna), then the
         // newest version within the variant.
@@ -198,7 +199,28 @@ pub async fn register_provider_and_accounts(iii: IIIClient) -> Result<Accounts<C
     let accounts = Accounts::new(Codex::new(session.clone()));
     register(iii.clone(), CodexAuth::new(session, accounts.clone())).await?;
     iii_harness_accounts::register(&iii, crate::accounts::PREFIX, &accounts);
+    register_home(&iii, &accounts);
     Ok(accounts)
+}
+
+/// `provider::openai-codex::accounts::home` (harness-hub W8): where Codex
+/// runs on an account, for acp-client and tmux.
+fn register_home(iii: &IIIClient, accounts: &Accounts<Codex>) {
+    use crate::accounts::home::{HOME_DESC, HOME_ID, HomeRequest, home};
+    let accounts = accounts.clone();
+    iii.register_function(
+        HOME_ID,
+        RegisterFunction::new_async(move |request: HomeRequest| {
+            let accounts = accounts.clone();
+            async move {
+                home(&accounts, request)
+                    .await
+                    .map_err(|refusal| Error::Handler(refusal.to_string()))
+            }
+        })
+        .description(HOME_DESC)
+        .metadata(json!({ "internal": true })),
+    );
 }
 
 /// Register using an injected session authority (also used by hermetic engine

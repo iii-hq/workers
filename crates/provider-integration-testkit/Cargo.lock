@@ -1482,6 +1482,7 @@ name = "llm-router"
 version = "1.7.3"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "futures",
  "iii-helpers",
@@ -2107,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "provider-openai-codex"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",

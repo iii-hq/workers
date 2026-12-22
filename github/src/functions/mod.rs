@@ -642,9 +642,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             "github::pr::watch",
             "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
         ),
-        spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
+        spec::<crate::webhooks::UnwatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::unwatch",
-            "Stop a watch and clean up only installation-owned resources; failures remain cleanup_pending.",
+            "Stop a watch and clean up owned resources. Use confirm_hook_removed only after an admin verifies removal of the blocked repository hook.",
         ),
         spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
             "github::pr::watch-status",

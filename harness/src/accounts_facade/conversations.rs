@@ -33,8 +33,11 @@ type Key = (Kind, String);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Turn {
     key: Key,
-    /// The Claude Code account it ran on.
+    /// The account it ran on: Claude Code's, or `family`'s.
     account: Option<String>,
+    /// The account's family when it isn't Claude Code's (harness-hub W8):
+    /// its ids are another family's, and no folder of Claude Code's.
+    family: Option<String>,
     /// What it ran on: iii's provider, or the other harness.
     ran_on: Option<String>,
     /// One a person sees. A sub-agent runs on its parent's account: only
@@ -51,9 +54,11 @@ impl Turn {
     /// The turn of a stored `record` that doesn't parse here.
     pub(crate) fn unparsed(kind: Kind, session_id: &str, record: &Value) -> Self {
         let account = record.pointer("/account/id").and_then(Value::as_str);
+        let family = record.pointer("/account/family").and_then(Value::as_str);
         Self {
             key: (kind, session_id.to_string()),
             account: account.map(str::to_string),
+            family: family.map(str::to_string),
             ran_on: None,
             conversation: false,
             running: None,
@@ -67,6 +72,10 @@ impl From<&TurnRecord> for Turn {
         Self {
             key: (Kind::Iii, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
+            family: record
+                .account
+                .as_ref()
+                .and_then(|account| account.family.clone()),
             ran_on: provider_of(&record.options).map(str::to_string),
             conversation: record.depth == 0,
             running: Some(!record.status.is_terminal() || record.awaits_step()),
@@ -81,6 +90,10 @@ impl From<&ExtTurnRecord> for Turn {
         Self {
             key: (Kind::Foreign, record.session_id.clone()),
             account: record.account.as_ref().map(|account| account.id.clone()),
+            family: record
+                .account
+                .as_ref()
+                .and_then(|account| account.family.clone()),
             ran_on: Some(record.harness.clone()),
             conversation: record.parent_session_id.is_none(),
             running: Some(!record.status.is_terminal()),
@@ -99,6 +112,8 @@ fn provider_of(options: &TurnOptions) -> Option<&str> {
 pub(super) struct Counts {
     /// By Claude Code account.
     accounts: BTreeMap<String, u64>,
+    /// By another family's account: `(family, account)`.
+    families: BTreeMap<(String, String), u64>,
     /// The others, by [`Turn::ran_on`].
     others: BTreeMap<String, u64>,
 }
@@ -109,10 +124,31 @@ impl Counts {
         self.accounts.get(account).copied().unwrap_or(0)
     }
 
+    /// On `family`'s account (another than Claude Code's).
+    pub fn of(&self, family: &str, account: &str) -> u64 {
+        let key = (family.to_string(), account.to_string());
+        self.families.get(&key).copied().unwrap_or(0)
+    }
+
     /// On any of the providers and harnesses `runs` names.
     pub fn by(&self, runs: &[String]) -> u64 {
         let runs: BTreeSet<&String> = runs.iter().collect();
         runs.iter().filter_map(|id| self.others.get(*id)).sum()
+    }
+
+    /// The `used_by.conversations` of `family`'s accounts. One account:
+    /// every conversation of its harnesses, those whose turns named it too.
+    /// Of several, those whose last turn ran on each (harness-hub W8, D478);
+    /// a turn that named none (an older harness worker) isn't anybody's.
+    pub fn count_into(&self, family: &mut super::wire::Family) {
+        if let ([account], false) = (&mut family.accounts[..], family.multi) {
+            let named = self.of(&family.id, &account.id);
+            account.used_by.conversations = self.by(&family.runs) + named;
+        } else if family.multi {
+            for account in &mut family.accounts {
+                account.used_by.conversations = self.of(&family.id, &account.id);
+            }
+        }
     }
 }
 
@@ -206,20 +242,30 @@ impl Book {
         }
         let mut counts = Counts::default();
         for turn in last.values() {
-            let (of, by) = match (&turn.account, &turn.ran_on) {
-                (Some(account), _) => (&mut counts.accounts, account),
-                (None, Some(ran_on)) => (&mut counts.others, ran_on),
-                (None, None) => continue,
+            let (of, by) = match (&turn.account, &turn.family, &turn.ran_on) {
+                (Some(account), Some(family), _) => {
+                    let key = (family.clone(), account.clone());
+                    *counts.families.entry(key).or_insert(0) += 1;
+                    continue;
+                }
+                (Some(account), None, _) => (&mut counts.accounts, account),
+                (None, _, Some(ran_on)) => (&mut counts.others, ran_on),
+                (None, _, None) => continue,
             };
             *of.entry(by.clone()).or_insert(0) += 1;
         }
         counts
     }
 
+    /// Claude Code's account `account` (the only folders removed here).
+    fn claude_code_on(turn: &Turn, account: &str) -> bool {
+        turn.family.is_none() && turn.account.as_deref() == Some(account)
+    }
+
     fn running_on(&self, account: &str) -> usize {
         self.turns
             .values()
-            .filter(|turn| turn.running == Some(true) && turn.account.as_deref() == Some(account))
+            .filter(|turn| turn.running == Some(true) && Self::claude_code_on(turn, account))
             .count()
     }
 
@@ -228,7 +274,8 @@ impl Book {
     fn unknown_on(&self, account: &str) -> bool {
         self.turns.values().any(|turn| {
             let named = turn.account.as_deref();
-            turn.running.is_none() && named.is_none_or(|named| named == account)
+            let theirs = turn.family.is_none() && named.is_none_or(|named| named == account);
+            turn.running.is_none() && theirs
         })
     }
 }
@@ -540,6 +587,73 @@ mod tests {
         assert_eq!(counts.by(&runs), 3);
         assert_eq!(counts.by(&["claude-code".into()]), 0);
         assert_eq!(counts.on("studio"), 1);
+    }
+
+    // Prevents: a Codex conversation counted on (or holding the folder of)
+    // the Claude Code account of the same id, or on no Codex account
+    // (harness-hub W8).
+    #[test]
+    fn another_family_s_account_counts_as_its_own() {
+        let codex = |session: &str, status: &str, account: &str| {
+            let mut turn = foreign(session, status, None, 2);
+            turn.harness = "acp-codex".into();
+            turn.account = serde_json::from_value(
+                json!({ "id": account, "source": "project", "family": "codex" }),
+            )
+            .unwrap();
+            turn
+        };
+        let mut book = Book::default();
+        fill(&mut book, &[record("s1", 0, Some("studio"))]);
+        for turn in [
+            codex("s2", "running", "studio"),
+            codex("s3", "completed", "studio"),
+            codex("s4", "completed", "default"),
+        ] {
+            book.note((&turn).into());
+        }
+        let counts = book.counts();
+        assert_eq!(counts.accounts, expected(&[("studio", 1)]));
+        assert_eq!(
+            (counts.of("codex", "studio"), counts.of("codex", "default")),
+            (2, 1)
+        );
+        assert_eq!(counts.of("antigravity", "studio"), 0);
+        assert_eq!(counts.by(&["acp-codex".into()]), 0);
+        assert_eq!(book.running_on("studio"), 0);
+        let unparsed = json!({ "account": { "id": "studio", "family": "codex" }, "shape": 2 });
+        book.note(Turn::unparsed(Kind::Foreign, "s5", &unparsed));
+        assert!(!book.unknown_on("studio"));
+    }
+
+    // Prevents: a single-account family's conversations whose turns named
+    // its account left out of its count (CodeRabbit on #2495): its owner
+    // lists a default, so the harness tags them with the family.
+    #[test]
+    fn a_single_account_family_counts_its_named_conversations_too() {
+        let fixture =
+            include_str!("../../../crates/harness-accounts/fixtures/list_antigravity.json");
+        let list: Value = serde_json::from_str(fixture).unwrap();
+        let mut family: super::super::wire::Family =
+            serde_json::from_value(list["harnesses"][0].clone()).unwrap();
+        assert!(!family.multi);
+        let turn = |session: &str, account: Option<&str>| {
+            let mut turn = foreign(session, "completed", None, 2);
+            turn.harness = "antigravity".into();
+            if let Some(account) = account {
+                turn.account = serde_json::from_value(
+                    json!({ "id": account, "source": "global", "family": "antigravity" }),
+                )
+                .unwrap();
+            }
+            turn
+        };
+        let mut book = Book::default();
+        for turn in [turn("s1", Some("default")), turn("s2", None)] {
+            book.note((&turn).into());
+        }
+        book.counts().count_into(&mut family);
+        assert_eq!(family.accounts[0].used_by.conversations, 2);
     }
 
     // Prevents: an account's folder deleted under a turn, a sub-agent's

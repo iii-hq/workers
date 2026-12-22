@@ -110,7 +110,10 @@ export interface AskQuestion {
   header: string
   question: string
   multi_select?: boolean
+  /** None on a worker card's free-text question. */
   options: AskOption[]
+  /** `false` on a worker card's question that takes only its options. */
+  free_text?: boolean
 }
 
 export interface AskAbout {

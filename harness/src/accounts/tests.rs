@@ -180,6 +180,9 @@ fn a_pin_resolves_to_its_account_or_to_unknown_and_no_pin_to_the_global() {
             id: "personal".into(),
             source: AccountSource::Project,
             project_id: Some("prj_a".into()),
+            family: None,
+            name: None,
+            why: None,
         })
     );
     assert_eq!(
@@ -188,6 +191,9 @@ fn a_pin_resolves_to_its_account_or_to_unknown_and_no_pin_to_the_global() {
             id: "gone".into(),
             source: AccountSource::Session,
             project_id: Some("prj_a".into()),
+            family: None,
+            name: None,
+            why: None,
         })
     );
     assert_eq!(
@@ -196,6 +202,9 @@ fn a_pin_resolves_to_its_account_or_to_unknown_and_no_pin_to_the_global() {
             id: "work".into(),
             source: AccountSource::Global,
             project_id: None,
+            family: None,
+            name: None,
+            why: None,
         })
     );
     assert_eq!(pick(&tmux("", &[]), Pin::default()), Resolved::None);
@@ -868,6 +877,9 @@ fn turn_account(id: &str, source: AccountSource, project_id: Option<&str>) -> Tu
         id: id.into(),
         source,
         project_id: project_id.map(str::to_string),
+        family: None,
+        name: None,
+        why: None,
     }
 }
 

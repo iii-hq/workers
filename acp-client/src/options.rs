@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
-use crate::config::{AgentEntry, HARNESS_PREFIX};
+use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
 use crate::host::{NOT_DURABLE, private_get, private_restore, private_restore_once, private_set};
 use crate::manager::Manager;
 use crate::runtime::lock;
@@ -141,7 +141,7 @@ fn view(
     entry: &AgentEntry,
     cache: Option<&AgentCache>,
     record: &ChatRecord,
-    auto_allow: bool,
+    auto_allow: AutoAllow,
 ) -> Value {
     let options = cache.map(AgentCache::chat_options).unwrap_or_default();
     let mode = cache.and_then(AgentCache::mode_id);
@@ -162,7 +162,10 @@ fn view(
         "options": options,
         "chosen": !record.values.is_empty() || !record.picks.is_empty(),
         "asks": !record.picks.is_empty(),
-        "auto_allow": auto_allow,
+        // A boolean, which an older ADE reads: true for a level that allows
+        // any request alone, so it never shows that level as asking for each.
+        "auto_allow": auto_allow != AutoAllow::Off,
+        "auto_allow_level": auto_allow.to_json(),
     })
 }
 
@@ -233,9 +236,14 @@ impl Manager {
         Ok(self.changed(&entry, cache.as_ref(), &record))
     }
 
-    /// `auto_allow` is on and nobody picked a mode in this chat.
-    pub(crate) fn allows_alone(&self, session_id: &str, key: &str) -> bool {
-        self.auto_allow() && self.chat_record(session_id, key).picks.is_empty()
+    /// The level this chat follows: the settings', or `Off` once a mode was
+    /// picked in it.
+    pub(crate) fn allows_alone(&self, session_id: &str, key: &str) -> AutoAllow {
+        if self.chat_record(session_id, key).picks.is_empty() {
+            self.auto_allow()
+        } else {
+            AutoAllow::Off
+        }
     }
 
     /// A turn applied `read`: a change it read no longer waits, unless

@@ -175,6 +175,15 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         .metadata(internal_meta()),
     );
     iii.register_function(
+        surface::VOICES_LIST_ID,
+        RegisterFunction::new_async(crate::voices::make_voices_list(
+            iii.clone(),
+            registry.clone(),
+            catalog.clone(),
+        ))
+        .description(surface::VOICES_LIST_DESC),
+    );
+    iii.register_function(
         surface::COUNT_TOKENS_ID,
         RegisterFunction::new_async(crate::count_tokens::make_count_tokens(
             iii.clone(),
