@@ -1097,6 +1097,10 @@ async fn generate_step(
         &policy,
         &entries,
     );
+    // A side chat spoken aloud, and one asked for its conclusions.
+    let voice_notice = crate::side_chat::voice::notice(&record, &entries, &window);
+    let voice_cut = crate::side_chat::voice::cut_notice(&record, payload.step, &entries);
+    let summary_notice = crate::side_chat::summary::notice(&record, payload.step, &entries);
     // A compaction that summarized the todo call away: tell the open list once.
     // A path read from the compaction record may hold the todo result
     // before it: the list is read, and the log checked only when it would
@@ -1141,6 +1145,12 @@ async fn generate_step(
         (RUNTIME_CONTEXT_NOTICE_KIND, runtime_changed),
         (crate::file_ledger::FILE_CHANGED, file_changed.clone()),
         (PARALLEL_REQUEST_NOTICE_KIND, parallel_request),
+        (crate::side_chat::voice::VOICE_NOTICE_KIND, voice_notice),
+        (crate::side_chat::voice::VOICE_CUT_NOTICE_KIND, voice_cut),
+        (
+            crate::side_chat::summary::SUMMARY_NOTICE_KIND,
+            summary_notice,
+        ),
         (crate::todo::NOTICE_KIND, todo_notice),
     ]
     .into_iter()

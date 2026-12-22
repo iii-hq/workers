@@ -156,9 +156,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatKeepResponse>(
             crate::side_chat::KEEP_ID,
         ),
-        spec::<crate::side_chat::SideChatRequest, crate::side_chat::SideChatSummarizeResponse>(
-            crate::side_chat::SUMMARIZE_ID,
-        ),
+        spec::<
+            crate::side_chat::SideChatSummarizeRequest,
+            crate::side_chat::SideChatSummarizeResponse,
+        >(crate::side_chat::SUMMARIZE_ID),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,

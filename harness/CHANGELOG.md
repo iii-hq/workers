@@ -21,6 +21,13 @@
 
 ### Added
 
+- **Spoken side chats**: `harness::send` takes `options.voice: { heard? }`, a message said aloud
+  whose reply is read aloud. In a side chat a notice asks for a short reply that names file and
+  line, once while it stays in the window, and another says how far a cut reply was heard. Such a
+  message never answers a question card. `harness::side-chat::summarize` takes `items: true`: it
+  waits for the reply, up to a minute, and returns each conclusion with the message it was said in
+  (`{ turn_id, entry_id?, summary?, items? }`), kept in the side chat's
+  `side_chat_summary_items`. Without them both answer as before.
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
   conversation }` (internal; the person approves) has the Chat harness that runs a conversation
   on Claude Code's accounts stop what holds its move (its answer, its sub-agents, then its agent

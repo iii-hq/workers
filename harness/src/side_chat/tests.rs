@@ -225,7 +225,7 @@ fn assistant(text: &str) -> Value {
 /// The conversation's last turn: a model, effort, policy, skills, folder and
 /// prompt of its own, a budget, a parent link and work in flight — what a
 /// side chat must copy and what it must not.
-fn main_record() -> TurnRecord {
+pub(super) fn main_record() -> TurnRecord {
     let mut record = crate::types::turn::tests::record();
     record.session_id = MAIN.into();
     record.turn_id = "t_main".into();
@@ -1022,8 +1022,9 @@ async fn summarize_sends_the_fixed_prompt_and_its_reply_joins_the_summaries() {
     let sid = fake.open().await.session_id;
     let summarized = summarize(
         &fake.deps,
-        SideChatRequest {
+        SideChatSummarizeRequest {
             session_id: sid.clone(),
+            items: false,
         },
     )
     .await
@@ -1049,8 +1050,9 @@ async fn summarize_sends_the_fixed_prompt_and_its_reply_joins_the_summaries() {
     // A second one while the turn runs is refused.
     let busy = summarize(
         &fake.deps,
-        SideChatRequest {
+        SideChatSummarizeRequest {
             session_id: sid.clone(),
+            items: false,
         },
     )
     .await
@@ -1083,6 +1085,142 @@ async fn summarize_sends_the_fixed_prompt_and_its_reply_joins_the_summaries() {
         fake.session(&sid)["metadata"][SIDE_CHAT_SUMMARIES],
         json!([reply])
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_with_items_names_the_message_of_each_conclusion() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let say = |id: &str, message: Value| {
+        let mut data = fake.data.lock().unwrap();
+        let entries = data.entries.get_mut(&sid).unwrap();
+        entries.push(json!({ "entry_id": id, "message": message }));
+    };
+    say("e_own_1", user("Why five tries?"));
+    say("e_own_2", assistant("The wait doubles each time."));
+    let (deps, session_id) = (fake.deps.clone(), sid.clone());
+    let asked = tokio::spawn(async move {
+        let items = true;
+        summarize(&deps, SideChatSummarizeRequest { session_id, items }).await
+    });
+    let turn = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        match fake.turn(&sid).await {
+            Some(turn) if turn.status == TurnStatus::Running => break turn,
+            _ => {}
+        }
+    };
+    // Only what was said in the side chat is numbered, never the prompt.
+    let sources = &turn.options.metadata.as_ref().unwrap()[summary::SOURCES_KEY];
+    assert_eq!(*sources, json!(["e_own_1", "e_own_2"]));
+    let entries = fake
+        .deps
+        .session()
+        .await
+        .messages_strict(&sid)
+        .await
+        .unwrap();
+    let notice = summary::notice(&turn, 0, &entries).unwrap();
+    assert!(
+        notice.ends_with("\n[1] person: Why five tries?\n[2] you: The wait doubles each time."),
+        "{notice}"
+    );
+    assert_eq!(summary::notice(&turn, 1, &entries), None);
+    let appended = fake.calls_to("session::append");
+    let prompt = &appended.last().unwrap()["message"]["content"][0]["text"];
+    assert_eq!(
+        *prompt, SUMMARY_PROMPT,
+        "what a person reads stays the same"
+    );
+
+    let reply = crate::ids::assistant_entry_id(&turn.turn_id, 0);
+    say(
+        &reply,
+        assistant("Five tries stay. [1]\nTwo minutes at most. [2]"),
+    );
+    let mut done = turn.clone();
+    done.status = TurnStatus::Completed;
+    fake.put_turn(&done).await;
+    let answer = asked.await.unwrap().unwrap();
+    assert_eq!(answer.turn_id, turn.turn_id);
+    assert_eq!(answer.entry_id.as_deref(), Some(reply.as_str()));
+    let summary = "Five tries stay.\nTwo minutes at most.";
+    assert_eq!(answer.summary.as_deref(), Some(summary));
+    let items = json!([
+        { "text": "Five tries stay.", "entry_id": "e_own_1" },
+        { "text": "Two minutes at most.", "entry_id": "e_own_2" }
+    ]);
+    assert_eq!(json!(answer.items), items);
+
+    // The side chat keeps them, for whoever opens it later.
+    record_summary_reply(&fake.deps.session().await, &done).await;
+    let mut kept = serde_json::Map::new();
+    kept.insert(reply, json!({ "summary": summary, "items": items }));
+    assert_eq!(
+        fake.session(&sid)["metadata"][summary::SIDE_CHAT_SUMMARY_ITEMS],
+        Value::Object(kept)
+    );
+
+    // One that failed says so.
+    let (deps, session_id) = (fake.deps.clone(), sid.clone());
+    let asked = tokio::spawn(async move {
+        let items = true;
+        summarize(&deps, SideChatSummarizeRequest { session_id, items }).await
+    });
+    let mut failed = loop {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        match fake.turn(&sid).await {
+            Some(turn) if turn.status == TurnStatus::Running => break turn,
+            _ => {}
+        }
+    };
+    failed.status = TurnStatus::Failed;
+    failed.result_error = Some("no credit".into());
+    fake.put_turn(&failed).await;
+    let error = asked.await.unwrap().unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("side_chat_summary_failed"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_aloud_mark_the_turn_of_a_side_chat_and_no_other() {
+    let fake = Fake::with_conversation().await;
+    let sid = fake.open().await.session_id;
+    let said = |key: &str, voice: Value| {
+        json!({ "message": "And the last one?", "idempotency_key": key,
+                "options": { "voice": voice } })
+    };
+    fake.send(&sid, said("c_1-1", json!({ "heard": "The wait doubles" })))
+        .await
+        .unwrap();
+    let mut turn = fake.turn(&sid).await.unwrap();
+    let mark = |turn: &TurnRecord| turn.options.metadata.clone().unwrap()[voice::VOICE_KEY].clone();
+    assert_eq!(
+        mark(&turn),
+        json!({ "entry_id": "e_idem_c_1-1", "heard": "The wait doubles" })
+    );
+    let parent = fake.turn(MAIN).await.unwrap().options;
+    assert_eq!(turn.options.system_prompt, parent.system_prompt);
+
+    // Into a turn that waits for a function: its next step tells the model.
+    turn.status = TurnStatus::AwaitingFunctions;
+    fake.put_turn(&turn).await;
+    let merged = fake.send(&sid, said("c_1-2", json!({}))).await.unwrap();
+    assert_eq!(merged.merged, Some(true));
+    let turn = fake.turn(&sid).await.unwrap();
+    assert_eq!(mark(&turn), json!({ "entry_id": "e_idem_c_1-2" }));
+
+    fake.data.lock().unwrap().sessions.insert(
+        "s_plain".into(),
+        meta("s_plain", "Deliveries", json!({}), 0),
+    );
+    let mut plain = said("c_1-3", json!({}));
+    plain["model"] = json!("gpt-5");
+    plain["provider"] = json!("openai");
+    plain["options"]["metadata"] = json!({ "from": "a test" });
+    fake.send("s_plain", plain).await.unwrap();
+    let turn = fake.turn("s_plain").await.unwrap();
+    assert_eq!(turn.options.metadata.as_ref().unwrap()["from"], "a test");
+    assert_eq!(mark(&turn), Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1203,10 +1341,16 @@ async fn a_decision_side_chat_is_left_to_its_ceiling_and_its_decision() {
     for refused in [
         close(&fake.deps, request()).await.map(drop).unwrap_err(),
         keep(&fake.deps, request()).await.map(drop).unwrap_err(),
-        summarize(&fake.deps, request())
-            .await
-            .map(drop)
-            .unwrap_err(),
+        summarize(
+            &fake.deps,
+            SideChatSummarizeRequest {
+                session_id: "s_decision".into(),
+                items: true,
+            },
+        )
+        .await
+        .map(drop)
+        .unwrap_err(),
     ] {
         assert_eq!(code(&refused).as_deref(), Some("not_side_chat"));
     }

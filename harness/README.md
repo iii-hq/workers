@@ -438,6 +438,17 @@ child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
+`options.voice: { heard? }` says that the message was said aloud and that its
+reply will be read aloud (the voice worker's calls send it). In a side chat a
+`side-chat-voice` notice, told once while it stays in the window, asks for at
+most three short sentences of plain prose that name file and line in brackets;
+the first typed message after it gets one that takes it back. `heard` is the
+end of what the person heard of the last reply before cutting it (`""`:
+nothing), told once in a `side-chat-voice-cut` notice. Notices, not the system
+prompt: the side chat keeps reading its conversation's prompt cache. In any
+other session the option changes nothing. A message sent with it never answers a
+question card of the iii model: that takes a tap.
+
 A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
 with the `folder_preload` contracts in a `<preloaded_functions>` block, those
 the engine lists once in this namespace and the policy allows, merged with an
@@ -1647,7 +1658,7 @@ them.
 | `harness::side-chat::open` | `{ session_id, entry_id?, quote?: { message_id, text, agent? } }` | `{ session_id, meta }` |
 | `harness::side-chat::close` | `{ session_id }` | `{ deleted, operation_id? }` |
 | `harness::side-chat::keep` | `{ session_id }` | `{ meta }` |
-| `harness::side-chat::summarize` | `{ session_id }` | `{ turn_id }` |
+| `harness::side-chat::summarize` | `{ session_id, items? }` | `{ turn_id, entry_id?, summary?, items?: [{ text, entry_id? }] }` |
 
 **`open`** names the conversation and the entry to fork at (default: its last
 user or assistant message; a reply still streaming is skipped, so a side chat
@@ -1705,7 +1716,16 @@ Plain text, no preamble.` as a turn with `options.metadata.side_chat_summary:
 true`; when that turn completes, the entry id of its reply is appended to the
 side chat's `side_chat_summaries` (the newest 20) before
 `harness::on-turn-completed`. It is refused with `side_chat_busy` while a turn
-runs in the side chat. `close`, `keep` and `summarize` answer `not_found` for
+runs in the side chat. With `items: true` it waits for the reply, up to a
+minute, and returns it line by line: a `side-chat-summary` notice numbers the
+side chat's own messages (the newest 40), the agent ends each line with the
+number of the message it was said in, and `items` has the line without the
+number and that message's entry id. `entry_id` is the reply's, `summary` the
+lines joined, `items: []` a side chat that concluded nothing. The side chat keeps
+them too, in `side_chat_summary_items: { <reply entry id>: { summary, items } }`,
+written with `side_chat_summaries`; a reply that takes longer than the minute is
+answered with `turn_id` alone and lands there. A turn that fails or is stopped
+answers `side_chat_summary_failed`. `close`, `keep` and `summarize` answer `not_found` for
 an unknown session and `not_side_chat` for one that is not a side chat. Every
 refusal is one JSON object in the error message, as for projects.
 

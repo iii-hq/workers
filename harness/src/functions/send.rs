@@ -140,6 +140,12 @@ pub struct SendOptions {
     /// start sub-agents, and on `/compact`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel: Option<bool>,
+    /// The message was said aloud and its reply will be read aloud. In a side
+    /// chat a notice asks for a short reply that names file and line;
+    /// anywhere else it changes nothing. Such a message never answers a
+    /// question of the agent: that takes a tap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -418,7 +424,8 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 10] = [
 /// observer's activation, a call an agent made (its harness stamps the
 /// session it calls for: a send to another session, a child's report, a
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
-/// or a message with no text (attachments only, or a custom row).
+/// words said aloud (`options.voice`: a card takes a tap, never a voice), or
+/// a message with no text (attachments only, or a custom row).
 fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Option<String> {
     let automated = ctx.is_some_and(|ctx| {
         ctx.activation.is_some()
@@ -437,6 +444,7 @@ fn person_text(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> Optio
         || req.session_id.is_none()
         || req.idempotency_key.is_none()
         || compact_command(&req.message).is_some()
+        || req.options.as_ref().is_some_and(|o| o.voice.is_some())
     {
         return None;
     }
@@ -957,6 +965,13 @@ async fn start_with_delivery_lock(
     options.functions = functions;
     if req.options.as_ref().and_then(|o| o.parallel) == Some(true) {
         turn_loop::mark_parallel_request(&mut options);
+    }
+    if let (Some(_), Some(voice)) = (
+        &side_chat,
+        req.options.as_ref().and_then(|o| o.voice.as_ref()),
+    ) {
+        let entry_id = req.idempotency_key.as_deref().map(ids::idem_user_entry_id);
+        crate::side_chat::voice::mark(&mut options, voice, entry_id.as_deref());
     }
     if let (true, Some(prev)) = (inherits_prompt, prev.as_ref()) {
         inherit_prior_system_prompt(&mut options, &prev.options);
@@ -2805,6 +2820,7 @@ async fn seed_or_merge(
                     // at its next step, and predates the claim.
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
+                        | crate::side_chat::voice::adopt(&mut r.options, &options)
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3127,6 +3143,8 @@ mod tests {
             serde_json::json!({"session_id": "s", "message": "Builds: Isolate"}),
             serde_json::json!({"message": "Builds: Isolate", "idempotency_key": "msg-1"}),
             serde_json::json!({"session_id": "s", "message": "/compact", "idempotency_key": "msg-1"}),
+            serde_json::json!({"session_id": "s", "message": "Builds: Isolate",
+                "idempotency_key": "msg-1", "options": {"voice": {}}}),
             serde_json::json!({"session_id": "s", "message": "   ", "idempotency_key": "msg-1"}),
             serde_json::json!({"session_id": "s", "idempotency_key": "msg-1",
                 "message": {"role": "custom", "custom_type": "note",
