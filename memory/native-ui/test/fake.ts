@@ -15,6 +15,7 @@ export interface World {
   revisions: Record<string, Json>
   by: Record<string, string>
   semantic: boolean
+  learns: boolean
   pins: number
   /** What a memory's conversation answers, by its id. */
   source: Record<string, Json>
@@ -45,6 +46,7 @@ export function world(more: Partial<World> = {}): World {
     ),
     by: BY,
     semantic: true,
+    learns: true,
     pins: 5,
     source: {},
     preview: {},
@@ -56,7 +58,7 @@ export function world(more: Partial<World> = {}): World {
 
 export const find = (w: World, bank: string, id: string): Json => {
   const m = w.records[bank]?.find((m) => m.id === id)
-  if (!m) throw refuse(`memory \`${id}\` not found`)
+  if (!m) throw refuse(`memory_not_found: ${id}`)
   return m
 }
 
@@ -91,7 +93,8 @@ export function answersOf(w: World): Answers {
   }
   const expected = (m: Json, payload: Json, field = 'expected_memory') => {
     const e = payload[field] as Json | undefined
-    if (e && e.revision !== m.revision) throw refuse(`memory \`${m.id}\` changed since expected snapshot`)
+    if (e && e.revision !== m.revision)
+      throw refuse(`invalid_input: memory \`${m.id}\` changed since expected snapshot`)
   }
   const live = (bank: string) => w.records[bank].filter((m) => m.invalid_at === undefined)
   const same = (bank: string, text: string, but?: Json) =>
@@ -99,10 +102,11 @@ export function answersOf(w: World): Answers {
 
   return {
     'memory::bank::list': () => ({
-      banks: w.banks.map((b) => ({ created_at: 0, memories: live(String(b.name)).length, rules: 0, ...b })),
+      banks: w.banks.map((b) => ({ created_at: 0, rules: 0, ...b, memories: live(String(b.name)).length })),
       default_bank: YOU,
       pinned_limit: w.pins,
       semantic: w.semantic,
+      learns: w.learns,
     }),
     'memory::rule::list': ({ bank }) => ({ rules: w.rules[String(bank)] ?? [] }),
     'memory::list': (p) => {
@@ -161,7 +165,7 @@ export function answersOf(w: World): Answers {
           dropped: of.filter((e) => e.kind === 'replaced' || e.kind === 'forgotten').length,
         })
       }
-      return { clock: clockOf(host.clock), days, entries: inside, total: inside.length }
+      return { clock: clockOf(host.clock), days, entries: inside.slice(0, Number(p.limit)), total: inside.length }
     },
     'memory::transcript': ({ bank, id }) => {
       if (w.source[String(id)]) return w.source[String(id)]
@@ -181,7 +185,12 @@ export function answersOf(w: World): Answers {
     'memory::update': (p, host) => {
       const m = find(w, String(p.bank), String(p.id))
       expected(m, p)
-      if (m.invalid_at !== undefined && !p.again) throw refuse('memory_retired: it was superseded')
+      if (m.invalid_at !== undefined && (!p.again || m.superseded_by)) {
+        const why = m.superseded_by
+          ? `was superseded by \`${m.superseded_by}\``
+          : 'is retired and no live memory replaced it'
+        throw refuse(`invalid_input: memory_retired: memory \`${m.id}\` ${why}`)
+      }
       return {
         memory: write(
           String(p.bank),
@@ -223,15 +232,22 @@ export function answersOf(w: World): Answers {
     },
     'memory::delete': (p, host) => {
       const m = find(w, String(p.bank), String(p.id))
+      expected(m, p)
+      // One deleted before is answered as it is.
+      if (m.invalid_at !== undefined) return { memory: m }
       return { memory: write(String(p.bank), m, { invalid_at: host.clock }, host) }
     },
+    'memory::get': (p) => ({ memory: find(w, String(p.bank), String(p.id)) }),
     'memory::supersede': (p, host) => {
       const bank = String(p.bank)
       const [m, by] = [find(w, bank, String(p.id)), find(w, bank, String(p.superseded_by))]
       expected(m, p)
       expected(by, p, 'expected_superseded_by')
+      if (m.pinned || m.invalid_at !== undefined || by.invalid_at !== undefined) {
+        throw refuse('invalid_input: only a live, unpinned memory is superseded, by a live one')
+      }
       const memory = write(bank, m, { invalid_at: host.clock, superseded_by: by.id }, host)
-      if (!p.reinforce) return { memory }
+      if (!p.reinforce || by.pinned) return { memory }
       const corroboration = Number(by.corroboration) + Number(m.corroboration) + 1
       return { memory, survivor: write(bank, by, { corroboration }, host) }
     },
@@ -290,7 +306,8 @@ export function answersOf(w: World): Answers {
         ...(pinned ? {} : { by: x.by.map((word) => ({ word })) }),
       })
       const pins = all.filter((x) => x.m.pinned)
-      const told = all.filter((x) => !x.m.pinned && x.by.length && x.by.length >= Math.min(2, terms.length))
+      const near = all.filter((x) => !x.m.pinned && x.by.length && x.by.length >= Math.min(2, terms.length))
+      const told = near.slice(0, 6)
       const rules = banks.flatMap((b) => w.rules[b] ?? []).map((r) => String(r.content))
       return {
         bank,
@@ -300,10 +317,13 @@ export function answersOf(w: World): Answers {
         memories: [...pins.map((x) => line(x, true)), ...told.map((x) => line(x))],
         pinned_skipped: [],
         message: `<memory>\n${[...pins, ...told].map((x) => `- ${x.m.text}`).join('\n')}\n</memory>`,
-        retrieval: 'bm25-entity',
-        left_out: all
-          .filter((x) => !x.m.pinned && x.by.length === 1 && terms.length > 1)
-          .map((x) => ({ ...line(x), reason: 'one_word' })),
+        retrieval: w.semantic ? 'bm25-entity-semantic' : 'bm25-entity',
+        left_out: [
+          ...near.slice(6).map((x) => ({ ...line(x), reason: 'limit' })),
+          ...all
+            .filter((x) => !x.m.pinned && x.by.length === 1 && terms.length > 1)
+            .map((x) => ({ ...line(x), reason: 'one_word' })),
+        ].slice(0, 20),
         ...w.preview,
       }
     },

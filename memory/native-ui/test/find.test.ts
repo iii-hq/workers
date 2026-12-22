@@ -73,7 +73,9 @@ describe('find', () => {
     ])
     expect(host.prop(`back:${SHOP}/x4`, 'visible')).toBe(false)
     await host.press(`back:${SHOP}/x5`)
-    expect(called(host, 'memory::update')).toEqual([{ bank: SHOP, id: 'x5', again: true }])
+    expect(called(host, 'memory::update')).toEqual([
+      { bank: SHOP, id: 'x5', expected_memory: { revision: 2 }, again: true },
+    ])
     expect(shown(host, `gone:${SHOP}/x5`)).toBe(false)
     expect(host.toasts[0]).toMatchObject({ text: 'It is back. New chats are told it.' })
   })

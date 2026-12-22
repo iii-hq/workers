@@ -2,7 +2,6 @@
 
 import { iii } from '@iii-dev/native-ui'
 import { forget, keepOne, right, type Saying, undo, type Written } from './actions'
-import type { Memory } from './model/api'
 import { type Question, settledBy } from './model/tidy'
 import { memory } from './store'
 import { keep } from './tidying'
@@ -46,18 +45,16 @@ export async function answer(q: Question, yes: boolean, pick: number, say: Sayin
         keep(kept, false)
         say.undone?.()
       }
-      const given = await as(`Kept “${m.text}”`, (s) => keepOne(m, other, false, { ...s, undone }))
+      const given = await keepOne(m, other, false, { ...say, said: `Kept “${m.text}”`, undone })
       if (given) keep(kept)
       return given && { ...given, kept }
     }
-    return as(`Joined, said ${joined(m, other)} times now`, (s) => keepOne(m, other, true, s))
+    return keepOne(m, other, true, { ...say, said: (stays) => `Joined, said ${stays.said} times now` })
   }
   if (!yes) return as(q.kind === 'ending' ? 'Gone now' : 'Forgotten', (s) => forget(m, s))
   const said = q.kind === 'ending' ? 'Told for 7 more days' : q.kind === 'note' ? 'You said it is right' : 'Still true'
   return as(said, (s) => right(m, s))
 }
-
-const joined = (a: Memory, b: Memory): number => a.said + b.said
 
 /** Takes an answer back; false when it could not be. */
 export async function takeBack(q: Question, given: Answer): Promise<boolean> {

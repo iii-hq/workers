@@ -132,13 +132,32 @@ export function closest(text: string, known: readonly Memory[]): Memory | null {
   return best?.m ?? null
 }
 
+const PART = /[\p{L}\p{N}]/u
+/** Whether `word` is one of the words of `low`. */
+function whole(low: string, word: string): boolean {
+  for (let i = low.indexOf(word); i >= 0; i = low.indexOf(word, i + 1)) {
+    const [before, after] = [low.charAt(i - 1), low.charAt(i + word.length)]
+    if (!PART.test(before) && !PART.test(after)) return true
+  }
+  return false
+}
+
+/** Words of a memory looked for in what was said, and how much of that is read, the last first. */
+const TELLING = 40
+const HEARD = 60_000
+
 /** The sentence of the person a memory came from: the line that shares most with it, the last of them. */
 export function quote(source: Source, text: string): string | null {
-  const words = new Set(keywords(text))
+  const words = keywords(text).slice(0, TELLING)
   const said = source.lines.filter((line) => line.role === 'user')
+  let room = HEARD
+  let from = said.length
+  while (from > 0 && room > 0) room -= said[--from].text.length
   let best: { line: Line; n: number } | null = null
-  for (const line of said) {
-    const n = shared(words, keywords(line.text))
+  for (const line of said.slice(from)) {
+    // Not taken apart: a line can be 12,000 characters, and a conversation many of them.
+    const low = line.text.toLowerCase()
+    const n = words.filter((w) => whole(low, w)).length
     if (n >= (best?.n ?? 1)) best = { line, n }
   }
   // With no word in common, only the one thing they said can be where it came from.

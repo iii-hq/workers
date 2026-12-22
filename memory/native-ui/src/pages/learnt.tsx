@@ -27,7 +27,7 @@ import { DAY, parts, WEEKDAYS } from '../model/time'
 import { day } from '../model/words'
 import { FAR, journal, lastDays, memory, moment, places, reach } from '../store'
 import { Heading } from '../ui'
-import { DayRow, linesOf, useOneByOne } from './week'
+import { Cut, cutBefore, DayRow, linesOf, More, ROWS, useOneByOne } from './week'
 
 const SPANS = [
   { days: 1, text: 'Today', said: 'learnt today' },
@@ -35,8 +35,6 @@ const SPANS = [
   { days: FAR, text: '5 weeks', said: 'learnt in 5 weeks' },
 ]
 /** Rows drawn at first, and with each More. */
-const ROWS = 60
-
 const [span, setSpan] = createSignal(1)
 /** One day, by where it starts, over the span. */
 const [only, setOnly] = createSignal<number | null>(null)
@@ -129,7 +127,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
           <Show
             when={flow().links.length}
             fallback={
-              <Text tone="muted" testTag="no-flow">
+              <Text tone="muted" testTag="no-flow" visible={!cutBefore(inside()[0]?.start ?? 0)}>
                 No chat taught it anything {at() < 0 ? 'in this time' : 'that day'}.
               </Text>
             }
@@ -148,6 +146,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
         <Divider vertical />
         <Rows
           lines={shown()}
+          from={inside()[0]?.start ?? 0}
           head={`${shown().filter((l) => l.kind === 'learnt').length} learnt, ${shown().filter((l) => l.kind !== 'learnt').length} dropped`}
           row={(row) => <DayRow row={row} lines={shown()} opened={opened} right={rights()} dated all={props.all} />}
         />
@@ -158,20 +157,26 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
 
 function Rows(props: {
   lines: readonly { row: string }[]
+  /** Where the days on screen begin. */
+  from: number
   head: string
   row: (row: string) => ReturnType<typeof DayRow>
 }) {
+  const [most, setMost] = createSignal(ROWS)
+  createEffect(() => {
+    void props.lines
+    setMost(ROWS)
+  })
   return (
     <Scroll weight={1} testTag="span-rows">
       <Column padding={[16, 16, 8, 16]}>
         <Heading testTag="span-head" text={props.head} />
       </Column>
       <Divider />
-      <For each={props.lines.slice(0, ROWS).map((l) => l.row)}>{props.row}</For>
-      <Text role="small" tone="muted" padding={16} visible={props.lines.length > ROWS}>
-        {`${props.lines.length - ROWS} more. Pick a day or a chat to see them.`}
-      </Text>
-      <Show when={!props.lines.length}>
+      <For each={props.lines.slice(0, most()).map((l) => l.row)}>{props.row}</For>
+      <More left={props.lines.length - most()} more={() => setMost((n) => n + ROWS)} />
+      <Cut from={props.from} visible={props.lines.length <= most()} />
+      <Show when={!props.lines.length && !cutBefore(props.from)}>
         <EmptyState
           testTag="span-none"
           icon="calendar"

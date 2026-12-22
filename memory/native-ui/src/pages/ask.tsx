@@ -207,7 +207,7 @@ export function Size(props: { asking: Asking; told: Preview }) {
     const n = askedFor(props.told).length
     if (!props.asking.text().trim())
       return lines() ? `Every chat is told ${count(lines(), 'memory', 'memories')}` : 'Every chat gets the rules'
-    return n ? `It will be told ${count(lines(), 'memory', 'memories')}` : 'Nothing it knows is about this'
+    return n ? `It will be told ${count(lines(), 'memory', 'memories')}` : 'No memory comes up for this'
   }
   return (
     <Column gap={10} padding={[16, 16, 14, 16]} testTag="size">
@@ -253,7 +253,7 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
         <Column gap={10} visible={!lines().length} padding={[2, 0, 8, 0]} testTag="nothing">
           <Text tone="muted">
             {question()
-              ? 'No memory shares two words with this, or means the same, so the agent is told only what goes in every chat.'
+              ? `No memory shares two words with this${props.told.meaning ? ', or means the same' : ''}, so the agent is told only what goes in every chat.${props.told.meaning ? '' : ' They are compared by their words alone: one that says it in others does not come up.'}`
               : 'Type a question, and the memories that join it show here.'}
           </Text>
           <Row visible={question() !== ''}>
@@ -316,9 +316,13 @@ function Line(props: { key: string; no?: number; find: () => (Told & { why?: Lef
   )
 }
 
+/** The worker answers this many of them at most. */
+const MOST_LEFT = 20
+
 /** Close to the question and not told, each with why. */
 export function Close(props: { told: Preview; opened: Opened }) {
   const lines = () => props.told.leftOut.slice(0, 6)
+  const more = () => props.told.leftOut.length - lines().length
   return (
     <Column visible={lines().length > 0} testTag="close">
       <Column padding={[20, 16, 8, 16]}>
@@ -330,6 +334,9 @@ export function Close(props: { told: Preview; opened: Opened }) {
             <Line key={key} find={() => lines().find((t) => t.memory.key === key) ?? null} opened={props.opened} />
           )}
         </For>
+        <Text role="small" tone="muted" testTag="closer" visible={more() > 0}>
+          {`${more()}${props.told.leftOut.length === MOST_LEFT ? ' or more' : ''} others were close too.`}
+        </Text>
       </Column>
     </Column>
   )

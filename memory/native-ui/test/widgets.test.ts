@@ -45,7 +45,7 @@ describe('widgets', () => {
     expect(read(host, 'still-text')).toEqual(['The warehouse portal has no API. Check it in a browser.'])
     await host.press('still-no')
     await host.press('still-yes')
-    expect(called(host, 'memory::delete')).toEqual([{ bank: SHOP, id: 's3' }])
+    expect(called(host, 'memory::delete')).toEqual([{ bank: SHOP, id: 's3', expected_memory: { revision: 1 } }])
   })
 
   it('seven days, up and down', async () => {

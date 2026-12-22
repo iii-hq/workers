@@ -4,7 +4,6 @@
  */
 
 import {
-  type Accessor,
   Avatar,
   Badge,
   Button,
@@ -24,6 +23,7 @@ import {
   Page,
   Row,
   Show,
+  Spinner,
   Text,
   TextField,
   usePage,
@@ -38,13 +38,13 @@ import {
   memories,
   memory,
   moment,
+  NOT_THERE,
   place,
   ready,
   sourceOf,
   toast,
-  useGone,
+  useOne,
   useWas,
-  whereabouts,
   why,
 } from '../store'
 import { Body, Busy, Heading, learntAt, Measure, NOTED, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
@@ -52,19 +52,10 @@ import { Body, Busy, Heading, learntAt, Measure, NOTED, Notice, openPage, Tellin
 /** Rows of "Also about": the rest is a tap away in Find. */
 const ALSO = 4
 
-/** A live memory by its key, or the one that left with that key. */
-export function useOne(from: () => string): Accessor<Memory | null> {
-  const key = () => whereabouts(from())
-  const bank = () => key().slice(0, key().indexOf('/'))
-  const missing = createMemo(() => ready() && !memory(key()))
-  const gone = useGone(() => (missing() && bank() ? [bank()] : []))
-  return createMemo<Memory | null>((last) => memory(key()) ?? gone()?.find((m) => m.key === key()) ?? last, null)
-}
-
 export function MemoryPage(props: { params: JsonObject }) {
   const page = usePage()
   const key = () => keyFrom(props.params)
-  const m = useOne(key)
+  const { m, none } = useOne(key)
   const [editing, setEditing] = createSignal(props.params.edit === true)
   const draft = useDraft(m, () => setEditing(false))
   const alive = () => m() !== null && m()?.gone === null
@@ -111,7 +102,7 @@ export function MemoryPage(props: { params: JsonObject }) {
                 large
                 weight={1}
                 visible={m()?.into === null}
-                act={() => bringBack(m()?.bank ?? '', m()?.id ?? '')}
+                act={() => bringBack(m() as Memory)}
               >
                 Bring it back
               </Busy>
@@ -121,7 +112,7 @@ export function MemoryPage(props: { params: JsonObject }) {
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
-        <Show when={m()} fallback={<Gone />}>
+        <Show when={m()} fallback={<None why={none()} />}>
           {(m) => (
             <Body testTag="one">
               <Show when={editing()} fallback={<Words memory={m()} />}>
@@ -155,11 +146,16 @@ export function MemoryPage(props: { params: JsonObject }) {
   )
 }
 
-function Gone() {
+/** Not among the ones it tells: still being asked for, not there, or not to be had now. */
+function None(props: { why: string | null }) {
   return (
-    <Text testTag="not-here" tone="muted" padding={24} align="center">
-      This memory is not here any more.
-    </Text>
+    <Show when={props.why !== null} fallback={<Spinner testTag="loading" padding={32} />}>
+      <Text testTag="not-here" tone="muted" padding={24} align="center">
+        {!props.why || props.why === NOT_THERE
+          ? 'This memory is not here any more.'
+          : `Couldn’t read this memory: ${props.why}`}
+      </Text>
+    </Show>
   )
 }
 
@@ -210,11 +206,15 @@ function Words(props: { memory: Memory }) {
   )
 }
 
+/** Words shown of the ones that come, and of the ones that go. */
+const WORDS = 12
+
 /** What a change of words does: to the sentence, and to when it comes up. */
 export function Changes(props: { before: string; after: string; shown: boolean }) {
-  const words = (text: string) => spoken(keywords(text))
-  const plus = () => words(props.after).filter((w) => !words(props.before).includes(w))
-  const less = () => words(props.before).filter((w) => !words(props.after).includes(w))
+  const before = createMemo(() => new Set(spoken(keywords(props.before))))
+  const after = createMemo(() => new Set(spoken(keywords(props.after))))
+  const plus = createMemo(() => [...after()].filter((w) => !before().has(w)))
+  const less = createMemo(() => [...before()].filter((w) => !after().has(w)))
   return (
     <Column gap={10} visible={props.shown} testTag="changes">
       <Heading text="What changes" />
@@ -223,13 +223,19 @@ export function Changes(props: { before: string; after: string; shown: boolean }
         <Text role="small" tone="muted">
           Comes up with
         </Text>
-        <For each={plus()}>{(w) => <Badge variant="ok">{`+ ${w}`}</Badge>}</For>
+        <For each={plus().slice(0, WORDS)}>{(w) => <Badge variant="ok">{`+ ${w}`}</Badge>}</For>
+        <Show when={plus().length > WORDS}>
+          <Text role="small" tone="muted">{`and ${plus().length - WORDS} more`}</Text>
+        </Show>
         <Show when={less().length}>
           <Text role="small" tone="muted">
             and no more with
           </Text>
         </Show>
-        <For each={less()}>{(w) => <Badge variant="alert">{w}</Badge>}</For>
+        <For each={less().slice(0, WORDS)}>{(w) => <Badge variant="alert">{w}</Badge>}</For>
+        <Show when={less().length > WORDS}>
+          <Text role="small" tone="muted">{`and ${less().length - WORDS} more`}</Text>
+        </Show>
       </Row>
     </Column>
   )
@@ -282,10 +288,10 @@ function CameFrom(props: { memory: Memory }) {
   const [more, setMore] = createSignal(false)
   const m = () => props.memory
   const source = () => sourceOf(m())
-  const said = () => {
+  const said = createMemo(() => {
     const s = source()
     return s && !m().agent ? quote(s, m().text) : null
-  }
+  })
   const title = () => m().title ?? source()?.title ?? null
   const rest = () => (source()?.lines ?? []).filter((line) => line.role !== 'notice')
   /** What there is to say when no sentence of the person is at hand. */

@@ -32,6 +32,7 @@ import {
 import { count } from '../model/time'
 import { ends, heard } from '../model/words'
 import {
+  countOf,
   DAYS,
   journal,
   lastDays,
@@ -44,10 +45,11 @@ import {
   ready,
   ruleCount,
   rulesOf,
+  settings,
   unread,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { Heading, Notice, Open, openPage, useKept, useOpened, Waiting } from '../ui'
+import { Heading, Notice, Open, openPage, Unread, useKept, useOpened, Waiting } from '../ui'
 
 /** Said more, set bigger. */
 export const sizeOf = (said: number): TextRole =>
@@ -109,7 +111,11 @@ export function Nothing() {
       testTag="empty"
       icon="brain"
       title="It knows nothing yet"
-      description="As you chat, it keeps what you say about yourself and your work. You can also tell it something here."
+      description={
+        settings().learns
+          ? 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
+          : 'It is set not to learn from chats, so it knows only what you tell it here.'
+      }
       actions={
         <Button testTag="empty-new" small icon="plus" onPress={() => newMemory()}>
           Tell it something
@@ -197,10 +203,10 @@ function Book() {
               testTag={`place:${p.bank}`}
               hue={p.hue}
               selected={p.bank === bank()}
-              a11yLabel={`${p.name}, ${count(memoriesOf(p.bank).length, 'memory', 'memories')}`}
+              a11yLabel={`${p.name}, ${count(countOf(p.bank), 'memory', 'memories')}`}
               onPress={() => pick(p.bank)}
             >
-              {`${p.name}  ${memoriesOf(p.bank).length}`}
+              {`${p.name}  ${countOf(p.bank)}`}
             </Chip>
           )}
         </For>
@@ -217,6 +223,7 @@ function Book() {
           {`${count(all().length - most(), 'more memory', 'more memories')}`}
         </Button>
       </Row>
+      <Unread count={countOf(bank()) - all().length} visible={all().length <= most()} />
       <Column gap={8} padding={[22, 16, 20, 16]} testTag="rules">
         <Heading text="Rules, word for word" aside={place(bank()).rules} />
         <Show

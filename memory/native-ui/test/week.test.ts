@@ -42,7 +42,9 @@ describe('the week', () => {
     expect(read(host, `dropped:${SHOP}/x1`)).toContain('acme/shop · new words, from “Fix the stock sync”')
     expect(shown(host, `text:${SHOP}/s1`)).toBe(false)
     await host.press(`back:${YOU}/x3`)
-    expect(called(host, 'memory::update')).toEqual([{ bank: YOU, id: 'x3', again: true }])
+    expect(called(host, 'memory::update')).toEqual([
+      { bank: YOU, id: 'x3', expected_memory: { revision: 2 }, again: true },
+    ])
   })
 
   it('another day, by its bar', async () => {

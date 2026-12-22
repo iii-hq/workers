@@ -88,7 +88,9 @@ describe('all it knows', () => {
     await host.select('table', `${SHOP}/x5`)
     expect(read(host, 'pane-meta')).toEqual(['Forgotten Mon. Kept on disk, told to nobody.'])
     await host.press('pane-back')
-    expect(called(host, 'memory::update')).toEqual([{ bank: SHOP, id: 'x5', again: true }])
+    expect(called(host, 'memory::update')).toEqual([
+      { bank: SHOP, id: 'x5', expected_memory: { revision: 2 }, again: true },
+    ])
   })
 
   it('a search with nothing says so', async () => {

@@ -155,7 +155,12 @@ describe('one memory', () => {
     expect(read(host, 'meta')).toEqual(['Not told to anybody'])
     expect(shown(host, 'told')).toBe(false)
     await host.press('bring-back')
-    expect(called(host, 'memory::update').at(-1)).toEqual({ bank: YOU, id: 'y10', again: true })
+    expect(called(host, 'memory::update').at(-1)).toEqual({
+      bank: YOU,
+      id: 'y10',
+      expected_memory: { revision: 2 },
+      again: true,
+    })
     expect(shown(host, 'told')).toBe(true)
   })
 

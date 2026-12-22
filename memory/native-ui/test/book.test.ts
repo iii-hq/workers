@@ -89,7 +89,7 @@ describe('the book', () => {
     await book()
     await open(YOU, 'y10')
     await host.press(`forget:${row(YOU, 'y10')}`)
-    expect(called(host, 'memory::delete')).toEqual([{ bank: YOU, id: 'y10' }])
+    expect(called(host, 'memory::delete')).toEqual([{ bank: YOU, id: 'y10', expected_memory: { revision: 1 } }])
     expect(shown(host, `row:${row(YOU, 'y10')}`)).toBe(false)
     expect(host.prop('memory', 'subtitle')).toBe('45 memories, 5 rules')
   })

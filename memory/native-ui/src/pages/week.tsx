@@ -4,6 +4,7 @@
  */
 
 import {
+  Button,
   Card,
   Chart,
   Column,
@@ -27,7 +28,7 @@ import type { Entry, Memory } from '../model/api'
 import { keyOf } from '../model/api'
 import { clockTime, count, DAY, parts, SECOND, WEEKDAYS } from '../model/time'
 import { capital, day } from '../model/words'
-import { DAYS, journal, lastDays, memories, memory, moment, place, ready, useGone } from '../store'
+import { changesFrom, DAYS, journal, lastDays, memories, memory, moment, place, ready, unread, useGone } from '../store'
 import { useQuestions } from '../tidying'
 import { Body, Busy, Notice, Open, type Opened, openPage, screen, useOpened, Waiting } from '../ui'
 import { actions } from './book'
@@ -78,7 +79,7 @@ export const WeekPage = screen(() => {
     <Page
       testTag="week"
       title="What it learnt"
-      subtitle={ready() ? count(memories().length, 'memory', 'memories') : null}
+      subtitle={ready() ? count(memories().length + unread(), 'memory', 'memories') : null}
       actions={actions()}
       top={<Notice />}
     >
@@ -129,11 +130,41 @@ export function useOneByOne(lines: () => readonly Line[], of: () => unknown) {
 }
 const NONE = {}
 
+/** Rows of a day drawn at first, and with each More. */
+export const ROWS = 40
+
+export function More(props: { left: number; more: () => void }) {
+  return (
+    <Row justify="center" padding={16} visible={props.left > 0}>
+      <Button testTag="more" kind="ghost" small onPress={props.more}>
+        {`${props.left} more`}
+      </Button>
+    </Row>
+  )
+}
+
+/** Whether some changes since `start` are older than the ones read. */
+export const cutBefore = (start: number): boolean => start < changesFrom()
+
+/** The days count every change; the rows are only of the newest. */
+export function Cut(props: { from: number; visible: boolean }) {
+  return (
+    <Text testTag="cut" role="small" tone="muted" padding={16} visible={props.visible && cutBefore(props.from)}>
+      {`Only what changed since ${day(moment(), changesFrom())} is listed here. The bars count all of it.`}
+    </Text>
+  )
+}
+
 /** The two weeks, and what the day picked taught. */
 export function Days() {
   const { days, at, chosen, lines, pick } = useDays()
   const { opened, rights } = useOneByOne(lines, () => chosen()?.start)
 
+  const [most, setMost] = createSignal(ROWS)
+  createEffect(() => {
+    chosen()
+    setMost(ROWS)
+  })
   const named = () => (chosen() ? day(moment(), chosen()?.start ?? 0) : '')
   const head = () => (['today', 'yesterday'].includes(named()) ? `learnt ${named()}` : `learnt on ${named()}`)
   const tail = () => {
@@ -174,10 +205,16 @@ export function Days() {
         />
       </Column>
       <Divider />
-      <For each={lines().map((l) => l.row)}>
+      <For
+        each={lines()
+          .slice(0, most())
+          .map((l) => l.row)}
+      >
         {(row) => <DayRow row={row} lines={lines()} opened={opened} right={rights()} />}
       </For>
-      <Show when={!lines().length}>
+      <More left={lines().length - most()} more={() => setMost((n) => n + ROWS)} />
+      <Cut from={chosen()?.start ?? 0} visible={lines().length <= most()} />
+      <Show when={!lines().length && !cutBefore(chosen()?.start ?? 0)}>
         <EmptyState
           testTag="nothing"
           icon="calendar"
@@ -274,7 +311,7 @@ function Dropped(props: { line: Line; dated?: boolean }) {
   const back = () => memory(line().key) !== null
   const gone = useGone(() => (line().kind === 'forgotten' && !back() ? [line().bank] : []))
   /** It is still on disk, and nothing says the same now. */
-  const can = () => !back() && (gone() ?? []).some((m) => m.key === line().key && m.into === null)
+  const last = () => (back() ? null : (gone.all()?.find((m) => m.key === line().key && m.into === null) ?? null))
   const meta = () => {
     const name = place(line().bank).name
     if (line().kind === 'replaced') {
@@ -306,8 +343,11 @@ function Dropped(props: { line: Line; dated?: boolean }) {
         <Busy
           testTag={`back:${line().key}`}
           kind="outline"
-          visible={can()}
-          act={() => bringBack(line().bank, line().id)}
+          visible={last() !== null}
+          act={async () => {
+            const m = last()
+            if (m) await bringBack(m)
+          }}
         >
           Bring back
         </Busy>

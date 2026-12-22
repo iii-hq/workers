@@ -88,7 +88,10 @@ export function useAsking(from: string, first: () => string = () => ''): Asking 
         setTold(answer)
         setError('')
       } catch (e) {
-        if (turn === mine) setError(why(e))
+        if (turn !== mine) return
+        // What was on screen answers another question.
+        setTold(null)
+        setError(why(e))
       } finally {
         if (turn === mine) setWaiting(false)
       }

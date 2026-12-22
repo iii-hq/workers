@@ -24,12 +24,13 @@ import {
   readBanks,
   readJournal,
   readList,
+  readMemory,
   readRules,
   readSource,
   type Source,
 } from './model/api'
 import { type Kept, type Place, placesOf, readKept, unknownPlace } from './model/places'
-import { type Clock, DAY, HOUR, midnight, SECOND, UTC } from './model/time'
+import { type Clock, DAY, HOUR, MINUTE, midnight, SECOND, UTC } from './model/time'
 import { type Moment, untilOf } from './model/words'
 
 export const FN = {
@@ -46,6 +47,7 @@ export const FN = {
   supersede: 'memory::supersede',
   move: 'memory::move',
   restore: 'memory::restore',
+  one: 'memory::get',
   onItem: 'memory::on-item-changed',
   onBank: 'memory::on-bank-changed',
 } as const
@@ -55,14 +57,31 @@ export const DAYS = 14
 export const FAR = 35
 let back = DAYS
 const PAGE = 500
-/** Memories read of one bank: past it, the newest are here and Find says so. */
+/** Memories read of one bank, and of all of them: past it, the newest are here and the pages say how many are not. */
 const MOST = 3000
+const ALL = 5000
+/** Changes read with the days. */
+const CHANGES = 2000
 
 const [banks, setBanks] = createSignal<Banks | null>(null)
 const [byBank, setByBank] = createSignal<Readonly<Record<string, readonly Memory[]>>>({})
 const [rulesBy, setRulesBy] = createSignal<Readonly<Record<string, readonly string[]>>>({})
 const [journal, setJournal] = createSignal<Journal | null>(null)
 const [loadError, setLoadError] = createSignal('')
+/** Readings in a row that failed: the next one waits longer. */
+const [failures, setFailures] = createSignal(0)
+const failed = (e: unknown): void => {
+  batch(() => {
+    setLoadError(why(e))
+    setFailures((n) => n + 1)
+  })
+}
+const worked = (): void => {
+  setLoadError('')
+  setFailures(0)
+  // A conversation that could not be read may be now.
+  setSources((all) => new Map([...all].filter(([, s]) => s === 'reading' || s.missing !== 'unreadable')))
+}
 /** How far the device's clock is from the worker's, whose dates these are. */
 let ahead = 0
 const present = () => Date.now() + ahead
@@ -73,6 +92,13 @@ const readClock = (days: Journal): void => {
   const by = days.clock.now ? days.clock.now - Date.now() : 0
   ahead = Math.abs(by) < NEAR ? 0 : by
 }
+/** An instant of the worker's on this device's clock, for what the host counts by itself. */
+export const onDevice = (at: number): number => {
+  now()
+  return at - ahead
+}
+/** Whether the device tells the worker's time: else what the host draws as now is not. */
+export const onTime = (): boolean => onDevice(0) === 0
 
 export { journal, loadError }
 
@@ -80,7 +106,12 @@ export const clock = (): Clock => journal()?.clock ?? UTC
 export const moment = (): Moment => ({ clock: clock(), now: now() })
 /** Whether there is something to show: every bank was read once. */
 export const ready = (): boolean => banks() !== null && journal() !== null
-export const settings = (): Banks => banks() ?? { banks: [], main: 'main', pins: 5, semantic: false }
+export const settings = (): Banks => banks() ?? { banks: [], main: 'main', pins: 5, semantic: false, learns: true }
+/** The changes read reach back to this instant; 0: they are all here. */
+export const changesFrom = (): number => {
+  const j = journal()
+  return j && j.total > j.read ? (j.entries[j.entries.length - 1]?.at ?? 0) : 0
+}
 
 // ── Places ──────────────────────────────────────────────────────────────────
 
@@ -121,6 +152,14 @@ export const place = (bank: string): Place => places().find((p) => p.bank === ba
 /** What chats can be told, of every bank. */
 export const memories = (): readonly Memory[] => shared.memories()
 export const memoriesOf = (bank: string): readonly Memory[] => byBank()[bank] ?? []
+/** How many it is told of, the ones not read here included. */
+export const countOf = (bank: string): number => memoriesOf(bank).length + (beyond()[bank] ?? 0)
+/** How many of these there are of each bank. */
+export function perBank(all: readonly Memory[]): ReadonlyMap<string, number> {
+  const n = new Map<string, number>()
+  for (const m of all) n.set(m.bank, (n.get(m.bank) ?? 0) + 1)
+  return n
+}
 export const rulesOf = (bank: string): readonly string[] => rulesBy()[bank] ?? []
 
 /** How many rules a file holds: its list items, or itself. */
@@ -167,23 +206,38 @@ const [beyond, setBeyond] = createSignal<Readonly<Record<string, number>>>({})
 /** Memories there are and this did not read: the ones past the newest `MOST` of a bank. */
 export const unread = (): number => Object.values(beyond()).reduce((n, x) => n + x, 0)
 
-/** The memories of a bank, page by page. */
-async function readBank(bank: string, more: JsonObject = {}): Promise<Memory[]> {
+/** How many of each bank are read, so that all of them fit: the largest give way first. */
+function shareOf(banks: Banks): number {
+  const fits = (most: number) => banks.banks.reduce((n, b) => n + Math.min(b.memories, most), 0) <= ALL
+  let most = MOST
+  while (most > 100 && !fits(most)) most -= 100
+  return most
+}
+
+interface Part {
+  bank: string
+  memories: Memory[]
+  /** How many there are and were not read. */
+  beyond: number
+}
+
+/** The newest `most` memories of a bank, page by page. */
+async function readBank(bank: string, most: number, more: JsonObject = {}): Promise<Part> {
   const all = new Map<string, Memory>()
   let total = 0
-  for (let offset = 0; offset < MOST; offset += PAGE) {
-    const page = readList(await read(FN.list, { bank, limit: PAGE, offset, titles: true, until: true, ...more }), bank)
+  for (let offset = 0; offset < most; offset += PAGE) {
+    const limit = Math.min(PAGE, most - offset)
+    const page = readList(await read(FN.list, { bank, limit, offset, titles: true, until: true, ...more }), bank)
     for (const m of page.memories) all.set(m.key, m)
     total = page.total
-    if (offset + PAGE >= total) break
+    if (offset + limit >= total) break
   }
-  if (!Object.keys(more).length) setBeyond((now) => ({ ...now, [bank]: total > MOST ? total - all.size : 0 }))
-  return [...all.values()]
+  return { bank, memories: [...all.values()], beyond: total > most ? total - all.size : 0 }
 }
 
 const readDays = async (): Promise<Journal> => {
   const ask = async (since: number) =>
-    readJournal(await read(FN.journal, { since, zone: iii.env.timeZone, limit: 2000 }))
+    readJournal(await read(FN.journal, { since, zone: iii.env.timeZone, limit: CHANGES }))
   const days = await ask(present() - (back - 1) * DAY)
   const before = ahead
   readClock(days)
@@ -208,13 +262,19 @@ export async function reach(days: number): Promise<void> {
 /** The days of the bars, today last. */
 export const lastDays = (n: number) => journal()?.days.slice(-n) ?? []
 
+/** What `why` says of one that was deleted for good, or never was. */
+export const NOT_THERE = 'it is not there any more.'
+
 /** Every call of the worker in words a person can act on. */
 export function why(e: unknown): string {
   const { code, message } = (e ?? {}) as { code?: string; message?: string }
   if (code === 'function_not_found') return 'The memory worker is not answering. It may be starting, or need an update.'
   if (code === 'timeout') return 'The memory worker took too long to answer.'
+  if (message?.includes('no live memory replaced it')) return 'it was forgotten meanwhile.'
   if (message?.includes('memory_retired')) return 'newer words took its place. Change those instead.'
-  return message || 'Something went wrong.'
+  if (/(memory|bank)_not_found/.test(message ?? '')) return NOT_THERE
+  // The worker's own words, without the name of their kind.
+  return message?.replace(/^[a-z]+(_[a-z]+)*: /, '') || 'Something went wrong.'
 }
 
 // Bumped on each read, so an older answer never overwrites a newer one.
@@ -225,11 +285,12 @@ export async function load(): Promise<void> {
   try {
     const [found] = await Promise.all([read(FN.banks, {}).then(readBanks), readHues()])
     const names = found.banks.map((b) => b.name)
+    const most = shareOf(found)
     const [days, ...each] = await Promise.all([
       readDays(),
       ...names.map(async (bank) => {
-        const [memories, rules] = await Promise.all([readBank(bank), read(FN.rules, { bank }).then(readRules)])
-        return { bank, memories, rules }
+        const [part, rules] = await Promise.all([readBank(bank, most), read(FN.rules, { bank }).then(readRules)])
+        return { ...part, rules }
       }),
     ])
     if (mine !== generation) return
@@ -237,12 +298,13 @@ export async function load(): Promise<void> {
       setNow(present())
       setBanks(found)
       setByBank(Object.fromEntries(each.map((b) => [b.bank, b.memories])))
+      setBeyond(Object.fromEntries(each.map((b) => [b.bank, b.beyond])))
       setRulesBy(Object.fromEntries(each.map((b) => [b.bank, b.rules])))
       setJournal(days)
-      setLoadError('')
+      worked()
     })
   } catch (e) {
-    if (mine === generation) setLoadError(why(e))
+    if (mine === generation) failed(e)
   }
 }
 
@@ -254,17 +316,18 @@ async function reload(changed: ReadonlySet<string>): Promise<void> {
   try {
     const [days, ...each] = await Promise.all([
       readDays(),
-      ...[...changed].map(async (bank) => [bank, await readBank(bank)] as const),
+      ...[...changed].map((bank) => readBank(bank, shareOf(known))),
     ])
     if (mine !== generation) return
     batch(() => {
       setNow(present())
-      setByBank((all) => ({ ...all, ...Object.fromEntries(each) }))
+      setByBank((all) => ({ ...all, ...Object.fromEntries(each.map((b) => [b.bank, b.memories])) }))
+      setBeyond((all) => ({ ...all, ...Object.fromEntries(each.map((b) => [b.bank, b.beyond])) }))
       setJournal(days)
-      setLoadError('')
+      worked()
     })
   } catch (e) {
-    if (mine === generation) setLoadError(why(e))
+    if (mine === generation) failed(e)
   }
 }
 
@@ -323,6 +386,13 @@ function watch(): () => void {
       if (online && !wasOnline) void load()
       wasOnline = online
     })
+    // A worker that starts again tells nobody: what is here is old until it is read.
+    createEffect(() => {
+      const n = failures()
+      if (!n || !iii.env.online) return
+      const timer = setTimeout(() => void load(), Math.min(MINUTE, 5 * SECOND * 2 ** (n - 1)))
+      onCleanup(() => clearTimeout(timer))
+    })
     // Today becomes yesterday, and what runs out does so without an event.
     createEffect(() => {
       const from = now()
@@ -375,9 +445,34 @@ export function sourceOf(m: Memory | null): Source | null {
   return null
 }
 
-/** What a bank does not tell any more, newest first, read while the calling scope lives and again when it changes. */
-export function useGone(of: Accessor<readonly string[]>): Accessor<readonly Memory[] | null> {
-  const [gone, setGone] = createSignal<readonly Memory[] | null>(null)
+/** What a bank does not tell any more, read once until the bank changes: many rows ask for it. */
+const goneOf = new Map<string, { of: unknown; part: Promise<Part> }>()
+function readGone(bank: string): Promise<Part> {
+  const of = untrack(byBank)[bank]
+  const had = goneOf.get(bank)
+  if (had && had.of === of) return had.part
+  const part = readBank(bank, MOST, { include_superseded: true, until: false }).then((all) => ({
+    ...all,
+    memories: all.memories.filter((m) => m.gone !== null),
+  }))
+  goneOf.set(bank, { of, part })
+  part.catch(() => goneOf.get(bank)?.part === part && goneOf.delete(bank))
+  return part
+}
+
+export interface Gone {
+  /** Newest first; null: not read yet. */
+  all: Accessor<readonly Memory[] | null>
+  /** Why the last reading gave nothing. */
+  error: Accessor<string>
+  /** How many records of those banks were not read, told or not. */
+  beyond: Accessor<number>
+}
+
+/** What some banks do not tell any more, read while the calling scope lives and again when they change. */
+export function useGone(of: Accessor<readonly string[]>): Gone {
+  const [read, setRead] = createSignal<{ all: readonly Memory[]; beyond: number } | null>(null)
+  const [error, setError] = createSignal('')
   const names = createMemo(() => of().join('\n'))
   let mine = 0
   createEffect(() => {
@@ -386,24 +481,50 @@ export function useGone(of: Accessor<readonly string[]>): Accessor<readonly Memo
     byBank()
     if (!wanted) return
     const turn = ++mine
-    Promise.all(wanted.split('\n').map((bank) => readBank(bank, { include_superseded: true, until: false }))).then(
-      (all) => {
+    Promise.all(wanted.split('\n').map(readGone)).then(
+      (parts) => {
         if (turn !== mine) return
-        setGone(
-          all
-            .flat()
-            .filter((m) => m.gone !== null)
-            .sort((a, b) => (b.gone ?? 0) - (a.gone ?? 0)),
-        )
+        batch(() => {
+          setError('')
+          setRead({
+            all: parts.flatMap((p) => p.memories).sort((a, b) => (b.gone ?? 0) - (a.gone ?? 0)),
+            beyond: parts.reduce((n, p) => n + p.beyond, 0),
+          })
+        })
       },
-      // What was read before stays; the page says the rest.
-      () => turn === mine && untrack(gone) === null && setGone([]),
+      (e: unknown) => turn === mine && setError(why(e)),
     )
   })
   onCleanup(() => {
     mine++
   })
-  return gone
+  return { all: () => read()?.all ?? null, error, beyond: () => read()?.beyond ?? 0 }
+}
+
+/** One memory by its key, told or not; `here`: why there is none, once that is known. */
+export function useOne(from: Accessor<string>): { m: Accessor<Memory | null>; none: Accessor<string | null> } {
+  const key = () => whereabouts(from())
+  const bank = () => key().slice(0, key().indexOf('/'))
+  const missing = createMemo(() => ready() && !memory(key()))
+  const gone = useGone(() => (missing() && bank() ? [bank()] : []))
+  const listed = createMemo(() => gone.all()?.find((m) => m.key === key()) ?? null)
+  const [alone, setAlone] = createSignal<{ key: string; m: Memory | null; error: string } | null>(null)
+  // Not among the ones read: a bank can hold more, and it is asked for by itself.
+  createEffect(() => {
+    const at = key()
+    if (!missing() || listed() || (gone.all() === null && !gone.error())) return
+    let mine = true
+    onCleanup(() => {
+      mine = false
+    })
+    read(FN.one, { bank: untrack(bank), id: at.slice(at.indexOf('/') + 1) }).then(
+      (raw) => mine && setAlone({ key: at, m: readMemory((raw as JsonObject).memory, untrack(bank)), error: '' }),
+      (e: unknown) => mine && setAlone({ key: at, m: null, error: why(e) }),
+    )
+  })
+  const asked = () => (alone()?.key === key() ? alone() : null)
+  const m = createMemo<Memory | null>((last) => memory(key()) ?? listed() ?? asked()?.m ?? last, null)
+  return { m, none: () => (m() ? null : (asked()?.error ?? null)) }
 }
 
 /** What a memory used to say, newest first: what it took the place of, one after the other. */
@@ -414,7 +535,7 @@ export function useWas(of: Accessor<Memory | null>): Accessor<readonly Memory[]>
   })
   return createMemo(() => {
     const m = of()
-    const all = gone() ?? []
+    const all = gone.all() ?? []
     if (!m) return []
     const out: Memory[] = []
     let at = [m.id]

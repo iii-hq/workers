@@ -50,7 +50,10 @@ export function sorted(memories: readonly Memory[], places: readonly Place[], { 
     return m.gone ?? m.last
   }
   const turn = dir === 'desc' ? -1 : 1
-  return [...memories].sort((a, b) => (by(a) - by(b)) * turn || b.last - a.last || (a.key < b.key ? -1 : 1))
+  return memories
+    .map((m) => ({ m, at: by(m) * turn }))
+    .sort((a, b) => a.at - b.at || b.m.last - a.m.last || (a.m.key < b.m.key ? -1 : 1))
+    .map(({ m }) => m)
 }
 
 export interface SweepRow {

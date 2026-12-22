@@ -32,11 +32,26 @@ import { finder, hits, inTile, inView, tiles, VIEWS, type View } from '../model/
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import { memories, memory, moment, place, places, ready, unread, useGone } from '../store'
-import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useKept, useOpened, Waiting } from '../ui'
+import { memories, memory, moment, perBank, place, places, ready, unread, useGone } from '../store'
+import {
+  Body,
+  Busy,
+  Heading,
+  Measure,
+  Notice,
+  Open,
+  type Opened,
+  openPage,
+  Unread,
+  useKept,
+  useOpened,
+  Waiting,
+} from '../ui'
 import { newMemory } from './book'
 
 const ROWS = 40
+/** Parts of the bar that says where they are told. */
+const PARTS = 16
 
 export function FindPage(props: { params: JsonObject }) {
   const [query, setQuery] = createSignal(typeof props.params.query === 'string' ? props.params.query : '')
@@ -82,7 +97,7 @@ export function FindPage(props: { params: JsonObject }) {
   const wantsGone = () => view() === 'gone' || searches()
   const gone = useGone(() => (wantsGone() ? places().map((p) => p.bank) : []))
   const left = createMemo(() =>
-    (wantsGone() ? (gone() ?? []) : []).filter(
+    (wantsGone() ? (gone.all() ?? []) : []).filter(
       (m) => (!bank() || m.bank === bank()) && !memory(m.key) && finds()(m.text),
     ),
   )
@@ -197,15 +212,18 @@ export function FindPage(props: { params: JsonObject }) {
           <Text role="small" tone="muted" padding={16} visible={left().length > ROWS}>
             {`${count(left().length - ROWS, 'older one', 'older ones')} not shown. Search for a word of it.`}
           </Text>
-          <Text testTag="unread" role="small" tone="muted" padding={16} visible={unread() > 0}>
-            {`${count(unread(), 'older one is', 'older ones are')} not read here.`}
+          <Text testTag="gone-error" role="small" tone="warning" padding={16} visible={wantsGone() && !!gone.error()}>
+            {`Couldn’t read what it does not tell any more: ${gone.error()}`}
           </Text>
-          <Show when={!found().length && !left().length && (!wantsGone() || gone() !== null)}>
+          <Unread count={wantsGone() ? Math.max(unread(), gone.beyond()) : unread()} />
+          <Show when={!found().length && !left().length && (!wantsGone() || gone.all() !== null)}>
             <EmptyState
               testTag="none"
               icon="search"
               title={searches() ? `Nothing about “${q()}”` : 'Nothing here'}
-              description={searches() ? 'It never heard of it.' : 'Nothing it knows is of this kind.'}
+              description={
+                searches() ? 'No memory has these words, told or forgotten.' : 'Nothing it knows is of this kind.'
+              }
               actions={
                 <Button
                   testTag="none-new"
@@ -228,10 +246,15 @@ export function FindPage(props: { params: JsonObject }) {
 
 /** Where what was found is told, as a bar that filters. */
 function Where(props: { found: readonly Memory[]; bank: string; pick: (bank: string) => void }) {
-  const parts = () =>
-    places()
-      .map((p) => ({ p, n: props.found.filter((m) => m.bank === p.bank).length }))
-      .filter((x) => x.n > 0)
+  const parts = createMemo(() => {
+    const n = perBank(props.found)
+    // A bar has a few parts: past them, the places with most.
+    const least = [...n.values()].sort((a, b) => b - a)[PARTS - 1] ?? 0
+    return places()
+      .map((p) => ({ p, n: n.get(p.bank) ?? 0 }))
+      .filter((x) => x.n > 0 && x.n >= least)
+      .slice(0, PARTS)
+  })
   const at = () => {
     const i = parts().findIndex((x) => x.p.bank === props.bank)
     return i < 0 ? null : i
@@ -320,7 +343,7 @@ function Gone(props: { memory: Memory }) {
             {meta()}
           </Text>
         </Column>
-        <Busy testTag={`back:${m().key}`} kind="outline" visible={!m().into} act={() => bringBack(m().bank, m().id)}>
+        <Busy testTag={`back:${m().key}`} kind="outline" visible={!m().into} act={() => bringBack(m())}>
           Bring back
         </Busy>
       </Row>

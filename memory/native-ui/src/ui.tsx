@@ -28,9 +28,9 @@ import {
 } from '@iii-dev/native-ui'
 import { forget, reword, right } from './actions'
 import type { Memory } from './model/api'
-import { dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
+import { count, dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
 import { capital, clipped, dayTime, quote, WEEK } from './model/words'
-import { load, loadError, memory, moment, place, places, ready, settings, sourceOf, useMemory } from './store'
+import { load, loadError, memories, memory, moment, place, places, ready, settings, sourceOf, useMemory } from './store'
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide' && !(iii.env.width > 0 && iii.env.width < WIDE)
 /** Under it, a wide window takes the phone's screens, in a column. */
@@ -91,6 +91,20 @@ export function Waiting() {
         />
       )}
     </Show>
+  )
+}
+
+/** How many of what it knows is not on this screen, when there is too much of it to read. */
+export function Unread(props: { count: number; visible?: boolean }) {
+  return (
+    <Text
+      testTag="unread"
+      role="small"
+      tone="muted"
+      padding={16}
+      visible={props.count > 0 && props.visible !== false}
+      text={`${count(props.count, 'older one is', 'older ones are')} not read here.`}
+    />
   )
 }
 
@@ -155,10 +169,10 @@ export const NOTED = 'Nobody said it. An agent wrote it down while it worked.'
 export function Heard(props: { memory: Memory }) {
   const source = () => sourceOf(props.memory)
   const title = () => props.memory.title ?? source()?.title ?? null
-  const said = () => {
+  const said = createMemo(() => {
     const s = source()
     return s && !props.memory.agent ? quote(s, props.memory.text) : null
-  }
+  })
   const line = () => {
     const m = props.memory
     if (m.agent) return NOTED
@@ -395,7 +409,11 @@ export function Telling(props: {
   const say = () => {
     const { pinned, bank, until, names } = props.how
     if (active() === 'when') {
-      if (pinned) return `Told first, whatever you ask. There is room for ${settings().pins} like this.`
+      if (pinned) {
+        const { pins, main } = settings()
+        const all = memories().filter((m) => m.pinned && (m.bank === bank || m.bank === main)).length
+        return `Told first, whatever you ask. There is room for ${pins} like this${all > pins ? `, and there are ${all}: the ones changed last are told` : ''}.`
+      }
       const words = props.words?.slice(0, 6) ?? []
       return `It comes up when a message has two of its words${settings().semantic ? ', or means the same' : ''}${words.length ? `: ${words.join(', ')}` : ''}.`
     }

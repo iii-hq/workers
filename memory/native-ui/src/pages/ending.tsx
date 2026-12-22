@@ -21,7 +21,7 @@ import { forAWeek, forget, right } from '../actions'
 import { type Memory, WEEK_TAG } from '../model/api'
 import { DAY, HOUR, midnight, parts, WEEKDAY_NAMES } from '../model/time'
 import { dayTime, left, namesWork, times, WEEK } from '../model/words'
-import { clock, memories, moment, place, ready } from '../store'
+import { clock, memories, moment, onTime, place, ready } from '../store'
 import { Busy, Notice, openPage, useKept, Waiting } from '../ui'
 
 /** One that ended longer ago than this is only in Find. */
@@ -107,7 +107,7 @@ export function EndingPage(props: { params: JsonObject }) {
             <Column padding={[0, 12, 16, 12]}>
               <Timeline
                 testTag="lanes"
-                now
+                now={onTime()}
                 nowLabel="Today"
                 zone={clock().timezone}
                 from={start()}

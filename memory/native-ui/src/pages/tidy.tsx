@@ -23,7 +23,6 @@ import {
   usePage,
 } from '@iii-dev/native-ui'
 import { type Answer, answer, takeBack } from '../answers'
-import type { Memory } from '../model/api'
 import { lineOf, type Question } from '../model/tidy'
 import { count } from '../model/time'
 import { clipped, quote } from '../model/words'
@@ -88,7 +87,7 @@ export const TidyPage = screen(() => {
     if (await takeBack(d.q, d.answer)) undone(d.q.id)
   }
   const sub = () => {
-    if (!ready()) return null
+    if (!round()) return null
     if (now()) return `${done().length + 1} of ${total()}`
     return done().length ? `${done().length} of ${total()}, done` : null
   }
@@ -122,7 +121,7 @@ export const TidyPage = screen(() => {
       }
       bottom={
         <Measure>
-          <Row gap={8} padding={[10, 16]} visible={ready()}>
+          <Row gap={8} padding={[10, 16]} visible={round() !== null}>
             <Show
               when={now()}
               fallback={
@@ -146,7 +145,7 @@ export const TidyPage = screen(() => {
         </Measure>
       }
     >
-      <Show when={ready()} fallback={<Waiting />}>
+      <Show when={round()} fallback={<Waiting />}>
         <Body testTag="tidy-body">
           <Show when={now()} fallback={<Over done={done()} back={back} others={others()} more={start} />}>
             {(q) => (
@@ -210,12 +209,13 @@ export function Ask(props: { question: Question; pick: number; onPick: (i: numbe
 
 function Choice(props: { id: string; index: number; on: boolean; two: boolean; pick: () => void }) {
   const m = useKept(() => props.id)
-  const said = (m: Memory) => {
-    if (m.agent) return props.two ? NOTED : null
-    const s = sourceOf(m)
-    const words = s && quote(s, m.text)
+  const said = createMemo(() => {
+    const it = m()
+    if (!it || it.agent) return it && props.two ? NOTED : null
+    const s = sourceOf(it)
+    const words = s && quote(s, it.text)
     return words ? `“${clipped(words, 160)}”` : null
-  }
+  })
   return (
     <Show when={m()}>
       {(m) => (
@@ -229,8 +229,8 @@ function Choice(props: { id: string; index: number; on: boolean; two: boolean; p
             />
             <Column weight={1} gap={6}>
               <Text role="heading">{m().text}</Text>
-              <Text tone="secondary" visible={said(m()) !== null}>
-                {said(m()) ?? ''}
+              <Text tone="secondary" visible={said() !== null}>
+                {said() ?? ''}
               </Text>
               <Text role="small" tone="muted">
                 {lineOf(m(), place(m().bank), moment())}
@@ -259,7 +259,7 @@ function Over(props: {
         <Text tone="muted">
           {props.done.length
             ? 'What you kept will not be asked again.'
-            : 'No two memories disagree, and nothing is about to run out.'}
+            : 'No two of the latest seem to disagree, and nothing is about to run out.'}
         </Text>
         <Row padding={[8, 0, 0, 0]} visible={props.others > 0}>
           <Button testTag="more" kind="outline" small onPress={() => props.more()}>

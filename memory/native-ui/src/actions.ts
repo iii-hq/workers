@@ -100,7 +100,8 @@ export async function right(m: Memory, say: Saying = {}): Promise<Written[] | nu
 }
 
 export async function forget(m: Memory, say: Saying = {}): Promise<Written[] | null> {
-  const answer = await act('forget it', FN.remove, { bank: m.bank, id: m.id })
+  // As it was seen: one that somebody else forgot meanwhile is not this person's to take back.
+  const answer = await act('forget it', FN.remove, at(m))
   const after = answer && readMemory(answer.memory, m.bank)
   if (!after) return null
   put(after)
@@ -108,12 +109,10 @@ export async function forget(m: Memory, say: Saying = {}): Promise<Written[] | n
 }
 
 /** One that is not told any more is told again. */
-export async function bringBack(bank: string, id: string): Promise<Written[] | null> {
-  const answer = await act('bring it back', FN.update, { bank, id, again: true })
-  const after = answer && readMemory(answer.memory, bank)
-  if (!after) return null
-  put(after)
-  return done('It is back. New chats are told it.', [wrote(after)])
+export async function bringBack(m: Memory): Promise<Written[] | null> {
+  // One that is back already would only count as said again.
+  const after = await change('bring it back', m, { again: true })
+  return after && done('It is back. New chats are told it.', [wrote(after)])
 }
 
 /** New words for a memory: its count, its pin and the day it was learnt stay. */
@@ -184,8 +183,8 @@ export async function keepOne(
   stays: Memory,
   leaves: Memory,
   joined: boolean,
-  say: Saying = {},
-): Promise<Written[] | null> {
+  say: Omit<Saying, 'said'> & { said: string | ((stays: Memory) => string) },
+): Promise<{ said: string; changes: Written[] } | null> {
   const answer = await act('save it', FN.supersede, {
     bank: stays.bank,
     id: leaves.id,
@@ -198,7 +197,8 @@ export async function keepOne(
   if (!gone) return null
   const grown = readMemory(answer.survivor, stays.bank)
   put(gone, ...(grown ? [grown] : []))
-  return done(say.said ?? FOLLOWS, [wrote(gone), ...(grown ? [wrote(grown)] : [])], say.undone)
+  const said = typeof say.said === 'string' ? say.said : say.said(grown ?? stays)
+  return { said, changes: done(said, [wrote(gone), ...(grown ? [wrote(grown)] : [])], say.undone) }
 }
 
 /** How a new memory is told. */
@@ -214,6 +214,8 @@ export interface Saved {
   changes: Written[]
   /** It knew these words: they count as said once more. */
   known: boolean
+  /** The one whose place it took. */
+  old: Memory | null
 }
 
 /** A sentence of the person's own, in the place of another one or beside it. */
@@ -235,8 +237,10 @@ export async function remember(
   if (!memory) return null
   put(memory)
   const changes = [wrote(memory)]
+  let old: Memory | null = null
   if (instead && instead.key !== memory.key) {
-    const same = instead.bank === memory.bank
+    // One of another place, or told in every chat, can't point to it: it is forgotten.
+    const same = instead.bank === memory.bank && !instead.pinned
     const answer = same
       ? await act('replace the old one', FN.supersede, {
           bank: memory.bank,
@@ -244,12 +248,13 @@ export async function remember(
           superseded_by: memory.id,
           expected_memory: { revision: instead.revision },
         })
-      : await act('replace the old one', FN.remove, { bank: instead.bank, id: instead.id })
-    const old = answer && readMemory(answer.memory, instead.bank)
-    if (old) {
-      put(old)
-      changes.unshift(wrote(old))
+      : await act('replace the old one', FN.remove, at(instead))
+    const left = answer && readMemory(answer.memory, instead.bank)
+    if (left) {
+      put(left)
+      changes.unshift(wrote(left))
+      old = instead
     }
   }
-  return { memory, changes, known: answer?.created === false }
+  return { memory, changes, known: answer?.created === false, old }
 }

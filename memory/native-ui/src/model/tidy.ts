@@ -45,9 +45,12 @@ interface Words {
 }
 /** The words of a text, taken apart once: a search over thousands of memories reads each many times. */
 let taken = new Map<string, Words>()
+/** Letters read since the last stop: what a search costs. */
+let spent = 0
 const wordsOf = (text: string): Words => {
   let words = taken.get(text)
   if (!words) {
+    spent += text.length
     words = { stems: stems(text), numbers: numbers(text) }
     taken.set(text, words)
   }
@@ -84,12 +87,13 @@ const RECENT = 400
 const BEFORE = 40
 /** Enough of each kind: a few are asked at once, and some are of a memory another question is about. */
 const ENOUGH = 12
-/** Texts and pairs read in one go: a page must answer meanwhile. */
-const STEP = 250
+/** Letters read in one go, a pair being worth a few: a page must answer meanwhile. */
+const STEP = 12_000
+const PAIR = 30
 
 /**
  * The memories that repeat or contradict another, the last said first. It
- * stops every `STEP`: a bank can hold thousands.
+ * stops every `STEP`: a bank can hold thousands, and each one 2,000 letters.
  */
 export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): Generator<void, Pair[]> {
   const last = [...memories].sort((a, b) => b.last - a.last)
@@ -106,7 +110,8 @@ export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): G
   const out: Pair[] = []
   const counts = { two: 0, twice: 0 }
   const place = new Map(last.map((m, i) => [m.key, i]))
-  let read = 0
+  spent = 0
+  yield
   for (const a of last.slice(0, RECENT)) {
     const seen = new Set<string>()
     for (const about of a.about) {
@@ -121,7 +126,11 @@ export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): G
           counts[kind]++
           if (counts[kind] <= ENOUGH) out.push({ kind, a: a.key, b: b.key })
         }
-        if (++read % STEP === 0) yield
+        spent += PAIR
+        if (spent > STEP) {
+          spent = 0
+          yield
+        }
       }
     }
     if (counts.two >= ENOUGH && counts.twice >= ENOUGH) break

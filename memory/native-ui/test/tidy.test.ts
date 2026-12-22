@@ -156,7 +156,7 @@ describe('what runs out', () => {
     expect(read(host, 'fate')).toContain('No chat is told it since Wednesday 16.')
     expect(read(host, 'fate')).toContain('Tell it again')
     await host.press('drop')
-    expect(called(host, 'memory::delete')).toEqual([{ bank: SHOP, id: 's19' }])
+    expect(called(host, 'memory::delete')).toEqual([{ bank: SHOP, id: 's19', expected_memory: { revision: 1 } }])
   })
 
   it('nothing that ends', async () => {

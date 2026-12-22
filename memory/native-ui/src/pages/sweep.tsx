@@ -33,9 +33,23 @@ import { finder } from '../model/find'
 import { fits, LOOKS, rowOf, type Sort, type SweepRow, sorted, turned } from '../model/sweep'
 import { clockTime, count, midnight } from '../model/time'
 import { day, ends, heard, subject } from '../model/words'
-import { clock, learntOn, memories, memory, moment, place, places, ready, rulesOf, unread, useGone } from '../store'
+import {
+  clock,
+  countOf,
+  learntOn,
+  memories,
+  memory,
+  moment,
+  perBank,
+  place,
+  places,
+  ready,
+  rulesOf,
+  unread,
+  useGone,
+} from '../store'
 import { useQuestions } from '../tidying'
-import { Busy, Heading, Open, type Opened, openPage, useOpened } from '../ui'
+import { Busy, Heading, Open, type Opened, openPage, Unread, useOpened } from '../ui'
 import { AlsoAbout, How, UsedToSay } from './memory'
 
 const [show, setShow] = createSignal('all')
@@ -74,7 +88,7 @@ export function useSweep() {
   const base = createMemo(() => {
     const all =
       show() === 'gone'
-        ? (gone() ?? []).filter((m) => !memory(m.key))
+        ? (gone.all() ?? []).filter((m) => !memory(m.key))
         : memories().filter((m) => fits(m, show(), moment(), learntOn(m)))
     const finds = finder(query())
     return all.filter((m) => finds(words(m)))
@@ -95,7 +109,7 @@ export function useSweep() {
   let order: readonly string[] = []
   createEffect(() => {
     if (!ready()) return
-    for (const what of [picked, show, query, sort, times, gone]) what()
+    for (const what of [picked, show, query, sort, times, gone.all]) what()
     order = untrack(rows).map((m) => m.key)
   })
   const opened = useOpened('', (m) => {
@@ -110,7 +124,15 @@ export function useSweep() {
     opened.leave()
     setPicked(next.key)
   }
-  return { base, rows, at, one, opened, step }
+  /** What the table says with no rows. */
+  const none = () => {
+    if (show() === 'gone' && gone.error()) return `Couldn’t read them: ${gone.error()}`
+    if (show() === 'gone' && !gone.all()) return 'Reading…'
+    const q = query().trim()
+    return q ? `Nothing about “${q}”.` : 'Nothing it knows fits that.'
+  }
+  const beyond = () => (show() === 'gone' ? gone.beyond() : unread())
+  return { base, rows, at, one, opened, step, none, beyond }
 }
 export type Sweeping = ReturnType<typeof useSweep>
 
@@ -163,11 +185,11 @@ export function Sweep(props: { sweep: Sweeping }) {
 
 /** How many a row of the side has; null: it is read when it is opened. */
 const side = () => [
-  { id: 'all', text: 'Everything', n: memories().length as number | null, hue: 'none' as const, group: 0 },
+  { id: 'all', text: 'Everything', n: (memories().length + unread()) as number | null, hue: 'none' as const, group: 0 },
   ...places().map((p) => ({
     id: p.bank,
     text: p.name,
-    n: memories().filter((m) => m.bank === p.bank).length,
+    n: countOf(p.bank),
     hue: p.hue,
     group: 0,
   })),
@@ -251,7 +273,8 @@ function Table(props: { sweep: Sweeping }) {
   }
   const columns = createMemo((): GridColumn<SweepRow>[] => {
     const base = sweep.base()
-    const here = places().map((p) => ({ p, n: base.filter((m) => m.bank === p.bank).length }))
+    const per = perBank(base)
+    const here = places().map((p) => ({ p, n: per.get(p.bank) ?? 0 }))
     const ending = base.filter((m) => m.until !== null).length
     return [
       {
@@ -335,14 +358,10 @@ function Table(props: { sweep: Sweeping }) {
         sweep.opened.leave()
         setPicked(String(key))
       }}
-      footer={
-        <Text role="small" tone="muted" padding={12} visible={unread() > 0}>
-          {`${count(unread(), 'older one is', 'older ones are')} not read here.`}
-        </Text>
-      }
+      footer={<Unread count={sweep.beyond()} />}
       empty={
         <Text testTag="table-none" tone="muted" align="center" padding={24}>
-          {query().trim() ? `Nothing about “${query().trim()}”.` : 'Nothing it knows fits that.'}
+          {sweep.none()}
         </Text>
       }
     />
@@ -420,7 +439,7 @@ function Gone(props: { memory: Memory }) {
         {line()}
       </Text>
       <Row>
-        <Busy testTag="pane-back" kind="outline" visible={!m().into} act={() => bringBack(m().bank, m().id)}>
+        <Busy testTag="pane-back" kind="outline" visible={!m().into} act={() => bringBack(m())}>
           Bring back
         </Busy>
         <Button

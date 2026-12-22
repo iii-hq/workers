@@ -41,9 +41,11 @@ import {
   memoriesOf,
   memory,
   moment,
+  onDevice,
   place,
   places,
   ready,
+  unread,
   useMemory,
 } from './store'
 import { useQuestions } from './tidying'
@@ -65,6 +67,9 @@ function Ready(props: { children: JSX.Element }) {
       }
     >
       {props.children}
+      <Text testTag="widget-old" role="small" tone="warning" maxLines={1} visible={!!loadError()}>
+        May be out of date
+      </Text>
     </Show>
   )
 }
@@ -160,8 +165,8 @@ function NextView() {
                 testTag="next-ring"
                 kind="ring"
                 size={Math.max(56, Math.min(92, w.box().h - 24, w.box().w))}
-                from={(m().until ?? 0) - WEEK}
-                until={m().until}
+                from={onDevice((m().until ?? 0) - WEEK)}
+                until={onDevice(m().until ?? 0)}
                 hue={place(m().bank).hue}
               />
               <Text testTag="next-text" role="small" tone="secondary" align="center" maxLines={1}>
@@ -188,7 +193,7 @@ export const still = defineWidget({
 
 function StillView() {
   useMemory()
-  const { all } = useQuestions()
+  const { all, looking } = useQuestions()
   const [last, setLast] = createSignal<{ q: Question; answer: Answer } | null>(null)
   // Two answers to one question need the page: here are the ones a tap settles.
   const asked = () => all().filter((q) => q.keys.length === 1)
@@ -212,7 +217,7 @@ function StillView() {
           when={m()}
           fallback={
             <Column weight={1} justify="center" gap={4}>
-              <Text role="heading">Nothing else to ask today.</Text>
+              <Text role="heading" text={looking() ? 'Looking…' : 'Nothing else to ask now.'} />
               <Row align="center" gap={8} visible={last() !== null}>
                 <Text role="small" tone="muted" weight={1} maxLines={1}>
                   {last()?.answer.said ?? ''}
@@ -363,7 +368,11 @@ function MadeView() {
     void iii.nav.push('find', about === null ? { bank } : { bank, about })
   }
   return (
-    <Widget testTag="made" badge={ready() ? count(memories().length, 'memory', 'memories') : null} open="find">
+    <Widget
+      testTag="made"
+      badge={ready() ? count(memories().length + unread(), 'memory', 'memories') : null}
+      open="find"
+    >
       <Ready>
         <Show when={tiles().length} fallback={<Nothing text="It knows nothing yet" />}>
           <Treemap testTag="made-map" weight={1} a11yLabel="What it is made of" items={tiles()} onSelect={open} />
@@ -485,7 +494,7 @@ function AskView() {
                 )}
               </For>
               <Text testTag="ask-none" tone="muted" maxLines={2} visible={!!asking.told() && !told().length}>
-                Nothing it knows is about this.
+                No memory comes up for this.
               </Text>
               <Text tone="warning" role="small" maxLines={2} visible={!!asking.error()}>
                 {asking.error()}

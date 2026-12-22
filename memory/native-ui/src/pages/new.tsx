@@ -46,7 +46,7 @@ export function NewPage(props: { params: JsonObject }) {
   const [pinned, setPinned] = createSignal(false)
   const [week, setWeek] = createSignal(false)
   const [replace, setReplace] = createSignal(false)
-  const [saved, setSaved] = createSignal<(Saved & { old: Memory | null }) | null>(null)
+  const [saved, setSaved] = createSignal<Saved | null>(null)
 
   const words = () => text().trim()
   const full = () => words().length >= LEAST
@@ -59,9 +59,9 @@ export function NewPage(props: { params: JsonObject }) {
     setReplace(false)
   }
   const save = async () => {
-    const old = replace() ? known() : null
-    const done = await remember(words(), { pinned: pinned(), bank: bank(), week: week() }, settings().main, old)
-    if (done) setSaved({ ...done, old })
+    const how = { pinned: pinned(), bank: bank(), week: week() }
+    const done = await remember(words(), how, settings().main, replace() ? known() : null)
+    if (done) setSaved(done)
   }
   const again = () => {
     setSaved(null)
@@ -214,7 +214,7 @@ function Keywords(props: { text: string; pinned: boolean }) {
   )
 }
 
-function Done(props: { saved: Saved & { old: Memory | null } }) {
+function Done(props: { saved: Saved }) {
   const m = () => props.saved.memory
   const known = () => props.saved.known
   return (

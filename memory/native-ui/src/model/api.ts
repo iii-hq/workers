@@ -108,6 +108,8 @@ export interface Banks {
   pins: number
   /** Whether a memory also comes up by its meaning. */
   semantic: boolean
+  /** Whether conversations teach it by themselves. */
+  learns: boolean
 }
 
 export function readBanks(raw: unknown): Banks {
@@ -121,6 +123,7 @@ export function readBanks(raw: unknown): Banks {
     main: text(answer.default_bank) ?? 'main',
     pins: number(answer.pinned_limit) ?? 5,
     semantic: answer.semantic === true,
+    learns: answer.learns !== false,
   }
 }
 
@@ -156,16 +159,22 @@ export interface Journal {
   days: Day[]
   /** Newest first. */
   entries: Entry[]
+  /** How many changes there are of those days, and how many came. */
+  total: number
+  read: number
 }
 
 export function readJournal(raw: unknown): Journal {
   const answer = fields(raw)
+  const read = Array.isArray(answer.entries) ? answer.entries.length : 0
   const clock = fields(answer.clock)
   const offsets = each(clock.offsets, (o) => {
     const [from, seconds] = [number(o.from), number(o.seconds)]
     return from === null || seconds === null ? null : { from, seconds }
   })
   return {
+    read,
+    total: number(answer.total) ?? read,
     clock: {
       timezone: text(clock.timezone) ?? 'UTC',
       now: number(clock.now) ?? 0,
@@ -237,6 +246,8 @@ export interface Preview {
   unpinned: number
   /** Whether chats are told memories at all here. */
   injects: boolean
+  /** Whether they were compared by meaning too: a model may be off, or not answer. */
+  meaning: boolean
 }
 
 export function readPreview(raw: unknown): Preview {
@@ -263,5 +274,6 @@ export function readPreview(raw: unknown): Preview {
     cut: answer.rules_truncated === true,
     unpinned: texts(answer.pinned_skipped).length,
     injects: answer.retrieval !== 'none',
+    meaning: answer.retrieval === 'bm25-entity-semantic',
   }
 }
