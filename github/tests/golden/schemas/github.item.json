@@ -748,6 +748,10 @@
             "description": "Branch it brings, and the one it goes into.",
             "type": "string"
           },
+          "in_queue": {
+            "description": "True while it waits its turn in that queue.",
+            "type": "boolean"
+          },
           "merge_commit": {
             "description": "The commit it went in as.",
             "type": [
@@ -810,6 +814,7 @@
           "deletes_branch",
           "fork",
           "head",
+          "in_queue",
           "merge_state",
           "methods",
           "open_threads",

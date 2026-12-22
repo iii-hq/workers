@@ -95,6 +95,8 @@ pub struct Pull {
     pub auto_method: Option<String>,
     /// True when the branch takes its pull requests through a merge queue.
     pub queue: bool,
+    /// True while it waits its turn in that queue.
+    pub in_queue: bool,
     /// Review threads nobody resolved.
     pub open_threads: u64,
     /// The person's own review in force.
@@ -282,7 +284,7 @@ pub(crate) fn query() -> String {
       __typename
       ... on PullRequest {{
         ...PullCard body closedAt mergedAt mergedBy {{ ...Who }} mergeCommit {{ abbreviatedOid }}
-        headRefName baseRefName isCrossRepository isMergeQueueEnabled
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
         viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
         due: milestone {{ ...Progress }}
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
@@ -549,6 +551,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
             deletes_branch: repo["deleteBranchOnMerge"] == true,
             auto_method: some(&node["autoMergeRequest"]["mergeMethod"]).map(|m| m.to_lowercase()),
             queue: node["isMergeQueueEnabled"] == true,
+            in_queue: node["isInMergeQueue"] == true,
             open_threads,
             my_review: id(&mine["fullDatabaseId"])
                 .filter(|_| {

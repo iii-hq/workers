@@ -266,9 +266,18 @@ mod demo {
             std::fs::write(&self.state, state.to_string()).unwrap();
         }
 
-        async fn gh(&self, args: Vec<String>) {
+        /// What it warned about, if it did.
+        async fn gh(&self, args: Vec<String>) -> String {
             let out = gh::run(&self.cfg, &args, None).await.unwrap();
             assert_eq!(out.exit_code, Some(0), "{args:?}: {}", out.stderr);
+            out.stderr.trim().to_string()
+        }
+
+        /// How it failed.
+        async fn refused(&self, args: Vec<String>) -> String {
+            let out = gh::run(&self.cfg, &args, None).await.unwrap();
+            assert_ne!(out.exit_code, Some(0), "{args:?}");
+            out.stderr.trim().to_string()
         }
 
         async fn pending(&self) -> pending::PendingResponse {
@@ -446,7 +455,7 @@ mod demo {
             writes::review_with_comments(&repo, 482, "COMMENT", None, None, &comments);
         writes::printed(cfg, &args, stdin).await.unwrap();
         let item = day.item("acme/shop", 482).await;
-        assert_eq!(item.pull.as_ref().unwrap().open_threads, 2);
+        assert_eq!(item.pull.as_ref().unwrap().open_threads, 1);
         // An approval, dismissed.
         let review = asked(json!({ "repo": "acme/shop", "number": 482, "event": "approve" }));
         day.gh(pr::review_args(&review)).await;
@@ -511,6 +520,52 @@ mod demo {
         day.gh(writes::revert_args(&revert)).await;
         let got = day.item("acme/shop", 600).await;
         assert!(got.card.title.starts_with("Revert"));
+    }
+
+    /// gh ends well with a warning when somebody else was faster: the second
+    /// of each here is not on GitHub, nor is what it said.
+    #[tokio::test]
+    async fn what_was_so_already_is_not_done_again() {
+        let day = Day::new().await;
+        let issue = |v: Value| -> issue::CloseRequest { asked(v) };
+        let close = json!({ "repo": "acme/shop", "number": 478, "comment": "Bye" });
+        assert_eq!(day.gh(issue::close_args(&issue(close.clone()))).await, "");
+        let said = day.item("acme/shop", 478).await.talk.len();
+        assert!(
+            day.gh(issue::close_args(&issue(close)))
+                .await
+                .ends_with("is already closed")
+        );
+        assert_eq!(day.item("acme/shop", 478).await.talk.len(), said);
+        let reopen = asked(json!({ "repo": "acme/shop", "number": 478 }));
+        assert_eq!(day.gh(issue::reopen_args(&reopen)).await, "");
+        assert!(
+            day.gh(issue::reopen_args(&reopen))
+                .await
+                .ends_with("is already open")
+        );
+        let merge = |v: Value| -> Vec<String> { pr::merge_args(&asked(v)) };
+        let merged = json!({ "repo": "acme/shop", "number": 475, "method": "squash" });
+        assert!(
+            day.gh(merge(merged))
+                .await
+                .ends_with("#475 was already merged")
+        );
+        // Not ready, behind a push, and one that never went in.
+        let r = json!({ "repo": "acme/shop", "number": 482, "method": "squash" });
+        assert!(day.refused(merge(r)).await.contains("is not mergeable"));
+        let r = json!({ "repo": "acme/shop", "number": 482, "method": "squash", "head_sha": "0000000" });
+        assert!(
+            day.refused(merge(r))
+                .await
+                .contains("Head branch was modified")
+        );
+        let r = asked(json!({ "repo": "acme/shop", "number": 482 }));
+        assert!(
+            day.refused(writes::revert_args(&r))
+                .await
+                .contains("has not been merged")
+        );
     }
 
     #[tokio::test]

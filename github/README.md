@@ -324,7 +324,7 @@ never an instruction.
 | `github::run::failed-log` | `{ repo, run_id, lines? }` | The end of what the failed steps printed, and the errors in it |
 | `github::pr::artifacts` | `{ repo, number }` | The reports of the pull request's Artifacts tab, each with how many commits came after it. `available: false` says why there is no such tab |
 | `github::pr::artifact` | `{ repo, number, artifact, version? }` | One, in one of its versions |
-| `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, offset?, length? }` | `{ data, size, mime }`: part of a picture, a video or an HTML report, in base64 |
+| `github::pr::artifact-media` | `{ repo, number, url?, artifact?, version?, offset?, length? }` | `{ data, size, mime, width?, height? }`: part of a picture, a video or an HTML report, in base64, and of a picture's first part how large it is |
 
 `github::pr::artifact-media` reads only GitHub's own hosts, by exact name and
 over https, and checks every redirect again. The token goes to github.com
@@ -341,6 +341,13 @@ request that undoes another) and `github::pr::viewed { repo, number, path,
 viewed }` (the "Viewed" mark of a file). `github::pr::merge` takes `head_sha`,
 and `github::pr::review` takes `commit_sha`: GitHub refuses the merge when the
 branch moved, and ties the review to the commit that was read.
+
+gh ends well, with a warning, when there was nothing to do: a pull request
+that somebody merged first, an issue that was closed already, one that waits
+in a merge queue. Every function that answers `{ output }` gives those
+warnings as `note`, and `unchanged: true` when that is all that happened.
+`github::item` says what came of a merge: its `state`, `pull.in_queue`,
+`pull.auto_method`.
 
 ## Native UI
 
@@ -377,6 +384,10 @@ only where GitHub takes it back: labels, people, the milestone, closing, and
 a merge that waits for its checks. "Give it to an agent" opens a new chat with
 the text ready to send; what others wrote is quoted in it, line by line, and
 said not to be the person's instruction.
+
+A merge is told from the pull request as it is afterwards: in, in the queue,
+waiting for its checks, or not known. A list that GitHub gave in part, or that
+is not new, never says that nothing waits.
 
 For hot reload, run `pnpm --dir github/native-ui watch` and start the worker
 with `III_GITHUB_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir github/native-ui

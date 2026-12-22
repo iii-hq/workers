@@ -234,7 +234,8 @@ pub struct MergeRequest {
     pub number: u64,
     /// Merge method.
     pub method: MergeMethod,
-    /// Delete the head branch after merging.
+    /// Delete the head branch after merging. Not for a branch with a merge
+    /// queue, where gh refuses it, and nothing with `auto`.
     pub delete_branch: Option<bool>,
     /// Enable auto-merge: merge automatically once requirements pass.
     pub auto: Option<bool>,

@@ -7,7 +7,7 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
       __typename
       ... on PullRequest {
         ...PullCard body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
-        headRefName baseRefName isCrossRepository isMergeQueueEnabled
+        headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
         viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
         due: milestone { ...Progress }
         viewerLatestReview { fullDatabaseId state commit { oid } }

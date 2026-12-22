@@ -373,7 +373,7 @@ class Day:
                           say(AGENT, at('13:46'), 'Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 3.'),
                           yes,
                           say('leo', at('14:10'), '2.4 waits for this, #481 and #470. The freeze starts at 16:00.')],
-                      threads=[self.thread('inventory/src/sync.ts', 46, review=too_long['fullDatabaseId'], hunk=FILES_482[3][2].split('\n   }')[0], said=[
+                      threads=[self.thread('inventory/src/sync.ts', 46, review=too_long['fullDatabaseId'], hunk=FILES_482[3][2].split('\n   }')[0], resolved=True, said=[
                           ('mira', at('12:31'), 'Adds up to 15 seconds. Is it not too long with somebody looking at the page?'),
                           (AGENT, at('12:40'), 'The page does not wait for it: they can go on to the payment. Only the sync waits.')])],
                       checks=self.checks(482001, at('13:48'), 'e2e phone', (('Lint', 18), ('Unit tests', 72), ('Integration', 160), ('Build', 65), ('e2e phone', 590))),
@@ -592,7 +592,7 @@ class Graph:
             mergeable='CONFLICTING' if i['conflicts'] else 'MERGEABLE' if i['state'] == 'OPEN' else 'UNKNOWN', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName='main', isCrossRepository=False, isMergeQueueEnabled=False,
+            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName='main', isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
@@ -861,6 +861,12 @@ SINGLE = ('--approve', '--request-changes', '--comment-review', '--squash', '--m
           '--remove-milestone', '--failed', '--log-failed', '--draft', '--paginate', '--include')
 
 
+def already(item, words):
+    """Ends well with a warning and nothing done, as the real one does."""
+    kind, title = ('Pull request', '') if item['kind'] == 'pr' else ('Issue', f" ({item['title']})")
+    print(f"! {kind} acme/{item['repo']}#{item['number']}{title} {words}", file=sys.stderr)
+
+
 def fail(say, code=1):
     print(say, file=sys.stderr)
     sys.exit(code)
@@ -999,6 +1005,10 @@ def command(state, graph, now, argv, stdin):
     elif verb in ('issue edit', 'pr edit'):
         edit(item, f, state['login'])
         print(url)
+    elif verb == 'issue close' and item['state'] == 'CLOSED':
+        already(item, 'is already closed')
+    elif verb == 'issue reopen' and item['state'] == 'OPEN':
+        already(item, 'is already open')
     elif verb == 'issue close':
         if '--comment' in f:
             comment(state, item, f['--comment'][0], now)
@@ -1013,9 +1023,15 @@ def command(state, graph, now, argv, stdin):
         comment(state, item, f.get('--body', [''])[0], now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha'] + '0' * (40 - len(item['sha']))})
     elif verb == 'pr merge':
         node = graph.item(item)
+        if item['state'] == 'MERGED' and '--disable-auto' not in f:
+            return already(item, 'was already merged')
+        if item['state'] == 'CLOSED':
+            fail('GraphQL: Pull Request is closed (mergePullRequest)')
         if f.get('--match-head-commit', [item['sha']])[0][:7] != item['sha']:
             fail('GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)')
         if '--disable-auto' in f:
+            if not item['auto']:
+                fail("GraphQL: Can't disable auto-merge for this pull request. (disablePullRequestAutoMerge)")
             item['auto'] = None
         elif node['mergeStateStatus'] == 'CLEAN':
             merge_in(state, graph, item, now)
@@ -1023,6 +1039,8 @@ def command(state, graph, now, argv, stdin):
             item['auto'] = 'MERGE' if '--merge' in f else 'REBASE' if '--rebase' in f else 'SQUASH'
         else:
             fail('X Pull request acme/%s#%d is not mergeable: the base branch policy prohibits the merge.' % (repo, number))
+    elif verb == 'pr revert' and item['state'] != 'MERGED':
+        fail(f"X Pull request acme/{repo}#{number} ({item['title']}) can't be reverted because it has not been merged")
     elif verb == 'pr revert':
         new = Day(now).pull(repo, state['next'], f'Revert "{item["title"]}"', state['login'], 0, f'Reverts acme/{repo}#{number}', opened=iso(now), sha='b0c4d11',
                             head=f'revert-{number}', checks=Day(now).checks(state['next'] * 100, iso(now)), files=[])

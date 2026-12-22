@@ -189,8 +189,11 @@ where
 pub fn summarize(function_id: &str, result: &Value) -> String {
     let raw = match result {
         Value::Object(m) if m.contains_key("output") => {
-            let out = m.get("output").and_then(Value::as_str).unwrap_or("");
-            let line = first_line(out);
+            let said = |key| m.get(key).and_then(Value::as_str).unwrap_or("");
+            let line = first_line(match said("output") {
+                "" => said("note"),
+                out => out,
+            });
             if line.is_empty() {
                 "ok".to_string()
             } else {
@@ -704,6 +707,13 @@ mod tests {
                 &json!({ "output": "https://github.com/o/r/issues/42\n" })
             ),
             "https://github.com/o/r/issues/42"
+        );
+        assert_eq!(
+            summarize(
+                "github::pr::merge",
+                &json!({ "output": "", "note": "Pull request o/r#7 was already merged", "unchanged": true })
+            ),
+            "Pull request o/r#7 was already merged"
         );
         assert_eq!(
             summarize("github::pr::edit", &json!({ "output": "" })),

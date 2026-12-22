@@ -41,6 +41,45 @@ pub struct ValueResponse {
 pub struct TextResponse {
     /// gh's stdout, trimmed.
     pub output: String,
+    /// What gh warned about although it ended well, e.g. "Pull request
+    /// acme/shop#482 was already merged".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// True when this call changed nothing, since it was so already: `note`
+    /// says what. A comment sent with it is not on GitHub.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+
+impl TextResponse {
+    /// The answer of a command that ended well. gh also does when there was
+    /// nothing left for it to do, and says so with a warning alone.
+    fn of(out: &GhOutcome) -> Self {
+        let output = out.stdout.trim().to_string();
+        let warned: Vec<&str> = out
+            .stderr
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("! "))
+            .collect();
+        let unchanged = output.is_empty()
+            && warned
+                .iter()
+                .any(|l| l.contains(" is already ") || l.contains(" was already "));
+        Self {
+            output,
+            note: (!warned.is_empty()).then(|| warned.join("\n")),
+            unchanged,
+        }
+    }
+
+    /// Of a call whose answer is only what it printed.
+    fn printed(output: String) -> Self {
+        Self {
+            output,
+            note: None,
+            unchanged: false,
+        }
+    }
 }
 
 /// `github::pr::diff` response.
@@ -166,9 +205,7 @@ fn register_text<Req>(
                     // Even a failed one may have written something.
                     crate::reads::forget();
                     let out = expect_ok(id, out, OK)?;
-                    Ok::<_, Error>(TextResponse {
-                        output: out.stdout.trim().to_string(),
-                    })
+                    Ok::<_, Error>(TextResponse::of(&out))
                 })
                 .await
             }
@@ -267,7 +304,7 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                         let out = gh::run(&cfg, &args, None, None)
                             .await
                             .map_err(Error::from)?;
-                        expect_ok(pr::REVIEW_ID, out, OK).map(|out| out.stdout.trim().to_string())
+                        expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
                     } else {
                         let (args, stdin) = writes::review_with_comments(
                             &crate::reads::gh::Repo::parse(&req.repo)?,
@@ -277,10 +314,12 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                             req.commit_sha.as_deref(),
                             comments,
                         );
-                        writes::printed(&cfg, &args, stdin).await
+                        writes::printed(&cfg, &args, stdin)
+                            .await
+                            .map(TextResponse::printed)
                     };
                     crate::reads::forget();
-                    Ok::<_, Error>(TextResponse { output: output? })
+                    output
                 })
                 .await
             }
@@ -316,7 +355,7 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                         let cfg = cell.read().await.clone();
                         let output = writes::viewed(&cfg, &req).await;
                         crate::reads::forget();
-                        Ok::<_, Error>(TextResponse { output: output? })
+                        output.map(TextResponse::printed)
                     },
                 )
                 .await
@@ -782,4 +821,44 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ];
     all.extend(crate::reads::catalog());
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended_well(stdout: &str, stderr: &str) -> GhOutcome {
+        GhOutcome {
+            exit_code: Some(0),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            duration_ms: 1,
+            timed_out: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+
+    /// As gh 2.107 says them, with exit code 0.
+    #[test]
+    fn a_command_that_did_nothing_says_so() {
+        for said in [
+            "Pull request acme/shop#482 was already merged",
+            "Pull request acme/shop#482 is already queued to merge",
+            "Issue acme/shop#478 (Checkout) is already closed",
+            "Issue acme/shop#478 (Checkout) is already open",
+        ] {
+            let r = TextResponse::of(&ended_well("", &format!("! {said}\n")));
+            assert_eq!((r.note.as_deref(), r.unchanged), (Some(said), true));
+        }
+        // Warned, and done.
+        let queue = "The merge strategy for main is set by the merge queue";
+        let r = TextResponse::of(&ended_well("", &format!("! {queue}\n")));
+        assert_eq!((r.note.as_deref(), r.unchanged), (Some(queue), false));
+        let r = TextResponse::of(&ended_well("https://github.com/o/r/pull/9\n", ""));
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({ "output": "https://github.com/o/r/pull/9" })
+        );
+    }
 }

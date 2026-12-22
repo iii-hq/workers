@@ -99,6 +99,12 @@ pub struct MediaResponse {
     /// What its bytes are: image/png, image/jpeg, image/gif, image/webp,
     /// video/mp4, video/quicktime, video/webm or text/html.
     pub mime: String,
+    /// Of a picture, asked for from its first byte: how wide and how tall it
+    /// is, in pixels. Asked for with `length: 1`, it is little else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 /// A picture or a video in a Markdown text.
@@ -409,6 +415,58 @@ pub(crate) fn sniff(start: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Where a picture says its size: most of them in the first bytes, a photo
+/// after what its camera wrote.
+const HEAD: u64 = 64 * 1024;
+
+/// How wide and how tall a picture is, from how it begins.
+fn shape(start: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| {
+        Some(u32::from(u16::from_be_bytes(
+            start.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let le16 = |i: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            start.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let be32 = |i: usize| Some(u32::from_be_bytes(start.get(i..i + 4)?.try_into().ok()?));
+    let le24 = |i: usize| Some(le16(i)? | u32::from(*start.get(i + 2)?) << 16);
+    let (w, h) = match sniff(start)? {
+        "image/png" => (be32(16)?, be32(20)?),
+        "image/gif" => (le16(6)?, le16(8)?),
+        "image/webp" => match start.get(12..16)? {
+            b"VP8X" => (le24(24)? + 1, le24(27)? + 1),
+            b"VP8L" => {
+                let bits = u32::from_le_bytes(start.get(21..25)?.try_into().ok()?);
+                ((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1)
+            }
+            b"VP8 " => (le16(26)? & 0x3fff, le16(28)? & 0x3fff),
+            _ => return None,
+        },
+        "image/jpeg" => {
+            let mut i = 2;
+            loop {
+                if *start.get(i)? != 0xff {
+                    return None;
+                }
+                match *start.get(i + 1)? {
+                    // Padding, and markers that stand alone.
+                    0xff => i += 1,
+                    0x01 | 0xd0..=0xd8 => i += 2,
+                    0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                        break (be16(i + 7)?, be16(i + 5)?);
+                    }
+                    _ => i += 2 + be16(i + 2)?.max(2) as usize,
+                }
+            }
+        }
+        _ => return None,
+    };
+    (w > 0 && h > 0).then_some((w, h))
+}
+
 fn most(mime: &str) -> u64 {
     if mime.starts_with("image/") {
         PICTURE_BYTES
@@ -691,17 +749,29 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
     let disk = |e: std::io::Error| failure("storage_failure", format!("the media folder: {e}"));
     private_folder(want.folder).map_err(disk)?;
     let file = want.folder.join(name(want.login, &url, SystemTime::now()));
-    let answer = |bytes: Vec<u8>, size: u64, mime: &str| MediaResponse {
-        data: base64::engine::general_purpose::STANDARD.encode(bytes),
-        size,
-        mime: mime.to_string(),
+    // From the start, enough of it to know its shape.
+    let read_too = if want.offset == 0 {
+        want.length.max(HEAD)
+    } else {
+        want.length
+    };
+    let answer = |mut bytes: Vec<u8>, size: u64, mime: &str| {
+        let shape = (want.offset == 0).then(|| shape(&bytes)).flatten();
+        bytes.truncate(want.length as usize);
+        MediaResponse {
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            size,
+            mime: mime.to_string(),
+            width: shape.map(|s| s.0),
+            height: shape.map(|s| s.1),
+        }
     };
     let mut progress = {
         let mut fetches = FETCHES.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(going) = fetches.get(&file) {
             going.clone()
         } else if let (Some(mime), Ok((bytes, size))) =
-            (kept_mime(&file), read(&file, want.offset, want.length))
+            (kept_mime(&file), read(&file, want.offset, read_too))
         {
             // Read now: the last to leave.
             if let Ok(opened) = std::fs::File::options().write(true).open(&file) {
@@ -731,7 +801,7 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
             hear
         }
     };
-    let end = want.offset.saturating_add(want.length);
+    let end = want.offset.saturating_add(read_too);
     let there = progress.wait_for(|p| {
         p.end.is_some() || p.mime.is_some() && p.size.is_some_and(|size| p.written >= end.min(size))
     });
@@ -744,8 +814,8 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
         return Err(error.into());
     }
     // The fetch may finish, and move the file, between the two.
-    let (bytes, on_disk) = read(&part_of(&file), want.offset, want.length)
-        .or_else(|_| read(&file, want.offset, want.length))
+    let (bytes, on_disk) = read(&part_of(&file), want.offset, read_too)
+        .or_else(|_| read(&file, want.offset, read_too))
         .map_err(disk)?;
     let size = state.size.unwrap_or(on_disk);
     let mime = state.mime.unwrap_or("application/octet-stream");
@@ -837,6 +907,8 @@ pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaRespons
                 data: base64::engine::general_purpose::STANDARD.encode(&bytes[from..to]),
                 size: bytes.len() as u64,
                 mime: "text/html".into(),
+                width: None,
+                height: None,
             })
         }
         _ => Err(failure(
@@ -931,6 +1003,34 @@ mod tests {
             (b"\x89PN", None),
         ] {
             assert_eq!(sniff(bytes), wants, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_says_how_large_it_is() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\x92\0\0\x09\xe4\x08";
+        let gif = b"GIF89a\x40\x01\xf0\0rest";
+        let lossy = b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0\0\0\0\x9d\x01\x2a\x80\x02\xe0\x01";
+        let lossless = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f\x7f\xc2\x77\0";
+        let extended = b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0\x7f\x02\0\xdf\x01\0";
+        // What a camera wrote comes first, then the size, tall before wide.
+        let mut jpeg = b"\xff\xd8\xff\xe1\x01\x02".to_vec();
+        jpeg.extend([0; 256]);
+        jpeg.extend(b"\xff\xff\xc2\0\x11\x08\x02\x58\x03\x20\x03");
+        for (bytes, wants) in [
+            (&png[..], Some((1170, 2532))),
+            (gif, Some((320, 240))),
+            (lossy, Some((640, 480))),
+            (lossless, Some((640, 480))),
+            (extended, Some((640, 480))),
+            (&jpeg, Some((800, 600))),
+            (&jpeg[..40], None),
+            (&png[..20], None),
+            (b"\xff\xd8\xff\xe0\0\0\0\0\0\0", None),
+            (b"\0\0\0\x20ftypisom", None),
+            (b"<svg width=\"10\"", None),
+        ] {
+            assert_eq!(shape(bytes), wants, "{bytes:?}");
         }
     }
 
