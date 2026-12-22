@@ -975,11 +975,17 @@ describe('module assets (ade::ui::asset kind module)', () => {
     harness.stop()
   })
 
-  it('downloads and sets up the page on screen before the others (A16)', async () => {
+  it('gives the link to the page on screen first, then to all the others (A16)', async () => {
     const setUp: string[] = []
-    const importModule = vi.fn(async (url: string): Promise<UiModule> => {
+    const asked: string[] = []
+    const mine = deferred<UiModule>()
+    const importModule = vi.fn((url: string) => {
       const name = new URL(url).pathname.split('/')[3]
-      return { default: () => void setUp.push(name) }
+      asked.push(name)
+      const module = { default: () => void setUp.push(name) }
+      return name === 'c'
+        ? mine.promise.then(() => module)
+        : Promise.resolve(module)
     })
     vi.stubGlobal('window', { location: { hash: '#/worker/c/work' } })
     const harness = createHarness({ importModule })
@@ -991,8 +997,10 @@ describe('module assets (ade::ui::asset kind module)', () => {
         hash: '1',
       })),
     })
+    await settle()
+    expect(asked).toEqual(['c'])
+    mine.resolve({})
     await vi.waitFor(() => expect(setUp).toEqual(['c', 'a', 'b']))
-    expect(importModule.mock.calls[0][0]).toContain('/c/page.js')
     harness.stop()
     vi.unstubAllGlobals()
   })
