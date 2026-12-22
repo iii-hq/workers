@@ -10,12 +10,23 @@ use serde_json::{Value, json};
 
 use crate::cli::accounts::SessAccount;
 use crate::cli::bg::{self, Started};
-use crate::cli::config::{NS, PROVIDER};
+use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
 use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
+
+/// What a session is told about iii, in its system prompt: adapted from
+/// acp-client's note to its agents.
+const III_NOTE: &str = r#"[Note from iii, the workspace this conversation runs in. The person did not write this note.]
+The `iii` command line tool is on your PATH, and `III_URL` in your shell points it at this workspace's engine.
+- Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
+- Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
+- See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
+- Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
+Use these only when the person's request is about iii or needs one of its functions."#;
 
 const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
@@ -157,6 +168,53 @@ enum Plan {
     Run,
 }
 
+/// Whether `iii` is an executable file on `path`, a PATH. A relative entry is
+/// read from `cwd`, as the session's shell reads it.
+fn iii_on_path(path: &str, cwd: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path).any(|dir| {
+        cwd.join(dir)
+            .join("iii")
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// The PATH the worker gives `claude`.
+fn claude_path(config: &Config) -> String {
+    crate::cli::config::clean_env(config)
+        .into_iter()
+        .find_map(|(k, v)| (k == "PATH").then_some(v))
+        .unwrap_or_default()
+}
+
+/// `flags` with [`III_NOTE`] in the system prompt, for a session that has the
+/// engine's address. The person's own `--append-system-prompt` keeps its text
+/// and gets the note after it, so the flag is passed once; their
+/// `--append-system-prompt-file` stays alone.
+fn with_iii_note(mut flags: Vec<String>, engine_url: Option<&str>) -> Vec<String> {
+    const TEXT: &str = "--append-system-prompt";
+    const FILE: &str = "--append-system-prompt-file";
+    let is = |arg: &str, flag: &str| {
+        arg.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    };
+    if engine_url.is_none() || flags.iter().any(|f| is(f, FILE)) {
+        return flags;
+    }
+    match flags.iter().rposition(|f| is(f, TEXT)) {
+        Some(at) => {
+            // The text is the next argument, unless the flag holds it (`=`).
+            let at = if flags[at] == TEXT { at + 1 } else { at };
+            if let Some(text) = flags.get_mut(at) {
+                text.push_str(&format!("\n\n{III_NOTE}"));
+            }
+        }
+        None => flags.extend([TEXT.to_string(), III_NOTE.to_string()]),
+    }
+    flags
+}
+
 impl Worker {
     // -----------------------------------------------------------------------
     // The background session
@@ -181,7 +239,12 @@ impl Worker {
             flags.extend(["--effort".to_string(), effort.to_string()]);
         }
         flags.extend(permission);
-        flags
+        let mut engine_url = self.config.engine_url.as_deref();
+        if engine_url.is_some() && !iii_on_path(&claude_path(target), cwd) {
+            tracing::warn!(session = %id, "iii is not on Claude Code's PATH, so the session is not told how to call iii functions");
+            engine_url = None;
+        }
+        with_iii_note(flags, engine_url)
     }
 
     /// The attach client of a running session, attaching one when needed
@@ -3493,6 +3556,121 @@ impl Drop for ReadyWait {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::config::HarnessFile;
+
+    const URL: Option<&str> = Some("ws://127.0.0.1:49134");
+
+    fn noted(flags: &[&str], engine_url: Option<&str>) -> Vec<String> {
+        with_iii_note(flags.iter().map(|f| f.to_string()).collect(), engine_url)
+    }
+
+    #[test]
+    fn the_iii_note_is_added_to_the_system_prompt() {
+        assert_eq!(
+            noted(&["--verbose"], URL),
+            ["--verbose", "--append-system-prompt", III_NOTE]
+        );
+        assert_eq!(noted(&["--verbose"], None), ["--verbose"]);
+    }
+
+    // Prevents: the flag passed twice, which loses the person's text or the note.
+    #[test]
+    fn the_iii_note_follows_the_persons_own_system_prompt_text() {
+        assert_eq!(
+            noted(&["--append-system-prompt", "Be brief.", "--verbose"], URL),
+            [
+                "--append-system-prompt",
+                &format!("Be brief.\n\n{III_NOTE}"),
+                "--verbose"
+            ]
+        );
+        assert_eq!(
+            noted(&["--append-system-prompt=Be brief.", "--verbose"], URL),
+            [
+                &format!("--append-system-prompt=Be brief.\n\n{III_NOTE}"),
+                "--verbose"
+            ]
+        );
+        let own = ["--append-system-prompt", "Be brief."];
+        assert_eq!(noted(&own, None), own);
+    }
+
+    #[test]
+    fn the_iii_note_stays_out_beside_a_system_prompt_file() {
+        for own in [
+            &["--append-system-prompt-file", "/p.md"][..],
+            &["--append-system-prompt-file=/p.md"][..],
+        ] {
+            assert_eq!(noted(own, URL), own);
+        }
+    }
+
+    #[test]
+    fn iii_is_looked_up_on_the_path_as_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let path = format!("/nowhere:{}", bin.display());
+        assert!(!iii_on_path(&path, dir.path()));
+        let iii = bin.join("iii");
+        std::fs::write(&iii, "").unwrap();
+        std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!iii_on_path(&path, dir.path()));
+        std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(iii_on_path(&path, dir.path()));
+        assert!(iii_on_path("bin", dir.path()));
+    }
+
+    // `Worker::new` starts tasks on the runtime.
+    #[tokio::test]
+    async fn a_session_starts_with_the_iii_note_when_it_has_the_address_and_the_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str = "cli::turns::tests::a_session_starts_with_the_iii_note_when_it_has_the_address_and_the_tool";
+        const TOOL: &str = "III_NOTE_TEST_TOOL";
+        let root = tempfile::tempdir().unwrap();
+        // The PATH comes from the process: each case runs this test again in
+        // a child process with a PATH (and a HOME, for ~/.local/bin) of its own.
+        let Ok(tool) = std::env::var(TOOL) else {
+            let iii = root.path().join("iii");
+            std::fs::write(&iii, "").unwrap();
+            std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for (path, tool) in [
+                (root.path().to_path_buf(), "yes"),
+                (root.path().join("none"), "no"),
+            ] {
+                let out = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST])
+                    .env("PATH", path)
+                    .env("HOME", root.path())
+                    .env(TOOL, tool)
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&out.stdout);
+                // A wrong TEST would run nothing and still exit 0.
+                assert!(out.contains("1 passed"), "iii on the PATH: {tool}\n{out}");
+            }
+            return;
+        };
+        for engine_url in [None, URL] {
+            let mut config = Config::from_file(&HarnessFile::default()).unwrap().unwrap();
+            config.state_dir = root.path().join("state");
+            config.engine_url = engine_url.map(str::to_string);
+            let w = Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);
+            for delegated in [false, true] {
+                let id = format!("c-{delegated}");
+                let mut sess = crate::cli::sess::Sess::new(&id, "/w");
+                sess.delegated = delegated;
+                w.world().sessions.insert(id.clone(), sess);
+                let flags = w.launch_flags(&id, &w.config, root.path(), None, None, false);
+                assert_eq!(flags[0], "--settings");
+                assert_eq!(
+                    flags.iter().any(|f| f == III_NOTE),
+                    engine_url.is_some() && tool == "yes"
+                );
+            }
+        }
+    }
 
     // Prevents: a retry that types "continue" after a turn failed before
     // Claude Code got the person's message (no proxy for a pinned account,

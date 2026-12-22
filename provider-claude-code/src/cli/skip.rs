@@ -660,6 +660,7 @@ mod tests {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         }
     }
 
@@ -1039,6 +1040,7 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         let w =
             crate::cli::worker::Worker::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9"), config);

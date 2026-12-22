@@ -1363,6 +1363,7 @@ case "$1" in agents) cat "$OUT/rows" ;; rm) echo "removed $2" ;; esac"#,
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         (dir, config)
     }
