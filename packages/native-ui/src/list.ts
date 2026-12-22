@@ -8,7 +8,7 @@
 
 import { createRenderEffect, createSignal, type JSX, onCleanup, untrack } from 'solid-js'
 import { applyProps, applySlots } from './components'
-import { ENUMS, type EnumName, OP, type ValueKind } from './generated/catalog'
+import { ENUMS, type EnumName, OP, type Tone, type ValueKind } from './generated/catalog'
 import { EVENTS } from './generated/events'
 import * as LIMITS from './generated/limits'
 import type { DataGridBaseProps, ListBaseProps } from './generated/props'
@@ -341,11 +341,18 @@ export interface GridColumn<T extends object = any> {
   summary?: GridSummary
   /**
    * The row's cell, from the row alone (no signals: it runs again only for
-   * the rows that change); missing = the field named `id`. Declare it once,
-   * outside the component: a new function makes the grid go over every row
-   * again.
+   * the rows that change); missing = the field named `id`. Declare the
+   * columns once, outside the component: a new array makes the grid go over
+   * every row again.
    */
   value?: (row: T) => JsonValue | undefined
+  /**
+   * Catalogue 6: the cell's colour in this row, from the row alone as
+   * `value` is; null = its usual ink. For a tone that depends on more (the
+   * time, a limit the person sets) give a new array of columns when that
+   * changes. Never the colour alone: the cell's words say what is wrong.
+   */
+  tone?: (row: T) => Tone | null | undefined
 }
 
 export interface DataGridProps<T extends object> extends DataGridBaseProps {
@@ -356,6 +363,14 @@ export interface DataGridProps<T extends object> extends DataGridBaseProps {
 }
 
 type Cell = string | number | boolean | null
+
+/** A row as the host reads it. */
+interface GridRow {
+  key: unknown
+  cells: Cell[]
+  /** Only when a cell has one. */
+  tones?: (Tone | null)[]
+}
 
 /** A row's value as a cell: a scalar, a list's length, an object's keys in one line. */
 function cellOf(value: unknown): Cell {
@@ -388,27 +403,33 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
   applyProps(node, props as unknown as Record<string, unknown>, GRID_OWN)
 
   let columns: readonly GridColumn<T>[] = []
-  const project = (from: readonly GridColumn<T>[]) => (item: unknown) => ({
-    key: (item as Record<string, unknown>)[source.keyField],
-    cells: from.map((c) => cellOf(c.value ? c.value(item as T) : (item as Record<string, unknown>)[c.id])),
-  })
+  /** The rows as they went out: a column's function may see more than the row, so running it again can't tell them. */
+  const sent = new WeakMap<object, GridRow>()
+  const project = (item: unknown): GridRow => {
+    const row: GridRow = {
+      key: (item as Record<string, unknown>)[source.keyField],
+      cells: columns.map((c) => cellOf(c.value ? c.value(item as T) : (item as Record<string, unknown>)[c.id])),
+    }
+    const tones = columns.map((c) => c.tone?.(item as T) ?? null)
+    if (tones.some(Boolean)) row.tones = tones
+    sent.set(item as object, row)
+    return row
+  }
   createRenderEffect(() => {
     const given = props.columns
     const next = (Array.isArray(given) ? given : []) as readonly GridColumn<T>[]
     if (next.length > LIMITS.maxGridColumns) warnOnce(`a DataGrid has more than ${LIMITS.maxGridColumns} columns`)
-    const before = columns
     columns = next.slice(0, LIMITS.maxGridColumns)
     setNamedProp(
       node,
       'columns',
-      columns.map(({ value: _, ...shown }) => shown),
+      columns.map(({ value: _, tone: __, ...shown }) => shown),
     )
-    const same =
-      before.length === columns.length && before.every((c, i) => c.id === columns[i].id && c.value === columns[i].value)
-    if (same || !node.live) return
+    if (!node.live) return
     untrack(() => {
       const items = source[RAW]()
-      const splices = diffItems(items.map(project(before)), items.map(project(columns)), (row) => row.key)
+      const had = items.map((item) => sent.get(item) as GridRow)
+      const splices = diffItems(had, items.map(project), (row) => row.key)
       for (const [start, del, added] of splices) push([OP.listSplice, node.id, start, del, added])
     })
   })
@@ -417,7 +438,7 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
     snapshot: source[RAW],
     get: (key) => source.get(key),
     detach: () => source[VIEWS].delete(node),
-    wire: (items) => untrack(() => items.map(project(columns))),
+    wire: (items) => untrack(() => items.map(project)),
   }
   node.onLive = () => {
     const items = source[RAW]()

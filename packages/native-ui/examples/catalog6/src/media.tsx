@@ -69,6 +69,27 @@ export function ImagePage() {
       <Section title="A PART WITH NO HEIGHT: AS TALL AS THE PART ASKS">
         <Image testTag="im-region-free" file={file('delivery.jpg', 'delivery-1')} region={[0.02, 0.45, 0.45, 0.15]} />
       </Section>
+      <Section title="A PHONE’S SCREEN IN A SMALL FRAME: ITS MIDDLE, ITS TOP">
+        <Row gap={12}>
+          <Image
+            testTag="im-cover"
+            file={file('cart-after.png', 'after-1')}
+            fit="cover"
+            width={140}
+            height={100}
+            radius={8}
+          />
+          <Image
+            testTag="im-top"
+            file={file('cart-after.png', 'after-1')}
+            fit="cover"
+            anchor="top"
+            width={140}
+            height={100}
+            radius={8}
+          />
+        </Row>
+      </Section>
       <Section title="PRESSED, WITH BARS AT ITS SIDES">
         <Image
           testTag="im-press"
