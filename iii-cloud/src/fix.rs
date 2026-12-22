@@ -411,9 +411,7 @@ async fn join(
         return Ok(Joined::None);
     }
     // It waits for the person's answer: this would read as one.
-    if h.agent.state == AgentPhase::WaitingForYou
-        && h.agent.question_source == Some(QuestionSource::Agent)
-    {
+    if h.agent.owed() {
         return answer(&h.id, true);
     }
     if same && (busy || ready) {
@@ -488,7 +486,7 @@ pub(crate) async fn start_next(ctx: &Arc<Ctx>, id: &str) {
         let h = s.handoffs.iter().find(|h| h.id == id)?;
         let over = match h.agent.state {
             AgentPhase::Starting | AgentPhase::Working | AgentPhase::Waiting => false,
-            AgentPhase::WaitingForYou => h.agent.question_source != Some(QuestionSource::Agent),
+            AgentPhase::WaitingForYou => !h.agent.owed(),
             AgentPhase::Stalled | AgentPhase::Done | AgentPhase::Stopped => true,
         };
         h.next.clone().filter(|n| over && n.why.is_none())
@@ -1180,9 +1178,7 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         _ if study.is_some_and(|s| s.risk.is_some()) => (FixState::Asking, None),
         AgentPhase::Starting => (FixState::Starting, None),
         AgentPhase::Working | AgentPhase::Waiting => (FixState::Working, None),
-        AgentPhase::WaitingForYou if agent.question_source == Some(QuestionSource::Agent) => {
-            (FixState::Asking, None)
-        }
+        AgentPhase::WaitingForYou if agent.owed() => (FixState::Asking, None),
         AgentPhase::WaitingForYou if agent.question.as_deref() == Some(NO_RUN_TEXT) => {
             (FixState::Failed, Some("not_run_here"))
         }

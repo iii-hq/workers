@@ -1167,6 +1167,10 @@ pub struct AgentState {
     /// worker made from the check's open problems. Absent when there is no question.
     #[serde(default)]
     pub question_source: Option<QuestionSource>,
+    /// The call that waits for the person's OK, of the agent or of one of its sub-agents: the oldest,
+    /// when there are more. Then `state` is `waiting_for_you` and `question_source` is `approval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<AgentApproval>,
     /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
     #[serde(default)]
     pub problem_ids: Vec<String>,
@@ -1204,11 +1208,38 @@ pub struct AgentState {
     pub context: Option<ChatContext>,
 }
 
+impl AgentState {
+    /// The person owes the agent an answer: a question it asked, or the OK of a call. Nothing is
+    /// sent to it meanwhile, and it takes as long as it takes.
+    pub fn owed(&self) -> bool {
+        self.state == AgentPhase::WaitingForYou
+            && matches!(
+                self.question_source,
+                Some(QuestionSource::Agent | QuestionSource::Approval)
+            )
+    }
+}
+
+/// A held call, as `approval::resolve` asks for it. What it does is not here: any agent of this
+/// machine may read this state, and only the person may read that (`approval::get-pending`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentApproval {
+    /// The chat that made the call: the agent's, or its sub-agent's.
+    pub session_id: String,
+    pub function_call_id: String,
+    /// Since when it waits (epoch ms): the answer is for the hold that was read.
+    pub pending_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuestionSource {
     /// An ask the agent made in its session.
     Agent,
+    /// A call that waits for the person's OK (`approval`).
+    Approval,
     /// The worker's own words about what the check leaves open.
     Check,
 }

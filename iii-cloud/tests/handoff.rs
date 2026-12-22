@@ -25,6 +25,8 @@ fn obs(status: &str, question: Option<&str>, last: Option<i64>, assistant: bool)
         has_assistant: assistant,
         last_activity_ms: last,
         question: question.map(str::to_owned),
+        held: false,
+        at_work_since_ms: 0,
     }
 }
 
@@ -59,6 +61,29 @@ fn the_phase_follows_the_session_the_question_and_the_quiet() {
         ),
         AgentPhase::WaitingForYou,
         "a question beats the quiet"
+    );
+    let held = Observed {
+        held: true,
+        ..obs("working", None, Some(now - 86_400_000), true)
+    };
+    assert_eq!(
+        derive_phase(&held, now, stall, true),
+        AgentPhase::WaitingForYou,
+        "a call that waits for the person's OK waits as long as it takes"
+    );
+    let back = |since: i64| Observed {
+        at_work_since_ms: since,
+        ..obs("working", None, Some(now - 86_400_000), true)
+    };
+    assert_eq!(
+        derive_phase(&back(now - 1_000), now, stall, true),
+        AgentPhase::Working,
+        "the time the person took is not the agent's quiet"
+    );
+    assert_eq!(
+        derive_phase(&back(now - 181_000), now, stall, true),
+        AgentPhase::Stalled,
+        "its own is"
     );
     assert_eq!(
         derive_phase(&obs("idle", None, Some(now), true), now, stall, true),
@@ -540,6 +565,97 @@ async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
         a.state == AgentPhase::Working
     })
     .await;
+}
+
+/// What `harness::needs-you::list` says of a call held for the person since `since`.
+fn held_item(session: &str, call: &str, since: i64) -> Value {
+    json!({
+        "id": format!("ny_a_6_{session}.{call}"), "revision": 1, "kind": "approval",
+        "session_id": session, "root_session_id": "s-ours",
+        "ref": {"function_call_id": call, "function_id": "shell::exec"},
+        "since_ms": since, "harness": "iii", "risk": "normal",
+        "summary": "Approve a call", "words": BODY,
+    })
+}
+
+fn waits_for(fake: &Fake, items: &Arc<Mutex<Vec<Value>>>) {
+    let items = items.clone();
+    fake.on("harness::needs-you::list", move |request| {
+        assert_eq!(request["root_session_id"], "s-ours");
+        Ok(json!({"items": items.lock().unwrap().clone(), "revision": 1}))
+    });
+}
+
+#[tokio::test]
+async fn a_call_that_waits_for_the_persons_ok_is_never_a_stall() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    let items = Arc::new(Mutex::new(vec![]));
+    waits_for(&h.fake, &items);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+
+    // Held an hour ago, twice: a sub-agent's call is the oldest. Nothing was said since.
+    let since = NOW_FN() - 3_600_000;
+    *w.last_ms.lock().unwrap() = since;
+    *items.lock().unwrap() = vec![
+        held_item("s-ours", "c2", since + 5),
+        json!({"kind": "ask", "session_id": "s-ours", "since_ms": 1, "ref": {"question_id": "q"}}),
+        held_item("s-child", "c1", since),
+    ];
+    let a = until(&h, "waiting for the OK", |a| a.approval.is_some()).await;
+    let waits = |a: &AgentState| {
+        assert_eq!(a.state, AgentPhase::WaitingForYou);
+        assert_eq!(a.question_source, Some(QuestionSource::Approval));
+        assert_eq!(
+            a.approval,
+            Some(AgentApproval {
+                session_id: "s-child".into(),
+                function_call_id: "c1".into(),
+                pending_at: since,
+                function_id: Some("shell::exec".into()),
+            })
+        );
+        // Any agent of the machine reads this: what the call does is not here.
+        assert!(!serde_json::to_string(a).unwrap().contains(BODY));
+    };
+    waits(&a);
+    // Longer than the quiet that stalls an agent at work (1.8 s here), and after a restart.
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waits(&h.ctx.store.read(|s| s.handoffs[0].agent.clone()));
+    }
+    waits(
+        &iii_cloud::handoff::poll_now(&h.ctx, &created.id)
+            .await
+            .unwrap(),
+    );
+    // Asking for the same again answers that it waits, and says nothing to the agent.
+    h.fake.on("harness::send", |_| panic!("nothing is sent"));
+    assert!(create(&h.ctx, ready_req()).await.unwrap().asks);
+
+    // The person answers: it goes on, and the hour they took is not its quiet...
+    items.lock().unwrap().clear();
+    let a = until(&h, "working after the OK", |a| a.approval.is_none()).await;
+    assert_eq!((a.state, a.question_source), (AgentPhase::Working, None));
+    // ...which counts from here.
+    until(&h, "stalled", |a| a.state == AgentPhase::Stalled).await;
+}
+
+/// The person answered, and the worker started again before the agent said anything.
+#[tokio::test]
+async fn an_agent_seen_again_after_a_restart_is_not_stalled_at_once() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    *w.last_ms.lock().unwrap() = NOW_FN() - 3_600_000;
+    let restarted = iii_cloud::handoff::poll_now(&h.ctx, &created.id)
+        .await
+        .unwrap();
+    assert_eq!(restarted.state, AgentPhase::Working);
 }
 
 #[tokio::test]

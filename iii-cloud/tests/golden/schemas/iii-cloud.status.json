@@ -21,6 +21,35 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "AgentApproval": {
+        "description": "A held call, as `approval::resolve` asks for it. What it does is not here: any agent of this machine may read this state, and only the person may read that (`approval::get-pending`).",
+        "properties": {
+          "function_call_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending_at": {
+            "description": "Since when it waits (epoch ms): the answer is for the hold that was read.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "The chat that made the call: the agent's, or its sub-agent's.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_call_id",
+          "pending_at",
+          "session_id"
+        ],
+        "type": "object"
+      },
       "AgentPhase": {
         "oneOf": [
           {
@@ -46,6 +75,17 @@
       "AgentState": {
         "description": "What the agent is doing for a hand-off, as the worker sees it. Descriptions only: no message body, call input or result is ever copied here.",
         "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AgentApproval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The call that waits for the person's OK, of the agent or of one of its sub-agents: the oldest, when there are more. Then `state` is `waiting_for_you` and `question_source` is `approval`."
+          },
           "chat_unsupported": {
             "description": "This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.",
             "type": "boolean"
@@ -2392,6 +2432,13 @@
             "description": "An ask the agent made in its session.",
             "enum": [
               "agent"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A call that waits for the person's OK (`approval`).",
+            "enum": [
+              "approval"
             ],
             "type": "string"
           },

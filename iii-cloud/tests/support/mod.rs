@@ -164,6 +164,10 @@ impl Platform for Fake {
             let f = self.fns.lock().unwrap().get(function).cloned();
             match f {
                 Some(f) => f(payload),
+                // Nothing waits for the person, unless a test says so.
+                None if function == "harness::needs-you::list" => {
+                    Ok(serde_json::json!({ "items": [] }))
+                }
                 None => Err(iii_cloud::error::CloudError::new(
                     "ENGINE_CALL_FAILED",
                     format!("{function} is not registered"),

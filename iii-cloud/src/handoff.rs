@@ -51,18 +51,24 @@ pub struct Observed {
     pub has_assistant: bool,
     pub last_activity_ms: Option<i64>,
     pub question: Option<String>,
+    /// A call waits for the person's OK.
+    pub held: bool,
+    /// Since when the agent was seen at work: a quiet from before (the person took their time, the
+    /// machine was off) is not the agent's.
+    pub at_work_since_ms: i64,
 }
 
 /// The phase of the agent's work. `seen_working` remembers that the session
 /// began a turn, so an idle session that has not started yet is not "done".
+/// Waiting for the person is never quiet, however long it takes.
 pub fn derive_phase(obs: &Observed, now_ms: i64, stall_ms: i64, seen_working: bool) -> AgentPhase {
-    if obs.question.is_some() {
+    if obs.question.is_some() || obs.held {
         return AgentPhase::WaitingForYou;
     }
     if obs.status == "working" {
         let quiet = obs
             .last_activity_ms
-            .is_some_and(|at| now_ms - at > stall_ms);
+            .is_some_and(|at| now_ms - at.max(obs.at_work_since_ms) > stall_ms);
         return if quiet {
             AgentPhase::Stalled
         } else {
@@ -482,9 +488,7 @@ async fn join_active(
             h.person_check_sent = None;
         }
     });
-    let asks = active.agent.session_id.is_some()
-        && active.agent.state == AgentPhase::WaitingForYou
-        && active.agent.question_source == Some(QuestionSource::Agent);
+    let asks = active.agent.session_id.is_some() && active.agent.owed();
     let delivered = match &active.agent.session_id {
         // A real ask of the agent's is open: the page's text would read as its answer.
         Some(_) if asks => false,
@@ -713,8 +717,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                     && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
                     && h.agent.session_id.is_some()
-                    && h.agent.state == AgentPhase::WaitingForYou
-                    && h.agent.question_source == Some(QuestionSource::Agent)
+                    && h.agent.owed()
             })
             .cloned()
     });
@@ -731,9 +734,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if let Some(h) = same {
         // A real ask of the agent's is open: deliver nothing (the page's own sentence would read as
         // the answer to it).
-        let asks = h.agent.session_id.is_some()
-            && h.agent.state == AgentPhase::WaitingForYou
-            && h.agent.question_source == Some(QuestionSource::Agent);
+        let asks = h.agent.session_id.is_some() && h.agent.owed();
         if asks {
             return Ok(HandoffResponse {
                 id: h.id,
@@ -845,8 +846,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .iter()
             .find(|h| h.environment_id == handoff.environment_id)
             .and_then(|h| {
-                let asks = h.agent.state == AgentPhase::WaitingForYou
-                    && h.agent.question_source == Some(QuestionSource::Agent);
+                let asks = h.agent.owed() && h.agent.approval.is_none();
                 h.agent.session_id.clone().map(|s| (s, asks))
             })
     });
@@ -934,6 +934,7 @@ pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind)
             note: None,
             waiting_for: None,
             question_source: None,
+            approval: None,
             problem_ids: vec![],
             draft: false,
             unreachable: false,
@@ -1927,6 +1928,8 @@ struct Local {
     /// Reads of the agent's chat that failed in a row.
     failed_reads: u32,
     seen_working: bool,
+    /// Since when it has been at work with nothing owed by the person; unset until it is seen so.
+    at_work_since_ms: Option<i64>,
     /// The fast check of this idle stretch has run (reset when the session works again).
     idle_checked: bool,
     /// Stalled on a fast check that kept failing: the next try waits until then.
@@ -2362,6 +2365,21 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             .clone()
             .filter(|_| handoff.agent.question_source == Some(QuestionSource::Agent)),
     };
+    // A call of its own, or of a sub-agent's, that waits for the person's OK.
+    let approval = match held_call(ctx, &session).await {
+        Ok(held) => held,
+        Err(()) => return unread(ctx, id, local),
+    };
+    obs.held = approval.is_some();
+    if obs.status != "working" || obs.held || obs.question.is_some() {
+        local.at_work_since_ms = None;
+    } else {
+        // One already found quiet stays so for the next follower.
+        let quiet = handoff.agent.state == AgentPhase::Stalled;
+        obs.at_work_since_ms = *local
+            .at_work_since_ms
+            .get_or_insert_with(|| if quiet { 0 } else { now_ms() });
+    }
     local.seen_working |= obs.status == "working";
     obs.has_assistant |= local.steps > 0;
     let phase = derive_phase(
@@ -2439,6 +2457,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 h.agent.waiting_for = None;
                 h.agent.question = text.map(|q| crate::run::redact(&q, &secrets));
                 h.agent.question_source = source;
+                h.agent.approval = None;
                 if state == AgentPhase::Stopped {
                     h.agent.working_on.clear();
                     h.agent.note = None;
@@ -2637,6 +2656,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                                     h.agent.question = Some(message);
                                     // The worker's own words about a check that keeps failing.
                                     h.agent.question_source = Some(QuestionSource::Check);
+                                    h.agent.approval = None;
                                     Some(h.agent.clone())
                                 });
                                 if let Some(a) = stalled
@@ -2754,6 +2774,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         }
     });
     agent.question = question.map(|q| crate::run::redact(&q, &secrets));
+    // A question of its own is answered first: it is what the page shows.
+    if approval.is_some() && obs.question.is_none() {
+        agent.question_source = Some(QuestionSource::Approval);
+    }
+    agent.approval = approval;
     agent.last_activity_at = obs.last_activity_ms.map(rfc3339);
     agent.waiting_for = waiting_for;
     // Store, and tell whoever listens when something that matters changed.
@@ -2791,6 +2816,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         before.steps,
         &before.current,
         &before.question,
+        &before.approval,
         &before.waiting_for,
         before.unreachable,
         before.chat_unsupported,
@@ -2800,6 +2826,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         agent.steps,
         &agent.current,
         &agent.question,
+        &agent.approval,
         &agent.waiting_for,
         agent.unreachable,
         agent.chat_unsupported,
@@ -2832,6 +2859,38 @@ const CONFIRM_TEXT: &str =
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
 pub(crate) const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
+
+/// The oldest call that waits for the person's OK in the session's tree. A harness that keeps no
+/// such list has none to say.
+async fn held_call(ctx: &Ctx, session: &str) -> Result<Option<AgentApproval>, ()> {
+    let list = match ctx
+        .plat
+        .call(
+            "harness::needs-you::list",
+            json!({ "root_session_id": session }),
+        )
+        .await
+    {
+        Ok(list) => list,
+        Err(e) if function_missing(&e) => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let held = |item: &Value| {
+        Some(AgentApproval {
+            session_id: item["session_id"].as_str()?.to_owned(),
+            function_call_id: item["ref"]["function_call_id"].as_str()?.to_owned(),
+            pending_at: item["since_ms"].as_i64()?,
+            function_id: item["ref"]["function_id"].as_str().map(str::to_owned),
+        })
+    };
+    Ok(list["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == "approval")
+        .filter_map(held)
+        .min_by_key(|held| held.pending_at))
+}
 
 /// What the session's active observer waits for, from `harness::observers::list`.
 /// `Ok(None)` when it has none; `Err` when the list fails (nothing is known).
@@ -3025,7 +3084,7 @@ pub(crate) async fn hand_off_alive(ctx: &Ctx, h: &Handoff) -> bool {
 async fn send_on(ctx: &Ctx, h: &Handoff) -> bool {
     let idle = match h.agent.state {
         AgentPhase::Waiting | AgentPhase::Done | AgentPhase::Stalled => true,
-        AgentPhase::WaitingForYou => h.agent.question_source != Some(QuestionSource::Agent),
+        AgentPhase::WaitingForYou => !h.agent.owed(),
         _ => false,
     };
     let Some(session) = h.agent.session_id.clone().filter(|_| idle) else {

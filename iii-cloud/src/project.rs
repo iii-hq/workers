@@ -1133,10 +1133,11 @@ pub async fn follow_checkout(ctx: &Arc<Ctx>, expected_environment_id: Option<&st
         let busy = s.handoffs.iter().any(|h| {
             h.environment_id == env.id
                 && h.agent.session_id.is_some()
-                && matches!(
-                    h.agent.state,
-                    AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
-                )
+                && (h.agent.approval.is_some()
+                    || matches!(
+                        h.agent.state,
+                        AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
+                    ))
         });
         if busy {
             return (environment_id, None);
@@ -2291,12 +2292,14 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.handoffs
             .iter()
             .filter(|h| envs.contains(&h.environment_id) && h.agent.session_id.is_some())
-            // Still running or about to (it is observing): one waiting for the person has nothing to stop.
+            // Still running or about to (it is observing): one waiting for the person has nothing
+            // to stop, but a call that waits for their OK is in the middle of a turn.
             .filter(|h| {
-                !matches!(
-                    h.agent.state,
-                    AgentPhase::WaitingForYou | AgentPhase::Done | AgentPhase::Stopped
-                )
+                h.agent.approval.is_some()
+                    || !matches!(
+                        h.agent.state,
+                        AgentPhase::WaitingForYou | AgentPhase::Done | AgentPhase::Stopped
+                    )
             })
             .map(|h| h.id.clone())
             .collect()
