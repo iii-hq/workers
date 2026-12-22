@@ -135,8 +135,15 @@ one, or opens it in a new tab when the embed would bring a script along. An
 `iframe` element with HTML of its own never runs. The scene keeps all of
 them as they were written. A page copied from the web pastes as its text.
 From a scene's `appState` the board takes its grid and its background; what
-is open or selected in the editor is the person's. The editor's own fonts
-come from unpkg.com.
+is open or selected in the editor is the person's.
+
+The whiteboard's fonts are in the worker, and the ADE hands them out at
+`/ui-files/canvas/…`, so a board looks the same on a machine without internet.
+They are the ones the editor comes with: Excalifont, Virgil, Nunito, Lilita
+One, Cascadia Code and Assistant (SIL Open Font License 1.1) and Comic Shanns
+(MIT). The editor's Chinese font is 12 MB and stays out: Chinese, Japanese and
+Korean text on a board is in the system's font, on the screen and in an
+export.
 
 ## Configuration
 

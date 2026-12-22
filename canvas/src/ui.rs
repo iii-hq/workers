@@ -18,6 +18,10 @@
 //! default-export a no-op setup and carry their real payload as named exports
 //! (see `ui/mermaid-entry.ts` / `ui/freeform-entry.ts`).
 //!
+//! The whiteboard's fonts are binary, which an asset can't be: they are plain
+//! files, `ui/dist/files`, that `canvas::ui-file` hands to the ADE for its
+//! `GET /ui-files/canvas/…` route.
+//!
 //! The registration machinery (content function `canvas::ui-content`, one
 //! `ade::ui::asset` observer per asset, the `III_CANVAS_UI_WATCH`
 //! hot-reload watcher) lives in the shared `iii-console-ui` crate; this module only names
@@ -30,19 +34,53 @@
 
 use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use iii_console_ui::ConsoleUi;
-use iii_sdk::IIIClient;
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use include_dir::{Dir, include_dir};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 pub const PAGE_PATH: &str = "canvas/page.js";
 pub const STYLES_PATH: &str = "canvas/styles.css";
 pub const MERMAID_PATH: &str = "canvas/mermaid.js";
 pub const FREEFORM_PATH: &str = "canvas/freeform.js";
+pub const UI_FILE_FN_ID: &str = "canvas::ui-file";
 
 /// Built by `build.rs` (esbuild over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 const MERMAID_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/mermaid.js"));
 const FREEFORM_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/freeform.js"));
+/// `excalidraw-<version>/fonts/<family>/<name>.woff2`.
+static FILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui/dist/files");
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UiFileInput {
+    /// The file's path under `/ui-files/canvas/`.
+    pub path: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UiFileOutput {
+    pub content_base64: String,
+    pub content_type: String,
+    /// `immutable`: the version is in the path.
+    pub cache: String,
+}
+
+fn ui_file(path: &str) -> Result<UiFileOutput, Error> {
+    let file = FILES
+        .get_file(path)
+        .ok_or_else(|| Error::Handler(format!("no such file: {path}")))?;
+    Ok(UiFileOutput {
+        content_base64: STANDARD.encode(file.contents()),
+        content_type: "font/woff2".to_string(),
+        cache: "immutable".to_string(),
+    })
+}
 
 fn console_ui() -> ConsoleUi {
     ConsoleUi::new("canvas")
@@ -55,6 +93,11 @@ fn console_ui() -> ConsoleUi {
 /// Register the canvas worker's console UI. Call after the functions it
 /// drives.
 pub fn register(iii: &Arc<IIIClient>) {
+    iii.register_function(
+        UI_FILE_FN_ID,
+        RegisterFunction::new_async(|input: UiFileInput| async move { ui_file(&input.path) })
+            .description("Internal: serves a whiteboard font to the console's /ui-files route."),
+    );
     console_ui().register(iii);
 }
 
@@ -100,6 +143,24 @@ mod tests {
                 "built {path} must default-export a no-op setup for the console loader"
             );
         }
+    }
+
+    /// A font the whiteboard names and the worker doesn't carry would be the
+    /// system's, with nobody told.
+    #[test]
+    fn every_font_the_whiteboard_names_is_served() {
+        let version = FILES.dirs().next().expect("one version").path().display();
+        let mut fonts = 0;
+        for (end, _) in FREEFORM_JS.match_indices(".woff2\"") {
+            let (_, name) = FREEFORM_JS[..end].rsplit_once("fonts/").unwrap();
+            let file = ui_file(&format!("{version}/fonts/{name}.woff2")).unwrap();
+            let bytes = STANDARD.decode(file.content_base64).unwrap();
+            assert!(bytes.starts_with(b"wOF2"), "{name} is not a font");
+            fonts += 1;
+        }
+        assert!(fonts > 20, "only {fonts} fonts");
+        assert!(ui_file("excalidraw-0/fonts/Virgil/Virgil-Regular.woff2").is_err());
+        assert!(ui_file("../src/ui.rs").is_err());
     }
 
     /// The ADE worker rejects any asset over 8 MiB; the vendor bundles are the
