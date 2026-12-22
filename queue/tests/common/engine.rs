@@ -11,8 +11,9 @@
 //! One engine connection per test binary process via `OnceCell` — the
 //! WebSocket handshake dwarfs per-test overhead.
 //!
-//! Point the tests at an engine with `III_ENGINE_WS_URL` (default
-//! `ws://127.0.0.1:49134`).
+//! Point the tests at an engine with `III_ENGINE_WS_URL`. There is no default:
+//! the usual port is where somebody's own engine runs, and a test must not
+//! register functions and call them there because a variable was forgotten.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,12 +23,13 @@ use iii_sdk::{CallRequest, IIIClient, InitOptions, register_worker};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
-const DEFAULT_WS_URL: &str = "ws://127.0.0.1:49134";
-
 static ENGINE: OnceCell<Option<Arc<IIIClient>>> = OnceCell::const_new();
 
-pub fn ws_url() -> String {
-    std::env::var("III_ENGINE_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.to_string())
+/// The engine of these tests; `None` when nobody said which.
+pub fn ws_url() -> Option<String> {
+    std::env::var("III_ENGINE_WS_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
 }
 
 /// Turn a failed connection attempt into either a panic (when
@@ -39,24 +41,20 @@ fn require_or_skip(connected: Option<Arc<IIIClient>>) -> Option<Arc<IIIClient>> 
         return connected;
     }
 
+    let why = match ws_url() {
+        Some(url) => format!("no iii engine reachable at {url}"),
+        None => "III_ENGINE_WS_URL is not set, so there is no engine to test with".to_string(),
+    };
     if std::env::var("III_E2E_REQUIRE").is_ok() {
-        panic!(
-            "e2e requires a running iii engine at {} — start `iii` or set \
-             III_ENGINE_WS_URL to point at one",
-            ws_url()
-        );
+        panic!("e2e requires a running iii engine: {why}");
     }
 
-    eprintln!(
-        "[skip] no iii engine reachable at {} — skipping e2e test (set III_E2E_REQUIRE=1 to \
-         fail instead)",
-        ws_url()
-    );
+    eprintln!("[skip] {why} — skipping e2e test (set III_E2E_REQUIRE=1 to fail instead)");
     None
 }
 
 async fn try_connect_raw_with_options(options: InitOptions) -> Option<Arc<IIIClient>> {
-    let url = ws_url();
+    let url = ws_url()?;
     let iii = Arc::new(register_worker(&url, options));
 
     for _ in 0..20 {

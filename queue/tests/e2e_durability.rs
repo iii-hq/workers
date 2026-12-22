@@ -399,7 +399,7 @@ async fn held_delivery_runs_once_its_target_worker_registers() {
     // The target's worker registers its function before announcing itself,
     // so the engine's worker announcement already sees it.
     let target = Arc::new(iii_sdk::register_worker(
-        &engine::ws_url(),
+        &engine::ws_url().expect("this test has an engine"),
         worker_options("target"),
     ));
     let fires = Arc::new(AtomicUsize::new(0));
