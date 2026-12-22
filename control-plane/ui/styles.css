@@ -1150,7 +1150,7 @@
 [data-iii-ui='control-plane'] .cp-grp-who svg { display: inline-block; margin-right: 3px; vertical-align: -3px; color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-grp-i { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius-md); background: var(--color-surface); }
 [data-iii-ui='control-plane'] .cp-grp.is-stop .cp-grp-i { background: var(--color-alert-muted); color: var(--color-alert); }
-[data-iii-ui='control-plane'] .cp-grp.is-aff .cp-grp-i { background: var(--color-warn-muted); color: var(--color-warn); }
+[data-iii-ui='control-plane'] .cp-grp.is-aff .cp-grp-i, [data-iii-ui='control-plane'] .cp-grp li.is-failed .cp-grp-i { background: var(--color-warn-muted); color: var(--color-warn); }
 
 /* the Schedules lens: one row per schedule, its day as a lane */
 [data-iii-ui='control-plane'] .cp-sc { padding: 4px 8px 8px; }

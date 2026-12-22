@@ -6,8 +6,8 @@
 
 import { nameIn, rowKindIn, rowKindOf, type RowKind } from './model-work'
 import { isOutside } from './model-outside'
-import { leftOf, managedByIii, type PreviewState, whyWords } from './model'
-import type { ActivitySummary, Preview, PreviewItem, PreviewRequest } from './types'
+import { failedResults, leftOf, managedByIii, type PreviewState, whyWords } from './model'
+import type { ActivitySummary, Command, Preview, PreviewItem, PreviewRequest } from './types'
 
 const TERMINAL = new Set(['completed', 'stopped', 'failed'])
 
@@ -144,7 +144,7 @@ export interface Group {
   word: string
   /** The port a group loses, drawn as a port. */
   port: number | null
-  items: { id: string; name: string; kind: RowKind; note: string | null; port: number | null; under?: Under | null }[]
+  items: { id: string; name: string; kind: RowKind; note: string | null; port: number | null; under?: Under | null; failed?: boolean }[]
 }
 
 /** The groups of the panel, only those that are not empty, each name once. */
@@ -192,6 +192,26 @@ export function groupsFor(preview: Preview, action: string, byId: ReadonlyMap<st
     { key: 'skip', effect: stopsWork(action) ? 'keep' : 'skip', n: skipped.length, word: stopsWork(action) ? `won't ${action}` : 'skipped', port: null, items: skipped.map((i) => item(i, null, null, words(whyWords(i.why, action)))) },
   ]
   return groups.filter((g) => g.n > 0)
+}
+
+/** What is still there after a stop, each by name and with why: what didn't stop, first, then what the preview had said would stay. */
+export function stillGroup(preview: Preview, command: Pick<Command, 'status' | 'results' | 'action'>, action: string, byId: ReadonlyMap<string, ActivitySummary>, projectName: (id: string | null) => string | null): Group | null {
+  const planned = new Map([...preview.will_apply, ...preview.skipped].map((i) => [i.activity_id, i]))
+  const failed = failedResults(command, action)
+  // Refused whole: nothing was told to stop, so all of it is still there.
+  const all = failed.length === 0 && (command.status === 'failed' || command.status === 'refused')
+  const why = new Map(all ? preview.will_apply.map((i) => [i.activity_id, null]) : failed.map((f) => [f.activity_id, f.reason]))
+  const names = new Map(failed.map((f) => [f.activity_id, f.name]))
+  const didnt: Preview = {
+    ...preview,
+    will_apply: [...why.keys()].map((id) => planned.get(id) ?? { activity_id: id, name: names.get(id) ?? '' }),
+    // The step of a workflow that didn't stop goes on with it.
+    stops_with: (preview.stops_with ?? []).filter((i) => i.with != null && why.has(i.with)),
+    impacted: [],
+    skipped: preview.skipped.filter((i) => !why.has(i.activity_id)),
+  }
+  const items = groupsFor(didnt, action, byId, projectName).flatMap((g) => g.items.map((i) => (why.has(i.id) ? { ...i, failed: true, note: null, port: null, under: why.get(i.id) ? { text: why.get(i.id) as string, who: [], more: 0 } : null } : i)))
+  return items.length > 0 ? { key: 'still', effect: 'keep', n: items.length, word: 'still running', port: null, items } : null
 }
 
 /** The Stop of a saved schedule deletes it (the machine says `deleted`; an older one does not). */

@@ -44,7 +44,7 @@ export function GroupList({ effect, n, word, port, items, whole = false, childre
         {shown.map((i) => {
           const Icon = KIND_ICON[i.kind]
           return (
-            <li key={i.id}>
+            <li key={i.id} className={i.failed ? 'is-failed' : undefined}>
               <span className="cp-grp-i" aria-hidden="true">
                 <Icon size={16} />
               </span>

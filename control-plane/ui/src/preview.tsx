@@ -24,7 +24,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { executePreview, isStale, requestPreview } from './api'
-import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork, underWords } from './confirm'
+import { doneWords, extentOf, type Found, type Group, groupsFor, stillGroup, stopsWork, underWords } from './confirm'
 import { GroupList } from './group-list'
 import { Button } from './held'
 import { ACTION_ICON } from './kinds'
@@ -162,6 +162,12 @@ export function PreviewPanel({
     if (agreed) controls.setIncludeShared(true)
   }
 
+  const still = useMemo(() => (state.phase === 'done' && stopsWork(request.action) && state.outcome !== 'working' && state.outcome !== 'awaiting_approval' ? stillGroup(state.preview, state.command, request.action, known, projectName) : null), [state, request.action, known, projectName])
+  const nameOf = (f: { activity_id: string; name: string | null }) => {
+    const a = known.get(f.activity_id)
+    return a ? nameIn(a, known) : (f.name ?? 'Activity')
+  }
+
   const refused = () => {
     if (state.phase !== 'refused') return null
     const text = refusalCopy(state.code, state.message, request.action, target ? kindWord(target.kind) : request.title)
@@ -196,7 +202,7 @@ export function PreviewPanel({
     )
     if (state.outcome === 'completed') {
       const words = doneWords(request.action, state.preview, known)
-      return <StatusPanel variant="success" role="status" headline={words.headline} detail={words.detail ?? 'Nothing else was using it.'} action={history} />
+      return <StatusPanel variant="success" role="status" headline={words.headline} detail={words.detail ?? (still ? undefined : 'Nothing else was using it.')} action={history} />
     }
     if (state.outcome === 'awaiting_approval')
       return (
@@ -213,15 +219,15 @@ export function PreviewPanel({
         />
       )
     if (state.outcome === 'working') return <StatusPanel variant="info" role="status" headline="Still working" detail="The result appears in History when it settles." />
-    const failed = failedResults(state.command)
-    const first = failed[0] && known.get(failed[0].activity_id)
-    const did = Math.max(0, state.preview.will_apply.length - failed.length)
+    const failed = failedResults(state.command, request.action)
+    const didnt = failed.length || state.preview.will_apply.length
+    const did = Math.max(0, state.preview.will_apply.length - didnt)
     return (
       <StatusPanel
         variant="warn"
         role="alert"
-        headline={`${doneWords(request.action, { ...state.preview, will_apply: [] }, known).headline.replace(/ 0$/, '')} ${did} · ${failed.length || state.preview.will_apply.length} didn't ${request.action}`}
-        detail={first ? `${nameIn(first, known)}: ${failed[0]?.reason}` : failed.map((f) => f.reason).join(' ')}
+        headline={`${did > 0 ? `${doneWords(request.action, { ...state.preview, will_apply: [] }, known).headline.replace(/ 0$/, '')} ${did} · ` : ''}${didnt} didn't ${request.action}`}
+        detail={still ? undefined : failed.map((f) => `${nameOf(f)}: ${f.reason}.`).join(' ') || undefined}
         action={history}
       />
     )
@@ -243,6 +249,7 @@ export function PreviewPanel({
       <div className="cp-det-b" aria-live="polite">
         {refused()}
         {outcome()}
+        {still && <GroupList effect={still.effect} n={still.n} word={still.word} port={null} items={still.items} />}
         {state.phase === 'ready' && state.changed && (
           <StatusPanel variant="warn" icon={<TriangleAlert size={16} />} headline="Changed since you opened it" detail="This is the new preview. Check it before you confirm." />
         )}

@@ -37,6 +37,24 @@ it('a card of the chat leads to the whole call, in the conversation of who asks'
   act(() => root.unmount())
 })
 
+it('says by name what a stop from the chat left running, and why (D-97)', async () => {
+  const card = async (output: object) => {
+    const iii = { call: async () => ({ activity: { name: 'Build the shop site' } }), addConnectionStateListener: () => () => undefined }
+    const box = document.createElement('div')
+    const root = createRoot(box)
+    await act(async () => root.render(createCardRenderer({ iii } as unknown as Host).tryRender({ functionId: 'control-plane::commands::execute', input: {}, output } as unknown as FunctionCallMessage)))
+    const text = box.textContent
+    act(() => root.unmount())
+    return text
+  }
+  const web = { activity_id: 'web', name: 'shop-api', status: 'refused', reason: 'provider_unavailable', message: 'The provider of this activity is not connected.' }
+  expect(await card({ command_id: 'c', action: 'stop', status: 'partial', results: [{ activity_id: 'wf', status: 'completed' }, web] })).toContain("shop-api: its worker isn't connected.")
+  // No name from an older machine, and a code no one has words for: neither is shown raw.
+  const bare = await card({ command_id: 'c', action: 'stop', status: 'failed', results: [{ activity_id: 'x', status: 'refused', reason: 'odd_code' }] })
+  expect(bare).toContain("Not done")
+  expect(bare).toContain("Its worker didn't say why.")
+})
+
 it("a card of the chat opens all an agent's command would touch", async () => {
   const stop = { ...item, id: 'c', source: 'control-plane', title: 'An agent wants to stop 8 activities', subject: { type: 'command', value: 'stop' }, call: { function_id: null, words: 'Stop “Dev server” and 7 more', arguments: null, asked_by: null, cut: true } }
   const iii = { call: async (fn: string) => (fn === 'control-plane::attention::get' ? { ...stop, call: { ...stop.call, will_apply: [{ activity_id: 'x', name: 'Dev server', kind: 'shell.job', project_id: null }] } } : { projects: [] }), addConnectionStateListener: () => () => undefined }

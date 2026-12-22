@@ -26,7 +26,7 @@ const stopOf = (a: ActivitySummary, from: PreviewRequest['from']): PreviewReques
 let root: Root
 let box: HTMLElement
 let question: Question
-let executed: { id: string; answer: (status: string) => Promise<void> }[]
+let executed: { id: string; answer: (status: string, results?: object[]) => Promise<void> }[]
 let previews: { action: string; shared: boolean }[]
 
 const host = {
@@ -38,7 +38,7 @@ const host = {
         return { preview_id: `${p.action}:${id}:${previews.length}`, action: p.action, will_apply: [{ activity_id: id, name: active.find((a) => a.id === id)?.name }], kept_shared: [], impacted: [], skipped: [] }
       }
       if (fn === 'control-plane::commands::execute')
-        return new Promise((resolve) => executed.push({ id: p.preview_id, answer: (status) => act(async () => resolve({ command_id: `c-${p.preview_id}`, status, results: [] })) }))
+        return new Promise((resolve) => executed.push({ id: p.preview_id, answer: (status, results = []) => act(async () => resolve({ command_id: `c-${p.preview_id}`, status, results })) }))
       return {}
     },
   },
@@ -113,6 +113,14 @@ describe('a result belongs to the command that gave it', () => {
     await executed[0]?.answer('completed')
     expect(says('line')).toContain('Stop sha256sum?')
     expect([says('done'), says('strip')]).toEqual(['', ''])
+  })
+
+  it('says by name what did not stop, and why in words (D-97)', async () => {
+    await ask(stopOf(heavy, 'row'))
+    await confirm()
+    await executed[0]?.answer('failed', [{ activity_id: 'proc', status: 'refused', reason: 'provider_unavailable', message: 'The provider of this activity is not connected.' }])
+    expect(says('line')).toContain("sha256sum didn't stop")
+    expect(says('line')).toContain("Its worker isn't connected.")
   })
 
   it('"Include shared work" is ticked for one question only', async () => {

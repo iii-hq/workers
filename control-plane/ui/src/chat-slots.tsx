@@ -42,7 +42,7 @@ import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
 import { lineTitle, someOf, stopsWork } from './confirm'
 import { HELD, useDown } from './held'
-import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sortQueue } from './model'
+import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
 export const PAGE_ID = 'control-plane'
@@ -237,7 +237,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
         return
       }
       setPhase('refused')
-      setProblem(outcome === 'awaiting_approval' ? 'It waits for your approval, in Attention.' : outcome === 'working' ? 'Still working. The result appears in History.' : (failedResults(answer)[0]?.reason ?? 'It did not answer. Nothing changed.'))
+      setProblem(outcome === 'awaiting_approval' ? 'It waits for your approval, in Attention.' : outcome === 'working' ? 'Still working. The result appears in History.' : failedWords(answer, preview.action))
     } catch (cause) {
       setAsked(null)
       setPhase('refused')
@@ -366,6 +366,12 @@ function OpenButton({ onClick }: { onClick: () => void }) {
   )
 }
 
+/** "shop-api: its worker isn't connected." for each thing a command left as it was. */
+const failedWords = (command: Command, action?: string): string =>
+  failedResults(command, action)
+    .map((r) => (r.name ? `${r.name}: ${r.reason}.` : sentence(r.reason)))
+    .join(' ') || 'It did not answer. Nothing changed.'
+
 function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMessage }) {
   const command = parse<Command>(message.output)
   const results = command?.results ?? []
@@ -387,14 +393,14 @@ function ExecuteResult({ host, message }: { host: Host; message: FunctionCallMes
   if (outcome === 'failed' || done.length === 0) {
     return (
       <Card caption={caption} title="Not done">
-        <p className="cp-ui-desc">{results.find((r) => r.message || r.reason)?.message ?? results.find((r) => r.reason)?.reason ?? 'Nothing changed.'}</p>
+        <p className="cp-ui-desc">{failedWords(command)}</p>
       </Card>
     )
   }
-  const failed = results.length - done.length
+  const failed = failedResults(command).length
   return (
     <Card caption={caption} title={`${word} ${what}`} actions={first ? <OpenButton onClick={() => openActivityPane(host, first)} /> : null}>
-      {failed > 0 && <p className="cp-ui-desc">{`${failed} could not be changed: ${results.find((r) => !done.includes(r))?.message ?? 'it did not answer'}.`}</p>}
+      {failed > 0 && <p className="cp-ui-desc">{failedWords(command)}</p>}
     </Card>
   )
 }

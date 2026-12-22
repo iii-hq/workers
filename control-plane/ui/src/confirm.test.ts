@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { deletesItem, doneWords, extentOf, foundFor, groupsFor, lineNote, lineTitle, marksFor, placeFor, someOf, underWords } from './confirm'
-import type { ActivitySummary, Preview, PreviewItem, PreviewRequest } from './types'
+import { deletesItem, doneWords, extentOf, foundFor, groupsFor, lineNote, lineTitle, marksFor, placeFor, someOf, stillGroup, underWords } from './confirm'
+import type { ActivitySummary, Command, Preview, PreviewItem, PreviewRequest } from './types'
 
 const act = (over: Partial<ActivitySummary> & { id: string }): ActivitySummary =>
   ({ kind: 'agent.session', label: 'Agent session', name: over.id, provider: 'harness', project_id: 'x', parent_id: null, management: 'managed', observed_state: 'running', capabilities: ['pause', 'stop'], ports: null, uses_ports: null, used_by_count: 0, ...over }) as ActivitySummary
@@ -157,6 +157,34 @@ describe('a stop that names what goes with it and what stays (D-98)', () => {
   })
   it('names some of them in one line', () => {
     expect([['A'], ['A', 'B'], ['A', 'B', 'C']].map(someOf)).toEqual(['A', 'A and B', 'A and 2 more'])
+  })
+})
+
+describe('what is still running after a stop (D-97)', () => {
+  const plan = preview({
+    will_apply: [{ activity_id: 'wf', name: 'Build the shop site', kind: 'workflow.run' }, { activity_id: 'web', name: 'shop-api', kind: 'browser.session' }],
+    stops_with: [{ activity_id: 'step', name: 'build', kind: 'workflow.node', with: 'wf', with_name: 'Build the shop site' }],
+    kept_shared: [{ activity_id: 'srv', name: 'Dev server', kind: 'shell.job', used_by: ['t'], used_by_names: ['Integration tests'] }],
+    skipped: [{ activity_id: 'mute', name: 'Sync the images', kind: 'shell.job', why: 'no_capability' }, { activity_id: 'old', name: 'old', why: 'terminal' }],
+  })
+  const still = (command: Pick<Command, 'status' | 'results'>, p = plan) => {
+    const g = stillGroup(p, command, 'stop', new Map(), project)
+    return g && [`${g.n} ${g.word}`, ...g.items.map((i) => (i.failed ? '! ' : '') + [i.name, i.under && underWords(i.under)].filter(Boolean).join(': '))]
+  }
+  it('names what did not stop, with why, before what the preview said would stay', () => {
+    const results = [{ activity_id: 'web', name: 'shop-api', status: 'refused', reason: 'provider_unavailable', message: 'The provider of this activity is not connected.' }, { activity_id: 'wf', status: 'completed' }]
+    expect(still({ status: 'partial', results })).toEqual(['3 still running', "! shop-api: its worker isn't connected", 'Dev server: used by Integration tests', "Sync the images: can't be stopped from here"])
+  })
+  it('counts the step of a workflow that did not stop', () => {
+    expect(still({ status: 'partial', results: [{ activity_id: 'wf', status: 'failed', reason: 'call_failed', message: 'timeout: 30000ms' }] })?.slice(1, 3)).toEqual(["! Build the shop site: its worker didn't answer", 'build: with Build the shop site'])
+  })
+  it('names all of it when the whole command was refused, and nothing when it all stopped', () => {
+    expect(still({ status: 'refused', results: null })?.slice(0, 3)).toEqual(['5 still running', '! Build the shop site', '! shop-api'])
+    expect(still({ status: 'completed', results: [] })).toEqual(['2 still running', 'Dev server: used by Integration tests', "Sync the images: can't be stopped from here"])
+    expect(still({ status: 'completed', results: [] }, preview({ will_apply: items('a') }))).toBeNull()
+  })
+  it('names what the preview did not have, by the result', () => {
+    expect(still({ status: 'failed', results: [{ activity_id: 'x', name: 'New one', status: 'failed', reason: 'odd_code', message: null }] }, preview({}))).toEqual(['1 still running', "! New one: its worker didn't say why"])
   })
 })
 

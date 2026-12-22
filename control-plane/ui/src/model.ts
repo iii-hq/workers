@@ -451,8 +451,8 @@ export const leftOf = (preview: Pick<Preview, 'skipped'>): PreviewItem[] => prev
 
 const DONE_TO: Record<string, string> = { stop: 'stopped', close: 'closed', pause: 'paused', resume: 'resumed', restart: 'restarted' }
 
-/** Why something is left as it is, in words. A code is never shown. */
-export function whyWords(code: string | null | undefined, action: string): string {
+/** Why something is left as it is, in words. A code is never shown; `message` is what its worker said. */
+export function whyWords(code: string | null | undefined, action: string, message?: string | null): string {
   switch (code) {
     case 'observed':
       return 'iii only watches it'
@@ -462,10 +462,26 @@ export function whyWords(code: string | null | undefined, action: string): strin
       return 'its worker left'
     case 'not_observed':
       return 'already managed'
-    default:
+    case 'no_capability':
+    case 'unsupported_action':
       return `can't be ${DONE_TO[action] ?? 'changed'} from here`
+    case 'identity_changed':
+      return 'its process changed since you looked'
+    case 'permission_denied':
+      return 'it belongs to another user of this machine'
+    case 'not_stopped':
+      return "it didn't end when it was told to"
+    case 'call_failed':
+    case 'bad_response':
+    case 'system_unavailable':
+      return "its worker didn't answer"
+    default:
+      return message?.trim().includes(' ') ? message.trim().replace(/\.$/, '') : "its worker didn't say why"
   }
 }
+
+/** "its worker isn't connected" as a sentence. */
+export const sentence = (words: string): string => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`
 
 export function previewView(preview: Preview): PreviewView {
   const classes = new Map<string, BlastClass>()
@@ -498,8 +514,7 @@ export function nothingToDoText(action: string, view: PreviewView): { headline: 
   const [one, ...more] = view.left
   if (kept === 0 && one) {
     if (more.length > 0) return { headline: `Nothing here can be ${DONE_TO[action] ?? 'changed'}`, detail: 'It all goes on as it is.' }
-    const why = whyWords(one.why, action)
-    return { headline: `${one.name || one.label || 'It'} goes on`, detail: `${why.charAt(0).toUpperCase()}${why.slice(1)}.${one.why === 'provider_unavailable' ? ' Try again when it is back.' : ''}` }
+    return { headline: `${one.name || one.label || 'It'} goes on`, detail: `${sentence(whyWords(one.why, action))}${one.why === 'provider_unavailable' ? ' Try again when it is back.' : ''}` }
   }
   if (kept === 0) return { headline: `Nothing to ${action}`, detail: 'Everything in this selection is finished or not managed by iii.' }
   const [n, them] = kept === 1 ? ['1 item is', 'it'] : [`${kept} items are`, 'them']
@@ -599,11 +614,19 @@ export function askedReducer<R>(asked: Asked<R>, { of, plan, event }: { of: R; p
   return { of, state: previewReducer(state, event) }
 }
 
-/** The failed rows of a partly done command, in words. */
-export function failedResults(command: Command): { activity_id: string; reason: string }[] {
+export interface FailedResult {
+  activity_id: string
+  name: string | null
+  /** What the machine said, for who tells the cases apart; never shown. */
+  code: string | null
+  reason: string
+}
+
+/** What a command did not do: by name, and why in words. */
+export function failedResults(command: Pick<Command, 'results' | 'action'>, action = command.action ?? 'stop'): FailedResult[] {
   return (command.results ?? [])
     .filter((r) => r.status === 'refused' || r.status === 'failed')
-    .map((r) => ({ activity_id: r.activity_id, reason: r.message || r.reason || 'It did not answer.' }))
+    .map((r) => ({ activity_id: r.activity_id, name: r.name || null, code: r.reason ?? null, reason: whyWords(r.reason, action, r.message) }))
 }
 
 export function title(action: string, what: string, count?: number): string {

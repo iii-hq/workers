@@ -6,7 +6,7 @@ import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, us
 import { doneWords, type Found, foundFor, lineNote, lineTitle, type Mark, marksFor, placeFor, stopsWork } from './confirm'
 import { Button } from './held'
 import { ACTION_ICON } from './kinds'
-import { actionWord, failedResults, nothingToDoText, previewView } from './model'
+import { actionWord, failedResults, nothingToDoText, previewView, sentence } from './model'
 import { refusalCopy } from './model-detail'
 import { isOutside, stopFailure, stopNote } from './model-outside'
 import { nameIn, rowKindIn } from './model-work'
@@ -16,6 +16,7 @@ import type { ActivitySummary, PreviewRequest } from './types'
 function InlineConfirm({
   action,
   said,
+  name,
   title,
   note,
   outside,
@@ -28,12 +29,14 @@ function InlineConfirm({
   action: string
   /** The person's word for the action. */
   said: string
+  /** What it is about. */
+  name: string
   /** "Pause Image optimization?" */
   title: string
   /** What happens, in a few words. */
   note: string
   /** What it is about, when iii did not start it: a stop that fails says why and how to do it by hand. */
-  outside: { name: string; copyCommand: (() => void) | null } | null
+  outside: { copyCommand: (() => void) | null } | null
   controls: PreviewControls
   phone: boolean
   onClose: () => void
@@ -97,7 +100,8 @@ function InlineConfirm({
       </>,
     )
   if (state.phase === 'done' && (state.outcome === 'failed' || state.outcome === 'partial') && outside && stops) {
-    const text = stopFailure(outside.name, failedResults(state.command)[0]?.reason ?? state.command.status)
+    const failed = failedResults(state.command)[0]
+    const text = stopFailure(name, failed ? `${failed.code} ${failed.reason}` : state.command.status)
     return line(
       'stop',
       text.headline,
@@ -112,11 +116,12 @@ function InlineConfirm({
       </>,
     )
   }
-  if (state.phase === 'done' && (state.outcome === 'failed' || state.outcome === 'partial'))
+  if (state.phase === 'done' && (state.outcome === 'failed' || state.outcome === 'partial')) {
+    const failed = failedResults(state.command, action)[0]
     return line(
       'stop',
-      `It didn't ${action === 'run' ? 'start' : said}`,
-      failedResults(state.command)[0]?.reason ?? 'It did not answer. Nothing changed.',
+      `${name || 'It'} didn't ${action === 'run' ? 'start' : said}`,
+      failed ? sentence(failed.reason) : 'It did not answer. Nothing changed.',
       <>
         {close}
         <Button acts size={size} variant="secondary" onClick={controls.again}>
@@ -124,6 +129,7 @@ function InlineConfirm({
         </Button>
       </>,
     )
+  }
   if (state.phase === 'ready' && state.preview.will_apply.length === 0) {
     const text = nothingToDoText(action, previewView(state.preview))
     return line('ask', text.headline, text.detail, close)
@@ -261,9 +267,10 @@ export function useQuestion({
           key={`${request.action}:${request.target.activity_id}`}
           action={request.action}
           said={request.as ?? request.action}
+          name={name}
           title={lineTitle(request.as ?? request.action, name)}
           note={request.note ?? (target && isOutside(target) && stopsWork(request.action) ? stopNote(target) : lineNote(request.action, target ? rowKindIn(target, byId) : 'other', inside))}
-          outside={target && isOutside(target) ? { name, copyCommand: target.kind === 'container' ? null : () => void copyKill(host, target.id).catch(() => undefined) } : null}
+          outside={target && isOutside(target) ? { copyCommand: target.kind === 'container' ? null : () => void copyKill(host, target.id).catch(() => undefined) } : null}
           controls={controls}
           phone={phone}
           onClose={() => setRequest(null)}

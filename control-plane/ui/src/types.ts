@@ -352,6 +352,8 @@ export interface Preview {
 
 export interface CommandResult {
   activity_id: string
+  /** An older control plane sends none. */
+  name?: string | null
   status: string
   reason?: string | null
   message?: string | null
