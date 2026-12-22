@@ -111,14 +111,15 @@ impl Redactor {
     /// an error the caller reports; the built-ins always run.
     pub fn new(extra_patterns: &[String]) -> Result<Self, String> {
         let mut rules = Vec::new();
+        let always =
+            Regex::new(concat!(r"(?i)(?:^|-)(?:", always_names!(), ")$")).expect("static pattern");
         for (kind, pattern, replacement) in builtin_rules() {
             let pattern = Regex::new(pattern)
                 .map_err(|error| format!("built-in pattern {kind} is invalid: {error}"))?;
             rules.push(if kind == NAMED {
                 Rule::Named {
                     assignment: pattern,
-                    always: Regex::new(concat!(r"(?i)(?:^|-)(?:", always_names!(), ")$"))
-                        .expect("static pattern"),
+                    always: always.clone(),
                 }
             } else {
                 Rule::Shape {
@@ -319,9 +320,23 @@ const ABOUT_A_TOKEN: [&str; 14] = [
     "endpoint",
 ];
 
-/// What a name that says what went wrong ends in: `TokenExpiredError: jwt
-/// expired` assigns nothing.
-const WHAT_WENT_WRONG: [&str; 6] = ["error", "errors", "exception", "failed", "failure", "fault"];
+/// What a name that holds no secret ends in: it says what went wrong
+/// (`TokenExpiredError: jwt expired` assigns nothing) or where the secret is
+/// (`DB_PASSWORD_FILE=/run/secrets/db`).
+const NO_SECRET_ITSELF: [&str; 12] = [
+    "error",
+    "errors",
+    "exception",
+    "failed",
+    "failure",
+    "fault",
+    "file",
+    "path",
+    "dir",
+    "name",
+    "id",
+    "version",
+];
 
 /// `AWS_SECRET_ACCESS_KEY`, `accessToken` and `x-api-key` as words.
 fn words(name: &str) -> Vec<String> {
@@ -352,7 +367,7 @@ fn words(name: &str) -> Vec<String> {
 fn names_a_secret(name: &str) -> bool {
     let words = words(name);
     let last = words.last().map(String::as_str).unwrap_or_default();
-    if WHAT_WENT_WRONG.contains(&last) {
+    if NO_SECRET_ITSELF.contains(&last) {
         return false;
     }
     // `DB_PASS`, and neither `bypass` nor `first_pass_turn`.

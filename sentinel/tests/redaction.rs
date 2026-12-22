@@ -187,6 +187,8 @@ fn after_a_colon_only_what_looks_like_a_secret_goes() {
         "credentials: /home/mira/.aws/credentials2 was not found",
         "Kubernetes secret: default/db-main was not found",
         "login_failed: password was wrong",
+        "DB_PASSWORD_FILE=/run/secrets/db_1 was not found",
+        "no value for SecretId=shop/db-main-2, secret_version=31af",
         "may not read arn:aws:secretsmanager:us-east-1:0123:secret:db-main-a1b2c3",
         "tests: pass: 12, fail: 3",
         "pass=14 fail=2, bypass=on, compass=north",

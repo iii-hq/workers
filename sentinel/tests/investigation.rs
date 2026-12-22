@@ -2049,7 +2049,11 @@ async fn joint_profile_cannot_inject_tools_filesystem_or_delegation() {
         payload["options"]["functions"]["allow"],
         json!(["sentinel::diagnosis::record", "sentinel::source::read"])
     );
-    assert_eq!(payload["options"]["metadata"], json!({}));
+    assert_eq!(
+        payload["options"]["metadata"],
+        json!({ "fs_scope": { "boundary": "workspace" } }),
+        "held, and to no folder of the profile's"
+    );
     assert!(payload["options"].get("agent").is_none());
     assert!(payload["options"].get("output").is_none());
     assert!(
