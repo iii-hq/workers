@@ -17,9 +17,9 @@
 //! ```
 //!
 //! The second question is there because getaddrinfo hides failures. glibc says
-//! "no such name" also when the server failed for one record type only, or
-//! when another source follows `dns` in nsswitch.conf; macOS also with no
-//! network.
+//! "no such name" also when the server failed for one record type only, when it
+//! failed for the name in a search domain, or when another source follows `dns`
+//! in nsswitch.conf; macOS also with no network.
 
 use std::ffi::CString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -37,14 +37,7 @@ use super::policy::DestinationFault;
 /// Every address of `name`, in the resolver's order; none when the name does
 /// not exist or has no address. It blocks as long as the host's resolver does.
 pub fn lookup(name: &str) -> Result<Vec<IpAddr>, DestinationFault> {
-    answer(getaddrinfo(name), || {
-        // mDNS (RFC 6762): no name server knows these names.
-        if name.ends_with(".local") {
-            Ok(())
-        } else {
-            ask_name_servers(name)
-        }
-    })
+    answer(getaddrinfo(name), || ask_name_servers(name))
 }
 
 fn answer(
@@ -72,19 +65,47 @@ fn ask_name_servers(name: &str) -> Result<(), DestinationFault> {
         .enable_all()
         .build()
         .map_err(|_| DestinationFault::Resolver)?
-        .block_on(no_ipv4(config.name_servers(), name, Duration::from_secs(2)))
+        .block_on(no_ipv4(&config, name, Duration::from_secs(2)))
 }
 
-/// `Ok` only when a name server says that `name` does not exist or has no IPv4
-/// address. One server after the other, as glibc: the first clear answer
-/// counts. A pool of them stops at the first failure.
+/// `Ok` only when a name server says that no name getaddrinfo asks for exists
+/// with an IPv4 address.
 async fn no_ipv4(
+    config: &ResolverConfig,
+    name: &str,
+    wait: Duration,
+) -> Result<(), DestinationFault> {
+    for name in names(config, name) {
+        says_no(config.name_servers(), &name, wait).await?;
+    }
+    Ok(())
+}
+
+/// The names that getaddrinfo asks for: `name`, then `name` in each search
+/// domain. Not a `.local` one: that is mDNS (RFC 6762), which no name server
+/// knows. The root dot stops a second search.
+fn names(config: &ResolverConfig, name: &str) -> Vec<String> {
+    let search = config.search();
+    let domain = config.domain().filter(|_| search.is_empty());
+    let mut names = vec![format!("{name}.")];
+    for domain in search.iter().chain(domain) {
+        let domain = domain.to_ascii();
+        let domain = domain.trim_end_matches('.');
+        if !domain.is_empty() {
+            names.push(format!("{name}.{domain}."));
+        }
+    }
+    names.retain(|name| !name.ends_with(".local."));
+    names
+}
+
+/// One server after the other, as glibc: the first clear answer counts. A pool
+/// of them stops at the first failure.
+async fn says_no(
     servers: &[NameServerConfig],
     name: &str,
     wait: Duration,
 ) -> Result<(), DestinationFault> {
-    // With the root dot: no search list.
-    let name = format!("{name}.");
     for server in servers {
         let mut builder = Resolver::builder_with_config(
             ResolverConfig::from_name_servers(vec![server.clone()]),
@@ -95,7 +116,7 @@ async fn no_ipv4(
         let Ok(resolver) = builder.build() else {
             continue;
         };
-        match resolver.ipv4_lookup(name.as_str()).await {
+        match resolver.ipv4_lookup(name).await {
             Err(NetError::Dns(DnsError::NoRecordsFound(no)))
                 if matches!(
                     no.response_code,

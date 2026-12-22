@@ -318,7 +318,9 @@ resolver pins one address per declared name:
 
 The next start looks up every name again. Limits of the lookup:
 
-- A `.local` name (mDNS) is not in DNS: the host's resolver alone decides.
+- The name server must say it for the name in each search domain of the host
+  too. A failure there refuses the start.
+- A `.local` name (mDNS) is not in DNS: no name server is asked for it.
 - A resolver can report a missing name of one label (`db`) as a temporary
   failure, as systemd-resolved does. Such a name refuses the start.
 - On macOS only the global DNS servers are asked the second time. When the
