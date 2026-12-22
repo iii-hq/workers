@@ -216,11 +216,19 @@ async fn synthesize_wav_with_timeout(
         .map_err(|e| format!("spawn speech synthesizer: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("speech command has no stdin")?;
     let operation = async {
+        use std::io::ErrorKind;
         use tokio::io::AsyncWriteExt;
         let write = async move {
-            stdin.write_all(text.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.shutdown().await
+            let written = async {
+                stdin.write_all(text.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+                stdin.shutdown().await
+            };
+            match written.await {
+                // It ended without reading it all: how it ended says why.
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+                written => written,
+            }
         };
         // Drain diagnostics while writing so neither pipe can block the other.
         let (_, output) = tokio::try_join!(write, child.wait_with_output())
@@ -572,6 +580,18 @@ mod tests {
             "{error}"
         );
         let error = fails("echo no sound library >&2; exit 1", "", &settings[0]).await;
+        assert!(error.ends_with(": no sound library"), "{error}");
+    }
+
+    /// More text than a pipe holds, so that the write always finds it broken.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_dies_before_it_reads_says_why() {
+        let script = "echo no sound library >&2; exit 1";
+        let args = |_: &std::path::Path| vec!["-c".into(), script.into()];
+        let text = "Five tries. ".repeat(20_000);
+        let spoken = synthesize_wav("sh", &text, "", "tts.voice", args);
+        let error = spoken.await.expect_err("it failed");
         assert!(error.ends_with(": no sound library"), "{error}");
     }
 
