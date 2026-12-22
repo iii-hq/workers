@@ -11,7 +11,7 @@ use crate::functions::{
     QUEUE_WAITING_FN_ID, REDRIVE_FN_ID, REDRIVE_MESSAGE_FN_ID, TOPIC_STATS_FN_ID,
 };
 use crate::on_message::ON_MESSAGE_FN;
-use crate::overview::OVERVIEW_FN_ID;
+use crate::overview::{OPTIONS_FN_ID, OVERVIEW_FN_ID};
 
 #[derive(Debug, Serialize)]
 pub struct ModuleManifest {
@@ -43,6 +43,7 @@ pub fn build_manifest() -> ModuleManifest {
             DLQ_TOPICS_FN_ID,
             DLQ_MESSAGES_FN_ID,
             OVERVIEW_FN_ID,
+            OPTIONS_FN_ID,
             QUEUE_TOPICS_FN_ID,
             QUEUE_STATS_FN_ID,
             QUEUE_DEAD_FN_ID,
@@ -70,7 +71,7 @@ mod tests {
         let value = serde_json::to_value(build_manifest()).unwrap();
         assert_eq!(value["name"], "queue");
         let functions = value["functions"].as_array().unwrap();
-        assert_eq!(functions.len(), 22);
+        assert_eq!(functions.len(), 23);
         assert!(functions.iter().any(|id| id == DEFINE_QUEUE_FN_ID));
         assert!(functions.iter().any(|id| id == ON_MESSAGE_FN));
         assert!(functions.iter().any(|id| id == ENQUEUE_FUNCTION_FN_ID));

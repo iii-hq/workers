@@ -1,0 +1,315 @@
+/** What gave up, one message, and one put right. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { BUSY, LETTERS, ODD, old, REFUSED } from './data'
+import { app, called, has, only, read, type World, world } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  expect(host.exceptions).toEqual([])
+  expect(host.violations).toEqual([])
+})
+const rows = () => host.find('letters').items as { id: string; title: string; under: string; picked: boolean }[]
+const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+const open = async (page: string, params: object, w: World = world(), options = {}) => {
+  host = await app(w, { stay: true, ...options })
+  await host.mount(page, params as never)
+  await host.settle()
+}
+
+describe('what gave up', () => {
+  it('lists every one by name, the oldest first, with its kind', async () => {
+    await open('gave-up', { queue: 'emails' })
+    expect(rows()).toHaveLength(41)
+    expect(rows()[0]).toMatchObject({ title: 'lia@moreira.example', under: 'receipt · order 4776' })
+    expect(read(host, 'kinds')).toBe('All 41\nreceipt 25\nshipped 10\npassword-reset 6')
+    expect(read(host, 'said-emails')).toBe(`40 of 41 said\n${BUSY}`)
+    expect(read(host, 'odd')).toBe('One is not like the other 40\ncompras@casa-lume has no dot after the @')
+    await host.press('odd')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'message', params: { queue: 'emails', id: ODD } })
+  })
+
+  it('narrows to a kind, and the buttons say what they act on', async () => {
+    await open('gave-up', { queue: 'emails' })
+    await host.press('kind-password-reset')
+    expect(rows()).toHaveLength(6)
+    expect(read(host, 'all-expired')).toContain('All 6 have expired')
+    expect(has(host, 'odd')).toBe(false)
+    expect(host.prop('throw', 'text')).toBe('Throw away 6')
+    await host.press('kind-password-reset')
+    expect(rows()).toHaveLength(41)
+  })
+
+  it('finds a word anywhere inside', async () => {
+    await open('gave-up', { queue: 'emails' })
+    await host.press('search')
+    await host.type('search-field', 'lum-31')
+    expect(rows().map((r) => r.id)).toEqual([ODD])
+    await host.type('search-field', 'nobody')
+    expect(read(host, 'nothing-found')).toContain('Nothing matches')
+    expect(has(host, 'put-back')).toBe(false)
+    await host.press('search')
+    expect(rows()).toHaveLength(41)
+  })
+
+  it('takes some, picked one by one', async () => {
+    await open('gave-up', { queue: 'emails' }, world(), { ui: { confirm: () => true } })
+    await host.press('pick-all')
+    expect(host.prop('order', 'text')).toBe('41 PICKED')
+    await host.press('pick-all')
+    expect(rows().some((r) => r.picked)).toBe(false)
+    for (const i of [0, 1]) {
+      await host.itemEmit('letters', LETTERS[i].id as string, { type: 'Checkbox' }, 'change', [true])
+    }
+    expect(host.prop('put-back', 'text')).toBe('Put back 2')
+    await host.press('throw')
+    await host.tick(100)
+    expect(ids('queue::discard')).toEqual([LETTERS[0].id, LETTERS[1].id])
+    expect(rows()).toHaveLength(39)
+  })
+
+  it('when they gave up for different reasons, a tap on one leaves only those', async () => {
+    const dead = LETTERS.map((l, i) => (i % 4 ? l : { ...l, error: `timeout after ${3000 + i} ms`, tries: undefined }))
+    await open('gave-up', { queue: 'emails' }, world({ dead: { emails: dead } }))
+    expect(read(host, 'reasons')).toBe(`WHY\n${BUSY}\n29\ntimeout after 3000 ms\n11`)
+    await host.press('reason-1')
+    expect(rows()).toHaveLength(11)
+    await host.press('reason-off')
+    expect(rows()).toHaveLength(41)
+  })
+
+  it('ends by saying what became of them', async () => {
+    await open('gave-up', { queue: 'inventory.sync' })
+    await host.press('put-back')
+    await host.press('put-back-go')
+    await host.tick(100)
+    expect(read(host, 'none-left')).toBe('Nothing is left here\n3 went back.\nSee inventory.sync')
+  })
+
+  it('past the ones that are read, says so', async () => {
+    const dead = Array.from({ length: 420 }, (_, i) => ({ ...LETTERS[i % 41], id: `x${i}` }))
+    const w = world({ dead: { emails: dead } })
+    w.queues[0].dlq_depth = 420
+    await open('gave-up', { queue: 'emails' }, w)
+    expect(host.prop('partly', 'text')).toBe('These are the first 300 of 420. The others show as these leave.')
+    expect(host.prop('put-back', 'text')).toBe('Put back 420')
+    await host.press('kind-shipped')
+    expect(host.prop('put-back', 'text')).not.toBe('Put back 420')
+  })
+})
+
+describe('a message', () => {
+  const page = (id: string, w?: World, more = {}) => open('message', { queue: 'emails', id, ...more }, w)
+
+  it('says how it was tried, what each try said and what is inside', async () => {
+    await page(ODD)
+    expect(host.prop({ type: 'Page' }, 'title')).toBe('compras@casa-lume')
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('emails · sent at 13:16:47')
+    expect(read(host, 'why')).toContain('Gave up after 5 tries\nfirst\n+10 s\n+20 s\n+40 s\n+80 s')
+    expect(host.prop('error-text', 'text')).toBe(REFUSED)
+    expect(host.prop('error-line', 'text')).toBe('Each try said the same. The last one took 208 ms.')
+    await host.select('tries', 1)
+    expect(host.prop('error-line', 'text')).toBe('Try 2 of 5, 13:16:57, took 187 ms')
+    expect(read(host, 'odd')).toBe('Not like the other 40\nto has no dot after the @. All the others have one.')
+    await host.select('inside-as', 1)
+    expect(host.prop('inside-json', 'text')).toContain('"sku": "LUM-31"')
+    await host.press('copy-trace')
+    expect(host.clipboard).toEqual([expect.stringMatching(/^[0-9a-f]{32}$/)])
+  })
+
+  it('without the error, says it was not kept, and where it may be', async () => {
+    await page(LETTERS[0].id as string, world({ dead: { emails: LETTERS.map(old) } }))
+    expect(read(host, 'no-error')).toBe('The queue didn’t keep the error. Its trace may have it.\nCopy trace id')
+    expect(read(host, 'why')).toContain('at least this far apart')
+  })
+
+  it('goes back, and the page says where it is until it was handled', async () => {
+    const w = world({ fate: 'line' })
+    await page(LETTERS[0].id as string, w)
+    await host.press('put-back')
+    await host.settle()
+    expect(ids('queue::redrive-message')).toEqual([LETTERS[0].id])
+    expect(read(host, 'ended')).toContain('Taken from the ones that gave up: As it was, with its 5 tries again.')
+    expect(read(host, 'ended')).toContain('Waits with 312 others: Handled in about 9 min.')
+    expect(host.prop('ended-back', 'text')).toBe('Back to the other 40')
+    w.line.emails[0].running = true
+    await host.tick(1000)
+    expect(read(host, 'ended')).toContain('It is being handled')
+    w.line.emails = []
+    w.queues[0].depth = 0
+    await host.tick(1000)
+    expect(read(host, 'ended')).toMatch(/Handled: In under [23] s\./)
+  })
+
+  it('that gives up again says why, and is on the list again', async () => {
+    const w = world({ fate: 'line' })
+    await page(LETTERS[0].id as string, w)
+    await host.press('put-back')
+    await host.settle()
+    w.line.emails = []
+    w.queues[0].depth = 0
+    w.dead.emails.push(LETTERS[0])
+    await host.tick(1500)
+    expect(read(host, 'ended')).toContain(`It gave up again: ${BUSY}`)
+    expect(host.prop('ended-back', 'text')).toBe('Back to the other 41')
+  })
+
+  it('is thrown away only after asking', async () => {
+    let yes = false
+    host = await app(world(), { stay: true, ui: { confirm: () => yes } })
+    await host.mount('message', { queue: 'emails', id: ODD })
+    await host.settle()
+    await host.press('throw')
+    await host.settle()
+    expect(ids('queue::discard')).toEqual([])
+    yes = true
+    await host.press('throw')
+    await host.settle()
+    expect(ids('queue::discard')).toEqual([ODD])
+    expect(read(host, 'ended')).toContain('Thrown away')
+  })
+
+  it('that left meanwhile is said to be gone', async () => {
+    await page('m-nope')
+    expect(read(host, 'message-gone')).toContain('It is not here any more')
+  })
+})
+
+describe('one put right', () => {
+  const fix = (w?: World, id = ODD) => open('message', { queue: 'emails', id, fix: true }, w)
+
+  it('says when it looks like the others, what changed, and goes back in one step', async () => {
+    const w = world({ fate: 'line' })
+    await fix(w)
+    expect(host.prop('changes-count', 'text')).toBe('No change yet')
+    await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
+    expect(host.prop('changes-count', 'text')).toBe('1 change')
+    expect(read(host, 'like-the-others')).toBe('Now it looks like the other 40\nto is as in all of them.')
+    expect(host.prop('diff', 'after')).toEqual([
+      expect.objectContaining({ to: 'compras@casa-lume.example', order: 4790 }),
+    ])
+    await host.press('put-back')
+    await host.settle()
+    expect(called(host, 'queue::replace')).toEqual([
+      {
+        queue: 'emails',
+        message_id: ODD,
+        data: expect.objectContaining({ to: 'compras@casa-lume.example', items: expect.any(Array) }),
+      },
+    ])
+    expect(read(host, 'ended')).toContain('Fixed, and back in line')
+    expect(read(host, 'ended')).toContain('Changed, and put back in one step')
+  })
+
+  it('still wrong, it is still said to be odd', async () => {
+    await fix()
+    await host.edit('inside-fields', ['to'], 'compras@lume')
+    expect(read(host, 'odd')).toContain('to has no dot after the @')
+  })
+
+  it('unchanged, it goes back as it is', async () => {
+    await fix()
+    await host.press('put-back')
+    await host.settle()
+    expect(called(host, 'queue::replace')).toEqual([])
+    expect(ids('queue::redrive-message')).toEqual([ODD])
+  })
+
+  it('that the worker refuses keeps what was typed', async () => {
+    await fix(world({ broken: { 'queue::replace': new HostError('queue_error', 'too large') } }))
+    await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
+    await host.press('put-back')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('Couldn’t put compras@casa-lume.example back: too large')
+    expect(host.prop('changes-count', 'text')).toBe('1 change')
+  })
+
+  it('is not offered where the worker can’t', async () => {
+    const w = world({ adapter: 'rabbitmq', can: { dead: true, totals: false, waiting: false, replace: false } })
+    await fix(w)
+    expect(has(host, 'fix')).toBe(false)
+    expect(has(host, 'changes-count')).toBe(false)
+  })
+})
+
+describe('on a computer', () => {
+  const wide = { env: { windowClass: 'wide' as const, width: 1360, height: 840 } }
+  const grid = () => (host.find('letters').items as { key: string }[]).map((r) => r.key)
+  const triage = (params: object = { queue: 'emails' }, w?: World, more = {}) =>
+    open('gave-up', params, w, { ...wide, ...more })
+  const selected = () => host.prop('letters', 'selected')
+
+  it('is a table, with the one that needs a person beside it', async () => {
+    await triage()
+    expect(grid()).toHaveLength(41)
+    expect(selected()).toBe(ODD)
+    expect(host.prop('beside-title', 'text')).toBe('compras@casa-lume')
+    await host.sort('letters', 'total')
+    await host.sort('letters', 'total')
+    expect(grid()[0]).toBe(ODD)
+    await host.filter('letters', 'template', 'shipped')
+    expect(grid()).toHaveLength(10)
+    expect(host.prop('footer-count', 'text')).toBe('10 of 41 messages')
+  })
+
+  it('goes by the keyboard: down, pick, and pick on the way', async () => {
+    await triage({ queue: 'emails', id: LETTERS[0].id })
+    await host.shortcut('arrowdown')
+    expect(selected()).toBe(LETTERS[1].id)
+    await host.shortcut('space')
+    expect(host.prop('letters', 'checked')).toEqual([LETTERS[1].id])
+    await host.shortcut('shift+arrowdown')
+    await host.shortcut('shift+arrowdown')
+    expect(host.prop('footer-count', 'text')).toBe('3 picked')
+    expect(host.prop('footer-behind', 'text')).toBe(
+      'They would go behind the 312 that wait. The last leaves at about 14:35.',
+    )
+    await host.shortcut('arrowup')
+    expect(selected()).toBe(LETTERS[2].id)
+  })
+
+  it('picks the ones that make sense, and puts them back together', async () => {
+    await triage()
+    expect(host.prop('pick-good', 'text')).toBe('Pick the 35 that haven’t expired')
+    await host.press('pick-good')
+    await host.press('put-back')
+    await host.tick(100)
+    expect(ids('queue::redrive-message')).toHaveLength(35)
+    expect(grid()).toHaveLength(6)
+    expect(host.prop('footer-count', 'text')).toBe('6 messages')
+  })
+
+  it('fixes the one beside it and goes on', async () => {
+    await triage()
+    await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
+    expect(host.prop('beside-back', 'text')).toBe('Put back fixed')
+    await host.press('beside-back')
+    await host.settle()
+    expect(called(host, 'queue::replace')).toHaveLength(1)
+    expect(grid()).toHaveLength(40)
+    expect(selected()).toBe(LETTERS[0].id)
+  })
+
+  it('goes to the other queue where some gave up', async () => {
+    await triage()
+    expect(host.prop('queues', 'options')).toEqual(['inventory.sync 3', 'emails 41'])
+    await host.select('queues', 0)
+    await host.settle()
+    expect(grid()).toEqual(['s-1', 's-2', 's-3'])
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('inventory.sync · a topic')
+  })
+
+  it('says when nothing is left', async () => {
+    const w = only(['emails'])
+    w.queues[0].dlq_depth = 0
+    w.dead.emails = []
+    await triage({ queue: 'emails' }, w)
+    expect(read(host, 'none-left')).toContain('Nothing is left here')
+    expect(has(host, 'pick-one')).toBe(true)
+  })
+})
+
+it('a queue that is not there is said so', async () => {
+  await open('gave-up', { queue: 'nope' })
+  expect(read(host, 'no-queue')).toContain('nope is not here')
+})

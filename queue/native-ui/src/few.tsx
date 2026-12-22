@@ -1,0 +1,146 @@
+/** A queue where few gave up: try one, and if it works now, put back the rest. The card, the page and the widget say it alike. */
+
+import { Button, createSignal, For, Icon, iii, Row, Show, Spinner, Text } from '@iii-dev/native-ui'
+import { putBack, tryOne } from './actions'
+import type { Letter, Queue } from './model/api'
+import { titleText } from './model/letters'
+import { waits, worksAgain } from './model/pace'
+import { grouped, SECOND, whenText } from './model/time'
+import { allRead, base, clock, deadCount, lettersOf, now, readingOf, setTrial, type Trial, trialOf } from './store'
+
+/** So few are named one by one. */
+export const FEW = 5
+
+export const isFew = (q: Queue): boolean => deadCount(q) <= FEW && allRead(q)
+
+export const isTrying = (t: Trial | undefined): boolean => t?.state === 'line' || t?.state === 'running'
+export const worked = (t: Trial | undefined): boolean => t?.state === 'done' || t?.state === 'gone'
+
+/** The last failure among what gave up, or null when one does not say. */
+function lastFailure(letters: readonly Letter[]): number | null {
+  let last = 0
+  for (const l of letters) {
+    const at = l.failedAt ?? l.sentAt
+    if (at === null) return null
+    last = Math.max(last, at)
+  }
+  return last || null
+}
+
+/** `Since 12:38, 21 others went through, so it works again.`, or null. */
+export function worksText(q: Queue): string | null {
+  const works = worksAgain(q, lastFailure(lettersOf(q.name)), base())
+  if (!works) return null
+  const others = `${grouped(works.done)} ${works.done === 1 ? 'other' : 'others'}`
+  return `Since ${whenText(clock(), works.since, now())}, ${others} went through, so it works again.`
+}
+
+/** `under 2 s`: what was looked at now and then is known to be no longer than that. */
+export const tookText = (ms: number): string => `under ${Math.max(1, Math.ceil(ms / SECOND))} s`
+
+/** What became of the one that was tried. */
+export function trialText(q: Queue, t: Trial): string {
+  const left = deadCount(q)
+  const others = left === 0 ? '' : left === 1 ? ' The other one can go.' : ` The other ${left} can go.`
+  switch (t.state) {
+    case 'line':
+      return `${t.name} is in line again.`
+    case 'running':
+      return `${t.name} is on its way.`
+    case 'again':
+      return `${t.name} failed once more. It is tried again at ${whenText(clock(), t.nextAt ?? now(), now(), true)}.`
+    case 'done':
+      return `${t.name} was handled${t.took === null ? '' : ` in ${tookText(t.took)}`}.${others}`
+    case 'failed':
+      return `${t.name} gave up again.`
+    default:
+      return `${t.name} went back, and is not on this list any more.${others}`
+  }
+}
+
+/** The names of what gave up, and of the one being tried. */
+export function Names(props: { queue: Queue }) {
+  const q = () => props.queue.name
+  const trial = () => trialOf(q())
+  return (
+    <Row gap={20} wrap testTag={`names-${q()}`}>
+      <Show when={trial() && trial()?.state !== 'failed'}>
+        <Row gap={8} align="center">
+          <Show when={worked(trial())} fallback={<Spinner width={18} height={18} testTag={`trying-${q()}`} />}>
+            <Icon name="circle-check" size={20} />
+          </Show>
+          <Text maxLines={1}>{trial()?.name ?? ''}</Text>
+        </Row>
+      </Show>
+      <For each={lettersOf(q())}>
+        {(letter) => (
+          <Row gap={8} align="center">
+            <Icon name="circle-x" size={20} tone="danger" />
+            <Text maxLines={1}>{titleText(letter, readingOf(q()))}</Text>
+          </Row>
+        )}
+      </For>
+    </Row>
+  )
+}
+
+/** The buttons of a queue where few gave up. */
+export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => void }) {
+  const name = () => props.queue.name
+  const letters = () => lettersOf(name())
+  const trial = () => trialOf(name())
+  const [busy, setBusy] = createSignal(false)
+  /** One goes ahead of the others only where it is handled soon. */
+  const canTry = () => letters().length > 1 && !waits(props.queue, now()) && !worked(trial())
+  const trying = () => busy() || isTrying(trial())
+  const first = async () => {
+    const letter = letters()[0]
+    if (!letter || busy()) return
+    setBusy(true)
+    await tryOne(name(), letter)
+    setBusy(false)
+  }
+  const rest = () => {
+    const [queue, left] = [name(), letters()]
+    setTrial(queue, undefined)
+    void putBack(queue, left)
+  }
+  return (
+    <Row gap={8} visible={letters().length > 0}>
+      <Show when={canTry() || trying()}>
+        <Button
+          testTag={`try-${name()}`}
+          kind="primary"
+          small={props.small}
+          weight={1}
+          loading={trying()}
+          enabled={iii.env.online}
+          onPress={() => void first()}
+        >
+          {trying() ? 'Waiting for it' : 'Try one first'}
+        </Button>
+      </Show>
+      <Button
+        testTag={`back-${name()}`}
+        kind={canTry() || trying() ? 'outline' : 'primary'}
+        small={props.small}
+        weight={canTry() || trying() ? 0 : 1}
+        enabled={iii.env.online}
+        onPress={rest}
+      >
+        {letters().length === 1
+          ? worked(trial())
+            ? 'Put back the other one'
+            : 'Put it back'
+          : worked(trial())
+            ? `Put back the other ${letters().length}`
+            : `Put back ${letters().length}`}
+      </Button>
+      <Show when={props.look && letters().length === 1 && !trying()}>
+        <Button testTag={`look-${name()}`} kind="outline" small={props.small} onPress={() => props.look?.()}>
+          Look inside
+        </Button>
+      </Show>
+    </Row>
+  )
+}

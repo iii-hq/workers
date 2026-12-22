@@ -33,6 +33,8 @@ pub struct BootHandle {
     pub runtime: FunctionQueueRuntime,
     connection_supervisor: JoinHandle<()>,
     recorder: JoinHandle<()>,
+    /// Keeps `queue::native-ui`, the app the iii app draws, registered.
+    _native_ui: iii_native_ui::NativeUiHandle,
 }
 
 impl BootHandle {
@@ -90,9 +92,17 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
     crate::functions::register_all(&project_iii, adapter.clone(), runtime.clone());
     let recent = crate::overview::Recorder::default();
     let recorder = recent.start(adapter.clone());
-    crate::overview::register(&project_iii, adapter.clone(), runtime.clone(), recent);
+    crate::overview::register(
+        &project_iii,
+        adapter.clone(),
+        runtime.clone(),
+        recent,
+        subscribers.clone(),
+    );
     // Every subscriber is a `queue::on-message` observer.
     crate::on_message::register(&project_iii, subscribers.clone());
+    // After the functions it calls.
+    let native_ui = crate::native_ui::register(&project_iii);
 
     let connection_supervisor = tokio::spawn(supervise_connection(
         adapter.clone(),
@@ -108,6 +118,7 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
         runtime,
         connection_supervisor,
         recorder,
+        _native_ui: native_ui,
     })
 }
 

@@ -1,0 +1,216 @@
+/** The queue worker as the app sees it: its answers over Acme's queues, which change as the app asks. */
+import {
+  createTestHost,
+  HostError,
+  type NodeView,
+  type TestHost,
+  type TestHostOptions,
+} from '@iii-dev/native-ui/testing'
+import { inject } from 'vitest'
+import { CLOCK, LETTERS_OF, NOW, type QueueRow, queues, TOTALS_THEN, VISIT } from './data'
+
+type Json = Record<string, unknown>
+
+export interface World {
+  adapter: string
+  can: { dead: boolean; totals: boolean; waiting: boolean; replace: boolean }
+  queues: QueueRow[]
+  dead: Record<string, Json[]>
+  /** What waits or runs of what went back, by queue. */
+  line: Record<
+    string,
+    { id: string; sent_at: number; tries: number; next_at: number; payload: unknown; running?: boolean }[]
+  >
+  /** What becomes of one that goes back: handled when it is next looked at, by default. */
+  fate: 'done' | 'line' | 'running' | 'again' | 'dead'
+  /** A function that fails, and how; for one message with its id after a space. */
+  broken: Record<string, HostError>
+  /** What the app sent and defined. */
+  published: Json[]
+  defined: Json[]
+}
+
+export function world(more: Partial<World> = {}): World {
+  return {
+    adapter: 'builtin',
+    can: { dead: true, totals: true, waiting: true, replace: true },
+    queues: queues(),
+    dead: Object.fromEntries(Object.entries(LETTERS_OF).map(([k, v]) => [k, [...v]])),
+    line: {},
+    fate: 'done',
+    broken: {},
+    published: [],
+    defined: [],
+    ...more,
+  }
+}
+
+/** Only these queues, and what gave up in them. */
+export const only = (names: string[], more: Partial<World> = {}): World => {
+  const w = world(more)
+  w.queues = w.queues.filter((q) => names.includes(q.name))
+  return w
+}
+
+export async function app(
+  w: World,
+  { stay, ...options }: Partial<TestHostOptions> & { stay?: boolean } = {},
+): Promise<TestHost> {
+  const named = (p: Json) => String(p.queue ?? p.topic)
+  const check = (fn: string, id?: unknown) => {
+    const error = w.broken[`${fn} ${id}`] ?? w.broken[fn]
+    if (error) throw error
+  }
+  const rowOf = (name: string) => w.queues.find((q) => q.name === name)
+  /** Takes a dead letter out, and does with it what `fate` says. */
+  const back = (name: string, id: unknown, host: TestHost, data?: unknown): boolean => {
+    const dead = w.dead[name] ?? []
+    const letter = dead.find((l) => l.id === id)
+    if (!letter) return false
+    const row = rowOf(name)
+    if (w.fate === 'dead') return true
+    w.dead[name] = dead.filter((l) => l !== letter)
+    if (row?.dlq_depth != null) row.dlq_depth -= 1
+    if (w.fate === 'done') {
+      if (row?.delivered != null) row.delivered += 1
+      return true
+    }
+    if (row?.depth != null) row.depth += 1
+    w.line[name] ??= []
+    w.line[name].push({
+      id: String(id),
+      sent_at: Number(letter.sent_at),
+      tries: w.fate === 'again' ? 1 : 0,
+      next_at: w.fate === 'again' ? host.clock + 10_000 : 0,
+      payload: data ?? letter.payload,
+      running: w.fate === 'running',
+    })
+    return true
+  }
+  const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
+    'queue::overview': (_p: unknown, h: TestHost) => {
+      check('queue::overview')
+      return { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock }, queues: w.queues }
+    },
+    'queue::dead': (p: Json) => {
+      check('queue::dead', p.topic)
+      const from = Number(p.offset ?? 0)
+      return (w.dead[named(p)] ?? []).slice(from, from + Number(p.limit ?? 50))
+    },
+    'queue::waiting': (p: Json) => {
+      check('queue::waiting')
+      if (!w.can.waiting) throw new HostError('queue_error', 'this adapter cannot list what waits')
+      const line = w.line[named(p)] ?? []
+      const waits = line.filter((m) => !m.running)
+      return {
+        queue: named(p),
+        running: line.filter((m) => m.running).map((m) => m.id),
+        waiting: Math.max(waits.length, (rowOf(named(p))?.depth ?? 0) - (line.length - waits.length)),
+        retrying: waits.filter((m) => m.tries).length,
+        messages: waits
+          .slice(0, Number(p.limit ?? 50))
+          .map(({ payload, running: _, ...m }) => (p.payloads ? { ...m, payload } : m)),
+      }
+    },
+    'queue::redrive-message': (p: Json, h: TestHost) => {
+      check('queue::redrive-message', p.message_id)
+      return { queue: named(p), message_id: p.message_id, redriven: back(named(p), p.message_id, h) ? 1 : 0 }
+    },
+    'queue::redrive': (p: Json, h: TestHost) => {
+      check('queue::redrive')
+      const all = [...(w.dead[named(p)] ?? [])]
+      const row = rowOf(named(p))
+      const n = row?.dlq_depth ?? all.length
+      for (const l of all) back(named(p), l.id, h)
+      if (row) row.dlq_depth = 0
+      return { queue: named(p), redriven: n }
+    },
+    'queue::replace': (p: Json, h: TestHost) => {
+      check('queue::replace')
+      return { queue: named(p), message_id: p.message_id, replaced: back(named(p), p.message_id, h, p.data) }
+    },
+    'queue::discard': (p: Json) => {
+      check('queue::discard', p.message_id)
+      const name = named(p)
+      const before = (w.dead[name] ?? []).length
+      w.dead[name] = (w.dead[name] ?? []).filter((l) => l.id !== p.message_id)
+      const row = rowOf(name)
+      if (row?.dlq_depth != null) row.dlq_depth -= before - w.dead[name].length
+      return { queue: name, message_id: p.message_id, discarded: before - w.dead[name].length }
+    },
+    'queue::publish': (p: Json) => {
+      check('queue::publish')
+      w.published.push(p)
+      const row = rowOf(named(p))
+      if (row?.delivered != null && w.fate === 'done') row.delivered += 1
+      return null
+    },
+    'queue::define': (p: Json) => {
+      check('queue::define')
+      w.defined.push(p)
+      const row = rowOf(named(p))
+      if (row) row.config = p.config
+      return { queue: p.queue }
+    },
+  }
+  const host = await createTestHost({
+    bundle: inject('bundle'),
+    ns: 'queue',
+    now: NOW,
+    env: { timeZone: 'America/Sao_Paulo', width: 390, height: 780, ...options.env },
+    storage: {
+      visits: { base: null, last: { at: VISIT, queues: TOTALS_THEN } } as never,
+      ...options.storage,
+    },
+    ui: options.ui,
+    calls: calls as TestHostOptions['calls'],
+    log: () => undefined,
+  })
+  if (!stay) {
+    await host.mount(host.ready.pages[0].name)
+    await host.settle()
+  }
+  return host
+}
+
+/** Every text on the screen under a node, in order. */
+export function read(host: TestHost, target?: string): string {
+  const out: string[] = []
+  const walk = (node: NodeView | null) => {
+    const props = node?.props ?? {}
+    if (!node || props.visible === false) return
+    for (const key of ['title', 'headline', 'text', 'subtitle', 'label', 'detail', 'description', 'badge']) {
+      const v = props[key]
+      if (typeof v === 'string' && v) out.push(v)
+    }
+    if (Array.isArray(props.parts)) {
+      out.push(
+        (props.parts as (string | { text: string })[])
+          .map((p) => (typeof p === 'string' ? p : p.text))
+          .join(' ')
+          .replace(/ ([.,;:!?)])/g, '$1'),
+      )
+    }
+    for (const item of (props.items as Json[] | undefined) ?? []) {
+      if (item && typeof item === 'object') out.push([item.title, item.detail].filter(Boolean).join(': '))
+    }
+    if (Array.isArray(props.legend)) out.push(...(props.legend as string[]))
+    for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
+  }
+  walk(target ? host.find(target) : host.tree())
+  return out.join('\n')
+}
+
+/** The calls of a function, newest last. */
+export const called = (host: TestHost, fn: string): Json[] =>
+  host.requests
+    .filter((r) => r.method === 'call' && (r.args.fn ?? r.args.functionId) === fn)
+    .map((r) => r.args.payload as unknown as Json)
+/** Whether a node is there and nothing around it is hidden. */
+export const has = (host: TestHost, tag: string): boolean => {
+  const walk = (node: NodeView | null): boolean =>
+    !!node &&
+    node.props?.visible !== false &&
+    (node.props?.testTag === tag || Object.values(node.slots ?? {}).some((children) => children.some(walk)))
+  return walk(host.tree())
+}

@@ -1,0 +1,366 @@
+/** The first page on a wide window: every queue on one scale, and beside them the one that is picked. */
+
+import {
+  Badge,
+  Button,
+  Column,
+  createSignal,
+  Divider,
+  EmptyState,
+  For,
+  Icon,
+  IconButton,
+  iii,
+  ListRow,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { FewButtons, isFew, Names, trialText, worksText } from '../few'
+import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, troubled } from '../many'
+import type { Queue } from '../model/api'
+import { kindText, titleText, underText } from '../model/letters'
+import { paceOf, sentText, waitOf, waits } from '../model/pace'
+import { aboutText, clockTime, count, grouped, listText, whenText } from '../model/time'
+import { PaceChart, RulesRow, WhenSent } from '../parts'
+import {
+  clock,
+  deadCount,
+  hueOfQueue,
+  lettersOf,
+  now,
+  overview,
+  queueOf,
+  queues,
+  readingOf,
+  sinceLastVisit,
+  trialOf,
+} from '../store'
+import { type Ask, Headline, PutBackSheet, Section, Stale, untold, Waiting } from '../ui'
+import { NoQueues } from './needs'
+import { queueHeadline } from './queue'
+
+const PANEL = 384
+const CELL = { wait: 84, line: 72, rate: 104 }
+/** A row's own padding, its stroke and name, and the gaps. */
+const NAME = 300
+
+export function DeskPage() {
+  const [picked, setPicked] = createSignal<string | null>(null)
+  const [text, setText] = createSignal('')
+  const [moment, setMoment] = createSignal<number | null>(null)
+  const [ask, setAsk] = createSignal<Ask | null>(null)
+  const shown = () => {
+    const words = text().trim().toLowerCase()
+    return queues().filter((q) => !words || q.name.toLowerCase().includes(words))
+  }
+  /** The picked one, else where most gave up, else the first. */
+  const top = () => queueOf(picked()) ?? troubled()[troubled().length - 1] ?? queues()[0]
+  const dead = () => troubled().reduce((n, q) => n + deadCount(q), 0)
+  const subtitle = () => {
+    const since = sinceLastVisit()
+    const said = since
+      ? `${grouped(since.done)} done${since.gaveUp ? ` and ${grouped(since.gaveUp)} gave up` : ''} since ${whenText(clock(), since.since, now())}`
+      : null
+    return [queuesLine(), said].filter(Boolean).join(' · ') || undefined
+  }
+  /** What is left for the chart once the panel and the cells are drawn. */
+  const chart = () => {
+    const width = (iii.env.width || 1100) - PANEL - NAME - CELL.wait - CELL.line - CELL.rate - 64
+    return width >= 160 ? Math.min(width, 640) : 0
+  }
+  const rates = () => queues().some((q) => q.recent)
+  const most = () => Math.max(1, ...queues().flatMap((q) => [...(q.recent?.arrived ?? []), ...(q.recent?.done ?? [])]))
+  const move = (by: number) => {
+    const all = shown()
+    const i = all.findIndex((q) => q.name === top()?.name)
+    const next = all[Math.max(0, Math.min(all.length - 1, i + by))]
+    if (next) setPicked(next.name)
+  }
+  const goThrough = (name: string | undefined) => {
+    if (name) void iii.nav.push('gave-up', { queue: name })
+  }
+  const keys = (id: string) => {
+    if (id === 'down') move(1)
+    else if (id === 'up') move(-1)
+    else if (id === 'open' && top()) {
+      if (deadCount(top())) goThrough(top().name)
+      else void iii.nav.push('queue', { queue: top().name })
+    }
+  }
+  return (
+    <Page
+      title="Queue"
+      subtitle={subtitle()}
+      shortcuts={[
+        { id: 'down', keys: 'arrowdown', label: 'Next queue' },
+        { id: 'up', keys: 'arrowup', label: 'Queue before' },
+        { id: 'open', keys: 'enter', label: 'Open the queue' },
+      ]}
+      onShortcut={keys}
+      actions={
+        <>
+          <TextField
+            testTag="search-field"
+            width={220}
+            clearable
+            autocorrect={false}
+            leadingIcon="search"
+            placeholder="Find a queue"
+            visible={queues().length > 0}
+            value={text()}
+            onChange={setText}
+          />
+          <IconButton testTag="send" icon="send" label="Send one by hand" onPress={() => void iii.nav.push('send')} />
+          <Button
+            testTag="all-dead"
+            small
+            icon="inbox"
+            visible={dead() > 0}
+            onPress={() => goThrough(troubled()[troubled().length - 1]?.name)}
+          >
+            {`${grouped(dead())} gave up`}
+          </Button>
+        </>
+      }
+    >
+      <Show when={overview()} fallback={<Waiting />}>
+        <Show when={top()} fallback={<NoQueues />}>
+          {(q) => (
+            <Row weight={1}>
+              <Scroll weight={1} testTag="desk">
+                <Column padding={[8, 16, 0, 16]}>
+                  <Stale />
+                </Column>
+                <Row gap={12} padding={[12, 16]} testTag="desk-header">
+                  <Text role="small" tone="muted" weight={1}>
+                    Queue
+                  </Text>
+                  <Text role="small" tone="muted" width={CELL.wait}>
+                    Wait now
+                  </Text>
+                  <Text role="small" tone="muted" width={CELL.line}>
+                    In line
+                  </Text>
+                  <Text
+                    role="small"
+                    tone="muted"
+                    width={CELL.rate}
+                    visible={rates()}
+                    maxLines={1}
+                    testTag="desk-rate-title"
+                  >
+                    {moment() === null ? 'A minute' : clockTime(clock(), moment() as number, true)}
+                  </Text>
+                  <Text role="small" tone="muted" width={chart()} align="end" visible={rates() && chart() > 0}>
+                    last 5 min
+                  </Text>
+                </Row>
+                <Divider />
+                <For each={shown().map((s) => s.name)}>
+                  {(name) => (
+                    <Show when={queueOf(name)}>
+                      {(row) => (
+                        <DeskRow
+                          queue={row()}
+                          selected={q().name === name}
+                          chart={rates() ? chart() : 0}
+                          rates={rates()}
+                          max={most()}
+                          moment={moment()}
+                          onMoment={setMoment}
+                          onPress={() => setPicked(name)}
+                        />
+                      )}
+                    </Show>
+                  )}
+                </For>
+                <Show when={!shown().length}>
+                  <EmptyState testTag="none-found" icon="search" title={`No queue called ${text().trim()}`} />
+                </Show>
+                <Text role="small" tone="muted" padding={16} visible={rates() && chart() > 0 && shown().length > 1}>
+                  All on the same scale: when more goes down than up, the line gets shorter. Press a moment to compare
+                  them.
+                </Text>
+              </Scroll>
+              <Divider vertical />
+              <Scroll width={PANEL} gap={20} padding={[16, 20, 32, 20]} testTag="desk-panel">
+                <Panel queue={q()} ask={setAsk} />
+              </Scroll>
+            </Row>
+          )}
+        </Show>
+      </Show>
+      <PutBackSheet ask={ask()} onClose={() => setAsk(null)} />
+    </Page>
+  )
+}
+
+function DeskRow(props: {
+  queue: Queue
+  selected: boolean
+  rates: boolean
+  /** The chart's width; 0: there is no room for one. */
+  chart: number
+  max: number
+  moment: number | null
+  onMoment: (at: number | null) => void
+  onPress: () => void
+}) {
+  const q = () => props.queue
+  const wait = () => waitOf(q())
+  const pace = () => paceOf(q())
+  const rate = (n: number | undefined) => (n === undefined ? '' : n > 0 && n < 1 ? n.toFixed(1) : grouped(n))
+  /** What the picked moment had, or what a minute has. */
+  const counts = (): [string, string] | null => {
+    const p = pace()
+    const r = q().recent
+    if (props.moment !== null && r) {
+      const i = r.done.length - 1 - Math.round((r.until - r.every - props.moment) / r.every)
+      return [`${r.arrived[i] ?? 0} arrived`, `${r.done[i] ?? 0} done`]
+    }
+    return p && [`${rate(p.arrive)} arrive`, `${rate((p.done * 60_000) / p.span)} done`]
+  }
+  return (
+    <>
+      <ListRow
+        testTag={`desk-${q().name}`}
+        hue={hueOfQueue(q().name)}
+        selected={props.selected}
+        title={q().name}
+        subtitle={deadCount(q()) ? undefined : 'nothing gave up'}
+        onPress={props.onPress}
+        trailing={
+          <Row gap={12} align="center">
+            <Badge variant="alert" visible={deadCount(q()) > 0} testTag={`desk-${q().name}-dead`}>
+              {`${grouped(deadCount(q()))} gave up`}
+            </Badge>
+            <Text role="large" width={CELL.wait} tone={wait() ? 'default' : 'muted'} maxLines={1}>
+              {q().waiting === null || wait() === null
+                ? '–'
+                : wait()
+                  ? aboutText(wait() as number)
+                      .replace('about ', '')
+                      .replace('less than a minute', '< 1 min')
+                  : 'none'}
+            </Text>
+            <Text role="large" width={CELL.line} tone={q().waiting ? 'default' : 'muted'} maxLines={1}>
+              {q().waiting === null ? '–' : grouped(q().waiting as number)}
+            </Text>
+            <Column width={CELL.rate} visible={props.rates}>
+              <Text role="codeSmall" tone="muted" maxLines={1}>
+                {counts()?.[0] ?? ''}
+              </Text>
+              <Text role="codeSmall" maxLines={1}>
+                {counts()?.[1] ?? ''}
+              </Text>
+            </Column>
+            <Show when={props.chart > 0}>
+              <PaceChart
+                queue={q()}
+                width={props.chart}
+                height={72}
+                max={props.max}
+                moment={props.moment}
+                onMoment={props.onMoment}
+              />
+            </Show>
+          </Row>
+        }
+      />
+      <Divider />
+    </>
+  )
+}
+
+/** The picked queue: what its page and its card say, in one column. */
+function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
+  const q = () => props.queue
+  const name = () => q().name
+  const letters = () => lettersOf(name())
+  const dead = () => deadCount(q())
+  const FIRST = 6
+  return (
+    <>
+      <Row gap={8} align="center">
+        <Icon name="layers" size={16} hue={hueOfQueue(name())} />
+        <Text role="large" weight={1} maxLines={1} testTag="panel-name">
+          {name()}
+        </Text>
+        <IconButton
+          testTag="panel-open"
+          icon="arrow-right"
+          label="Open its page"
+          size={18}
+          onPress={() => void iii.nav.push('queue', { queue: name() })}
+        />
+      </Row>
+      <Headline small testTag="panel-headline" text={queueHeadline(q())} />
+      <Text tone="muted" visible={!!untold(q())}>
+        {untold(q()) ?? ''}
+      </Text>
+      <Show when={dead() > 0 || trialOf(name())}>
+        <Show
+          when={isFew(q())}
+          fallback={
+            <>
+              <WhenSent queue={q()} title={`${grouped(dead())} GAVE UP`} />
+              <Kinds queue={name()} />
+              <Text tone="secondary" testTag="panel-text">
+                {manyText(q())}
+              </Text>
+              <MostSaid queue={name()} />
+              <ManyButtons queue={q()} ask={props.ask} look="Go through them" />
+              <Section title="FIRST TO GIVE UP" aside={`all ${grouped(dead())}`} testTag="panel-first">
+                <Column>
+                  <For each={letters().slice(0, FIRST)}>
+                    {(l) => (
+                      <ListRow
+                        testTag={`first-${l.id}`}
+                        time={l.sentAt ?? undefined}
+                        title={titleText(l, readingOf(name()))}
+                        trailing={
+                          <Text role="small" tone="muted" maxLines={1}>
+                            {kindText(l, readingOf(name())) ?? ''}
+                          </Text>
+                        }
+                        onPress={() => void iii.nav.push('gave-up', { queue: name(), id: l.id })}
+                      />
+                    )}
+                  </For>
+                </Column>
+              </Section>
+            </>
+          }
+        >
+          <Names queue={q()} />
+          <Text tone="secondary" testTag="panel-text">
+            {(() => {
+              const trial = trialOf(name())
+              if (trial) return trialText(q(), trial)
+              return [sentText(letters(), clock(), now()), waits(q(), now()) ? worksText(q()) : null]
+                .filter(Boolean)
+                .join(' ')
+            })()}
+          </Text>
+          <Text role="small" tone="muted" visible={letters().length > 0}>
+            {listText(
+              [...new Set(letters().map((l) => underText(l, readingOf(name()), clock(), now())))]
+                .filter(Boolean)
+                .slice(0, 2),
+            )}
+          </Text>
+          <MostSaid queue={name()} />
+          <FewButtons queue={q()} look={() => void iii.nav.push('gave-up', { queue: name() })} />
+        </Show>
+      </Show>
+      <RulesRow queue={q()} />
+      <Text role="small" tone="muted" visible={dead() === 0} testTag="panel-quiet">
+        {q().delivered === null ? '' : `Nothing gave up. ${count(q().delivered as number, 'message')} handled in all.`}
+      </Text>
+    </>
+  )
+}

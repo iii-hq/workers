@@ -1,0 +1,294 @@
+/** The first page: what gave up, what to do about it, and the rest in a few lines. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { LETTERS, LETTERS_OF, old, queues, STOCK } from './data'
+import { app, called, has, only, read, world } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  expect(host.exceptions).toEqual([])
+  expect(host.violations).toEqual([])
+})
+const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+
+describe('what needs you', () => {
+  it('names each queue where some gave up, the quickest to settle first', async () => {
+    host = await app(world())
+    expect(read(host, 'headline')).toBe('44 messages gave up in 2 queues. The rest is moving.')
+    const said = read(host)
+    expect(said.indexOf('card-inventory.sync')).toBe(-1)
+    expect(said.indexOf('inventory.sync')).toBeLessThan(said.indexOf('emails'))
+    expect(read(host, 'card-inventory.sync')).toContain('guarulhos\ncampinas\nrecife')
+    expect(host.prop('card-inventory.sync-text', 'text')).toBe(
+      'Sent at 11:30, 3 tries each. Since 12:38, 21 others went through, so it works again.',
+    )
+    expect(host.prop('card-emails-text', 'text')).toBe(
+      'Sent from 13:11 to 13:41, 5 tries each. The 6 password-reset ones have expired.',
+    )
+    expect(host.prop('kinds-emails', 'values')).toEqual([25, 10, 6])
+    expect(read(host, 'said-emails')).toContain('40 of 41 said\n421 4.7.0 too many connections')
+    // Reading it changes nothing.
+    expect(
+      new Set(host.requests.filter((r) => r.method === 'call').map((r) => r.args.fn ?? r.args.functionId)),
+    ).toEqual(new Set(['queue::overview', 'queue::dead']))
+  })
+
+  it('says the rest in two lines, and each queue on a tap', async () => {
+    host = await app(world())
+    expect(read(host, 'rest')).toContain('8,419 done since 12:38')
+    expect(read(host, 'line-emails')).toBe('emails is catching up\n312 wait, 27 fewer each minute\nclear at 14:38')
+    expect(host.prop('others', 'title')).toBe('5 queues move, no wait')
+    expect(has(host, 'other-thumbnails')).toBe(false)
+    await host.press('others')
+    expect(read(host, 'other-thumbnails')).toBe('thumbnails\nNo wait · 22 a minute')
+    await host.press('other-thumbnails')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'queue', params: { queue: 'thumbnails' } })
+  })
+
+  it('says that nothing needs you', async () => {
+    host = await app(only(['thumbnails', 'search.index']))
+    expect(read(host, 'headline')).toBe('Nothing needs you. All 2 queues are moving.')
+    expect(read(host, 'rest')).toContain('THE QUEUES')
+  })
+
+  it('does not call moving what stands still', async () => {
+    const w = only(['emails', 'thumbnails'])
+    w.queues[0] = {
+      ...w.queues[0],
+      dlq_depth: 0,
+      recent: { ...(queues()[0].recent as object), done: Array(30).fill(0) },
+    }
+    host = await app(w)
+    expect(read(host, 'headline')).toBe('emails stands still. Nothing gave up.')
+    expect(read(host, 'line-emails')).toContain('312 wait, none done in the last 5 min')
+  })
+
+  it('from a worker that kept no error says nothing of it', async () => {
+    host = await app(world({ dead: { emails: LETTERS.map(old), 'inventory.sync': STOCK.map(old) } }))
+    expect(has(host, 'said-emails')).toBe(false)
+    expect(host.prop('card-emails-text', 'text')).toContain('Sent from 13:11 to 13:41')
+  })
+})
+
+describe('a queue with few', () => {
+  it('tries one, tells what became of it, then puts back the rest', async () => {
+    host = await app(world({ fate: 'running' }))
+    await host.press('try-inventory.sync')
+    await host.settle()
+    expect(ids('queue::redrive-message')).toEqual(['s-1'])
+    await host.tick(800)
+    expect(host.prop('card-inventory.sync-text', 'text')).toBe('guarulhos is on its way.')
+    expect(host.prop('try-inventory.sync', 'loading')).toBe(true)
+    expect(read(host, 'names-inventory.sync')).toBe('guarulhos\ncampinas\nrecife')
+  })
+
+  it('says that it was handled, and in how long at most', async () => {
+    host = await app(world())
+    await host.press('try-inventory.sync')
+    await host.tick(1100)
+    expect(host.prop('card-inventory.sync-text', 'text')).toMatch(
+      /^guarulhos was handled in under [12] s\. The other 2 can go\.$/,
+    )
+    expect(host.prop('back-inventory.sync', 'text')).toBe('Put back the other 2')
+    await host.press('back-inventory.sync')
+    await host.settle()
+    expect(ids('queue::redrive-message')).toEqual(['s-1', 's-2', 's-3'])
+    await host.tick(100)
+    expect(has(host, 'card-inventory.sync')).toBe(false)
+    expect(read(host, 'headline')).toContain('41 messages gave up in 1 queue')
+  })
+
+  it('says that it failed once more, and when the next try is', async () => {
+    host = await app(world({ fate: 'again' }))
+    await host.press('try-inventory.sync')
+    await host.tick(1100)
+    expect(host.prop('card-inventory.sync-text', 'text')).toMatch(
+      /^guarulhos failed once more\. It is tried again at 14:26:5\d\.$/,
+    )
+  })
+
+  it('says why one could not go back, and keeps it', async () => {
+    const w = world({ broken: { 'queue::redrive-message': new HostError('queue_error', 'the store is read-only') } })
+    host = await app(w)
+    await host.press('try-inventory.sync')
+    await host.settle()
+    expect(host.toasts.at(-1)).toMatchObject({
+      text: 'Couldn’t put guarulhos back: the store is read-only',
+      kind: 'error',
+    })
+    expect(read(host, 'names-inventory.sync')).toBe('guarulhos\ncampinas\nrecife')
+  })
+})
+
+describe('a queue with many', () => {
+  const sheet = () => read(host, 'put-back-lines')
+
+  it('says what will happen, leaves the expired out, and goes when the toast does', async () => {
+    let undo: (tapped: boolean) => void = () => undefined
+    host = await app(world(), { ui: { toast: () => new Promise((resolve) => (undo = resolve)) } })
+    expect(host.prop('back-emails', 'text')).toBe('Put back 35')
+    await host.press('back-emails')
+    expect(sheet()).toBe(
+      'They go to the end of the line, behind the 312 that wait now.\nThe last one leaves at about 14:36, at the 36 a minute it does now.\nEach one gets its 5 tries again.',
+    )
+    expect(host.prop('leave-expired', 'label')).toBe('Leave out 6 that expired')
+    await host.press('put-back-go')
+    await host.settle()
+    expect(host.toasts.at(-1)).toMatchObject({ text: '35 messages go back in line', action: 'Undo' })
+    // They leave the screen at once, and the engine when nobody took it back.
+    expect(ids('queue::redrive-message')).toEqual([])
+    expect(read(host, 'headline')).toContain('9 messages gave up in 2 queues')
+    undo(false)
+    await host.tick(100)
+    expect(ids('queue::redrive-message')).toHaveLength(35)
+    expect(host.prop('card-emails-text', 'text')).toBe('35 went back. Only the 6 that expired are left.')
+    expect(host.prop('throw-emails', 'text')).toBe('Throw away 6')
+  })
+
+  it('comes back with Undo, and nothing was asked', async () => {
+    host = await app(world(), { ui: { toast: () => true } })
+    await host.press('back-emails')
+    await host.press('put-back-go')
+    await host.settle()
+    expect(ids('queue::redrive-message')).toEqual([])
+    expect(read(host, 'headline')).toContain('44 messages')
+  })
+
+  it('goes at once when the app leaves the screen', async () => {
+    host = await app(world(), { ui: { toast: () => new Promise(() => undefined) } })
+    await host.press('back-emails')
+    await host.press('put-back-go')
+    await host.settle()
+    await host.env({ visible: false })
+    await host.settle()
+    expect(ids('queue::redrive-message')).toHaveLength(35)
+  })
+
+  it('takes the expired ones too when asked', async () => {
+    host = await app(world())
+    await host.press('back-emails')
+    await host.toggle('leave-expired')
+    expect(host.prop('put-back-go', 'text')).toBe('Put back 41')
+    await host.press('put-back-go')
+    await host.tick(100)
+    expect(ids('queue::redrive-message')).toHaveLength(41)
+  })
+
+  it('says how many went when some did not', async () => {
+    const broken = Object.fromEntries(
+      LETTERS.slice(0, 2).map((l) => [`queue::redrive-message ${l.id}`, new HostError('queue_error', 'busy')]),
+    )
+    host = await app(world({ broken }))
+    await host.press('back-emails')
+    await host.press('put-back-go')
+    await host.tick(100)
+    expect(host.toasts.at(-1)?.text).toBe('33 of 35 went back, the others are still here: busy')
+    expect(host.prop('card-emails-dead', 'text')).toBe('8 gave up')
+  })
+
+  it('asks before throwing away, and says how many', async () => {
+    const w = only(['emails'])
+    w.dead.emails = LETTERS_OF.emails.filter((l) => JSON.stringify(l).includes('expires_at'))
+    w.queues[0].dlq_depth = 6
+    let asked: unknown
+    host = await app(w, {
+      ui: {
+        confirm: (args) => {
+          asked = args
+          return true
+        },
+      },
+    })
+    expect(host.prop('card-emails-text', 'text')).toBe('Sent from 13:14 to 13:40, 5 tries each. All 6 have expired.')
+    await host.press('throw-emails')
+    await host.tick(100)
+    expect(asked).toMatchObject({ title: 'Throw away 6 messages?', confirm: 'Throw away 6', destructive: true })
+    expect(ids('queue::discard')).toHaveLength(6)
+    expect(read(host, 'headline')).toContain('Nothing needs you.')
+  })
+
+  it('past what the app reads, puts back all of them in one call', async () => {
+    const w = only(['emails'])
+    w.dead.emails = Array.from({ length: 420 }, (_, i) => ({ ...LETTERS[i % 41], id: `x${i}` }))
+    w.queues[0].dlq_depth = 420
+    host = await app(w, { ui: { confirm: () => true } })
+    expect(host.prop('card-emails-text', 'text')).toContain('These are the first 300.')
+    expect(host.prop('back-emails', 'text')).toBe('Put back 420')
+    await host.press('back-emails')
+    await host.tick(100)
+    expect(called(host, 'queue::redrive')).toEqual([{ queue: 'emails' }])
+    expect(host.toasts.at(-1)?.text).toBe('420 messages went back in line')
+  })
+})
+
+describe('without the engine, or without queues', () => {
+  it('says why there is nothing to read, and tries again', async () => {
+    const w = world({ broken: { 'queue::overview': new HostError('function_not_found', 'no such function') } })
+    host = await app(w)
+    expect(read(host, 'error')).toContain('Couldn’t read the queues\nno such function')
+    w.broken = {}
+    await host.press('retry')
+    await host.settle()
+    expect(read(host, 'headline')).toContain('44 messages')
+  })
+
+  it('keeps what it read, says it may be old, and offers nothing it can’t do', async () => {
+    host = await app(world())
+    await host.env({ online: false })
+    expect(read(host, 'notice')).toBe('This may be out of date\nThe engine is not connected.')
+    expect(host.prop('try-inventory.sync', 'enabled')).toBe(false)
+    expect(host.prop('back-emails', 'enabled')).toBe(false)
+  })
+
+  it('says what Redis can’t tell', async () => {
+    host = await app(
+      world({ adapter: 'redis', queues: [], can: { dead: false, totals: false, waiting: false, replace: false } }),
+    )
+    expect(read(host, 'empty')).toContain('Redis keeps no queues')
+    expect(called(host, 'queue::dead')).toEqual([])
+  })
+
+  it('on RabbitMQ says what it knows and no pace', async () => {
+    const blank = { running: null, delivered: null, failed: null, recent: undefined }
+    const [emails, stock] = queues()
+    host = await app(
+      world({
+        adapter: 'rabbitmq',
+        can: { dead: true, totals: false, waiting: false, replace: false },
+        queues: [
+          { ...emails, ...blank },
+          { ...stock, ...blank, depth: null, dlq_depth: null },
+        ],
+      }),
+    )
+    // A topic there does not count its dead letters: they are read, and counted here.
+    expect(read(host, 'headline')).toContain('44 messages gave up in 2 queues')
+    expect(host.prop('card-inventory.sync-text', 'text')).toBe('Sent at 11:30, 3 tries each.')
+    await host.press('try-inventory.sync')
+    await host.tick(1100)
+    expect(host.prop('card-inventory.sync-text', 'text')).toBe(
+      'guarulhos went back, and is not on this list any more. The other 2 can go.',
+    )
+  })
+
+  it('with no queue yet, says when one shows up', async () => {
+    host = await app(world({ queues: [] }))
+    expect(read(host, 'empty')).toContain('No queues yet')
+  })
+})
+
+describe('the reading', () => {
+  it('is asked for again every few seconds, and only while someone looks', async () => {
+    host = await app(world())
+    const n = () => called(host, 'queue::overview').length
+    const before = n()
+    await host.tick(12_000)
+    expect(n() - before).toBeGreaterThanOrEqual(2)
+    // The letters only when their number changes.
+    expect(called(host, 'queue::dead')).toHaveLength(2)
+    await host.env({ visible: false })
+    const then = n()
+    await host.tick(60_000)
+    expect(n()).toBe(then)
+  })
+})

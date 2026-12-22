@@ -30,6 +30,7 @@ test-adapters = []
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-helpers = "=0.27.0"
+iii-native-ui = { path = "../crates/native-ui" }
 async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }

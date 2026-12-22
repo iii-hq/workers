@@ -5,6 +5,7 @@ pub mod config;
 pub mod configuration;
 pub mod functions;
 pub mod manifest;
+pub mod native_ui;
 pub mod observability;
 pub mod on_message;
 pub mod overview;

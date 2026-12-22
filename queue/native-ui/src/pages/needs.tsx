@@ -1,0 +1,239 @@
+/** What needs you: the queues where messages gave up, each with what to do about it; the rest in two lines. */
+
+import {
+  type Accessor,
+  Badge,
+  Button,
+  Card,
+  Column,
+  createSignal,
+  EmptyState,
+  For,
+  Icon,
+  IconButton,
+  iii,
+  ListRow,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+} from '@iii-dev/native-ui'
+import { FewButtons, isFew, Names, trialText, worksText } from '../few'
+import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, troubled } from '../many'
+import type { Queue } from '../model/api'
+import { clearText, lineText, moveOf, moveText, namesText, sentText, waits } from '../model/pace'
+import { count, grouped, plural, whenText } from '../model/time'
+import {
+  clock,
+  deadCount,
+  deadOf,
+  hueOfQueue,
+  lettersOf,
+  loadDead,
+  now,
+  overview,
+  queueOf,
+  queues,
+  sinceLastVisit,
+  trialOf,
+} from '../store'
+import { type Ask, Headline, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
+import { DeskPage } from './desk'
+
+function QueueCard(props: { queue: Queue; ask: (ask: Ask) => void }) {
+  const name = () => props.queue.name
+  const open = () => void iii.nav.push('queue', { queue: name() })
+  const dead = () => deadOf(name())
+  const few = () => isFew(props.queue)
+  const text = () => {
+    const trial = trialOf(name())
+    if (few() && trial) return trialText(props.queue, trial)
+    if (!few()) return manyText(props.queue)
+    return [sentText(lettersOf(name()), clock(), now()), worksText(props.queue)].filter(Boolean).join(' ')
+  }
+  return (
+    <Card testTag={`card-${name()}`} gap={12} onPress={open}>
+      <Row gap={8} align="center">
+        <Text role="large" maxLines={1} testTag={`card-${name()}-name`}>
+          {name()}
+        </Text>
+        <Badge variant="alert" testTag={`card-${name()}-dead`}>
+          {`${grouped(deadCount(props.queue))} gave up`}
+        </Badge>
+        <Column weight={1} />
+        <Icon name="chevron-right" size={16} tone="muted" />
+      </Row>
+      <Show
+        when={lettersOf(name()).length > 0 || trialOf(name())}
+        fallback={
+          <Show
+            when={dead()?.error}
+            fallback={
+              <Text tone="muted" testTag={`card-${name()}-reading`}>
+                {dead() ? 'They are on their way.' : 'Reading them.'}
+              </Text>
+            }
+          >
+            {(error: Accessor<string>) => (
+              <Row gap={8} align="center">
+                <Text tone="muted" weight={1}>
+                  {`Couldn’t read them: ${error()}`}
+                </Text>
+                <Button small testTag={`reread-${name()}`} onPress={() => void loadDead(name())}>
+                  Retry
+                </Button>
+              </Row>
+            )}
+          </Show>
+        }
+      >
+        <Show when={few()} fallback={<Kinds queue={name()} />}>
+          <Names queue={props.queue} />
+        </Show>
+        <Text tone="secondary" testTag={`card-${name()}-text`}>
+          {text()}
+        </Text>
+        <MostSaid queue={name()} />
+        <Show when={few()} fallback={<ManyButtons queue={props.queue} ask={props.ask} />}>
+          <FewButtons
+            queue={props.queue}
+            look={() => void iii.nav.push('message', { queue: name(), id: lettersOf(name())[0]?.id ?? '' })}
+          />
+        </Show>
+      </Show>
+    </Card>
+  )
+}
+
+/** The queues that need nobody: the ones with a line each on its own, the others in one row that opens. */
+function Rest() {
+  const [open, setOpen] = createSignal(false)
+  const lines = () => queues().filter((q) => waits(q, now()))
+  const others = () => queues().filter((q) => !waits(q, now()) && deadCount(q) === 0)
+  const title = () => {
+    const all = others()
+    const quiet = all.filter((q) => moveOf(q, now()) === 'quiet').length
+    const moving = all.length - quiet
+    if (!quiet) return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}, no wait`
+    if (!moving) return `${count(quiet, 'queue')} ${plural(quiet, 'is', 'are')} quiet`
+    return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}, ${quiet} ${plural(quiet, 'is', 'are')} quiet`
+  }
+  const LINES = { shorter: 'is catching up', longer: 'is falling behind', stopped: 'stands still' }
+  const lineTitle = (q: Queue) => `${q.name} ${LINES[moveOf(q, now()) as keyof typeof LINES] ?? 'keeps up'}`
+  const done = () => {
+    const since = sinceLastVisit()
+    return since?.done ? `${grouped(since.done)} done since ${whenText(clock(), since.since, now())}` : null
+  }
+  return (
+    <Section title={troubled().length ? 'NOTHING TO DO HERE' : 'THE QUEUES'} aside={done()} testTag="rest">
+      <Column>
+        <For each={lines()}>
+          {(q) => (
+            <ListRow
+              testTag={`line-${q.name}`}
+              hue={hueOfQueue(q.name)}
+              title={lineTitle(q)}
+              subtitle={lineText(q, now())}
+              trailing={
+                <Text role="codeSmall" tone="muted" maxLines={1}>
+                  {clearText(q, clock(), now()) ?? ''}
+                </Text>
+              }
+              onPress={() => void iii.nav.push('queue', { queue: q.name })}
+            />
+          )}
+        </For>
+        <Show when={others().length > 1}>
+          <ListRow
+            testTag="others"
+            hue="green"
+            title={title()}
+            subtitle={namesText(others().map((q) => q.name))}
+            trailing={<Icon name="chevrons-up-down" size={16} tone="muted" />}
+            onPress={() => setOpen(!open())}
+          />
+        </Show>
+        <For each={open() || others().length === 1 ? others() : []}>
+          {(q) => (
+            <ListRow
+              testTag={`other-${q.name}`}
+              hue={hueOfQueue(q.name)}
+              title={q.name}
+              subtitle={q.waiting === null ? `${transportName()} doesn’t say more` : moveText(q, now())}
+              chevron
+              onPress={() => void iii.nav.push('queue', { queue: q.name })}
+            />
+          )}
+        </For>
+      </Column>
+    </Section>
+  )
+}
+
+export function NoQueues() {
+  const redis = () => overview()?.adapter === 'redis'
+  return (
+    <EmptyState
+      testTag="empty"
+      icon="layers"
+      title={redis() ? 'Redis keeps no queues' : 'No queues yet'}
+      description={
+        redis()
+          ? 'This engine’s queues go through Redis, which hands messages on and keeps none: there is no line to show, and nothing gives up here.'
+          : 'One shows up here when a worker listens to a topic, or when a queue is defined.'
+      }
+      actions={
+        <Button testTag="empty-send" small icon="send" onPress={() => void iii.nav.push('send')}>
+          Send one by hand
+        </Button>
+      }
+    />
+  )
+}
+
+export function RootPage() {
+  return (
+    <Show when={isWide()} fallback={<NeedsPage />}>
+      <DeskPage />
+    </Show>
+  )
+}
+
+function NeedsPage() {
+  const [ask, setAsk] = createSignal<Ask | null>(null)
+  return (
+    <Page
+      title="Queue"
+      subtitle={queuesLine()}
+      actions={
+        <>
+          <IconButton testTag="send" icon="send" label="Send one by hand" onPress={() => void iii.nav.push('send')} />
+          <IconButton
+            testTag="all"
+            icon="layers"
+            label="All queues"
+            visible={queues().length > 0}
+            onPress={() => void iii.nav.push('all')}
+          />
+        </>
+      }
+    >
+      <Show when={overview()} fallback={<Waiting />}>
+        <Show when={queues().length} fallback={<NoQueues />}>
+          <Scroll testTag="needs" gap={16} padding={[16, 16, 32, 16]}>
+            <Stale />
+            <Headline testTag="headline" text={headline()} />
+            <For each={troubled().map((q) => q.name)}>
+              {(name) => (
+                <Show when={queueOf(name)}>{(q: Accessor<Queue>) => <QueueCard queue={q()} ask={setAsk} />}</Show>
+              )}
+            </For>
+            <Rest />
+          </Scroll>
+        </Show>
+      </Show>
+      <PutBackSheet ask={ask()} onClose={() => setAsk(null)} />
+    </Page>
+  )
+}

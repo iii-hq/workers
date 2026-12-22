@@ -44,3 +44,6 @@ config:
   subscriber_retention_ms: 30000
 dependencies:
   configuration: "latest"
+  # Runs the native app on the engine where the iii app can't run scripts
+  # itself (iPhone and iPad).
+  ui-runtime: "latest"

@@ -6,7 +6,7 @@
 //! the last [`SAMPLES`] of each, in memory. The counts only: no message, no
 //! name of a message, nothing a payload holds.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -21,16 +21,21 @@ use tokio::time::MissedTickBehavior;
 use crate::adapter::{Abilities, QueueAdapter, SwappableAdapter};
 use crate::runtime::FunctionQueueRuntime;
 use crate::store::TopicStats;
+use crate::subscribers::Subscribers;
 use crate::tries::now_ms;
 use crate::zone::Clock;
 
 pub const OVERVIEW_FN_ID: &str = "queue::overview";
+/// Names for the `queue` parameter of the native app's widgets.
+pub const OPTIONS_FN_ID: &str = "queue::options";
 
 const EVERY: Duration = Duration::from_secs(10);
 /// Five minutes: 30 stretches need 31 readings.
 const SAMPLES: usize = 31;
 /// Queues beyond this many are answered without their last minutes.
 const MAX_QUEUES: usize = 500;
+/// How the ids of the observers the engine itself opens begin.
+const ENGINE_OBSERVERS: &str = "iii-telemetry::";
 
 /// A queue's counts at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +190,10 @@ pub struct OverviewInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct OverviewQueue {
     pub name: String,
+    /// Only the engine itself listens to this topic, for its own usage
+    /// counts: nothing a person made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
     /// What waits. `null` when the transport doesn't say (a topic on
     /// RabbitMQ, anything on Redis).
     pub depth: Option<u64>,
@@ -214,10 +223,23 @@ pub struct OverviewOutput {
     pub queues: Vec<OverviewQueue>,
 }
 
+/// The topics nobody listens to but the engine itself.
+async fn engines_own(subscribers: &Subscribers) -> HashSet<String> {
+    let mut own: HashMap<String, bool> = HashMap::new();
+    for registration in subscribers.registrations().await {
+        let engines = registration.id.starts_with(ENGINE_OBSERVERS);
+        *own.entry(registration.spec.queue).or_insert(true) &= engines;
+    }
+    own.into_iter()
+        .filter_map(|(topic, own)| own.then_some(topic))
+        .collect()
+}
+
 pub async fn overview(
     adapter: Arc<SwappableAdapter>,
     runtime_queues: &std::collections::BTreeMap<String, crate::adapter::FunctionQueueConfig>,
     recorder: &Recorder,
+    own: &HashSet<String>,
     input: OverviewInput,
 ) -> Result<OverviewOutput, Error> {
     let name = adapter.current_name().await;
@@ -242,6 +264,7 @@ pub async fn overview(
         let total =
             |count: fn(&TopicStats) -> u64| stats.as_ref().filter(|_| can.totals).map(count);
         queues.push(OverviewQueue {
+            internal: config.is_none() && own.contains(&topic.name),
             depth: stats.as_ref().map(|stats| stats.depth),
             running: running(adapter.as_ref(), &topic.name).await,
             dlq_depth: stats.as_ref().map(|stats| stats.dlq_depth),
@@ -261,19 +284,76 @@ pub async fn overview(
     })
 }
 
+/// The most choices a widget's parameter takes (`limits.maxWidgetParamOptions`).
+const MAX_OPTIONS: usize = 64;
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct OptionsInput {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct QueueOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct OptionsOutput {
+    pub options: Vec<QueueOption>,
+}
+
+/// The queues by name, after the one that needs no name.
+async fn options(adapter: Arc<SwappableAdapter>, own: &HashSet<String>) -> OptionsOutput {
+    let mut names: Vec<String> = adapter
+        .list_topics()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|topic| topic.name)
+        .filter(|name| !own.contains(name))
+        .collect();
+    names.sort();
+    let longest = QueueOption {
+        value: "any".to_string(),
+        label: "Where the wait is longest".to_string(),
+    };
+    let each = names.into_iter().map(|name| QueueOption {
+        value: name.clone(),
+        label: name,
+    });
+    OptionsOutput {
+        options: std::iter::once(longest)
+            .chain(each)
+            .take(MAX_OPTIONS)
+            .collect(),
+    }
+}
+
 pub fn register(
     iii: &Arc<IIIClient>,
     adapter: Arc<SwappableAdapter>,
     runtime: FunctionQueueRuntime,
     recorder: Recorder,
+    subscribers: Subscribers,
 ) {
+    let for_options = (adapter.clone(), subscribers.clone());
+    iii.register_function(
+        OPTIONS_FN_ID,
+        RegisterFunction::new_async(move |_: OptionsInput| {
+            let (adapter, subscribers) = for_options.clone();
+            async move { Ok::<_, Error>(options(adapter, &engines_own(&subscribers).await).await) }
+        })
+        .description("The queues a widget of the iii app can show. Read-only")
+        .metadata(serde_json::json!({ "internal": true, "trace_hidden": true })),
+    );
     iii.register_function(
         OVERVIEW_FN_ID,
         RegisterFunction::new_async(move |input: OverviewInput| {
             let (adapter, runtime, recorder) = (adapter.clone(), runtime.clone(), recorder.clone());
+            let subscribers = subscribers.clone();
             async move {
                 let config = runtime.config_snapshot().await;
-                overview(adapter, &config.queue_configs, &recorder, input).await
+                let own = engines_own(&subscribers).await;
+                overview(adapter, &config.queue_configs, &recorder, &own, input).await
             }
         })
         .description(
@@ -291,9 +371,26 @@ mod tests {
     use crate::adapter::FunctionQueueConfig;
     use crate::adapters::builtin::BuiltinAdapter;
     use crate::store::InMemoryStore;
-    use crate::subscribers::Invoker;
+    use crate::subscribers::{Invoker, RegisteredSubscriber};
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn a_widget_picks_a_queue_by_name_or_none() {
+        let adapter = BuiltinAdapter::new(Arc::new(InMemoryStore::new()), Arc::new(Quiet));
+        for name in ["orders", "emails", "email:signup"] {
+            adapter
+                .setup_function_queue(name, &FunctionQueueConfig::default())
+                .await
+                .unwrap();
+        }
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(adapter), "builtin"));
+        let options = options(adapter, &HashSet::from(["email:signup".to_string()]))
+            .await
+            .options;
+        let values: Vec<_> = options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, ["any", "emails", "orders"]);
+    }
 
     fn at(depth: u64, running: u64, delivered: u64, failed: u64) -> Reading {
         Reading {
@@ -366,6 +463,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_topic_only_the_engine_listens_to_is_marked() {
+        let builtin = BuiltinAdapter::new(Arc::new(InMemoryStore::new()), Arc::new(Quiet));
+        let adapter = Arc::new(SwappableAdapter::new(Arc::new(builtin), "builtin"));
+        let subscribers = Subscribers::new(adapter.clone());
+        for (id, topic) in [
+            ("iii-telemetry::identify-watch", "email:signup"),
+            ("iii-telemetry::harness-usage-watch", "harness:usage"),
+            // Somebody's own listener: the topic is theirs too.
+            ("usage-report", "harness:usage"),
+            ("shop", "orders"),
+        ] {
+            let spec = serde_json::from_value(json!({ "topic": topic })).unwrap();
+            let id = id.to_string();
+            subscribers
+                .register(RegisteredSubscriber { id, spec })
+                .await
+                .unwrap();
+        }
+        let own = engines_own(&subscribers).await;
+        let (rules, recorder) = (BTreeMap::new(), Recorder::default());
+        let marked: Vec<_> = overview(adapter, &rules, &recorder, &own, OverviewInput::default())
+            .await
+            .unwrap()
+            .queues
+            .into_iter()
+            .map(|queue| (queue.name, queue.internal))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                ("email:signup".to_string(), true),
+                ("harness:usage".to_string(), false),
+                ("orders".to_string(), false),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn the_overview_has_every_queue_its_rules_and_its_last_minutes() {
         let builtin = Arc::new(BuiltinAdapter::new(
             Arc::new(InMemoryStore::new()),
@@ -403,7 +538,9 @@ mod tests {
         let input = OverviewInput {
             time_zone: Some("America/Sao_Paulo".to_string()),
         };
-        let answer = overview(adapter, &queues, &recorder, input).await.unwrap();
+        let answer = overview(adapter, &queues, &recorder, &HashSet::new(), input)
+            .await
+            .unwrap();
         assert_eq!(answer.adapter, "builtin");
         assert!(answer.can.totals && answer.can.replace);
         assert_eq!(answer.clock.timezone, "America/Sao_Paulo");

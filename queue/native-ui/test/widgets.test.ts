@@ -1,0 +1,174 @@
+/** What the queues put on Home, at each size the gallery offers. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { queues } from './data'
+import { app, called, has, only, read, type World, world } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+
+const CELLS = {
+  S: { size: 'S', w: 170, h: 118 },
+  M: { size: 'M', w: 352, h: 118 },
+  L: { size: 'L', w: 352, h: 300 },
+  XL: { size: 'XL', w: 716, h: 300 },
+} as const
+async function home(id: string, size: keyof typeof CELLS, params: object = {}, w: World = world(), options = {}) {
+  host = await app(w, { stay: true, ...options })
+  const inst = await host.mountWidget(id, params as never, CELLS[size])
+  await host.settle()
+  return inst
+}
+const frame = (id: string) => {
+  const { title, badge, tone, open, openParams } = host.find(id).props as Record<string, unknown>
+  return { title, badge, tone, open, openParams }
+}
+const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+
+describe('every widget', () => {
+  const SIZES = [
+    ['needs', ['M', 'L']],
+    ['gave-up', ['S']],
+    ['wait', ['S']],
+    ['live', ['M', 'L']],
+    ['all', ['L', 'XL']],
+    ['day', ['L']],
+  ] as const
+  for (const [id, sizes] of SIZES) {
+    it(`${id} takes its sizes in place`, async () => {
+      const inst = await home(id, sizes[0])
+      for (const size of sizes) {
+        await host.resizeWidget(inst, CELLS[size])
+        expect(host.find(id).type).toBe('Widget')
+        expect(has(host, 'widget-error'), size).toBe(false)
+      }
+      expect(called(host, 'queue::overview')).toHaveLength(1)
+    })
+
+    it(`${id} says why when the worker does not answer, and recovers`, async () => {
+      const w = world({ broken: { 'queue::overview': new HostError('TIMEOUT', 'no answer') } })
+      await home(id, sizes[0], {}, w)
+      expect(host.prop('widget-error', 'text')).toBe('no answer')
+      w.broken = {}
+      await host.tick(6000)
+      expect(host.findAll('widget-error')).toEqual([])
+    })
+
+    it(`${id} without any queue`, async () => {
+      await home(id, sizes[0], {}, world({ queues: [] }))
+      expect(host.findAll('widget-error')).toEqual([])
+      expect(read(host, id)).toMatch(/No queues yet|nothing needs you/)
+    })
+  }
+
+  it('several on one Home ask once', async () => {
+    host = await app(world(), { stay: true })
+    for (const [id, sizes] of SIZES) await host.mountWidget(id, {}, CELLS[sizes[0]])
+    await host.settle()
+    expect(called(host, 'queue::overview')).toHaveLength(1)
+    expect(called(host, 'queue::dead')).toHaveLength(2)
+  })
+})
+
+describe('needs you', () => {
+  it('at M is the quickest to settle, with the button that does', async () => {
+    await home('needs', 'M')
+    expect(frame('needs')).toEqual({
+      title: 'inventory.sync',
+      badge: '3 gave up',
+      tone: 'danger',
+      open: 'queue',
+      openParams: { queue: 'inventory.sync' },
+    })
+    expect(host.prop('needs-text', 'text')).toBe('Since 12:38, 21 others went through, so it works again.')
+    await host.press('try-inventory.sync')
+    await host.tick(100)
+    expect(ids('queue::redrive-message')).toEqual(['s-1'])
+    expect(host.prop('needs-text', 'text')).toMatch(/^guarulhos was handled in under/)
+  })
+
+  it('at L is where most gave up, by kind, and puts the good ones back with a way out', async () => {
+    await home('needs', 'L')
+    expect(read(host, 'needs')).toBe(
+      `emails\nand 1 more queue\n41 gave up\n41 messages gave up\nSent from 13:11 to 13:41, 5 tries each. The 6 password-reset ones have expired.\nreceipt\n25\nshipped\n10\npassword-reset\nall expired\n6\nPut back 35\nLook first`.replace(
+        'emails\nand 1 more queue\n41 gave up',
+        ['emails', 'and 1 more queue', '41 gave up'].join('\n'),
+      ),
+    )
+    await host.press('back-emails')
+    await host.tick(100)
+    expect(host.toasts[0]).toMatchObject({ text: '35 messages go back in line', action: 'Undo' })
+    expect(ids('queue::redrive-message')).toHaveLength(35)
+  })
+
+  it('says that nothing does', async () => {
+    await home('needs', 'M', {}, only(['thumbnails']))
+    expect(frame('needs')).toMatchObject({ title: 'Needs you', open: 'root' })
+    expect(read(host, 'calm')).toMatch(/^Nothing needs you\n\d+ done in the last minutes\.$/)
+  })
+})
+
+describe('the small ones', () => {
+  it('count what gave up, and open where it did', async () => {
+    await home('gave-up', 'S')
+    expect(read(host, 'gave-up')).toContain('44\nin 2 queues')
+    expect(frame('gave-up')).toMatchObject({ open: 'root' })
+  })
+
+  it('open the queue when it is the only one', async () => {
+    await home('gave-up', 'S', {}, only(['emails']))
+    expect(frame('gave-up')).toMatchObject({ open: 'gave-up', openParams: { queue: 'emails' } })
+  })
+
+  it('say how long one sent now waits, where it is longest or in the picked one', async () => {
+    const inst = await home('wait', 'S')
+    expect(read(host, 'wait')).toBe('emails\n9\nmin\nclear at 14:38')
+    await host.setWidgetParams(inst, { queue: 'thumbnails' })
+    expect(read(host, 'wait')).toBe('thumbnails\nnone\nnext in line')
+    await host.setWidgetParams(inst, { queue: 'gone.away' })
+    expect(host.prop('widget-empty', 'text')).toBe(
+      'gone.away is not here any more. Pick another in this widget’s settings.',
+    )
+  })
+})
+
+describe('the larger ones', () => {
+  it('live has the two bars of the last minutes', async () => {
+    await home('live', 'M', { queue: 'emails' })
+    expect(frame('live')).toMatchObject({ title: 'emails', badge: '312 wait', open: 'queue' })
+    expect(host.prop('live-chart', 'legend')).toEqual(['arrive 9 a minute', 'done 36 a minute'])
+    expect(host.prop('live-chart', 'stack')).toBe('opposed')
+  })
+
+  it('live says when there is nothing to count', async () => {
+    const [emails] = queues()
+    const w = world({
+      adapter: 'rabbitmq',
+      can: { dead: true, totals: false, waiting: false, replace: false },
+      queues: [{ ...emails, running: null, delivered: null, failed: null, recent: undefined }],
+    })
+    await home('live', 'M', { queue: 'emails' }, w)
+    expect(host.prop('widget-empty', 'text')).toBe(
+      'RabbitMQ doesn’t say how many were handled, so there is no pace to show.',
+    )
+  })
+
+  it('all lists what fits, what gave up first', async () => {
+    await home('all', 'L')
+    const names = read(host, 'all')
+    expect(names.indexOf('emails')).toBeLessThan(names.indexOf('inventory.sync'))
+    const rows = host.findAll({ type: 'Row' }).filter((r) => String(r.props?.testTag).startsWith('all-'))
+    const more = has(host, 'all-more') ? Number(/\d+/.exec(String(host.prop('all-more', 'text')))?.[0]) : 0
+    expect(rows.length + more).toBe(7)
+  })
+
+  it('day counts since the last visit', async () => {
+    await home('day', 'L', { queue: 'emails' })
+    expect(host.prop('day', 'subtitle')).toBe('since 12:38')
+    expect(read(host, 'day')).toContain('2,890\nhandled\ngave up\n41\nin line now\n312\nclear at about\n14:38')
+  })
+})

@@ -1,0 +1,238 @@
+/** The pieces the pages share. */
+
+import {
+  type Accessor,
+  Button,
+  Column,
+  type Component,
+  createMemo,
+  createSignal,
+  EmptyState,
+  iii,
+  type JSX,
+  type JsonObject,
+  Row,
+  Sentence,
+  Sheet,
+  Show,
+  Spinner,
+  StatusPanel,
+  Switch,
+  Text,
+} from '@iii-dev/native-ui'
+import { putBack } from './actions'
+import type { Letter, Queue } from './model/api'
+import { isExpired } from './model/letters'
+import { paceOf, putBackAt } from './model/pace'
+import { count, grouped, whenText } from './model/time'
+import { clock, load, loadError, now, OnScreen, overview, queueOf, readingOf, usePlace, useQueues } from './store'
+
+/** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
+export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
+  useQueues()
+  return (
+    <OnScreen.Provider value={usePlace()}>
+      <View params={props.params} />
+    </OnScreen.Provider>
+  )
+}
+
+export const isWide = (): boolean => iii.env.windowClass === 'wide'
+
+/** A sentence that opens a page: what matters in the ink, the rest muted. `*` begins and ends the ink. */
+export function Headline(props: { text: string; small?: boolean; testTag?: string }) {
+  return <Sentence testTag={props.testTag} role={props.small ? 'heading' : 'title'} parts={inked(props.text)} />
+}
+
+/** A small heading over a part of a page, with a few words at its end. */
+export function Section(props: { title: string; aside?: string | null; testTag?: string; children?: JSX.Element }) {
+  return (
+    <Column gap={8} testTag={props.testTag}>
+      <Row gap={12} align="center">
+        <Text role="micro" tone="muted" maxLines={1} testTag={props.testTag && `${props.testTag}-title`}>
+          {props.title}
+        </Text>
+        {/* The heading stays whole: the words at the end give way. */}
+        <Text
+          role="small"
+          tone="muted"
+          maxLines={1}
+          weight={1}
+          align="end"
+          visible={!!props.aside}
+          testTag={props.testTag && `${props.testTag}-aside`}
+        >
+          {props.aside ?? ''}
+        </Text>
+      </Row>
+      {props.children}
+    </Column>
+  )
+}
+
+/** Before there is anything to show: reading, or why not. */
+export function Waiting() {
+  return (
+    <Show when={loadError()} fallback={<Spinner testTag="loading" padding={32} />}>
+      {(message: Accessor<string>) => (
+        <EmptyState
+          testTag="error"
+          icon="layers"
+          title="Couldn’t read the queues"
+          description={message()}
+          actions={
+            <Button testTag="retry" small enabled={iii.env.online} onPress={() => void load()}>
+              Retry
+            </Button>
+          }
+        />
+      )}
+    </Show>
+  )
+}
+
+/** Over a page that shows what it read before. */
+export function Stale() {
+  const said = () =>
+    !overview() ? null : !iii.env.online ? 'The engine is not connected.' : loadError() ? loadError() : null
+  return (
+    <Show when={said()}>
+      {(detail: Accessor<string>) => (
+        <StatusPanel testTag="notice" variant="warn" headline="This may be out of date" detail={detail()} />
+      )}
+    </Show>
+  )
+}
+
+/** A page about a queue that is not there (any more). */
+export function NoQueue(props: { name: string }) {
+  return (
+    <Show when={overview()} fallback={<Waiting />}>
+      <EmptyState
+        testTag="no-queue"
+        icon="layers"
+        title={`${props.name} is not here`}
+        description="No worker listens to it any more, and nothing of it is kept."
+      />
+    </Show>
+  )
+}
+
+const TRANSPORTS: Record<string, string> = { redis: 'Redis', rabbitmq: 'RabbitMQ', builtin: 'iii' }
+export const transportName = (): string => TRANSPORTS[overview()?.adapter ?? 'builtin'] ?? overview()?.adapter ?? ''
+
+/** What this transport doesn't tell of a queue, in a sentence; null when it tells all this app shows. */
+export function untold(q: Queue): string | null {
+  if (q.waiting === null) return `${transportName()} doesn’t say how many wait here, or how many were handled.`
+  if (q.delivered === null) return `${transportName()} doesn’t say how many were handled, so there is no pace to show.`
+  return null
+}
+
+/** In a widget: why there is nothing to count here. */
+export const NoTotals = (props: { queue: Queue }) => (
+  <Column weight={1} justify="center">
+    <Text testTag="widget-empty" tone="muted" align="center" maxLines={4}>
+      {untold(props.queue) ?? ''}
+    </Text>
+  </Column>
+)
+
+// ── Putting back ────────────────────────────────────────────────────────────
+
+export interface Ask {
+  queue: string
+  letters: readonly Letter[]
+}
+
+/** What happens to the messages that go back, before they go. */
+export function PutBackSheet(props: { ask: Ask | null; onClose: () => void }) {
+  return <Show when={props.ask}>{(ask: Accessor<Ask>) => <PutBackForm ask={ask()} onClose={props.onClose} />}</Show>
+}
+
+function PutBackForm(props: { ask: Ask; onClose: () => void }) {
+  const [leave, setLeave] = createSignal(true)
+  const queue = () => queueOf(props.ask.queue)
+  const reading = createMemo(() => readingOf(props.ask.queue))
+  const expired = () => props.ask.letters.filter((l) => isExpired(l, reading(), now()))
+  /** All of them expired: there is nothing to leave out. */
+  const choice = () => expired().length > 0 && expired().length < props.ask.letters.length
+  const going = () =>
+    choice() && leave() ? props.ask.letters.filter((l) => !isExpired(l, reading(), now())) : props.ask.letters
+  const one = () => going().length === 1
+  const lines = () => {
+    const q = queue()
+    const said: string[] = []
+    if (!q) return said
+    const wait = q.waiting ?? 0
+    if (q.waiting !== null) {
+      said.push(
+        wait
+          ? `${one() ? 'It goes' : 'They go'} to the end of the line, behind the ${grouped(wait)} that ${wait === 1 ? 'waits' : 'wait'} now.`
+          : `Nothing waits in ${q.name}: ${one() ? 'it is' : 'they are'} next.`,
+      )
+    }
+    const [at, pace] = [putBackAt(q, going().length, now()), paceOf(q)]
+    if (at !== null && pace && wait && pace.leave >= 1) {
+      said.push(
+        `${one() ? 'It' : 'The last one'} leaves at about *${whenText(clock(), at, now())}*, at the ${grouped(pace.leave)} a minute it does now.`,
+      )
+    }
+    const tries = q.rules?.tries ?? Math.max(0, ...going().map((l) => l.attempts))
+    if (tries > 0) said.push(`${one() ? 'It' : 'Each one'} gets its ${count(tries, 'try', 'tries')} again.`)
+    return said
+  }
+  const send = () => {
+    // Before it closes: nothing of the ask can be read after.
+    const [name, letters] = [props.ask.queue, going()]
+    props.onClose()
+    void putBack(name, letters)
+  }
+  return (
+    <Sheet
+      testTag="put-back-sheet"
+      open
+      title={`Put back ${count(going().length, 'message')}`}
+      onDismiss={() => props.onClose()}
+    >
+      <Column gap={16} padding={[4, 16, 16, 16]}>
+        <Column gap={8} testTag="put-back-lines">
+          {lines().map((line) => (
+            <Sentence role="body" parts={inked(line)} />
+          ))}
+        </Column>
+        <Column gap={4} visible={choice()}>
+          <Switch
+            testTag="leave-expired"
+            checked={leave()}
+            label={`Leave out ${expired().length} that expired`}
+            onChange={setLeave}
+          />
+          <Text role="small" tone="muted">
+            {`Their ${reading().expires} is past.`}
+          </Text>
+        </Column>
+        <Row gap={8}>
+          <Button testTag="put-back-cancel" kind="outline" onPress={() => props.onClose()}>
+            Cancel
+          </Button>
+          <Button
+            testTag="put-back-go"
+            kind="primary"
+            weight={1}
+            enabled={iii.env.online && going().length > 0}
+            onPress={send}
+          >
+            {`Put back ${grouped(going().length)}`}
+          </Button>
+        </Row>
+      </Column>
+    </Sheet>
+  )
+}
+
+/** The parts of a Sentence from words with `*` around the ones in the ink. */
+export const inked = (text: string): (string | { id: string; text: string })[] =>
+  text
+    .split('*')
+    .map((t, i) => (i % 2 ? { id: String(i), text: t.trim() } : t.trim()))
+    .filter((part) => (typeof part === 'string' ? part : part.text))

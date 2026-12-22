@@ -2,6 +2,8 @@
 version: 1
 
 rules:
+  # The iii app's plumbing: the native app's bundle.
+  - '!queue::native-ui'
   # The same functions as `iii::durable::publish` and
   # `engine::queue::enqueue`, under the worker's own name. A publish calls
   # every listener of a topic, and an enqueue any function by its name, past

@@ -1,0 +1,155 @@
+/** How a queue moves, from the worker's counts alone. */
+import { describe, expect, it } from 'vitest'
+import { type Queue, readLetters, readOverview } from '../src/model/api'
+import {
+  clearAt,
+  lineText,
+  moveOf,
+  moveText,
+  paceOf,
+  putBackAt,
+  rateText,
+  readTotals,
+  sentText,
+  sinceBase,
+  waitOf,
+  worksAgain,
+} from '../src/model/pace'
+import { changesOf, configOf, formOf, lastsFor, sentenceOf, triesAt, triesToOutlast } from '../src/model/rules'
+import { aboutText, clockTime, MINUTE, onText, spanText, whenText } from '../src/model/time'
+import { at, CLOCK, LETTERS, NOW, queues, RULES, STOCK, TOTALS_THEN, VISIT } from './data'
+
+const overview = (rows: unknown[] = queues()) =>
+  readOverview({
+    adapter: 'builtin',
+    can: { dead: true, totals: true, waiting: true, replace: true },
+    clock: CLOCK,
+    queues: rows,
+  })
+const [emails, stock] = overview().queues
+const over = (more: object): Queue => overview([{ ...queues()[0], ...more }]).queues[0]
+const flow = (arrived: number, done: number, n = 30) => ({
+  recent: {
+    until: NOW,
+    every_ms: 10_000,
+    arrived: Array(n).fill(arrived),
+    done: Array(n).fill(done),
+    gave_up: Array(n).fill(0),
+  },
+})
+const base = { at: VISIT, queues: TOTALS_THEN }
+
+it('the engine’s own topics are left out, until something in them needs a person', () => {
+  const own = { ...queues()[2], name: 'email:signup', internal: true }
+  const names = (row: object) => overview([queues()[0], row]).queues.map((q) => q.name)
+  expect(names(own)).toEqual(['emails'])
+  expect(names({ ...own, dlq_depth: 1 })).toEqual(['emails', 'email:signup'])
+})
+
+describe('a line', () => {
+  it('that gets shorter says by how much, and when it is gone', () => {
+    expect(paceOf(emails)).toMatchObject({ span: 5 * MINUTE })
+    expect(lineText(emails, NOW)).toBe('312 wait, 27 fewer each minute')
+    expect(clockTime(CLOCK, clearAt(emails, NOW) as number)).toBe('14:38')
+    expect(aboutText(waitOf(emails) as number)).toBe('about 9 min')
+    expect(clockTime(CLOCK, putBackAt(emails, 35, NOW) as number)).toBe('14:36')
+  })
+
+  it.each([
+    ['longer', flow(3, 1), '312 wait, 12 more each minute'],
+    ['level', flow(2, 2), '312 wait, as many come as go'],
+    ['stopped', flow(1, 0), '312 wait, none done in the last 5 min'],
+    // Two readings say nothing about a minute.
+    ['moving', flow(2, 2, 2), '312 wait'],
+  ])('that is %s', (move, more, said) => {
+    const q = over(more)
+    expect([moveOf(q, NOW), lineText(q, NOW)]).toEqual([move, said])
+    expect(clearAt(q, NOW)).toBeNull()
+  })
+
+  it('that a transport does not tell of says so, not zero', () => {
+    const q = over({ depth: null, delivered: null, recent: undefined })
+    expect(moveOf(q, NOW)).toBe('unknown')
+    expect(lineText(q, NOW)).toBe('This transport doesn’t say how many wait')
+    expect([waitOf(q), putBackAt(q, 3, NOW), sinceBase(q, base)]).toEqual([null, null, null])
+  })
+
+  it('slower than one a minute is counted, not divided', () => {
+    expect(moveText(stock, NOW)).toBe('No wait · 1 in the last 5 min')
+    expect(rateText(0, 5 * MINUTE)).toBe('none in the last 5 min')
+  })
+})
+
+describe('since the last visit', () => {
+  it('counts what was done', () => {
+    expect(sinceBase(emails, base)).toEqual({ done: 2890, gaveUp: 41 })
+    // The store began again, or the queue is new.
+    expect(sinceBase(over({ delivered: 3 }), base)).toBeNull()
+    expect(sinceBase(over({ name: 'new' }), base)).toBeNull()
+  })
+
+  it('it works again when others went through and none gave up', () => {
+    const last = STOCK[2].failed_at as number
+    expect(worksAgain(stock, last, base)).toEqual({ since: VISIT, done: 21 })
+    // Failed after the visit: the last minutes say it, if they come after.
+    expect(worksAgain(stock, VISIT + 1, base)).toMatchObject({ done: 1 })
+    expect(worksAgain(stock, NOW - MINUTE, base)).toBeNull()
+    expect(worksAgain(over({ ...flow(1, 1), failed: 999 }), last, { ...base, queues: {} })).toMatchObject({ done: 30 })
+    expect(worksAgain(stock, null, base)).toBeNull()
+  })
+
+  it('reads what was stored with care', () => {
+    expect(readTotals({ at: 1, queues: { a: [1, 2], b: 'no', c: [1] } })).toEqual({ at: 1, queues: { a: [1, 2] } })
+    for (const bad of [null, 3, {}, { at: 'x', queues: {} }]) expect(readTotals(bad)).toBeNull()
+  })
+})
+
+describe('when they were sent', () => {
+  it('is one moment, or from one to another', () => {
+    expect(sentText(readLetters(STOCK), CLOCK, NOW)).toBe('Sent at 11:30, 3 tries each.')
+    expect(sentText(readLetters(LETTERS), CLOCK, NOW)).toBe('Sent from 13:11 to 13:41, 5 tries each.')
+    expect(sentText(readLetters([STOCK[0], { ...STOCK[1], retries: 1 }]), CLOCK, NOW)).toBe(
+      'Sent at 11:30, up to 3 tries each.',
+    )
+    expect(sentText(readLetters([{ id: 'a', payload: 1, retries: 2 }]), CLOCK, NOW)).toBe('2 tries.')
+  })
+
+  it('has its day when it was not today', () => {
+    expect(onText(CLOCK, at(-3), NOW)).toBe('yesterday at 21:00')
+    expect(whenText(CLOCK, at(-50), NOW)).toBe('Tue 22:00')
+    expect(whenText(CLOCK, at(-24 * 16), NOW)).toBe('2 Dec 00:00')
+  })
+})
+
+describe('the rules', () => {
+  const rules = overview().queues[0].rules
+  if (!rules) throw new Error('emails has rules')
+
+  it('are a sentence', () => {
+    const said = (form: Parameters<typeof sentenceOf>[0]) =>
+      sentenceOf(form)
+        .map((p) => (typeof p === 'string' ? p : `[${p.text}]`))
+        .join(' ')
+        .replace(/ ([.,])/g, '$1')
+    expect(said(rules)).toBe(
+      'Try [5 times], wait [10 s] and double it. [5 at a time], [in any order], up to [30 min] each.',
+    )
+    expect(said({ ...rules, tries: 1, inOrderBy: 'to' })).toBe(
+      'Try [once]. [5 at a time], [in order for each to], up to [30 min] each.',
+    )
+  })
+
+  it('say when each try is, and which trouble they outlast', () => {
+    expect(triesAt(rules)).toEqual([0, 10_000, 30_000, 70_000, 150_000])
+    expect(spanText(lastsFor(rules))).toBe('2 min 30 s')
+    expect(triesToOutlast(15 * MINUTE, 10_000)).toBe(8)
+    expect(triesToOutlast(24 * 60 * MINUTE, 1000)).toBe(16)
+  })
+
+  it('go back whole, with what this screen does not show', () => {
+    const form = { ...formOf(rules), tries: 8, inOrderBy: 'to' }
+    expect(changesOf(rules, form)).toBe(2)
+    expect(configOf(rules, form)).toEqual({ ...RULES, max_retries: 7, type: 'fifo', message_group_field: 'to' })
+    expect(configOf(rules, formOf(rules))).toEqual(RULES)
+  })
+})

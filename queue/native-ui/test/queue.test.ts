@@ -1,0 +1,307 @@
+/** One queue, its rules, all of them, and a message sent by hand. */
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { at, NOW, queues, RULES } from './data'
+import { app, called, has, only, read, type World, world } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  expect(host.exceptions).toEqual([])
+  expect(host.violations).toEqual([])
+})
+const open = async (page: string, params: object, w: World = world(), options = {}) => {
+  host = await app(w, { stay: true, ...options })
+  await host.mount(page, params as never)
+  await host.settle()
+}
+const ids = (fn: string) => called(host, fn).map((p) => p.message_id)
+
+describe('a queue', () => {
+  it('says how its line does, its last minutes, and when what gave up was sent', async () => {
+    await open('queue', { queue: 'emails' })
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('calls mailer::send · live')
+    expect(read(host, 'headline')).toBe('312 wait, 27 fewer each minute. Clear at 14:38.')
+    expect(host.prop('pace-emails', 'legend')).toEqual(['arrive 9 a minute', 'done 36 a minute'])
+    expect(read(host, 'wait-now')).toBe('One sent now is handled in about 9 min')
+    expect(read(host, 'when-sent')).toContain('1 in 71\n12:38\n13:11\n13:41\nnow')
+    expect(host.prop('rules-row', 'title')).toBe('Tries 5 times, waits 10 s and doubles it')
+    expect(host.prop('from-code', 'text')).toBe(
+      'Messages get here from code: a worker calls mailer::send through this queue.',
+    )
+    expect(has(host, 'by-hand')).toBe(false)
+    await host.press('see-dead')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'gave-up', params: { queue: 'emails' } })
+  })
+
+  it('a moment of the chart is said over it', async () => {
+    await open('queue', { queue: 'emails' })
+    expect(host.prop('last-minutes-aside', 'text')).toBe('14:21 to now')
+    await host.select('pace-emails', 7)
+    expect(host.prop('last-minutes-aside', 'text')).toBe('14:22:56, 4 arrived, 5 done')
+    await host.select('pace-emails', 7)
+    expect(host.prop('last-minutes-aside', 'text')).toBe('14:21 to now')
+  })
+
+  it('shows what failed and waits for another try', async () => {
+    const w = world()
+    w.line.emails = [
+      { id: 'a', sent_at: at(14, 20), tries: 2, next_at: NOW + 14_000, payload: { to: 'ana@reis.example' } },
+      { id: 'b', sent_at: at(14, 24), tries: 0, next_at: 0, payload: { to: 'leo@pinto.example' } },
+    ]
+    await open('queue', { queue: 'emails' }, w)
+    expect(read(host, 'retrying')).toBe(
+      'WAITING FOR THEIR NEXT TRY\n1 message\nana@reis.example\ntry 3 of 5, sent at 14:20',
+    )
+    // The payloads are asked for only here, by the page on top.
+    expect(called(host, 'queue::waiting').at(-1)).toEqual({ queue: 'emails', limit: 20, payloads: true })
+  })
+
+  it('with few that gave up, tries one of them and then the rest', async () => {
+    await open('queue', { queue: 'inventory.sync' })
+    expect(read(host, 'headline')).toBe('3 gave up. Since 12:38, 21 others went through, so it works again.')
+    expect(read(host, 'few')).toContain('SENT AT 11:30, 3 TRIES EACH\n3 left')
+    await host.press('one-s-1')
+    await host.tick(1000)
+    expect(ids('queue::redrive-message')).toEqual(['s-1'])
+    expect(host.prop('trial', 'subtitle')).toMatch(/^Was handled in under \d s$/)
+    expect(host.prop('few-hint', 'text')).toBe('It works. The others can go together.')
+    await host.press('put-back-rest')
+    await host.tick(100)
+    expect(ids('queue::redrive-message')).toEqual(['s-1', 's-2', 's-3'])
+    expect(has(host, 'few')).toBe(false)
+  })
+
+  it('of a topic says where its rules are, and sends one like the last', async () => {
+    const w = world()
+    await open('queue', { queue: 'inventory.sync' }, w)
+    expect(host.prop('no-rules', 'text')).toContain('in the code of whoever listens to this topic')
+    await host.edit('send-fields', ['warehouse'], 'santos')
+    expect(host.prop('send-go', 'text')).toBe('Send to inventory.sync')
+    await host.press('send-go')
+    await host.settle()
+    expect(w.published).toEqual([
+      { topic: 'inventory.sync', data: { warehouse: 'santos', since: '2026-12-18T14:15:00.000Z', full: false } },
+    ])
+    expect(read(host, 'sent-steps')).toBe(
+      'Sent santos: At 14:26:48, to everyone who listens.\nHandled: One more done since you sent it.\nNothing gave up: Looked at the list again.',
+    )
+    // Never the function that queues work of code.
+    expect(called(host, 'queue::enqueue')).toEqual([])
+  })
+
+  it('sends JSON as it is typed, once it is JSON', async () => {
+    const w = world()
+    await open('queue', { queue: 'thumbnails' }, w)
+    expect(host.prop('send-go', 'enabled')).toBe(false)
+    await host.type('send-json', '{ "sku": ')
+    expect(host.prop('send-json', 'error')).toBe('This is not JSON yet')
+    await host.type('send-json', '{ "sku": "LUM-20" }')
+    await host.press('send-go')
+    await host.settle()
+    expect(w.published).toEqual([{ topic: 'thumbnails', data: { sku: 'LUM-20' } }])
+  })
+
+  it('that could not be sent keeps what was typed', async () => {
+    await open(
+      'queue',
+      { queue: 'thumbnails' },
+      world({ broken: { 'queue::publish': new HostError('x', 'too large') } }),
+    )
+    await host.type('send-json', '[1]')
+    await host.press('send-go')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('Couldn’t send it: too large')
+    expect(host.prop('send-json', 'value')).toBe('[1]')
+  })
+
+  it('has its rules, its name and its place in a menu', async () => {
+    host = await app(world(), { stay: true, ui: { actionMenu: () => 2 } })
+    await host.mount('queue', { queue: 'emails' })
+    await host.settle()
+    await host.press('more')
+    await host.settle()
+    expect((host.menus[0] as { actions: { label: string }[] }).actions.map((a) => a.label)).toEqual([
+      'Change the rules',
+      'Copy the name',
+      'Keep it on top',
+    ])
+    expect(host.storage.get('pin')).toBe('emails')
+  })
+
+  it('says what RabbitMQ can’t tell of a topic', async () => {
+    const [, stock] = queues()
+    const blank = { depth: null, running: null, dlq_depth: null, delivered: null, failed: null, recent: undefined }
+    await open(
+      'queue',
+      { queue: 'inventory.sync' },
+      world({
+        adapter: 'rabbitmq',
+        can: { dead: true, totals: false, waiting: false, replace: false },
+        queues: [{ ...stock, ...blank }],
+        dead: {},
+      }),
+    )
+    expect(read(host, 'untold')).toBe('RabbitMQ doesn’t say how many wait here, or how many were handled.')
+    expect(has(host, 'last-minutes')).toBe(false)
+    expect(called(host, 'queue::waiting')).toEqual([])
+  })
+
+  it('that is not there is said so', async () => {
+    await open('queue', { queue: 'nope' })
+    expect(read(host, 'no-queue')).toBe(
+      'nope is not here\nNo worker listens to it any more, and nothing of it is kept.',
+    )
+  })
+})
+
+describe('its rules', () => {
+  const rules = (w?: World, more = {}) => open('rules', { queue: 'emails' }, w, more)
+
+  it('are a sentence whose words change, and the tries move with them', async () => {
+    await rules()
+    expect(read(host, 'sentence')).toBe(
+      'Try 5 times, wait 10 s and double it. 5 at a time, in any order, up to 30 min each.',
+    )
+    expect(host.prop('gives-up-at', 'text')).toBe('gives up at 2 min 30 s')
+    expect(read(host, 'at-this-pace')).toBe(
+      'At 5 at a time it does 36 a minute, and the 312 that wait are gone at about 14:38.',
+    )
+    await host.press('outlast-15 min')
+    expect(read(host, 'sentence')).toContain('Try 8 times')
+    expect(host.prop('gives-up-at', 'text')).toBe('gives up at 21 min')
+    expect(host.prop('failing-text', 'text')).toContain('Whatever is down for 15 min is back before the last try.')
+    await host.select('sentence', 'wait')
+    await host.press('wait-60000')
+    await host.select('sentence', 'order')
+    expect(has(host, 'order-to')).toBe(true)
+    await host.press('order-to')
+    expect(host.prop('changes-count', 'text')).toBe('3 changes')
+    await host.press('diff-toggle')
+    expect(host.prop('diff', 'before')).toEqual([RULES])
+  })
+
+  it('are saved whole, say what they don’t change, and have a way back', async () => {
+    const w = world()
+    let undo: (v: boolean) => void = () => undefined
+    await rules(w, { ui: { toast: () => new Promise((r) => (undo = r)) } })
+    await host.select('sentence', 'wait')
+    await host.press('wait-60000')
+    await host.press('save')
+    await host.settle()
+    expect(w.defined).toEqual([{ queue: 'emails', config: { ...RULES, backoff_ms: 60_000 } }])
+    expect(host.toasts.at(-1)).toMatchObject({ text: 'Saved. The 312 that wait keep their old wait', action: 'Undo' })
+    expect(host.prop('changes-count', 'text')).toBe('No change yet')
+    expect(host.prop('save', 'enabled')).toBe(false)
+    undo(true)
+    await host.settle()
+    expect(w.defined.at(-1)).toEqual({ queue: 'emails', config: RULES })
+    expect(read(host, 'sentence')).toContain('wait 10 s')
+  })
+
+  it('that were not saved stay on the screen', async () => {
+    await rules(world({ broken: { 'queue::define': new HostError('x', 'read-only') } }))
+    await host.slide('tries', [6, 7])
+    await host.press('save')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('Couldn’t save the rules: read-only')
+    expect(host.prop('changes-count', 'text')).toBe('1 change')
+    await host.press('discard')
+    expect(read(host, 'sentence')).toContain('Try 5 times')
+  })
+
+  it('changed by someone else are followed, unless touched', async () => {
+    const w = world()
+    await rules(w)
+    w.queues[0].config = { ...RULES, max_retries: 9 }
+    await host.tick(6000)
+    expect(read(host, 'sentence')).toContain('Try 10 times')
+    await host.slide('tries', 3)
+    w.queues[0].config = { ...RULES, max_retries: 6 }
+    await host.tick(6000)
+    expect(read(host, 'sentence')).toContain('Try 3 times')
+  })
+
+  it('of a topic are not here', async () => {
+    await open('rules', { queue: 'thumbnails' })
+    expect(host.prop('no-rules', 'text')).toBe(
+      'thumbnails is a topic: its rules are in the code of whoever listens to it.',
+    )
+  })
+})
+
+describe('all of them', () => {
+  it('opens on the longest wait, and a tap brings another up', async () => {
+    await open('all', {})
+    expect(read(host, 'alert')).toBe('44 messages gave up, 41 in emails')
+    expect([host.prop('top-title', 'text'), host.prop('top-wait', 'text')]).toEqual(['LONGEST WAIT NOW', '9'])
+    await host.press('queue-thumbnails')
+    expect(host.prop('top-name', 'text')).toBe('thumbnails')
+    expect([host.prop('top-title', 'text'), host.prop('top-wait', 'text')]).toEqual(['WAIT NOW, THUMBNAILS', 'none'])
+    await host.press('top-open')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'queue', params: { queue: 'thumbnails' } })
+  })
+
+  it('finds one by name', async () => {
+    await open('all', {})
+    await host.press('search')
+    await host.type('search-field', 'ORD')
+    expect(host.prop('others-title', 'text')).toBe('1 FOUND')
+    await host.press('queue-orders.created')
+    expect(host.deck.at(-1)).toMatchObject({ params: { queue: 'orders.created' } })
+    await host.back()
+    await host.type('search-field', 'zzz')
+    expect(read(host, 'none-found')).toBe('No queue called zzz\nThere are 7 on this engine.')
+  })
+
+  it('on a computer is one table on one scale, with a picked one beside it', async () => {
+    host = await app(world(), { env: { windowClass: 'wide', width: 1360, height: 840 } })
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('7 queues · live · 8,419 done and 41 gave up since 12:38')
+    expect(host.prop('panel-name', 'text')).toBe('emails')
+    expect(new Set(host.findAll({ type: 'Chart' }).map((c) => c.props?.max))).toEqual(new Set([7]))
+    await host.select('pace-emails', 7)
+    expect(host.prop('desk-rate-title', 'text')).toBe('14:22:56')
+    expect(read(host, 'desk-thumbnails')).toMatch(/\d arrived\n\d done/)
+    await host.shortcut('arrowdown')
+    expect(host.prop('panel-name', 'text')).toBe('inventory.sync')
+    await host.shortcut('enter')
+    expect(host.deck.at(-1)).toMatchObject({ name: 'gave-up', params: { queue: 'inventory.sync' } })
+    await host.back()
+    await host.press('desk-emails')
+    await host.press('back-emails')
+    await host.press('put-back-go')
+    await host.tick(100)
+    expect(ids('queue::redrive-message')).toHaveLength(35)
+  })
+
+  it('without room for the charts leaves them out', async () => {
+    host = await app(world(), { env: { windowClass: 'wide', width: 800, height: 600 } })
+    expect(host.findAll('pace-emails')).toEqual([])
+    expect(host.prop('desk-emails', 'title')).toBe('emails')
+  })
+})
+
+describe('one by hand', () => {
+  it('goes to a topic, and says why not to a queue with rules', async () => {
+    await open('send', {})
+    expect(has(host, 'topic-emails')).toBe(false)
+    expect(host.prop('not-named', 'text')).toBe(
+      'emails takes messages from code only: a worker calls a function through it.',
+    )
+    await host.press('topic-inventory.sync')
+    expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('inventory.sync')
+    expect(host.prop('send-fields', 'value')).toBeTruthy()
+  })
+
+  it('goes to a topic nobody listens to yet, by name', async () => {
+    const w = only([])
+    await open('send', {}, w)
+    expect(read(host, 'no-topics')).toContain('No topic is known here')
+    await host.type('topic-name', 'orders.refunded')
+    await host.submit('topic-name')
+    await host.type('send-json', '{"order":4790}')
+    await host.press('send-go')
+    await host.settle()
+    expect(w.published).toEqual([{ topic: 'orders.refunded', data: { order: 4790 } }])
+    expect(read(host, 'sent-steps')).toBe('Sent: At 14:26:48, to everyone who listens.')
+  })
+})
