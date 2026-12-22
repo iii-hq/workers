@@ -308,7 +308,7 @@ fn project_of(ctx: &Ctx) -> Res<Project> {
 /// `iii-cloud::values`.
 pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
-    let project = project_of(ctx)?;
+    let project = sel.project.clone().ok_or_else(CloudError::no_project)?;
     let manifest = manifest_of(ctx, &sel, request.manifest.as_deref())?;
     let from = request.from.unwrap_or_default();
     let checkout = PathBuf::from(&project.path);

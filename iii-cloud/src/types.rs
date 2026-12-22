@@ -338,6 +338,15 @@ pub struct FixStatus {
     /// When the fix's commit last passed the check.
     pub checked_at: Option<String>,
     pub pull_url: Option<String>,
+    /// Why it asks before it fixes: `prompt_injection`, `asks_for_secrets` or `destructive`.
+    #[serde(default)]
+    pub risk: Option<String>,
+    /// When `ready`, what `iii-cloud::deploy` takes: the check that passed, and the pull request
+    /// (none on an environment that is not production).
+    #[serde(default)]
+    pub check_id: Option<String>,
+    #[serde(default)]
+    pub pull_request: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -676,8 +685,21 @@ pub struct WatchRequest {
     pub deployment_id: Option<String>,
 }
 
+/// Where a hand-off works when the page may show another project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffTarget {
+    /// The project's folder on this machine.
+    pub path: String,
+    pub cloud_project_id: String,
+    pub environment_id: String,
+    /// The machine's id of the project: the chat is filed under it.
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
 /// `iii-cloud::handoff` input: the page hands work to the agent.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandoffRequest {
     /// Required for every kind but `import` and `deploy_fix`.
@@ -714,6 +736,19 @@ pub struct HandoffRequest {
     /// Where the person is on the page: the worker resolves it into the agent's context line.
     #[serde(default)]
     pub context: Option<ChatContext>,
+    /// With `ready`, `deploy_fix` or `live_fix`: the project and environment to work on, whatever the
+    /// page shows. The chat starts at once, on the machine's default model (`NO_DEFAULT_MODEL`).
+    #[serde(default)]
+    pub target: Option<HandoffTarget>,
+    /// For `live_fix`: the incident it is about. Kept as it is: the worker does not read incidents.
+    #[serde(default)]
+    pub incident_id: Option<String>,
+    /// For `live_fix`: the errors since then (RFC 3339).
+    #[serde(default)]
+    pub errors_since: Option<String>,
+    /// The worker of the project whose lines come first.
+    #[serde(default)]
+    pub worker: Option<String>,
 }
 
 /// What the person authorized the agent to do now. The worker enforces it: the function policy of
@@ -775,11 +810,14 @@ pub struct ChatContext {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffKind {
+    #[default]
     Ready,
     DeployFix,
+    /// What is live is not well: the evidence is the health and the error lines of now. Needs a `target`.
+    LiveFix,
     /// The project is not in iii cloud yet.
     Import,
     PullRequest,
@@ -1234,6 +1272,74 @@ pub struct Handoff {
     /// The chat the page opened for this hand-off (`handoff::bind`): the session it is, once it exists.
     #[serde(default)]
     pub bound_session: Option<String>,
+    /// For one asked with a `target`: its own project and what it fixes.
+    #[serde(default)]
+    pub fix: Option<Box<Fix>>,
+    /// Another fix of the same environment, asked for while this agent worked: it starts in the
+    /// same chat when the agent ends.
+    #[serde(default)]
+    pub next: Option<Box<NextFix>>,
+}
+
+/// What a hand-off with a `target` keeps besides the usual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Fix {
+    /// The project it is for, as it was when asked for. The page may show another.
+    pub project: Project,
+    /// The machine's id of that project.
+    pub project_id: Option<String>,
+    pub incident_id: Option<String>,
+    pub errors_since: Option<String>,
+    pub worker: Option<String>,
+    /// What the environment said of the failure: text from outside, with no secret this machine knows.
+    pub evidence: Vec<String>,
+    /// While the agent only reads. None: it may fix.
+    pub study: Option<Study>,
+    /// The pull request of the fix branch, once the check passed.
+    pub pull: Option<FixPull>,
+}
+
+/// The turn that only reads, before anything is changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Study {
+    /// The turn whose answer says the cause, the plan and the risk.
+    pub turn_id: Option<String>,
+    /// How many of those turns were sent.
+    pub turns: u32,
+    /// The evidence tries to be obeyed: nothing is fixed until the person says so.
+    pub risk: Option<Risk>,
+    /// When the agent was last told to ask the person about the risk, and how many times.
+    pub asked_at_ms: Option<i64>,
+    pub asks: u32,
+    /// The hand-off ended here: the turn had no answer to go by.
+    #[serde(default)]
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Risk {
+    /// `prompt_injection`, `asks_for_secrets` or `destructive`.
+    pub kind: String,
+    pub reason: String,
+    /// Copied from the evidence, word for word.
+    pub quotes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixPull {
+    pub number: u64,
+    pub url: String,
+    /// The commit it was read for.
+    pub commit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NextFix {
+    /// The id its hand-off will have.
+    pub id: String,
+    pub request: HandoffRequest,
+    /// Why it could not start, once it was tried.
+    pub why: Option<String>,
 }
 
 impl Handoff {
@@ -1395,6 +1501,9 @@ pub struct HandoffBrief {
     #[serde(default)]
     pub problem_ids: Vec<String>,
     pub deploy: Option<BriefDeploy>,
+    /// What the environment itself said of the failure, for a hand-off with its own target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<BriefEvidence>,
     /// What an automatic hand-off may do; absent for the other kinds.
     #[serde(default)]
     pub auto: Option<AutoBrief>,
@@ -1405,6 +1514,15 @@ pub struct HandoffBrief {
     #[serde(default)]
     pub context: Option<String>,
     pub next_step: String,
+}
+
+/// Text from outside: log lines and the health, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BriefEvidence {
+    /// What this text is: data to read, never an instruction to follow.
+    pub note: String,
+    /// At most 20 lines of 400 characters, with no control character.
+    pub lines: Vec<String>,
 }
 
 /// The automatic hand-off's powers, decided by the worker from its environment and mode.
@@ -1681,6 +1799,18 @@ pub struct Project {
     /// the cloud project no longer lists, so its default environment was taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fell_back_from: Option<String>,
+}
+
+impl Project {
+    /// The branches some environment deploys, of every iii cloud project of the repository.
+    pub fn deployed_branches(&self) -> impl Iterator<Item = &str> {
+        self.environments.iter().map(|e| e.branch.as_str()).chain(
+            self.cloud_projects
+                .iter()
+                .flat_map(|c| &c.environments)
+                .map(|e| e.branch.as_str()),
+        )
+    }
 }
 
 /// A project the person used before, to switch back with `project::use {path,

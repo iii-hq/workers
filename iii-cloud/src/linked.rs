@@ -114,8 +114,87 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
         read_at: cloud.read_at,
         iii_version,
         folders,
-        fixes: vec![],
+        fixes: crate::fix::list(ctx).await,
     })
+}
+
+/// One iii cloud project, and every one of its repository.
+pub struct Found {
+    pub team: TeamRef,
+    pub project: CloudProject,
+    /// `owner/name`, in lowercase.
+    pub repository: Option<String>,
+    pub of_repository: Vec<CloudProjectInfo>,
+}
+
+/// The iii cloud project `id`, when the account of this machine sees it.
+pub async fn find(ctx: &Arc<Ctx>, id: &str) -> Res<Found> {
+    let mut found = None;
+    // One made a moment ago is not in what was read before.
+    for again in [false, true] {
+        if again {
+            ctx.linked.forget();
+        }
+        let (account, read) = read_cloud(ctx).await;
+        if let Some(p) = read.projects.iter().find(|p| p.id == id) {
+            found = Some((p.clone(), read.projects));
+            break;
+        }
+        if account != AccountState::Connected {
+            return Err(CloudError::new(
+                "CLOUD_UNREACHABLE",
+                "The projects of iii cloud could not be read from this machine.",
+            ));
+        }
+    }
+    let (p, all) = found.ok_or_else(|| {
+        CloudError::new(
+            "NOT_FOUND",
+            "The account signed in on this machine has no such project.",
+        )
+    })?;
+    Ok(Found {
+        of_repository: all
+            .into_iter()
+            .filter(|x| x.repository.is_some() && x.repository == p.repository)
+            .map(info)
+            .collect(),
+        team: p.team,
+        project: CloudProject {
+            id: p.id,
+            name: p.name,
+            slug: p.slug,
+            created_at: None,
+            last_deployment_at: None,
+        },
+        repository: p.repository,
+    })
+}
+
+fn info(p: Seen) -> CloudProjectInfo {
+    CloudProjectInfo {
+        id: p.id,
+        name: p.name,
+        slug: p.slug,
+        team: TeamName {
+            id: p.team.id,
+            name: p.team.name,
+        },
+        environments: p
+            .environments
+            .into_iter()
+            .map(|e| EnvironmentFull {
+                id: e.id,
+                name: e.name,
+                branch: e.branch.unwrap_or_default(),
+                manifest: None,
+                production: e.production,
+                head: None,
+            })
+            .collect(),
+        created_at: None,
+        last_deployment_at: None,
+    }
 }
 
 // --- iii cloud -----------------------------------------------------------------------------
