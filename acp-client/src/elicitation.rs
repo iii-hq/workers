@@ -76,6 +76,9 @@ impl Num {
         match (self, other) {
             (Self::Whole(a), Self::Whole(b)) => a.cmp(&b),
             (Self::Real(a), Self::Real(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+            // Past every whole number: a cast would stop at the largest or smallest.
+            (Self::Whole(_), Self::Real(b)) if b >= i128::MAX as f64 => Ordering::Less,
+            (Self::Whole(_), Self::Real(b)) if b < i128::MIN as f64 => Ordering::Greater,
             // Against the real one's floor, and below it when it has a fraction.
             (Self::Whole(a), Self::Real(b)) => match a.cmp(&(b.floor() as i128)) {
                 Ordering::Equal if b.fract() != 0.0 => Ordering::Less,
@@ -137,8 +140,9 @@ impl Typed {
             let length = Num::Whole(text.chars().count() as i128);
             return within(length).then(|| json!(text));
         }
-        // Digits are checked and sent as typed: past 2^53 a float rounds them.
-        if let Ok(typed) = text.parse::<i128>() {
+        // A whole number is checked and sent as typed: past 2^53 a float
+        // rounds its digits.
+        if let Some(typed) = whole(text) {
             let within = within(Num::Whole(typed));
             return match (within, i64::try_from(typed), u64::try_from(typed)) {
                 (false, ..) => None,
@@ -148,15 +152,9 @@ impl Typed {
                 (true, ..) => (self.takes == Takes::Number).then(|| json!(typed as f64)),
             };
         }
+        // A fraction, or a whole number past what an `i128` holds.
         let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
-        // `3.0` and `1e3` are whole numbers too, while a float holds them.
-        let whole = n.fract() == 0.0 && n.abs() < 9e15;
-        match self.takes {
-            _ if !within(Num::Real(n)) => None,
-            _ if whole => Some(json!(n as i64)),
-            Takes::WholeNumber => None,
-            _ => Some(json!(n)),
-        }
+        (self.takes == Takes::Number && within(Num::Real(n))).then(|| json!(n))
     }
 }
 
@@ -179,6 +177,11 @@ pub fn form(params: &Value) -> Option<Form> {
         _ => return None,
     };
     if required.iter().any(|key| !properties.contains_key(key)) {
+        return None;
+    }
+    // Each question takes one text of its own at most: more fields than
+    // that make no card, and are not worth matching against each other.
+    if properties.len() > 2 * MAX_QUESTIONS {
         return None;
     }
     let mut asked = Vec::new();
@@ -330,6 +333,23 @@ enum Kind<'a> {
     /// Whether several may be picked, and the options.
     Choice(bool, Vec<Choice<'a>>),
     Typed(Typed),
+}
+
+/// The whole number the decimal `text` writes, as `3.0` and `1e3` do, read
+/// from its digits. `None` for a fraction, and for a number an `i128` cannot
+/// hold.
+fn whole(text: &str) -> Option<i128> {
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let (units, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let fraction = fraction.trim_end_matches('0');
+    let digits = format!("{units}{fraction}").parse::<i128>().ok()?;
+    // The number is `digits` times ten to the power of `shift`.
+    let shift = exponent.parse::<i64>().ok()? - fraction.len() as i64;
+    let by = 10_i128.checked_pow(u32::try_from(shift.unsigned_abs()).ok()?)?;
+    match shift < 0 {
+        true => (digits % by == 0).then(|| digits / by),
+        false => digits.checked_mul(by),
+    }
 }
 
 /// How the card asks `property`, `None` for one it cannot ask.
@@ -1015,6 +1035,66 @@ mod tests {
         assert_eq!(half.value("2"), Some(json!(2)));
         assert_eq!(half.value("3"), Some(json!(3)));
         assert_eq!(half.value("4"), None);
+    }
+
+    // Prevents: a fraction a float rounds away passing for a whole number, and
+    // a whole number written with a point or an exponent losing its last digits.
+    #[test]
+    fn a_whole_number_is_read_from_its_digits() {
+        let whole = Typed {
+            takes: Takes::WholeNumber,
+            min: None,
+            max: None,
+        };
+        assert_eq!(whole.value("8000000000000000.5"), None);
+        assert_eq!(whole.value("3.0000000000000000000001"), None);
+        assert_eq!(whole.value("1e-3"), None);
+        assert_eq!(whole.value("3.0"), Some(json!(3)));
+        assert_eq!(whole.value("1.5e1"), Some(json!(15)));
+        assert_eq!(whole.value("1000e-3"), Some(json!(1)));
+        let sent = whole
+            .value("9007199254740993.0")
+            .map(|value| value.to_string());
+        assert_eq!(sent.as_deref(), Some("9007199254740993"));
+    }
+
+    // Prevents: a bound past every integer comparing as equal to the largest
+    // or the smallest one.
+    #[test]
+    fn a_bound_past_every_integer_still_holds() {
+        let at_least = Typed {
+            takes: Takes::Number,
+            min: Some(Num::Real(1e40)),
+            max: None,
+        };
+        assert_eq!(
+            at_least.value("170141183460469231731687303715884105727"),
+            None
+        );
+        assert_eq!(at_least.value("1e41"), Some(json!(1e41)));
+        let at_most = Typed {
+            takes: Takes::Number,
+            min: None,
+            max: Some(Num::Real(-1e40)),
+        };
+        assert_eq!(
+            at_most.value("-170141183460469231731687303715884105728"),
+            None
+        );
+        assert_eq!(at_most.value("-1e41"), Some(json!(-1e41)));
+    }
+
+    // Prevents: a form far past what a card shows holding its turn while
+    // every text is matched against every field.
+    #[test]
+    fn a_form_with_far_too_many_fields_is_refused_at_once() {
+        let properties: Map<String, Value> =
+            (0..30_000).map(|i| (format!("k{i}"), text())).collect();
+        let params = with(Value::Object(properties), Value::Null);
+        let started = std::time::Instant::now();
+        assert!(form(&params).is_none());
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
     }
 
     // Prevents: a long description pushing the question itself off the card,

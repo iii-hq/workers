@@ -231,7 +231,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A whole number is checked and sent as typed.** In a question card's number field, digits
   past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
   whole-number field now takes only what can be sent as an integer, and a bound is the
-  number the agent's schema wrote, not its nearest float.
+  number the agent's schema wrote, not its nearest float. A number written with a point or
+  an exponent (`3.0`, `1e3`) is read from its digits too, so a fraction a float rounds away
+  no longer passes for a whole number.
 - A sign-in or a sign-out of an agent found without its adapter (Codex or
   pi with neither the adapter nor `npx`) starts nothing and says what to
   install. It tried to start the adapter by its name before.
