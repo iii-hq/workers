@@ -39,7 +39,7 @@ describe('what it would be told', () => {
   it('the lines the question brings, in order, its words strong, and the close ones with why not', async () => {
     await ask()
     await question('Why did the stock sync fail?')
-    expect(read(host, 'head')).toEqual(['It will be told 2 memories for this'])
+    expect(read(host, 'head')).toEqual(['It will be told 3 memories'])
     expect(read(host, `line:${SHOP}/s2`)).toEqual([
       '1',
       'The **stock** **sync** runs every 15 minutes and gives up after 30 seconds.',
@@ -63,6 +63,11 @@ describe('what it would be told', () => {
     // What is told follows it.
     await host.tick(400)
     expect(read(host, 'always')).toContain('A returned item counts as stock only after the warehouse checks it.')
+  })
+
+  it('from the book about you, the repository it heard of last', async () => {
+    await ask({ bank: YOU })
+    expect(host.prop('ask-page', 'subtitle')).toBe('As a new chat in acme/shop')
   })
 
   it('asked from elsewhere, other memories', async () => {

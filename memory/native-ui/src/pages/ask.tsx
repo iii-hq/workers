@@ -138,25 +138,20 @@ export function Tried(props: { asking: Asking }) {
 /** Where the chat would start: what it reads depends on it. */
 export function From(props: { asking: Asking }) {
   return (
-    <Row gap={10} align="center" visible={starts().length > 1} testTag="from">
-      <Text role="small" tone="muted">
-        Asked from
-      </Text>
-      <Scroll axis="horizontal" gap={8} weight={1}>
-        <For each={starts()}>
-          {(p) => (
-            <Chip
-              testTag={`from:${p.bank}`}
-              hue={p.hue}
-              selected={p.bank === props.asking.bank()}
-              onPress={() => props.asking.setBank(p.bank)}
-            >
-              {p.kind === 'you' ? 'No repository' : p.name}
-            </Chip>
-          )}
-        </For>
-      </Scroll>
-    </Row>
+    <Scroll axis="horizontal" gap={8} visible={starts().length > 1} testTag="from" a11yLabel="Asked from">
+      <For each={starts()}>
+        {(p) => (
+          <Chip
+            testTag={`from:${p.bank}`}
+            hue={p.hue}
+            selected={p.bank === props.asking.bank()}
+            onPress={() => props.asking.setBank(p.bank)}
+          >
+            {p.kind === 'you' ? 'No repository' : p.name}
+          </Chip>
+        )}
+      </For>
+    </Scroll>
   )
 }
 
@@ -211,7 +206,7 @@ export function Size(props: { asking: Asking; told: Preview }) {
     const n = askedFor(props.told).length
     if (!props.asking.text().trim())
       return lines() ? `Every chat is told ${count(lines(), 'memory', 'memories')}` : 'Every chat gets the rules'
-    return n ? `It will be told ${count(n, 'memory', 'memories')} for this` : 'Nothing it knows is about this'
+    return n ? `It will be told ${count(lines(), 'memory', 'memories')}` : 'Nothing it knows is about this'
   }
   return (
     <Column gap={10} padding={[16, 16, 14, 16]} testTag="size">
@@ -226,9 +221,9 @@ export function Size(props: { asking: Asking; told: Preview }) {
       <Meter
         testTag="parts"
         legend
-        values={[size().asked, size().always, size().rules, size().works]}
-        labels={['Because you asked', 'In every chat', 'Rules', 'How memory works']}
-        hues={['blue', 'amber', 'purple', 'none']}
+        values={[size().works, size().rules, size().always, size().asked]}
+        labels={['How it works', 'Rules', 'In every chat', 'Because you asked']}
+        hues={['green', 'purple', 'amber', 'blue']}
         a11yLabel="What it is made of, in tokens"
       />
     </Column>

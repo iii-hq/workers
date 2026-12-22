@@ -4,7 +4,6 @@
  */
 
 import {
-  Card,
   Column,
   createMemo,
   createSignal,
@@ -48,7 +47,7 @@ export function lane(m: Memory, now: number): TimelineTrack {
     id: m.key,
     label: m.text,
     detail: left(until, moment()),
-    ...(over ? {} : { hue: place(m.bank).hue }),
+    hue: place(m.bank).hue,
     marks: over
       ? [{ at: from, for: until ? WEEK : HOUR }]
       : [
@@ -145,39 +144,37 @@ export function Fate(props: { id: string; next: () => void }) {
           return `${m().note ? 'An agent’s note' : times(m().said)}, ${dayTime(moment(), m().last)}. Told until ${on}, then no more.`
         }
         return (
-          <Column padding={[12, 16, 14, 16]} testTag="fate">
-            <Card gap={10}>
-              <Text role="heading" onPress={() => openPage(m())}>
-                {m().text}
-              </Text>
-              <Text tone="secondary">{fate()}</Text>
-              <Row gap={8} wrap>
-                <Busy testTag="still" kind="primary" act={() => right(m(), { said: 'Told for 7 more days.' })}>
-                  {over() ? 'Tell it again' : 'Still true'}
-                </Busy>
-                <Busy
-                  testTag="stay"
-                  kind="outline"
-                  visible={!names() && m().tags.includes(WEEK_TAG)}
-                  act={() => forAWeek(m(), false, { said: 'It stays until you say otherwise.' })}
-                >
-                  Keep for good
-                </Busy>
-                <Busy
-                  testTag="drop"
-                  kind="outline"
-                  act={async () => {
-                    const next = props.next
-                    if (await forget(m(), { said: 'Gone. No chat is told it.' })) next()
-                  }}
-                >
-                  Let it go
-                </Busy>
-              </Row>
-              <Text role="small" tone="muted" visible={names()}>
-                To keep it for good, say it without the number.
-              </Text>
-            </Card>
+          <Column gap={10} padding={[14, 16]} testTag="fate">
+            <Text role="heading" onPress={() => openPage(m())}>
+              {m().text}
+            </Text>
+            <Text tone="secondary">{fate()}</Text>
+            <Row gap={8} wrap>
+              <Busy testTag="still" kind="primary" act={() => right(m(), { said: 'Told for 7 more days.' })}>
+                {over() ? 'Tell it again' : 'Still true'}
+              </Busy>
+              <Busy
+                testTag="stay"
+                kind="outline"
+                visible={!names() && m().tags.includes(WEEK_TAG)}
+                act={() => forAWeek(m(), false, { said: 'It stays until you say otherwise.' })}
+              >
+                Keep for good
+              </Busy>
+              <Busy
+                testTag="drop"
+                kind="outline"
+                act={async () => {
+                  const next = props.next
+                  if (await forget(m(), { said: 'Gone. No chat is told it.' })) next()
+                }}
+              >
+                Let it go
+              </Busy>
+            </Row>
+            <Text role="small" tone="muted" visible={names()}>
+              To keep it for good, say it without the number.
+            </Text>
           </Column>
         )
       }}

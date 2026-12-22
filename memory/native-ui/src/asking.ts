@@ -1,7 +1,7 @@
 /** A question tried on this device, and what the worker says a chat would be told. */
 
 import { createEffect, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
-import { type Preview, readPreview } from './model/api'
+import { type Memory, type Preview, readPreview } from './model/api'
 import { FN, memories, place, places, ready, settings, why } from './store'
 
 const LAST = 'questions'
@@ -40,6 +40,16 @@ export const starts = () => places().filter((p) => p.kind !== 'agent')
 /** The banks a new chat there reads, the largest last. */
 export const readBy = (bank: string): string[] => (place(bank).kind === 'repository' ? [settings().main, bank] : [bank])
 
+/** Most chats start in a repository: the one given, or the one it heard of last. */
+function usual(from: string): string {
+  if (place(from).kind === 'repository' && starts().some((p) => p.bank === from)) return from
+  const last = memories().reduce<Memory | null>(
+    (best, m) => (place(m.bank).kind === 'repository' && m.last > (best?.last ?? 0) ? m : best),
+    null,
+  )
+  return last?.bank ?? settings().main
+}
+
 export interface Asking {
   text: () => string
   setText: (text: string) => void
@@ -55,8 +65,8 @@ export interface Asking {
 export function useAsking(from: string, first = ''): Asking {
   void restore()
   const [text, setText] = createSignal(first)
-  const [picked, setPicked] = createSignal(from)
-  const bank = () => (starts().some((p) => p.bank === picked()) ? picked() : (starts()[0]?.bank ?? settings().main))
+  const [picked, setPicked] = createSignal('')
+  const bank = () => picked() || usual(from)
   const [told, setTold] = createSignal<Preview | null>(null)
   const [error, setError] = createSignal('')
   const [waiting, setWaiting] = createSignal(false)
