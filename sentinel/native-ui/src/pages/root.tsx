@@ -28,8 +28,9 @@ import { Desk, step } from './desk'
 import { Quiet } from './quiet'
 import { type Asked, Found, Today } from './today'
 
-/** Nothing needs a person, and nothing was just done here that they may take back. */
-export const isQuiet = (): boolean => !view().needs.length && !view().looking.length && !done().length
+/** Nothing open fails or came back, nothing needs a person, and nothing was just done here that they may take back. */
+export const isQuiet = (): boolean =>
+  !view().needs.length && !view().looking.length && !view().restless.length && !done().length
 
 /** What the person types, and the problems that say it: the ones here at once, then the worker's answer. */
 export function useSearch() {

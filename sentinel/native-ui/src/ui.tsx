@@ -33,7 +33,7 @@ import { clip } from './model/error'
 import { waitOf } from './model/hours'
 import { type Card, near, silence as silenceOf } from './model/problems'
 import { type Clock, grouped, zoneText } from './model/time'
-import { aboutText, type Label, labelOf, silentLine, upper } from './model/words'
+import { aboutText, FAR, type Label, labelOf, missingText, silentLine, sinceText, upper } from './model/words'
 import {
   card,
   cardFor,
@@ -48,6 +48,8 @@ import {
   now,
   OnScreen,
   reading,
+  silentSince,
+  stopped,
   usePlace,
   useSentinel,
 } from './store'
@@ -286,8 +288,19 @@ export const digits = (): number => (isWide() ? 96 : 70)
 export function Notice() {
   const said = () => {
     if (!reading()) return null
-    if (loadError()) return { headline: 'This may be out of date', detail: loadError() }
     const h = health()
+    const since = stopped()
+    if (h && since !== null) {
+      const missing = missingText(h, clock(), now())
+      return {
+        headline: `Not reading since ${sinceText(clock(), since, now())}`,
+        detail:
+          silentSince() !== null
+            ? 'The sentinel worker does not answer. What fails now is not here.'
+            : `The queue worker does not answer. What fails is read once it is back${missing.length ? `: ${missing.join(', ')}` : ''}.`,
+      }
+    }
+    if (loadError()) return { headline: 'This may be out of date', detail: loadError() }
     if (h?.problem) return { headline: 'Its configuration was refused', detail: h.problem }
     if (h && !h.on) {
       return {
@@ -299,6 +312,12 @@ export function Notice() {
       return {
         headline: 'It stopped reading for a moment',
         detail: 'Too many errors came at once. It goes on by itself.',
+      }
+    }
+    if (h && h.waiting >= FAR) {
+      return {
+        headline: `${grouped(h.waiting)} still to read`,
+        detail: 'Errors came faster than it reads them. The newest are not here yet.',
       }
     }
     if (hoursError()) return { headline: 'The hours are missing', detail: upper(hoursError()) }

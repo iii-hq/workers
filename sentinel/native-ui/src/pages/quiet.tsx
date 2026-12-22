@@ -31,7 +31,7 @@ import type { Health, Problem } from '../model/api'
 import { habitOf, hoursOf } from '../model/hours'
 import { near, type Card as ProblemCard, quietSince, sawAll } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
-import { atText, dayName, silentLine, sinceText } from '../model/words'
+import { atText, dayName, FAR, missingText, silentLine, sinceText } from '../model/words'
 import {
   cards,
   clock,
@@ -45,11 +45,12 @@ import {
   month,
   now,
   reading,
+  stopped,
   view,
   watch,
 } from '../store'
 import { digits, Many, Section, silentCount, Waiting, zoneLine } from '../ui'
-import { idOf, silencedMany } from './today'
+import { AlsoOpen, idOf, silencedMany } from './today'
 
 /** `What it watches` and what is silenced, as a page of its own. */
 export function QuietPage(props: { params: JsonObject }) {
@@ -70,8 +71,8 @@ export function QuietPage(props: { params: JsonObject }) {
 
 /** Since when it is known that nothing a person hears of failed: the last error, or when it began to read. */
 export const quietFrom = (last: ProblemCard | null): number | null => {
-  const { on, since } = watch()
-  return on && since !== null ? Math.max(last?.problem.last ?? 0, since) : null
+  const { on, since, lost } = watch()
+  return on && since !== null ? Math.max(last?.problem.last ?? 0, since, lost ?? 0) : null
 }
 
 /** The first page while nothing needs a person. */
@@ -93,11 +94,17 @@ export function Quiet(props: { bare?: boolean }) {
     <Column gap={20} padding={[16, 0, 32, 0]} testTag="quiet">
       <Column gap={2} padding={[0, 16]} testTag="quiet-for">
         <Show
-          when={!off() && last() && from()}
+          when={!off() && !view().restless.length && last() && from()}
           fallback={
             <>
               <Text role="display">{off() ? 'It is not watching' : hero().title}</Text>
-              <Text tone="secondary">{off() ? `What fails now is not read. ${lastText()}` : lastText()}</Text>
+              <Text tone="secondary">
+                {off()
+                  ? `What fails now is not read. ${lastText()}`
+                  : view().restless.length
+                    ? hero().line
+                    : lastText()}
+              </Text>
             </>
           }
         >
@@ -120,12 +127,13 @@ export function Quiet(props: { bare?: boolean }) {
             </>
           )}
         </Show>
-        <Text tone="secondary" visible={!!reading()?.more}>
+        <Text tone="secondary" visible={!!reading()?.more && !view().restless.length}>
           {hero().line}
         </Text>
       </Column>
       <Watching />
       <Show when={!props.bare}>
+        <AlsoOpen />
         <Closed />
         <Silenced />
       </Show>
@@ -135,8 +143,26 @@ export function Quiet(props: { bare?: boolean }) {
 
 // ── Is it watching ──────────────────────────────────────────────────────────
 
-const watchingText = (h: Health): string =>
-  h.on ? 'It is watching' : h.problem ? 'It is not watching: its configuration was refused' : 'It is not watching'
+/** Whether it reads, in a few words; `at` is since when it does not. */
+export const watchingText = (h: Health, at: string | null): string =>
+  at !== null
+    ? `Not reading since ${at}`
+    : h.on
+      ? 'It is watching'
+      : h.problem
+        ? 'It is not watching: its configuration was refused'
+        : 'It is not watching'
+/** Since when it does not read, on the person's clock. */
+export const stoppedAt = (): string | null => {
+  const since = stopped()
+  return since === null ? null : sinceText(clock(), since, now())
+}
+/** `412 failures read since it started, none lost`: none only when it counts them. */
+export const readText = (h: Health): string => {
+  const missing = missingText(h, clock(), now())
+  const none = !missing.length && h.lost === 0 ? ['none lost'] : []
+  return [`${count(h.read, 'failure')} read since it started`, ...missing, ...none].join(', ')
+}
 
 function Watching(props: { open?: boolean }) {
   const [open, setOpen] = createSignal(props.open ?? false)
@@ -146,11 +172,11 @@ function Watching(props: { open?: boolean }) {
         <Column padding={[0, 16]}>
           <Card testTag="watching" onPress={() => setOpen(true)}>
             <Row gap={12} align="center">
-              <StatusDot tone={h().on && !h().lost ? 'ok' : 'warn'} />
+              <StatusDot tone={watch().on && !h().lost && h().waiting < FAR ? 'ok' : 'warn'} />
               <Column weight={1}>
-                <Text role="strong">{watchingText(h())}</Text>
+                <Text role="strong">{watchingText(h(), stoppedAt())}</Text>
                 <Text role="small" tone="secondary">
-                  {`${count(h().read, 'failure')} read since it started, ${h().lost ? `${grouped(h().lost)} lost` : 'none lost'}`}
+                  {readText(h())}
                 </Text>
               </Column>
               <Icon name="chevron-right" size={16} tone="muted" />
@@ -194,7 +220,12 @@ function Watched(props: { health: Health }) {
       <Line name="traces" on={h().traces} value={h().traces ? 'on' : 'off'} what="spans that failed" />
       <Line name="logs" on={h().logs} value={h().logs ? 'on' : 'off'} what="level ERROR" />
       <Line name="secrets" value={h().hidden ? `${grouped(h().hidden)} hidden` : 'none seen'} what="before saving" />
-      <Line name="lost" value={h().lost ? grouped(h().lost) : 'none'} what="gone before it read" />
+      <Line name="waiting" value={h().waiting ? grouped(h().waiting) : 'none'} what="still to read" />
+      <Line
+        name="lost"
+        value={h().lost === null ? 'not counted' : h().lost ? grouped(h().lost ?? 0) : 'none'}
+        what="gone, or too many at once"
+      />
       <Column gap={12} padding={[16, 0, 0, 0]} testTag="repositories">
         <Text role="micro" tone="muted">
           CODE AN AGENT CAN READ

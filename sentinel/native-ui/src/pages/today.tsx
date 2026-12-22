@@ -359,9 +359,10 @@ export function ProblemRow(props: {
   )
 }
 
-function Rest() {
+/** What is open and waits for nobody: with which it came, what is left, and what is not worth a look. */
+export function AlsoOpen() {
   return (
-    <Column gap={20}>
+    <>
       <Many of={view().with} id={(w) => idOf(w.head)} some={CARDS} testTag="withs">
         {(w) => (
           <Section
@@ -396,6 +397,14 @@ function Rest() {
           </Column>
         </Section>
       </Show>
+    </>
+  )
+}
+
+function Rest() {
+  return (
+    <Column gap={20}>
+      <AlsoOpen />
       <Column>
         <Divider />
         <ListRow

@@ -146,7 +146,15 @@ export interface Health {
   since: number | null
   read: number
   hidden: number
-  lost: number
+  /** Errors it knows it did not keep; null when it did not count them. */
+  lost: number | null
+  /** Since when it loses some, and when it lost the last. */
+  lostSince: number | null
+  lostLast: number | null
+  /** Seen, and not read yet. */
+  waiting: number
+  /** Since when the queue takes nothing: what fails waits in memory. */
+  stuckSince: number | null
   pausedUntil: number | null
   repositories: readonly { id: string; exists: boolean; workers: readonly string[] }[]
   unread: readonly string[]
@@ -454,6 +462,8 @@ export function readHealth(v: unknown): Health | null {
   const n = (key: string) => num(ingest?.[key]) ?? 0
   const traces = sources?.trace === true && engine?.trace_store !== 'disabled'
   const logs = sources?.log === true && engine?.logs !== false
+  // An older worker has no sum, and not every loss is in these: none of them is not none.
+  const lost = n('lost_before_capture') + n('tick_backlog_dropped') + n('dropped_failed')
   return {
     // With nothing to read it sees nothing, whatever its switch says.
     on: o.enabled === true && (traces || logs),
@@ -462,7 +472,11 @@ export function readHealth(v: unknown): Health | null {
     since: num(ingest?.reading_since_ms),
     read: n('processed_total'),
     hidden: n('redactions'),
-    lost: n('lost_before_capture') + n('tick_backlog_dropped') + n('dropped_failed'),
+    lost: num(ingest?.lost_total) ?? (lost || null),
+    lostSince: num(ingest?.lost_since_ms),
+    lostLast: num(ingest?.lost_last_ms),
+    waiting: n('queued') + n('tick_backlog'),
+    stuckSince: num(ingest?.queue_down_since_ms),
     pausedUntil: num(ingest?.paused_until),
     repositories: each(o.repositories, (r) => {
       const id = str(r.id)

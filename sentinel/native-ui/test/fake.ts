@@ -462,6 +462,29 @@ function evidence(w: World, id: string): Json {
   }
 }
 
+/**
+ * A worker as slow as one on another machine: each answer comes `ms` after its
+ * question, on the host's clock. Time goes by with `pass`.
+ */
+export function slow(w: World, ms: number) {
+  let waiting: { at: number; go: () => void }[] = []
+  let clock = () => 0
+  w.hold = () => new Promise((go) => waiting.push({ at: clock() + ms, go }))
+  /** Lets time go by in steps, with what happens at each. */
+  const pass = async (host: TestHost, time: number, each?: (at: number) => Promise<void> | void) => {
+    clock = () => host.clock
+    for (let gone = 0; gone < time; gone += 50) {
+      await each?.(gone)
+      await host.tick(50)
+      const due = waiting.filter((x) => x.at <= host.clock)
+      waiting = waiting.filter((x) => x.at > host.clock)
+      for (const x of due) x.go()
+      await host.tick(0)
+    }
+  }
+  return { pass, stop: () => delete w.hold }
+}
+
 /** The worker says that a problem changed. */
 export async function changed(host: TestHost, id: string, op = 'status'): Promise<void> {
   await host.emitObserved('sentinel::on-group-changed', {

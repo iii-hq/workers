@@ -11,6 +11,8 @@ import { aboutText, firstSentence, why } from '../src/model/words'
 import { at, clockOf, GROUPS, NOW } from './data'
 
 const clock = clockOf(NOW)
+/** One that is calm, of which all was read. */
+const KNOWN = { going: false, stopped: false, first: null, from: 0 }
 const problem = (more: object = {}): Problem => readProblem({ ...GROUPS.smtp.row, id: 'grp_x', ...more }) as Problem
 /** Hours as the worker answers them, from the moments. */
 function hours(times: number[], known = true): Hours {
@@ -64,14 +66,14 @@ describe('whether one goes on', () => {
 
 describe('the days by hour', () => {
   it('have six hours at least, and the ones with errors inside', () => {
-    const late = heatOf(hours([at(0, 23, 30), at(-1, 23, 10)]), clock, at(0, 23, 50), false)
+    const late = heatOf(hours([at(0, 23, 30), at(-1, 23, 10)]), clock, at(0, 23, 50), KNOWN)
     expect(late?.columns).toEqual(['18', '19', '20', '21', '22', '23'])
-    const wide = heatOf(hours([at(-1, 2), at(0, 13)]), clock, NOW, false)
+    const wide = heatOf(hours([at(-1, 2), at(0, 13)]), clock, NOW, KNOWN)
     expect(wide?.columns.length).toBe(12)
   })
 
   it('are the last seven, with an error in the brightest', () => {
-    const heat = heatOf(hours(Array.from({ length: 12 }, (_, d) => at(-d, 9))), clock, NOW, false)
+    const heat = heatOf(hours(Array.from({ length: 12 }, (_, d) => at(-d, 9))), clock, NOW, KNOWN)
     expect(heat?.rows).toHaveLength(7)
     expect(heat?.rows.at(-1)).toBe('Today')
     expect(heat?.cells.every((c) => c.level === 1)).toBe(true)
@@ -188,7 +190,17 @@ describe('one error', () => {
   })
 
   const occurrence = (message: string, version = '1') =>
-    ({ id: 'o', at: NOW, source: 'trace', traceId: null, sessionId: null, version, message, whole: true }) as const
+    ({
+      id: 'o',
+      at: NOW,
+      source: 'trace',
+      traceId: null,
+      sessionId: null,
+      version,
+      message,
+      cut: false,
+      whole: true,
+    }) as const
 
   it('is compared by its fields, and by its words only when nothing else differs', () => {
     const b = bundle([span('bad', null, NOW, { status: 'error', attributes: { items: '40', trace_id: 'x' } })], 'bad')

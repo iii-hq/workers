@@ -48,7 +48,7 @@ import {
   type Watch,
 } from './model/problems'
 import { type Clock, DAY, HOUR, MINUTE, SECOND, UTC } from './model/time'
-import { codeOfError, gapText, heroOf, why } from './model/words'
+import { codeOfError, FAR, gapText, heroOf, why } from './model/words'
 
 export const FN = {
   list: 'sentinel::groups::list',
@@ -104,6 +104,8 @@ const [day, setDay] = createSignal<Activity | null>(null)
 /** The last 30 days, by hour. */
 const [month, setMonth] = createSignal<Activity | null>(null)
 const [health, setHealth] = createSignal<Health | null>(null)
+/** Since when the worker does not answer: the last time it did. Null while it does, or never did. */
+const [silentSince, setSilentSince] = createSignal<number | null>(null)
 const [loadError, setLoadError] = createSignal('')
 /** Why the hours could not be read, when the problems were. */
 const [hoursError, setHoursError] = createSignal('')
@@ -131,7 +133,10 @@ function readSkew(now: number, asked: number, answered: number): void {
 
 const [now, setNow] = createSignal(Date.now())
 
-export { day, health, hoursError, loadError, looks, month, now, reading }
+export { day, health, hoursError, loadError, looks, month, now, reading, silentSince }
+
+/** Since when nothing is read: the worker does not answer, or its queue takes nothing. Null while it reads. */
+export const stopped = (): number | null => silentSince() ?? health()?.stuckSince ?? null
 
 /** The person's clock, as the worker sent it; UTC before it answers. */
 export const clock = (): Clock => day()?.clock ?? UTC
@@ -190,9 +195,12 @@ const derived = createRoot(() => {
   /** What it says of its own reading; nothing, once it can't be asked. */
   const watch = createMemo((): Watch => {
     const h = health()
-    if (!h || loadError() || !iii.env.online) return UNSURE
-    // While it catches its breath, what comes waits.
-    return { on: h.on, since: h.on && !(h.pausedUntil && h.pausedUntil > now()) ? h.since : null }
+    if (!h || !iii.env.online) return UNSURE
+    if (stopped() !== null) return { on: false, since: null, lost: h.lostLast }
+    if (loadError()) return UNSURE
+    // While it catches its breath or is far behind, what came is not here yet.
+    const behind = (h.pausedUntil ?? 0) > now() || h.waiting >= FAR
+    return { on: h.on, since: h.on && !behind ? h.since : null, lost: h.lostLast }
   })
   const latest = createMemo(() => latestLooks(looks()))
   const around = () => ({
@@ -207,7 +215,7 @@ const derived = createRoot(() => {
   const cards = createMemo((): Card[] => cardsOf(reading()?.problems ?? [], around()))
   const view = createMemo(() => today(cards()))
   const byId = createMemo(() => new Map(cards().map((c) => [c.problem.id, c])))
-  const hero = createMemo(() => heroOf(view().needs, view().looking, reading()?.more, watch().on))
+  const hero = createMemo(() => heroOf(view().needs, view().looking, reading()?.more, watch().on, view().restless))
   return { watch, around, cards, view, byId, hero }
 })
 export const { cards, hero, view, watch } = derived
@@ -250,8 +258,8 @@ const breathe = () => new Promise<void>((go) => setTimeout(go, 0))
 const MONTH_KEEPS = HOUR
 let monthRead: { at: number; zone: string; activity: Activity } | null = null
 
-// Bumped on each read, so an older answer never overwrites a newer one.
-let generation = 0
+/** How many readings began. */
+let readings = 0
 /** Those who wait for a reading that began after what they did. */
 let waiting: { from: number; go: () => void }[] = []
 const landed = (which: number) => {
@@ -260,9 +268,39 @@ const landed = (which: number) => {
   for (const w of ready) w.go()
 }
 
-export async function load(): Promise<void> {
-  const mine = ++generation
-  const current = () => mine === generation
+let running: Promise<void> | null = null
+let next: Promise<void> | null = null
+/**
+ * Reads all of it. One at a time, so that no answer comes after a newer one,
+ * and one after it for all that was asked meanwhile: while problems keep
+ * coming the page is behind by a reading or two, and never stands still.
+ */
+export function load(): Promise<void> {
+  if (!running) {
+    running = readAll().finally(() => {
+      running = null
+    })
+    return running
+  }
+  next ??= running.then(() => {
+    next = null
+    return load()
+  })
+  return next
+}
+
+/** What the worker says of itself; null when it does not answer. */
+const askHealth = (): Promise<Health | null> => call(FN.status, {}).then(readHealth, () => null)
+/** When it last did, by its own clock. */
+let heardAt: number | null = null
+const heard = (said: Health) => {
+  heardAt = present()
+  setHealth(said)
+  setSilentSince(null)
+}
+
+async function readAll(): Promise<void> {
+  const mine = ++readings
   try {
     const list = (status: string[], more: JsonObject) => call(FN.list, { status, with_diagnosis: true, ...more })
     const [open, silenced, seen, hours, said] = await Promise.all([
@@ -270,11 +308,9 @@ export async function load(): Promise<void> {
       list(['ignored'], { limit: MOST }),
       call(FN.looks, { limit: MOST }),
       readDay(),
-      // An older worker, or a busy one: then nothing is said of its reading.
-      call(FN.status, {}).then(readHealth, () => null),
+      askHealth(),
       restore(),
     ])
-    if (!current()) return
     const a = readProblems(open)
     await breathe()
     const b = readProblems(silenced)
@@ -284,17 +320,16 @@ export async function load(): Promise<void> {
       hours.day && readMonth(hours.day),
       list(['resolved'], { since_ms: present() - 30 * DAY, limit: 50 }),
     ])
-    if (!current()) return
     const c = readProblems(closed)
     await breathe()
-    if (!current()) return
     batch(() => {
       setNow(present())
       if (hours.day) setDay(hours.day)
       if (month?.activity) setMonth(month.activity)
       setHoursError(hours.error || (month?.error ?? ''))
       setLooks(agents.looks)
-      setHealth(said)
+      // One that did not answer this once is asked again in a minute; before that nothing is known of its reading.
+      if (said) heard(said)
       setReading({
         problems: [...a.problems, ...b.problems, ...c.problems],
         more: Math.max(0, a.total - a.problems.length),
@@ -303,12 +338,10 @@ export async function load(): Promise<void> {
       })
       setLoadError('')
     })
-    landed(mine)
   } catch (e) {
-    if (!current()) return
     setLoadError(why(e))
-    landed(mine)
   }
+  landed(mine)
 }
 
 /** Problems something is being done to. */
@@ -354,7 +387,7 @@ export async function once<T>(id: string, act: () => Promise<T>): Promise<T | nu
     if (writes === before) free()
     else {
       // The next reading, or one that begins later.
-      waiting.push({ from: generation + 1, go: free })
+      waiting.push({ from: readings + 1, go: free })
       bump([id])
       void load()
     }
@@ -397,6 +430,41 @@ async function readMonth(day: Activity): Promise<{ activity: Activity | null; er
 
 /** Between two readings while errors keep coming. */
 const REST = 2 * SECOND
+/** Between two questions of whether it still reads: nothing else tells that it stopped. */
+const PULSE = MINUTE
+/** Before it is asked again when it did not answer: one lost question is no sign. */
+const SURE = 5 * SECOND
+
+/** Asks from time to time whether the worker still reads, until the returned function is called. */
+function pulse(): () => void {
+  let live = true
+  let missed = false
+  let timer: ReturnType<typeof setTimeout>
+  const wait = (ms: number) => {
+    timer = setTimeout(() => void ask(), ms)
+  }
+  const ask = async () => {
+    // Without a connection nothing is known of it, and the app says so itself.
+    const said = iii.env.online ? await askHealth() : null
+    if (!live) return
+    const again = !said && iii.env.online && !missed
+    if (said) {
+      const back = untrack(silentSince) !== null || untrack(loadError) !== ''
+      heard(said)
+      if (back) {
+        bump([''])
+        void load()
+      }
+    } else if (missed && iii.env.online && heardAt !== null) setSilentSince((since) => since ?? heardAt)
+    missed = !said && iii.env.online
+    wait(again ? SURE : PULSE)
+  }
+  wait(PULSE)
+  return () => {
+    live = false
+    clearTimeout(timer)
+  }
+}
 
 /** Follows the worker until the returned function is called. Observe first, then read: nothing falls between. */
 function follow(): () => void {
@@ -417,16 +485,19 @@ function follow(): () => void {
         last = Date.now()
         bump(touched)
         touched.clear()
-        void load()
+        void load().then(() => {
+          last = Date.now()
+        })
       }, wait)
     }
     const problem = iii.on(FN.onProblem, {}, (raw) => {
       const event = obj(raw)
-      // An error more can wait, what became of a problem can't. Several come together: one reading for all.
-      const counts = event?.op === 'occurrence'
+      // An error more or a new problem can wait, what became of one can't. Several come together: one reading for all.
+      const counts = event?.op === 'occurrence' || event?.op === 'created'
       soon(str(event?.group_id) ?? '', counts ? Math.max(120, last + REST - Date.now()) : 120)
     })
     const look = iii.on(FN.onLook, {}, (raw) => soon(str(obj(raw)?.group_id) ?? '', 120))
+    onCleanup(pulse())
     onCleanup(() => {
       clearTimeout(timer)
       problem()
@@ -507,13 +578,14 @@ export function useOf<T>(
     const p = payload()
     return p && JSON.stringify(p)
   })
-  let mine = 0
+  let asks = 0
+  let landed = 0
   let shown: string | null = null
   createEffect(() => {
     const p = asked()
     changesOf(id())
     again()
-    const turn = ++mine
+    const turn = ++asks
     if (p !== shown) {
       setValue(null)
       setError('')
@@ -521,22 +593,26 @@ export function useOf<T>(
       shown = p
     }
     if (!p) return
+    // One is shown while a newer one is on its way: errors that keep coming do not hide it.
+    const isLate = () => p !== shown || turn < landed
     call(fn, JSON.parse(p) as JsonObject).then(
       (raw) => {
-        if (turn !== mine) return
+        if (isLate()) return
+        landed = turn
         setValue(() => read(raw))
         setError('')
         setGone(false)
       },
       (e: unknown) => {
-        if (turn !== mine) return
+        if (isLate()) return
+        landed = turn
         setError(why(e))
         setGone(codeOfError(e) === 'not_found')
       },
     )
   })
   onCleanup(() => {
-    mine++
+    landed = Number.POSITIVE_INFINITY
   })
   return { value, error, gone, reload: () => setAgain((n) => n + 1) }
 }

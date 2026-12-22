@@ -18,16 +18,19 @@ export type Sent = Readonly<Record<string, { cause: string; at: number }>>
 export interface Watch {
   on: boolean | null
   since: number | null
+  /** When it last lost an error; null when it knows of none. */
+  lost: number | null
 }
 
-export const UNSURE: Watch = { on: null, since: null }
+export const UNSURE: Watch = { on: null, since: null, lost: null }
 
 /** From when on it is known that what is not here did not happen: never, while nobody says that it reads. */
 export const knownFrom = (w: Watch, read: Activity | null): number =>
   w.on === true && w.since !== null && read ? Math.max(w.since, read.from) : Number.POSITIVE_INFINITY
 
 /** Whether every error after `at` was read. */
-export const sawAll = (w: Watch, at: number): boolean => w.on === true && w.since !== null && w.since <= at
+export const sawAll = (w: Watch, at: number): boolean =>
+  w.on === true && w.since !== null && Math.max(w.since, w.lost ?? 0) <= at
 
 /** What every card of one reading is made with. */
 export interface Around {
@@ -73,6 +76,8 @@ export interface Today {
   noise: Card[]
   silenced: Card[]
   closed: Card[]
+  /** Open, failing now or back, and asking for nobody: while there is one, it is not quiet. */
+  restless: Card[]
 }
 
 export const isOpen = (p: Problem): boolean =>
@@ -144,14 +149,15 @@ export function today(cards: readonly Card[]): Today {
   const open = cards.filter((c) => isOpen(c.problem))
   const worth = open.filter((c) => c.problem.relevant)
   const byId = new Map(worth.map((c) => [c.problem.id, c]))
-  // A problem named in the cause of another goes under it, unless it has a cause of its own.
+  // A problem named in the cause of another goes under it, unless it has a cause of its own, or came back: that is
+  // later than what the cause says of it.
   const under = new Map<string, Card[]>()
   const placed = new Set<string>()
   for (const head of [...worth].sort(order)) {
     if (!head.found || isLooking(head) || placed.has(head.problem.id)) continue
     for (const id of head.problem.brief?.related ?? []) {
       const c = byId.get(id)
-      if (!c || c === head || placed.has(id) || under.has(id) || c.found || isLooking(c)) continue
+      if (!c || c === head || placed.has(id) || under.has(id) || c.found || c.back || isLooking(c)) continue
       placed.add(id)
       under.set(head.problem.id, [...(under.get(head.problem.id) ?? []), c])
     }
@@ -160,7 +166,9 @@ export function today(cards: readonly Card[]): Today {
   const needs = rest.filter(needsYou)
   const looking = rest.filter(isLooking)
   const last = (a: Card, b: Card) => b.problem.last - a.problem.last
+  const told = new Set([...needs, ...looking])
   return {
+    restless: open.filter((c) => (c.going || c.back) && !told.has(c)).sort(order),
     needs,
     looking,
     with: [...needs, ...looking, ...rest.filter((c) => !needsYou(c) && !isLooking(c))].flatMap((head) => {

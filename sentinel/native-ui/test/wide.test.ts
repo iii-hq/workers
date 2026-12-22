@@ -119,9 +119,9 @@ describe('the day in lanes', () => {
       'grp_card',
       'grp_coupon',
     ])
-    await host.toggle('silenced-too', false)
+    await host.toggle('silenced-too')
     expect((host.prop('lanes', 'tracks') as Track[]).length).toBe(many - 3)
-    await host.toggle('silenced-too', true)
+    await host.toggle('silenced-too')
   })
 
   it('shows the lane picked beside, with what came around it', async () => {

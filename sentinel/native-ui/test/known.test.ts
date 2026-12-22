@@ -230,12 +230,20 @@ describe('a list that is cut', () => {
     for (const [id, g] of Object.entries(w.groups)) {
       if (['ignored', 'resolved'].includes(String(g.row.status))) continue
       Object.assign(g.row, { status: 'new', regressed_at_ms: undefined, relevant: false })
+      // None of them fails now.
+      g.times = g.times.map((t) => t - 3 * HOUR)
+      g.row.last_seen_ms = g.times.at(-1)
       delete w.causes[id]
     }
     const host = await on('root', {}, w)
     expect(read(host, 'quiet-for')[0]).not.toBe('Nothing needs you')
     expect(text(host, 'quiet-for')).toContain('Nothing recent needs you')
     expect(text(host, 'quiet-for')).toContain('20 older problems are open too. Search finds them.')
+    const [g] = Object.values(w.groups).filter((g) => g.row.status === 'new')
+    g.times.push(NOW - 3000, NOW - 2000, NOW - 1000)
+    g.row.last_seen_ms = NOW - 1000
+    const goes = await on('root', {}, w)
+    expect(read(goes, 'hero')[0]).toBe('At least 1 problem is still going')
   })
 
   it('says at least how many need a person', async () => {

@@ -1,7 +1,7 @@
 /** What the pages say of a problem, in the person's words. */
 
 import type { Tone } from '@iii-dev/native-ui'
-import type { Hours, Look, Problem, Rule } from './api'
+import type { Health, Hours, Look, Problem, Rule } from './api'
 import { likeLastWeek, paceText } from './hours'
 import { type Card, gaveNothing, isLooking, isOpen, sawAll, silence, type Watch } from './problems'
 import {
@@ -48,10 +48,21 @@ export function atText(clock: Clock, at: number, now: number): string {
 }
 
 /** What a gap in the reading means for the hours on screen, which begin at `from`; null when there is none. */
-export const gapText = (watch: Watch, from: number, clock: Clock, now: number): string | null =>
-  watch.on && watch.since !== null && !sawAll(watch, from)
+export const gapText = (watch: Watch, from: number, clock: Clock, now: number): string | null => {
+  if (!watch.on || watch.since === null || sawAll(watch, from)) return null
+  return watch.since > from
     ? `It has been reading since ${sinceText(clock, watch.since, now)}. Errors before that may be missing.`
-    : null
+    : 'Some errors were lost: there may be more than these.'
+}
+
+/** So many wait that what is on screen is behind. */
+export const FAR = 25
+
+/** `412 still to read`, `3 lost since 14:05`: what is known to be missing here. */
+export const missingText = (h: Health, clock: Clock, now: number): string[] => [
+  ...(h.waiting ? [`${grouped(h.waiting)} still to read`] : []),
+  ...(h.lost ? [`${grouped(h.lost)} lost${h.lostSince ? ` since ${sinceText(clock, h.lostSince, now)}` : ''}`] : []),
+]
 
 /** The heading of the first page. */
 export const headerDay = (clock: Clock, now: number): string => {
@@ -140,8 +151,21 @@ export function heroOf(
   looking: readonly Card[],
   more = 0,
   on: boolean | null = true,
+  restless: readonly Card[] = [],
 ): { title: string; line: string } {
   const n = needs.length
+  if (!n && restless.length) {
+    const goes = restless.filter((c) => c.going).length
+    const k = goes || restless.length
+    return {
+      title: `${more ? 'At least ' : ''}${count(k, 'problem')} ${goes ? (k === 1 ? 'is still going' : 'are still going') : 'came back'}`,
+      line: looking.length
+        ? `An agent is looking into ${count(looking.length, 'other', 'others')}.`
+        : restless.length === 1
+          ? restText(restless[0])
+          : 'None of them waits for you.',
+    }
+  }
   if (!n) {
     const title = more
       ? 'Nothing recent needs you'
@@ -184,6 +208,18 @@ export function heroOf(
     ? { title: `At least ${count(n, 'problem needs', 'problems need')} you`, line: `Of the latest ones ${said}.` }
     : { title: `${n} problems need you`, line: `${upper(said)}.` }
 }
+
+/** Why one that fails asks for nobody. */
+const restText = (c: Card): string =>
+  c.taken
+    ? c.problem.link
+      ? 'Its fix is linked.'
+      : 'Its fix was sent to a chat.'
+    : !c.problem.relevant
+      ? 'Sentinel says it is not worth a look.'
+      : gaveNothing(c)
+        ? 'An agent looked, and found no cause.'
+        : 'It came with another one, whose cause is found.'
 
 /** How many came in the last 24 hours, else how many ever did. */
 export const errorsText = (c: Card): string =>
@@ -349,7 +385,7 @@ export function why(e: unknown): string {
   const { code, message } = (e ?? {}) as { code?: string; message?: string }
   const said = String(message ?? e ?? '')
   if (code === 'timeout') return 'the engine did not answer in time'
-  if (code === 'function_not_found') return 'this version of the sentinel worker cannot do it'
+  if (code === 'function_not_found') return 'the sentinel worker is not running, or this version of it cannot do it'
   const known = /sentinel\/([a-z_]+): (.*)/s.exec(said)
   if (!known) return said || 'it did not say why'
   const [, kind, rest] = known

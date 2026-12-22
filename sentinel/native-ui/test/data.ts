@@ -284,6 +284,9 @@ export const STATUS: Json = {
     lost_before_capture: 0,
     tick_backlog_dropped: 0,
     dropped_failed: 0,
+    lost_total: 0,
+    queued: 0,
+    tick_backlog: 0,
     // It has been up for longer than it keeps the hours.
     reading_since_ms: at(-40, 9),
   },

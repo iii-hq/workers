@@ -1,7 +1,7 @@
 /** What needs a person now (N11): the first thing on the screen, with what to do about each. */
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
-import { HOUR, MINUTE } from '../src/model/time'
+import { DAY, HOUR, MINUTE } from '../src/model/time'
 import { look, NOW } from './data'
 import { called, changed, fails, read, world } from './fake'
 import { isOpen, on, shown } from './kit'
@@ -66,6 +66,19 @@ describe('what needs a person', () => {
     const host = await on('root', {}, w)
     expect(read(host, 'noise')).toContain('Connection reset by peer')
     expect(shown(host, 'also')).toBe(false)
+  })
+
+  it('does not hide one that came back under the one it once came with', async () => {
+    const w = world()
+    expect(shown(await on('root', {}, w), 'need:grp_stock')).toBe(false)
+    Object.assign(w.groups.stock.row, {
+      status: 'regressed',
+      resolved_at_ms: NOW - 2 * DAY,
+      regressed_at_ms: NOW - HOUR,
+    })
+    const host = await on('root', {}, w)
+    expect(shown(host, 'need:grp_stock')).toBe(true)
+    expect(read(host, 'with:grp_wh')).not.toContain('Stock is too old, order held')
   })
 
   it('is told again when an error comes, without a reading for each', async () => {

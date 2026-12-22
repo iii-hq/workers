@@ -47,9 +47,20 @@ import {
   silence as silenceOf,
 } from './model/problems'
 import { count, grouped, midnight } from './model/time'
-import { errorsText, firstSentence, labelOf, lookedText, problemHero, SURE, sinceText, upper } from './model/words'
+import {
+  errorsText,
+  FAR,
+  firstSentence,
+  labelOf,
+  lookedText,
+  missingText,
+  problemHero,
+  SURE,
+  sinceText,
+  upper,
+} from './model/words'
 import { sinceBars } from './pages/look'
-import { quietFrom } from './pages/quiet'
+import { quietFrom, stoppedAt } from './pages/quiet'
 import { barsOf, silencedMany, useLastDay } from './pages/today'
 import {
   card,
@@ -126,14 +137,23 @@ function QuietFor(props: { small?: boolean }) {
   const last = createMemo(() => quietSince(cards()))
   const from = () => quietFrom(last())
   const on = () => watch().on
+  const missing = () => {
+    const h = health()
+    return h ? missingText(h.waiting < FAR ? { ...h, waiting: 0 } : h, clock(), now()) : []
+  }
   return (
     <Column weight={1} gap={2} testTag="widget-quiet">
       <Show
-        when={from()}
+        when={!view().restless.length && from()}
         fallback={
-          <Text weight={1} testTag="widget-calm">
-            {on() === false ? 'What fails now is not read' : hero().title}
-          </Text>
+          <Column weight={1} gap={2}>
+            <Text testTag="widget-calm" maxLines={2}>
+              {on() === false ? 'What fails now is not read' : hero().title}
+            </Text>
+            <Text role="small" tone="secondary" maxLines={2} visible={on() !== false && view().restless.length > 0}>
+              {hero().line}
+            </Text>
+          </Column>
         }
       >
         {(since: Accessor<number>) => (
@@ -151,9 +171,13 @@ function QuietFor(props: { small?: boolean }) {
         )}
       </Show>
       <Row gap={8} align="center" visible={on() !== null}>
-        <StatusDot tone={on() && !health()?.lost ? 'ok' : 'warn'} />
-        <Text role="small">
-          {!on() ? 'Not watching' : health()?.lost ? `Watching, ${grouped(health()?.lost ?? 0)} lost` : 'Watching'}
+        <StatusDot tone={on() && !missing().length ? 'ok' : 'warn'} />
+        <Text role="small" maxLines={2}>
+          {stoppedAt()
+            ? `Not reading since ${stoppedAt()}`
+            : on()
+              ? ['Watching', ...missing()].join(', ')
+              : 'Not watching'}
         </Text>
       </Row>
     </Column>
