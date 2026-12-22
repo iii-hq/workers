@@ -319,7 +319,11 @@ mod demo {
         let got = pending::options(cfg).await.unwrap();
         assert_eq!(got.options[0].value, "any");
         assert_eq!(got.options.len(), 5);
-        add(pending::OPTIONS_ID, json!({}), whole(serde_json::to_value(got)));
+        add(
+            pending::OPTIONS_ID,
+            json!({}),
+            whole(serde_json::to_value(got)),
+        );
         for r in [
             json!({ "repo": "acme/shop" }),
             json!({ "repo": "acme/shop", "closed": true }),
