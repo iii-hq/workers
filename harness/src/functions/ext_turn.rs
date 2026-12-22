@@ -630,6 +630,7 @@ pub async fn send(
                 entry_id,
                 origin: None,
                 channel: Some(DeliveryChannel::Direct),
+                written_at: None,
                 turn_opts: Some(opts),
                 queued_at: AgentMessage::now_ms(),
             };
@@ -819,6 +820,7 @@ pub(crate) async fn delegate(
             entry_id,
             origin: Some(origin),
             channel: Some(DeliveryChannel::InvokedAgent),
+            written_at: None,
             turn_opts: Some(opts),
             queued_at: AgentMessage::now_ms(),
         };
@@ -863,6 +865,7 @@ async fn queue_notification(
         entry_id,
         origin: origin.cloned(),
         channel: Some(DeliveryChannel::Notification),
+        written_at: None,
         turn_opts: None,
         queued_at: AgentMessage::now_ms(),
     };
