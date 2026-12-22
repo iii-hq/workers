@@ -24,8 +24,8 @@ export function engineName(backend: string): string {
 
 export type ReadingRoute = {
   /**
-   * `ready`: whatever is picked can read. `partial`: one of the presets and
-   * the engine cannot, so some text fails. `blocked`: nothing can read.
+   * `ready`: no known gaps. `partial`: some routes are unavailable or
+   * unverified. `blocked`: no route to try.
    * `off`: blocked by choice.
    */
   state: 'off' | 'ready' | 'partial' | 'blocked'
@@ -34,6 +34,7 @@ export type ReadingRoute = {
   /** Languages whose preset reads instead of the engine; 0 when none or on an older worker. */
   presetLanguages: number
   presetsReady: boolean
+  presetsUnverified: boolean
   deviceOnlyLanguages: number
   /** The engine runs on the worker, so only the preset path sends text to a provider. */
   engineIsLocal: boolean
@@ -44,9 +45,12 @@ export function readingRoute(tts: Tts): ReadingRoute {
   const presetsReady = presetLanguages > 0 && tts.presets?.available === true
   const engineIsLocal = tts.backend === 'host' || tts.backend === 'piper'
   const deviceOnlyLanguages = Math.max(0, presetLanguages - (tts.presets?.renderable_languages ?? presetLanguages))
-  const base = { presetLanguages, presetsReady, engineIsLocal, deviceOnlyLanguages }
+  // The catalog can be empty even when a registered provider accepts
+  // provider::model directly. Only the router can decide at request time.
+  const presetsUnverified = tts.backend !== 'off' && !presetsReady && (tts.presets?.renderable_languages ?? 0) > 0
+  const base = { presetLanguages, presetsReady, presetsUnverified, engineIsLocal, deviceOnlyLanguages }
   if (tts.backend === 'off') return { ...base, state: 'off', canSpeak: false, presetsReady: false }
-  const canSpeak = tts.available || presetsReady
+  const canSpeak = tts.available || presetsReady || presetsUnverified
   const presetsFine = presetLanguages === 0 || (presetsReady && deviceOnlyLanguages === 0)
   const state = tts.available && presetsFine ? 'ready' : canSpeak ? 'partial' : 'blocked'
   return { ...base, state, canSpeak }
@@ -59,13 +63,16 @@ export function routeSummary(route: ReadingRoute, tts: Tts, engine: string): str
     ? 'leaves the worker for a speech provider through llm-router'
     : 'goes through llm-router'
   const first = `When a language preset matches, text ${leaves}.`
-  if (!route.presetsReady) {
-    const why = tts.presets?.problem ? ` (${tts.presets.problem})` : ''
-    return `${first} Preset playback is unavailable${why}. ${engine} does not stand in for a failed preset.`
-  }
   const coverage = route.deviceOnlyLanguages > 0
     ? ' Some presets are device-only. The worker cannot play them and does not switch to the default engine.'
     : ''
+  if (!route.presetsReady) {
+    const why = tts.presets?.problem ? ` (${tts.presets.problem})` : ''
+    if (route.presetsUnverified) {
+      return `${first} Preset playback is unverified${why}. A named provider may still work. ${engine} does not stand in for a failed preset.${coverage}`
+    }
+    return `${first} Preset playback is unavailable${why}. ${engine} does not stand in for a failed preset.`
+  }
   if (!tts.available) return `${first}${coverage} ${engine} is not ready, so text without a matching preset cannot play.`
   return `${first}${coverage} ${engine} reads text when no preset matches.`
 }

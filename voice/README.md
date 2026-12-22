@@ -478,7 +478,10 @@ speech:
 - **Read aloud and chat.** `voice::doctor` reports `speech_version` and,
   when language presets are configured, `tts.presets.renderable_languages`
   and `max_attempts`. A mix of device-only and worker-rendered presets
-  shows partial availability. The console allows 120 seconds per possible
+  shows partial availability. If the router lists no models or its catalog
+  cannot be checked, Read aloud still lets you try a worker-rendered
+  preset. A registered provider can accept a qualified model id without
+  listing it. The console allows 120 seconds per possible
   router attempt in the longest automatic chain, plus ten seconds for the
   reply. Device entries are skipped. A strict chain gets one attempt.
   The console sends `if_speech_version` and `max_attempts` to `voice::speak`.

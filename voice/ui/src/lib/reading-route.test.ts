@@ -36,10 +36,20 @@ describe('readingRoute', () => {
     expect(routeSummary(readingRoute(report), report, 'Piper')).toMatch(/no text-to-speech models.*does not stand in/)
   })
 
+  it('lets a configured worker route try a provider even when the catalog is empty', () => {
+    const report = tts({ available: false, problem: 'piper missing',
+      presets: presets(false, 'llm-router lists no text-to-speech models') })
+    const route = readingRoute(report)
+    expect(route).toMatchObject({ state: 'partial', canSpeak: true, presetsReady: false })
+    expect(routeSummary(route, report, 'Piper')).toMatch(/provider.*unverified.*no text-to-speech models/)
+    expect(blockedDetail(report)).toBeNull()
+  })
+
   it('blocks when neither path can read and says why for both', () => {
-    const report = tts({ available: false, problem: 'piper missing', presets: presets(false, 'router down') })
+    const report = tts({ available: false, problem: 'piper missing',
+      presets: { ...presets(false, 'device only'), renderable_languages: 0, max_attempts: 0 } })
     expect(readingRoute(report)).toMatchObject({ state: 'blocked', canSpeak: false })
-    expect(blockedDetail(report)).toBe('piper missing Presets: router down')
+    expect(blockedDetail(report)).toBe('piper missing Presets: device only')
   })
 
   it('always blocks when off, ready presets or not', () => {

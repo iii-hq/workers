@@ -227,7 +227,7 @@ export function Overview({
                   )}
                 />
                 {routerStt.models !== null && routerStt.models.length === 0 ? (
-                  <StatusBadge tone="warn">No speech provider registered</StatusBadge>
+                  <StatusBadge tone="warn">No speech models listed</StatusBadge>
                 ) : null}
               </span>
             </Fact>
@@ -325,7 +325,7 @@ export function Overview({
                   options={routerModelOptions(routerTts.models, routerTtsModel)}
                 />
                 {routerTts.models !== null && routerTts.models.length === 0 ? (
-                  <StatusBadge tone="warn">No speech provider registered</StatusBadge>
+                  <StatusBadge tone="warn">No speech models listed</StatusBadge>
                 ) : null}
               </span>
             </Fact>
@@ -333,7 +333,7 @@ export function Overview({
           {routeNote ? (
             <Fact label="Language presets" hint={routeNote}>
               <StatusBadge tone={route.state === 'ready' ? 'ok' : 'warn'}>
-                {!route.presetsReady ? 'Cannot read' : route.deviceOnlyLanguages > 0 ? 'Partial' : 'Read first'}
+                {route.presetsUnverified ? 'Unverified' : !route.presetsReady ? 'Cannot read' : route.deviceOnlyLanguages > 0 ? 'Partial' : 'Read first'}
               </StatusBadge>
             </Fact>
           ) : null}

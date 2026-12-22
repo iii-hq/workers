@@ -165,7 +165,7 @@ export function VoicePage({
           <>
             <StatusDot tone="warn" />
             <span className="voice-sr-only">
-              {state === 'blocked' ? 'engine not ready' : 'some text cannot be read'}
+              {state === 'blocked' ? 'engine not ready' : 'some playback routes are unavailable or unverified'}
             </span>
           </>
         ) : null
