@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Derived, ParentInfo};
+use crate::resources::ports;
 
 type Result<T> = std::result::Result<T, rusqlite::Error>;
 
@@ -144,6 +145,12 @@ pub fn put(
         ),
     };
     let observed_state = enum_text(&record.observed_state);
+    // A port's own row has its port from the start: a sample writes the ports of
+    // the rows it finds, so this one would show none until the next.
+    let own_port = (record.provider == ports::PROVIDER)
+        .then(|| record.attributes.get("port"))
+        .flatten()
+        .map(|port| json_text(&[port]));
     let still_idle = record.reason.as_deref() == Some(IDLE)
         && keep.is_some_and(|kept| {
             kept.reason.as_deref() == Some(IDLE) && kept.observed_state == observed_state
@@ -164,7 +171,7 @@ pub fn put(
                  COALESCE((SELECT updated_at FROM activities WHERE id = ?1 AND ?40), ?37),
                  (SELECT cpu_permille FROM activities WHERE id = ?1),
                  (SELECT rss_bytes FROM activities WHERE id = ?1),
-                 (SELECT listening_ports FROM activities WHERE id = ?1),
+                 COALESCE((SELECT listening_ports FROM activities WHERE id = ?1), ?41),
                  COALESCE((SELECT work_id FROM activities WHERE id = ?1),
                           (SELECT target FROM remote_commands WHERE activity_id = ?1 AND kind = 'work.offer')),
                  ?38, ?39)",
@@ -209,6 +216,7 @@ pub fn put(
             record.context.started_from,
             record.context.started_from_ref,
             still_idle,
+            own_port,
         ],
     )?;
     Ok(())

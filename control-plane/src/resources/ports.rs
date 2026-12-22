@@ -288,4 +288,29 @@ mod tests {
         found.name = None;
         assert_eq!(PortsProvider::record(&found, true, None).name, "Port 3000");
     }
+
+    /// It took a second sample to say so: a busy machine showed the row with
+    /// no port for as long as that one took.
+    #[test]
+    fn a_new_row_says_its_port_before_any_sample() {
+        let store = Store::open_in_memory().unwrap();
+        let written = |record: &ActivityRecord| -> Option<String> {
+            let derived = crate::graph::derive(record, &|_| None);
+            store
+                .with_conn(|c| {
+                    crate::store::rows::put(c, record, &derived, 1, 1, 1, None)?;
+                    c.query_row(
+                        "SELECT listening_ports FROM activities WHERE id = ?1",
+                        [&record.id],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap()
+        };
+        let port = PortsProvider::record(&listener(3000, 7, None), true, None);
+        assert_eq!(written(&port).as_deref(), Some("[3000]"));
+        // Any other row has none until a sample finds them.
+        let job = ActivityRecord::new("default", "shell", "shell.job", "j", "j");
+        assert_eq!(written(&job), None);
+    }
 }
