@@ -156,6 +156,8 @@ const ADDED = {
     'Markdown.images',
     'Markdown.onOpen',
     'ListRow.subtitleTone',
+    'CodeView.numbers',
+    'Timestamp.size',
     'DataGrid.checked',
     'DataGrid.onCheck',
     'Diff.role',
@@ -172,7 +174,7 @@ const ADDED = {
 const HAND_TYPED = {
   TextField: { value: 'string | null' },
   List: { keyField: null, kindField: null },
-  CodeView: { highlight: 'Prop<LineMarks>' },
+  CodeView: { highlight: 'Prop<LineMarks>', numbers: 'Prop<readonly (number | null)[]>' },
   Stat: { series: 'Prop<readonly (number | null)[]>' },
   Chart: {
     series: 'Prop<ChartSeries>',

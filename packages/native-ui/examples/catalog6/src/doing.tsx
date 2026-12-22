@@ -1,9 +1,10 @@
-/** The pages of what the person does: snap, words, marked rows, bars ahead, hold, keys, the Chat, the microphone. */
+/** The pages of what the person does: snap, words, a patch, marked rows, bars ahead, a clock, hold, keys, the Chat, the microphone. */
 import {
   Button,
   Card,
   Chart,
   Chip,
+  CodeView,
   Column,
   createList,
   createMemo,
@@ -29,6 +30,9 @@ import {
   Show,
   Text,
   TextField,
+  Timeline,
+  type TimelineTrack,
+  Timestamp,
   type Tone,
   Waveform,
   Widget,
@@ -184,6 +188,80 @@ export function WordsPage() {
   )
 }
 
+// ── CodeView, numbers ───────────────────────────────────────────────────────
+
+const PATCH = `@@ -12,7 +12,8 @@ export function total(lines: Line[]) {
+   let sum = 0
+   const seen = new Set<string>()
+   for (const line of lines) {
+-    if (line.coupon) sum -= line.coupon.value
++    if (line.coupon && !seen.has(line.coupon.id)) sum -= line.coupon.value
++    if (line.coupon) seen.add(line.coupon.id)
+     sum += line.price * line.count
+   }
+   return sum
+@@ -1038,5 +1039,5 @@ export function receipt(order: Order) {
+   const rows = order.lines.map(row)
+   rows.push(line('Coupon', order.coupon))
+-  rows.push(line('Total', order.total))
++  rows.push(line('Total', total(order.lines)))
+   return rows.join('\\n')
+ }`
+
+/** Each line's number in its own file: the old one's for what went, the new one's for the rest, none for a hunk's title. */
+function ownLines(patch: string): (number | null)[] {
+  let before = 0
+  let after = 0
+  return patch.split('\n').map((line) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line)
+    if (hunk) {
+      before = Number(hunk[1])
+      after = Number(hunk[2])
+      return null
+    }
+    if (line.startsWith('-')) return before++
+    if (!line.startsWith('+')) before++
+    return after++
+  })
+}
+
+export function PatchPage() {
+  const own = ownLines(PATCH)
+  const [last, setLast] = createSignal('none')
+  return (
+    <Sheet title="CodeView, a patch" tag="pt" last={last()}>
+      <Section title="THE FILE'S OWN LINES, THE SECOND HUNK'S TITLE MARKED">
+        <CodeView
+          testTag="pt-own"
+          language="diff"
+          lineNumbers
+          numbers={own}
+          highlight={[11]}
+          selectable
+          onSelect={(line) => setLast(`${line} shows ${own[line - 1] ?? 'nothing'}`)}
+        >
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="WRAPPED">
+        <CodeView testTag="pt-wrap" language="diff" lineNumbers numbers={own} wrap>
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="NUMBERS FOR THE FIRST HUNK ONLY">
+        <CodeView testTag="pt-short" language="diff" lineNumbers numbers={own.slice(0, 10)}>
+          {PATCH}
+        </CodeView>
+      </Section>
+      <Section title="COUNTED, AS BEFORE">
+        <CodeView testTag="pt-counted" language="diff" lineNumbers startLine={98}>
+          {PATCH}
+        </CodeView>
+      </Section>
+    </Sheet>
+  )
+}
+
 // ── DataGrid, checked ───────────────────────────────────────────────────────
 
 export function RowsPage() {
@@ -322,6 +400,65 @@ export function BarsPage() {
           ahead={Array.from({ length: 60 }, (_, i) => 3 + (i % 7))}
           height={90}
         />
+      </Section>
+    </Sheet>
+  )
+}
+
+// ── Timestamp, size; Timeline, muted ────────────────────────────────────────
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+export function TimePage() {
+  const now = useNow()
+  const [last, setLast] = createSignal('none')
+  const marks = [
+    { id: 'early', at: now - 4 * HOUR, for: 20 * MIN },
+    { id: 'failed', at: now - 2 * HOUR, for: 12 * MIN, state: 'failed' as const },
+    { id: 'next', at: now + 2 * HOUR, for: 20 * MIN },
+  ]
+  const tracks: TimelineTrack[] = [
+    { id: 'orders', label: 'Orders', detail: 'every 2 h', hue: 'teal', marks },
+    { id: 'digest', label: 'Digest', detail: 'switched off', hue: 'teal', muted: true, marks },
+    {
+      id: 'sync',
+      label: 'Sync',
+      detail: 'silenced until 18:00',
+      hue: 'blue',
+      muted: true,
+      band: { every: 5 * MIN },
+      marks: marks.slice(1, 2),
+    },
+    { id: 'invoices', label: 'Invoices', detail: 'every Monday', hue: 'amber', marks: [], note: 'Next Mon 08:00' },
+  ]
+  return (
+    <Sheet title="A clock, and a muted track" tag="tm" last={last()}>
+      <Section title="COUNTING UP, 72 DP">
+        <Timestamp testTag="tm-clock" at={now - 754_000} style="elapsed" size={72} />
+      </Section>
+      <Section title="PAST AN HOUR, 120 DP, IN 160 DP OF WIDTH">
+        <Timestamp testTag="tm-fits" at={now - 3_753_000} style="elapsed" size={120} width={160} tone="danger" />
+      </Section>
+      <Section title="4 DP IS 16; NO SIZE; A TIME OF DAY IGNORES IT">
+        <Row gap={16} align="center">
+          <Timestamp testTag="tm-least" at={now - 754_000} style="elapsed" size={4} />
+          <Timestamp testTag="tm-role" at={now - 754_000} style="elapsed" role="code" />
+          <Timestamp testTag="tm-time" at={now} style="time" size={72} />
+        </Row>
+      </Section>
+      <Section title="THE SAME MARKS, THE SECOND SWITCHED OFF">
+        <Timeline
+          testTag="tm-lanes"
+          from={now - 6 * HOUR}
+          to={now + 6 * HOUR}
+          now
+          tracks={tracks}
+          onSelect={(track, mark) => setLast(`${track} ${mark ?? 'off its marks'}`)}
+        />
+      </Section>
+      <Section title="NOW WHERE THE NOTE WOULD BE">
+        <Timeline testTag="tm-note" from={now - 11 * HOUR} to={now + HOUR} now tracks={tracks.slice(3)} />
       </Section>
     </Sheet>
   )

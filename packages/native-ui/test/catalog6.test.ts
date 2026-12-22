@@ -48,6 +48,8 @@ describe('the version an app declares', () => {
         'Scroll.snap',
         'Markdown.images',
         'ListRow.subtitleTone',
+        'CodeView.numbers',
+        'Timestamp.size',
         'DataGrid.checked',
         'Diff kind="words"',
         'Chart.ahead',
@@ -685,6 +687,49 @@ describe('iii.mic', () => {
     expect(asked).toBe(2)
     expect(log(h)).toMatch(/^mic denied, rate 16000/)
     expect(h.recordings).toHaveLength(3)
+  })
+
+  it('ends a hold with its question, before the answer, and only then', async () => {
+    let answer = (_yes: boolean) => {}
+    const h = await media({
+      calls: worker().calls,
+      ui: {
+        mic: () =>
+          new Promise<boolean>((done) => {
+            answer = done
+          }),
+      },
+    })
+    await h.hold('hold', 'start')
+    await h.press('talk')
+    expect(log(h)).toBe('start, cancel')
+    answer(true)
+    await h.settle()
+    expect(log(h)).toBe('start, cancel, rate 16000')
+    await h.press('stop')
+    await h.hold('hold', 'start')
+    await h.press('talk')
+    await h.hold('hold', 'release')
+    expect(log(h)).toMatch(/start, rate 16000, release$/)
+  })
+
+  it('asks nothing without a microphone, or when the yes was given before', async () => {
+    const none = await media({
+      ui: {
+        mic: () => {
+          throw new HostError('unsupported', 'no microphone')
+        },
+      },
+    })
+    await none.hold('hold', 'start')
+    await none.press('talk')
+    await none.hold('hold', 'release')
+    expect(log(none)).toBe('start, mic unsupported, release')
+    const h = await media({ calls: worker().calls, micAllowed: true, ui: { mic: () => false } })
+    await h.hold('hold', 'start')
+    await h.press('talk')
+    await h.hold('hold', 'release')
+    expect(log(h)).toBe('start, rate 16000, release')
   })
 })
 

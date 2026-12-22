@@ -546,7 +546,7 @@ describe('examples/catalog6', () => {
     const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
     await root.mount('root')
     const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
-    expect(pages).toHaveLength(20)
+    expect(pages).toHaveLength(22)
     for (const page of pages) {
       for (const windowClass of ['compact', 'wide'] as const) {
         const h = await open(page, { env: { windowClass } })
@@ -631,7 +631,9 @@ describe('examples/catalog6', () => {
         socket.onopen = done
         socket.onerror = failed
       })
-      expect(outside.came).toEqual(['connection', 'GET /a.js', 'connection', 'GET /socket'])
+      expect(outside.came[0]).toBe('connection')
+      // The second may come over the connection of the first.
+      expect(outside.came.filter((what) => what !== 'connection')).toEqual(['GET /a.js', 'GET /socket'])
       const peer = createSocket('udp4')
       const request = Buffer.alloc(20)
       request.writeUInt16BE(1, 0)
@@ -675,6 +677,34 @@ describe('examples/catalog6', () => {
     expect(h.prop('dg-few', 'checked')).toEqual(['m1', 'm2', 'm3'])
   })
 
+  it('shows the own lines of a file in a patch, and still says the position picked', async () => {
+    const h = await open('patch')
+    const own = [null, 12, 13, 14, 15, 15, 16, 17, 18, 19, null, 1039, 1040, 1040, 1041, 1042, 1043]
+    expect(h.prop('pt-own', 'numbers')).toEqual(own)
+    const lines = (h.prop('pt-own', 'text') as string).split('\n')
+    expect(lines).toHaveLength(own.length)
+    // Marked: the second hunk's title. Numbered in the short one: the first hunk, whole.
+    const second = lines.map((line) => line.startsWith('@@')).lastIndexOf(true)
+    expect(h.prop('pt-own', 'highlight')).toEqual([second + 1])
+    expect(h.prop('pt-short', 'numbers')).toEqual(own.slice(0, second))
+    await h.select('pt-own', 12)
+    expect(last(h, 'pt')).toBe('12 shows 1039')
+    await h.select('pt-own', 11)
+    expect(last(h, 'pt')).toBe('11 shows nothing')
+    await expect(h.select('pt-own', 1039)).rejects.toThrow(/1039 is not a line of CodeView/)
+    expect(h.prop('pt-counted', 'numbers')).toBeUndefined()
+  })
+
+  it('has a clock that counts up at a size, and tracks that are muted', async () => {
+    const h = await open('time')
+    expect(h.prop('tm-clock', 'size')).toBe(72)
+    expect(h.prop('tm-role', 'size')).toBeUndefined()
+    const tracks = h.prop('tm-lanes', 'tracks') as { id: string; muted?: boolean }[]
+    expect(tracks.filter((t) => t.muted).map((t) => t.id)).toEqual(['digest', 'sync'])
+    await h.select('tm-lanes', 'digest', 'failed')
+    expect(last(h, 'tm')).toBe('digest failed')
+  })
+
   it('says why under each name, in its tone, also from an item of a List', async () => {
     const h = await open('keys')
     const tones = [0, 1, 2, 3, 4].map((i) => h.prop(`ky-row-${i}`, 'subtitleTone'))
@@ -713,8 +743,19 @@ describe('examples/catalog6', () => {
     await expect(phone.shortcut('k')).rejects.toThrow(/no Page on screen/)
   })
 
-  it('records while the button is held, and to where it says later', async () => {
+  it('asks for the microphone at the first hold, and records at the second', async () => {
     const h = await open('mic')
+    await h.hold('mc-hold', 'start')
+    expect(last(h, 'mc')).toBe('stopped after 0.0 s')
+    await expect(h.hold('mc-hold', 'release')).rejects.toThrow(/release can't come before start/)
+    await h.hold('mc-hold', 'start')
+    await h.speak(1000)
+    await h.hold('mc-hold', 'release')
+    expect(last(h, 'mc')).toBe('stopped after 1.0 s')
+  })
+
+  it('records while the button is held, and to where it says later', async () => {
+    const h = await open('mic', { micAllowed: true })
     await h.hold('mc-hold', 'start')
     await h.speak(1000)
     await h.hold('mc-hold', 'release')

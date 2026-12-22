@@ -170,6 +170,8 @@ export const SINCE: Readonly<Record<string, number>> = {
   'Markdown.images': 6,
   'Markdown.onOpen': 6,
   'ListRow.subtitleTone': 6,
+  'CodeView.numbers': 6,
+  'Timestamp.size': 6,
   'DataGrid.checked': 6,
   'DataGrid.onCheck': 6,
   'Diff.role': 6,
@@ -221,7 +223,7 @@ export const CATALOG_VERSIONS: { version: number; title: string; added: string }
     version: 6,
     title: 'Media, gestures, the Chat and the microphone',
     added:
-      "Video and HtmlView; files the worker has, fetched by the app part by part and never by the script (Image.file, Video, HtmlView, a Markdown's pictures). Image and RemoteScreen show a region, a pointer and a zoom, and an Image says where it was pressed; Markdown draws the pictures it is given; a Scroll stops at a child (snap, at); a DataGrid's rows are marked (checked); a Diff by words; a Chart's bars ahead; a Waveform of the recording that runs. Buttons held (onHold), a Page's shortcuts for a keyboard, iii.chat and iii.mic, and iii.nav.push from a widget. The events hold, shortcut, region, check and time. Ten icons: arrow-down-to-line, audio-lines, book-open, chart-no-axes-column-increasing, folder-x, message-circle-question-mark, message-square-plus, mic, pen-line, wrench.",
+      "Video and HtmlView; files the worker has, fetched by the app part by part and never by the script (Image.file, Video, HtmlView, a Markdown's pictures). Image and RemoteScreen show a region, a pointer and a zoom, and an Image says where it was pressed; Markdown draws the pictures it is given; a Scroll stops at a child (snap, at); a DataGrid's rows are marked (checked); a Diff by words; a Chart's bars ahead; a Waveform of the recording that runs; a ListRow's subtitle in a tone, a CodeView's own line numbers, a Timeline's muted track, an elapsed Timestamp of any size. Buttons held (onHold), a Page's shortcuts for a keyboard, iii.chat and iii.mic, and iii.nav.push from a widget. The events hold, shortcut, region, check and time. Ten icons: arrow-down-to-line, audio-lines, book-open, chart-no-axes-column-increasing, folder-x, message-circle-question-mark, message-square-plus, mic, pen-line, wrench.",
   },
 ]
 
