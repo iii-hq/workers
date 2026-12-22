@@ -33,7 +33,8 @@ pub struct Built {
     pub names: Vec<names::Part>,
 }
 
-fn labels(ctx: &Ctx) -> HashMap<String, String> {
+/// Each kind in words, as its provider says it.
+pub(super) fn labels(ctx: &Ctx) -> HashMap<String, String> {
     let mut labels = HashMap::new();
     for provider in ctx.store.providers().unwrap_or_default() {
         for kind in &provider.kinds {

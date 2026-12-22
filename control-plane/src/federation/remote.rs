@@ -4,6 +4,7 @@
 //! it decided in `remote_commands`. The answer iii cloud gets is redacted: it
 //! never carries a name, a path or any text of the machine.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use iii_activity::{
@@ -14,7 +15,7 @@ use iii_sdk::{CallRequest, Error};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::{Control, fixes, grants, seal, shared};
+use super::{Control, SharedProject, fixes, grants, seal, shared, view};
 use crate::admission::{self, Asking, Verdict};
 use crate::config;
 use crate::ctx::Ctx;
@@ -372,6 +373,53 @@ fn control_request(payload: &Value) -> Option<(PreviewRequest, String)> {
     })
 }
 
+/// The room of the lists of a preview: iii cloud takes an answer of up to 16 KiB, and refuses a longer one whole.
+const LISTS_BYTES: usize = 15 * 1024;
+
+/// A preview as it leaves (ARCHITECTURE-empresa 5.14.4): the counts, and each activity by its id, its kind in words,
+/// what happens to it and why it is skipped. Never its name: the browser puts it on the id, as it does on the tree.
+/// What is in a project this machine doesn't share is only counted, and so is what doesn't fit.
+fn leaving(
+    full: &Value,
+    shared: &BTreeMap<String, SharedProject>,
+    labels: &HashMap<String, String>,
+) -> Value {
+    let mut out = json!({
+        "preview_id": full["preview_id"], "expires_at": full["expires_at"],
+        "action": full["action"], "counts": full["counts"],
+        "requires_approval": full["requires_approval"],
+    });
+    let mut room = LISTS_BYTES;
+    for group in ["will_apply", "impacted", "kept_shared", "skipped"] {
+        let mut items: Vec<&Value> = (full[group].as_array().into_iter().flatten())
+            .filter(|i| (i["project_id"].as_str()).is_some_and(|p| shared.contains_key(p)))
+            .collect();
+        // What had already ended is no news to the person: it goes last.
+        items.sort_by_key(|i| i["why"] == "terminal");
+        let mut list = Vec::new();
+        for item in items {
+            let kind = item["kind"].as_str().unwrap_or_default();
+            let mut left = json!({
+                "activity_id": item["activity_id"],
+                "label": labels.get(kind).map_or(kind, String::as_str),
+            });
+            for key in ["effect", "why"] {
+                if let Some(code) = item[key].as_str() {
+                    left[key] = json!(code);
+                }
+            }
+            let size = left.to_string().len() + 1;
+            if size > room {
+                break;
+            }
+            room -= size;
+            list.push(left);
+        }
+        out[group] = json!(list);
+    }
+    out
+}
+
 async fn preview(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
     let Some((request, activity)) = control_request(payload) else {
         return refused("action_not_allowed");
@@ -384,15 +432,26 @@ async fn preview(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome 
     }
     let by = authority(command, Control::RespondAndControl);
     match crate::commands::preview_as(ctx, &request, &by) {
-        // Only counts and the kinds' labels leave: never a name.
-        Ok(full) => completed(json!({
-            "preview_id": full["preview_id"], "expires_at": full["expires_at"],
-            "action": full["action"], "counts": full["counts"],
-            "requires_approval": full["requires_approval"],
-        })),
+        Ok(full) => completed(leaving(&full, &shared(&ctx.store), &view::labels(ctx))),
         Err(Error::Remote { code, .. }) => failed(&code),
         Err(_) => failed("failed"),
     }
+}
+
+/// Why something a command was to reach goes on as it was, none when it is all done. A code: a provider that wrote
+/// words in its place may have named something, and iii cloud takes only a code.
+fn undone(command: &Value) -> Option<&str> {
+    let code = |r: &&str| {
+        (1..=64).contains(&r.len())
+            && (r.bytes())
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
+    };
+    let left = (command["results"].as_array().into_iter().flatten()).find(|r| {
+        !matches!(r["status"].as_str(), Some("completed" | "accepted"))
+            // It had ended by the time it was told: what a stop is for.
+            && !(command["action"] == "stop" && r["reason"] == "not_running")
+    })?;
+    Some(left["reason"].as_str().filter(code).unwrap_or("failed"))
 }
 
 async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
@@ -410,8 +469,9 @@ async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
         })
         .ok()
         .flatten();
+    // One that isn't here had expired long ago: they are kept for an hour after that.
     let Some((requester, body)) = stored else {
-        return refused("preview_unknown");
+        return failed("preview_expired");
     };
     let remote = serde_json::from_str::<Value>(&requester)
         .is_ok_and(|a| a["origin"] == "cloud" && a["actor"]["type"] == "cloud_user");
@@ -439,12 +499,18 @@ async fn run(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome {
         idempotency_key: format!("remote:{}", command.id),
     };
     match crate::commands::execute_as(ctx, request, by, None).await {
-        // The results by status and reason: the messages may name things.
-        Ok(done) => completed(json!({
-            "status": done["status"],
-            "results": done["results"].as_array().into_iter().flatten()
-                .map(|r| json!({ "status": r["status"], "reason": r["reason"] })).collect::<Vec<_>>(),
-        })),
+        // It would no longer do what the person saw: nothing ran, and iii cloud asks for another preview.
+        Ok(done) if done["status"] == "preview_stale" => failed("preview_stale"),
+        Ok(done) => match undone(&done) {
+            // Never "done" with something still running: another preview says what is left.
+            Some(code) => failed(code),
+            // The results by status and reason: the messages may name things.
+            None => completed(json!({
+                "status": done["status"],
+                "results": done["results"].as_array().into_iter().flatten()
+                    .map(|r| json!({ "status": r["status"], "reason": r["reason"] })).collect::<Vec<_>>(),
+            })),
+        },
         Err(Error::Remote { code, .. }) => failed(&code),
         Err(_) => failed("failed"),
     }
@@ -607,5 +673,93 @@ async fn offer(ctx: &Arc<Ctx>, command: &Command, grants: &super::Grants) -> Out
         activity_id: Some(activity),
         detail: None,
         audit_kind: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sharing() -> (BTreeMap<String, SharedProject>, HashMap<String, String>) {
+        let project = SharedProject {
+            name: "app".into(),
+            since_seq: 0,
+        };
+        (
+            BTreeMap::from([("p".to_owned(), project)]),
+            HashMap::from([("cron.job".to_owned(), "Schedule".to_owned())]),
+        )
+    }
+
+    fn item(id: &str, project: &str, more: Value) -> Value {
+        let mut item = json!({
+            "activity_id": id, "name": "SENTINEL", "label": "SENTINEL", "kind": "cron.job", "project_id": project,
+            "parent_id": "SENTINEL", "used_by": ["SENTINEL"],
+        });
+        item.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().cloned().unwrap());
+        item
+    }
+
+    #[test]
+    fn what_leaves_of_a_preview_is_ids_kinds_and_codes() {
+        let (shared, labels) = sharing();
+        let full = json!({
+            "preview_id": "pv", "expires_at": 9, "action": "stop", "requires_approval": false,
+            "plan_hash": "SENTINEL", "target": "SENTINEL", "authority": "SENTINEL",
+            "counts": { "will_apply": 2, "kept_shared": 1, "impacted": 1, "skipped": 2 },
+            "will_apply": [item("a", "p", json!({ "effect": "deleted" })), item("SENTINEL", "other", json!({}))],
+            "kept_shared": [item("b", "p", json!({ "kind": "new.kind" }))],
+            "impacted": [item("c", "p", json!({ "effect": "loses_target" }))],
+            "skipped": [item("d", "p", json!({ "why": "terminal" })), item("e", "p", json!({ "why": "observed" }))],
+        });
+        assert_eq!(
+            leaving(&full, &shared, &labels),
+            json!({
+                "preview_id": "pv", "expires_at": 9, "action": "stop", "requires_approval": false,
+                "counts": { "will_apply": 2, "kept_shared": 1, "impacted": 1, "skipped": 2 },
+                "will_apply": [{ "activity_id": "a", "label": "Schedule", "effect": "deleted" }],
+                "kept_shared": [{ "activity_id": "b", "label": "new.kind" }],
+                "impacted": [{ "activity_id": "c", "label": "Schedule", "effect": "loses_target" }],
+                "skipped": [
+                    { "activity_id": "e", "label": "Schedule", "why": "observed" },
+                    { "activity_id": "d", "label": "Schedule", "why": "terminal" },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_long_preview_still_fits_what_iii_cloud_takes() {
+        let (shared, labels) = sharing();
+        let many = |n: usize, more: Value| -> Vec<Value> {
+            (0..n)
+                .map(|i| item(&format!("default:cron:cron.job:{i:036}"), "p", more.clone()))
+                .collect()
+        };
+        // A long session: a few things to stop, hundreds that ended, and one that can't be stopped.
+        let mut skipped = many(600, json!({ "why": "terminal" }));
+        skipped.push(item("held", "p", json!({ "why": "no_capability" })));
+        let mut full = json!({
+            "counts": { "will_apply": 3, "skipped": 601 },
+            "will_apply": many(3, json!({})), "skipped": skipped,
+        });
+        let sent = leaving(&full, &shared, &labels);
+        assert!(
+            sent.to_string().len() <= 16 * 1024,
+            "iii cloud refuses more"
+        );
+        assert_eq!(sent["will_apply"].as_array().unwrap().len(), 3);
+        assert_eq!(sent["skipped"][0]["activity_id"], "held");
+        assert_eq!(
+            sent["counts"]["skipped"], 601,
+            "the counts are the whole of it"
+        );
+        // Even when what stops alone is more than fits.
+        full["will_apply"] = json!(many(900, json!({})));
+        let sent = leaving(&full, &shared, &labels);
+        assert!(sent.to_string().len() <= 16 * 1024);
+        assert!(sent["will_apply"].as_array().unwrap().len() > 50);
     }
 }

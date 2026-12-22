@@ -117,8 +117,15 @@ async fn world() -> Option<World> {
         }
     })
     .command(move |request: CommandRequest| {
+        let answer = match request.external_id.as_str() {
+            "busy" => CommandResponse::refused("agent_busy", SECRET_TEXT),
+            "over" => CommandResponse::refused("not_running", SECRET_TEXT),
+            // A provider that says why in words, where a code goes.
+            "wordy" => CommandResponse::refused(SECRET_TEXT, SECRET_TEXT),
+            _ => CommandResponse::completed(),
+        };
         commands.lock().unwrap().commands.push(request);
-        async { Ok::<_, Error>(CommandResponse::completed()) }
+        async move { Ok::<_, Error>(answer) }
     })
     .respond(move |request: RespondRequest| {
         responds.lock().unwrap().responds.push(request);
@@ -1109,7 +1116,233 @@ async fn each_command_is_judged_in_order_and_answered_without_names() {
     assert!(audit >= 8, "{audit}");
 }
 
+/// The ids of a group of a preview, in order.
+fn ids(group: &Value) -> Vec<&str> {
+    let mut ids: Vec<&str> = (group.as_array().into_iter().flatten())
+        .filter_map(|i| i["activity_id"].as_str())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[tokio::test]
+async fn a_remote_preview_lists_what_it_reaches_by_id_and_kind_never_by_name() {
+    use iii_activity::ObservedState::{Completed, Running};
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond_and_control" }))
+        .await;
+    let id = |e: &str| format!("default:shell:shell.job:{e}");
+    let under = |external: &str, project: &str, state| {
+        let mut child = job(external, project, state);
+        child.parent_id = Some(id("root"));
+        child
+    };
+    w.put(job("root", "p1", Running)).await;
+    w.put(job("reader", "p1", Running)).await;
+    w.put(under("child", "p1", Running)).await;
+    w.put(under("lent", "p1", Running)).await;
+    w.put(under("elsewhere", "p2", Running)).await;
+    let mut ended = under("ended", "p1", Completed);
+    ended.finished_at = Some(iii_activity::now_ms());
+    w.put(ended).await;
+    let mut fixed = under("fixed", "p1", Running);
+    fixed.capabilities = vec![];
+    w.put(fixed).await;
+    let mut watched = under("watched", "p1", Running);
+    watched.management = iii_activity::Management::Observed;
+    watched.capabilities = vec![];
+    w.put(watched).await;
+    w.arrived("shell.job", 8).await;
+    // Something outside the tree uses one of them.
+    call(
+        &w.person,
+        "control-plane::relations::add",
+        json!({ "source_id": id("reader"), "target_id": id("lent"), "relation": "uses" }),
+    )
+    .await
+    .unwrap();
+
+    let preview = &w.preview_stop("root").await;
+    // The one of a project that isn't shared is counted, and nothing else is said of it.
+    assert_eq!(
+        preview["counts"],
+        json!({ "will_apply": 3, "kept_shared": 1, "impacted": 0, "skipped": 3 })
+    );
+    assert_eq!(ids(&preview["will_apply"]), [id("child"), id("root")]);
+    assert_eq!(ids(&preview["kept_shared"]), [id("lent")]);
+    assert_eq!(preview["impacted"], json!([]));
+    let why = |external: &str| {
+        (preview["skipped"].as_array().unwrap().iter())
+            .find(|i| i["activity_id"] == id(external))
+            .map(|i| i["why"].clone())
+    };
+    assert_eq!(why("fixed"), Some(json!("no_capability")));
+    assert_eq!(why("watched"), Some(json!("observed")));
+    assert_eq!(why("ended"), Some(json!("terminal")));
+    let view = call(&w.person, "control-plane::federation::view", json!({}))
+        .await
+        .unwrap();
+    for group in ["will_apply", "kept_shared", "impacted", "skipped"] {
+        for item in preview[group].as_array().unwrap() {
+            for key in item.as_object().unwrap().keys() {
+                assert!(
+                    ["activity_id", "label", "effect", "why"].contains(&key.as_str()),
+                    "a key outside the list: {key}"
+                );
+            }
+            assert_eq!(item["label"], "Shell job", "the kind, in words");
+            assert!(
+                (view["activities"].as_array().unwrap().iter())
+                    .any(|a| a["id"] == item["activity_id"]),
+                "the browser has the name of what it is told: {item}"
+            );
+        }
+    }
+    let text = preview.to_string();
+    assert!(
+        !text.contains(SECRET_TEXT) && !text.contains("elsewhere"),
+        "{text}"
+    );
+
+    // The preview the person saw is the one that runs.
+    let ran = w.run(preview).await;
+    assert_eq!(ran["status"], "completed", "{ran}");
+    let mut stopped = w.stopped();
+    stopped.sort_unstable();
+    assert_eq!(stopped, ["child", "elsewhere", "root"]);
+}
+
+const ANSWER_EXPIRED: &str = r#"{"reason":"preview_expired","result":null,"status":"failed"}"#;
+const ANSWER_STALE: &str = r#"{"reason":"preview_stale","result":null,"status":"failed"}"#;
+
+#[tokio::test]
+async fn a_remote_stop_never_runs_a_preview_that_expired() {
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond_and_control" }))
+        .await;
+    w.put(job("a", "p1", iii_activity::ObservedState::Running))
+        .await;
+    w.arrived("shell.job", 1).await;
+    let old = w.preview_stop("a").await;
+    w.sql("UPDATE previews SET expires_at = 1");
+    assert_eq!(w.run(&old).await.to_string(), ANSWER_EXPIRED);
+    // So long ago that the machine no longer keeps it.
+    w.sql("DELETE FROM previews");
+    assert_eq!(w.run(&old).await.to_string(), ANSWER_EXPIRED);
+    assert_eq!(w.stopped(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_remote_stop_never_runs_a_preview_that_changed() {
+    use iii_activity::ObservedState::Running;
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond_and_control" }))
+        .await;
+    w.put(job("a", "p1", Running)).await;
+    w.put(job("reader", "p1", Running)).await;
+    w.arrived("shell.job", 2).await;
+    let id = |e: &str| format!("default:shell:shell.job:{e}");
+    // It would stop one more than the person saw.
+    let seen = w.preview_stop("a").await;
+    let mut child = job("b", "p1", Running);
+    child.parent_id = Some(id("a"));
+    w.put(child).await;
+    w.arrived("shell.job", 3).await;
+    assert_eq!(w.run(&seen).await.to_string(), ANSWER_STALE);
+    // It would stop something that other work now uses.
+    let seen = w.preview_stop("a").await;
+    call(
+        &w.person,
+        "control-plane::relations::add",
+        json!({ "source_id": id("reader"), "target_id": id("b"), "relation": "uses" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.run(&seen).await.to_string(), ANSWER_STALE);
+    assert_eq!(w.stopped(), Vec::<String>::new(), "neither ran");
+    // Asked again, it says what it reaches now, and that is what runs.
+    let now = w.preview_stop("a").await;
+    assert_eq!(ids(&now["will_apply"]), [id("a")]);
+    assert_eq!(ids(&now["kept_shared"]), [id("b")]);
+    let ran = w.run(&now).await;
+    assert_eq!(ran["status"], "completed", "{ran}");
+    assert_eq!(w.stopped(), ["a"]);
+}
+
+#[tokio::test]
+async fn a_remote_stop_that_left_something_running_is_not_done() {
+    use iii_activity::ObservedState::Running;
+    let Some(w) = world().await else { return };
+    w.share(json!({ "remote_commands": "respond_and_control" }))
+        .await;
+    let under = |external: &str, parent: &str| {
+        let mut child = job(external, "p1", Running);
+        child.parent_id = Some(format!("default:shell:shell.job:{parent}"));
+        child
+    };
+    for root in ["a", "c", "wordy"] {
+        w.put(job(root, "p1", Running)).await;
+    }
+    w.put(under("busy", "a")).await;
+    w.put(under("over", "c")).await;
+    w.arrived("shell.job", 5).await;
+    // One of the two goes on, and the only one, whose provider says why in words.
+    for (target, reason) in [("a", "agent_busy"), ("wordy", "failed")] {
+        let ran = w.run(&w.preview_stop(target).await).await;
+        assert_eq!(
+            ran,
+            json!({ "status": "failed", "reason": reason, "result": null })
+        );
+    }
+    // One that had ended by the time it was told is stopped all the same.
+    let ran = w.run(&w.preview_stop("c").await).await;
+    assert_eq!(ran["status"], "completed", "{ran}");
+}
+
 impl World {
+    /// Waits until the control plane holds `n` activities of `kind`.
+    async fn arrived(&self, kind: &str, n: i64) {
+        let conn = rusqlite::Connection::open(self._data.path().join("control-plane.db")).unwrap();
+        let held = || {
+            let sql = "SELECT COUNT(*) FROM activities WHERE kind = ?1";
+            conn.query_row(sql, [kind], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        until(10, || async { (held() == n).then_some(()) })
+            .await
+            .unwrap_or_else(|| panic!("{} of {n} {kind} arrived", held()));
+    }
+
+    /// The preview of a stop of `external`, as iii cloud gets it.
+    async fn preview_stop(&self, external: &str) -> Value {
+        let target = json!({ "activity_id": format!("default:shell:shell.job:{external}") });
+        let payload = json!({ "action": "stop", "target": target });
+        let made = self.execute("commands.preview", payload, 60).await;
+        assert_eq!(made["status"], "completed", "{made}");
+        made["result"].clone()
+    }
+
+    /// Runs `preview`, as the person who confirmed it.
+    async fn run(&self, preview: &Value) -> Value {
+        let payload = json!({ "preview_id": preview["preview_id"] });
+        self.execute("commands.execute", payload, 60).await
+    }
+
+    /// What the provider was told to stop, in order.
+    fn stopped(&self) -> Vec<String> {
+        (self.seen.lock().unwrap().commands.iter())
+            .filter(|c| c.action == "stop")
+            .map(|c| c.external_id.clone())
+            .collect()
+    }
+
+    /// Changes the control plane's own database, as time would.
+    fn sql(&self, statement: &str) {
+        let conn = rusqlite::Connection::open(self._data.path().join("control-plane.db")).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        conn.execute(statement, []).unwrap();
+    }
+
     /// The number of audited remote commands, read from the database file.
     fn audited(&self) -> i64 {
         let conn = rusqlite::Connection::open(self._data.path().join("control-plane.db")).unwrap();

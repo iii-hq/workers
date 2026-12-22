@@ -76,13 +76,20 @@ impl Info {
     fn terminal(&self) -> bool {
         matches!(self.state.as_str(), "stopped" | "completed" | "failed")
     }
+    /// What every group of a preview says of an activity.
+    fn base(&self) -> Value {
+        json!({
+            "activity_id": self.id, "name": self.name, "kind": self.kind, "project_id": self.project_id,
+        })
+    }
+
     /// The item of `will_apply`, with what `action` does to it when that is
     /// not only its verb.
     fn item(&self, action: &str) -> Value {
-        let mut item = json!({
-            "activity_id": self.id, "name": self.name, "label": self.label, "kind": self.kind,
-            "parent_id": self.parent_id, "project_id": self.project_id, "observed_state": self.state,
-        });
+        let mut item = self.base();
+        item["label"] = json!(self.label);
+        item["parent_id"] = json!(self.parent_id);
+        item["observed_state"] = json!(self.state);
         if let Some(effect) = effect_of(action, self) {
             item["effect"] = json!(effect);
         }
@@ -473,21 +480,23 @@ impl Plan {
     }
 
     pub fn to_json(&self, preview_id: &str, expires_at: i64, authority: &Authority) -> Value {
+        let with = |info: &Info, key: &str, value: Value| {
+            let mut item = info.base();
+            item[key] = value;
+            item
+        };
         json!({
             "preview_id": preview_id, "plan_hash": self.plan_hash, "expires_at": expires_at,
             "action": self.action, "target": self.target, "args": self.args,
             "counts": { "will_apply": self.will_apply.len(), "kept_shared": self.kept_shared.len(),
                         "impacted": self.impacted.len(), "skipped": self.skipped.len() },
             "will_apply": self.will_apply.iter().map(|i| i.item(&self.action)).collect::<Vec<_>>(),
-            "kept_shared": self.kept_shared.iter().map(|(i, users)| {
-                json!({ "activity_id": i.id, "name": i.name, "used_by": users })
-            }).collect::<Vec<_>>(),
-            "impacted": self.impacted.iter().map(|(i, effect)| {
-                json!({ "activity_id": i.id, "name": i.name, "effect": effect })
-            }).collect::<Vec<_>>(),
-            "skipped": self.skipped.iter().map(|(i, why)| {
-                json!({ "activity_id": i.id, "name": i.name, "why": why })
-            }).collect::<Vec<_>>(),
+            "kept_shared": self.kept_shared.iter().map(|(i, users)| with(i, "used_by", json!(users)))
+                .collect::<Vec<_>>(),
+            "impacted": self.impacted.iter().map(|(i, effect)| with(i, "effect", json!(effect)))
+                .collect::<Vec<_>>(),
+            "skipped": self.skipped.iter().map(|(i, why)| with(i, "why", json!(why)))
+                .collect::<Vec<_>>(),
             "memory_in_use_bytes": self.memory_in_use_bytes(),
             "requires_approval": self.requires_approval,
             "authority": authority,
@@ -1350,6 +1359,8 @@ pub fn remote_reason_text(code: &str) -> &'static str {
         "item_not_found" => "The item is not here any more.",
         "item_closed" => "The item was already answered.",
         "preview_unknown" => "The preview is not one iii cloud made.",
+        "preview_expired" => "The preview was too old. Nothing ran.",
+        "preview_stale" => "What it would reach had changed since the preview. Nothing ran.",
         "provider_unavailable" => "Nothing connected here can start that kind of work.",
         "cannot_open" => "This machine could not open the work that was sent.",
         "invalid_input" => "The input was refused.",
