@@ -35,6 +35,7 @@ describe('the book', () => {
     await book()
     const size = (id: string) => host.prop(`text:${row(YOU, id)}`, 'role')
     expect(['y1', 'y7', 'y3', 'y13', 'y10'].map(size)).toEqual(['display', 'title', 'heading', 'strong', undefined])
+    expect(['y1', 'y2', 'y7'].map((id) => host.prop(`text:${row(YOU, id)}`, 'size'))).toEqual([29, 23, undefined])
   })
 
   it('the places are the person, the repositories by size, the agents; one at a time', async () => {

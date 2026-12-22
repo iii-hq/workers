@@ -97,8 +97,8 @@ export const onDevice = (at: number): number => {
   now()
   return at - ahead
 }
-/** Whether the device tells the worker's time: else what the host draws as now is not. */
-export const onTime = (): boolean => onDevice(0) === 0
+/** Whether the device tells the worker's time, near enough for lanes of days: else what the host draws as now is not. */
+export const onTime = (): boolean => Math.abs(onDevice(0)) < HOUR / 2
 
 export { journal, loadError }
 

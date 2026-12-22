@@ -276,7 +276,8 @@ function Table(props: { sweep: Sweeping }) {
     const base = sweep.base()
     const per = perBank(base)
     const here = places().map((p) => ({ p, n: per.get(p.bank) ?? 0 }))
-    const ending = base.filter((m) => m.until !== null).length
+    const at = moment()
+    const ending = base.filter((m) => fits(m, 'ending', at, 0)).length
     return [
       {
         id: 'text',
@@ -326,6 +327,7 @@ function Table(props: { sweep: Sweeping }) {
         id: 'last',
         title: gone() ? 'Gone' : 'Last',
         width: 92,
+        tone: () => 'muted',
         summary: { kind: 'text', text: `${today((m) => m.gone ?? m.last)} today` },
       },
       {
@@ -333,6 +335,7 @@ function Table(props: { sweep: Sweeping }) {
         title: 'Told',
         width: 116,
         sortable: !gone(),
+        tone: (row) => (row.ends ? 'attention' : 'muted'),
         ...(gone() ? {} : { summary: { kind: 'text' as const, text: `${ending} run${ending === 1 ? 's' : ''} out` } }),
       },
     ]

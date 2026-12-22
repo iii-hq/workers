@@ -33,6 +33,20 @@ describe('all it knows', () => {
     ])
   })
 
+  it('one that ended does not run out: the title of the column counts as the side does', async () => {
+    await wide()
+    const told = (host.prop('table', 'columns') as { id: string; summary?: { text?: string } }[]).find(
+      (c) => c.id === 'told',
+    )
+    expect(told?.summary?.text).toBe('5 run out')
+    expect(read(host, 'show:ending')).toEqual(['Running out', '5'])
+    const marked = (host.items('table') as { cells: unknown[]; tones?: (string | null)[] }[]).filter(
+      (r) => r.tones?.[4] === 'attention',
+    )
+    expect(marked).toHaveLength(5)
+    expect(marked.every((r) => String(r.cells[4]).startsWith('until '))).toBe(true)
+  })
+
   it('the side shows a place or a kind, with how many there are', async () => {
     await wide()
     expect(read(host, `show:${SITE}`)).toEqual(['acme/site', '6'])

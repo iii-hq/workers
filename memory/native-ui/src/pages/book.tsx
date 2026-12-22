@@ -54,6 +54,9 @@ import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useKept, useOpene
 /** Said more, set bigger. */
 export const sizeOf = (said: number): TextRole =>
   said > 4 ? 'display' : said === 4 ? 'title' : said === 3 ? 'heading' : said === 2 ? 'strong' : 'body'
+/** Its letters, where the role's are not the step: said five times is not yet as large as six. */
+export const lettersOf = (said: number): number | undefined =>
+  said > 6 ? 32 : said === 6 ? 29 : said === 5 ? 23 : undefined
 
 const [chosen, setChosen] = createSignal<string | null>(null)
 /** The place whose memories are on screen. */
@@ -256,6 +259,7 @@ function BookRow(props: { id: string; opened: ReturnType<typeof useOpened> }) {
                 testTag={`text:${m().key}`}
                 width={-1}
                 role={sizeOf(m().said)}
+                size={lettersOf(m().said)}
                 onPress={toggle}
                 onLongPress={() => openPage(m())}
               >

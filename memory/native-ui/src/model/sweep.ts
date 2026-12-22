@@ -63,6 +63,8 @@ export interface SweepRow {
   said: number | null
   last: string
   told: string
+  /** It is told until a day, and that is still to come. */
+  ends: boolean
 }
 
 /** Letters of a cell: the pane beside the table has all of them. */
@@ -78,15 +80,18 @@ export function rowOf(m: Memory, at: Moment, time: (at: number) => string): Swee
       said: null,
       last: day(at, m.gone),
       told: m.into ? 'replaced' : 'forgotten',
+      ends: false,
     }
   }
   const last = day(at, m.last)
+  const until = m.pinned ? null : ends(m.until, at)
   return {
     key: m.key,
     text,
     where: m.bank,
     said: m.said,
     last: last === 'today' ? time(m.last) : last,
-    told: m.pinned ? 'every chat' : (ends(m.until, at) ?? 'if it comes up'),
+    told: m.pinned ? 'every chat' : (until ?? 'if it comes up'),
+    ends: until !== null && m.until !== null && m.until > at.now,
   }
 }
