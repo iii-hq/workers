@@ -109,23 +109,21 @@ describe('thousands of memories', () => {
 
     await page('new', false, many(5000, 70))
     await host.tick(600)
-    const steps: number[] = []
-    const spend = host._budget.bind(host)
-    host._budget = (ms, where, act) => {
-      const from = performance.now()
-      try {
-        return spend(ms, where, act)
-      } finally {
-        steps.push(performance.now() - from)
-      }
+    // Each turn the script gets, as the host gives them.
+    let turns = 0
+    const inner = host as unknown as { _budget: (ms: number, where: string, act: () => unknown) => unknown }
+    const spend = inner._budget.bind(host)
+    inner._budget = (...turn) => {
+      turns++
+      return spend(...turn)
     }
     await host.type('text', text)
     // Nothing is said of what it knows until it was looked for.
     expect(shown(host, 'knows')).toBe(false)
-    const typed = steps.length
+    const typed = turns
     await host.tick(1000)
     expect(read(host, 'knows')[1]).toContain(' number 12 ')
-    expect(steps.length - typed).toBeGreaterThan(2)
+    expect(turns - typed).toBeGreaterThan(2)
     // Another letter: the card of before stays until there is another one.
     await host.type('text', `${text}.`)
     expect(shown(host, 'knows')).toBe(true)
