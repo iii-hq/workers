@@ -77,6 +77,10 @@ pub enum Failure {
         "GitHub HTTP {0}: resource missing or inaccessible. Check repository access and Webhooks write permissions"
     )]
     GithubAccess(u16),
+    #[error(
+        "Webhook cleanup paused for {repo} (GitHub HTTP {status}). The hook may be missing or inaccessible. Check Webhooks write access and retry with github::pr::recover"
+    )]
+    CleanupBlocked { repo: String, status: u16 },
     #[error("hook creation outcome ambiguous; manual inspection required, no hook adopted")]
     AmbiguousHook,
     #[error("managed hook ownership/configuration changed; refusing mutation")]
@@ -202,6 +206,8 @@ impl Service {
                 last_error: w.error.clone().or_else(|| hook.and_then(|h| h.error.clone())).or(d.last_error),
                 hook_ready, tunnel_status: d.tunnel_status,
                 cleanup_attempts: hook.map_or(0, |h| h.cleanup_attempts),
+                cleanup_blocked_http_status: hook.and_then(|h| h.cleanup_blocked_http_status),
+                cleanup_hook_id: hook.filter(|h| h.cleanup_blocked_http_status.is_some()).and_then(|h| h.hook_id),
                 delivery_guarantee: "at-least-once after local durable acceptance; Quick Tunnel ingress is not zero-loss".into(),
             },
         })

@@ -41,6 +41,7 @@ fn hook() -> RepoHook {
         generation: Some("generation".into()),
         create_started: true,
         cleanup_attempts: 3,
+        cleanup_blocked_http_status: None,
         error: None,
     }
 }

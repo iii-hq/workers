@@ -1,10 +1,19 @@
 {
-  "description": "Stop a watch and clean up only installation-owned resources; failures remain cleanup_pending.",
+  "description": "Stop a watch and clean up owned resources. Use confirm_hook_removed only after an admin verifies removal of the blocked repository hook.",
   "function_id": "github::pr::unwatch",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "properties": {
+      "confirm_hook_removed": {
+        "description": "Supply the exact hook ID only after a repository admin verifies removal. Resolves blocked cleanup locally for all pending watches on this repository.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "watch_id": {
         "description": "Identifier returned by/used with watch.",
         "type": "string"
@@ -13,7 +22,7 @@
     "required": [
       "watch_id"
     ],
-    "title": "WatchId",
+    "title": "UnwatchRequest",
     "type": "object"
   },
   "response_schema": {
@@ -71,6 +80,24 @@
             "format": "uint32",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "cleanup_blocked_http_status": {
+            "description": "Automatic cleanup is paused until an operator retries with github::pr::recover.",
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cleanup_hook_id": {
+            "description": "Known hook ID for independent verification by a repository administrator.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "delivery_guarantee": {
             "description": "Quick Tunnels can lose ingress during outages. Redelivery is bounded by GitHub retention.",

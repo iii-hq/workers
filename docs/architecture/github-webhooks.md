@@ -94,6 +94,28 @@ The final watch releases the repository hook; the final tunnel consumer releases
 the process. These are separate reference counts: GitHub cleanup must not break
 another worker's public endpoint.
 
+### Recover a blocked hook cleanup
+
+If `github::pr::watch-status` reports `cleanup_pending`, check
+`health.cleanup_blocked_http_status`. HTTP 401, a permission denial (403), or
+HTTP 404 pauses automatic cleanup of that repository hook across restarts.
+GitHub can return 404 for a hook the caller cannot see. The worker keeps the
+binding and its outstanding tunnel leases. Rate limits and transient failures
+still use the bounded retry policy.
+
+1. Restore repository access and Webhooks write permission. Call
+   `github::pr::recover` with `{"repo":"owner/repo"}` to retry ownership
+   verification and deletion. Check the watch status again.
+2. If a repository administrator has independently verified that the exact
+   `health.cleanup_hook_id` was already removed, an operator can instead call
+   `github::pr::unwatch` with `{"watch_id":"example","confirm_hook_removed":42}`.
+   Replace 42 with the verified ID. Never use a 404 alone as evidence.
+   This confirmation requires a blocked cleanup, a matching stored ID and
+   no live watches on that repository. It clears the local binding and retries
+   lease release for that repository only, without calling GitHub.
+3. A failed lease release stays pending for maintenance to retry. If there is
+   no known hook ID, restore access and use recovery to reconcile the hook.
+
 ## Security and reliability invariants
 
 - Verify HMAC-SHA256 over the original bytes from the HTTP request-body channel,

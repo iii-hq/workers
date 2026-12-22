@@ -308,9 +308,9 @@ pub async fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
         enable_webhooks
     );
     let s = service.clone();
-    iii.register_function("github::pr::unwatch", RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<WatchId>| {
-        let s = s.clone(); async move { storage_task(async move { s.unwatch(&req.watch_id).await }).await.map_err(iii_sdk::Error::from) }
-    }).description("Stop a watch and clean up only installation-owned resources; failures remain cleanup_pending."));
+    iii.register_function("github::pr::unwatch", RegisterFunction::new_async(move |EngineRequest(req): EngineRequest<UnwatchRequest>| {
+        let s = s.clone(); async move { storage_task(async move { s.unwatch(req).await }).await.map_err(iii_sdk::Error::from) }
+    }).description("Stop a watch and clean up owned resources. Use confirm_hook_removed only after an admin verifies removal of the blocked repository hook."));
     let s = service.clone();
     iii.register_function(
         "github::pr::watch-status",
@@ -453,7 +453,7 @@ fn activate(s: &Arc<Service>) {
     let service = s.clone();
     tokio::spawn(async move {
         let task_service = service.clone();
-        if let Err(e) = storage_task(async move { task_service.recover(None).await }).await {
+        if let Err(e) = storage_task(async move { task_service.recover_on_startup().await }).await {
             let error = e.to_string();
             if let Err(storage_error) = storage_task(async move {
                 service.store()?.change(|d| {
@@ -723,6 +723,8 @@ mod metadata_tests {
         check::<WatchRequest>(json!({"watch_id":"test", "repo":"owner/repo", "number":1,
             "expires_at":"2030-01-01T00:00:00Z"}));
         check::<WatchId>(json!({"watch_id":"test"}));
+        check::<UnwatchRequest>(json!({"watch_id":"test"}));
+        check::<UnwatchRequest>(json!({"watch_id":"test","confirm_hook_removed":42}));
         check::<RecoverRequest>(json!({}));
     }
 }
