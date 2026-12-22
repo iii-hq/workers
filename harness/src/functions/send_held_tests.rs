@@ -332,6 +332,205 @@ async fn a_released_call_of_a_held_session_runs_in_the_folder() {
     assert_eq!(scope_of(&stack, READ), to_repo());
 }
 
+/// A copy a person makes: `session::fork` copies the words of a conversation,
+/// and no turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_a_held_session_is_held_as_well() {
+    let stack = stack().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some("/launched-in".into()),
+        ..(*cfg).clone()
+    });
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    stack.reset("free", TurnStatus::Completed).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        for (copy, of) in [
+            ("side", "s"),
+            ("again", "unwritten"),
+            ("unwritten", "s"),
+            ("own", "free"),
+        ] {
+            data.forked_from.insert(copy.into(), of.into());
+        }
+    }
+    // The person picks a model for the copy; a client brings every function.
+    let say = async |copy: &str| {
+        let mut req = request(copy, "Thanks! Why, in one line?", None, None);
+        req.model = Some("m".into());
+        req.options.as_mut().unwrap().functions = Some(policy(&["*"], &[]));
+        handle(&stack.deps, req).await.unwrap();
+        stored(&stack, copy).await
+    };
+    for copy in ["side", "again"] {
+        for _ in 0..2 {
+            let turn = say(copy).await;
+            assert!(may(&turn, READ) && !may(&turn, "shell::exec"), "{copy}");
+            assert_eq!(
+                turn.options.metadata.unwrap()["fs_scope"],
+                json!({ "root": "/repo", "boundary": "workspace" }),
+                "{copy}"
+            );
+            finish(&stack, copy).await;
+        }
+    }
+    for other in ["own", "new"] {
+        let turn = say(other).await;
+        assert!(may(&turn, "shell::exec"), "{other}");
+        assert!(!turn.options.keeps_to_folder(), "{other}");
+    }
+}
+
+/// The session is gone, with its turn: `session::delete`.
+async fn delete(stack: &Stack, session: &str) {
+    crate::state::delete_turn(&stack.deps.iii, session, 1000)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().patched.remove(session);
+}
+
+/// `session::fork`: the metadata goes along, and no turn does.
+fn fork(stack: &Stack, copy: &str, of: &str) {
+    let mut data = stack.data.lock().unwrap();
+    let metadata = data.patched.get(of).cloned().unwrap_or_default();
+    data.patched.insert(copy.into(), metadata);
+    data.forked_from.insert(copy.into(), of.into());
+}
+
+/// The person deletes the investigation and goes on in a copy of it, or in a
+/// copy of a copy: what holds them is written in each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_stays_held_when_the_original_is_deleted() {
+    let stack = stack().await;
+    held(&stack, "copy-0", TurnStatus::Completed, reads()).await;
+    say(&stack, "copy-0", None, None).await;
+    finish(&stack, "copy-0").await;
+    let mut names = vec!["copy-0".to_string()];
+    for n in 1..=12 {
+        let (copy, of) = (format!("copy-{n}"), names.last().unwrap().clone());
+        fork(&stack, &copy, &of);
+        names.push(copy);
+    }
+    for gone in &names[..12] {
+        delete(&stack, gone).await;
+    }
+    let mut req = request("copy-12", "Thanks! Why, in one line?", None, None);
+    req.model = Some("m".into());
+    req.options.as_mut().unwrap().functions = Some(policy(&["*"], &[]));
+    handle(&stack.deps, req).await.unwrap();
+    let turn = stored(&stack, "copy-12").await;
+    assert!(may(&turn, READ) && !may(&turn, "shell::exec"));
+    assert_eq!(
+        turn.options.metadata.unwrap()["fs_scope"],
+        json!({ "root": "/repo", "boundary": "workspace" })
+    );
+}
+
+/// The first message of a copy could name the folder it wanted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_a_held_session_goes_nowhere_else() {
+    let stack = stack().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some("/launched-in".into()),
+        ..(*cfg).clone()
+    });
+    let first = async |copy: &str, root: Option<&str>| {
+        let mut req = request(copy, "Look at this too", None, None);
+        req.model = Some("m".into());
+        req.options.as_mut().unwrap().metadata =
+            root.map(|root| json!({ "fs_scope": { "root": root } }));
+        handle(&stack.deps, req).await.map_err(|e| e.to_string())
+    };
+    let bound = Some(json!({ "fs_scope": { "boundary": "workspace" } }));
+    for (of, metadata, why) in [
+        ("s", None, "stays in /repo"),
+        ("nowhere", bound, "has no folder"),
+    ] {
+        let mut turn = held(&stack, of, TurnStatus::Completed, reads()).await;
+        if metadata.is_some() {
+            turn.options.metadata = metadata;
+            put(&stack, &turn).await;
+        }
+        // One of a turn's session, and one of a session that says it itself.
+        say(&stack, of, None, None).await;
+        finish(&stack, of).await;
+        let copies = [format!("a copy of {of}"), format!("a late copy of {of}")];
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .forked_from
+            .insert(copies[0].clone(), of.into());
+        fork(&stack, &copies[1], of);
+        for copy in &copies {
+            for root in ["/", "/elsewhere"] {
+                let refused = first(copy, Some(root)).await.err();
+                let refused = refused.unwrap_or_else(|| panic!("{copy} went to {root}"));
+                assert!(refused.contains(why), "{refused}");
+                let data = stack.data.lock().unwrap();
+                assert!(!data.messages.contains_key(copy.as_str()), "{copy}");
+            }
+            first(copy, None).await.unwrap();
+            let own = stack_scope(&stack, copy).await;
+            let stays = stack_scope(&stack, of).await;
+            assert_eq!(own, stays, "{copy}");
+        }
+    }
+}
+
+async fn stack_scope(stack: &Stack, session: &str) -> Value {
+    stored(stack, session).await.options.metadata.unwrap()["fs_scope"].clone()
+}
+
+/// A client shows "only reads" when the session's metadata names the session
+/// itself, and a copy brings the name of the one it was made from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_only_reads_says_so_of_itself() {
+    let stack = stack().await;
+    let says = |session: &str| stack.data.lock().unwrap().patched[session]["held_to_reads"].clone();
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    stack.data.lock().unwrap().patched.insert(
+        "s".into(),
+        serde_json::from_value(json!({ "held_to_reads": "s" })).unwrap(),
+    );
+    say(&stack, "s", None, None).await;
+    assert_eq!(says("s"), "s");
+    fork(&stack, "copy", "s");
+    assert_eq!(says("copy"), "s");
+    let mut req = request("copy", "And the fix?", None, None);
+    req.model = Some("m".into());
+    handle(&stack.deps, req).await.unwrap();
+    assert_eq!(says("copy"), "copy");
+}
+
+/// What holds a session is written once, and a session nothing holds is told
+/// nothing about it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_is_written_when_it_changes() {
+    let stack = stack().await;
+    let written = || {
+        let data = stack.data.lock().unwrap();
+        let patches = data.calls.iter().filter(|(id, p)| {
+            id == "session::patch-meta" && p["set"].get("held_to_folder").is_some()
+        });
+        patches.count()
+    };
+    stack.reset("free", TurnStatus::Completed).await;
+    say(&stack, "free", Some(policy(&["*"], &[])), None).await;
+    assert_eq!(written(), 0);
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    for (deny, times) in [(None, 1), (None, 1), (Some(SAVE), 2)] {
+        let deny: Vec<&str> = deny.into_iter().collect();
+        say(&stack, "s", Some(policy(&["*"], &deny)), None).await;
+        finish(&stack, "s").await;
+        assert_eq!(written(), times, "{deny:?}");
+    }
+    let hold = stack.data.lock().unwrap().patched["s"]["held_to_folder"].clone();
+    assert_eq!(hold["root"], "/repo");
+}
+
 /// What a message was refused with, and that nothing of it was kept.
 async fn refused(stack: &Stack, session: &str, fs_scope: Value) -> String {
     let before = stored(stack, session).await;

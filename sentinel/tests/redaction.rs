@@ -76,6 +76,7 @@ hides! {
     a_pass_in_single_quotes: "{ user: 'mira', pass: 'correct horse' }" => "correct horse";
     a_pass_in_a_header_by_index: "options.smtpPass = 'correct horse'" => "correct horse";
     a_pgp_key: "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQVYBGN0123abc\n=ab12\n-----END PGP PRIVATE KEY BLOCK-----" => "lQVYBGN0123abc";
+    a_password_on_the_line_below: "password:\n  hunter2horse\n" => "hunter2horse";
     a_password_after_the_word_basic: "auth=basic password=S3cr3t host=smtp" => "S3cr3t";
     a_token_on_the_line_after_bearer: "token_type: Bearer\nrefresh_token: S3cr3t" => "S3cr3t";
     a_password_after_a_quote_somebody_opened: r#"login failed for token="x password="S3cr3t""# => "S3cr3t";
@@ -92,11 +93,18 @@ hides! {
     an_address_after_another_value: "authorization: key token: https://u:S3cr3t" => "S3cr3t";
     a_password_after_a_described_value: r#"{"name":"token","value":"x password="S3cr3t"}"# => "S3cr3t";
     a_password_behind_half_a_mark: r#"{"password":"[redacted:x, S3cr3t]"}"# => "S3cr3t";
+    an_address_after_two_names: "Bearer pass=api-key: https://u:S3cr3t" => "S3cr3t";
+    a_token_after_a_mark: "[redacted:api_key]: S3cr3t" => "S3cr3t";
     a_password_in_half_a_mark: "[redacted:api_key='correct horse']" => "horse";
+    a_password_in_a_mark_with_more_in_it: "[redacted:api_key: correcthorse]" => "correcthorse";
+    a_password_behind_a_mark_of_nobody: "[redacted:token]: correcthorse" => "correcthorse";
     a_password_with_a_name_in_half_a_mark: "[redacted:DB_PASS=S3cr3t]" => "S3cr3t";
     a_password_in_a_mark_that_never_closes: "[redacted:DB_PASSWORD=S3cr3t" => "S3cr3t";
     a_password_behind_a_mark_nobody_writes: "[redacted:DB_PASS]: S3cr3t" => "S3cr3t";
     a_password_in_a_list_of_names: r#"env: [{"name":"DB_PASSWORD","value":"correct horse"}]"# => "correct horse";
+    a_password_as_go_prints_it: r#"[{"Name":"DB_PASSWORD","Value":"correct horse"}]"# => "correct horse";
+    a_parameter_of_aws: r#"{"Name":"/shop/db/password","Type":"SecureString","Value":"S3cr3t"}"# => "S3cr3t";
+    a_password_named_by_a_path: r#"{\"key\":\"db.password\",\"value\":\"S3cr3t\"}"# => "S3cr3t";
     a_password_in_a_manifest: "- name: DB_PASSWORD\n  value: S3cr3t\n" => "S3cr3t";
     a_header_in_an_archive: r#"{\"name\":\"Cookie\",\"value\":\"sid=S3cr3t\"}"# => "S3cr3t";
     a_password_after_an_error_with_its_name: "PasswordError: 401, DB_PASSWORD: hunter2horse" => "hunter2horse";
@@ -215,6 +223,7 @@ fn after_a_colon_only_what_looks_like_a_secret_goes() {
         "may not read arn:aws:secretsmanager:us-east-1:0123:secret:db-main-a1b2c3",
         "tests: pass: 12, fail: 3",
         "pass=14 fail=2, bypass=on, compass=north",
+        "suite done: pass=1204 fail=2, strict pass=yes",
         "Invalid signature: expected 12 parts",
         "for (;;) { sig=run(a) }",
     ] {
@@ -374,6 +383,72 @@ fn a_live_trace_loses_the_values_whose_names_are_secret() {
     assert_eq!(trace["total_tokens"], 12);
 }
 
+/// What is stored goes through it again, so a mark has to be left alone.
+#[test]
+fn a_second_time_takes_nothing_more() {
+    let ordinary: Vec<(String, String)> =
+        serde_json::from_str(include_str!("fixtures/redact/ordinary.json")).unwrap();
+    let texts = ordinary.into_iter().map(|(text, _)| text).chain(
+        shapes::hidden()
+            .into_iter()
+            .chain(shapes::not_hidden())
+            .map(|(_, text)| text),
+    );
+    let (now, stored) = (Redactor::default(), Redactor::for_stored());
+    for text in texts {
+        let once = now.redact(&text).0;
+        assert_eq!(now.redact(&once), (once.clone(), 0));
+        assert_eq!(stored.redact(&once), (once.clone(), 0));
+    }
+}
+
+/// Evidence keeps a call's answer as the text of a JSON document, where a
+/// quote is `\"` and version 0.2.10 took a value up to the next one.
+#[test]
+fn what_an_older_version_left_in_a_document_goes_as_well() {
+    let kept: Vec<String> =
+        serde_json::from_str(include_str!("fixtures/redact/left_behind_in_json.json")).unwrap();
+    assert!(kept.len() >= 37);
+    let stored = Redactor::for_stored();
+    for text in kept {
+        let (safe, hits) = stored.redact(&text);
+        for left in [
+            "S3cr3t", "dXNlcjp", "9f86d08", "6629fae", "horse", "hunter2", "session=",
+        ] {
+            assert!(!safe.contains(left), "{left} of {text}: {safe}");
+        }
+        assert!(hits > 0, "{text}");
+        assert_eq!(stored.redact(&safe), (safe.clone(), 0), "a second pass");
+        assert!(safe.starts_with("{\"error\":"), "{safe}");
+    }
+}
+
+/// What failures said right behind the value of a secret, and how version
+/// 0.2.10 stored them. Each reads as a failure captured today does: a word
+/// more or less would open its problem a second time.
+#[test]
+fn the_sentence_behind_an_old_mark_stays() {
+    let lines: Vec<(String, String)> =
+        serde_json::from_str(include_str!("fixtures/redact/after_an_old_mark.json")).unwrap();
+    assert_eq!(lines.len(), 22);
+    for (said, kept) in lines {
+        assert_eq!(
+            Redactor::for_stored().redact(&kept).0,
+            Redactor::default().redact(&said).0,
+            "{kept:?}"
+        );
+    }
+}
+
+/// `[0-9]+` is in `[redacted:custom:0]` as well.
+#[test]
+fn a_pattern_of_the_operators_does_not_take_its_own_mark() {
+    let redactor = Redactor::new(&["[0-9]+".to_string()]).unwrap();
+    let once = redactor.redact("card 4929 refused").0;
+    assert_eq!(once, "card [redacted:custom:0] refused");
+    assert_eq!(redactor.redact(&once), (once.clone(), 0));
+}
+
 /// Anybody who writes a log picks its texts, and a mark of ours is a text.
 #[test]
 fn a_value_that_only_begins_with_a_mark_still_goes() {
@@ -478,20 +553,39 @@ fn a_name_that_is_taken_along_reads_as_before_in_a_sentence() {
             r#"{"name":"DB_PASSWORD","value":"correct horse","x":1}"#,
             r#"{"name":"DB_PASSWORD","value":[redacted:key_value],"x":1}"#,
         ),
+        // The value of the next one is its own.
+        (
+            r#"[{"name":"token"},{"name":"replicas","value":"three"}]"#,
+            r#"[{"name":"token"},{"name":"replicas","value":"three"}]"#,
+        ),
+        (
+            r#"[{"name":"token"},{"id":1,"value":"three"}]"#,
+            r#"[{"name":"token"},{"id":1,"value":"three"}]"#,
+        ),
+        (
+            r#"{"name":"token.count","value":"three"}"#,
+            r#"{"name":"token.count","value":"three"}"#,
+        ),
+        (
+            "[redacted:api_key]: S3cr3tS3cr3t42",
+            "[redacted:api_key]: [redacted:key_value]",
+        ),
     ] {
         assert_eq!(redactor.redact(text).0, reads);
     }
     let mut document = json!([
         { "name": "DB_PASSWORD", "value": "correct horse" },
         { "key": "Authorization", "value": { "stringValue": "correct horse" } },
+        { "Name": "db.password", "Type": "SecureString", "Value": "correct horse" },
         { "name": "replicas", "value": "three" },
     ]);
-    assert_eq!(redactor.redact_json(&mut document), 2);
+    assert_eq!(redactor.redact_json(&mut document), 3);
     assert_eq!(
         document,
         json!([
             { "name": "DB_PASSWORD", "value": "[redacted:key_value]" },
             { "key": "Authorization", "value": { "stringValue": "[redacted:key_value]" } },
+            { "Name": "db.password", "Type": "SecureString", "Value": "[redacted:key_value]" },
             { "name": "replicas", "value": "three" },
         ])
     );
@@ -546,6 +640,9 @@ fn a_text_that_is_too_long_ends_after_a_whole_word() {
     let mut document = json!({ "stack": "at x ".repeat(LONGEST) });
     assert_eq!(redactor.redact_json(&mut document), 0);
     assert!(document["stack"].as_str().unwrap().len() <= LONGEST);
+    // What is stored keeps its length.
+    let stored = "word ".repeat(LONGEST / 4);
+    assert_eq!(Redactor::for_stored().redact(&stored), (stored, 0));
     // The lines of a file keep their numbers.
     let file = "let x = 1;\n".repeat(LONGEST / 8);
     assert_eq!(redactor.redact_source(&file).unwrap().0, file);
@@ -556,7 +653,7 @@ fn a_text_that_is_too_long_ends_after_a_whole_word() {
 #[test]
 fn a_long_text_takes_as_long_as_it_is() {
     type Shape = (&'static str, fn(usize) -> String);
-    let shapes: [Shape; 28] = [
+    let shapes: [Shape; 38] = [
         ("a name of many words", |n| {
             format!("secret_{}value=x", "a_".repeat(n / 2))
         }),
@@ -589,7 +686,33 @@ fn a_long_text_takes_as_long_as_it_is() {
         }),
         ("many tokens", |n| "eyJhbGciOi.eyJ".repeat(n / 14)),
         ("one long word", |n| "a".repeat(n)),
-        ("many marks that never end", |n| {
+        ("many marks", |n| "[redacted:key_value]".repeat(n / 20)),
+        ("many marks in a sentence", |n| {
+            "[redacted:key_value] is wrong, ".repeat(n / 31)
+        }),
+        ("many leftovers", |n| {
+            "[redacted:key_value] hunter2hunter2hunter2, ".repeat(n / 44)
+        }),
+        ("many basic leftovers", |n| {
+            "[redacted:key_value] dXNlcjpwYXNz ".repeat(n / 34)
+        }),
+        ("many cookies cut off", |n| {
+            "Cookie: [redacted:key_value]; b=2 ".repeat(n / 34)
+        }),
+        ("many marks before one quote", |n| {
+            format!("Some({}\")", "[redacted:key_value]a".repeat(n / 21))
+        }),
+        ("many marks before one padded quote", |n| {
+            format!("{}=\"", "[redacted:key_value](a".repeat(n / 22))
+        }),
+        ("many marks in JSON", |n| {
+            r#"{"[redacted:key_value]a b", \"[redacted:key_value]:x\","#.repeat(n / 58)
+        }),
+        ("many cookies behind another", |n| {
+            "[redacted:key_value]; ".repeat(n / 22)
+        }),
+        ("many marks that never end", |n| "[redacted:".repeat(n / 10)),
+        ("many values with a mark that never ends", |n| {
             format!("{}]", "password=[redacted:".repeat(n / 19))
         }),
         ("many cookies in one word", |n| "cookie:x,".repeat(n / 9)),
@@ -620,8 +743,8 @@ fn a_long_text_takes_as_long_as_it_is() {
             format!("bearer {}", "token\"]: ".repeat(n / 9))
         }),
     ];
-    let redactor = Redactor::default();
-    let taken = |text: &str| {
+    let (now, stored) = (Redactor::default(), Redactor::for_stored());
+    let taken = |redactor: &Redactor, text: &str| {
         let at = std::time::Instant::now();
         redactor.redact(text);
         at.elapsed().as_secs_f64()
@@ -629,22 +752,22 @@ fn a_long_text_takes_as_long_as_it_is() {
     let mut slow = Vec::new();
     for (name, shape) in shapes {
         let texts = (shape(8 * 1024), shape(32 * 1024));
-        let (mut short, mut long) = (f64::MAX, f64::MAX);
-        // A machine with other work is slow for a while; a shape always.
-        for round in 0..30 {
-            short = short.min(taken(&texts.0));
-            long = long.min(taken(&texts.1));
-            if round > 1 && long / short < 7.0 {
-                break;
+        for (which, redactor) in [("new", &now), ("stored", &stored)] {
+            let (mut short, mut long) = (f64::MAX, f64::MAX);
+            // A machine with other work is slow for a while; a shape always.
+            for round in 0..30 {
+                short = short.min(taken(redactor, &texts.0));
+                long = long.min(taken(redactor, &texts.1));
+                if round > 1 && long / short < 7.0 {
+                    break;
+                }
+            }
+            let times = long / short;
+            println!("{name}, {which}: {short:.4} s, {long:.4} s, {times:.1} times");
+            if times > 9.0 {
+                slow.push(format!("{name}, {which}"));
             }
         }
-        println!(
-            "{name}: {short:.4} s, {long:.4} s, {:.1} times",
-            long / short
-        );
-        if long / short > 9.0 {
-            slow.push(name);
-        }
     }
-    assert_eq!(slow, [""; 0]);
+    assert!(slow.is_empty(), "{slow:?}");
 }

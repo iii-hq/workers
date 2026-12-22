@@ -197,6 +197,7 @@ impl<D: Db> Service<D> {
         Ok(GroupGetResponseV1 {
             group,
             message_sample: text(&row, "message_sample").unwrap_or_default(),
+            same_as: crate::rescan::same_as(&self.store, &request.group_id).await?,
             latest_occurrence: latest,
             diagnosis,
             active_investigation,
