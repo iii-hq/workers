@@ -220,6 +220,11 @@ link is taken back once it does: that store is the same for every folder.
 Removing an account with its files removes the links, never what they point
 at.
 
+Known limit: a Codex that starts on an account in the moment the account is
+removed (acp-client or tmux asked for its folder just before) makes the
+folder again, without a sign-in; it is nobody's account, and stays until it
+is removed by hand.
+
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with backoff,
