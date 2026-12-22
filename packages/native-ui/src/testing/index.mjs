@@ -100,6 +100,9 @@ const TOUCH_MS = 5_000
 /** The requests that put something over the page until the person answers. */
 const OVER_THE_PAGE = new Set(['actionMenu', 'confirm', 'prompt'])
 
+/** The requests that ask the person something, which no widget may: some host asks before each. */
+const QUESTIONS = new Set([...OVER_THE_PAGE, 'openUrl', 'share', 'saveFile'])
+
 /** The first request method of catalogue 6: an app of an older one knows none from here to the storage's. */
 const CATALOG_6_METHODS = new Set(['chatStart', 'chatOpen', 'micStart', 'micSend', 'micStop', 'micDone'])
 
@@ -125,6 +128,15 @@ const HOLD_NEXT = {
   start: ['out', 'release', 'cancel'],
   back: ['out', 'release', 'cancel'],
   out: ['back', 'cancel'],
+}
+
+/** The name a held button goes by: one of a List's template can be held in two rows. */
+const holdOf = (id, row) => (row ? `${id}:${JSON.stringify(row.key)}` : String(id))
+
+/** The slot of the template that draws `item` of a List. */
+function templateSlot(list, item) {
+  const kindField = list.props.get(17)
+  return 1 + (kindField ? Number(item[kindField] ?? 0) : 0)
 }
 
 const UNTOUCHED = 'nobody touched a widget of this app in the last 5 seconds'
@@ -603,12 +615,11 @@ class TestHost {
       if (!n.items) continue
       for (const [slot, list] of n.slots) {
         if (!slotSpec(n.type, slot)?.template) continue
-        const kindField = n.props.get(17)
         for (const c of list.flatMap((id) => [...this._subtree(id)])) {
           if (!this.model.countdowns.has(c.id)) continue
           const until = c.props.get(16)
           for (const item of n.items) {
-            if ((kindField ? Number(item[kindField] ?? 0) : 0) !== slot - 1) continue
+            if (templateSlot(n, item) !== slot) continue
             const path = until?.[catalog.binding.key]
             const key = item[this.model.keyField(n)]
             see(c.id, key, path ? at(item, path.split('.')) : until, [3, n.id, key, c.id, end, []])
@@ -704,6 +715,10 @@ class TestHost {
     const ui = this.uiAnswers
     if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
+    }
+    // Home draws no question: one that waited would come up out of its place, when the app opens.
+    if (QUESTIONS.has(name) && this._fromWidget()) {
+      return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
     }
     switch (name) {
       case 'call': {
@@ -1182,22 +1197,17 @@ class TestHost {
   /**
    * Throws when the person could not do `what` to node `id`, for a host
    * sends nothing then: it is off or busy, it is held, or it is an Image
-   * without a picture. `item` is the row it is drawn for. Only for an app
-   * of catalogue 6 on: the tests of an older one keep what they had.
+   * without a picture. In a `row` the target is the node as that row draws
+   * it (`_templateNode`). Only for an app of catalogue 6 on: the tests of an
+   * older one keep what they had.
    */
-  _touchable(what, id, item) {
+  _touchable(what, target, row) {
     if (this.ready.catalog < 6) return
-    const n = this.model.nodes.get(id)
-    const type = typesByTag.get(n.type)?.name
-    const prop = (name) => {
-      const value = n.props.get(propByName(n.type, name)?.tag)
-      const path = item && value?.[catalog.binding.key]
-      return path ? at(item, path.split('.')) : value
-    }
-    if (prop('enabled') === false || prop('loading') === true) throw new Error(`${what}: ${type} ${id} is not enabled`)
-    if (this._holds().has(id)) throw new Error(`${what}: ${type} ${id} is held`)
+    const { id, type, props } = row ? target : this.find(target)
+    if (props?.enabled === false || props?.loading === true) throw new Error(`${what}: ${type} ${id} is not enabled`)
+    if (this._holds().has(holdOf(id, row))) throw new Error(`${what}: ${type} ${id} is held`)
     if (type !== 'Image') return
-    if (!DATA_PICTURE.test(prop('src')) && !this._isFile(prop('file'))) {
+    if (!DATA_PICTURE.test(props?.src) && !this._isFile(props?.file)) {
       throw new Error(`${what}: Image ${id} has no picture: a press there sends nothing`)
     }
   }
@@ -1496,7 +1506,13 @@ class TestHost {
    */
   async link(target, href) {
     const node = this.find(target)
-    if (node.type === 'HtmlView') return this._pageLink(node, href)
+    this._followable(node, href)
+    await this.emit(node.id, 'link', [href])
+  }
+
+  /** Throws when `node` (of a `row`) has no link to `href`. */
+  _followable(node, href, row) {
+    if (node.type === 'HtmlView') return this._onPage(node, href, row)
     if (node.type !== 'Markdown') throw new Error(`link: node ${node.id} is a ${node.type}`)
     const text = typeof node.props?.text === 'string' ? node.props.text : ''
     const at = text.indexOf(href)
@@ -1504,20 +1520,18 @@ class TestHost {
     if (at >= catalog.limits.maxMarkdownChars) {
       throw new Error(`link: ${JSON.stringify(href)} is past limits.maxMarkdownChars, which the host does not draw`)
     }
-    await this.emit(node.id, 'link', [href])
   }
 
-  _pageLink(node, href) {
+  _onPage(node, href, row) {
     const { html, src } = node.props ?? {}
     const page = typeof html === 'string' ? html.length <= catalog.limits.maxHtmlChars : this._isFile(src)
-    if (!page || this._inWidget(node.id)) throw new Error(`link: HtmlView ${node.id} shows no page`)
+    if (!page || row || this._inWidget(node.id)) throw new Error(`link: HtmlView ${node.id} shows no page`)
     if (/^\s*(#|javascript:)/i.test(href)) {
       throw new Error(`link: ${JSON.stringify(href)} stays in the page of HtmlView ${node.id}: nothing is sent`)
     }
     if (typeof html === 'string' && !html.includes(href) && !html.includes(href.replaceAll('&', '&amp;'))) {
       throw new Error(`link: the page of HtmlView ${node.id} has no ${JSON.stringify(href)}`)
     }
-    return this.emit(node.id, 'link', [href])
   }
 
   // ── Catalogue 6 ───────────────────────────────────────────────────────────
@@ -1526,41 +1540,67 @@ class TestHost {
    * The person holds a Button or an IconButton: `phases`, one or several of
    * `start`, `out`, `back`, `release` and `cancel`, in an order a finger can
    * make (`start` first; let go after `out` is `cancel`). A hold goes on
-   * between calls until `release` or `cancel`, or until the button goes or
-   * stops listening: the SDK says that `cancel` to the script by itself.
+   * between calls until `release` or `cancel`, or until the button goes,
+   * hides or stops listening: the SDK says that `cancel` to the script by
+   * itself.
    */
   async hold(target, phases) {
-    const { id, type, props } = this.find(target)
-    if (type !== 'Button' && type !== 'IconButton') throw new Error(`hold: node ${id} is a ${type}`)
+    const node = this.find(target)
     for (const phase of Array.isArray(phases) ? phases : [phases]) {
-      const now = this._holds().get(id) ?? 'none'
-      if (!HOLD_NEXT[now].includes(phase)) {
-        throw new Error(
-          `hold: ${phase} can't come ${now === 'none' ? 'before start' : `after ${now}`} on ${type} ${id}`,
-        )
-      }
-      if (phase === 'start') {
-        if (props?.enabled === false || props?.loading === true) throw new Error(`hold: ${type} ${id} is not enabled`)
-        if (this.held.size) throw new Error('hold: another button is held')
-      }
-      const tag = this._subscribed(id, 'hold')
-      if (phase === 'release' || phase === 'cancel') this.held.delete(id)
-      else this.held.set(id, phase)
-      this._enqueue([2, id, tag, [phase]])
+      this._holdable(node, phase)
+      const tag = this._subscribed(node.id, 'hold')
+      this._nowHeld(node.id, phase)
+      this._enqueue([2, node.id, tag, [phase]])
       await this.settle()
     }
   }
 
-  /** The buttons held now, without those that went or stopped listening. */
+  /** Throws when a finger could not make `phase` on `node` (of a `row`) now. */
+  _holdable({ id, type, props }, phase, row) {
+    if (type !== 'Button' && type !== 'IconButton') throw new Error(`hold: node ${id} is a ${type}`)
+    const now = this._holds().get(holdOf(id, row))?.phase ?? 'none'
+    if (!HOLD_NEXT[now].includes(phase)) {
+      throw new Error(`hold: ${phase} can't come ${now === 'none' ? 'before start' : `after ${now}`} on ${type} ${id}`)
+    }
+    if (phase !== 'start') return
+    if (props?.enabled === false || props?.loading === true) throw new Error(`hold: ${type} ${id} is not enabled`)
+    if (this.held.size) throw new Error('hold: another button is held')
+  }
+
+  _nowHeld(id, phase, row) {
+    if (phase === 'release' || phase === 'cancel') this.held.delete(holdOf(id, row))
+    else this.held.set(holdOf(id, row), { id, phase, row })
+  }
+
+  /** The buttons held now, without those that went, hid or stopped listening. */
   _holds() {
     const bit = 1 << eventsByName.get('hold').tag
-    for (const id of this.held.keys()) if (!((this.model.nodes.get(id)?.props.get(2) ?? 0) & bit)) this.held.delete(id)
+    for (const [name, { id, row }] of this.held) {
+      if (!((this.model.nodes.get(id)?.props.get(2) ?? 0) & bit) || !this._drawn(id, row)) this.held.delete(name)
+    }
     return this.held
+  }
+
+  /** Whether node `id` is drawn: neither it nor what holds it is hidden and, in a `row`, that is there and of its template. */
+  _drawn(id, row) {
+    const list = row && this.model.nodes.get(row.list)
+    const item = list && this._itemOf(list, row.key)
+    if (row && !item) return false
+    for (let n = this.model.nodes.get(id); n; n = this.model.nodes.get(n.parent?.id)) {
+      const visible = n.props.get(propByName(n.type, 'visible').tag)
+      const path = visible?.[catalog.binding.key]
+      if ((path ? at(item, path.split('.')) : visible) === false) return false
+      if (list && n.parent?.id === list.id && n.parent.slot !== templateSlot(list, item)) return false
+    }
+    return true
   }
 
   /** The touch is taken away: the button held is canceled. */
   _endHolds() {
-    for (const id of this._holds().keys()) this._enqueue([2, id, eventsByName.get('hold').tag, ['cancel']])
+    const tag = eventsByName.get('hold').tag
+    for (const { id, row } of this._holds().values()) {
+      this._enqueue(row ? [3, row.list, row.key, id, tag, ['cancel']] : [2, id, tag, ['cancel']])
+    }
     this.held.clear()
   }
 
@@ -1637,9 +1677,16 @@ class TestHost {
 
   /** The person moved or enlarged the picture of an Image or a RemoteScreen with `zoom`: `region`, what is in view now. */
   async region(target, region) {
-    const { id, type, props } = this.find(target)
+    const node = this.find(target)
+    this._movable(node, region)
+    await this.emit(node.id, 'region', region.slice())
+  }
+
+  /** Throws when the person could not bring `region` of the picture of `node` (of a `row`) in view. */
+  _movable(node, region, row) {
+    const { id, type, props } = node
     if (type !== 'Image' && type !== 'RemoteScreen') throw new Error(`region: node ${id} is a ${type}`)
-    if (props?.zoom !== true || (type === 'Image' && this._inWidget(id))) {
+    if (props?.zoom !== true || (type === 'Image' && (row || this._inWidget(id)))) {
       throw new Error(`region: ${type} ${id} has no zoom: the person can't move its picture`)
     }
     if (type === 'Image') this._touchable('region', id)
@@ -1650,7 +1697,6 @@ class TestHost {
     if (region.length !== 4 || !inside || !(w >= least && h >= least)) {
       throw new Error(`region: ${JSON.stringify(region)} is not a part of the picture that can be in view`)
     }
-    await this.emit(id, 'region', [x, y, w, h])
   }
 
   /**
@@ -1707,11 +1753,16 @@ class TestHost {
 
   /** A Video got to `seconds`, playing or not: `time`. */
   async time(target, seconds, playing = true) {
-    const { id, type, props } = this.find(target)
+    const node = this.find(target)
+    this._playable(node, seconds)
+    await this.emit(node.id, 'time', [seconds, playing])
+  }
+
+  /** Throws when the video of `node` (of a `row`) can't be at `seconds`. */
+  _playable({ id, type, props }, seconds, row) {
     if (type !== 'Video') throw new Error(`time: node ${id} is a ${type}`)
-    if (!this._isFile(props?.src) || this._inWidget(id)) throw new Error(`time: Video ${id} plays nothing`)
+    if (row || !this._isFile(props?.src) || this._inWidget(id)) throw new Error(`time: Video ${id} plays nothing`)
     if (!(typeof seconds === 'number' && seconds >= 0)) throw new Error(`time: ${seconds} is not a moment of a video`)
-    await this.emit(id, 'time', [seconds, playing])
   }
 
   /** The recordings the app made (`iii.mic`), the last one maybe still running (`ended` null). */
@@ -1823,27 +1874,47 @@ class TestHost {
 
   /**
    * An event of a List row: `node` is a testTag (or a matcher) inside the
-   * item's template; without it, the template's root.
+   * item's template; without it, the template's root. For an app of
+   * catalogue 6 on it throws where the page's own `press`, `hold`, `link`,
+   * `region` and `time` do: a hold is one phase a call.
    */
   async itemEmit(listTarget, key, node, event, args = []) {
-    const { list, nodeId, item } = this._templateNode(listTarget, key, node)
-    if (event === 'press' || event === 'longPress') this._touchable(event, nodeId, item)
-    const tag = this._subscribed(nodeId, event)
-    this._enqueue([3, list.id, key, nodeId, tag, args])
+    const { list, drawn } = this._templateNode(listTarget, key, node)
+    const row = { list: list.id, key }
+    if (this.ready.catalog >= 6) this._possible(event, drawn, args, row)
+    const tag = this._subscribed(drawn.id, event)
+    if (event === 'hold') this._nowHeld(drawn.id, args[0], row)
+    this._enqueue([3, list.id, key, drawn.id, tag, args])
     await this.settle()
   }
 
+  _possible(event, node, args, row) {
+    if (event === 'press' || event === 'longPress') this._touchable(event, node, row)
+    else if (event === 'hold') this._holdable(node, args[0], row)
+    else if (event === 'link') this._followable(node, args[0], row)
+    else if (event === 'region') this._movable(node, args, row)
+    else if (event === 'time') this._playable(node, args[0], row)
+  }
+
+  _itemOf(list, key) {
+    return list.items.find((it) => it[this.model.keyField(list)] === key)
+  }
+
+  /** The List, and the node of the template of its item `key`, as that row draws it. */
   _templateNode(listTarget, key, node) {
     const list = this.model.nodes.get(this.find(listTarget).id)
     if (list.type !== typesByName.get('List').tag) throw new Error('itemEmit: not a List')
-    const keyField = list.props.get(16) ?? 'key'
-    const item = list.items.find((it) => it[keyField] === key)
+    const item = this._itemOf(list, key)
     if (!item) throw new Error(`itemEmit: no item with key ${JSON.stringify(key)}`)
-    const kindField = list.props.get(17)
-    const kind = kindField ? Number(item[kindField] ?? 0) : 0
-    const template = list.slots.get(1 + kind)?.[0]
-    if (template === undefined) throw new Error(`itemEmit: the List has no template ${kind}`)
-    return { list, item, nodeId: node === undefined ? template : this._findIn(template, node) }
+    const slot = templateSlot(list, item)
+    const template = list.slots.get(slot)?.[0]
+    if (template === undefined) throw new Error(`itemEmit: the List has no template ${slot - 1}`)
+    const { id, type, props } = this.model.view(node === undefined ? template : this._findIn(template, node))
+    const read = ([name, value]) => {
+      const path = value?.[catalog.binding.key]
+      return [name, path ? at(item, path.split('.')) : value]
+    }
+    return { list, drawn: { id, type, props: Object.fromEntries(Object.entries(props ?? {}).map(read)) } }
   }
 
   _findIn(root, target) {
@@ -1853,9 +1924,8 @@ class TestHost {
   }
 
   async itemPress(listTarget, key, node) {
-    const { nodeId } = this._templateNode(listTarget, key, node)
-    const image = this.model.nodes.get(nodeId).type === typesByName.get('Image').tag
-    return this.itemEmit(listTarget, key, node, 'press', image ? pictureTap() : [])
+    const { type } = this._templateNode(listTarget, key, node).drawn
+    return this.itemEmit(listTarget, key, node, 'press', type === 'Image' ? pictureTap() : [])
   }
 
   itemLongPress(listTarget, key, node) {

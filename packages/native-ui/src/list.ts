@@ -71,7 +71,11 @@ export function createList<T extends object>(options: {
     if (next.length > LIMITS.maxListItems) warnOnce(`a List has more than ${LIMITS.maxListItems} items`)
     items = next
     index = null
-    for (const node of views) if (node.live) push([OP.listSplice, node.id, start, deleteCount, wireOf(node, added)])
+    for (const node of views) {
+      if (!node.live) continue
+      if (node.list?.splice) node.list.splice(start, deleteCount, added)
+      else push([OP.listSplice, node.id, start, deleteCount, wireItems(node, added)])
+    }
     return removed
   }
   const changed = () => bump((v) => v + 1)
@@ -248,11 +252,6 @@ function wireItems(node: ElementNode, items: readonly unknown[]): unknown[] {
   })
 }
 
-/** What a view's host gets for `items`: a DataGrid's rows, or a List's items. */
-function wireOf(node: ElementNode, items: readonly unknown[]): unknown[] {
-  return node.list?.wire ? node.list.wire(items) : wireItems(node, items)
-}
-
 function withWireForm(value: unknown, keys: string[], form: EnumName | typeof BOXED, path: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
   const [key, ...rest] = keys
@@ -342,15 +341,15 @@ export interface GridColumn<T extends object = any> {
   /**
    * The row's cell, from the row alone (no signals: it runs again only for
    * the rows that change); missing = the field named `id`. Declare the
-   * columns once, outside the component: a new array makes the grid go over
-   * every row again.
+   * columns once, outside the component: a new function makes the grid go
+   * over every row again.
    */
   value?: (row: T) => JsonValue | undefined
   /**
    * Catalogue 6: the cell's colour in this row, from the row alone as
    * `value` is; null = its usual ink. For a tone that depends on more (the
-   * time, a limit the person sets) give a new array of columns when that
-   * changes. Never the colour alone: the cell's words say what is wrong.
+   * time, a limit the person sets) give a new function when that changes.
+   * Never the colour alone: the cell's words say what is wrong.
    */
   tone?: (row: T) => Tone | null | undefined
 }
@@ -403,8 +402,10 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
   applyProps(node, props as unknown as Record<string, unknown>, GRID_OWN)
 
   let columns: readonly GridColumn<T>[] = []
-  /** The rows as they went out: a column's function may see more than the row, so running it again can't tell them. */
-  const sent = new WeakMap<object, GridRow>()
+  /** The columns that every row the host has went out with; null after a function of theirs threw. */
+  let asked: typeof columns | null = null
+  /** The rows the host has: a column's function may see more than the row, so running it again can't tell them. */
+  let rows: GridRow[] = []
   const project = (item: unknown): GridRow => {
     const row: GridRow = {
       key: (item as Record<string, unknown>)[source.keyField],
@@ -412,8 +413,18 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
     }
     const tones = columns.map((c) => c.tone?.(item as T) ?? null)
     if (tones.some(Boolean)) row.tones = tones
-    sent.set(item as object, row)
     return row
+  }
+  const send = (start: number, deleteCount: number, added: GridRow[]) => {
+    push([OP.listSplice, node.id, start, deleteCount, added])
+  }
+  /** Asks every row again; those that changed go out. */
+  const askAll = () => {
+    asked = null
+    const next = untrack(() => source[RAW]().map(project))
+    for (const splice of diffItems(rows, next, (row) => row.key)) send(...splice)
+    rows = next
+    asked = columns
   }
   createRenderEffect(() => {
     const given = props.columns
@@ -425,24 +436,29 @@ export function DataGrid<T extends object>(props: DataGridProps<T>): JSX.Element
       'columns',
       columns.map(({ value: _, tone: __, ...shown }) => shown),
     )
-    if (!node.live) return
-    untrack(() => {
-      const items = source[RAW]()
-      const had = items.map((item) => sent.get(item) as GridRow)
-      const splices = diffItems(had, items.map(project), (row) => row.key)
-      for (const [start, del, added] of splices) push([OP.listSplice, node.id, start, del, added])
-    })
+    const same = (c: GridColumn<T>, i: number) =>
+      c.id === columns[i].id && c.value === columns[i].value && c.tone === columns[i].tone
+    if (node.live && !(asked?.length === columns.length && asked.every(same))) askAll()
   })
 
   node.list = {
     snapshot: source[RAW],
     get: (key) => source.get(key),
     detach: () => source[VIEWS].delete(node),
-    wire: (items) => untrack(() => items.map(project)),
+    splice(start, deleteCount, added) {
+      // A function threw as rows came or went: the host has others than the source had.
+      if (rows.length + added.length - deleteCount !== source[RAW]().length) return askAll()
+      const had = asked
+      asked = null
+      const next = untrack(() => added.map(project))
+      send(start, deleteCount, next)
+      rows.splice(start, deleteCount, ...next)
+      asked = had
+    },
   }
   node.onLive = () => {
-    const items = source[RAW]()
-    if (items.length) push([OP.listSplice, node.id, 0, 0, wireOf(node, items)])
+    rows = []
+    askAll()
   }
   const checked = node.spec.props.checked[0]
   node.afterEvent = (event, [keys]) => {

@@ -62,8 +62,8 @@ export interface ListData {
   snapshot(): readonly unknown[]
   get(key: unknown): unknown
   detach(node: ElementNode): void
-  /** DataGrid: the rows as the host reads them (a List's depend on its templates). */
-  wire?(items: readonly unknown[]): unknown[]
+  /** DataGrid: sends its own rows, in place of the items. */
+  splice?(start: number, deleteCount: number, added: readonly unknown[]): void
 }
 
 export class ElementNode implements NodeRef {
@@ -178,7 +178,7 @@ export function slotContainer(node: ElementNode, slot: number): Container {
   return s
 }
 
-function ownerOf(container: Container): ElementNode {
+export function ownerOf(container: Container): ElementNode {
   return container.kind === SLOT ? container.owner : container
 }
 
@@ -483,7 +483,8 @@ export function encodeProp(spec: PropSpec, value: unknown, label: string): unkno
     case 'icon':
       return String(value)
     case 'strings':
-      return Array.isArray(value) ? value.map(String) : undefined
+      // An entry that is null (`Meter.tones`) is no name; "null" would be a word.
+      return Array.isArray(value) ? value.map((v) => String(v ?? '')) : undefined
     case 'padding':
       if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
       if (Array.isArray(value) && (value.length === 2 || value.length === 4)) return value.map((v) => Number(v) || 0)

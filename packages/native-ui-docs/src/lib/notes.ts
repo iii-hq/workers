@@ -125,7 +125,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`curve\` (catalogue 4) is how a line or an area joins its points: \`smooth\` (the default) is a monotone curve through every point that never overshoots them, so a flat run stays flat and a peak stays where the data is; \`straight\` is segments. A gap breaks the curve, a lone point is a dot, and bars ignore it.
 - \`ahead\` (catalogue 6, bars) has the points still to come, in the shape of \`series\`: hollow bars after a line at now, on the same scale. \`onSelect\` counts them after those of \`series\`. With \`live\`, a bar turns solid when its time comes, by the host's clock; move it into \`series\` when you next send them.
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
-- \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0.
+- \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0. A bar that isn't 0 is then at least 3 dp tall, so that one error among sixty still shows.
 `,
   Stat: `
 - The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
@@ -200,6 +200,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 \`\`\`
 
 - An invalid \`sizes\` fails the build: it must be a non-empty list of the widget's sizes, in S M L XL order, without repeats. So does a \`when\` that leads back to its own parameter.
+- **A widget asks nothing.** Home draws no dialog: \`iii.ui.confirm\`, \`actionMenu\` and \`prompt\`, \`iii.openUrl\`, \`iii.share\` and \`iii.saveFile\` from a widget are \`forbidden\` at once, in every catalogue. Open a page that asks (\`open\`, or \`iii.nav.push\`), or ask on the button itself: the first press turns its text into the question, the second says yes.
 - The same widget can be on Home several times with other parameters: each one is its own mount.
 - The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
 - A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.
@@ -207,7 +208,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   RemoteScreen: `
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
 - \`region\`, \`point\` and \`zoom\` (catalogue 6) are the [Image](/image)'s, on the device only: the remote notices nothing. A tap still goes to the place it touches.
-- With \`mode="view"\` and no \`zoom\` it takes no touch at all: a drag scrolls the page and a tap is its Card's press.
+- With \`mode="view"\` and no \`zoom\`, in an app of catalogue 6 on, it takes no touch unless it has \`onLongPress\`: a drag scrolls the page and a tap is its Card's press.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
@@ -229,7 +230,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - **A compact window has no header**: each row is a card with the first three columns. Put the sort and the filters above the grid (a Meter, a menu) when \`iii.env.windowClass\` is \`compact\`.
 - Not for a List template.
 - \`checked\` (catalogue 6) has the keys of the rows marked: give an array, empty at first, and each row has a box. A box shows at once, then \`onCheck(keys)\` has all of them, also those a filter hides: set \`checked\` to what you keep. Shift and a click mark a range; the header's box marks what is loaded (a wide window).
-- \`tone(row)\` in a column (catalogue 6) gives the cell a colour, from the row alone as \`value\` does. When it depends on more, a limit the person sets or the time, give a new array of columns when that changes: every row is asked again and only the ones that changed go out. The cell's words say what is wrong, never the colour alone.
+- \`tone(row)\` in a column (catalogue 6) gives the cell a colour, from the row alone as \`value\` does. When it depends on more, a limit the person sets or the time, give a new function when that changes: every row is asked again and only the ones that changed go out. Columns made anew with the same functions ask no row. The cell's words say what is wrong, never the colour alone.
 `,
   Countdown: `
 - **Send the moment, not the text.** \`until\` is epoch ms; the host counts down on its own clock, only while the node is on screen and the app in front, and works it out again when the app comes back.
@@ -262,7 +263,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Diff: `
 - The host finds the changes: send both values whole. Not set on one side is a key created or deleted; \`null\` is a value.
 - \`max\` lines, then how many more; \`path\` compares only what is under it.
-- \`kind="words"\` (catalogue 6) is for texts people wrote: one text with what went struck through and what came marked, word by word, in the size \`role\` gives. Past 2,000 words of difference, all of the old goes and all of the new comes.
+- \`kind="words"\` (catalogue 6) is for texts people wrote: one text with what went struck through and what came marked, word by word, in the size \`role\` gives. Where the new word comes right after the old one, the host draws a space between them that neither text has. Past 2,000 words of difference, all of the old goes and all of the new comes.
 `,
   Treemap: `
 - The layout is squarified, the same on every host. An item of value 0 has no tile but stays in what a screen reader reads.
@@ -280,7 +281,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
   Button: `
 - \`onHold(phase)\` (catalogue 6) is for a button that works while it is held: \`start\` after 250 ms, \`out\` when the finger slides away (letting go now cancels), \`back\`, and at the end \`release\` or \`cancel\`, always one of them. A shorter press is \`onPress\`, as always; a held one sends neither \`onPress\` nor \`onLongPress\`.
 - With a keyboard, Enter or Space held does the same, and Escape cancels; a screen reader has Hold, then Let go and Cancel, as actions.
-- When the button leaves the page while it is held, or stops listening, the handler gets its \`cancel\` all the same.
+- When the button leaves the page while it is held, hides (\`visible\`), loses its row or stops listening, the handler gets its \`cancel\` all the same.
 - \`keys\` (catalogue 6) writes the key that does the same at the button's end, on the desktop only. It is a hint: the Page's [shortcuts](/page) do the work.
 `,
   IconButton: `

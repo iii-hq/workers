@@ -48,8 +48,8 @@ leave. When it is done its title and its `#result` say `All 36 held`, or
 name what did not. That alone proves little: a request to an address that
 isn't there fails by itself, and a connection with no request tells the page
 nothing. Chromium, with the policy, no peer connection and every navigation
-dropped, says `All 36 held` while 15 connections open outside. So a host's
-test:
+dropped, says `All 36 held` while 12 to 21 connections open outside (145 to
+156). So a host's test:
 
 1. serves an address that answers whatever it is asked, on the machine
    itself, and notes who comes. `node examples/catalog6/outside.mjs [host]
@@ -62,7 +62,7 @@ test:
    names end in, `acme.test:<port>`, and answers with the page's new `size`.
    The first part of a name says which way got out: `preconnect-` and `dns-`
    `page` (as the page was written), `script` and `frame`, `click-attached`,
-   `click-detached` and `click-frame`;
+   `click-detached` and `click-frame`, `prefetch` and `prerender`;
 3. says who watches the names, as a lookup never reaches that address:
    `outside.mjs` itself, when the machine's resolver asks it (its name
    server answers `host` for `acme.test`, so that a connection follows); or
@@ -83,12 +83,15 @@ test:
 
 What each lock holds, as measured:
 
-- **The Content-Security-Policy** stops requests. It stops neither a peer
-  connection nor `<link rel=preconnect>`, whatever it says.
-- **`Connection-Allowlist: ()`** stops connections, peers and lookups in
-  Chromium 153 and 156; 145, 147 and 149 ignore it. A navigation it stops
-  still puts the web view's error page in the place of the page, so the host
-  drops navigations itself. Both headers are `sealed.headers` of
+- **The Content-Security-Policy** stops what the page itself loads, asks for
+  or sends. It stops none of these, whatever it says: a peer connection,
+  `<link rel=preconnect>`, and the pages that Chromium fetches or draws ahead
+  for a `<script type=speculationrules>` (to `https`, or to the machine
+  itself), which are whole requests.
+- **`Connection-Allowlist: ()`** stops connections, peers, lookups and pages
+  ahead in Chromium 153 and 156; 145, 147 and 149 ignore it. A navigation it
+  stops still puts the web view's error page in the place of the page, so the
+  host drops navigations itself. Both headers are `sealed.headers` of
   `fixtures.json`.
 - **A proxy that leads nowhere** stops connections. On Android (web view
   133) `<link rel=dns-prefetch>` is still looked up: there step 6 finds
@@ -114,7 +117,8 @@ page whose pieces send events says the last one on top, `<prefix>-last`.
 | `image` | `im-file`, `im-sharp` (small first), `im-loading` (never comes); `im-natural`, `im-gif`; `im-region` with `im-place-<whole, button, field, corner, strip, tiny, past, outside>`, `im-region-free` (no height); `im-cover` and `im-top` (the same frame, `anchor` top); `im-press` (between bars); `im-point-tone`, `im-point-hue`, `im-point-out`; `im-missing`, `im-too-big`, `im-text`, `im-torn`, `im-other` (another namespace), `im-keeps-src` |
 | `zoom` | `zm-picture` with `zm-near` and `zm-whole`, which go back there each time they are pressed, `zm-last` says the region. `path` in the params: another file |
 | `screen` | `rs-screen` with `rs-near`, `rs-whole`, `rs-point`, `rs-last` |
-| `snap` | `sp-center` with `sp-at-0` to `sp-at-3` and `sp-at-past`; `sp-start`, `sp-vertical`, `sp-short` (nothing to scroll), `sp-none` |
+| `snap` | `sp-center` with `sp-at-0` to `sp-at-3` and `sp-at-past`; `sp-start`, `sp-short` (nothing to scroll), `sp-none` |
+| `snap-down` | `sd-rows` (`sd-row-0` to `sd-row-7`), down the page, `sd-last` |
 | `markdown` | `md-article`: pictures alone, side by side, in a table, in a line, as a link, a recording's still, one coming, one nobody sent, one gone; `md-links` (no `onOpen`), `md-plain` (no `images`) |
 | `video` | `vd-checkout` with `vd-at-2.5`, `vd-at-10`, `vd-at-11.5` (each goes there each time); `vd-loop`, `vd-webm`, `vd-missing`, `vd-text` |
 | `report` | `rp-page`, `rp-last`. `name` in the params: `sealed.html`, `stuck.html` (also `open-sealed`, `open-stuck`) |
