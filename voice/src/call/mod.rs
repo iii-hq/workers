@@ -75,6 +75,11 @@ pub struct Words {
     /// Nobody sends them later but the person, by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_sent: Option<NotSent>,
+    /// With `not_sent`, when an earlier event gave these words an `entry_id`:
+    /// that one. The agent had not read the message, and it is not in the side
+    /// chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes_back: Option<String>,
 }
 
 /// Why words of the person were not sent.

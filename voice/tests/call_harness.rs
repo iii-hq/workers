@@ -278,6 +278,9 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
     assert_eq!(shown["words"]["entry_id"], Value::Null, "{shown}");
     assert_eq!(shown["words"]["not_sent"], "waited-for-tap", "{shown}");
     assert_eq!(shown["state"], "needs-approval", "{shown}");
+    let message = &harness.words(0).await["words"]["entry_id"];
+    assert!(message.is_string(), "{message}");
+    assert_eq!(&shown["words"]["takes_back"], message, "{shown}");
     let sent = harness.seen.lock().unwrap().sent.clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0]["options"]["voice"]["returnable"], true, "{sent:?}");
@@ -309,4 +312,5 @@ async fn words_refused_or_given_back_by_the_harness_come_to_the_app_unsent() {
     assert_eq!(back["words"]["text"], "Bom dia.", "{back}");
     assert_eq!(back["words"]["entry_id"], Value::Null, "{back}");
     assert_eq!(back["words"]["not_sent"], "waited-for-tap", "{back}");
+    assert_eq!(&back["words"]["takes_back"], entry_id, "{back}");
 }

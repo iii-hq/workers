@@ -520,8 +520,8 @@ iii call voice::call::stop call_id=c_… call_token=…
   `approval`, an item of `harness::needs-you::list`, and is answered by touch.
   Until then nothing said reaches the agent: the words come back without an
   `entry_id`, with `not_sent: "waited-for-tap"`. So do those the agent had yet
-  to read when it began to wait, and those that began before the tap and were
-  written after it. Nobody sends them later; the app shows them, and the person
+  to read when it began to wait (`takes_back` names the message that is gone),
+  and those that began before the tap and were written after it. Nobody sends them later; the app shows them, and the person
   may send them by hand, as a typed message. No
   `voice::*` function answers an approval or a question. The call says so aloud,
   once an approval: "This one needs a tap on the screen.", in the call's

@@ -394,6 +394,7 @@ impl Machine {
                 is_final: true,
                 not_sent: entry_id.is_none().then_some(NotSent::WaitedForTap),
                 entry_id,
+                takes_back: None,
             }),
             resume,
             discard,
@@ -570,8 +571,9 @@ impl Machine {
             words: Some(Words {
                 text,
                 is_final: true,
-                entry_id: None,
                 not_sent: Some(NotSent::WaitedForTap),
+                takes_back: Some(entry.to_string()),
+                ..Words::default()
             }),
             ..CallEvent::default()
         });
@@ -1511,6 +1513,30 @@ mod tests {
         // Somebody else's message in the side chat is not the call's.
         let (events, _) = call.step(12.1, |m| m.returned("e_idem_app-1", None));
         assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn words_taken_back_name_their_message_not_another_of_the_same_words() {
+        let mut call = Call::new();
+        let mut entry_ids = Vec::new();
+        for at in [2.0, 6.0] {
+            let (events, _) = call.says(at, "Yes, go ahead.");
+            let words = events.last().unwrap().words.clone().unwrap();
+            assert_eq!(words.takes_back, None);
+            entry_ids.push(words.entry_id.unwrap());
+        }
+        for entry_id in entry_ids.iter().rev() {
+            let waits = Some(vec![approval("ny_1")]);
+            let (events, _) = call.step(7.0, |m| m.returned(entry_id, waits));
+            let words = events.last().unwrap().words.clone().unwrap();
+            assert_eq!(words.text, "Yes, go ahead.");
+            assert_eq!(words.entry_id, None);
+            assert_eq!(words.takes_back.as_ref(), Some(entry_id));
+        }
+        // Said while it waits, they never were a message.
+        let (events, _) = call.says(9.0, "Yes, go ahead.");
+        let words = events.last().unwrap().words.clone().unwrap();
+        assert!(words.not_sent.is_some() && words.takes_back.is_none());
     }
 
     #[test]
