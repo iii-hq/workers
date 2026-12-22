@@ -544,16 +544,23 @@ iii call voice::call::stop call_id=c_… call_token=…
   been given). That goes for every end but `failed`. The agent stops at once,
   and `duration_secs` counts until the end was asked for.
 - `stop` returns the call's `turns`, who said or did what, when and for how
-  long, each with its message in the side chat or why it has none (`not_sent`,
-  as in `words`), and answers the same for ten
-  minutes after the end. `complete: true`, here and in `ended`, says that every
+  long, and answers the same for ten minutes after the end.
+  `harness::side-chat::summarize { session_id, items: true }` then says what
+  came of it. What the person said has one of these:
+  - `entry_id`: its message in the side chat. The harness took it.
+  - `not_sent`: the agent did not get it, and why, as in `words`.
+  - neither: it may have arrived or not. Its send failed, a timeout included, or
+    was not answered before the call ended, which waits 3 seconds for that.
+- **`complete: true`**, in the answer of `stop` and in `ended`, says that every
   message that was sent is in `turns`: words that are not there did not reach
   the agent. That includes last words that were said and could not be written in
   time: they are not in `turns`, and were not sent. It is `false` when the call
   broke, and when it had not told its end within 12 seconds, with `turns` empty
-  then: ask `stop` again.
-  `harness::side-chat::summarize { session_id,
-  items: true }` then says what came of it.
+  then: ask `stop` again. It does not say that each message arrived: a turn with
+  neither of the two is there with `complete: true` too. Nor does the account
+  change once the call has ended: a message that the harness gives back only
+  then, because something began to wait before the agent read it, keeps its
+  `entry_id`.
 
 Only the app's own function gets the sound. Observers of `voice::on-call` get
 the same events without it.

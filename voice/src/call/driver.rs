@@ -589,8 +589,6 @@ async fn run(
             &over,
         )
         .await;
-        // Who sent sound or cut since then is told why the call ended.
-        drop(inbox);
         // No words are sent any more, and the turn of those that were ends.
         machine.sent_until(Door::close(&door));
         drop(jobs);
@@ -599,7 +597,7 @@ async fn run(
             waits: machine.waits(),
             chat_gone,
         });
-        last_words(&world, &mut machine, &mut heard, &over).await;
+        last_words(&world, &mut machine, inbox, &mut heard, &over).await;
     };
     let agent = async {
         match hung_up.await {
@@ -688,42 +686,62 @@ impl Heard {
 }
 
 /// Give back what the person was saying when the call ended, once it is
-/// written and for as long as somebody would wait, and say that it ended.
+/// written, hear what became of the last send that left, both for as long as
+/// somebody would wait, and say that the call ended.
 async fn last_words(
     world: &Arc<dyn World>,
     machine: &mut Machine,
+    mut inbox: mpsc::UnboundedReceiver<Note>,
     heard: &mut Heard,
     over: &watch::Sender<Option<Summary>>,
 ) {
     let mut writes = std::pin::pin!(world.hear_out());
     let mut wait = std::pin::pin!(tokio::time::sleep(LAST_WORDS_WAIT));
     let mut heard_out = false;
+    let mut writing = true;
     // One event each: the state of its last one is `ended`.
     tell(world, machine, over).await;
-    loop {
-        let event = tokio::select! {
+    while writing || machine.unanswered() {
+        tokio::select! {
             biased;
-            event = heard.words.recv() => event,
-            () = &mut writes, if !heard_out => {
-                heard_out = true;
-                continue;
-            }
+            Some(note) = inbox.recv() => match note {
+                Note::Sent { number, result: Ok(turn_id) } => machine.sent(number, turn_id),
+                Note::Sent { number, result: Err(error) } => {
+                    tracing::warn!(call_id = %machine.call_id(), "the last send of a call failed");
+                    machine.send_failed(number, error.message);
+                }
+                Note::Held { number, waits } => machine.held(number, waits),
+                Note::Returned(entry_id) | Note::Undelivered { entry_id, .. } => {
+                    machine.returned(&entry_id, None);
+                }
+                // Who sent sound or cut since then is told why the call ended.
+                _ => {}
+            },
+            event = heard.words.recv(), if writing => match event {
+                None => writing = false,
+                Some(event) => match event.kind {
+                    TranscriptKind::Final => machine.said(&event.text, heard.began(&event)),
+                    TranscriptKind::Error => {
+                        let error = event.reason.unwrap_or_default();
+                        tracing::warn!(call_id = %machine.call_id(), %error, "the last words of a call were not written");
+                    }
+                    TranscriptKind::Partial | TranscriptKind::Closed => {}
+                },
+            },
+            () = &mut writes, if !heard_out => heard_out = true,
             () = &mut wait => {
-                tracing::warn!(call_id = %machine.call_id(), "the last words of a call were not written in time");
-                None
+                tracing::warn!(
+                    call_id = %machine.call_id(),
+                    writing,
+                    unanswered = machine.unanswered(),
+                    "a call did not wait longer for its last words"
+                );
+                break;
             }
-        };
-        let Some(event) = event else { break };
-        match event.kind {
-            TranscriptKind::Final => machine.said(&event.text, heard.began(&event)),
-            TranscriptKind::Error => {
-                let error = event.reason.unwrap_or_default();
-                tracing::warn!(call_id = %machine.call_id(), %error, "the last words of a call were not written");
-            }
-            TranscriptKind::Partial | TranscriptKind::Closed => {}
         }
         tell(world, machine, over).await;
     }
+    drop(inbox);
     machine.close();
     tell(world, machine, over).await;
 }
@@ -1698,6 +1716,130 @@ mod tests {
         assert_eq!(asked.elapsed(), Duration::ZERO);
     }
 
+    /// A call that ends while its first send is on its way, and how long it
+    /// took to tell its end.
+    async fn ends_before_its_send_is_answered(world: Fake) -> (Arc<Fake>, Summary, Duration) {
+        let call = Running::new(world);
+        call.world
+            .writes(TranscriptKind::Final, "Why five tries?", None);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let asked = Instant::now();
+        let mut over = call.over.clone();
+        let told = tokio::spawn(async move {
+            let _ = over.wait_for(Option::is_some).await;
+            asked.elapsed()
+        });
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert!(summary.complete, "the message is there");
+        let events = world.events.lock().unwrap().clone();
+        let (last, before) = events.split_last().unwrap();
+        assert_eq!(last.turns.as_ref(), Some(&summary.turns));
+        assert!(before.iter().all(|event| event.state != CallState::Ended));
+        assert!(events.iter().all(|event| event.error.is_none()));
+        (world, summary, told.await.unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_ends_hears_what_became_of_its_last_send() {
+        let send_takes = Duration::from_secs(1);
+        let rest = send_takes - Duration::from_millis(10);
+        let entry = "e_idem_c_1-1".to_string();
+
+        // It was taken.
+        let taken = Fake {
+            send_takes,
+            ..Fake::default()
+        };
+        let (world, summary, told) = ends_before_its_send_is_answered(taken).await;
+        let turn = &summary.turns[0];
+        assert_eq!(
+            (turn.entry_id.as_ref(), turn.not_sent),
+            (Some(&entry), None)
+        );
+        assert_eq!((finals(&world).len(), told), (1, rest));
+
+        // Something waits for a tap: it was refused, and the words come back.
+        let refused = Fake {
+            send_takes,
+            waits: std::sync::Mutex::new(waits()),
+            ..Fake::default()
+        };
+        let (world, summary, told) = ends_before_its_send_is_answered(refused).await;
+        let turn = &summary.turns[0];
+        assert_eq!(
+            (turn.entry_id.as_ref(), turn.not_sent),
+            (None, Some(NotSent::WaitedForTap))
+        );
+        let back = Words {
+            text: "Why five tries?".into(),
+            is_final: true,
+            not_sent: Some(NotSent::WaitedForTap),
+            takes_back: Some(entry),
+            ..Words::default()
+        };
+        assert_eq!(finals(&world).pop(), Some(back));
+        assert_eq!(told, rest);
+
+        // It failed: nobody can tell whether it arrived.
+        let failed = Fake {
+            send_takes,
+            gone: true,
+            ..Fake::default()
+        };
+        let (_, summary, told) = ends_before_its_send_is_answered(failed).await;
+        let turn = &summary.turns[0];
+        assert_eq!((turn.entry_id.as_ref(), turn.not_sent), (None, None));
+        assert_eq!(told, rest);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_send_not_answered_in_time_is_neither_sent_nor_unsent() {
+        let (world, summary, told) = ends_before_its_send_is_answered(Fake {
+            send_takes: Duration::from_secs(20),
+            ..Fake::default()
+        })
+        .await;
+        assert_eq!(told, Duration::from_secs(3), "as the contract says");
+        let turn = &summary.turns[0];
+        assert_eq!(turn.text, "Why five tries?");
+        assert_eq!((turn.entry_id.as_ref(), turn.not_sent), (None, None));
+        // It arrived after all, and its turn is stopped.
+        assert_eq!(
+            world.all(),
+            ["send c_1-1 Why five tries? None", "stop None"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_given_back_during_the_last_words_come_back_too() {
+        let call = Running::new(Fake {
+            open: Some((Duration::from_secs(1), "And the last one?")),
+            ..Fake::default()
+        });
+        call.says("Why five tries?").await;
+        let entry = "e_idem_c_1-1".to_string();
+        let _ = call.notes.send(Note::End(EndReason::Stopped));
+        let _ = call.notes.send(Note::Returned(entry.clone()));
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        let turns: Vec<_> = summary
+            .turns
+            .iter()
+            .map(|turn| (turn.entry_id.as_ref(), turn.not_sent))
+            .collect();
+        assert_eq!(
+            turns,
+            [
+                (None, Some(NotSent::WaitedForTap)),
+                (None, Some(NotSent::CallEnded))
+            ]
+        );
+        assert!(
+            finals(&world)
+                .iter()
+                .any(|w| w.takes_back == Some(entry.clone()))
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn words_that_had_not_left_when_the_call_ended_are_taken_back() {
         let call = Running::new(Fake::default());
@@ -1941,6 +2083,19 @@ mod tests {
             world.events.lock().unwrap().last().unwrap().complete,
             Some(false)
         );
+
+        // The same with a send on its way: nobody can tell of that one.
+        let call = Running::new(Fake {
+            open: Some((Duration::from_millis(100), "And the last one?")),
+            send_takes: Duration::from_secs(1),
+            breaks: &["words"],
+            ..Fake::default()
+        });
+        call.says("Why five tries?").await;
+        let (_, summary) = call.end(EndReason::Stopped).await;
+        let turn = &summary.turns[0];
+        assert_eq!((turn.entry_id.as_ref(), turn.not_sent), (None, None));
+        assert!(!summary.complete);
 
         // On telling its end: by then it had all of them.
         let call = Running::new(Fake {

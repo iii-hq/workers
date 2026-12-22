@@ -581,7 +581,12 @@ impl Machine {
     pub fn send_failed(&mut self, number: u64, error: String) {
         self.answered = number;
         self.unsent(number, None);
-        self.error(format!("Your words did not reach the agent: {error}"));
+        // At the end, its turn tells.
+        if !self.ending() {
+            self.error(format!(
+                "Your words may not have reached the agent: {error}"
+            ));
+        }
     }
 
     /// The harness refused send `number`: something waits for the person.
@@ -602,13 +607,15 @@ impl Machine {
         let Some(text) = self.unsent(number, Some(NotSent::WaitedForTap)) else {
             return;
         };
-        if self.ending() || number <= self.stopped {
+        if self.ended.is_some() || number <= self.stopped {
             return;
         }
         if let Some(heard) = self.cuts.remove(&number) {
             self.cut_at = Some(heard);
         }
+        let discard = std::mem::take(&mut self.empties);
         self.push(CallEvent {
+            discard,
             words: Some(Words {
                 text,
                 is_final: true,
@@ -641,7 +648,18 @@ impl Machine {
         }
     }
 
-    /// Send `number` is no message after all. Answers its words, once.
+    /// Whether a send that left has yet to be answered, once the call ends.
+    pub fn unanswered(&self) -> bool {
+        (self.answered + 1..=self.sent).any(|number| {
+            let entry = entry_id(&self.call_id, number);
+            self.turns
+                .iter()
+                .any(|turn| turn.entry_id.as_ref() == Some(&entry))
+        })
+    }
+
+    /// Send `number` is no message after all, as far as is known. Answers its
+    /// words, once.
     fn unsent(&mut self, number: u64, why: Option<NotSent>) -> Option<String> {
         let entry = entry_id(&self.call_id, number);
         let turn = self
@@ -1033,6 +1051,10 @@ impl Machine {
             return;
         };
         self.ended = Some(reason);
+        // Nobody can tell whether these arrived.
+        for number in self.answered + 1..=self.sent {
+            self.unsent(number, None);
+        }
         let discard = std::mem::take(&mut self.empties);
         self.push(CallEvent {
             discard,

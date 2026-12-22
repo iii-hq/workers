@@ -392,9 +392,9 @@ pub struct StopResponse {
     pub turns: Vec<CallTurn>,
     /// `turns` has every message that was sent, so words that are not there did
     /// not reach the agent. It is `true` also when the last words were said and
-    /// never written: they are not in `turns`, and were not sent. `false`: a
-    /// message may be missing. The call broke, or it has not told its end within
-    /// 12 seconds; then ask again.
+    /// never written: they are not in `turns`, and were not sent. Whether a
+    /// message arrived is in its turn. `false`: a message may be missing. The
+    /// call broke, or it has not told its end within 12 seconds; then ask again.
     pub complete: bool,
 }
 

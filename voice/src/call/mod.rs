@@ -164,7 +164,9 @@ pub struct CallTurn {
     /// The words of the person, what was heard of the agent, or the function.
     pub text: String,
     /// Its message in the side chat. Absent for words that were not sent, and
-    /// for the call's own sentence, that something needs a tap.
+    /// for the call's own sentence, that something needs a tap. Words of the
+    /// person with neither this nor `not_sent` may have arrived or not: their
+    /// send failed, or was not answered in time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
     /// Why the agent did not get these words of the person, as in `words`.
@@ -241,7 +243,8 @@ pub struct CallEvent {
     /// With `ended`: `turns` has every message that was sent, so words that are
     /// not there did not reach the agent. It is `true` also when the last words
     /// were said and never written: they are not in `turns`, and were not sent.
-    /// `false` when the call broke: a message may be missing.
+    /// Whether a message arrived is in its turn. `false` when the call broke: a
+    /// message may be missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub complete: Option<bool>,
 }
