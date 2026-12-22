@@ -128,19 +128,23 @@ const CUT: &str = "…";
 const LONGEST_WORD: usize = 16 * 1024;
 
 /// The beginning of a text that is too long, up to a word that ends: half a
-/// secret, without what comes after it, doesn't read like one.
-fn beginning(text: &str) -> Option<&str> {
+/// secret, without what comes after it, doesn't read like one. Where none
+/// ends, all of it, and the rules' last [`LONGEST_WORD`] of it go.
+fn beginning(text: &str) -> Option<(&str, bool)> {
     if text.len() <= LONGEST {
         return None;
     }
     let from = text.floor_char_boundary(LONGEST - LONGEST_WORD);
-    let last = &text[from..text.floor_char_boundary(LONGEST - CUT.len())];
+    let longest = text.floor_char_boundary(LONGEST - CUT.len());
+    let last = &text[from..longest];
     // A document without a space in it has quotes.
     let end = last
         .rfind(char::is_whitespace)
-        .or_else(|| last.rfind(QUOTES))
-        .unwrap_or(0);
-    Some(&text[..from + end])
+        .or_else(|| last.rfind(QUOTES));
+    Some(match end {
+        Some(end) => (&text[..from + end], true),
+        None => (&text[..longest], false),
+    })
 }
 
 #[derive(Debug)]
@@ -189,7 +193,7 @@ impl Redactor {
     /// is too long is cut first.
     pub fn redact(&self, value: &str) -> (String, u64) {
         let cut = beginning(value);
-        let mut current = cut.unwrap_or(value).to_string();
+        let mut current = cut.map_or(value, |(text, _)| text).to_string();
         let mut hits = 0;
         for rule in &self.rules {
             let finds = rule.finds(&current, true);
@@ -199,7 +203,11 @@ impl Redactor {
             hits += finds.len() as u64;
             current = rewrite(&current, finds);
         }
-        if cut.is_some() {
+        if let Some((_, whole_words)) = cut {
+            if !whole_words {
+                let kept = current.len().saturating_sub(LONGEST_WORD);
+                current.truncate(current.floor_char_boundary(kept));
+            }
             current.push_str(CUT);
         }
         (current, hits)
@@ -331,6 +339,13 @@ fn is_a_mark(text: &str) -> bool {
             kind.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
         })
+}
+
+/// Whether a rule writes `[redacted:<kind>]`.
+fn is_a_kind(kind: &str) -> bool {
+    let mark = format!("[redacted:{kind}]");
+    let mut rules = builtin_rules().into_iter();
+    rules.any(|(_, _, written)| written.contains(&mark))
 }
 
 /// A word of a name that ends like one of these names a secret: `PGPASSWORD`
@@ -582,8 +597,10 @@ fn named_values(assignment: &Regex, prose: bool, text: &str) -> Vec<Find> {
                     && !gap
                     && whole.start() == name.start()
                     && text[..whole.start()].ends_with(':'));
-        // The kind in a mark names nothing: `[redacted:api_key]: expired`.
-        let mark = text[..name.start()].ends_with("[redacted:");
+        // The kind in a mark of ours names nothing: `[redacted:api_key]: expired`.
+        let mark = text[..name.start()].ends_with("[redacted:")
+            && text[name.end()..].starts_with(']')
+            && is_a_kind(name.as_str());
         let secret = secret_word(name.as_str()).filter(|_| !path && !mark);
         let Some(secret) = secret else {
             continue;

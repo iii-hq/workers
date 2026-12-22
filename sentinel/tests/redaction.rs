@@ -92,6 +92,10 @@ hides! {
     an_address_after_another_value: "authorization: key token: https://u:S3cr3t" => "S3cr3t";
     a_password_after_a_described_value: r#"{"name":"token","value":"x password="S3cr3t"}"# => "S3cr3t";
     a_password_behind_half_a_mark: r#"{"password":"[redacted:x, S3cr3t]"}"# => "S3cr3t";
+    a_password_in_half_a_mark: "[redacted:api_key='correct horse']" => "horse";
+    a_password_with_a_name_in_half_a_mark: "[redacted:DB_PASS=S3cr3t]" => "S3cr3t";
+    a_password_in_a_mark_that_never_closes: "[redacted:DB_PASSWORD=S3cr3t" => "S3cr3t";
+    a_password_behind_a_mark_nobody_writes: "[redacted:DB_PASS]: S3cr3t" => "S3cr3t";
     a_password_in_a_list_of_names: r#"env: [{"name":"DB_PASSWORD","value":"correct horse"}]"# => "correct horse";
     a_password_in_a_manifest: "- name: DB_PASSWORD\n  value: S3cr3t\n" => "S3cr3t";
     a_header_in_an_archive: r#"{\"name\":\"Cookie\",\"value\":\"sid=S3cr3t\"}"# => "S3cr3t";
@@ -517,6 +521,17 @@ fn a_text_that_is_too_long_ends_after_a_whole_word() {
                 "{over}: {}",
                 &kept[kept.len() - 60..]
             );
+        }
+    }
+    // Nothing ends in all of it: something is left, and nothing of a secret
+    // that either end of the last word goes through.
+    for end in [48 * 1024, LONGEST] {
+        for over in 0..secret.len() + 16 {
+            let filled = "at/x".repeat(LONGEST / 2);
+            let begins = &filled[..end - over - 1];
+            let (kept, _) = redactor.redact(&format!("{begins}+{secret}@db/{filled}"));
+            assert!(kept.len() <= LONGEST && kept.len() > 40 * 1024 && kept.ends_with('…'));
+            assert!(!kept.contains("mira"), "{end} {over}");
         }
     }
     // One word without an end, and a character that the cut stands in.

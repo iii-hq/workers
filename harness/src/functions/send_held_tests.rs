@@ -459,3 +459,122 @@ async fn a_session_held_to_no_folder_gives_a_sub_agent_none() {
     let text = crate::types::ContentBlock::join_text(&refused.err().unwrap().content);
     assert!(text.contains("outside this session's folder"), "{text}");
 }
+
+/// Until `there` holds: what a send in another task has come to.
+async fn until(stack: &Stack, there: impl Fn(&Data) -> bool) {
+    for _ in 0..500 {
+        if there(&stack.data.lock().unwrap()) {
+            // Whatever it would do next without waiting is done by then.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("it never came to that");
+}
+
+fn with_scope(text: &str, fs_scope: Value) -> SendRequest {
+    let mut req = request("s", text, None, None);
+    let options = req.options.as_mut().unwrap();
+    options.metadata = Some(json!({ "fs_scope": fs_scope }));
+    options.functions = reads();
+    req
+}
+
+fn rows(data: &Data) -> usize {
+    let queued = |(scope, _): &&(String, String)| scope == crate::state::QUEUE_SCOPE;
+    data.state.keys().filter(queued).count()
+}
+
+/// Another send's turn begins between the first look at the session and the
+/// message's place in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_refused_for_a_turn_that_began_meanwhile_is_in_no_transcript() {
+    let hold = json!({ "root": "/repo", "boundary": "workspace" });
+    let folder = |root: &str| json!({ "root": root });
+    for (asked, other, why) in [
+        (hold.clone(), folder("/repo"), "when the turn has ended"),
+        (folder("/elsewhere"), hold, "stays in /repo"),
+    ] {
+        let stack = stack().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        let its_place = stack.deps.locks.guard("s").await;
+        let deps = stack.deps.clone();
+        let asks = with_scope("Hold this", asked);
+        let sent = tokio::spawn(async move { handle(&deps, asks).await });
+        until(&stack, |data| !data.get(SCOPE, "s").is_null()).await;
+        let other = with_scope("Thanks!", other);
+        handle_from_invoke(&stack.deps, other, "s", true)
+            .await
+            .unwrap();
+        let running = stored(&stack, "s").await;
+        drop(its_place);
+
+        let refused = sent.await.unwrap().unwrap_err().to_string();
+        assert!(refused.contains(why), "{refused}");
+        assert_eq!(stored(&stack, "s").await, running);
+        let data = stack.data.lock().unwrap();
+        let said = serde_json::to_string(&data.messages["s"]).unwrap();
+        assert!(said.contains("Thanks!"), "{said}");
+        assert!(!said.contains("Hold this"), "{said}");
+        assert_eq!(rows(&data), 0);
+    }
+}
+
+/// The same while a step runs: the message waits in the queue by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_refused_from_the_queue_does_not_stay_in_it() {
+    for read_already in [false, true] {
+        let stack = stack().await;
+        stack.reset("s", TurnStatus::Running).await;
+        let step = stack.deps.locks.guard("s").await;
+        let deps = stack.deps.clone();
+        let asks = with_scope("Look there", json!({ "root": "/elsewhere" }));
+        let sent = tokio::spawn(async move { handle(&deps, asks).await });
+        until(&stack, |data| rows(data) == 1).await;
+        held(&stack, "s", TurnStatus::Running, reads()).await;
+        if read_already {
+            assert_eq!(stack.drain("s").await, 1);
+        }
+        drop(step);
+
+        let sent = sent.await.unwrap();
+        let turn = stored(&stack, "s").await;
+        assert_eq!(turn.options.filesystem_root(), Some("/repo"));
+        let data = stack.data.lock().unwrap();
+        assert_eq!(rows(&data), 0);
+        assert_eq!(data.messages.contains_key("s"), read_already);
+        if read_already {
+            assert_eq!(sent.unwrap().merged, Some(true));
+        } else {
+            let refused = sent.unwrap_err().to_string();
+            assert!(refused.contains("stays in /repo"), "{refused}");
+        }
+    }
+}
+
+/// The functions of a turn are those it began with, in every chat: a message
+/// to it brings none and takes none. What a held one can't call it still
+/// can't, and the next turn is held to the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_a_running_turn_leaves_its_functions_as_they_are() {
+    let stack = stack().await;
+    for status in [TurnStatus::Running, TurnStatus::AwaitingFunctions] {
+        for is_held in [true, false] {
+            let mut before = held(&stack, "s", status, reads()).await;
+            if !is_held {
+                before.options.metadata = Some(json!({ "fs_scope": { "root": "/repo" } }));
+                put(&stack, &before).await;
+            }
+            for brought in [policy(&[READ], &[SAVE]), policy(&["*"], &[])] {
+                let turn = say(&stack, "s", Some(brought), None).await;
+                assert_eq!(turn.turn_id, before.turn_id);
+                assert_eq!(turn.options, before.options);
+            }
+            finish(&stack, "s").await;
+            let next = say(&stack, "s", Some(policy(&["*"], &[])), None).await;
+            assert!(may(&next, READ));
+            assert_eq!(may(&next, "shell::exec"), !is_held);
+        }
+    }
+}

@@ -1735,22 +1735,30 @@ async fn try_enqueue(
         .await;
 
     let recheck = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    let merged = |turn_id: String| StartOutcome {
+        session_id: session_id.to_string(),
+        turn_id,
+        merged: true,
+        queued: true,
+        deduplicated: false,
+        reasoning: None,
+    };
     let outcome = match recheck {
-        Some(r) if !r.status.is_terminal() => {
-            if merge_refresh_needed(&r.options, options) {
-                seed_or_merge_queued(deps, cfg, session_id, options, &d).await?
-            } else {
-                StartOutcome {
-                    session_id: session_id.to_string(),
-                    turn_id: r.turn_id,
-                    merged: true,
-                    queued: true,
-                    deduplicated: false,
-                    reasoning: None,
-                }
-            }
+        Some(r) if !r.status.is_terminal() && !merge_refresh_needed(&r.options, options) => {
+            merged(r.turn_id)
         }
-        _ => seed_or_merge_queued(deps, cfg, session_id, options, &d).await?,
+        _ => match seed_or_merge_queued(deps, cfg, session_id, options, &d).await {
+            // A turn that holds the session began meanwhile: what it refuses
+            // doesn't wait for it to read either.
+            Err(refused @ HarnessError::InvalidRequest(_)) => {
+                if crate::state::swap_queued(&deps.iii, &row, None, cfg.session_timeout_ms).await? {
+                    return Err(refused);
+                }
+                // It has read the message already, in the folder it is held to.
+                merged(existing.turn_id)
+            }
+            outcome => outcome?,
+        },
     };
     Ok(Some((outcome, entry_id)))
 }
@@ -2003,9 +2011,10 @@ pub(crate) async fn deliver(
         ..d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    // Both checks read the turn under the lock its seed or merge takes, so
+    // These checks read the turn under the lock its seed or merge takes, so
     // the message never lands on a turn they did not see.
-    if d.skills_explicit || d.budget_ledger.is_some() {
+    let names_a_folder = options.keeps_to_folder() || options.filesystem_root().is_some();
+    if d.skills_explicit || d.budget_ledger.is_some() || names_a_folder {
         return with_delivery_guard(
             &deps.locks,
             session_id,
@@ -2018,6 +2027,7 @@ pub(crate) async fn deliver(
                     crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
                 if let Some(previous) = previous.as_ref() {
                     refuse_other_ledger(previous, d.budget_ledger)?;
+                    check_hold(previous, &options)?;
                 }
                 let session = deps.session().await;
                 let append = || session.append(session_id, d.message, d.entry_id, None, d.origin);
