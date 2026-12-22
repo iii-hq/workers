@@ -8,6 +8,7 @@ import {
   transitionSentence,
   codeLocation,
   ignoreSummary,
+  patchHint,
   sessionAffordance,
   sinceMs,
   serviceOf,
@@ -267,4 +268,14 @@ test('"All workers" is a real, chosen option, so the trigger and the list show i
   assert.equal(workerFilter('iii', ['iii']).value, 'iii')
   assert.equal(serviceOf(ALL_WORKERS), '')
   assert.equal(serviceOf('iii'), 'iii')
+})
+
+test('the card of a fix sends nobody to a session that can not make it, nor away from one that can', () => {
+  for (const mode of ['assisted', 'chat', undefined]) {
+    assert.match(patchHint(mode, true), /^Want the patch\? Wait for the first pass to end\./)
+    // No page knows whether the harness held a session.
+    for (const running of [true, false]) assert.doesNotMatch(patchHint(mode, running), /only reads/)
+  }
+  assert.equal(patchHint('chat', false), 'Want the patch? Ask for it in the session.')
+  assert.match(patchHint('assisted', false), /Open in chat starts a new session/)
 })

@@ -99,13 +99,9 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
             ..InitOptions::default()
         },
     ));
-    // A call to an engine that is not there waits for its whole timeout.
-    let until = Instant::now() + engine::ANSWERS_WITHIN;
-    while Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        if call(&iii, "engine::workers::list", json!({})).await.is_ok() {
-            return Some(iii);
-        }
+    let there = || async { call(&iii, "engine::workers::list", json!({})).await.is_ok() };
+    if engine::answers(there).await {
+        return Some(iii);
     }
     iii.shutdown_async().await;
     engine::skip_or_fail(THIS, &format!("no iii engine at {url}"));
