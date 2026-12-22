@@ -265,6 +265,43 @@ async fn a_refusal_of_the_system_is_the_result_of_the_command() {
     assert_eq!(done["status"], "failed", "{done}");
 }
 
+/// D-48: a container that stopped and then left Docker (a `--rm` run, a
+/// `docker rm`) is over: its row says removed and leaves the list, where it
+/// would stay a day with a Restart that has nothing to restart.
+#[tokio::test]
+async fn a_stopped_container_that_leaves_docker_is_removed() {
+    let Some(engine) = Engine::start() else {
+        return;
+    };
+    let system = connect(&engine.url, "system-fake").await;
+    let docker = Arc::new(Mutex::new(Docker {
+        containers: vec![
+            container(WEB, "web", "running", json!({})),
+            container(DB, "db", "running", json!({})),
+        ],
+        calls: vec![],
+    }));
+    fake_system(&system, &docker);
+    let data = tempfile::tempdir().unwrap();
+    let _plane = ControlPlane::start(&engine.url, data.path());
+    let caller = connect(&engine.url, "test-caller").await;
+    wait_ready(&caller).await;
+    let web = until(60, || row(&caller, "web")).await.expect("web shows");
+    let db = until(60, || row(&caller, "db")).await.expect("db shows");
+    let done = act(&caller, "stop", &web["id"], "stop-web").await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(row(&caller, "web").await.unwrap()["reason"], "stopped");
+    // web leaves Docker; the next read (after a stop of db) says so.
+    docker.lock().unwrap().containers.retain(|c| c["id"] != WEB);
+    let done = act(&caller, "stop", &db["id"], "stop-db").await;
+    assert_eq!(done["status"], "completed", "{done}");
+    let gone = row(&caller, "web").await.unwrap();
+    assert_eq!(gone["observed_state"], "stopped");
+    assert_eq!(gone["reason"], "removed", "{gone}");
+    // db is still in Docker, stopped: it stays, with Restart.
+    assert_eq!(row(&caller, "db").await.unwrap()["reason"], "stopped");
+}
+
 /// D-47: the providers that live inside the control plane are not workers:
 /// a new look at the engine's workers never takes them for gone, so their
 /// rows never fall to `unknown`.
