@@ -1061,6 +1061,120 @@ async fn a_conversation_says_its_scope_and_work_says_where_it_came_from() {
     );
 }
 
+/// 6.5.2: the briefing says what iii cloud runs of each project, and without the `iii-cloud`
+/// worker it is the one of before, field by field.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_briefing_says_what_iii_cloud_runs_only_when_its_worker_is_there() {
+    let Some(w) = world().await else { return };
+    let projects = || async {
+        call(&w.person, "control-plane::summary::get", json!({}))
+            .await
+            .unwrap()["projects"]
+            .clone()
+    };
+    let before = projects().await;
+    let keys =
+        |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+    assert_eq!(
+        keys(&before[0]),
+        [
+            "advanced",
+            "idle",
+            "name",
+            "project_id",
+            "running",
+            "scheduled",
+            "spend",
+            "stuck",
+            "tickets",
+            "waiting_on_you"
+        ]
+    );
+    assert_eq!(
+        keys(&before[0]["spend"]),
+        ["cost_usd", "input_tokens", "output_tokens"]
+    );
+
+    let cloud = connect(&w._engine.url, "iii-cloud").await;
+    cloud.register_function(
+        "iii-cloud::on-change",
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+    );
+    let account = Arc::new(Mutex::new("connected"));
+    let who = account.clone();
+    let status = cloud.register_function(
+        "iii-cloud::project::status",
+        RegisterFunction::new(move |request: Value| {
+            let account = *who.lock().unwrap();
+            let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop",
+                "team_slug": "acme", "slug": "shop", "how": "repository", "environments": [{
+                    "id": "e1", "name": "production", "production": true, "status": "active",
+                    "health": "healthy", "url": "https://shop.example",
+                    "current": { "id": "d", "number": 41, "finished_at": "2026-12-22T09:00:00Z" },
+                    "not_live": { "served": "abc", "count": 2, "on_github": 0 },
+                }] });
+            let folders: Vec<Value> = request["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|folder| match (folder == "/work/app", account) {
+                    (true, "connected") => json!({ "folder": folder, "projects": [shop] }),
+                    (true, _) => json!({ "folder": folder, "root": folder }),
+                    _ => json!({ "folder": folder, "why": "no_github" }),
+                })
+                .collect();
+            Ok::<_, Error>(
+                json!({ "account": account, "read_at": "2026-12-22T10:00:00Z",
+                "folders": folders, "fixes": [] }),
+            )
+        }),
+    );
+    // Something changed in iii cloud: the briefing that passes `check` comes after it is read.
+    let after = |what: &'static str, check: fn(&Value) -> bool| {
+        let (cloud, projects) = (&cloud, &projects);
+        async move {
+            until(20, || async {
+                let _ = call(
+                    cloud,
+                    "iii-cloud::on-change",
+                    json!({ "kind": "environment" }),
+                )
+                .await;
+                let now = projects().await;
+                check(&now).then_some(now)
+            })
+            .await
+            .unwrap_or_else(|| panic!("never: {what}"))
+        }
+    };
+    let linked = after("linked", |p| p[0]["cloud"].is_object()).await;
+    let cloud_of = &linked[0]["cloud"];
+    assert_eq!(cloud_of["account"], "connected");
+    assert_eq!(cloud_of["read_at"], "2026-12-22T10:00:00Z");
+    let production = &cloud_of["projects"][0]["environment"];
+    assert_eq!(production["live"]["number"], 41);
+    assert_eq!(
+        production["not_live"],
+        json!({ "count": 2, "on_github": 0 })
+    );
+    assert!(!keys(&linked[0]).contains(&"cloud_why".to_owned()));
+    // A project with no link has a `null`, and why.
+    assert_eq!(
+        (&linked[1]["cloud"], &linked[1]["cloud_why"]),
+        (&Value::Null, &json!("no_github"))
+    );
+    assert!(keys(&linked[1]).contains(&"cloud".to_owned()));
+    *account.lock().unwrap() = "signed_out";
+    after("signed out", |p| {
+        p[0]["cloud"].is_null() && p[0]["cloud_why"] == "signed_out"
+    })
+    .await;
+    // The worker is gone: nothing of it stays.
+    status.unregister();
+    let gone = after("gone", |p| p[0].get("cloud").is_none()).await;
+    assert_eq!(gone, before);
+}
+
 /// The person controls a saved schedule from the Work list and its detail
 /// (they ask the gateway as the person), and from the machine's chat (its
 /// agent acts as the person): pause, resume, run and stop, none waiting on an

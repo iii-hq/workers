@@ -287,6 +287,12 @@ agent, and what was spent today with the daily budget that covers it. At the top
 count of local rows. An agent counts its own project only. The shared view carries the same counts, with what
 each project spent today, for the shared projects.
 
+With the `iii-cloud` worker on the machine, each project of the briefing also has `cloud`: the account and when iii
+cloud last answered (`read_at`), and each linked iii cloud project with its production (what is live and since when,
+its health, what waits for a person, the newest deployment, and how many commits of this machine it does not serve).
+A project linked to nothing has `cloud: null` and `cloud_why`. It comes from memory (`federation/cloud.rs`), works
+with sharing off, and without that worker both fields are absent.
+
 **New work** (`work::start`, the person and their conversations): starts an agent session in a project with the origin `console`, or,
 with `ticket_id`, delegates the ticket through the gateway (the provider's `delegate` command). The gateway also
 takes `start` (target `{project_id}`, args `{kind, input, ticket_id?, when?}`, the path of `work::start`) and `message`

@@ -169,6 +169,14 @@ pub struct ProjectSummary {
     pub name: String,
     #[serde(flatten)]
     pub counts: Counts,
+    /// What iii cloud runs of it; `null` when it is linked to nothing there. Absent without the
+    /// `iii-cloud` worker, and until that worker answered once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Option<crate::live::Linked>>,
+    /// Beside a `cloud` that is `null`, why: `no_folder`, `no_git`, `no_commits`, `no_github`,
+    /// `not_in_iii_cloud`, `signed_out`, `api_key` or `unreachable`; `null` when it is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_why: Option<Option<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq)]
@@ -489,9 +497,18 @@ pub async fn get(
             let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
             let mut counts = counts.remove(&Some(id.clone())).unwrap_or_default();
             counts.spend.budget_usd = budget(&policy, allowance.as_ref(), &id, &name);
+            let (cloud, cloud_why) = match crate::federation::cloud::of(ctx, &id) {
+                None => (None, None),
+                Some(status) => match crate::live::line(&status) {
+                    Ok(linked) => (Some(Some(linked)), None),
+                    Err(why) => (Some(None), Some(why)),
+                },
+            };
             ProjectSummary {
                 name,
                 counts,
+                cloud,
+                cloud_why,
                 project_id: id,
             }
         })
