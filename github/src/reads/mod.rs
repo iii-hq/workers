@@ -375,18 +375,20 @@ mod demo {
             let got = artifacts::artifact(cfg, &asked(r.clone())).await.unwrap();
             add(artifacts::ARTIFACT_ID, r, whole(serde_json::to_value(got)));
         }
-        let actual = serde_json::to_string_pretty(&Value::Object(calls)).unwrap() + "\n";
+        let actual = Value::Object(calls);
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/test/day.json");
         if std::env::var("UPDATE_GOLDENS").as_deref() == Ok("1") {
             std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/native-ui/test"))
                 .unwrap();
-            std::fs::write(path, actual).unwrap();
+            let text = serde_json::to_string_pretty(&actual).unwrap() + "\n";
+            std::fs::write(path, text).unwrap();
             return;
         }
+        // What it says, not how it is laid out: biome formats the file.
         let expected = std::fs::read_to_string(path).unwrap_or_default();
         assert!(
-            expected == actual,
-            "the answers changed: UPDATE_GOLDENS=1 cargo test, then review native-ui/test/day.json"
+            serde_json::from_str::<Value>(&expected).ok() == Some(actual),
+            "the answers changed: UPDATE_GOLDENS=1 cargo test, then biome check --write, then review native-ui/test/day.json"
         );
     }
 

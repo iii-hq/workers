@@ -102,7 +102,7 @@ fn gh_bin_prefers_the_configured_path() {
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 54);
+    assert_eq!(catalog().len(), 55);
 }
 
 /// The registry publishes `iii.worker.yaml`'s `config:` block, not config.yaml.
