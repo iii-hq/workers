@@ -340,7 +340,10 @@ off and chooses the kinds it receives; `channels::test` sends a test notice.
 request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
 the chat from iii cloud, and every project. Each one is switched off in Sharing; the chat has its own switch,
 apart from Accept work. A browser's chat key is valid
-as soon as iii cloud hands it over; Sharing lists it, with Block.
+as soon as iii cloud hands it over; Sharing lists it, with Block. A blocked browser is allowed again there
+(`federation::set {chat_key: {id, blocked: false}}`) and reads the names and chats with the key it has. Only the
+person does it, in the Console: a conversation, which else acts as them, and iii cloud cannot. Both are in the
+audit (`commands::list`: `browser.block`, `browser.allow`).
 
 **The names of the work.** iii cloud reads the kind and the state of the shared work, never its name. The
 names go beside the view, sealed for each of the person's browsers (`federation::view {names_have}`, HPKE in

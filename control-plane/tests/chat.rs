@@ -2050,6 +2050,108 @@ async fn quiet(count: &AtomicUsize) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_the_person_here_allows_a_blocked_browser_again_and_its_key_works_as_before() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let conversation = w
+        .open_conversation(json!({ "type": "project", "project_id": "p1" }), "hello")
+        .await;
+    let b = w.b.clone();
+    let set = |by: &Arc<IIIClient>, blocked: bool| {
+        let by = by.clone();
+        async move {
+            call(
+                &by,
+                "control-plane::federation::set",
+                json!({ "chat_key": { "id": b.id, "blocked": blocked } }),
+            )
+            .await
+        }
+    };
+    let b = w.b.clone();
+    let read = || async {
+        let view = w.names(json!([])).await;
+        w.open_names(&b, &view).map(|(names, _)| names)
+    };
+    until(10, || async {
+        read().await.filter(|n| n[&conversation].is_string())
+    })
+    .await
+    .expect("the browser reads the names");
+    set(&w.person, true).await.unwrap();
+    assert_eq!(
+        reason(&w.chat_as(&b, "conversations", json!({})).await.1),
+        "key_blocked"
+    );
+    let shut = read().await.unwrap_or_default();
+    assert!(
+        shut[&conversation].is_null(),
+        "its set has no names: {shut}"
+    );
+
+    // Neither an agent, nor the person's conversation that iii cloud opened, which may do the rest
+    // of what they may, nor iii cloud's worker.
+    let external = w.external_of(&conversation);
+    let mut row = session(&external, Some("p1"));
+    row.context.session_id = Some(external.clone());
+    w.put(row).await;
+    let of = |session: &str| ExecutionContext {
+        session_id: Some(session.into()),
+        ..ExecutionContext::default()
+    };
+    until(10, || async {
+        let same = json!({ "chat": true });
+        with_context(
+            &of(&external),
+            call(&w.person, "control-plane::federation::set", same),
+        )
+        .await
+        .ok()
+    })
+    .await
+    .expect("the conversation acts as the person");
+    for session in ["agent-1", external.as_str()] {
+        let denied = with_context(&of(session), set(&w.person, false)).await;
+        let denied = denied.expect_err(session).to_string();
+        assert!(denied.contains("forbidden"), "{session}: {denied}");
+    }
+    let denied = set(&w.cloud, false).await.expect_err("iii cloud");
+    assert!(denied.to_string().contains("forbidden"), "{denied}");
+    assert_eq!(
+        reason(&w.chat_as(&b, "conversations", json!({})).await.1),
+        "key_blocked"
+    );
+
+    // The person, in the Console: the same key opens the names and chats.
+    set(&w.person, false).await.unwrap();
+    until(10, || async {
+        read().await.filter(|n| n[&conversation].is_string())
+    })
+    .await
+    .expect("the browser reads the names again");
+    let (msg_id, answer) = w.chat_as(&b, "conversations", json!({})).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    let listed = w.reply(&b, &msg_id).await;
+    assert!(listed[0].to_string().contains(&conversation), "{listed:?}");
+
+    // Both are in the record, once, as the person's.
+    set(&w.person, false).await.unwrap();
+    let kept = call(&w.person, "control-plane::commands::list", json!({}))
+        .await
+        .unwrap();
+    let kept: Vec<_> = kept["commands"].as_array().unwrap().iter().collect();
+    let mut said: Vec<&str> = kept.iter().map(|c| c["action"].as_str().unwrap()).collect();
+    said.sort_unstable();
+    assert_eq!(said, ["browser.allow", "browser.block"]);
+    for command in kept {
+        assert_eq!(command["origin"], "local");
+        assert_eq!(command["authority"]["actor"]["type"], "user");
+        assert_eq!(command["target"]["id"], b.id);
+        assert_eq!(command["status"], "completed");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_names_go_sealed_for_each_browser_when_they_change_and_never_in_the_clear() {
     let Some(mut w) = rig().await else { return };
     // Sharing alone, the chat off: the names follow what is shared.

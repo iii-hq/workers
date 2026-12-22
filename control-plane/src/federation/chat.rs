@@ -282,24 +282,50 @@ async fn close_key_items(ctx: &Ctx) {
     }
 }
 
-/// Blocks, or allows again, one browser's key (only the person asks: `federation::set`).
+/// Blocks, or allows again, one browser's key (only the person asks: `federation::set`), and
+/// keeps who did it. The key stays: allowed again, the browser reads the names and chats with the
+/// one it has.
 pub(super) fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error> {
     let changed = ctx
         .store
         .with_tx(|conn| {
-            let changed = conn.execute(
-                "UPDATE chat_keys SET blocked_at = CASE WHEN ?2 THEN COALESCE(blocked_at, ?3) ELSE NULL END
-                 WHERE id = ?1",
-                params![id, blocked, now_ms()],
+            let before: Option<(bool, Option<String>)> = conn
+                .query_row(
+                    "SELECT blocked_at IS NOT NULL, label FROM chat_keys WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((was, label)) = before else {
+                return Ok(None);
+            };
+            if was == blocked {
+                return Ok(Some(false));
+            }
+            conn.execute(
+                "UPDATE chat_keys SET blocked_at = ?2 WHERE id = ?1",
+                params![id, blocked.then(now_ms)],
             )?;
             if blocked {
                 conn.execute("DELETE FROM chat_watches WHERE key_id = ?1", [id])?;
             }
-            Ok(changed)
+            crate::commands::record_done(
+                conn,
+                &crate::authority::current_in(ctx),
+                if blocked {
+                    "browser.block"
+                } else {
+                    "browser.allow"
+                },
+                &json!({ "type": "browser", "id": id, "name": label }),
+            )?;
+            Ok(Some(true))
         })
         .map_err(db)?;
-    if changed == 0 {
-        return Err(remote("not_found", "no such browser key"));
+    match changed {
+        None => return Err(remote("not_found", "no such browser key")),
+        Some(false) => return Ok(()),
+        Some(true) => {}
     }
     if blocked {
         ctx.chat.sent().retain(|(key, _)| key.as_str() != id);
