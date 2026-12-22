@@ -91,17 +91,19 @@ impl Host for Gcs {
     };
 }
 
-/// The JSON key file of a `gcs` bucket (`buckets.*.credentials_file`): any
-/// path of the engine host, with no default. A key with `*` and no default
-/// is not readable, so the place is the whole file system. This is broad:
-/// each read is declared, so an undeclared read of another file cannot be
-/// flagged. Follow-up: when the check lets a `*` key take a test value from
-/// `cases.json`, type the configured path.
+/// The JSON key file of a `gcs` bucket: the path in its `credentials_file`,
+/// with no default.
+///
+/// UNTESTED until iii 0.28.0-alpha.4: a `*` key that expands over the buckets,
+/// and an unset key with no default that is no ERROR.
 pub struct GcsKeyFile;
 
 impl Resource for GcsKeyFile {
-    const PLACE: Place = Place::Folder {
-        path: Location::Fixed { path: "/" },
+    const PLACE: Place = Place::File {
+        path: Location::Config {
+            key: "buckets.*.credentials_file",
+            default: None,
+        },
     };
 }
 
