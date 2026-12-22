@@ -552,12 +552,15 @@ fn keep_identity(
 }
 
 /// How soon somebody hears of the next failure of a group, the least first: one
-/// that is open, one that opens again by itself, and one that is silenced for
+/// that is open; one that is solved, which that failure opens again; one that
+/// waits, for a version or for more failures; and one that is silenced for
 /// ever. Of two alike, one that is not archived, and then the older.
 fn heard(group: &str) -> String {
     format!(
         "(CASE WHEN {group}.status NOT IN ('resolved', 'ignored') THEN 0 \
-         WHEN {group}.status = 'ignored' AND {group}.ignore_rule LIKE '%forever%' THEN 2 \
+         WHEN {group}.status = 'ignored' AND {group}.ignore_rule LIKE '%forever%' THEN 3 \
+         WHEN {group}.status = 'ignored' AND {group}.ignore_rule IS NOT NULL THEN 2 \
+         WHEN {group}.status = 'resolved' AND {group}.resolve_until_version_change = 1 THEN 2 \
          ELSE 1 END, {group}.archived, {group}.id)"
     )
 }

@@ -303,9 +303,9 @@ for the ones already stored.
 
 Two groups that differed only in a secret read the same after that. Both stay,
 with their history: one goes on counting, and `sentinel::groups::get` of the
-other says which in `same_as`. An open one goes before one that is resolved or
-ignored, and one ignored for ever goes last, so that no failure somebody would
-hear of goes quiet; of two alike the older goes on.
+other says which in `same_as`. It is the one whose next failure is heard of
+first: an open one, then a resolved one, then one that waits for a version or
+for more failures, and last one ignored for ever; of two alike the older.
 
 Version 0.2.10 and older took only the beginning of some values
 (`[redacted:key_value] dXNlcjpw…`). The rest goes, once, when it is quoted or

@@ -361,11 +361,15 @@ async fn two_problems_that_differed_only_in_the_secret_both_survive() {
     assert_eq!(same_as(&store, &second).await, Some(first));
 }
 
-/// What a person left of a problem.
+/// What a person left of a problem. `resolved` with a rule is solved until a
+/// version, which is no rule of its own in the store.
 async fn left<D: Db>(store: &Store<D>, group: &str, status: &str, rule: Option<&IgnoreRuleV1>) {
+    let until = i32::from(status == "resolved" && rule.is_some());
+    let rule = rule.filter(|_| until == 0);
     let rule = rule.map(|rule| serde_json::to_string(rule).unwrap());
-    let update = "UPDATE sentinel_groups SET status = ?, ignore_rule = ? WHERE id = ?";
-    let params = vec![json!(status), json!(rule), json!(group)];
+    let update = "UPDATE sentinel_groups SET status = ?, ignore_rule = ?, \
+                  resolve_until_version_change = ? WHERE id = ?";
+    let params = vec![json!(status), json!(rule), json!(until), json!(group)];
     store.db().execute(update, params).await.expect("left");
 }
 
@@ -375,22 +379,23 @@ async fn left<D: Db>(store: &Store<D>, group: &str, status: &str, rule: Option<&
 #[tokio::test]
 async fn of_two_that_read_the_same_the_one_people_hear_of_goes_on() {
     use IgnoreRuleV1::{Forever, Occurrences, VersionChange};
-    // How soon the next failure is heard of: now, once it opens again by
-    // itself, never.
+    // How soon the next failure is heard of: it is open, that failure opens it
+    // again, it waits for more than that, never.
     let states = [
         ("new", None, 0),
         ("investigating", None, 0),
         ("diagnosed", None, 0),
         ("regressed", None, 0),
         ("resolved", None, 1),
-        ("ignored", Some(VersionChange), 1),
-        ("ignored", Some(Occurrences { count: 50 }), 1),
-        ("ignored", Some(Forever), 2),
+        ("resolved", Some(VersionChange), 2),
+        ("ignored", Some(VersionChange), 2),
+        ("ignored", Some(Occurrences { count: 50 }), 2),
+        ("ignored", Some(Forever), 3),
     ];
     let named = |(status, rule, _): &(&str, Option<IgnoreRuleV1>, i32)| match rule {
-        Some(Forever) => "silenced for ever".to_string(),
-        Some(VersionChange) => "silenced until a version".to_string(),
-        Some(_) => "silenced until some more".to_string(),
+        Some(Forever) => format!("{status} for ever"),
+        Some(VersionChange) => format!("{status} until a version"),
+        Some(_) => format!("{status} until some more"),
         None => status.to_string(),
     };
     let store = Arc::new(store().await);
