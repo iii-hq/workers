@@ -48,6 +48,7 @@ export const NOTES: Record<string, string> = {
   Timestamp: `
 - The VM has no \`Intl\` and no clock that ticks for the screen: the host formats the time in the person's locale and keeps it current (every second for \`elapsed\`, every minute for relative times).
 - \`at\` is milliseconds since the epoch; null draws nothing.
+- \`size\` (catalogue 6) makes \`elapsed\` a large clock that counts up: its digits' size, 16 to 120, shrunk to fit the width, as [Countdown](/countdown)'s. The other styles ignore it.
 `,
   Avatar: `
 - With no \`hue\`, the colour comes from the name: the same name is always the same colour, on every host.
@@ -230,6 +231,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - A schedule too frequent to draw takes \`band: { every }\`, with only its failures as marks.
 - Times of day and days are the \`zone\`'s (an IANA name; none = the device's). **Don't work out a day's start in the script**: the VM has no time zones, so ask the worker, with \`iii.env.timeZone\`.
 - \`labelWidth\` lines the lanes up with a Chart under them.
+- \`muted: true\` on a track (catalogue 6) draws all of it in the muted ink, whatever its hue: a job that is switched off, a monitor that is silenced. Say so in its \`detail\` too: a screen reader doesn't.
 `,
   Dial: `
 - \`value\` is minutes from midnight (0 to 1439). Without it and with \`now\`, the hand is the clock's.
