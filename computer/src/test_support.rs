@@ -81,13 +81,17 @@ impl Driver for FakeDesktop {
         }
         let n = self.shots.fetch_add(1, Ordering::SeqCst);
         if self.film.load(Ordering::SeqCst) {
-            // Three bars, each eight times slower than the one before.
-            let at = |every: u64| 5 * (n / every % 8) as u32;
-            return Ok(painted(&[
-                (380 + at(1), 280, 5, 40),
-                (380, 280 + at(8), 40, 5),
-                (380 + at(64), 280, 5, 40),
-            ]));
+            // Three bars, each eight times slower than the one before, on a
+            // small screen: it takes no time to draw.
+            let at = |every: u64| 3 * (n / every % 8) as u32;
+            return Ok(painted_at(
+                (480, 360),
+                &[
+                    (388 + at(1), 288, 3, 24),
+                    (388, 288 + at(8), 24, 3),
+                    (388 + at(64), 288, 3, 24),
+                ],
+            ));
         }
         if let Some(shot) = self.screen.lock().unwrap().clone() {
             return Ok(shot);

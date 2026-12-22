@@ -620,8 +620,13 @@ impl Session {
         if verdict == Verdict::Lands {
             return Ok(());
         }
-        let moving = verdict == Verdict::Moving;
-        lock(&self.aim).refused(tap.point, now_ms(), moving);
+        let screen = self.screen();
+        let moving = {
+            let (mut aim, now) = (lock(&self.aim), now_ms());
+            let moving = verdict == Verdict::Moving && aim.may_promise(tap.point, now, screen);
+            aim.refused(tap.point, now, moving);
+            moving
+        };
         // The person taps on the new picture: it comes now.
         self.frame_soon();
         Err(refused(if moving {

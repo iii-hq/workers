@@ -202,16 +202,29 @@ impl Aim {
         self.said.is_some_and(|said| at - said < HUSHED_MS)
     }
 
+    /// Whether the person can be told at `at` that their next tap at `point`
+    /// lands: they read it now, or have read it already.
+    pub fn may_promise(&self, point: Point, at: i64, screen: Screen) -> bool {
+        !self.hushed(at)
+            || self
+                .near_refused(point, at, screen)
+                .is_some_and(|r| r.moving)
+    }
+
+    /// The last refusal, when it was here and not long ago.
+    fn near_refused(&self, point: Point, at: i64, screen: Screen) -> Option<&Refused> {
+        self.refused
+            .as_ref()
+            .filter(|r| at - r.at <= REFUSED_MS && near(r.point, point, screen))
+    }
+
     /// What tells whether `tap` may land on `now`, the screen as it is, to be
     /// answered away from the lock.
     pub fn question(&self, aimed: &Aimed, now: Arc<Shot>, tap: Tap, screen: Screen) -> Question {
-        let refused = self
-            .refused
-            .as_ref()
-            .filter(|r| tap.came - r.at <= REFUSED_MS && near(r.point, tap.point, screen));
-        let promised = refused.is_some_and(|r| r.moving);
-        // They saw a newer picture since.
-        let again = refused.filter(|r| tap.seen > r.seq && tap.came >= r.at + REACTION_MS);
+        // Refused here a moment ago, and they saw a newer picture since.
+        let again = self
+            .near_refused(tap.point, tap.came, screen)
+            .filter(|r| tap.seen > r.seq && tap.came >= r.at + REACTION_MS);
         let last = self.clicked;
         // One a second is enough to see that something keeps moving.
         let from = (tap.came - MOVES_MS).max(last.map_or(0, |last| last.at));
@@ -228,8 +241,7 @@ impl Aim {
                 tap.came - last.came <= GESTURE_MS && near(last.point, tap.point, screen)
             }),
             again: again.is_some(),
-            anyway: again.is_some() && promised,
-            unread: !promised && self.hushed(tap.came),
+            anyway: again.is_some_and(|r| r.moving),
             past: past.into_iter().map(|p| p.shot.clone()).collect(),
             point: tap.point,
             screen,
@@ -246,8 +258,6 @@ pub struct Question {
     again: bool,
     /// They were told that this place keeps moving.
     anyway: bool,
-    /// They would not read it now.
-    unread: bool,
     past: Vec<Arc<Shot>>,
     point: Point,
     screen: Screen,
@@ -277,7 +287,7 @@ impl Question {
             last = Some(picture);
         }
         changes += usize::from(last.is_some_and(|last| differs(&last, &now)));
-        Ok(if !self.unread && (self.again || changes >= MOVES) {
+        Ok(if self.again || changes >= MOVES {
             Verdict::Moving
         } else {
             Verdict::Changed
@@ -476,6 +486,9 @@ mod tests {
         assert_eq!(tried(&aim, 5, 5_500, &film(6, 5_500)), Verdict::Moving);
         aim.refused(AT, 5_500, true);
         aim.said_no(5_500);
+        // It is on their screen: a tap before they read it takes nothing back.
+        assert!(aim.may_promise(AT, 5_700, SCREEN));
+        assert!(!aim.may_promise((600, 300), 5_700, SCREEN));
         // The same tap again, before they could read it, or on that picture.
         aim.show(film(6, 5_600), true);
         assert_eq!(tried(&aim, 6, 5_700, &film(8, 5_700)), Verdict::Moving);
@@ -499,8 +512,8 @@ mod tests {
         // the next tap.
         aim.said_no(20_000);
         aim.said_no(21_000);
-        assert_eq!(tried(&aim, 3, 24_999, &film(4, 24_999)), Verdict::Changed);
-        assert_eq!(tried(&aim, 3, 25_000, &film(4, 25_000)), Verdict::Moving);
+        assert!(!aim.may_promise(AT, 24_999, SCREEN));
+        assert!(aim.may_promise(AT, 25_000, SCREEN));
         // It rested: what they see is what is there.
         assert_eq!(tried(&aim, 3, 21_000, &film(3, 21_000)), Verdict::Lands);
         // Not for ever: that was another moment.
