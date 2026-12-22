@@ -210,7 +210,7 @@
   or came after it, now gets the next turn; so does one that joins a stopped turn while a function
   of another worker runs. As before, what already waited in the queue is dropped with the turn (the
   ADE takes it back to the composer first), an agent's or an observer's message starts nothing, and
-  a second Stop ends the new turn. The turn record keeps `stopped_at` and `written_at`.
+  a second Stop ends the new turn. The turn record keeps `stopped_at`, `written_at` and `opened_at`, stamps that only go up, so the order holds when the clock is set back.
 - A client that sends a queued message again, because the harness died before it answered the first
   time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
   it is also noted before the message leaves the queue.

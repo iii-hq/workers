@@ -1629,6 +1629,7 @@ mod tests {
             compaction_stopped: false,
             stopped_at: None,
             written_at: None,
+            opened_at: None,
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,

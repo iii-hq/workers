@@ -32,7 +32,7 @@ pub struct StopResponse {
 
 pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, HarnessError> {
     // What a person sends from here on is not what they stopped.
-    let asked_at = AgentMessage::now_ms();
+    let asked_at = deps.cancels.tick(None);
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
     if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
@@ -64,22 +64,28 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     // must not return early: the dropped reports' parents still need `close_parked`.
     let mut errors = Vec::new();
     let mut stopping = false;
+    let mut asked = Vec::with_capacity(tree.sessions.len());
     for node in &tree.sessions {
+        let mut asked_at = asked_at;
         match crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
             .await
         {
-            Ok(Some(record)) if !record.status.is_terminal() && !record.began_after(asked_at) => {
-                deps.cancels.stop(&record.turn_id, asked_at);
-                // Said here: it may end, and the next one begin, before it is
-                // looked at again below.
-                stopping = true;
+            Ok(Some(record)) => {
+                asked_at = deps.cancels.asked_after(asked_at, record.written_at);
+                if !record.status.is_terminal() && !record.began_after(asked_at) {
+                    deps.cancels.stop(&record.turn_id, asked_at);
+                    // Said here: it may end, and the next one begin, before it
+                    // is looked at again below.
+                    stopping = true;
+                }
             }
-            Ok(_) => {}
+            Ok(None) => {}
             Err(error) => errors.push(error.to_string()),
         }
+        asked.push(asked_at);
     }
     let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
-    for node in tree.sessions {
+    for (node, asked_at) in tree.sessions.into_iter().zip(asked) {
         // A sub-agent another harness runs (chat-harnesses H32): its worker
         // cancels the agent, and the Stop deadline ends the turn.
         if node.session_id != req.session_id {
@@ -198,7 +204,7 @@ pub(crate) struct StopOutcome {
 }
 
 pub(crate) async fn stop_one(deps: &Deps, req: StopRequest) -> Result<StopOutcome, HarnessError> {
-    stop_one_at(deps, req, AgentMessage::now_ms()).await
+    stop_one_at(deps, req, deps.cancels.tick(None)).await
 }
 
 pub(crate) async fn stop_one_at(
@@ -232,6 +238,7 @@ pub(crate) async fn stop_one_at(
     {
         return Ok(StopOutcome::default());
     }
+    let asked_at = deps.cancels.asked_after(asked_at, record.written_at);
     if !record.status.is_terminal() && record.began_after(asked_at) {
         return Ok(StopOutcome::default());
     }

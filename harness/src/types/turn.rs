@@ -483,12 +483,16 @@ pub struct TurnRecord {
     #[serde(default)]
     pub abort: bool,
     /// When the latest `harness::stop` that reached this turn was asked for.
+    /// This stamp and the next two are [`crate::locks::TurnCancels::tick`]s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
     /// When the last message of a person that this turn took in was queued,
     /// joined it or started it. See [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
+    /// The `written_at` this turn started with. See [`Self::began_after`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<i64>,
     /// A stopped turn already has its `terminal: true` completion. It can come from
     /// the turn's finalizer or from any of its observers going, and those who wait on it
     /// act on each one.
@@ -663,8 +667,6 @@ impl TurnRecord {
     /// Whether a person's message was still on its way in when this turn was
     /// stopped, or came after: the stop was not about it, so it gets a turn of
     /// its own. One that already waited in the queue is dropped with the turn.
-    /// This compares the harness's own clock with itself, and a tie is the
-    /// message's: an answer nobody asked for costs less than a silent loss.
     pub fn written_after_stop(&self) -> bool {
         self.stopped_at
             .is_some_and(|stopped_at| self.written_since(stopped_at))
@@ -677,7 +679,7 @@ impl TurnRecord {
     /// Whether this turn answers a message a person sent after the stop asked
     /// for at `at`, which then came for the turn before this one.
     pub fn began_after(&self, at: i64) -> bool {
-        self.created_at >= at && self.written_since(at)
+        self.opened_at >= Some(at)
     }
 
     /// Whether a `harness::turn` step must still run for this record: a
@@ -856,6 +858,7 @@ pub(crate) mod tests {
             compaction_stopped: false,
             stopped_at: None,
             written_at: None,
+            opened_at: None,
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,
@@ -932,8 +935,7 @@ pub(crate) mod tests {
         assert!(!owing(TurnStatus::AwaitingFunctions).awaits_step());
     }
 
-    /// Only what waited in the queue before the stop is dropped with the turn;
-    /// in the same tick nobody can tell, and the message is not lost.
+    /// Only what waited in the queue before the stop is dropped with the turn.
     #[test]
     fn a_stop_covers_only_what_a_person_wrote_before_it() {
         let after = |stopped_at: Option<i64>, written_at: Option<i64>| {
@@ -942,7 +944,6 @@ pub(crate) mod tests {
             turn.written_after_stop()
         };
         assert!(!after(Some(5), Some(4)));
-        assert!(after(Some(5), Some(5)));
         assert!(after(Some(5), Some(6)));
         assert!(!after(Some(5), None));
         // A turn that no stop reached, as a deletion cancels it.

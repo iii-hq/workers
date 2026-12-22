@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::OwnedMutexGuard;
 
+use crate::types::message::AgentMessage;
+
 type LockMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
 
 #[derive(Clone, Default)]
@@ -82,6 +84,8 @@ impl SessionLocks {
 #[derive(Clone, Default)]
 pub struct TurnCancels {
     map: Arc<Mutex<HashMap<String, Cancel>>>,
+    /// The last [`Self::tick`].
+    last: Arc<Mutex<i64>>,
 }
 
 struct Cancel {
@@ -111,6 +115,28 @@ impl TurnCancels {
             .or_default()
             .fired
             .send_replace(true);
+    }
+
+    /// The next stamp in the order of stops and messages: the time in ms, but
+    /// always later than the last stamp and than `seen`, one a record already
+    /// has. So two are never the same, and the order holds when the system's
+    /// clock is set back.
+    pub fn tick(&self, seen: Option<i64>) -> i64 {
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        let next = (*last).max(seen.unwrap_or(0)) + 1;
+        *last = next.max(AgentMessage::now_ms());
+        *last
+    }
+
+    /// `asked_at`, the stamp of a stop, for a turn whose last message has the
+    /// stamp `written_at`. A stamp that [`Self::tick`] has not reached is from
+    /// before the harness started again with its clock set back: the stop is
+    /// later than that message.
+    pub fn asked_after(&self, asked_at: i64, written_at: Option<i64>) -> i64 {
+        match written_at {
+            Some(written_at) if written_at >= self.tick(None) => self.tick(Some(written_at)),
+            _ => asked_at,
+        }
     }
 
     /// [`Self::fire`] for a `harness::stop` asked for at `asked_at`.
@@ -154,6 +180,24 @@ mod tests {
     use crate::types::turn::SkillContext;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    #[test]
+    fn stamps_only_go_up() {
+        let clock = TurnCancels::default();
+        let first = clock.tick(None);
+        assert!(clock.clone().tick(None) > first);
+        // A message this process queued is where it is.
+        assert_eq!(clock.asked_after(first, Some(first + 1)), first);
+        // The clock was an hour ahead, and is set back.
+        let ahead = first + 3_600_000;
+        assert_eq!(clock.tick(Some(ahead)), ahead + 1);
+        assert_eq!(clock.tick(None), ahead + 2);
+        // A restart forgets that, and meets it on a record.
+        let clock = TurnCancels::default();
+        let asked_at = clock.tick(None);
+        assert!(clock.asked_after(asked_at, Some(ahead)) > ahead);
+        assert_eq!(clock.asked_after(asked_at, None), asked_at);
+    }
 
     /// The property the abort-write fix relies on: two holders of the SAME
     /// session lock never overlap, so a read-modify-write under the guard can't

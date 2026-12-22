@@ -1715,17 +1715,16 @@ async fn try_enqueue(
         ..*d
     };
     record_recall_delivery(deps, session_id, &d).await?;
-    let queued_at = AgentMessage::now_ms();
-    let row = crate::state::QueuedMessage {
+    let mut row = crate::state::QueuedMessage {
         id,
         session_id: session_id.to_string(),
         message: d.message.clone(),
         entry_id: entry_id.clone(),
         origin: d.origin.cloned(),
         channel: Some(d.channel),
-        written_at: d.person.then_some(queued_at),
+        written_at: None,
         turn_opts: None,
-        queued_at,
+        queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -1734,6 +1733,8 @@ async fn try_enqueue(
             "cannot queue a message into a deleted session".into(),
         ));
     }
+    // From here on it waits: a stop that comes now drops it with the turn.
+    row.written_at = d.person.then(|| deps.cancels.tick(existing.stopped_at));
     crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
     drop(topology);
     // Fire-and-forget: lets clients (e.g. the console's queued strip) refresh
@@ -2829,7 +2830,7 @@ async fn seed_or_merge(
                     // For the end of a turn stopped before it reads this
                     // (`TurnRecord::written_after_stop`).
                     if d.person {
-                        r.written_at = Some(AgentMessage::now_ms());
+                        r.written_at = Some(deps.cancels.tick(r.stopped_at));
                     }
                     if changed || d.person {
                         r.updated_at = AgentMessage::now_ms();
@@ -2853,7 +2854,7 @@ async fn seed_or_merge(
                         session_id,
                         options,
                         Some(previous),
-                        Opening::of(d),
+                        Opening::of(deps, d),
                         d.lineage,
                     )
                     .await
@@ -2868,7 +2869,7 @@ async fn seed_or_merge(
                 session_id,
                 options,
                 previous.as_ref(),
-                Opening::of(d),
+                Opening::of(deps, d),
                 d.lineage,
             )
             .await
@@ -2955,10 +2956,10 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    fn of(d: &Delivery<'_>) -> Self {
+    fn of(deps: &Deps, d: &Delivery<'_>) -> Self {
         Self {
             preview: message_preview(d.message),
-            written_at: d.person.then(AgentMessage::now_ms),
+            written_at: d.person.then(|| deps.cancels.tick(None)),
         }
     }
 }
@@ -3070,6 +3071,7 @@ pub(crate) async fn seed_new(
         compaction_stopped: false,
         stopped_at: None,
         written_at: opening.written_at,
+        opened_at: opening.written_at,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
         validation_retries: 0,
@@ -4142,6 +4144,7 @@ mod tests {
             compaction_stopped: false,
             stopped_at: None,
             written_at: None,
+            opened_at: None,
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
             validation_retries: 0,

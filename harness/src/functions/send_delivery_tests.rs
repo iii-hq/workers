@@ -4811,9 +4811,9 @@ mod after_a_stop {
 
     /// What a person sends: through the registered function, with a key.
     async fn person_says(stack: &Stack, text: &str) -> SendResponse {
-        let sent = handle_call(&stack.deps, request("s", text, Some(text), None)).await;
-        a_moment().await;
-        sent.unwrap()
+        handle_call(&stack.deps, request("s", text, Some(text), None))
+            .await
+            .unwrap()
     }
 
     async fn stop(stack: &Stack) -> bool {
@@ -4821,14 +4821,7 @@ mod after_a_stop {
             session_id: "s".into(),
             ..Default::default()
         };
-        let stopped = stop::handle(&stack.deps, req).await.unwrap();
-        a_moment().await;
-        stopped.stopping
-    }
-
-    /// Apart by more than the clock's tick.
-    async fn a_moment() {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        stop::handle(&stack.deps, req).await.unwrap().stopping
     }
 
     /// The step in which the turn finds out that it was stopped.
@@ -4944,15 +4937,24 @@ mod after_a_stop {
         handle_call(&stack.deps, request("s", "Nightly.", None, None))
             .await
             .unwrap();
-        let fired = AgentMessage::user_text("[notification] fired");
-        let origin = json!({"notification": true, "binding": "sub"});
-        inject(&stack.deps, "s", fired, Some("e_fire_sub_1"), Some(&origin))
-            .await
-            .unwrap();
-        a_moment().await;
+        // An observer, and the report of a sub-agent, which is one too.
+        let fire = async |entry_id: &str, binding: &str| {
+            let fired = AgentMessage::user_text("[notification] fired");
+            let origin = json!({"notification": true, "binding": binding});
+            inject(&stack.deps, "s", fired, Some(entry_id), Some(&origin))
+                .await
+                .unwrap();
+        };
+        let report = "cr_1";
+        assert!(crate::child_report::is_report_id(report));
+        fire("e_fire_sub_1", "sub").await;
+        fire("e_fire_cr_1_1", report).await;
         step(&stack, FIRST).await;
         assert_silent(&stack).await;
-        assert_eq!(transcript(&stack).len(), 4);
+        assert_eq!(transcript(&stack).len(), 5);
+        // One that fires once the turn has ended starts a turn, stop or not.
+        fire("e_fire_sub_2", "sub").await;
+        assert_eq!(started(&stack).len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4970,7 +4972,6 @@ mod after_a_stop {
         assert!(stop(&stack).await);
         person_says(&stack, "What is left?").await;
         step(&stack, FIRST).await;
-        a_moment().await;
         assert!(stop(&stack).await);
         let next = started(&stack);
         assert!(turn(&stack).await.abort);
@@ -4992,15 +4993,14 @@ mod after_a_stop {
         };
         let stack = Stack::new().await;
         stack.reset("s", TurnStatus::Completed).await;
-        let before = AgentMessage::now_ms();
-        a_moment().await;
+        let before = stack.deps.cancels.tick(None);
         let sent = person_says(&stack, "What is left?").await;
         assert!(!stop_from(&stack, before).await.stopping);
         assert!(!turn(&stack).await.abort);
         // What nobody typed is what the stop came for.
         let mut record = turn(&stack).await;
         assert_eq!(record.turn_id, sent.turn_id);
-        record.written_at = None;
+        record.opened_at = None;
         crate::state::put_turn(&stack.deps.iii, &record, 1000)
             .await
             .unwrap();
@@ -5101,6 +5101,46 @@ mod after_a_stop {
         for field in ["session_id", "turn_id", "entry_id", "person"] {
             assert_eq!(kept[field], noted[field], "{field}");
         }
+    }
+
+    /// The harness started again, and the system's clock is an hour behind what
+    /// it had written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clock_set_back_loses_no_stop_and_no_message() {
+        let ahead = AgentMessage::now_ms() + 3_600_000;
+        // The turn's own message was not sent after the stop.
+        let stack = running().await;
+        let mut record = turn(&stack).await;
+        (record.written_at, record.opened_at) = (Some(ahead), Some(ahead));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        assert!(stop(&stack).await);
+        assert!(turn(&stack).await.abort);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+
+        // One sent after a stop that only the record knows of.
+        let stack = running().await;
+        assert!(stop(&stack).await);
+        let mut record = turn(&stack).await;
+        record.stopped_at = Some(ahead);
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        stack.deps.cancels.clear(FIRST);
+        person_says(&stack, "What is left?").await;
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        // The new turn can be stopped.
+        assert!(stop(&stack).await);
+        let next = turn(&stack).await;
+        assert!(next.abort && next.turn_id == started(&stack)[0]);
+        step(&stack, &next.turn_id).await;
+        let ended = turn(&stack).await;
+        assert_eq!(ended.turn_id, next.turn_id);
+        assert_eq!(ended.status, TurnStatus::Cancelled);
+        assert!(!ended.continues);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
