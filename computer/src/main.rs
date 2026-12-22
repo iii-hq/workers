@@ -13,6 +13,7 @@ use iii_sdk::{InitOptions, register_worker};
 
 use computer::config::WorkerConfig;
 use computer::events::{self, IiiEventSink};
+use computer::journal::Journal;
 use computer::session::Sessions;
 use computer::{configuration, functions, manifest};
 
@@ -144,16 +145,29 @@ async fn run() -> Result<()> {
 
     let frames = computer::frames::register(&iii);
 
-    let sessions = Sessions::new(shared.clone(), emitter, frames, iii.clone());
+    let data_dir = iii_worker_paths::resolve_path(&shared.load().data_dir);
+    let journal = Journal::new(
+        shared.clone(),
+        emitter.clone(),
+        Some(data_dir.join("journal")),
+    );
+
+    let sessions = Sessions::new(
+        shared.clone(),
+        emitter,
+        frames,
+        journal.clone(),
+        iii.clone(),
+    );
 
     // Durable sessions: reconnect anything persisted on a previous run BEFORE
     // the functions go live, so a start arriving at boot cannot take an id a
     // restored desktop already owns.
     sessions.restore().await;
 
-    functions::register_all(&iii, &sessions);
+    functions::register_all(&iii, &sessions, &shared);
 
-    configuration::observe_config_changes(&iii, shared.clone());
+    configuration::observe_config_changes(&iii, shared.clone(), journal.clone());
 
     // Injectable console UI — after the computer::* functions so the console
     // can attribute the assets.
@@ -163,9 +177,12 @@ async fn run() -> Result<()> {
     let sweep_sessions = sessions.clone();
     let sweep = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
-        loop {
+        for minute in 0u64.. {
             tick.tick().await;
             sweep_sessions.sweep_idle().await;
+            if minute % 60 == 0 {
+                journal.tidy();
+            }
         }
     });
 

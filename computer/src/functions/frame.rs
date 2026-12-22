@@ -17,12 +17,29 @@ use crate::session::Session;
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreencastStartInput {
     pub session_id: String,
+    /// Names this viewer, which then holds a lease: call again before
+    /// `lease_ms` ends to renew it, and it leaves by itself otherwise. Without
+    /// it the viewer stays until it stops.
+    #[serde(default)]
+    pub viewer_id: Option<String>,
+    /// How long the lease lasts (default 20000, from 5000 to 120000).
+    #[serde(default)]
+    pub lease_ms: Option<u64>,
 }
 
 /// Stopping the screencast on an unknown session succeeds.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ScreencastStopInput {
     pub session_id: String,
+    /// The viewer that leaves, when it started with one.
+    #[serde(default)]
+    pub viewer_id: Option<String>,
+}
+
+/// The viewer id a caller gave, trimmed; blank is none.
+pub fn viewer(id: Option<String>) -> Option<String> {
+    id.map(|id| id.trim().chars().take(200).collect::<String>())
+        .filter(|id| !id.is_empty())
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
@@ -23,12 +24,14 @@ use xa11y_core::{ElementData, Role};
 
 use super::invalid;
 use super::observe::TreeScope;
+use crate::journal::{Act, Conversation};
 use crate::judge::{self, JudgeError};
+use crate::presence::{RunBrief, Stage, Task};
 use crate::semantic::{
     Code, FIND_POLL, MAX_SET_VALUE_CHARS, Query, Row, SemanticError, SemanticSession, SnapshotOut,
-    Verb, is_secret, label, secure_role,
+    Target, Verb, is_secret, label, secure_role,
 };
-use crate::session::Session;
+use crate::session::{Session, now_ms};
 
 pub const DEFAULT_MAX_STEPS: u32 = 10;
 pub const MAX_STEPS: u32 = 60;
@@ -63,6 +66,65 @@ const READ_TRIES: usize = 10;
 
 const CLICK: &str = "CLICK";
 const TYPE_TEXT: &str = "TYPE_TEXT";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunStatusInput {
+    pub session_id: String,
+}
+
+/// The last run of a session.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RunReport {
+    #[serde(flatten)]
+    pub brief: RunBrief,
+    pub goal: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_pid: Option<u32>,
+    /// The fields it was given a text for. The texts are never told.
+    pub input_keys: Vec<String>,
+    /// How it ended; absent while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<RunStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The field it asks a text for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
+    /// computer::run with `answers` still goes on with its inputs.
+    pub answerable: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RunStatusOutput {
+    /// Absent when nothing ran since the session began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunReport>,
+}
+
+pub fn status(session: &Session) -> RunStatusOutput {
+    RunStatusOutput {
+        run: session.task().map(|task| RunReport {
+            answerable: task.answerable(),
+            input_keys: task.inputs.keys().cloned().collect(),
+            brief: task.brief,
+            goal: task.goal,
+            app_name: task.app_name,
+            app_pid: task.app_pid,
+            status: task.status,
+            reason: task.reason,
+            asks: task.asks,
+        }),
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RunStopOutput {
+    pub ok: bool,
+    /// False when there was no run to end.
+    pub was_running: bool,
+}
 
 /// The next-step rules; the tree is data, not instructions.
 pub const NEXT_ACTION: &str = "Advance the user's entire goal in the CURRENT app using one operation.
@@ -120,6 +182,16 @@ pub struct RunInput {
     /// Whole-run budget in ms (default 60000, at most 240000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Answer as soon as the run began (status `running`, with its `run` id)
+    /// and go on without the caller: follow it with
+    /// computer::on-session-changed and read it with computer::run::status.
+    #[serde(default)]
+    pub background: bool,
+    /// The run of this session that stopped to ask (`needs_text`), to go on
+    /// with its inputs and the ones given here. It is a new run: it starts
+    /// from what the screen shows now.
+    #[serde(default)]
+    pub answers: Option<String>,
 }
 
 /// Every input is printed as its length, whatever its field is called: see
@@ -137,6 +209,7 @@ impl std::fmt::Debug for RunInput {
             .field("app_name", &self.app_name)
             .field("app_pid", &self.app_pid)
             .field("inputs", &inputs)
+            .field("answers", &self.answers)
             .finish_non_exhaustive()
     }
 }
@@ -144,6 +217,8 @@ impl std::fmt::Debug for RunInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
+    /// It goes on without the caller (`background`).
+    Running,
     /// The judge chose DONE and its completion check rated the goal complete
     /// in the app. It is the judge's reading, not proof: confirm with
     /// computer::find.
@@ -193,12 +268,17 @@ pub struct NeedsText {
     #[serde(rename = "ref")]
     pub r#ref: String,
     pub label: String,
+    /// The field's name alone, when the app gives it one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
     /// The `inputs` keys the run was given, none of which matched this field.
     pub input_keys: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RunOutput {
+    /// This run's id: `run` of its acts in computer::journal::list.
+    pub run: String,
     pub status: RunStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -212,6 +292,22 @@ pub struct RunOutput {
     pub tree: String,
     pub judge_requests: u32,
     pub elapsed_ms: u64,
+}
+
+impl RunOutput {
+    /// The answer to a `background` run that began.
+    pub fn running(run: String) -> Self {
+        Self {
+            run,
+            status: RunStatus::Running,
+            reason: None,
+            steps: Vec::new(),
+            needs_text: None,
+            tree: String::new(),
+            judge_requests: 0,
+            elapsed_ms: 0,
+        }
+    }
 }
 
 /// What the judge chose: an index into the rows it was shown.
@@ -707,6 +803,17 @@ fn interrupted(why: impl Into<String>) -> End {
     (RunStatus::Interrupted, Some(why.into()), None)
 }
 
+/// Why a run ends though nothing went wrong in the app.
+fn called_off(session: &Session, stop: &AtomicBool) -> Option<End> {
+    if stop.load(Ordering::SeqCst) {
+        return Some(interrupted("somebody ended the run"));
+    }
+    // Whoever started it: nothing acts by itself under a person's hands.
+    session
+        .held()
+        .map(|_| interrupted("a person took the wheel of this computer"))
+}
+
 const OUTSIDE_INPUT: &str =
     "input from outside this run (a click or keys on this desktop) invalidated its refs";
 
@@ -721,24 +828,26 @@ where
     F: Fn(Evaluation, u64) -> Fut,
     Fut: Future<Output = Result<(BTreeMap<String, Value>, u64), JudgeError>>,
 {
-    announced(session, req, judge, std::future::ready(())).await
+    announced(session, req, judge, None, |_| std::future::ready(())).await
 }
 
-/// The `computer::run` loop: read, ask the judge, check the chosen element
-/// still reads as the judge saw it, act once (never retried), read until the
-/// app shows a change. `judge` asks one evaluation within a timeout.
-/// `started` runs once the request passed every check and holds the session
-/// (the console's `computer::on-activity`): a refused run announces nothing.
-pub(crate) async fn announced<F, Fut, S>(
+/// `computer::run`: check the request, hold the session, run [`drive`] and
+/// remember how it went ([`Task`]). `judge` asks one evaluation within a
+/// timeout; `who` is the conversation the run works for. `started` gets the
+/// run's id once the request passed every check and holds the session (the
+/// console's `computer::on-activity`): a refused run announces nothing.
+pub(crate) async fn announced<F, Fut, S, A>(
     session: &Arc<Session>,
-    req: RunInput,
+    mut req: RunInput,
     judge: F,
-    started: S,
+    who: Option<Conversation>,
+    started: A,
 ) -> Result<RunOutput, Error>
 where
     F: Fn(Evaluation, u64) -> Fut,
     Fut: Future<Output = Result<(BTreeMap<String, Value>, u64), JudgeError>>,
     S: Future<Output = ()>,
+    A: FnOnce(&str) -> S,
 {
     if req.goal.trim().is_empty() {
         return Err(invalid("run needs a goal"));
@@ -767,6 +876,9 @@ where
     let Some(layer) = &session.semantic else {
         return Err(SemanticError::coordinates_only().into_iii());
     };
+    session
+        .refuse_if_held(who.as_ref())
+        .map_err(SemanticError::into_iii)?;
     let Ok(_run) = session.run_lock.try_lock() else {
         return Err(SemanticError::with_recovery(
             Code::Busy,
@@ -775,7 +887,98 @@ where
         )
         .into_iii());
     };
-    started.await;
+    if let Some(answered) = &req.answers {
+        let Some(asking) = session
+            .task()
+            .filter(|t| t.brief.run == *answered && t.answerable())
+        else {
+            return Err(invalid(
+                "that run no longer waits for an answer: start it again with all its inputs",
+            ));
+        };
+        let mut inputs = asking.inputs;
+        inputs.append(&mut req.inputs);
+        req.inputs = inputs;
+    }
+    let mut task = Task {
+        brief: RunBrief {
+            run: format!("{}-{:x}", session.id, now_ms()),
+            app: req
+                .app_name
+                .clone()
+                .unwrap_or_else(|| format!("pid {}", req.app_pid.unwrap_or_default())),
+            stage: Stage::Running,
+            conversation: who,
+            started_ms: now_ms(),
+            ended_ms: None,
+        },
+        goal: req.goal.clone(),
+        app_name: req.app_name.clone(),
+        app_pid: req.app_pid,
+        inputs: req.inputs.clone(),
+        status: None,
+        reason: None,
+        asks: None,
+        asked: None,
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    session.set_task(Some(task.clone()));
+    started(&task.brief.run).await;
+    let out = drive(session, layer, &query, &req, judge, &task).await;
+
+    task.brief.ended_ms = Some(now_ms());
+    task.brief.stage = Stage::Ended;
+    match &out {
+        Ok(out) => {
+            task.status = Some(out.status);
+            task.reason = out.reason.clone();
+            task.asks = out
+                .needs_text
+                .as_ref()
+                .map(|ask| ask.field.clone().unwrap_or_else(|| "a field".to_string()));
+        }
+        Err(e) => {
+            task.status = Some(RunStatus::Interrupted);
+            task.reason = Some(e.to_string());
+        }
+    }
+    // A conversation answers its own run; a person's waits for them.
+    if task.status == Some(RunStatus::NeedsText) && task.brief.conversation.is_none() {
+        task.brief.stage = Stage::Asking;
+        task.asked = Some(Instant::now());
+        session.forget_answer_later(&task.brief.run);
+    } else {
+        task.inputs.clear();
+    }
+    // The computer may have been stopped meanwhile: its run went with it.
+    if session
+        .task()
+        .is_some_and(|t| t.brief.run == task.brief.run)
+    {
+        session.set_task(Some(task));
+    }
+    out
+}
+
+/// The loop: read, ask the judge, check the chosen element still reads as the
+/// judge saw it, act once (never retried), read until the app shows a change.
+async fn drive<F, Fut>(
+    session: &Arc<Session>,
+    layer: &SemanticSession,
+    query: &Query,
+    req: &RunInput,
+    judge: F,
+    task: &Task,
+) -> Result<RunOutput, Error>
+where
+    F: Fn(Evaluation, u64) -> Fut,
+    Fut: Future<Output = Result<(BTreeMap<String, Value>, u64), JudgeError>>,
+{
+    let run = &task.brief.run;
+    // The first step's "before", which nobody else may have taken.
+    if session.journal().sees() && session.driver().coordinates().is_none() {
+        session.look(now_ms()).await;
+    }
     let started = Instant::now();
     let budget = req
         .timeout_ms
@@ -789,13 +992,14 @@ where
     // Semantic acts never move the counter: if it moves, someone else's
     // input reached this desktop.
     let quiet = layer.invalidations();
-    let mut snap = read(session, layer, &query)
+    let mut snap = read(session, layer, query)
         .await
         .map_err(SemanticError::into_iii)?;
     // A dialog already open is someone else's (a print being sent, a save in
     // progress): the run acts only in dialogs its own actions opened.
     if let Some(dialog) = snap.rows.iter().rev().find(|r| modal(&r.el)) {
         return Ok(RunOutput {
+            run: run.clone(),
             status: RunStatus::Blocked,
             reason: Some(format!(
                 "a dialog was already open ({}); close or finish it first: computer::run acts \
@@ -815,6 +1019,9 @@ where
     // DONE on a tree that has since changed is asked again instead.
     let mut done_rechecked = false;
     let (status, reason, needs_text) = loop {
+        if let Some(end) = called_off(session, &task.stop) {
+            break end;
+        }
         // Re-asking after a stale choice costs a request, never an action.
         if steps.len() >= max_steps || judge_requests as usize >= 2 * max_steps {
             break (RunStatus::MaxSteps, None, None);
@@ -859,7 +1066,7 @@ where
             Action::Done => {
                 if !done_rechecked {
                     done_rechecked = true;
-                    match read(session, layer, &query).await {
+                    match read(session, layer, query).await {
                         Ok(fresh) => {
                             let moved = !same_tree(&fresh.rows, &snap.rows);
                             snap = fresh;
@@ -885,7 +1092,7 @@ where
             }
             Action::Wait => {
                 let until = (Instant::now() + SETTLE).min(deadline);
-                match settle(session, layer, &query, &snap, until).await {
+                match settle(session, layer, query, &snap, until).await {
                     Ok((next, changed)) => {
                         steps.push(RunStep {
                             operation: "WAIT".into(),
@@ -911,6 +1118,7 @@ where
                     let ask = NeedsText {
                         r#ref: row.r#ref.clone(),
                         label: row.text.clone(),
+                        field: Target::of(&row.el, None).name,
                         input_keys: req.inputs.keys().cloned().collect(),
                     };
                     break (RunStatus::NeedsText, None, Some(ask));
@@ -933,7 +1141,7 @@ where
         // The app may have moved while the judge thought: act only on the
         // same element, still offered with the same verb (a dialog that
         // opened meanwhile takes it out of the offer).
-        let fresh = match read(session, layer, &query).await {
+        let fresh = match read(session, layer, query).await {
             Ok(fresh) => fresh,
             Err(e) => break interrupted(e.message),
         };
@@ -947,11 +1155,27 @@ where
         if layer.invalidations() != quiet {
             break interrupted(OUTSIDE_INPUT);
         }
-        let acted = {
-            let _guard = session.act_lock.lock().await;
-            session.touch();
-            layer.act(snap.rows[j].r#ref.clone(), verb, text).await
+        let told = Act {
+            function: super::RUN_ID.to_string(),
+            action: verb.as_str().to_string(),
+            characters: text.as_ref().map(|t| t.chars().count()),
+            target: Some(Target::of(&snap.rows[j].el, text.as_deref())),
+            run: Some(run.clone()),
+            app: Some(task.brief.app.clone()),
+            conversation: task.brief.conversation.clone(),
+            ..Act::default()
         };
+        let (acted, noted) = {
+            let _guard = session.act_lock.lock().await;
+            if let Some(end) = called_off(session, &task.stop) {
+                break end;
+            }
+            session.touch();
+            let noted = session.journal().starts(session, told);
+            let r = snap.rows[j].r#ref.clone();
+            (layer.act(r, verb, text).await, noted)
+        };
+        let ended = |ok, changed| session.journal().ended(session, noted, ok, changed);
         let mut step = RunStep {
             operation: decision.operation.clone(),
             target: Some(target),
@@ -964,7 +1188,7 @@ where
             Ok(_) => {}
             // Nothing was dispatched: read again and ask again.
             Err(e) if matches!(e.code, Code::StaleRef | Code::Busy) => {
-                match read(session, layer, &query).await {
+                match read(session, layer, query).await {
                     Ok(fresh) => snap = fresh,
                     Err(e) => break interrupted(e.message),
                 }
@@ -974,6 +1198,7 @@ where
             Err(e) if matches!(e.code, Code::NotSupported | Code::InvalidInput) => {
                 step.error = Some(format!("{}: {}", e.code.as_str(), e.message));
                 steps.push(step);
+                ended(false, None);
                 if stalled(&steps) {
                     break (RunStatus::Stalled, None, None);
                 }
@@ -982,18 +1207,21 @@ where
             Err(e) => {
                 step.error = Some(format!("{}: {}", e.code.as_str(), e.message));
                 steps.push(step);
+                ended(false, None);
                 break interrupted(e.message);
             }
         }
         let until = (Instant::now() + SETTLE).min(deadline);
-        match settle(session, layer, &query, &snap, until).await {
+        match settle(session, layer, query, &snap, until).await {
             Ok((next, changed)) => {
                 step.changed = changed;
                 steps.push(step);
+                ended(true, Some(changed));
                 snap = next;
             }
             Err(e) => {
                 steps.push(step);
+                ended(true, None);
                 break interrupted(e.message);
             }
         }
@@ -1006,6 +1234,7 @@ where
     };
     session.touch();
     Ok(RunOutput {
+        run: run.clone(),
         status,
         reason,
         steps,
@@ -1940,7 +2169,8 @@ mod tests {
             &s,
             req(json!({"session_id":"c1","goal":"saved"})),
             blocked,
-            async {
+            None,
+            |_| async {
                 announced_runs.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -1952,7 +2182,8 @@ mod tests {
                 &s,
                 req(json!({"session_id":"c1","app_name":"App","goal":"saved"})),
                 blocked,
-                async {
+                None,
+                |_| async {
                     announced_runs.fetch_add(1, Ordering::SeqCst);
                 },
             )
@@ -1965,7 +2196,8 @@ mod tests {
             &s,
             req(json!({"session_id":"c1","app_name":"App","goal":"saved"})),
             |_, _| async { Err(JudgeError::Unavailable("not registered".into())) },
-            async {
+            None,
+            |_| async {
                 announced_runs.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -1973,6 +2205,120 @@ mod tests {
         .unwrap();
         assert_eq!(out.status, RunStatus::JudgeUnavailable);
         assert_eq!(announced_runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_persons_run_waits_for_its_answer_and_goes_on_with_its_inputs() {
+        use crate::config::WorkerConfig;
+        use crate::test_support::{as_conversation, session_kept};
+        let t = FakeTree::new("App", 1);
+        let w = t.add(0, Role::Window, "W");
+        t.add(w, Role::TextField, "Nome");
+        t.add(w, Role::TextField, "Shelf");
+        let t = Arc::new(t);
+        let layer = SemanticSession::new(t.factory());
+        let (s, _, told) = session_kept(WorkerConfig::default(), None, Some(layer));
+        let fill = |field: &'static str| {
+            move |e: Evaluation, _: u64| {
+                let answers = reply(&e, TYPE_TEXT, Some(field), 0.0);
+                async move { Ok((answers, 1)) }
+            }
+        };
+        let run = |more: Value| {
+            let mut run = json!({
+                "session_id": "c1", "app_name": "App", "goal": "counted", "max_steps": 1
+            });
+            run.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            req(run)
+        };
+        let first = json!({ "inputs": { "nome": "Ana Torres" } });
+
+        // A conversation answers its own run: nothing waits.
+        let out = as_conversation("s-1", async {
+            let who = Conversation::calling();
+            announced(&s, run(first.clone()), fill("Shelf"), who, |_| {
+                std::future::ready(())
+            })
+            .await
+        });
+        assert_eq!(out.await.unwrap().status, RunStatus::NeedsText);
+        let report = status(&s).run.unwrap();
+        assert_eq!(
+            (report.brief.stage, report.answerable),
+            (Stage::Ended, false)
+        );
+        assert!(s.task().unwrap().inputs.is_empty());
+
+        let asked = handle(&s, run(first), fill("Shelf")).await.unwrap();
+        assert_eq!(asked.needs_text.unwrap().field.as_deref(), Some("Shelf"));
+        let report = status(&s).run.unwrap();
+        assert_eq!(report.brief.run, asked.run);
+        assert_eq!(
+            (report.brief.stage, report.answerable),
+            (Stage::Asking, true)
+        );
+        assert_eq!(report.asks.as_deref(), Some("Shelf"));
+        assert_eq!(report.input_keys, ["nome"]);
+        let said = serde_json::to_string(&status(&s)).unwrap();
+        assert!(!said.contains("Ana Torres"), "{said}");
+
+        // The answer goes with what it already had.
+        let more = json!({ "answers": asked.run, "inputs": { "Shelf": "C-14" } });
+        let out = handle(&s, run(more), fill("Nome")).await.unwrap();
+        assert_eq!(out.status, RunStatus::MaxSteps);
+        assert_ne!(out.run, asked.run);
+        assert_eq!(t.actions(), ["set_value=Ana Torres:Nome"]);
+        assert!(s.task().unwrap().inputs.is_empty());
+        let late = json!({ "answers": asked.run, "inputs": { "Shelf": "C-14" } });
+        let refused = handle(&s, run(late), fill("Nome")).await.unwrap_err();
+        assert_eq!(code(refused), "invalid_input");
+
+        // Its step is in the journal, by the field's name and a count.
+        let (acts, _, _) = s.journal().list(&crate::journal::Query {
+            limit: 9,
+            ..Default::default()
+        });
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].run.as_deref(), Some(out.run.as_str()));
+        assert_eq!(acts[0].app.as_deref(), Some("App"));
+        assert_eq!(
+            acts[0].target.as_ref().unwrap().name.as_deref(),
+            Some("Nome")
+        );
+        assert_eq!(acts[0].characters, Some(10));
+        let told = serde_json::to_string(&*told.0.lock().unwrap()).unwrap();
+        assert!(!told.contains("Ana Torres") && !told.contains("C-14"));
+    }
+
+    #[tokio::test]
+    async fn a_run_ends_when_a_person_says_so_or_takes_the_wheel() {
+        let (s, t) = form();
+        let go = || req(json!({"session_id":"c1","app_name":"App","goal":"saved"}));
+        let stopping = s.clone();
+        let out = handle(&s, go(), |e, _| {
+            assert!(stopping.end_task());
+            let answers = reply(&e, CLICK, Some("Salvar"), 0.0);
+            async move { Ok((answers, 1)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(out.status, RunStatus::Interrupted);
+        assert_eq!(out.reason.as_deref(), Some("somebody ended the run"));
+        assert!(!s.end_task(), "nothing runs");
+
+        let holding = s.clone();
+        let out = handle(&s, go(), |e, _| {
+            holding.hold(30, None);
+            let answers = reply(&e, CLICK, Some("Salvar"), 0.0);
+            async move { Ok((answers, 1)) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(out.status, RunStatus::Interrupted);
+        assert!(out.reason.unwrap().contains("took the wheel"));
+        assert!(t.actions().is_empty(), "neither acted");
     }
 
     #[tokio::test]

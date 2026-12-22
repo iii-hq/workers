@@ -6,6 +6,7 @@ pub mod act;
 pub mod displays;
 pub mod find;
 pub mod frame;
+pub mod journal;
 pub mod observe;
 pub mod run;
 pub mod screenshot;
@@ -16,7 +17,10 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
-use crate::session::{Session, Sessions};
+use crate::config::SharedConfig;
+use crate::journal::Conversation;
+use crate::presence::{DEFAULT_LEASE_MS, LEASE_MS};
+use crate::session::{Session, Sessions, now_ms};
 
 pub const SESSIONS_START_ID: &str = "computer::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Start a computer-use session and return its session_id. Pass `image` to boot a fresh desktop \
@@ -29,6 +33,13 @@ pub const SESSIONS_LIST_DESC: &str =
 pub const SESSIONS_STOP_ID: &str = "computer::sessions::stop";
 pub const SESSIONS_STOP_DESC: &str = "Stop a computer session and close its driver connection. Idempotent: stopping an unknown \
      or already-stopped session succeeds with was_running=false.";
+pub const SESSIONS_HOLD_ID: &str = "computer::sessions::hold";
+pub const SESSIONS_HOLD_DESC: &str = "Take the wheel of a computer for a while (at most 60 s; ask again to keep it): until it is \
+     given back, what a conversation asks of that computer is refused, and nothing a person does \
+     is. seconds: 0 gives it back. For people, not agents.";
+pub const SESSIONS_RENAME_ID: &str = "computer::sessions::rename";
+pub const SESSIONS_RENAME_DESC: &str =
+    "Give a computer session the name people see, or take it away with an empty one.";
 pub const DISPLAYS_ID: &str = "computer::displays";
 pub const DISPLAYS_DESC: &str = "List the local displays (index, name, primary, size). Pass the chosen index as `monitor` \
      to computer::sessions::start to drive that display; omit it to use the display under the \
@@ -50,7 +61,9 @@ pub const ACT_DESC: &str = "Drive the desktop. By coordinates (pixels of the lat
      double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or \
      computer::find (native sessions): invoke, set_value (with text), toggle, select — no \
      mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. \
-     A coordinate action invalidates refs. Cannot be observed: what is typed can be a password.";
+     A coordinate action invalidates refs. Refused with `busy` while a person has the wheel \
+     (`hold` in computer::sessions::list). Cannot be observed: what is typed can be a password; \
+     observe computer::on-acted instead.";
 pub const RUN_ID: &str = "computer::run";
 pub const RUN_DESC: &str = "Drive one app toward a goal in one call, with the judge worker choosing each step by element \
      (invoke, set_value, toggle or select by ref; no mouse, keyboard, scrolling or menus). Needs a \
@@ -60,17 +73,38 @@ pub const RUN_DESC: &str = "Drive one app toward a goal in one call, with the ju
      Approving a run approves every action it takes: not for destructive actions. Without a \
      judge worker it returns judge_unavailable; drive with computer::find + computer::act. \
      Cannot be observed: `inputs` can carry passwords.";
+pub const RUN_STATUS_ID: &str = "computer::run::status";
+pub const RUN_STATUS_DESC: &str = "The last computer::run of a session: its goal, whether it runs, asks for a text or ended, \
+     and how. Its steps are the acts of computer::journal::list with that `run`. Read-only. \
+     Cannot be observed: a goal can say what is private.";
+pub const RUN_STOP_ID: &str = "computer::run::stop";
+pub const RUN_STOP_DESC: &str = "End the computer::run of a session before its next step, or stop waiting for the text it \
+     asked for. What it did stays done. For people, not agents.";
 pub const SCREENCAST_START_ID: &str = "computer::screencast::start";
-pub const SCREENCAST_START_DESC: &str = "Internal: join the live desktop capture for a console viewer (the page or a corner \
-     preview); the first viewer starts it. Each new frame is a call of computer::on-frame-changed \
-     and is read with computer::frame. Console-UI plumbing; agents use computer::screenshot. Not an \
-     agent function.";
+pub const SCREENCAST_START_DESC: &str = "Internal: join the live desktop capture for a viewer (a console page or the iii app); the \
+     first viewer starts it. With a viewer_id the viewer holds a lease it renews by calling \
+     again. Each new frame is a call of computer::on-frame-changed, read with computer::frame, \
+     and of computer::on-frame-event with the picture inside. UI plumbing; agents use \
+     computer::screenshot. Not an agent function.";
 pub const SCREENCAST_STOP_ID: &str = "computer::screencast::stop";
 pub const SCREENCAST_STOP_DESC: &str = "Internal: leave the live frame capture; the last viewer out stops it and clears the stored \
      frame, and a capture nobody follows stops by itself. Idempotent. Not an agent function.";
 pub const FRAME_ID: &str = "computer::frame";
 pub const FRAME_DESC: &str = "Internal: newest screencast frame, or nothing when since_frame is still current. No capture \
      round-trip; read it on each computer::on-frame-changed notification. Not an agent function.";
+
+pub const JOURNAL_LIST_ID: &str = "computer::journal::list";
+pub const JOURNAL_LIST_DESC: &str = "What was done on the computers, the newest first: the action, where, for which conversation, \
+     whether the screen changed, and the ids of the pictures before and after it \
+     (computer::journal::picture). Of what was typed, only how many characters. Read-only.";
+pub const JOURNAL_PICTURE_ID: &str = "computer::journal::picture";
+pub const JOURNAL_PICTURE_DESC: &str = "A part of a kept picture of a computer's screen, before or after an act: { data (base64), \
+     size, mime }. `not_found` once it is no longer kept. Read-only. For the UI: agents use \
+     computer::screenshot.";
+pub const JOURNAL_KEEP_ID: &str = "computer::journal::keep";
+pub const JOURNAL_KEEP_DESC: &str = "Say what the journal keeps: picture_days on the disk of the worker's machine (0 deletes \
+     those there and keeps pictures in memory only), and enabled (false forgets everything). \
+     Changes the worker's configuration. For people, not agents.";
 
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
@@ -103,6 +137,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<sessions::StartInput, sessions::StartOutput>(SESSIONS_START_ID, SESSIONS_START_DESC),
         spec::<sessions::ListInput, sessions::ListOutput>(SESSIONS_LIST_ID, SESSIONS_LIST_DESC),
         spec::<sessions::StopInput, sessions::StopOutput>(SESSIONS_STOP_ID, SESSIONS_STOP_DESC),
+        spec::<sessions::HoldInput, sessions::HoldOutput>(SESSIONS_HOLD_ID, SESSIONS_HOLD_DESC),
+        spec::<sessions::RenameInput, sessions::RenameOutput>(
+            SESSIONS_RENAME_ID,
+            SESSIONS_RENAME_DESC,
+        ),
         spec::<displays::DisplaysInput, displays::DisplaysOutput>(DISPLAYS_ID, DISPLAYS_DESC),
         spec::<screenshot::ScreenshotInput, screenshot::ScreenshotOutput>(
             SCREENSHOT_ID,
@@ -112,6 +151,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<find::FindInput, find::FindOutput>(FIND_ID, FIND_DESC),
         spec::<act::ActInput, act::ActOutput>(ACT_ID, ACT_DESC),
         spec::<run::RunInput, run::RunOutput>(RUN_ID, RUN_DESC),
+        spec::<run::RunStatusInput, run::RunStatusOutput>(RUN_STATUS_ID, RUN_STATUS_DESC),
+        spec::<run::RunStatusInput, run::RunStopOutput>(RUN_STOP_ID, RUN_STOP_DESC),
         spec::<frame::ScreencastStartInput, frame::AckOutput>(
             SCREENCAST_START_ID,
             SCREENCAST_START_DESC,
@@ -121,22 +162,33 @@ pub fn catalog() -> Vec<FunctionSpec> {
             SCREENCAST_STOP_DESC,
         ),
         spec::<frame::FrameInput, frame::FrameOutput>(FRAME_ID, FRAME_DESC),
+        spec::<journal::ListInput, journal::ListOutput>(JOURNAL_LIST_ID, JOURNAL_LIST_DESC),
+        spec::<journal::PictureInput, journal::PictureOutput>(
+            JOURNAL_PICTURE_ID,
+            JOURNAL_PICTURE_DESC,
+        ),
+        spec::<journal::KeepInput, crate::journal::Keeps>(JOURNAL_KEEP_ID, JOURNAL_KEEP_DESC),
     ]
 }
 
-pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+pub fn register_all(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &SharedConfig) {
     register_sessions_start(iii, sessions);
     register_sessions_list(iii, sessions);
     register_sessions_stop(iii, sessions);
+    register_sessions_hold(iii, sessions);
+    register_sessions_rename(iii, sessions);
     register_displays(iii);
     register_screenshot(iii, sessions);
     register_observe(iii, sessions);
     register_find(iii, sessions);
     register_act(iii, sessions);
     register_run(iii, sessions);
+    register_run_status(iii, sessions);
+    register_run_stop(iii, sessions);
     register_screencast_start(iii, sessions);
     register_screencast_stop(iii, sessions);
     register_frame(iii, sessions);
+    register_journal(iii, sessions, config);
 }
 
 // ---------------------------------------------------------------------------
@@ -169,8 +221,9 @@ pub(crate) fn require_coordinates(session: &Session) -> Result<(), Error> {
 /// Capture the desktop, refusing anything that is not a real image. An
 /// undetectable encoding would otherwise reach the model inside an image
 /// content block, where it renders as nothing with no explanation.
-async fn capture(session: &Arc<Session>) -> Result<crate::driver::Shot, Error> {
+async fn capture(session: &Arc<Session>) -> Result<Arc<crate::driver::Shot>, Error> {
     require_coordinates(session)?;
+    let at = now_ms();
     let shot = session
         .driver()
         .screenshot()
@@ -184,6 +237,9 @@ async fn capture(session: &Arc<Session>) -> Result<crate::driver::Shot, Error> {
             shot.byte_len()
         )));
     }
+    // The screen as its caller knew it: the journal's "before" of what comes.
+    let shot = Arc::new(shot);
+    session.saw(shot.clone(), at);
     Ok(shot)
 }
 
@@ -276,6 +332,10 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         screen: s.screen,
                         created_ms: s.created_ms,
                         last_used_ms: s.last_used_ms(),
+                        name: s.name(),
+                        computer: s.computer(),
+                        hold: s.held(),
+                        run: s.task().map(|task| task.brief),
                         screencast_active: s.screencast_active(),
                         semantic: sessions::Support::semantic(s, bus.as_ref()),
                         coordinates: sessions::Support::coordinates(s),
@@ -306,6 +366,35 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+fn register_sessions_hold(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        SESSIONS_HOLD_ID,
+        RegisterFunction::new_async(move |req: sessions::HoldInput| {
+            let sessions = sessions.clone();
+            async move { sessions::hold(&get_session(&sessions, &req.session_id).await?, req) }
+        })
+        .description(SESSIONS_HOLD_DESC),
+    );
+}
+
+fn register_sessions_rename(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        SESSIONS_RENAME_ID,
+        RegisterFunction::new_async(move |req: sessions::RenameInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                let name = sessions::name(&req.name)?;
+                sessions.rename(&session, name.clone()).await;
+                Ok::<_, Error>(sessions::RenameOutput { ok: true, name })
+            }
+        })
+        .description(SESSIONS_RENAME_DESC),
+    );
+}
+
 fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sessions = sessions.clone();
     iii.register_function(
@@ -329,7 +418,7 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         session_id: session.id.clone(),
                         width: session.screen.width,
                         height: session.screen.height,
-                        mime: shot.mime,
+                        mime: shot.mime.clone(),
                     },
                 })
             }
@@ -401,16 +490,34 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 // This worker's judge, else the caller session's: read here in
                 // the handler's context and sent on every judge call of the run.
                 let provider = crate::judge::run_provider(&session.config().judge_provider);
-                let judge = |evaluation, timeout_ms| {
+                let judge = move |evaluation, timeout_ms| {
                     let (bus, provider) = (bus.clone(), provider.clone());
                     async move {
                         crate::judge::evaluate(&bus, evaluation, timeout_ms, provider.as_deref())
                             .await
                     }
                 };
-                // The live preview hears of a run only once it holds the session.
-                let started = sessions.activity(&session.id, RUN_ID);
-                run::announced(&session, req, judge, started).await
+                let who = Conversation::calling();
+                let background = req.background;
+                // The live preview hears of a run only once it holds the
+                // session; so does a caller that does not wait for its end.
+                let (tell, began) = tokio::sync::oneshot::channel();
+                let run = async move {
+                    let started = |run: &str| {
+                        let _ = tell.send(run.to_string());
+                        sessions.activity(&session.id, RUN_ID)
+                    };
+                    run::announced(&session, req, judge, who, started).await
+                };
+                if !background {
+                    return run.await;
+                }
+                let run = tokio::spawn(run);
+                match began.await {
+                    Ok(id) => Ok(run::RunOutput::running(id)),
+                    // Refused before it began.
+                    Err(_) => run.await.map_err(|e| Error::Handler(e.to_string()))?,
+                }
             }
         })
         .description(RUN_DESC)
@@ -420,13 +527,47 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
+fn register_run_status(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        RUN_STATUS_ID,
+        RegisterFunction::new_async(move |req: run::RunStatusInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                Ok::<_, Error>(run::status(&session))
+            }
+        })
+        .description(RUN_STATUS_DESC)
+        .observable(false),
+    );
+}
+
+fn register_run_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
+    let sessions = sessions.clone();
+    iii.register_function(
+        RUN_STOP_ID,
+        RegisterFunction::new_async(move |req: run::RunStatusInput| {
+            let sessions = sessions.clone();
+            async move {
+                let session = get_session(&sessions, &req.session_id).await?;
+                Ok::<_, Error>(run::RunStopOutput {
+                    ok: true,
+                    was_running: session.end_task(),
+                })
+            }
+        })
+        .description(RUN_STOP_DESC),
+    );
+}
+
 fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sessions = sessions.clone();
     iii.register_function(
         SCREENCAST_START_ID,
         RegisterFunction::new_async(move |req: frame::ScreencastStartInput| {
             let sessions = sessions.clone();
-            async move { start_screencast(&get_session(&sessions, &req.session_id).await?).await }
+            async move { start_screencast(&get_session(&sessions, &req.session_id).await?, req).await }
         })
         .description(SCREENCAST_START_DESC)
         .metadata(serde_json::json!({ "internal": true })),
@@ -434,9 +575,17 @@ fn register_screencast_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 }
 
 /// A screencast is a stream of screenshots: refused where they are.
-async fn start_screencast(session: &Arc<Session>) -> Result<frame::AckOutput, Error> {
+async fn start_screencast(
+    session: &Arc<Session>,
+    req: frame::ScreencastStartInput,
+) -> Result<frame::AckOutput, Error> {
     require_coordinates(session)?;
-    session.acquire_screencast().await;
+    let for_ms = req
+        .lease_ms
+        .unwrap_or(DEFAULT_LEASE_MS)
+        .clamp(*LEASE_MS.start(), *LEASE_MS.end());
+    let lease = frame::viewer(req.viewer_id).map(|id| (id, for_ms));
+    session.acquire_screencast(lease).await;
     Ok(frame::AckOutput { ok: true })
 }
 
@@ -448,7 +597,8 @@ fn register_screencast_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sessions = sessions.clone();
             async move {
                 if let Some(session) = sessions.get(&req.session_id).await {
-                    session.release_screencast().await;
+                    let viewer = frame::viewer(req.viewer_id);
+                    session.release_screencast(viewer.as_deref()).await;
                 }
                 Ok::<_, Error>(frame::AckOutput { ok: true })
             }
@@ -471,6 +621,35 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         })
         .description(FRAME_DESC)
         .metadata(serde_json::json!({ "internal": true })),
+    );
+}
+
+fn register_journal(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &SharedConfig) {
+    let kept = sessions.journal().clone();
+    iii.register_function(
+        JOURNAL_LIST_ID,
+        RegisterFunction::new(move |req: journal::ListInput| {
+            Ok::<_, Error>(journal::list(&kept, req))
+        })
+        .description(JOURNAL_LIST_DESC),
+    );
+    let kept = sessions.journal().clone();
+    iii.register_function(
+        JOURNAL_PICTURE_ID,
+        RegisterFunction::new(move |req: journal::PictureInput| journal::picture(&kept, req))
+            .description(JOURNAL_PICTURE_DESC)
+            // A picture of somebody's screen goes to whoever asks, and to
+            // nobody else.
+            .observable(false),
+    );
+    let (bus, config, kept) = (iii.clone(), config.clone(), sessions.journal().clone());
+    iii.register_function(
+        JOURNAL_KEEP_ID,
+        RegisterFunction::new_async(move |req: journal::KeepInput| {
+            let (bus, config, kept) = (bus.clone(), config.clone(), kept.clone());
+            async move { journal::keep(&bus, &config, &kept, req).await }
+        })
+        .description(JOURNAL_KEEP_DESC),
     );
 }
 
@@ -516,7 +695,12 @@ mod tests {
         let mut errors = vec![
             capture(&s).await.unwrap_err(),
             require_coordinates(&s).unwrap_err(),
-            start_screencast(&s).await.unwrap_err(),
+            start_screencast(
+                &s,
+                serde_json::from_value(serde_json::json!({ "session_id": "c1" })).unwrap(),
+            )
+            .await
+            .unwrap_err(),
         ];
         assert!(!s.screencast_active(), "a refused screencast never starts");
         // The defaults capture: still refused, never silently tree-only.

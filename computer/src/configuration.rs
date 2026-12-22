@@ -4,6 +4,7 @@
 //! entry re-fetches and applies the change. Timeouts and the screencast rate hot-reload; `default_endpoint`
 //! and `os` apply to sessions started after the change.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -11,6 +12,7 @@ use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::journal::Journal;
 
 pub const CONFIG_ID: &str = "computer";
 
@@ -59,6 +61,54 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
     }
 }
 
+/// Change some settings of the stored value and leave the rest as written
+/// (`${VAR}` templates included). The configuration worker validates the
+/// whole and tells every worker that follows this entry.
+pub async fn change(
+    iii: &IIIClient,
+    changes: serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    let stored = match call_configuration_with_retry(
+        iii,
+        "configuration::get",
+        json!({ "id": config_id(), "raw": true }),
+    )
+    .await
+    {
+        Ok(resp) => resp.get("value").cloned().unwrap_or(Value::Null),
+        Err(e) if is_not_found(&e) => Value::Null,
+        Err(e) => return Err(e),
+    };
+    let value = changed(stored, changes)?;
+    // One attempt: a refused value must surface at once.
+    iii.call(
+        CallRequest {
+            function_id: "configuration::set".to_string(),
+            payload: json!({ "id": config_id(), "value": value }),
+            action: None,
+            timeout_ms: Some(CONFIG_TIMEOUT_MS),
+        }
+        .namespace("default"),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// `stored` with `changes`, flat or under a `computer` wrapper as it was.
+fn changed(stored: Value, changes: serde_json::Map<String, Value>) -> Result<Value, String> {
+    let mut value = if stored.is_null() { json!({}) } else { stored };
+    let settings = match value.get("computer") {
+        Some(Value::Object(_)) => &mut value["computer"],
+        _ => &mut value,
+    };
+    settings
+        .as_object_mut()
+        .ok_or("the stored configuration is not an object")?
+        .extend(changes);
+    Ok(value)
+}
+
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
     initialization::ensure_with(payload, |function, payload| {
@@ -93,16 +143,17 @@ struct OnConfigChangeResponse {
 /// `computer::on-config-change` observes `configuration::on-updated`,
 /// filtered on this entry's `configuration:updated` events. The observer
 /// stays pending while the configuration worker is absent.
-pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
+pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig, journal: Arc<Journal>) {
     let cfg = config.clone();
     let engine = iii.clone();
     iii.register_function(
         CONFIG_FN_ID,
         RegisterFunction::new_async(move |_req: OnConfigChangeRequest| {
             let cfg = cfg.clone();
-            let engine = engine.clone();
+            let (engine, journal) = (engine.clone(), journal.clone());
             async move {
                 on_config_change(&engine, &cfg).await;
+                journal.apply();
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })

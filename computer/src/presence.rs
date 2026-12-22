@@ -1,0 +1,131 @@
+//! Who is at a computer besides the call being served: the viewers of its
+//! live screen, the person at the wheel, and the run that drives it. Plain
+//! state; [`crate::session::Session`] holds it and tells who follows.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::journal::Conversation;
+
+/// How long a viewer's lease may last, and how long it does when it says
+/// nothing (ms).
+pub const LEASE_MS: std::ops::RangeInclusive<u64> = 5_000..=120_000;
+pub const DEFAULT_LEASE_MS: u64 = 20_000;
+/// How long one hold may last (seconds): whoever holds renews it, and one who
+/// went away lets go within a minute.
+pub const HOLD_SECONDS: std::ops::RangeInclusive<u64> = 1..=60;
+/// How long a run that stopped to ask keeps its inputs, in memory.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(30 * 60);
+
+/// The viewers of a session's live screen. One with an id holds a lease it
+/// renews; one without joins and leaves (a console page).
+#[derive(Default)]
+pub struct Viewers {
+    pub anonymous: usize,
+    leased: HashMap<String, Instant>,
+}
+
+impl Viewers {
+    pub fn none(&self) -> bool {
+        self.anonymous == 0 && self.leased.is_empty()
+    }
+
+    pub fn leased(&self) -> bool {
+        !self.leased.is_empty()
+    }
+
+    /// Join, or renew.
+    pub fn lease(&mut self, id: String, for_ms: u64) {
+        let ends = Instant::now() + Duration::from_millis(for_ms);
+        self.leased.insert(id, ends);
+    }
+
+    pub fn leave(&mut self, id: &str) -> bool {
+        self.leased.remove(id).is_some()
+    }
+
+    /// Drop the leases that ended; true when one did.
+    pub fn lapse(&mut self) -> bool {
+        let (now, before) = (Instant::now(), self.leased.len());
+        self.leased.retain(|_, ends| *ends > now);
+        self.leased.len() != before
+    }
+
+    pub fn clear(&mut self) {
+        self.anonymous = 0;
+        self.leased.clear();
+    }
+}
+
+/// A person at the wheel: until it ends, what a conversation asks of this
+/// computer is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Hold {
+    pub since_ms: i64,
+    pub until_ms: i64,
+    /// What the holder called itself, to tell its own hold from another's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+}
+
+/// Where a run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Running,
+    /// It stopped at a field no input was given for: somebody has to say.
+    Asking,
+    Ended,
+}
+
+/// A run as `computer::sessions::list` tells it: no goal, no inputs.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RunBrief {
+    /// The run's id (`run` of its acts).
+    pub run: String,
+    /// The app it drives.
+    pub app: String,
+    pub stage: Stage,
+    /// The conversation it works for. Absent when a person started it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Conversation>,
+    pub started_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+}
+
+/// The last run of a session, while it is remembered.
+#[derive(Clone)]
+pub struct Task {
+    pub brief: RunBrief,
+    pub goal: String,
+    pub app_name: Option<String>,
+    pub app_pid: Option<u32>,
+    /// What it may type. Kept only while it runs or asks, in memory.
+    pub inputs: std::collections::BTreeMap<String, String>,
+    /// How it ended (`done`, `blocked`, ...), and why.
+    pub status: Option<crate::functions::run::RunStatus>,
+    pub reason: Option<String>,
+    /// The field it asks for.
+    pub asks: Option<String>,
+    pub asked: Option<Instant>,
+    /// Somebody asked it to end.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Task {
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Its answer can still come: the inputs are there.
+    pub fn answerable(&self) -> bool {
+        self.brief.stage == Stage::Asking
+            && self.asked.is_some_and(|at| at.elapsed() < ANSWER_WITHIN)
+    }
+}

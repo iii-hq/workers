@@ -25,9 +25,14 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::config::SharedConfig;
-use crate::driver::{Driver, RemoteClient, Screen};
-use crate::events::{Emitter, EventKind, SessionStartedEvent, SessionStoppedEvent};
-use crate::frames::{FrameChange, FrameChangeKind, FrameNotifier};
+use crate::driver::{Driver, RemoteClient, Screen, Shot};
+use crate::events::{
+    Emitter, EventKind, SessionChangedEvent, SessionStartedEvent, SessionStoppedEvent, What,
+};
+use crate::frames::{FrameChange, FrameChangeKind, FrameEvent, FrameNotifier};
+use crate::journal::{Conversation, Journal, Seen};
+use crate::presence::{ANSWER_WITHIN, HOLD_SECONDS, Hold, Stage, Task, Viewers};
+use crate::semantic::{Code, SemanticError};
 
 /// State scope for persisted session records.
 const STATE_SCOPE: &str = "computer_sessions";
@@ -48,7 +53,7 @@ const ACT_SETTLE: Duration = Duration::from_millis(30);
 const ACT_SETTLE: Duration = Duration::from_millis(1);
 
 /// Identity of an encoded frame, to tell a repeated screen from a new one.
-fn digest(bytes: &[u8]) -> u64 {
+pub(crate) fn digest(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
@@ -170,7 +175,23 @@ struct SessionRecord {
     width: u32,
     height: u32,
     created_ms: i64,
+    /// The name somebody gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
+
+/// Wheel points not yet turned into notches (see [`Session::notches`]).
+#[derive(Default)]
+struct WheelRest {
+    x: f64,
+    y: f64,
+    at: i64,
+}
+
+/// Pages scroll about this much per wheel notch.
+const NOTCH_PX: f64 = 53.0;
+/// A finger that rested this long starts a new scroll (ms).
+const WHEEL_REST_MS: i64 = 1_500;
 
 pub struct Session {
     pub id: String,
@@ -187,7 +208,7 @@ pub struct Session {
     /// Console viewers of the live screen (the page and the corner previews,
     /// in any window): the pump runs while one remains. A mutex, not an
     /// atomic, so a leave and a join never interleave around start/stop.
-    screencast_viewers: Mutex<usize>,
+    screencast_viewers: Mutex<Viewers>,
     frame_seq: AtomicU64,
     /// The ONLY frame storage: the newest frame, replaced on every capture.
     latest_frame: StdMutex<Option<Arc<LatestFrame>>>,
@@ -197,6 +218,16 @@ pub struct Session {
     capture_soon: tokio::sync::Notify,
     config: SharedConfig,
     frames: Arc<FrameNotifier>,
+    journal: Arc<Journal>,
+    name: StdMutex<Option<String>>,
+    /// The newest picture anybody took of this screen, while the journal is on.
+    seen: StdMutex<Option<Seen>>,
+    /// Counts the acts that began; a look at the screen ends when it moves.
+    acts: tokio::sync::watch::Sender<u64>,
+    act_ended_ms: AtomicI64,
+    wheel: StdMutex<WheelRest>,
+    hold: StdMutex<Option<Hold>>,
+    task: StdMutex<Option<Task>>,
     /// Accessibility layer: native sessions only.
     pub semantic: Option<crate::semantic::SemanticSession>,
     /// Serializes coordinate and semantic actions on this desktop (one lock
@@ -220,6 +251,7 @@ impl Session {
         driver: Arc<dyn Driver>,
         config: SharedConfig,
         frames: Arc<FrameNotifier>,
+        journal: Arc<Journal>,
         act_lock: Arc<Mutex<()>>,
         semantic: Option<crate::semantic::SemanticSession>,
     ) -> Arc<Self> {
@@ -233,13 +265,21 @@ impl Session {
             last_used_ms: AtomicI64::new(now_ms()),
             driver,
             screencast_active: AtomicBool::new(false),
-            screencast_viewers: Mutex::new(0),
+            screencast_viewers: Mutex::default(),
             frame_seq: AtomicU64::new(0),
             latest_frame: StdMutex::new(None),
             screencast_task: Mutex::new(None),
             capture_soon: tokio::sync::Notify::new(),
             config,
             frames,
+            journal,
+            name: StdMutex::new(None),
+            seen: StdMutex::new(None),
+            acts: tokio::sync::watch::Sender::new(0),
+            act_ended_ms: AtomicI64::new(0),
+            wheel: StdMutex::default(),
+            hold: StdMutex::new(None),
+            task: StdMutex::new(None),
             semantic,
             act_lock,
             run_lock: Mutex::new(()),
@@ -291,7 +331,222 @@ impl Session {
             width: self.screen.width,
             height: self.screen.height,
             created_ms: self.created_ms,
+            name: self.name(),
         }
+    }
+
+    pub fn journal(&self) -> &Arc<Journal> {
+        &self.journal
+    }
+
+    /// Which computer this is, for good: `cN` alone can come back for another
+    /// one after a restart.
+    pub fn computer(&self) -> String {
+        format!("{}-{}", self.id, self.created_ms)
+    }
+
+    pub fn name(&self) -> Option<String> {
+        lock(&self.name).clone()
+    }
+
+    pub(crate) fn set_name(&self, name: Option<String>) {
+        *lock(&self.name) = name;
+    }
+
+    // ── what the screen shows ───────────────────────────────────────────
+
+    /// A picture of this screen whose capture began at `at`.
+    pub fn saw(&self, shot: Arc<Shot>, at: i64) {
+        let mut seen = lock(&self.seen);
+        if !self.journal.sees() {
+            *seen = None;
+            return;
+        }
+        if seen.as_ref().is_none_or(|old| old.at <= at) {
+            *seen = Some(Seen::new(shot, at));
+        }
+    }
+
+    /// The newest picture, when nothing was done on the screen since.
+    pub fn seen_since_act(&self) -> Option<Seen> {
+        let after = self.act_ended_ms.load(Ordering::SeqCst);
+        lock(&self.seen).clone().filter(|seen| seen.at > after)
+    }
+
+    /// A picture whose capture began after `after`: the live screen's while
+    /// it runs, else one taken now.
+    pub async fn look(&self, after: i64) -> Option<Seen> {
+        if !self.screencast_active() {
+            let at = now_ms();
+            match self.driver.screenshot().await {
+                Ok(shot) => self.saw(Arc::new(shot), at),
+                Err(e) => {
+                    tracing::debug!(session = %self.id, error = %e, "no picture after an act");
+                    return None;
+                }
+            }
+        }
+        lock(&self.seen).clone().filter(|seen| seen.at >= after)
+    }
+
+    pub fn act_begins(&self) {
+        self.acts.send_modify(|n| *n += 1);
+    }
+
+    pub fn act_ended(&self) {
+        self.act_ended_ms.store(now_ms(), Ordering::SeqCst);
+    }
+
+    pub fn next_act(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.acts.subscribe()
+    }
+
+    /// A wheel moved `(x, y)` points: the notches it makes, keeping the rest
+    /// for the next move. A slow drag scrolls like a fast one.
+    pub fn notches(&self, x: f64, y: f64) -> (i64, i64) {
+        let mut rest = lock(&self.wheel);
+        let now = now_ms();
+        if now - rest.at > WHEEL_REST_MS {
+            *rest = WheelRest::default();
+        }
+        rest.at = now;
+        let take = |rest: &mut f64, moved: f64| {
+            if *rest * moved < 0.0 {
+                *rest = 0.0;
+            }
+            *rest += moved;
+            let notches = (*rest / NOTCH_PX).trunc();
+            *rest -= notches * NOTCH_PX;
+            notches as i64
+        };
+        let rest = &mut *rest;
+        (take(&mut rest.x, x), take(&mut rest.y, y))
+    }
+
+    // ── the wheel ───────────────────────────────────────────────────────
+
+    /// Tell who follows this session that something about it changed.
+    fn changed(&self, what: What) {
+        let emitter = self.journal.emitter().clone();
+        let event = SessionChangedEvent {
+            session_id: self.id.clone(),
+            what,
+            timestamp: now_ms(),
+        };
+        tokio::spawn(async move { emitter.emit(EventKind::SessionChanged, &event).await });
+    }
+
+    /// The person at the wheel now.
+    pub fn held(&self) -> Option<Hold> {
+        lock(&self.hold).clone().filter(|h| h.until_ms > now_ms())
+    }
+
+    /// Take the wheel, or keep it, for `seconds`. It is given back by itself
+    /// when they end. The newest person to ask has it.
+    pub fn hold(self: &Arc<Self>, seconds: u64, holder: Option<String>) -> Hold {
+        let now = now_ms();
+        let seconds = seconds.clamp(*HOLD_SECONDS.start(), *HOLD_SECONDS.end());
+        let kept = self.held().filter(|h| h.holder == holder);
+        let hold = Hold {
+            since_ms: kept.as_ref().map_or(now, |h| h.since_ms),
+            until_ms: now + seconds as i64 * 1_000,
+            holder,
+        };
+        *lock(&self.hold) = Some(hold.clone());
+        self.touch();
+        if kept.is_none() {
+            self.changed(What::Hold);
+        }
+        let (session, until) = (self.clone(), hold.until_ms);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            let mut hold = lock(&session.hold);
+            if hold.as_ref().is_some_and(|h| h.until_ms == until) {
+                *hold = None;
+                drop(hold);
+                session.changed(What::Hold);
+            }
+        });
+        hold
+    }
+
+    /// Give the wheel back. A `holder` gives back its own hold only.
+    pub fn give_back(&self, holder: Option<&str>) {
+        let mut hold = lock(&self.hold);
+        let theirs = hold
+            .as_ref()
+            .is_some_and(|h| holder.is_none() || h.holder.as_deref() == holder);
+        if theirs {
+            *hold = None;
+            drop(hold);
+            self.changed(What::Hold);
+        }
+    }
+
+    /// Refuse what a conversation asks while a person has the wheel.
+    pub fn refuse_if_held(&self, who: Option<&Conversation>) -> Result<(), SemanticError> {
+        if who.is_none() || self.held().is_none() {
+            return Ok(());
+        }
+        Err(SemanticError::with_recovery(
+            Code::Busy,
+            "a person has the wheel of this computer",
+            "wait until `hold` is gone from computer::sessions::list, then read the screen again: \
+             they may have changed it",
+        ))
+    }
+
+    // ── the run ─────────────────────────────────────────────────────────
+
+    pub fn task(&self) -> Option<Task> {
+        lock(&self.task).clone()
+    }
+
+    /// Remember the run that begins, or what became of it.
+    pub fn set_task(&self, task: Option<Task>) {
+        *lock(&self.task) = task;
+        self.changed(What::Run);
+    }
+
+    /// End the run, or stop waiting for its answer. False when there was
+    /// neither.
+    pub fn end_task(&self) -> bool {
+        let mut task = lock(&self.task);
+        let Some(run) = task.as_mut() else {
+            return false;
+        };
+        match run.brief.stage {
+            Stage::Running => run.stop.store(true, Ordering::SeqCst),
+            Stage::Asking => {
+                run.brief.stage = Stage::Ended;
+                run.inputs.clear();
+                drop(task);
+                self.changed(What::Run);
+            }
+            Stage::Ended => return false,
+        }
+        true
+    }
+
+    /// Nobody waits for ever: a run that asks lets go of its inputs in time.
+    pub fn forget_answer_later(self: &Arc<Self>, run: &str) {
+        let (session, run) = (Arc::downgrade(self), run.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(ANSWER_WITHIN).await;
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            if session.task().is_some_and(|t| t.brief.run == run) {
+                session.end_task();
+            }
+        });
+    }
+
+    /// A run holds this session, or waits for an answer.
+    fn at_work(&self) -> bool {
+        lock(&self.task)
+            .as_ref()
+            .is_some_and(|t| t.brief.stage == Stage::Running || t.answerable())
     }
 
     /// Start (or confirm) the screencast pump. Idempotent: a second call while
@@ -308,23 +563,31 @@ impl Session {
         }
     }
 
-    /// A viewer joins the live screen (`computer::screencast::start`): the
-    /// pump starts with the first, and restarts if a capture error ended it.
-    pub async fn acquire_screencast(self: &Arc<Self>) {
+    /// A viewer joins the live screen (`computer::screencast::start`), or
+    /// renews its lease: the pump starts with the first, and restarts if a
+    /// capture error ended it.
+    pub async fn acquire_screencast(self: &Arc<Self>, lease: Option<(String, u64)>) {
         let mut viewers = self.screencast_viewers.lock().await;
-        *viewers += 1;
+        match lease {
+            Some((id, for_ms)) => viewers.lease(id, for_ms),
+            None => viewers.anonymous += 1,
+        }
         self.start_screencast().await;
     }
 
     /// A viewer leaves (`computer::screencast::stop`): the last one out stops
-    /// the pump and clears the frame. Never underflows.
-    pub async fn release_screencast(&self) {
+    /// the pump and clears the frame. One that was not there changes nothing.
+    pub async fn release_screencast(&self, viewer: Option<&str>) {
         let mut viewers = self.screencast_viewers.lock().await;
-        if *viewers == 0 {
-            return;
-        }
-        *viewers -= 1;
-        if *viewers == 0 {
+        let left = match viewer {
+            Some(id) => viewers.leave(id),
+            None if viewers.anonymous > 0 => {
+                viewers.anonymous -= 1;
+                true
+            }
+            None => false,
+        };
+        if left && viewers.none() {
             self.stop_screencast().await;
         }
     }
@@ -356,8 +619,22 @@ impl Session {
                 break;
             }
             // A window that closed never says stop, but the engine removes its
-            // frame observer: with nobody following for a while, stop.
-            if self.frames.watching(&self.id) {
+            // frame observer: with nobody following for a while, stop. A lease
+            // says for itself when its viewer is gone.
+            // Never wait here: a leaving viewer may hold the viewers while it
+            // awaits this very task.
+            let mut leased = false;
+            if let Ok(mut viewers) = self.screencast_viewers.try_lock() {
+                let lapsed = viewers.lapse();
+                leased = viewers.leased();
+                if lapsed && viewers.none() {
+                    tracing::info!(session = %self.id, "the last viewer's lease ended; stopping pump");
+                    self.screencast_active.store(false, Ordering::Relaxed);
+                    self.clear_frame();
+                    break;
+                }
+            }
+            if leased || self.frames.watching(&self.id) {
                 unwatched_since = None;
             } else if unwatched_since
                 .get_or_insert_with(std::time::Instant::now)
@@ -366,10 +643,8 @@ impl Session {
             {
                 tracing::info!(session = %self.id, "screencast unwatched; stopping pump");
                 self.screencast_active.store(false, Ordering::Relaxed);
-                // Never wait here: a leaving viewer may hold the count while
-                // it awaits this very task.
                 if let Ok(mut viewers) = self.screencast_viewers.try_lock() {
-                    *viewers = 0;
+                    viewers.clear();
                 }
                 self.clear_frame();
                 break;
@@ -390,8 +665,11 @@ impl Session {
                 break;
             }
             last_capture = Some(tokio::time::Instant::now());
+            let at = now_ms();
             match self.driver.screenshot().await {
                 Ok(shot) => {
+                    let shot = Arc::new(shot);
+                    self.saw(shot.clone(), at);
                     let digest = digest(&shot.bytes);
                     if self.latest_frame().is_some_and(|f| f.digest == digest) {
                         // The same screen as the stored frame: viewers
@@ -402,7 +680,7 @@ impl Session {
                     let bytes = shot.byte_len() as u64;
                     self.store_frame(Arc::new(LatestFrame {
                         data_b64: shot.to_base64(),
-                        mime: shot.mime,
+                        mime: shot.mime.clone(),
                         width: self.screen.width,
                         height: self.screen.height,
                         frame_seq: seq,
@@ -439,8 +717,18 @@ impl Session {
             bytes: Some(frame.bytes),
             timestamp: frame.timestamp,
         };
-        *self.latest_frame.lock().unwrap_or_else(|p| p.into_inner()) = Some(frame);
+        *lock(&self.latest_frame) = Some(frame.clone());
         self.frames.notify(&change);
+        self.frames.send(&self.id, || FrameEvent {
+            session_id: self.id.clone(),
+            epoch: self.epoch,
+            frame_seq: frame.frame_seq,
+            frame: frame.data_b64.clone(),
+            mime: frame.mime.clone(),
+            width: frame.width,
+            height: frame.height,
+            timestamp: frame.timestamp,
+        });
     }
 
     /// Drop the stored frame (frees its buffer) and, when there was one, tell
@@ -469,6 +757,11 @@ impl Session {
     /// Tear down: stop the screencast pump (clearing the stored frame), then
     /// close the driver. Idempotent.
     async fn shutdown(&self) {
+        // A run ends with its computer, and what it could type goes with it.
+        if let Some(task) = lock(&self.task).take() {
+            task.stop.store(true, Ordering::SeqCst);
+        }
+        *lock(&self.seen) = None;
         if let Some(semantic) = &self.semantic {
             semantic.close();
         }
@@ -477,6 +770,10 @@ impl Session {
             tracing::warn!(session = %self.id, error = %e, "driver close failed");
         }
     }
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// A session slot held while its driver connects. The connect can boot a
@@ -523,6 +820,7 @@ pub struct Sessions {
     config: SharedConfig,
     emitter: Arc<Emitter>,
     frames: Arc<FrameNotifier>,
+    journal: Arc<Journal>,
     iii: Arc<IIIClient>,
 }
 
@@ -531,6 +829,7 @@ impl Sessions {
         config: SharedConfig,
         emitter: Arc<Emitter>,
         frames: Arc<FrameNotifier>,
+        journal: Arc<Journal>,
         iii: Arc<IIIClient>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -540,6 +839,7 @@ impl Sessions {
             config,
             emitter,
             frames,
+            journal,
             iii,
         })
     }
@@ -627,6 +927,7 @@ impl Sessions {
             driver,
             self.config.clone(),
             self.frames.clone(),
+            self.journal.clone(),
             act_lock,
             semantic,
         );
@@ -699,6 +1000,18 @@ impl Sessions {
         }
     }
 
+    pub fn journal(&self) -> &Arc<Journal> {
+        &self.journal
+    }
+
+    /// Give a session a name, or take it away with `None`.
+    pub async fn rename(&self, session: &Session, name: Option<String>) {
+        session.set_name(name);
+        self.persist(session).await;
+        self.journal.renamed(session);
+        session.changed(What::Name);
+    }
+
     /// Tear down local resources for every session on worker shutdown. Keeps
     /// the persisted records so [`restore`](Self::restore) can reconnect on
     /// the next boot; does not emit stopped events (observers are gone).
@@ -721,11 +1034,12 @@ impl Sessions {
         let cutoff = now_ms() - idle_ms as i64;
         // A live screencast is somebody watching, so it counts as use: the
         // console viewport would otherwise have the desktop stopped under it
-        // for the crime of not clicking anything.
+        // for the crime of not clicking anything. So does a run, and one that
+        // waits for an answer.
         let stale: Vec<String> = {
             let map = self.map.lock().await;
             map.values()
-                .filter(|s| s.last_used_ms() < cutoff && !s.screencast_active())
+                .filter(|s| s.last_used_ms() < cutoff && !s.screencast_active() && !s.at_work())
                 .map(|s| s.id.clone())
                 .collect()
         };
@@ -818,7 +1132,7 @@ impl Sessions {
         };
         let screen = driver.screen_size().await?;
         let (act_lock, semantic) = desktop_for(&endpoint_used);
-        Ok(Session::new(
+        let session = Session::new(
             rec.session_id.clone(),
             endpoint_used,
             rec.os.clone(),
@@ -827,9 +1141,12 @@ impl Sessions {
             driver,
             self.config.clone(),
             self.frames.clone(),
+            self.journal.clone(),
             act_lock,
             semantic,
-        ))
+        );
+        session.set_name(rec.name.clone());
+        Ok(session)
     }
 
     /// Keep the id counter ahead of a restored `cN` so a new session never
@@ -1214,21 +1531,57 @@ mod tests {
         let notifier = FrameNotifier::detached();
         let (s, _) = session("c1", &notifier);
         observe(&notifier, &viewers, "page", "c1");
-        s.acquire_screencast().await; // the page
-        s.acquire_screencast().await; // a corner preview in another window
+        s.acquire_screencast(None).await; // the page
+        s.acquire_screencast(None).await; // a corner preview in another window
         wait_until("a frame", || s.latest_frame().is_some()).await;
-        s.release_screencast().await;
+        s.release_screencast(None).await;
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert!(s.screencast_active(), "the page still watches");
         assert!(s.latest_frame().is_some());
-        s.release_screencast().await;
+        s.release_screencast(None).await;
         assert!(!s.screencast_active());
         assert!(s.latest_frame().is_none());
         // A stray leave never underflows into a stop of the next viewer.
-        s.release_screencast().await;
-        s.acquire_screencast().await;
+        s.release_screencast(None).await;
+        s.acquire_screencast(None).await;
         assert!(s.screencast_active());
         s.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_leased_viewer_leaves_by_itself() {
+        let (s, _) = session("c1", &FrameNotifier::detached());
+        let phone = |ms| Some(("phone".to_string(), ms));
+        // No frame observer: the lease alone keeps the screen going, past the
+        // time an unwatched one stops.
+        s.acquire_screencast(phone(700)).await;
+        wait_until("a frame", || s.latest_frame().is_some()).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(s.screencast_active());
+        s.acquire_screencast(phone(700)).await;
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert!(s.screencast_active(), "it was renewed");
+        wait_until("the lease ended", || !s.screencast_active()).await;
+        assert!(s.latest_frame().is_none());
+
+        // Renewing is not joining twice: one stop is enough.
+        s.acquire_screencast(phone(5_000)).await;
+        s.acquire_screencast(phone(5_000)).await;
+        s.release_screencast(Some("another")).await;
+        assert!(s.screencast_active());
+        s.release_screencast(Some("phone")).await;
+        assert!(!s.screencast_active());
+    }
+
+    #[tokio::test]
+    async fn a_slow_drag_scrolls_as_far_as_a_fast_one() {
+        let (s, _) = session("c1", &FrameNotifier::detached());
+        let moved: i64 = (0..53).map(|_| s.notches(0.0, 4.0).1).sum();
+        assert_eq!(moved, 4);
+        assert_eq!(s.notches(0.0, 212.0), (0, 4));
+        // Turning back starts from there, not from what was left over.
+        assert_eq!(s.notches(0.0, 50.0), (0, 0));
+        assert_eq!(s.notches(0.0, -53.0), (0, -1));
     }
 
     #[tokio::test]
@@ -1237,14 +1590,14 @@ mod tests {
         let notifier = FrameNotifier::detached();
         let (s, _) = session("c1", &notifier);
         // A window joined, then closed: no frame observer, no stop.
-        s.acquire_screencast().await;
+        s.acquire_screencast(None).await;
         wait_until("pump stopped", || !s.screencast_active()).await;
         assert!(s.latest_frame().is_none());
         // Its count went with it: the next viewer's leave stops the pump.
         observe(&notifier, &viewers, "page", "c1");
-        s.acquire_screencast().await;
+        s.acquire_screencast(None).await;
         assert!(s.screencast_active());
-        s.release_screencast().await;
+        s.release_screencast(None).await;
         assert!(!s.screencast_active());
     }
 

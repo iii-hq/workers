@@ -1,0 +1,41 @@
+{
+  "description": "Give a computer session the name people see, or take it away with an empty one.",
+  "function_id": "computer::sessions::rename",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "name": {
+        "description": "The name people see (at most 60 characters). Empty takes it away.",
+        "type": "string"
+      },
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "session_id"
+    ],
+    "title": "RenameInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "title": "RenameOutput",
+    "type": "object"
+  }
+}

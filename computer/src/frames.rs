@@ -25,6 +25,11 @@
 //! The deliver hook applies each observer's filters, offers the change to
 //! the slots of those that match, and answers the caller with
 //! `{ offered }`, the number of slots it reached.
+//!
+//! `computer::on-frame-event` is the other way to follow a screen: each frame
+//! itself, on iii's own delivery. A viewer that asks for one call in flight
+//! (the iii app's remote screen) never piles frames up: iii drops those that
+//! come meanwhile. It is called only while somebody observes that session's.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,13 +52,20 @@ pub const ON_FRAME_CHANGED_DESC: &str = "The newest screencast frame of one sess
      bytes?, timestamp }; no image: read it with computer::frame. Latest state only: intermediate \
      notifications are coalesced for slow consumers, nothing is stored or replayed. The caller \
      gets { offered }, the number of observers the change was offered to.";
+pub const ON_FRAME_EVENT_FN: &str = "computer::on-frame-event";
+pub const ON_FRAME_EVENT_DESC: &str = "A new frame of one computer's live screen, the picture inside: { session_id, epoch, \
+     frame_seq, frame (base64), mime, width, height, timestamp }. Args: { session_id } \
+     (required). Called only while the screen is captured (computer::screencast::start) and \
+     somebody observes this session's; the newest frame is also read with computer::frame. \
+     Observe with max_in_flight 1, so a slow viewer skips frames.";
 /// Upper bound on live `computer::on-frame-changed` observers.
 pub const MAX_FRAME_OBSERVERS: usize = 64;
 /// Per-call timeout; a consumer slower than this only loses intermediate
 /// notifications, never blocks the pump.
 pub const DELIVERY_TIMEOUT_MS: u64 = 5_000;
 
-/// The args of `computer::on-frame-changed`. `session_id` is required: a
+/// The args of `computer::on-frame-changed` and `computer::on-frame-event`.
+/// `session_id` is required: a
 /// viewer follows one desktop; the engine refuses unknown keys.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +116,24 @@ pub struct FrameChange {
     /// Encoded image size in bytes (`updated` only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    pub timestamp: i64,
+}
+
+/// What `computer::on-frame-event` returns: one frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameEvent {
+    pub session_id: String,
+    /// As in `computer::on-frame-changed`: `frame_seq` restarts when it
+    /// changes.
+    pub epoch: i64,
+    pub frame_seq: u64,
+    /// The picture, in base64.
+    pub frame: String,
+    pub mime: String,
+    /// The computer's screen in pixels: the coordinate space of
+    /// `computer::act`.
+    pub width: u32,
+    pub height: u32,
     pub timestamp: i64,
 }
 
@@ -331,21 +361,58 @@ impl FrameNotifier {
         self.lock().len()
     }
 
-    /// Some console viewer follows this session's frames: an active observer
-    /// is filed under its id (one atomic load while nothing observes, then
-    /// one lookup).
+    /// Somebody follows this session's frames, either way.
     pub fn watching(&self, session_id: &str) -> bool {
-        let Some(iii) = &self.iii else {
-            return self.lock().values().any(|o| o.session_id == session_id);
-        };
-        if !iii.is_observed(ON_FRAME_CHANGED_FN) {
-            return false;
+        self.notified(session_id) || self.observed(ON_FRAME_EVENT_FN, session_id)
+    }
+
+    /// Some console viewer follows this session's frame changes.
+    fn notified(&self, session_id: &str) -> bool {
+        match &self.iii {
+            Some(_) => self.observed(ON_FRAME_CHANGED_FN, session_id),
+            None => self.lock().values().any(|o| o.session_id == session_id),
         }
-        let call = Call {
-            input: json!({ "session_id": session_id }),
-            ..Call::default()
+    }
+
+    /// An active observer of `function_id` is filed under this session: one
+    /// atomic load while nothing observes, then one lookup.
+    fn observed(&self, function_id: &str, session_id: &str) -> bool {
+        let Some(iii) = &self.iii else {
+            return false;
         };
-        iii.is_observed_for(ON_FRAME_CHANGED_FN, &call)
+        iii.is_observed(function_id)
+            && iii.is_observed_for(
+                function_id,
+                &Call {
+                    input: json!({ "session_id": session_id }),
+                    ..Call::default()
+                },
+            )
+    }
+
+    /// Send a frame to those who observe this session's. The event is built
+    /// only then: it copies the picture.
+    pub fn send(&self, session_id: &str, event: impl FnOnce() -> FrameEvent) {
+        let Some(iii) = self.iii.clone() else {
+            return;
+        };
+        if !self.observed(ON_FRAME_EVENT_FN, session_id) {
+            return;
+        }
+        let Ok(payload) = serde_json::to_value(event()) else {
+            return;
+        };
+        tokio::spawn(async move {
+            let request = CallRequest {
+                function_id: ON_FRAME_EVENT_FN.to_string(),
+                payload,
+                action: Some(CallAction::Void),
+                timeout_ms: None,
+            };
+            if let Err(e) = iii.call(request).await {
+                tracing::debug!(error = %e, "computer::on-frame-event call failed");
+            }
+        });
     }
 
     /// The slot of one observer (tests and diagnostics).
@@ -357,7 +424,7 @@ impl FrameNotifier {
     /// blocks on a consumer: the slots coalesce and each one's single drain
     /// task delivers.
     pub fn notify(&self, change: &FrameChange) {
-        if !self.watching(&change.session_id) {
+        if !self.notified(&change.session_id) {
             return;
         }
         let payload = match serde_json::to_value(change) {
@@ -441,18 +508,8 @@ pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
         }
     });
     // A change goes to the observers of its session: one lookup.
-    iii.on_observation_match_for(
-        ON_FRAME_CHANGED_FN,
-        Match::keys(
-            |observer| {
-                observer.args_value()["session_id"]
-                    .as_str()
-                    .map(str::trim)
-                    .into()
-            },
-            |call| call.input["session_id"].as_str().into(),
-        ),
-    );
+    iii.on_observation_match_for(ON_FRAME_CHANGED_FN, by_session());
+    iii.on_observation_match_for(ON_FRAME_EVENT_FN, by_session());
     iii.on_observation_deliver_for(ON_FRAME_CHANGED_FN, {
         let notifier = notifier.clone();
         move |call: Call, observers: Vec<Observer>| {
@@ -475,7 +532,40 @@ pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
             .args_format::<FrameArgs>()
             .private(),
     );
+    iii.register_function(
+        ON_FRAME_EVENT_FN,
+        // The picture passes through untouched.
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
+            .request_format(schema_of::<FrameEvent>())
+            .response_format(schema_of::<FrameEvent>())
+            .description(ON_FRAME_EVENT_DESC)
+            .args_format::<FrameArgs>()
+            .private(),
+    );
     notifier
+}
+
+/// Files an observer, and a call, under its session.
+fn by_session() -> Match {
+    Match::keys(
+        |observer| {
+            observer.args_value()["session_id"]
+                .as_str()
+                .map(str::trim)
+                .into()
+        },
+        |call| call.input["session_id"].as_str().into(),
+    )
+}
+
+/// The JSON Schema of `T`, as iii-sdk builds a typed handler's.
+fn schema_of<T: JsonSchema>() -> Value {
+    serde_json::to_value(
+        schemars::r#gen::SchemaSettings::draft07()
+            .into_generator()
+            .into_root_schema_for::<T>(),
+    )
+    .unwrap_or(Value::Null)
 }
 
 #[cfg(test)]

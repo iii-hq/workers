@@ -1,8 +1,9 @@
 //! What somebody types goes to the desktop and nowhere else. The real
 //! `computer` binary runs against a loopback engine that keeps every byte the
 //! worker sends it, on every connection (the bus, the telemetry, the streams),
-//! and its log at debug. After typing secrets in every way it has, none of
-//! those bytes may hold one.
+//! its log at debug, and the files it writes. Everything it can tell is
+//! observed. After typing secrets in every way it has, none of those bytes may
+//! hold one.
 
 #![cfg(unix)]
 
@@ -11,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,6 +28,15 @@ const INPUT: &str = "s3cret-of-the-shelf";
 const PIN: u64 = 48_213_377;
 const KEY: &str = "Ω";
 const SHIFTED: &str = "Ψ";
+
+/// What the worker tells whoever observes it.
+const EVENTS: [&str; 5] = [
+    "computer::on-session-started",
+    "computer::on-session-stopped",
+    "computer::on-activity",
+    "computer::on-acted",
+    "computer::on-session-changed",
+];
 
 /// Every frame the worker sent: the path of its connection, and its bytes.
 type Wire = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
@@ -212,9 +223,16 @@ async fn desktop() -> (u16, Arc<Mutex<Vec<Value>>>) {
     let port = listener.local_addr().unwrap().port();
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let log = asked.clone();
+    let screen = {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(64, 40, image::Rgb([30, 60, 90]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    };
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
-            let log = log.clone();
+            let (log, screen) = (log.clone(), screen.clone());
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
                 while let Some(Ok(message)) = ws.next().await {
@@ -225,6 +243,8 @@ async fn desktop() -> (u16, Arc<Mutex<Vec<Value>>>) {
                     let text = request["params"]["text"].as_str().unwrap_or_default();
                     let answer = if request["command"] == "get_screen_size" {
                         json!({ "success": true, "size": { "width": 640, "height": 400 } })
+                    } else if request["command"] == "screenshot" {
+                        json!({ "success": true, "image_data": screen })
                     } else if text.starts_with("refuse") {
                         json!({ "success": false, "error": format!("cannot type {text:?}") })
                     } else {
@@ -262,17 +282,36 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
     let (port, asked) = desktop().await;
     let log = tempfile("log");
     let out = std::fs::File::create(&log).unwrap();
+    let project = tempfile("project");
+    std::fs::create_dir_all(&project).unwrap();
     let mut worker = Command::new(env!("CARGO_BIN_EXE_computer"))
         .env("III_URL", format!("ws://127.0.0.1:{}", engine.port))
         // Asked to keep payloads and to log more: neither may bring them back.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
         .env("RUST_LOG", "debug")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env("III_COMPOSE_DIR", &project)
         .stdout(Stdio::from(out.try_clone().unwrap()))
         .stderr(Stdio::from(out))
         .spawn()
         .expect("spawn computer");
-    engine.registered("computer::frame").await;
+    engine.registered("computer::journal::keep").await;
+    for (n, id) in EVENTS.iter().enumerate() {
+        engine
+            .to_worker
+            .send(json!({
+                "type": "observeradded",
+                "function_id": id,
+                "revision": 1,
+                "observer": {
+                    "id": format!("ear-{n}"),
+                    "args": {},
+                    "filters": {},
+                    "target": "test::ear",
+                },
+            }))
+            .unwrap();
+    }
 
     let started = engine
         .call(
@@ -353,6 +392,41 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
         "{refused}"
     );
 
+    // What a person asks of it, and what it answers.
+    for (function_id, data) in [
+        ("computer::journal::keep", json!({ "picture_days": 3 })),
+        (
+            "computer::sessions::rename",
+            json!({ "session_id": remote, "name": "packing-desk" }),
+        ),
+        (
+            "computer::sessions::hold",
+            json!({ "session_id": remote, "seconds": 30, "holder": "phone" }),
+        ),
+        ("computer::sessions::list", json!({})),
+        ("computer::run::status", json!({ "session_id": remote })),
+        (
+            "computer::act",
+            json!({ "session_id": remote, "action": "type", "text": TEXT }),
+        ),
+    ] {
+        let answer = engine.call(function_id, data).await;
+        assert!(answer["error"].is_null(), "{function_id}: {answer}");
+    }
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let journal = engine.call("computer::journal::list", json!({})).await;
+    let acts = journal["result"]["acts"].as_array().unwrap();
+    assert_eq!(acts[0]["action"], "type", "{journal}");
+    assert_eq!(acts[0]["characters"], TEXT.len(), "{journal}");
+    assert!(acts[0]["changed"] == false, "a still screen: {journal}");
+    let picture = engine
+        .call(
+            "computer::journal::picture",
+            json!({ "id": acts[0]["after"]["id"], "offset": 0, "length": 64 }),
+        )
+        .await;
+    assert_eq!(picture["result"]["mime"], "image/jpeg", "{picture}");
+
     // The test can see: the desktop got the text, the sandbox's stream too.
     assert!(
         asked
@@ -379,6 +453,14 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
     for secret in [TEXT, KEY, SHIFTED] {
         assert!(holds(&streamed, secret), "{secret} never reached the guest");
     }
+    for id in EVENTS.iter().filter(|id| !id.ends_with("-stopped")) {
+        let called = format!("\"function_id\":\"{id}\"");
+        assert!(
+            wire.iter()
+                .any(|(_, bytes)| holds(bytes, "invokefunction") && holds(bytes, &called)),
+            "{id} was never called: nothing was checked"
+        );
+    }
     let spans = wire
         .iter()
         .filter(|(path, bytes)| path == "/otel" && holds(bytes, "execute computer::act"))
@@ -393,6 +475,25 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
     std::fs::remove_file(&log).unwrap();
     assert!(holds(&logged, "computer ready"), "the log was not kept");
 
+    let mut written = Vec::new();
+    let mut folders = vec![project.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            } else {
+                written.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&project).unwrap();
+    let names: Vec<String> = written
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n.ends_with("acts.jsonl")), "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with(".img")), "{names:?}");
+
     let pin = PIN.to_string();
     for secret in [TEXT, REFUSED, INPUT, &pin, KEY, SHIFTED] {
         for (path, bytes) in wire
@@ -406,6 +507,9 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
             );
         }
         assert!(!holds(&logged, secret), "{secret} is in the log");
+        for (path, bytes) in &written {
+            assert!(!holds(bytes, secret), "{secret} is in {}", path.display());
+        }
     }
 }
 

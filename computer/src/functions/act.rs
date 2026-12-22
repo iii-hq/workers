@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use super::invalid;
 use crate::driver::{Driver, Screen};
-use crate::semantic::{MAX_SET_VALUE_CHARS, SemanticError, SemanticSession, Verb};
+use crate::journal::{Act, Conversation};
+use crate::semantic::{Code, MAX_SET_VALUE_CHARS, SemanticError, SemanticSession, Verb};
 use crate::session::Session;
 use crate::typed::{self, Press};
 
@@ -28,10 +29,11 @@ pub struct ActInput {
     pub r#ref: Option<String>,
     /// Target x (pixels). Required for click/right_click/double_click/move and
     /// the drag start; the scroll anchor defaults to screen center.
-    #[serde(default)]
+    // A finger lands between pixels: a fraction is the pixel it falls in.
+    #[serde(default, deserialize_with = "pixel")]
     pub x: Option<i64>,
     /// Target y (pixels).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "pixel")]
     pub y: Option<i64>,
     /// Drag end x (with `to_y`), for `action=drag`.
     #[serde(default)]
@@ -56,6 +58,18 @@ pub struct ActInput {
     /// Default 3.
     #[serde(default)]
     pub scroll_y: Option<i64>,
+    /// For `action=scroll`, how far to move the content in pixels of the
+    /// screen, `[x, y]`, instead of `scroll_x`/`scroll_y`: a finger's drag,
+    /// told little by little. What does not make a whole step of the wheel is
+    /// kept for the next one.
+    #[serde(default)]
+    pub scroll_px: Option<[f64; 2]>,
+}
+
+/// A pixel, from a number that may have a fraction.
+fn pixel<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    let number = Option::<serde_json::Number>::deserialize(deserializer)?;
+    Ok(number.and_then(|n| n.as_i64().or_else(|| n.as_f64().map(|f| f.floor() as i64))))
 }
 
 /// What is typed is printed as its length: see [`crate::typed`].
@@ -251,9 +265,71 @@ impl Drop for InvalidateOnDrop<'_> {
     }
 }
 
-pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActOutput, Error> {
+impl Physical {
+    /// What the journal and the observers are told of it.
+    fn told(&self) -> Act {
+        let (action, act) = match self {
+            Self::Click(x, y) => ("click", Act::at(*x, *y)),
+            Self::RightClick(x, y) => ("right_click", Act::at(*x, *y)),
+            Self::DoubleClick(x, y) => ("double_click", Act::at(*x, *y)),
+            Self::Move(x, y) => ("move", Act::at(*x, *y)),
+            Self::Scroll { x, y, sx, sy } => (
+                "scroll",
+                Act {
+                    scroll_x: Some(*sx),
+                    scroll_y: Some(*sy),
+                    ..Act::at(*x, *y)
+                },
+            ),
+            Self::Drag { from, to, .. } => (
+                "drag",
+                Act {
+                    to_x: Some(to.0),
+                    to_y: Some(to.1),
+                    ..Act::at(from.0, from.1)
+                },
+            ),
+            Self::Type(text) => ("type", Act::typed(text.chars().count())),
+            Self::Keys(keys) => match Press::of(keys) {
+                Press::Characters(n) => ("press", Act::typed(n)),
+                Press::Keys(names) => (
+                    "press",
+                    Act {
+                        keys: Some(names),
+                        ..Act::default()
+                    },
+                ),
+            },
+        };
+        Act {
+            function: super::ACT_ID.to_string(),
+            action: action.to_string(),
+            ..act
+        }
+    }
+}
+
+/// Turn a drag's pixels into steps of the wheel. `None`: it does not make one
+/// yet.
+fn wheel(session: &Session, req: &mut ActInput) -> Result<Option<()>, Error> {
+    let Some([x, y]) = req.scroll_px else {
+        return Ok(Some(()));
+    };
+    if req.action != "scroll" || req.scroll_x.is_some() || req.scroll_y.is_some() {
+        return Err(invalid(
+            "scroll_px is for action 'scroll', without scroll_x and scroll_y",
+        ));
+    }
+    let (x, y) = session.notches(x, y);
+    (req.scroll_x, req.scroll_y) = (Some(x), Some(y));
+    Ok(((x, y) != (0, 0)).then_some(()))
+}
+
+pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
+    // Read here, in the handler's own context.
+    let who = Conversation::calling();
     if let Some(verb) = Verb::parse(&req.action) {
-        return by_ref(session, &req, verb).await;
+        return by_ref(session, &req, verb, who).await;
     }
     if req.r#ref.is_some() {
         return Err(invalid(if is_coordinate(&req.action) {
@@ -269,9 +345,23 @@ pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActO
         }));
     }
     super::require_coordinates(session)?;
+    if wheel(session, &mut req)?.is_none() {
+        return Ok(ActOutput {
+            ok: true,
+            detail: "scroll: less than one step of the wheel so far".to_string(),
+        });
+    }
     let planned = plan(&req, session.screen)?;
+    let told = Act {
+        conversation: who.clone(),
+        ..planned.told()
+    };
     let _guard = session.act_lock.lock().await;
+    session
+        .refuse_if_held(who.as_ref())
+        .map_err(SemanticError::into_iii)?;
     session.touch();
+    let started = session.journal().starts(session, told);
     // Refs taken before this input die now; `_after` (dropped before
     // `_guard`) kills the ones a concurrent walk takes while it lands.
     if let Some(semantic) = &session.semantic {
@@ -279,6 +369,9 @@ pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActO
     }
     let _after = InvalidateOnDrop(session.semantic.as_ref());
     let detail = dispatch(session.driver(), planned).await;
+    session
+        .journal()
+        .ended(session, started, detail.is_ok(), None);
     // Whatever the input did, the live view shows it without waiting for
     // the screencast's next tick.
     session.frame_soon();
@@ -288,7 +381,12 @@ pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActO
     })
 }
 
-async fn by_ref(session: &Arc<Session>, req: &ActInput, verb: Verb) -> Result<ActOutput, Error> {
+async fn by_ref(
+    session: &Arc<Session>,
+    req: &ActInput,
+    verb: Verb,
+    who: Option<Conversation>,
+) -> Result<ActOutput, Error> {
     let stray: Vec<&str> = [
         ("x", req.x.is_some()),
         ("y", req.y.is_some()),
@@ -298,6 +396,7 @@ async fn by_ref(session: &Arc<Session>, req: &ActInput, verb: Verb) -> Result<Ac
         ("keys", req.keys.is_some()),
         ("scroll_x", req.scroll_x.is_some()),
         ("scroll_y", req.scroll_y.is_some()),
+        ("scroll_px", req.scroll_px.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
@@ -333,12 +432,35 @@ async fn by_ref(session: &Arc<Session>, req: &ActInput, verb: Verb) -> Result<Ac
     let Some(layer) = &session.semantic else {
         return Err(SemanticError::coordinates_only().into_iii());
     };
+    let told = Act {
+        function: super::ACT_ID.to_string(),
+        action: verb.as_str().to_string(),
+        characters: text.as_ref().map(|t| t.chars().count()),
+        conversation: who.clone(),
+        ..Act::default()
+    };
     let _guard = session.act_lock.lock().await;
+    session
+        .refuse_if_held(who.as_ref())
+        .map_err(SemanticError::into_iii)?;
     session.touch();
-    let detail = layer.act(r.to_string(), verb, text).await;
+    let started = session.journal().starts(session, told);
+    let done = layer.act_on(r.to_string(), verb, text).await;
     session.frame_soon();
-    let detail = detail.map_err(SemanticError::into_iii)?;
-    Ok(ActOutput { ok: true, detail })
+    match done {
+        Ok((detail, target)) => {
+            let started = started.on(target);
+            session.journal().ended(session, started, true, None);
+            Ok(ActOutput { ok: true, detail })
+        }
+        Err(e) => {
+            // Refused before anything was done: there is nothing to tell.
+            if e.code == Code::EffectUnknown {
+                session.journal().ended(session, started, false, None);
+            }
+            Err(e.into_iii())
+        }
+    }
 }
 
 #[cfg(test)]

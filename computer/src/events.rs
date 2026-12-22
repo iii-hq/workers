@@ -15,22 +15,35 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::driver::Screen;
+use crate::journal::Act;
 
 pub const ON_SESSION_STARTED_FN: &str = "computer::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "computer::on-session-stopped";
 pub const ON_ACTIVITY_FN: &str = "computer::on-activity";
+pub const ON_ACTED_FN: &str = "computer::on-acted";
+pub const ON_SESSION_CHANGED_FN: &str = "computer::on-session-changed";
 pub const SESSION_STARTED_DESC: &str =
     "A desktop session connected and is ready to drive. No args; filter on input.session_id.";
 pub const SESSION_STOPPED_DESC: &str =
     "A desktop session ended (stopped or idle). No args; filter on input.session_id.";
 pub const ACTIVITY_DESC: &str = "A caller drove a desktop session (computer::act or computer::run); the console's live \
      preview shows that session. No args; filter on input.session_id.";
+pub const ACTED_DESC: &str = "An action was made on a computer: which, where, for which conversation, and whether the \
+     screen changed. Of what is typed it tells how many characters, never which. Told twice with \
+     the same id: as the action lands, and once the screen settled (settled: true, with \
+     changed). No args; filter on input.session_id. This is what to observe instead of \
+     computer::act, which cannot be observed.";
+pub const SESSION_CHANGED_DESC: &str = "Something about a computer changed that computer::sessions::list tells: `what` is `hold` \
+     (a person took the wheel, or gave it back), `run` (a computer::run began, asks for a text, \
+     or ended) or `name`. No args; filter on input.session_id.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
     SessionStarted,
     SessionStopped,
     Activity,
+    Acted,
+    SessionChanged,
 }
 
 impl EventKind {
@@ -39,6 +52,8 @@ impl EventKind {
             EventKind::SessionStarted => ON_SESSION_STARTED_FN,
             EventKind::SessionStopped => ON_SESSION_STOPPED_FN,
             EventKind::Activity => ON_ACTIVITY_FN,
+            EventKind::Acted => ON_ACTED_FN,
+            EventKind::SessionChanged => ON_SESSION_CHANGED_FN,
         }
     }
 
@@ -47,14 +62,18 @@ impl EventKind {
             EventKind::SessionStarted => SESSION_STARTED_DESC,
             EventKind::SessionStopped => SESSION_STOPPED_DESC,
             EventKind::Activity => ACTIVITY_DESC,
+            EventKind::Acted => ACTED_DESC,
+            EventKind::SessionChanged => SESSION_CHANGED_DESC,
         }
     }
 
-    pub fn all() -> [EventKind; 3] {
+    pub fn all() -> [EventKind; 5] {
         [
             EventKind::SessionStarted,
             EventKind::SessionStopped,
             EventKind::Activity,
+            EventKind::Acted,
+            EventKind::SessionChanged,
         ]
     }
 }
@@ -97,11 +116,31 @@ pub struct SessionStoppedEvent {
     pub timestamp: i64,
 }
 
+/// What changed about a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    /// A person took the wheel, or gave it back.
+    Hold,
+    /// A run began, asks for a text, or ended.
+    Run,
+    Name,
+}
+
+/// What `computer::on-session-changed` returns: read
+/// `computer::sessions::list` again.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionChangedEvent {
+    pub session_id: String,
+    pub what: What,
+    pub timestamp: i64,
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 
-/// Register the three event functions. Runs before `functions::register_all`
+/// Register the event functions. Runs before `functions::register_all`
 /// so every emit has its function.
 pub fn register(iii: &IIIClient) {
     iii.register_function(
@@ -120,6 +159,18 @@ pub fn register(iii: &IIIClient) {
         ON_ACTIVITY_FN,
         RegisterFunction::new(|event: ActivityEvent| Ok::<_, Error>(event))
             .description(ACTIVITY_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_ACTED_FN,
+        RegisterFunction::new(|event: Act| Ok::<_, Error>(event))
+            .description(ACTED_DESC)
+            .private(),
+    );
+    iii.register_function(
+        ON_SESSION_CHANGED_FN,
+        RegisterFunction::new(|event: SessionChangedEvent| Ok::<_, Error>(event))
+            .description(SESSION_CHANGED_DESC)
             .private(),
     );
     for kind in EventKind::all() {
@@ -185,6 +236,20 @@ impl Emitter {
         Self { sink }
     }
 
+    /// Tells nobody: tests.
+    #[cfg(test)]
+    pub(crate) fn silent() -> Self {
+        struct Nobody;
+        #[async_trait]
+        impl EventSink for Nobody {
+            fn observed(&self, _: &str) -> bool {
+                false
+            }
+            async fn call(&self, _: &str, _: Value) {}
+        }
+        Self::new(Arc::new(Nobody))
+    }
+
     pub async fn emit<T: Serialize>(&self, kind: EventKind, event: &T) {
         let function_id = kind.function_id();
         if !self.sink.observed(function_id) {
@@ -242,7 +307,13 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            vec![ON_SESSION_STARTED_FN, ON_SESSION_STOPPED_FN, ON_ACTIVITY_FN]
+            vec![
+                ON_SESSION_STARTED_FN,
+                ON_SESSION_STOPPED_FN,
+                ON_ACTIVITY_FN,
+                ON_ACTED_FN,
+                ON_SESSION_CHANGED_FN,
+            ]
         );
         for kind in EventKind::all() {
             assert!(kind.function_id().starts_with("computer::on-"));

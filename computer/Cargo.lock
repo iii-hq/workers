@@ -610,6 +610,7 @@ dependencies = [
  "futures-util",
  "iii-console-ui",
  "iii-sdk",
+ "iii-worker-paths",
  "image",
  "judge-contract",
  "opentelemetry",
@@ -1584,6 +1585,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-worker-paths"
+version = "0.1.0"
 
 [[package]]
 name = "image"

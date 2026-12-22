@@ -1,0 +1,35 @@
+{
+  "description": "End the computer::run of a session before its next step, or stop waiting for the text it asked for. What it did stays done. For people, not agents.",
+  "function_id": "computer::run::stop",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id"
+    ],
+    "title": "RunStatusInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "was_running": {
+        "description": "False when there was no run to end.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok",
+      "was_running"
+    ],
+    "title": "RunStopOutput",
+    "type": "object"
+  }
+}

@@ -1,7 +1,7 @@
 //! computer's observable surface against a scripted engine, through the hooks
 //! the SDK runs: `computer::on-frame-changed` (its added, removed, match and
-//! deliver hooks, and the `is_observed_for` gate of the screencast pump) and
-//! the registration of `computer::act` and `computer::run`, which cannot be
+//! deliver hooks, and the `is_observed_for` gate of the screencast pump),
+//! `computer::on-frame-event`, and the registration of what cannot be
 //! observed.
 
 use std::collections::BTreeMap;
@@ -11,9 +11,11 @@ use std::time::Duration;
 use computer::config::WorkerConfig;
 use computer::events::{Emitter, IiiEventSink};
 use computer::frames::{
-    self, FrameChange, FrameChangeKind, MAX_FRAME_OBSERVERS, ON_FRAME_CHANGED_FN,
+    self, FrameChange, FrameChangeKind, FrameEvent, MAX_FRAME_OBSERVERS, ON_FRAME_CHANGED_FN,
+    ON_FRAME_EVENT_FN,
 };
 use computer::functions::{self, catalog};
+use computer::journal::Journal;
 use computer::session::Sessions;
 use futures_util::{SinkExt, StreamExt};
 use iii_sdk::{IIIClient, InitOptions, register_worker};
@@ -408,18 +410,65 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_goes_only_to_those_who_asked_for_that_computer() {
+    let (address, wire, mut rx) = engine().await;
+    let iii = register_worker(&address, InitOptions::default());
+    let notifier = frames::register(&iii);
+    next_matching(&mut rx, |v| {
+        v["type"] == "registerfunction" && v["id"] == ON_FRAME_EVENT_FN
+    })
+    .await;
+    let frame = |session_id: &str, frame_seq| FrameEvent {
+        session_id: session_id.to_string(),
+        epoch: 7,
+        frame_seq,
+        frame: "/9j/".to_string(),
+        mime: "image/jpeg".to_string(),
+        width: 1280,
+        height: 800,
+        timestamp: 0,
+    };
+    let observe = |id: &str, revision: u64, args: Value| {
+        wire.send(json!({
+            "type": "observeradded",
+            "function_id": ON_FRAME_EVENT_FN,
+            "revision": revision,
+            "observer": { "id": id, "args": args, "filters": {}, "target": "viewer::frame" },
+        }))
+        .unwrap();
+    };
+    // Nobody follows: the picture is not even copied.
+    notifier.send("c1", || panic!("nobody observes"));
+    observe("phone", 1, json!({ "session_id": "c1" }));
+    ack(&mut rx, "phone").await;
+    // One that names no computer sees none.
+    observe("curious", 2, json!({}));
+    ack(&mut rx, "curious").await;
+    assert!(notifier.watching("c1"));
+    assert!(!notifier.watching("c2"));
+    notifier.send("c2", || panic!("nobody observes c2"));
+    notifier.send("c1", || frame("c1", 3));
+    let sent = next_matching(&mut rx, |v| v["function_id"] == ON_FRAME_EVENT_FN).await;
+    assert_eq!(sent["type"], "invokefunction", "{sent}");
+    assert!(
+        sent["invocation_id"].is_null(),
+        "nobody waits for it: {sent}"
+    );
+    assert_eq!(sent["data"], serde_json::to_value(frame("c1", 3)).unwrap());
+
+    iii.shutdown_async().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_carries_typed_text_cannot_be_observed() {
     let (address, _wire, mut captured) = engine().await;
     let iii: Arc<IIIClient> = Arc::new(register_worker(&address, InitOptions::default()));
     let emitter = Arc::new(Emitter::new(Arc::new(IiiEventSink::new(iii.clone()))));
     let notifier = frames::register(&iii);
-    let sessions = Sessions::new(
-        WorkerConfig::default().into_shared(),
-        emitter,
-        notifier,
-        iii.clone(),
-    );
-    functions::register_all(&iii, &sessions);
+    let config = WorkerConfig::default().into_shared();
+    let journal = Journal::new(config.clone(), emitter.clone(), None);
+    let sessions = Sessions::new(config.clone(), emitter, notifier, journal, iii.clone());
+    functions::register_all(&iii, &sessions, &config);
 
     let ids: Vec<&str> = catalog().iter().map(|spec| spec.function_id).collect();
     let mut registrations = BTreeMap::new();
@@ -436,7 +485,14 @@ async fn what_carries_typed_text_cannot_be_observed() {
 
     for id in ids {
         let registration = &registrations[id];
-        if [functions::ACT_ID, functions::RUN_ID].contains(&id) {
+        // What is typed, a goal, and a picture of somebody's screen.
+        let private = [
+            functions::ACT_ID,
+            functions::RUN_ID,
+            functions::RUN_STATUS_ID,
+            functions::JOURNAL_PICTURE_ID,
+        ];
+        if private.contains(&id) {
             assert_eq!(registration["observable"], false, "{registration}");
         } else {
             assert!(registration.get("observable").is_none(), "{registration}");

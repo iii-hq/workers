@@ -14,7 +14,11 @@
 //!   the worker's user reads, for a number of days and megabytes; turned off,
 //!   the files are deleted.
 //! - **The acts themselves** go to `journal/acts.jsonl` under `data_dir`, for
-//!   `journal_days`. With `journal` off, nothing is kept.
+//!   `journal_days`, without what the app wrote on the elements (that is the
+//!   screen's content too, and follows the pictures). With `journal` off,
+//!   nothing is kept and no picture is taken: `changed` is absent then.
+//! - **A gesture is one act.** What a person types or scrolls at the wheel
+//!   comes in many calls; those that follow each other are one entry.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -29,12 +33,15 @@ use serde::{Deserialize, Serialize};
 use crate::config::SharedConfig;
 use crate::driver::Shot;
 use crate::events::{Emitter, EventKind};
+use crate::semantic::Target;
 use crate::session::{Session, digest, now_ms};
 
 /// Most bytes of pictures in memory.
 pub const MEMORY_BYTES: usize = 64 * 1024 * 1024;
 /// Most acts kept, whatever their age.
 const MAX_ACTS: usize = 20_000;
+/// Typing or scrolling that goes on within this is the same act (ms).
+const SAME_GESTURE_MS: i64 = 3_000;
 /// When the screen is looked at after an act, counted from the act: the first
 /// look that differs ends it.
 #[cfg(not(test))]
@@ -77,16 +84,6 @@ impl Conversation {
     }
 }
 
-/// The element an act by ref was made on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Target {
-    /// `button`, `text_field`, ...
-    pub role: String,
-    /// Its name, as the app gives it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
 /// A picture of a screen. Its bytes come from `computer::journal::picture`
 /// while it is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -107,6 +104,7 @@ pub struct Act {
     /// Which computer it was: `computers` of `computer::journal::list` says
     /// more about it. A `session_id` can come back for another computer.
     pub computer: String,
+    /// When it was made; of a gesture in many calls, the last one.
     pub timestamp: i64,
     /// `computer::act`, or `computer::run` for one step of a run.
     pub function: String,
@@ -148,7 +146,8 @@ pub struct Act {
     /// false), and when there was no picture to compare with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
-    /// The act is told twice: as it lands, and once the screen settled.
+    /// An act is told twice, with the same id: as it lands, and once the
+    /// screen settled.
     pub settled: bool,
     /// The conversation it was made for; absent when no conversation did it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,6 +156,23 @@ pub struct Act {
     pub before: Option<Picture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Picture>,
+}
+
+impl Act {
+    pub(crate) fn at(x: i64, y: i64) -> Self {
+        Self {
+            x: Some(x),
+            y: Some(y),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn typed(characters: usize) -> Self {
+        Self {
+            characters: Some(characters),
+            ..Self::default()
+        }
+    }
 }
 
 /// A computer the journal speaks of, open or not.
@@ -206,12 +222,17 @@ pub struct Seen {
 }
 
 impl Seen {
-    pub fn new(shot: Shot, at: i64) -> Self {
+    pub fn new(shot: Arc<Shot>, at: i64) -> Self {
         Self {
             digest: digest(&shot.bytes),
-            shot: Arc::new(shot),
+            shot,
             at,
         }
+    }
+
+    /// What a picture's id ends with: the same for the same picture.
+    fn mark(&self) -> String {
+        format!("{:016x}", self.digest)
     }
 }
 
@@ -267,8 +288,31 @@ pub struct Journal {
 /// An act under way: what is known before it lands.
 pub struct Started {
     act: Act,
-    before: Option<Seen>,
+    /// The same act by itself, when `act` goes on with a gesture: what it is
+    /// if the computer refuses it.
+    alone: Option<Act>,
     computer: Computer,
+}
+
+impl Started {
+    /// The element it was made on, known once it landed.
+    pub fn on(mut self, target: Target) -> Self {
+        self.act.target = Some(target);
+        self
+    }
+}
+
+/// `more` goes on with the gesture `last` holds.
+fn goes_on(last: &Act, more: &Act) -> bool {
+    let typing =
+        |act: &Act| act.characters.is_some() && matches!(act.action.as_str(), "type" | "press");
+    let scrolling = |act: &Act| act.scroll_y.is_some();
+    last.ok
+        && last.run.is_none()
+        && more.run.is_none()
+        && last.conversation == more.conversation
+        && more.timestamp - last.timestamp <= SAME_GESTURE_MS
+        && ((typing(last) && typing(more)) || (scrolling(last) && scrolling(more)))
 }
 
 /// Acts older than this are gone.
@@ -352,9 +396,19 @@ impl Journal {
         self.config.load().journal
     }
 
-    /// Whether anything asks what an act did to the screen.
-    fn looks(&self) -> bool {
-        self.enabled() || self.emitter.observed(EventKind::Acted)
+    /// Whether a picture of a screen may stay after it was used.
+    pub fn sees(&self) -> bool {
+        self.enabled()
+    }
+
+    pub(crate) fn emitter(&self) -> &Arc<Emitter> {
+        &self.emitter
+    }
+
+    /// Nothing kept on disk, nobody told: tests.
+    #[cfg(test)]
+    pub(crate) fn detached(config: SharedConfig) -> Arc<Self> {
+        Self::new(config, Arc::new(Emitter::silent()), None)
     }
 
     // ── acts ────────────────────────────────────────────────────────────
@@ -362,17 +416,39 @@ impl Journal {
     /// An act is about to land on `session`. `act` holds what the caller
     /// asked; this fills in the rest.
     pub fn starts(&self, session: &Session, mut act: Act) -> Started {
-        act.id = format!(
-            "{:013}-{:06}",
-            now_ms(),
-            self.seq.fetch_add(1, Ordering::Relaxed) % 1_000_000
-        );
         act.session_id = session.id.clone();
         act.computer = session.computer();
         act.timestamp = now_ms();
+        act.id = format!(
+            "{:013}-{:06}",
+            act.timestamp,
+            self.seq.fetch_add(1, Ordering::Relaxed) % 1_000_000
+        );
+        act.before = session
+            .seen_since_act()
+            .filter(|_| self.enabled())
+            .map(|seen| self.picture(session, &seen));
+        let last = self
+            .lock()
+            .acts
+            .iter()
+            .rev()
+            .find(|last| last.computer == act.computer)
+            .filter(|last| goes_on(last, &act))
+            .cloned();
+        let alone = last.map(|last| {
+            let alone = act.clone();
+            act.id = last.id;
+            act.before = last.before;
+            act.characters = add(act.characters, last.characters);
+            act.scroll_x = add(act.scroll_x, last.scroll_x);
+            act.scroll_y = add(act.scroll_y, last.scroll_y);
+            alone
+        });
+        session.act_begins();
         Started {
             act,
-            before: self.looks().then(|| session.seen_since_act()).flatten(),
+            alone,
             computer: Computer {
                 computer: session.computer(),
                 session_id: session.id.clone(),
@@ -386,10 +462,11 @@ impl Journal {
         }
     }
 
-    /// The act landed, or the computer refused it: told and kept now, and
-    /// again in the background once the screen settled. `changed` is what the
-    /// caller already knows (a run reads the app's tree).
-    pub async fn ended(
+    /// The act landed, or the computer refused it. It is in the list when this
+    /// returns; the telling, the writing and the look at the screen go on in
+    /// the background. `changed` is what the caller already knows (a run reads
+    /// the app's tree).
+    pub fn ended(
         self: &Arc<Self>,
         session: &Arc<Session>,
         started: Started,
@@ -397,67 +474,84 @@ impl Journal {
         changed: Option<bool>,
     ) {
         let Started {
-            mut act,
-            before,
+            act,
+            alone,
             computer,
         } = started;
-        session.acted();
+        let mut act = alone.filter(|_| !ok).unwrap_or(act);
+        session.act_ended();
         act.ok = ok;
-        act.changed = changed.filter(|_| ok);
-        let watch = ok && self.looks() && session.driver().coordinates().is_none();
-        act.settled = !watch;
-        act.before = before.as_ref().map(|seen| self.picture(session, seen));
-        self.lock()
-            .computers
-            .insert(computer.computer.clone(), computer.clone());
-        self.write(&[Line::Computer(computer)]);
-        self.record(act.clone()).await;
-        if !watch {
-            return;
+        act.changed = changed;
+        let enabled = self.enabled();
+        let looks = enabled && session.driver().coordinates().is_none();
+        act.settled = !looks;
+        let mut lines = Vec::new();
+        if enabled {
+            let mut store = self.lock();
+            if store.computers.get(&computer.computer) != Some(&computer) {
+                store
+                    .computers
+                    .insert(computer.computer.clone(), computer.clone());
+                lines.push(Line::Computer(computer));
+            }
+            store.keep(act.clone());
         }
+        // Subscribed before the caller lets the next act begin.
+        let mut next_act = session.next_act();
         let (journal, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
-            let (after, ended) = look(&session, before.as_ref()).await;
-            act.changed = match (&before, &after) {
+            journal.tell(&act, lines).await;
+            if !looks {
+                return;
+            }
+            let told = act.clone();
+            let (after, whole) = look(&session, act.before.as_ref(), &mut next_act).await;
+            let after = after.map(|seen| journal.picture(&session, &seen));
+            act.changed = match (&act.before, &after) {
                 _ if act.changed == Some(true) => Some(true),
-                (Some(before), Some(after)) if before.digest != after.digest => Some(true),
-                // The same screen after every look. One cut short by the next
-                // act says nothing.
-                (Some(_), Some(_)) if ended => Some(false),
+                (Some(before), Some(after)) if before.id != after.id => Some(true),
+                // The same screen after every look. A look cut short by the
+                // next act says nothing.
+                (Some(_), Some(_)) if whole => Some(false),
                 _ => act.changed,
             };
-            act.after = after.as_ref().map(|seen| journal.picture(&session, seen));
+            act.after = after;
             act.settled = true;
-            journal.record(act).await;
+            {
+                let mut store = journal.lock();
+                // The gesture went on (what follows tells the rest), or the
+                // journal was turned off.
+                if store.acts.iter().rev().find(|kept| kept.id == act.id) != Some(&told) {
+                    return;
+                }
+                store.keep(act.clone());
+            }
+            journal.tell(&act, Vec::new()).await;
         });
     }
 
-    async fn record(&self, act: Act) {
-        self.emitter.emit(EventKind::Acted, &act).await;
-        if !self.enabled() {
-            return;
-        }
-        let settled = act.settled;
+    /// Tell the observers of an act, and write it down.
+    async fn tell(&self, act: &Act, mut lines: Vec<Line>) {
+        self.emitter.emit(EventKind::Acted, act).await;
+        let mut act = act.clone();
+        // What the app wrote on an element is the screen's content.
+        if self.keeps().picture_days == 0
+            && let Some(target) = &mut act.target
         {
-            let mut store = self.lock();
-            match store.acts.iter_mut().rev().find(|a| a.id == act.id) {
-                Some(kept) => *kept = act.clone(),
-                None => store.acts.push_back(act.clone()),
-            }
-            while store.acts.len() > MAX_ACTS {
-                store.acts.pop_front();
-            }
+            target.name = None;
         }
-        if settled {
-            self.write(&[Line::Act(Box::new(act))]);
-        }
+        lines.push(Line::Act(Box::new(act)));
+        self.write(&lines);
     }
 
     /// The acts of `query`, the newest first; whether older ones are left; and
     /// the computers they were made on.
     pub fn list(&self, query: &Query) -> (Vec<Act>, bool, Vec<Computer>) {
         let store = self.lock();
-        let since = query.since.unwrap_or(i64::MIN).max(cutoff(self.keeps().days));
+        let since = query
+            .since
+            .unwrap_or(i64::MIN)
+            .max(cutoff(self.keeps().days));
         let mut found = store.acts.iter().rev().filter(|act| {
             act.timestamp >= since
                 && query.until.is_none_or(|until| act.timestamp < until)
@@ -505,13 +599,11 @@ impl Journal {
 
     /// Keep `seen`, a picture of `session`'s screen, and say how to ask for it.
     pub fn picture(&self, session: &Session, seen: &Seen) -> Picture {
-        let id = format!("{}-{:016x}", session.computer(), seen.digest);
+        let id = format!("{}-{}", session.computer(), seen.mark());
         let on_disk = self.enabled() && self.config.load().journal_picture_days > 0;
         {
             let mut store = self.lock();
-            store
-                .memory
-                .put(&id, seen.shot.clone(), self.memory_limit);
+            store.memory.put(&id, seen.shot.clone(), self.memory_limit);
             if on_disk
                 && !store.files.contains_key(&id)
                 && let Some(dir) = &self.dir
@@ -574,11 +666,11 @@ impl Journal {
             tracing::warn!(error = %e, "journal: acts were not written");
         }
         store.appended += lines.len();
-        // Each act writes its computer too: keep the file near what it holds.
+        // An act is written twice: keep the file near what it holds.
         let rewrite = store.appended > 2 * (store.acts.len() + store.computers.len()) + 500;
         drop(store);
         if rewrite {
-            self.prune();
+            self.prune(true);
         }
     }
 
@@ -596,11 +688,10 @@ impl Journal {
                 Ok(Line::Computer(computer)) => {
                     store.computers.insert(computer.computer.clone(), computer);
                 }
-                Ok(Line::Act(act)) => {
-                    match store.acts.iter_mut().rev().find(|a| a.id == act.id) {
-                        Some(kept) => *kept = *act,
-                        None => store.acts.push_back(*act),
-                    }
+                Ok(Line::Act(mut act)) => {
+                    // Whatever it waited for, nobody looks any more.
+                    act.settled = true;
+                    store.keep(*act);
                 }
                 // A line cut by a kill.
                 Err(_) => continue,
@@ -626,8 +717,8 @@ impl Journal {
         }
     }
 
-    /// Bring what is kept in line with the configuration: at boot, when it
-    /// changes, and now and then.
+    /// Bring what is kept in line with the configuration: at boot, and when
+    /// it changes.
     pub fn apply(&self) {
         let keeps = self.keeps();
         if let Some(dir) = &self.dir
@@ -663,21 +754,30 @@ impl Journal {
             }
         }
         if keeps.enabled {
-            self.prune();
+            self.prune(true);
             self.prune_pictures();
         }
     }
 
-    /// Forget the acts past their days, and rewrite the file with the rest.
-    fn prune(&self) {
+    /// Forget what is past its days: now and then.
+    pub fn tidy(&self) {
+        if self.enabled() {
+            self.prune(false);
+            self.prune_pictures();
+        }
+    }
+
+    /// Forget the acts past their days, and rewrite the file with the rest
+    /// when it holds more than them (or `anyway`).
+    fn prune(&self, anyway: bool) {
         let mut store = self.lock();
         let oldest = cutoff(self.keeps().days);
-        while store
-            .acts
-            .front()
-            .is_some_and(|act| act.timestamp < oldest)
-        {
+        let before = store.acts.len();
+        while store.acts.front().is_some_and(|act| act.timestamp < oldest) {
             store.acts.pop_front();
+        }
+        if !anyway && store.appended == 0 && store.acts.len() == before {
+            return;
         }
         let used: std::collections::HashSet<String> =
             store.acts.iter().map(|a| a.computer.clone()).collect();
@@ -689,6 +789,7 @@ impl Journal {
         if store.acts.is_empty() && !path.exists() {
             return;
         }
+        let names = self.keeps().picture_days > 0;
         let whole = path.with_extension("new");
         let written = private_file(&whole, false).and_then(|file| {
             let mut out = std::io::BufWriter::new(file);
@@ -696,8 +797,12 @@ impl Journal {
                 serde_json::to_writer(&mut out, &Line::Computer(computer.clone()))?;
                 out.write_all(b"\n")?;
             }
-            for act in store.acts.iter().filter(|act| act.settled) {
-                serde_json::to_writer(&mut out, &Line::Act(Box::new(act.clone())))?;
+            for act in &store.acts {
+                let mut act = act.clone();
+                if !names && let Some(target) = &mut act.target {
+                    target.name = None;
+                }
+                serde_json::to_writer(&mut out, &Line::Act(Box::new(act)))?;
                 out.write_all(b"\n")?;
             }
             out.flush()?;
@@ -739,6 +844,17 @@ impl Journal {
 }
 
 impl Store {
+    /// Add `act`, or replace what was kept of it.
+    fn keep(&mut self, act: Act) {
+        match self.acts.iter_mut().rev().find(|kept| kept.id == act.id) {
+            Some(kept) => *kept = act,
+            None => self.acts.push_back(act),
+        }
+        while self.acts.len() > MAX_ACTS {
+            self.acts.pop_front();
+        }
+    }
+
     fn holds(&self, picture: &str) -> bool {
         self.memory.pictures.contains_key(picture) || self.files.contains_key(picture)
     }
@@ -746,24 +862,39 @@ impl Store {
 
 /// Look at the screen until it differs from `before`, it had time to settle,
 /// or another act begins. True when nothing cut it short.
-async fn look(session: &Arc<Session>, before: Option<&Seen>) -> (Option<Seen>, bool) {
+async fn look(
+    session: &Arc<Session>,
+    before: Option<&Picture>,
+    next_act: &mut tokio::sync::watch::Receiver<u64>,
+) -> (Option<Seen>, bool) {
     let began = tokio::time::Instant::now();
+    let after = now_ms();
     let mut newest = None;
     for wait in LOOKS {
         tokio::select! {
             _ = tokio::time::sleep_until(began + wait) => {}
-            _ = session.next_act() => return (newest, false),
+            _ = next_act.changed() => return (newest, false),
         }
-        let Some(seen) = session.look().await else {
-            return (newest, false);
+        let Some(seen) = session.look(after).await else {
+            continue;
         };
-        let differs = before.is_none_or(|b| b.digest != seen.digest);
+        if next_act.has_changed().unwrap_or(true) {
+            return (newest, false);
+        }
+        let differs = before.is_none_or(|b| !b.id.ends_with(&seen.mark()));
         newest = Some(seen);
         if differs {
             return (newest, true);
         }
     }
     (newest, true)
+}
+
+fn add<T: std::ops::Add<Output = T>>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
 }
 
 /// What to list.
@@ -775,4 +906,331 @@ pub struct Query {
     pub session_id: Option<String>,
     pub computer: Option<String>,
     pub limit: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::WorkerConfig;
+    use crate::functions::act;
+    use crate::semantic::{SemanticSession, fake::FakeTree};
+    use crate::test_support::{as_conversation, session_kept};
+    use serde_json::{Value, json};
+
+    fn folder(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "computer-journal-{what}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    async fn act(session: &Arc<Session>, req: Value) {
+        let mut req = req;
+        req["session_id"] = "c1".into();
+        act::handle(session, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap();
+    }
+
+    fn all(journal: &Journal) -> Vec<Act> {
+        journal
+            .list(&Query {
+                limit: 100,
+                ..Query::default()
+            })
+            .0
+    }
+
+    async fn settled(session: &Arc<Session>) -> Act {
+        for _ in 0..200 {
+            let acts = all(session.journal());
+            if acts.first().is_some_and(|act| act.settled) {
+                return acts[0].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the screen never settled");
+    }
+
+    /// The bytes of every file under `dir`, and how many there are.
+    fn on_disk(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    dirs.push(entry.path());
+                } else {
+                    found.push((entry.path(), std::fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+        found
+    }
+
+    #[tokio::test]
+    async fn an_act_says_whether_the_screen_changed() {
+        let (s, desktop, told) = session_kept(WorkerConfig::default(), None, None);
+        desktop.still.store(true, Ordering::SeqCst);
+        // Nobody looked before it: nothing is claimed, and what came is kept.
+        act(&s, json!({ "action": "click", "x": 10, "y": 20 })).await;
+        let first = settled(&s).await;
+        assert_eq!((first.changed, first.before), (None, None));
+        assert!(first.after.is_some());
+        // The same screen before and after: nothing changed, for sure.
+        act(&s, json!({ "action": "click", "x": 10, "y": 20 })).await;
+        let second = settled(&s).await;
+        assert_eq!(second.changed, Some(false));
+        assert_eq!(second.before, first.after);
+        desktop.still.store(false, Ordering::SeqCst);
+        act(&s, json!({ "action": "click", "x": 10, "y": 20 })).await;
+        let third = settled(&s).await;
+        assert_eq!(third.changed, Some(true));
+        assert_ne!(third.before, third.after);
+
+        // Told twice each, with one id: as it lands, and settled.
+        let told = told.0.lock().unwrap();
+        let acts: Vec<&Value> = told
+            .iter()
+            .filter(|(id, _)| id == crate::events::ON_ACTED_FN)
+            .map(|(_, act)| act)
+            .collect();
+        assert_eq!(acts.len(), 6);
+        assert_eq!(acts[4]["id"], acts[5]["id"]);
+        assert_eq!(
+            (&acts[4]["settled"], &acts[5]["settled"]),
+            (&json!(false), &json!(true))
+        );
+        assert_eq!(acts[5]["changed"], true);
+        assert!(acts[5].get("conversation").is_none(), "a person did it");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_is_named_and_a_gesture_is_one_act() {
+        let (s, _, _) = session_kept(WorkerConfig::default(), None, None);
+        as_conversation("s-1", act(&s, json!({ "action": "type", "text": "tally" }))).await;
+        for text in ["C", "-", "14"] {
+            act(&s, json!({ "action": "type", "text": text })).await;
+        }
+        act(&s, json!({ "action": "press", "keys": ["x"] })).await;
+        act(&s, json!({ "action": "press", "keys": ["enter"] })).await;
+        for _ in 0..4 {
+            act(
+                &s,
+                json!({ "action": "scroll", "x": 5.7, "y": 9, "scroll_px": [0, 53] }),
+            )
+            .await;
+        }
+        let acts = all(s.journal());
+        let said: Vec<(&str, Option<usize>, Option<i64>)> = acts
+            .iter()
+            .map(|a| (a.action.as_str(), a.characters, a.scroll_y))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("scroll", None, Some(4)),
+                ("press", None, None),
+                ("press", Some(5), None),
+                ("type", Some(5), None),
+            ]
+        );
+        assert_eq!((acts[0].x, acts[0].y), (Some(5), Some(9)));
+        assert_eq!(acts[1].keys.as_deref(), Some(&["enter".to_string()][..]));
+        let who = acts[3].conversation.as_ref().unwrap();
+        assert_eq!(who.id, "s-1");
+        assert_eq!(who.name.as_deref(), Some("Missing deliveries"));
+        assert!(acts[2].conversation.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_refused_gesture_stands_alone() {
+        let (s, desktop, _) = session_kept(WorkerConfig::default(), None, None);
+        act(&s, json!({ "action": "type", "text": "abc" })).await;
+        desktop.fail_input.store(true, Ordering::SeqCst);
+        let req =
+            serde_json::from_value(json!({ "session_id": "c1", "action": "type", "text": "de" }));
+        assert!(act::handle(&s, req.unwrap()).await.is_err());
+        let acts = all(s.journal());
+        assert_eq!(
+            acts.iter()
+                .map(|a| (a.ok, a.characters))
+                .collect::<Vec<_>>(),
+            [(false, Some(2)), (true, Some(3))]
+        );
+    }
+
+    #[tokio::test]
+    async fn pictures_stay_in_memory_until_a_person_says_otherwise() {
+        let dir = folder("keep");
+        let tree = FakeTree::new("Tally", 1);
+        let window = tree.add(0, xa11y_core::Role::Window, "W");
+        tree.add(window, xa11y_core::Role::TextField, "Shelf");
+        let tree = Arc::new(tree);
+        let layer = SemanticSession::new(tree.factory());
+        let (s, _, told) = session_kept(WorkerConfig::default(), Some(dir.clone()), Some(layer));
+        let journal = s.journal().clone();
+
+        act(&s, json!({ "action": "type", "text": "hunter2" })).await;
+        let query = crate::functions::observe::TreeScope {
+            app_name: Some("Tally".into()),
+            ..Default::default()
+        }
+        .query(None)
+        .unwrap();
+        let rows = s.semantic.as_ref().unwrap().snapshot(query, true).await;
+        let field = rows.unwrap().rows.pop().unwrap().r#ref;
+        act(
+            &s,
+            json!({ "action": "set_value", "ref": field, "text": "C-14" }),
+        )
+        .await;
+        let last = settled(&s).await;
+        assert_eq!(last.target.as_ref().unwrap().name.as_deref(), Some("Shelf"));
+        assert_eq!(last.characters, Some(4));
+
+        let picture = last.after.clone().unwrap().id;
+        assert!(journal.shot(&picture).is_some());
+        let files = on_disk(&dir);
+        assert_eq!(files.len(), 1, "the acts, and no picture: {files:?}");
+        let text = String::from_utf8(files[0].1.clone()).unwrap();
+        for secret in ["hunter2", "C-14", "Shelf"] {
+            assert!(!text.contains(secret), "{secret} is on disk: {text}");
+        }
+        let events = serde_json::to_string(&*told.0.lock().unwrap()).unwrap();
+        assert!(!events.contains("hunter2") && !events.contains("C-14"));
+
+        // Three days, a person says: from now on, in files only they read.
+        let mut cfg = WorkerConfig {
+            journal_picture_days: 3,
+            ..WorkerConfig::default()
+        };
+        s_config(&journal, &cfg);
+        act(&s, json!({ "action": "click", "x": 1, "y": 1 })).await;
+        settled(&s).await;
+        let files = on_disk(&dir);
+        assert!(files.iter().any(|(path, _)| path.ends_with("acts.jsonl")));
+        assert!(
+            files
+                .iter()
+                .any(|(path, _)| path.extension().unwrap() == "img")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert!(
+                files.iter().all(|(path, _)| mode(path) == 0o600),
+                "{files:?}"
+            );
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&dir.join("pictures")), 0o700);
+        }
+
+        // And no more: the files go at once, the ones in memory stay.
+        cfg.journal_picture_days = 0;
+        s_config(&journal, &cfg);
+        let files = on_disk(&dir);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(
+            !String::from_utf8(files[0].1.clone())
+                .unwrap()
+                .contains("Shelf")
+        );
+        assert!(journal.shot(&picture).is_some());
+
+        // Off: nothing is remembered, and nothing new is.
+        cfg.journal = false;
+        s_config(&journal, &cfg);
+        assert!(all(&journal).is_empty() && on_disk(&dir).is_empty());
+        act(&s, json!({ "action": "click", "x": 1, "y": 1 })).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(all(&journal).is_empty() && on_disk(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn s_config(journal: &Journal, cfg: &WorkerConfig) {
+        journal.config.store(Arc::new(cfg.clone()));
+        journal.apply();
+    }
+
+    #[tokio::test]
+    async fn a_new_worker_reads_what_the_one_before_wrote() {
+        let dir = folder("reload");
+        let cfg = WorkerConfig {
+            journal_picture_days: 1,
+            ..WorkerConfig::default()
+        };
+        let (s, _, _) = session_kept(cfg.clone(), Some(dir.clone()), None);
+        s.set_name(Some("Sandbox".into()));
+        act(&s, json!({ "action": "click", "x": 640, "y": 700 })).await;
+        let before = settled(&s).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // A kill cut the last line.
+        let mut file = private_file(&dir.join("acts.jsonl"), true).unwrap();
+        file.write_all(b"{\"act\":{\"id\":").unwrap();
+
+        let emitter = Arc::new(Emitter::silent());
+        let journal = Journal::new(cfg.into_shared(), emitter, Some(dir.clone()));
+        let (acts, more, computers) = journal.list(&Query {
+            limit: 1,
+            ..Query::default()
+        });
+        assert_eq!(acts, std::slice::from_ref(&before));
+        assert!(!more);
+        assert_eq!(computers[0].name.as_deref(), Some("Sandbox"));
+        let shot = journal.shot(&before.after.unwrap().id).unwrap();
+        assert_eq!(shot.mime, "image/jpeg");
+        assert!(journal.shot("../acts").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_oldest_pictures_leave_first() {
+        let cfg = WorkerConfig::default().into_shared();
+        let emitter = Arc::new(Emitter::silent());
+        let journal = Journal::with_memory(cfg, emitter, None, 200);
+        let (s, _, _) = session_kept(WorkerConfig::default(), None, None);
+        let ids: Vec<String> = (0u8..4)
+            .map(|n| {
+                let shot = Arc::new(Shot::new(vec![n; 80]));
+                journal.picture(&s, &Seen::new(shot, 0)).id
+            })
+            .collect();
+        let kept: Vec<bool> = ids.iter().map(|id| journal.shot(id).is_some()).collect();
+        assert_eq!(kept, [false, false, true, true]);
+    }
+
+    #[tokio::test]
+    async fn a_page_goes_on_where_the_one_before_ended() {
+        let (s, _, _) = session_kept(WorkerConfig::default(), None, None);
+        for x in 0..5 {
+            act(&s, json!({ "action": "click", "x": x, "y": 0 })).await;
+        }
+        let page = |before: Option<String>| {
+            let (acts, more, _) = s.journal().list(&Query {
+                before,
+                limit: 2,
+                ..Query::default()
+            });
+            (acts, more)
+        };
+        let (first, more) = page(None);
+        assert_eq!(
+            first.iter().map(|a| a.x.unwrap()).collect::<Vec<_>>(),
+            [4, 3]
+        );
+        assert!(more);
+        let (second, more) = page(Some(first[1].id.clone()));
+        assert_eq!(
+            second.iter().map(|a| a.x.unwrap()).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        assert!(more);
+        let (last, more) = page(Some(second[1].id.clone()));
+        assert_eq!((last.len(), more), (1, false));
+    }
 }

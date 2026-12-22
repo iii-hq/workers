@@ -211,7 +211,7 @@ pub(crate) async fn handle(
         details: ObserveDetails {
             session_id: session.id.clone(),
             screen: session.screen,
-            mime: shot.map(|s| s.mime),
+            mime: shot.map(|s| s.mime.clone()),
             truncated,
         },
     })

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 
 use crate::driver::{Driver, Screen, Shot};
 use crate::frames::FrameNotifier;
+use crate::journal::Journal;
 use crate::semantic::SemanticSession;
 use crate::session::{Session, now_ms};
 
@@ -16,6 +17,7 @@ use crate::session::{Session, now_ms};
 /// captures error; `inputs` counts every pointer/keyboard call on entry;
 /// `hold` keeps each input call pending until cleared; `fail_input` makes
 /// every input fail after it was counted.
+#[derive(Default)]
 pub(crate) struct FakeDesktop {
     pub shots: AtomicU64,
     pub still: AtomicBool,
@@ -118,18 +120,14 @@ fn session_built(
     act_lock: Arc<tokio::sync::Mutex<()>>,
     semantic: Option<SemanticSession>,
 ) -> (Arc<Session>, Arc<FakeDesktop>) {
-    let desktop = Arc::new(FakeDesktop {
-        shots: AtomicU64::new(0),
-        still: AtomicBool::new(false),
-        fail: AtomicBool::new(false),
-        inputs: AtomicU64::new(0),
-        hold: AtomicBool::new(false),
-        fail_input: AtomicBool::new(false),
-    });
+    let desktop = Arc::new(FakeDesktop::default());
     let cfg = crate::config::WorkerConfig {
         screencast_fps: 200, // 5 ms frames keep the tests fast
+        // It takes pictures of its own, and these tests count them.
+        journal: false,
         ..Default::default()
-    };
+    }
+    .into_shared();
     let session = Session::new(
         id.to_string(),
         "fake".to_string(),
@@ -140,8 +138,9 @@ fn session_built(
         },
         now_ms(),
         desktop.clone(),
-        cfg.into_shared(),
+        cfg.clone(),
         notifier.clone(),
+        Journal::detached(cfg),
         act_lock,
         semantic,
     );
@@ -165,6 +164,7 @@ pub(crate) fn session_driving(
     driver: Arc<dyn Driver>,
     semantic: Option<SemanticSession>,
 ) -> Arc<Session> {
+    let cfg = crate::config::WorkerConfig::default().into_shared();
     Session::new(
         "c1".to_string(),
         "native".to_string(),
@@ -175,9 +175,71 @@ pub(crate) fn session_driving(
         },
         now_ms(),
         driver,
-        crate::config::WorkerConfig::default().into_shared(),
+        cfg.clone(),
         FrameNotifier::detached(),
+        Journal::detached(cfg),
         Arc::new(tokio::sync::Mutex::new(())),
         semantic,
     )
+}
+
+/// Every event told, in order.
+#[derive(Default)]
+pub(crate) struct Told(pub std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+
+#[async_trait]
+impl crate::events::EventSink for Told {
+    fn observed(&self, _: &str) -> bool {
+        true
+    }
+    async fn call(&self, function_id: &str, payload: serde_json::Value) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((function_id.to_string(), payload));
+    }
+}
+
+/// A session with a journal that keeps, in `dir` when there is one.
+pub(crate) fn session_kept(
+    cfg: crate::config::WorkerConfig,
+    dir: Option<std::path::PathBuf>,
+    semantic: Option<SemanticSession>,
+) -> (Arc<Session>, Arc<FakeDesktop>, Arc<Told>) {
+    let told = Arc::new(Told::default());
+    let cfg = cfg.into_shared();
+    let journal = Journal::new(
+        cfg.clone(),
+        Arc::new(crate::events::Emitter::new(told.clone())),
+        dir,
+    );
+    let desktop = Arc::new(FakeDesktop::default());
+    let session = Session::new(
+        "c1".to_string(),
+        "fake".to_string(),
+        "linux".to_string(),
+        Screen {
+            width: 1280,
+            height: 800,
+        },
+        now_ms(),
+        desktop.clone(),
+        cfg,
+        FrameNotifier::detached(),
+        journal,
+        Arc::new(tokio::sync::Mutex::new(())),
+        semantic,
+    );
+    (session, desktop, told)
+}
+
+/// Run `f` as a call a conversation made: its turn's baggage around it.
+pub(crate) async fn as_conversation<F: std::future::Future>(id: &str, f: F) -> F::Output {
+    use opentelemetry::baggage::BaggageExt;
+    let context = opentelemetry::Context::current_with_baggage(vec![
+        opentelemetry::KeyValue::new("iii.session.id", id.to_string()),
+        opentelemetry::KeyValue::new("iii.session.name", "Missing deliveries"),
+    ]);
+    let _guard = context.attach();
+    f.await
 }

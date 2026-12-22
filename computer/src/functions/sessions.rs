@@ -1,9 +1,15 @@
-//! `computer::sessions::start` / `list` / `stop` — session lifecycle.
+//! `computer::sessions::start` / `list` / `stop` — session lifecycle — and
+//! `hold` / `rename`, what a person does with a session.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use iii_sdk::errors::Error;
+
+use super::invalid;
 use crate::driver::Screen;
+use crate::journal::Conversation;
+use crate::presence::{Hold, RunBrief};
 use crate::session::Session;
 
 /// Whether the session takes one kind of action, and why not.
@@ -127,6 +133,18 @@ pub struct SessionInfo {
     pub screen: Screen,
     pub created_ms: i64,
     pub last_used_ms: i64,
+    /// The name somebody gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `computer` of this session's acts in computer::journal::list.
+    pub computer: String,
+    /// A person has the wheel: what a conversation asks of this computer is
+    /// refused until it is given back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+    /// The last computer::run on this session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunBrief>,
     /// True while a live screen stream is running for this session.
     pub screencast_active: bool,
     /// Accessibility (ref-based) actions on this session.
@@ -153,6 +171,70 @@ pub struct StopOutput {
     pub was_running: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct HoldInput {
+    pub session_id: String,
+    /// How long to keep the wheel (at most 60). Ask again before it ends to
+    /// go on; it is given back by itself otherwise. 0 gives it back now.
+    pub seconds: u64,
+    /// A name of the caller's own choosing, to tell its hold from another's:
+    /// with it, 0 gives back this holder's hold only.
+    #[serde(default)]
+    pub holder: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HoldOutput {
+    /// Who has the wheel now; absent when nobody does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+}
+
+/// Take, keep or give back the wheel. For people: a conversation that could
+/// hold a computer could lock its owner's other conversations out.
+pub fn hold(session: &std::sync::Arc<Session>, req: HoldInput) -> Result<HoldOutput, Error> {
+    if Conversation::calling().is_some() {
+        return Err(invalid(
+            "the wheel is for a person: a conversation acts with computer::act",
+        ));
+    }
+    let holder = super::frame::viewer(req.holder);
+    if req.seconds == 0 {
+        session.give_back(holder.as_deref());
+    } else {
+        session.hold(req.seconds, holder);
+    }
+    Ok(HoldOutput {
+        hold: session.held(),
+    })
+}
+
+/// Longest name of a session.
+const MAX_NAME: usize = 60;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RenameInput {
+    pub session_id: String,
+    /// The name people see (at most 60 characters). Empty takes it away.
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RenameOutput {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The name in `asked`: one line, trimmed; `None` takes it away.
+pub fn name(asked: &str) -> Result<Option<String>, Error> {
+    let name = asked.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() > MAX_NAME {
+        return Err(invalid(format!("a name has at most {MAX_NAME} characters")));
+    }
+    Ok((!name.is_empty()).then_some(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +242,69 @@ mod tests {
     use crate::semantic::{SemanticSession, fake::FakeTree};
     use crate::test_support::{session_driving, session_with};
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn while_a_person_has_the_wheel_only_conversations_wait() {
+        use crate::config::WorkerConfig;
+        use crate::functions::act;
+        use crate::test_support::{as_conversation, code, session_kept};
+        let (s, desktop, told) = session_kept(WorkerConfig::default(), None, None);
+        let ask = |seconds, holder: &str| HoldInput {
+            session_id: "c1".into(),
+            seconds,
+            holder: Some(holder.into()),
+        };
+        let click = || {
+            let click = serde_json::json!({
+                "session_id": "c1", "action": "click", "x": 1, "y": 1
+            });
+            act::handle(&s, serde_json::from_value(click).unwrap())
+        };
+        let taken = hold(&s, ask(30, "phone")).unwrap().hold.unwrap();
+        let kept = hold(&s, ask(60, "phone")).unwrap().hold.unwrap();
+        assert_eq!(kept.since_ms, taken.since_ms);
+        assert!(kept.until_ms > taken.until_ms);
+
+        assert_eq!(
+            code(as_conversation("s-1", click()).await.unwrap_err()),
+            "busy"
+        );
+        assert_eq!(desktop.inputs.load(std::sync::atomic::Ordering::SeqCst), 0);
+        click().await.expect("the owner is never locked out");
+        let refused = as_conversation("s-1", async { hold(&s, ask(30, "agent")) }).await;
+        assert_eq!(code(refused.unwrap_err()), "invalid_input");
+
+        // The newest person has it; the first can no longer give it back.
+        hold(&s, ask(30, "desk")).unwrap();
+        assert!(hold(&s, ask(0, "phone")).unwrap().hold.is_some());
+        assert!(hold(&s, ask(0, "desk")).unwrap().hold.is_none());
+        as_conversation("s-1", click()).await.expect("given back");
+
+        // Whoever went away lets go by itself.
+        hold(&s, ask(1, "phone")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        assert!(s.held().is_none());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let told = told.0.lock().unwrap();
+        let holds = told
+            .iter()
+            .filter(|(_, event)| event["what"] == "hold")
+            .count();
+        assert_eq!(
+            holds, 5,
+            "taken, taken by another, given back, taken, let go"
+        );
+    }
+
+    #[test]
+    fn a_name_is_one_short_line() {
+        assert_eq!(
+            name("  packing \n desk ").unwrap().as_deref(),
+            Some("packing desk")
+        );
+        assert_eq!(name(" ").unwrap(), None);
+        assert!(name(&"x".repeat(61)).is_err());
+    }
 
     #[tokio::test]
     async fn semantic_support_follows_the_session() {

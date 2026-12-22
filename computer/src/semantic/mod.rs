@@ -15,7 +15,7 @@ mod refs;
 mod selector;
 mod walk;
 
-pub use engine::{Query, Row, Scope, SnapshotOut, Verb};
+pub use engine::{Query, Row, Scope, SnapshotOut, Target, Verb};
 pub use error::{Code, SemanticError, map_act_error, map_read_error};
 pub use executor::SemanticSession;
 pub use outline::label;

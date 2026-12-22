@@ -2,7 +2,7 @@
   "args_format": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
-    "description": "The args of `computer::on-frame-changed`. `session_id` is required: a viewer follows one desktop; the engine refuses unknown keys.",
+    "description": "The args of `computer::on-frame-changed` and `computer::on-frame-event`. `session_id` is required: a viewer follows one desktop; the engine refuses unknown keys.",
     "properties": {
       "session_id": {
         "description": "The computer session whose frames to follow.",

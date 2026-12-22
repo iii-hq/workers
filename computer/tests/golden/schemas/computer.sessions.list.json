@@ -9,6 +9,94 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "Conversation": {
+        "description": "The conversation an act was made for, as the caller's turn carries it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Hold": {
+        "description": "A person at the wheel: until it ends, what a conversation asks of this computer is refused.",
+        "properties": {
+          "holder": {
+            "description": "What the holder called itself, to tell its own hold from another's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "until_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "since_ms",
+          "until_ms"
+        ],
+        "type": "object"
+      },
+      "RunBrief": {
+        "description": "A run as `computer::sessions::list` tells it: no goal, no inputs.",
+        "properties": {
+          "app": {
+            "description": "The app it drives.",
+            "type": "string"
+          },
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Conversation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation it works for. Absent when a person started it."
+          },
+          "ended_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "run": {
+            "description": "The run's id (`run` of its acts).",
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/definitions/Stage"
+          },
+          "started_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "app",
+          "run",
+          "stage",
+          "started_ms"
+        ],
+        "type": "object"
+      },
       "Screen": {
         "description": "Desktop pixel dimensions. Coordinates handed to pointer actions are in this space: integer pixels, top-left origin, 1:1 with the screenshot.",
         "properties": {
@@ -31,6 +119,10 @@
       },
       "SessionInfo": {
         "properties": {
+          "computer": {
+            "description": "`computer` of this session's acts in computer::journal::list.",
+            "type": "string"
+          },
           "coordinates": {
             "allOf": [
               {
@@ -46,12 +138,41 @@
           "endpoint": {
             "type": "string"
           },
+          "hold": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Hold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A person has the wheel: what a conversation asks of this computer is refused until it is given back."
+          },
           "last_used_ms": {
             "format": "int64",
             "type": "integer"
           },
+          "name": {
+            "description": "The name somebody gave it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "os": {
             "type": "string"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/RunBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last computer::run on this session."
           },
           "screen": {
             "$ref": "#/definitions/Screen"
@@ -73,6 +194,7 @@
           }
         },
         "required": [
+          "computer",
           "coordinates",
           "created_ms",
           "endpoint",
@@ -84,6 +206,25 @@
           "session_id"
         ],
         "type": "object"
+      },
+      "Stage": {
+        "description": "Where a run is.",
+        "oneOf": [
+          {
+            "enum": [
+              "running",
+              "ended"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It stopped at a field no input was given for: somebody has to say.",
+            "enum": [
+              "asking"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "Support": {
         "description": "Whether the session takes one kind of action, and why not.",
