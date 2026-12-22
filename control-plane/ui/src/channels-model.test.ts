@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeKeys, ageWords, chatPanelState, gatesOf, keyLine, sendsTo, volumeLine } from './channels-model'
+import { activeKeys, ageWords, chatPanelState, gatesOf, keyAction, keyLine, sendsTo, volumeLine } from './channels-model'
 import type { ChannelRow } from './types'
 
 const row = (over: Partial<ChannelRow>): ChannelRow => ({ channel: 'slack', label: 'Slack', found: true, enabled: true, kinds: ['approval'], sends_to: { label: 'me' }, ...over })
@@ -16,6 +16,16 @@ describe('ages and keys', () => {
     expect(keyLine({ id: 'k', label: 'B', created_at: now - 2 * 86_400_000, blocked_at: null, last_chat_at: now - 120_000 }, '0123 4567 89ab cdef', now)).toBe('Key 0123 4567 89ab cdef · allowed 2 d ago · last chat 2 min ago')
     expect(keyLine({ id: 'k', label: 'B', created_at: null, blocked_at: null }, '', now)).toBe('')
     expect(activeKeys([{ id: 'a', label: 'a', created_at: 1, blocked_at: null }, { id: 'b', label: 'b', created_at: 1, blocked_at: 5 }]).map((k) => k.id)).toEqual(['a'])
+  })
+
+  it('lets a blocked browser back in, and says what it gets', () => {
+    expect(keyAction({ label: 'Chrome on Linux', blocked_at: 5 })).toEqual({
+      label: 'Allow',
+      title: 'Allow Chrome on Linux?',
+      description: 'It can chat with this machine and read the names of your work again, with the same key.',
+      blocked: false,
+    })
+    expect(keyAction({ label: 'Chrome on Linux', blocked_at: null }).blocked).toBe(true)
   })
 
   it('turns the chat on and off by its own switch', () => {

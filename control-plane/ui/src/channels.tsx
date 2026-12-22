@@ -33,6 +33,7 @@ import {
   chatPanelState,
   errorLine,
   gatesOf,
+  keyAction,
   keyLine,
   OPEN_BUTTON,
   OPEN_WORD,
@@ -56,7 +57,7 @@ import {
 } from './company'
 import { Button, Switch } from './held'
 import { useRead } from './live'
-import type { ChannelRow, Federation, FederationChange } from './types'
+import type { ChannelRow, ChatKey, Federation, FederationChange } from './types'
 
 export type Apply = (change: FederationChange) => Promise<string | null>
 
@@ -439,14 +440,9 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
   const blocked = keys.filter((k) => k.blocked_at)
   const now = Date.now()
   const run = async (change: FederationChange) => setError(await apply(change))
-  const revoke = async (id: string, name: string) => {
-    const agreed = await confirm({
-      title: `Block ${name}?`,
-      description: 'It can no longer read or send chat messages here. It needs a new key to chat again.',
-      confirmLabel: 'Revoke',
-      tone: 'danger',
-    })
-    if (agreed) await run({ chat_key: { id, blocked: true } })
+  const change = async (key: ChatKey) => {
+    const { label, title, description, blocked } = keyAction(key)
+    if (await confirm({ title, description, confirmLabel: label, tone: blocked ? 'danger' : 'default' })) await run({ chat_key: { id: key.id, blocked } })
   }
   return (
     <section className="cp-ch" aria-label="Chat from iii cloud">
@@ -471,14 +467,10 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
                 <strong>{k.label}</strong>
                 <span className="cp-ui-meta cp-ui-mono">{keyLine(k, fingerprintText(k.fingerprint), now)}</span>
               </span>
-              {k.blocked_at ? (
-                <Badge variant="default">Blocked</Badge>
-              ) : (
-                <Button acts size="sm" variant="secondary" onClick={() => void revoke(k.id, k.label)}>
-                  <KeyRound size={16} />
-                  Revoke
-                </Button>
-              )}
+              <Button acts size="sm" variant="secondary" aria-label={`${keyAction(k).label} ${k.label}`} onClick={() => void change(k)}>
+                {!k.blocked_at && <KeyRound size={16} />}
+                {keyAction(k).label}
+              </Button>
             </li>
           ))}
         </ul>

@@ -107,6 +107,13 @@ export function keyLine(key: ChatKey, fingerprint: string, now: number): string 
   return parts.join(' · ')
 }
 
+/** What the person can do about a browser: block it, or allow it again. The question says all that changes. */
+export function keyAction(key: Pick<ChatKey, 'label' | 'blocked_at'>): { label: string; title: string; description: string; blocked: boolean } {
+  if (key.blocked_at)
+    return { label: 'Allow', title: `Allow ${key.label}?`, description: 'It can chat with this machine and read the names of your work again, with the same key.', blocked: false }
+  return { label: 'Revoke', title: `Block ${key.label}?`, description: 'It can no longer read or send chat messages here. It needs a new key to chat again.', blocked: true }
+}
+
 export type ChatPanelState = 'off' | 'on'
 
 /** The chat has its own switch, whatever Accept work says. */

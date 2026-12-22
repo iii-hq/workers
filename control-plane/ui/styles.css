@@ -372,7 +372,7 @@
 [data-iii-ui='control-plane'] .cp-ch-row:last-child { border-bottom: 0; }
 [data-iii-ui='control-plane'] .cp-ch-row.is-open { background: var(--color-surface); }
 [data-iii-ui='control-plane'] .cp-ch-row.cp-ch-browser { flex-direction: row; align-items: center; gap: 12px; min-height: 52px; }
-[data-iii-ui='control-plane'] .cp-ch-row.is-blocked { opacity: 0.62; }
+[data-iii-ui='control-plane'] .cp-ch-row.is-blocked > :not(button) { opacity: 0.62; }
 [data-iii-ui='control-plane'] .cp-ch-head { display: flex; align-items: center; gap: 12px; min-height: 40px; }
 [data-iii-ui='control-plane'] .cp-ch-main { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--radius-sm); }
 [data-iii-ui='control-plane'] .cp-ch-main:disabled { cursor: default; }
