@@ -245,7 +245,7 @@ fn names_super_journal(bytes: &[u8], start: u64, size: u64) -> bool {
         };
         let len = number(end);
         let place = start + magic as u64;
-        if place % 512 != 0 || place + MAGIC.len() as u64 == size {
+        if !place.is_multiple_of(512) || place + MAGIC.len() as u64 == size {
             return possible(len & 0xff_ffff, end);
         }
         if !possible(len, end) {
