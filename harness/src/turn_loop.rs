@@ -712,6 +712,7 @@ async fn generate_step(
         &session,
         &record.session_id,
         &record.turn_id,
+        None,
         &mut drained,
     )
     .await;
@@ -3625,7 +3626,7 @@ pub(crate) async fn drain_queued(
     session_id: &str,
 ) -> Result<usize, HarnessError> {
     let mut rows = Vec::new();
-    drain_rows(deps, session, session_id, "t", &mut rows).await?;
+    drain_rows(deps, session, session_id, "t", None, &mut rows).await?;
     Ok(count_model_visible(&rows))
 }
 
@@ -3636,12 +3637,14 @@ pub(crate) async fn drain_queued(
 /// Recheck each listed row under the same guard as console edits. A
 /// restart before append leaves the row queued. A restart after append
 /// but before deletion retries with the same idempotent entry id.
-/// `turn_id` is the turn that takes them.
+/// `turn_id` is the turn that takes them. When it was stopped and nothing
+/// follows it, `dropped_before` says when: what came before is not answered.
 async fn drain_rows(
     deps: &Deps,
     session: &SessionClient,
     session_id: &str,
     turn_id: &str,
+    dropped_before: Option<i64>,
     delivered: &mut Vec<crate::state::QueuedMessage>,
 ) -> Result<(), HarnessError> {
     let cfg = deps.cfg().await;
@@ -3661,7 +3664,11 @@ async fn drain_rows(
                 row.origin.as_ref(),
             )
             .await?;
-        keep_key(deps, &row, turn_id, cfg.session_timeout_ms).await;
+        // The retry of a dropped message whose send nobody confirmed is what
+        // gets it an answer: its key stays unknown.
+        if dropped_before.is_none_or(|at| row.written_at >= Some(at)) {
+            keep_key(deps, &row, turn_id, cfg.session_timeout_ms).await;
+        }
         // Retry a transient cleanup failure before letting console edits
         // see an already delivered row. Deleting the same key is idempotent.
         let delete =
@@ -3733,11 +3740,13 @@ async fn drain_queued_best_effort(
     failure: Option<FailureInfo<'_>>,
 ) -> bool {
     let mut rows = Vec::new();
+    let dropped_before = record.stopped_at.filter(|_| !record.written_after_stop());
     let drained = drain_rows(
         deps,
         session,
         &record.session_id,
         &record.turn_id,
+        dropped_before,
         &mut rows,
     )
     .await;

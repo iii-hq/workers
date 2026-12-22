@@ -667,9 +667,13 @@ impl TurnRecord {
     /// Whether a person's message was still on its way in when this turn was
     /// stopped, or came after: the stop was not about it, so it gets a turn of
     /// its own. One that already waited in the queue is dropped with the turn.
+    /// A turn can end as stopped with nothing that says when, as when the
+    /// harness died before it noted the stop. Then what joined it is answered.
     pub fn written_after_stop(&self) -> bool {
-        self.stopped_at
-            .is_some_and(|stopped_at| self.written_since(stopped_at))
+        match self.stopped_at {
+            Some(stopped_at) => self.written_since(stopped_at),
+            None => self.written_at > self.opened_at,
+        }
     }
 
     pub fn written_since(&self, at: i64) -> bool {
@@ -941,13 +945,15 @@ pub(crate) mod tests {
         let after = |stopped_at: Option<i64>, written_at: Option<i64>| {
             let mut turn = record();
             (turn.stopped_at, turn.written_at) = (stopped_at, written_at);
+            turn.opened_at = Some(3);
             turn.written_after_stop()
         };
         assert!(!after(Some(5), Some(4)));
         assert!(after(Some(5), Some(6)));
         assert!(!after(Some(5), None));
-        // A turn that no stop reached, as a deletion cancels it.
-        assert!(!after(None, Some(6)));
+        // Nothing says when the stop came: only what joined the turn counts.
+        assert!(after(None, Some(4)));
+        assert!(!after(None, Some(3)));
     }
 
     #[test]

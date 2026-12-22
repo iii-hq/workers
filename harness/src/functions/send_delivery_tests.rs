@@ -5143,6 +5143,43 @@ mod after_a_stop {
         assert!(!ended.continues);
     }
 
+    /// The harness died with a stop and a message on their way: neither the
+    /// stop's stamp nor the send's key was noted, and the client sends again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_nobody_confirmed_is_never_lost() {
+        let forget_key = |stack: &Stack| {
+            let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+            stack.data.lock().unwrap().state.remove(&key).unwrap();
+        };
+        // It waited when the stop came, so it was dropped with the turn.
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        assert!(stop(&stack).await);
+        forget_key(&stack);
+        step(&stack, FIRST).await;
+        assert_silent(&stack).await;
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, None);
+        assert_eq!(started(&stack), [again.turn_id.as_str()]);
+        assert_eq!(transcript(&stack), ["What is left?", "(stopped)"]);
+
+        // Only the provider heard of the stop: the turn ends as cancelled, and
+        // nothing says when that was asked for.
+        let stack = running().await;
+        person_says(&stack, "What is left?").await;
+        forget_key(&stack);
+        let mut record = turn(&stack).await;
+        record.abort = true;
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        step(&stack, FIRST).await;
+        assert_eq!(started(&stack).len(), 1);
+        let again = person_says(&stack, "What is left?").await;
+        assert_eq!(again.deduplicated, Some(true));
+        assert_eq!(started(&stack).len(), 1);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_being_deleted_starts_nothing() {
         let stack = running().await;
