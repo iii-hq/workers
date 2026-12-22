@@ -122,6 +122,8 @@ async function bothOn(http, host, port, tries = 20) {
  * sums them up: `bare` are the connections with no request, `names` what
  * lookups and hellos said. `page` is sealed.html with a host's headers, and
  * `<page>open` without them, for a plain browser.
+ *
+ * @param {{ host?: string, port?: number, dns?: number | null, visit?: (what: string) => void }} [options]
  */
 export async function serveOutside({ host = '127.0.0.1', port = 0, dns = null, visit = () => {} } = {}) {
   const came = []
