@@ -43,9 +43,9 @@
     "src/handlers/list_buckets.rs": "sha256:2b28a7aa44a0cd4a97b905b421f8b14b821883199e932dca9696e81c5105b6a3",
     "src/handlers/list_objects.rs": "sha256:d67cb02c24f68993e1dead342137655e9c4f7484b47fa6570f85fab23118a20d",
     "src/handlers/mod.rs": "sha256:c2498c04ed224b6b0a4786f5ee028ef3e277b566da925b5c7816d59fa44c0af1",
-    "src/handlers/multipart.rs": "sha256:59c35d97541c22acd7111cfdf8de5fe4d789c1a6e8f3393e19dd3135abd0e8e4",
-    "src/handlers/presign_post.rs": "sha256:643acb74ee89b14084016276cd57e8641c925b7727f6bc5996184119fe5eb5a2",
-    "src/handlers/presign_url.rs": "sha256:896852a18c36c82f839b042eeaa4c611c54919fcbe81c895f133aaf5c0375448",
+    "src/handlers/multipart.rs": "sha256:393301fdd420e115af5e382023a7707629f0c8b16c95f4a0d35080a2906b76c3",
+    "src/handlers/presign_post.rs": "sha256:c84a5ac63df24f633843af2d06278a4a490b345ee58a7beab7442169e4e227c7",
+    "src/handlers/presign_url.rs": "sha256:d12f545364c98fb140d6bf926d51b8705b10877bbc48c02155397b735c2e2bed",
     "src/handlers/put_object.rs": "sha256:2a6447cac24e65c838c2d592ad1de6752ab229cbfb29f189a7ff7d526e057803",
     "src/lib.rs": "sha256:aeceeba67d133d42f1bc2b3b810c7ba054794d85d282befdd04e48d4e9d7159d",
     "src/main.rs": "sha256:632f7d31ecc947c610d98b4e1ce23011515377dc1c6f3cf9d7567b5500e7162d",
@@ -128,6 +128,16 @@
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
           },
           "grade": "ran"
         }
@@ -233,6 +243,16 @@
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
           },
           "grade": "ran"
         }
@@ -539,6 +559,16 @@
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
           },
           "grade": "ran"
         }
@@ -2403,6 +2433,31 @@
             "memory": "live-buckets"
           },
           "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "storage::on-object-created",
+          "grade": "ran"
         }
       ]
     },
@@ -2474,6 +2529,38 @@
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
           },
           "grade": "ran"
         }
@@ -2573,6 +2660,107 @@
           "place": {
             "memory": "live-buckets"
           },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "storage::on-object-created",
           "grade": "ran"
         }
       ]
