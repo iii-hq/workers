@@ -290,7 +290,8 @@ so they can reach any host. That is one reason they wait for an approval.
   this worker, and name it in the entry's `token` (or in `config.yaml`):
 
   ```bash
-  iii call secrets::set --json '{"name": "GH_TOKEN", "value": "…", "consumers": ["github"]}'
+  iii call secrets::set --json '{"name": "GH_TOKEN", "value": "…", "consumers": ["github"]}' \
+    manager_token="$(cat ~/.config/iii/secrets/manager.token)"
   ```
 
   ```yaml
