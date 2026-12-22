@@ -310,7 +310,6 @@ describe('without the engine, or without queues', () => {
         ],
       }),
     )
-    // Both are named ones: of a topic there nothing is told.
     expect(read(host, 'headline')).toContain('44 messages gave up in 2 queues')
     expect(host.prop('card-inventory.sync-text', 'text')).toBe('Sent at 11:30, 3 tries each.')
     await host.press('try-inventory.sync')
@@ -320,7 +319,7 @@ describe('without the engine, or without queues', () => {
     )
   })
 
-  it('on RabbitMQ does not say that queues move when it cannot tell', async () => {
+  it('does not say that queues move when nothing was counted', async () => {
     const blank = { running: null, delivered: null, failed: null, recent: undefined }
     const [, stock, orders, payments] = queues()
     const topics = [stock, orders, payments].map((q) => ({ ...q, ...blank, depth: null, dlq_depth: null }))
@@ -337,7 +336,7 @@ describe('without the engine, or without queues', () => {
     expect(read(host, 'rest')).toContain('RabbitMQ doesn’t say how 3 queues do')
     expect(read(host)).not.toMatch(/moving|quiet|Nothing needs/)
     host.dispose()
-    // A named one there tells what waits, and not how fast it goes.
+    // It tells what waits, and not how fast it goes.
     const named = { ...queues()[0], ...blank, depth: 0, dlq_depth: 0 }
     host = await app({ ...w, queues: [named] })
     expect(read(host, 'headline')).toBe('Nothing needs you. Nothing waits in the queue.')

@@ -29,7 +29,7 @@ export interface World {
   slow: Promise<void> | null
   /** How many dead letters a search by id looks at in the ten seconds it has; null: all of them. */
   reach: number | null
-  /** RabbitMQ's quorum queues: what was looked at comes back among the others, in another order. */
+  /** RabbitMQ's quorum queues up to 4.2: of more than 10,000, what was looked at goes behind the others. */
   quorum: boolean
   /** So long after it was asked, in the test's time, the app gets what gave up then. */
   late: number
@@ -192,10 +192,8 @@ export async function app(
   }
   /** Hands back the first `n`, once they were looked at. */
   const lookedAt = (name: string, n: number) => {
-    if (!w.quorum) return
-    const [seen, others] = [(w.dead[name] ?? []).slice(0, n).reverse(), (w.dead[name] ?? []).slice(n)]
-    w.dead[name] = []
-    while (seen.length || others.length) w.dead[name].push(...others.splice(0, 1), ...seen.splice(0, 2))
+    const all = w.dead[name] ?? []
+    if (w.quorum && all.length > 10_000) w.dead[name] = [...all.slice(n), ...all.slice(0, n)]
   }
   /** Tells what is so now, but only after `w.late`. */
   const late = (answer: unknown, h: TestHost) => {

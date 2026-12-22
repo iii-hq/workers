@@ -88,6 +88,11 @@ export const why = (e: unknown): string => {
 
 /** The broker gives its messages from the first one on, and has no other way to them. */
 export const isBroker = (): boolean => overview()?.adapter === 'rabbitmq'
+/**
+ * Whether these are some of a broker's, and nothing says which: the worker keeps the order of thousands as it looks
+ * through them, and of more than that another look has others.
+ */
+export const anyOnes = (q: Queue | undefined): boolean => isBroker() && (q?.dead ?? 0) > MOST
 
 const hues = createRoot(() => {
   const names = createMemo(() => queues().map((q) => q.name), [], {
@@ -121,6 +126,8 @@ export interface Dead {
   more: boolean
   /** With what each one holds: where only their times and reasons show, that is not asked for. */
   whole: boolean
+  /** So many were read twice: a worker that dies as it writes one again leaves it in the queue two times. */
+  copies: number
   error: string
   /** The queue's counts these letters stand for. */
   dead: number | null
@@ -262,6 +269,7 @@ function once(queue: string, read: () => Promise<void>): Promise<void> {
           total: before?.total ?? 0,
           more: before?.more ?? false,
           whole: before?.whole ?? true,
+          copies: before?.copies ?? 0,
           error: why(e),
           dead: q?.dead ?? null,
           failed: q?.failed ?? null,
@@ -289,8 +297,14 @@ export async function reread(queue: string): Promise<void> {
   await loadDead(queue)
 }
 
+interface Reach {
+  more: boolean
+  copies: number
+}
+
 /**
- * Reads on after `letters`, up to what this app reads. Null when one of them comes again: the list moved.
+ * Reads on after `letters` and the `copies` among them, up to what this app reads. Null when one of them comes
+ * again: the list moved. A broker's may have it twice, and that one is left out.
  * A page may be shorter than it was asked for: only an empty one is the end where nothing counts them.
  */
 async function readOn(
@@ -298,23 +312,29 @@ async function readOn(
   letters: Letter[],
   count: number | null,
   whole: boolean,
-): Promise<{ more: boolean } | null> {
+  copies = 0,
+): Promise<Reach | null> {
   const known = new Set(letters.map((l) => l.id))
   let bytes = whole ? weigh(letters) : 0
+  // A broker looks through all that come before a page, each time.
+  const most = whole && !untrack(isBroker) ? PAGE : MOST
   while (letters.length < MOST && bytes < room()) {
-    if (count !== null && letters.length >= count && letters.length > 0) return { more: false }
+    const offset = letters.length + copies
+    if (count !== null && offset >= count && offset > 0) return { more: false, copies }
     // Without what they hold a page is short, however many are in it.
-    const [offset, limit] = [letters.length, Math.min(whole ? PAGE : MOST, MOST - letters.length)]
-    const page = await askDead(queue, whole ? bytes : null, { offset, limit })
-    if (!page.length) return { more: false }
+    const page = await askDead(queue, whole ? bytes : null, { offset, limit: Math.min(most, MOST - letters.length) })
+    if (!page.length) return { more: false, copies }
+    const fresh: Letter[] = []
     for (const letter of page) {
-      if (known.has(letter.id)) return null
+      if (!known.has(letter.id)) fresh.push(letter)
+      else if (untrack(isBroker)) copies++
+      else return null
       known.add(letter.id)
-      letters.push(letter)
     }
-    if (whole) bytes += weigh(page)
+    letters.push(...fresh)
+    if (whole) bytes += weigh(fresh)
   }
-  return { more: count === null || count > letters.length }
+  return { more: count === null || count > letters.length + copies, copies }
 }
 
 const weigh = (letters: readonly Letter[]): number => letters.reduce((n, l) => n + weightOf(l), 0)
@@ -346,17 +366,15 @@ export async function find(queue: string, ids: readonly string[], how: JsonObjec
   return readFound(await iii.call(FN.find, asked, { timeoutMs: ms + 5 * SECOND }), fromOf(queue))
 }
 
-interface Read {
+interface Read extends Reach {
   letters: Letter[]
-  more: boolean
   /** The list moved under the reading. */
   moved: boolean
 }
 
 /**
  * Which ones are there, and then what the new ones hold. The messages that are known are neither sent, nor kept
- * in the engine's traces, nor read again. And the list comes in one piece: a broker can have another order for it
- * after each page.
+ * in the engine's traces, nor read again.
  */
 async function readAgain(queue: string, known: readonly Letter[], count: number | null): Promise<Read> {
   const list: Letter[] = []
@@ -385,6 +403,7 @@ async function readAgain(queue: string, known: readonly Letter[], count: number 
   return {
     letters: first.flatMap((l) => found.get(l.id) ?? []),
     more: (read?.more ?? true) || first.length < list.length || short,
+    copies: read?.copies ?? 0,
     moved: !read,
   }
 }
@@ -397,16 +416,17 @@ async function readAll(queue: string): Promise<void> {
     const before = untrack(deads).get(queue)
     let read: Read
     const known = before?.whole ? before.letters : NONE
-    if (whole && (known.length || untrack(isBroker))) {
+    // Where another look can have others, the known ones may be far back: they are not looked for one by one.
+    if (whole && known.length && !untrack(() => anyOnes(q))) {
       read = await readAgain(queue, known, q?.dead ?? null)
     } else {
       const letters: Letter[] = []
       const end = await readOn(queue, letters, q?.dead ?? null, whole)
-      read = { letters, more: end?.more ?? true, moved: !end }
+      read = { letters, more: end?.more ?? true, copies: end?.copies ?? 0, moved: !end }
     }
     // It moved under the reading: once more, and then what was read is what there is.
     if ((takeOf(queue) !== take || read.moved) && round < 2) continue
-    return keep(queue, read.letters, read.more, whole, q, take)
+    return keep(queue, read.letters, read, whole, q, take)
   }
 }
 
@@ -415,9 +435,10 @@ async function readNew(queue: string, d: Dead): Promise<void> {
   const take = takeOf(queue)
   const q = untrack(() => queueOf(queue))
   const letters = [...d.letters]
-  const read = await readOn(queue, letters, q?.dead ?? null, d.whole)
-  if (!read || takeOf(queue) !== take || (!read.more && letters.length < (q?.dead ?? 0))) return readAll(queue)
-  keep(queue, letters, read.more, d.whole, q, take)
+  const read = await readOn(queue, letters, q?.dead ?? null, d.whole, d.copies)
+  const all = letters.length + (read?.copies ?? 0)
+  if (!read || takeOf(queue) !== take || (!read.more && all < (q?.dead ?? 0))) return readAll(queue)
+  keep(queue, letters, read, d.whole, q, take)
 }
 
 /** Oldest first. */
@@ -427,7 +448,7 @@ const inTime = (a: Letter, b: Letter): number => (timeOf(a) ?? 0) - (timeOf(b) ?
 function keep(
   queue: string,
   read: readonly Letter[],
-  more: boolean,
+  { more, copies }: Reach,
   whole: boolean,
   q: Queue | undefined,
   take: number,
@@ -447,8 +468,9 @@ function keep(
           total,
           more,
           whole,
+          copies,
           error: '',
-          dead: q?.dead === null ? null : total,
+          dead: q?.dead === null ? null : more ? total : total + copies,
           failed: q?.failed ?? null,
           turn: turnNow(),
         }),
@@ -530,6 +552,10 @@ function followDead(o: Overview): void {
     else if (!d || (!d.whole && !d.error && wantsWhole(q.name))) void loadDead(q.name)
     else if (d.error) {
       if (d.turn !== turnNow() || d.dead !== q.dead) void loadDead(q.name)
+    } else if (d.more && anyOnes(q) && (q.dead ?? 0) > (d.dead ?? 0)) {
+      // Another look can have others: these are still there, and there are more now.
+      const take = takeOf(q.name)
+      void once(q.name, async () => keep(q.name, d.letters, d, d.whole, q, take))
     } else if (d.dead !== q.dead || d.failed !== q.failed) {
       const came = q.failed === null || d.failed === null ? -1 : q.failed - d.failed
       const onlyCame = came > 0 && (q.dead ?? 0) - (d.dead ?? 0) === came
@@ -714,6 +740,17 @@ export function begin(queue: string): boolean {
   mark(queue, true)
   return true
 }
+/** Takes a queue's turn as soon as whoever has it is done. */
+export const nextTurn = (queue: string): Promise<void> =>
+  new Promise((resolve) => {
+    createRoot((dispose) =>
+      createEffect(() => {
+        if (isActing(queue) || !begin(queue)) return
+        resolve()
+        dispose()
+      }),
+    )
+  })
 /** Gives the turn back once the queue was read again, and what is under its buttons now has been seen. */
 export async function finish(queue: string): Promise<void> {
   await Promise.all([load(), new Promise<void>((resolve) => setTimeout(resolve, MOMENT))])

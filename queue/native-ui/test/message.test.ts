@@ -1,7 +1,7 @@
 /** What gave up, one message, and one put right. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { BUSY, LETTERS, ODD, old, REFUSED } from './data'
+import { BUSY, LETTERS, ODD, old, REFUSED, STOCK } from './data'
 import { app, called, has, idsOf, only, read, settle, takeAway, type World, world } from './fake'
 
 let host: TestHost
@@ -494,6 +494,26 @@ describe('on RabbitMQ', () => {
     await host.press('throw')
     await host.tick(100)
     expect(host.toasts.at(-1)?.text).toBe('40 thrown away. 1 isn’t in the line now: another worker may be holding it')
+  })
+
+  it('a topic’s message that gave up at two listeners is there two times, and one goes back alone', async () => {
+    const w = rabbit()
+    const [first, second] = STOCK
+    w.dead['inventory.sync'] = [
+      { ...first, id: 'j1@billing' },
+      { ...first, id: 'j1@stock' },
+      { ...second, id: 'j2@stock' },
+    ]
+    w.queues[1].dlq_depth = 3
+    await open('gave-up', { queue: 'inventory.sync' }, w, { ui: { confirm: () => true } })
+    const ids = () => (host.find('letters').items as { id: string }[]).map((l) => l.id)
+    expect(ids()).toEqual(['j1@billing', 'j1@stock', 'j2@stock'])
+    await host.mount('message', { queue: 'inventory.sync', id: 'j1@stock' })
+    await host.settle()
+    await host.press(host.findAll('put-back').at(-1)?.id as number)
+    await host.settle()
+    expect(idsOf(host, 'queue::redrive-messages')).toEqual(['j1@stock'])
+    expect(w.dead['inventory.sync'].map((l) => l.id)).toEqual(['j1@billing', 'j2@stock'])
   })
 
   it('elsewhere it is gone, and that is what it says', async () => {

@@ -201,18 +201,73 @@ describe('the list again', () => {
     expect(read(host, 'headline')).toContain('121 messages gave up')
   })
 
-  // It hands back what was looked at in another order: two pages of it would have the same ones, and miss others.
+  // It looks through all that come before a page, each time.
   it('on RabbitMQ comes in one piece, the first time too', async () => {
-    const w = rabbit(150)
-    w.quorum = true
-    host = await app(w)
-    expect(called(host, 'queue::dead')).toMatchObject([{ limit: 300, payloads: false }])
+    host = await app(rabbit(150))
+    expect(called(host, 'queue::dead')).toMatchObject([{ limit: 300, shorten: true }])
+    expect(called(host, 'queue::find')).toEqual([])
     expect(read(host, 'headline')).toContain('150 messages gave up')
     await host.mount('gave-up', { queue: 'emails' })
     await host.settle()
     expect(has(host, 'partly')).toBe(false)
     expect(rows()).toBe(150)
     expect(host.prop('put-back', 'text')).toBe('Put back 150')
+  })
+
+  const asked = () => called(host, 'queue::dead').length + called(host, 'queue::find').length
+  const ids = () => (host.find('letters').items as { id: string }[]).map((l) => l.id)
+
+  it('on RabbitMQ stays as it is where another look has others, and never says that these are the first', async () => {
+    const w = rabbit(10_500)
+    w.quorum = true
+    host = await app(w, { ui: { confirm: () => true } })
+    await host.mount('gave-up', { queue: 'emails' })
+    await host.tick(1500)
+    expect(host.prop('partly', 'text')).toBe('These are 300 of 10,500. The others show as these leave.')
+    const [shown, before] = [ids(), asked()]
+    expect(shown).toHaveLength(300)
+    w.dead.emails.push({ ...LETTERS[0], id: 'new' })
+    w.queues[0].dlq_depth = 10_501
+    await host.tick(12_000)
+    expect(host.prop('partly', 'text')).toBe('These are 300 of 10,501. The others show as these leave.')
+    expect([ids(), asked()]).toEqual([shown, before])
+    await host.press('throw')
+    await host.tick(8000)
+    expect(host.toasts.at(-1)?.text).toBe('300 thrown away')
+    expect(ids()).toHaveLength(300)
+    expect(ids().filter((id) => shown.includes(id))).toEqual([])
+    expect(host.prop('partly', 'text')).toBe('These are 300 of 10,201. The others show as these leave.')
+    // None was looked for one by one: they are behind ten thousand others.
+    expect(called(host, 'queue::find')).toEqual([])
+  })
+
+  it('on RabbitMQ has one time what is there two times, and is not read again for it', async () => {
+    const w = rabbit(50)
+    w.dead.emails.splice(20, 0, { ...w.dead.emails[10] })
+    w.queues[0].dlq_depth = 51
+    host = await app(w)
+    await host.mount('gave-up', { queue: 'emails' })
+    await host.tick(1500)
+    expect(ids()).toEqual(Array.from({ length: 50 }, (_, i) => `x${i}`))
+    const before = asked()
+    await host.tick(20_000)
+    expect(asked()).toBe(before)
+  })
+
+  it('gets one that a search has no time for with the next page, and does not search again', async () => {
+    const w = rabbit(120)
+    host = await app(w)
+    await host.mount('gave-up', { queue: 'emails' })
+    await host.tick(1500)
+    w.reach = 60
+    w.dead.emails.push({ ...LETTERS[0], id: 'new' })
+    w.queues[0].dlq_depth = 121
+    await host.tick(12_000)
+    expect(ids()).toHaveLength(121)
+    const before = asked()
+    await host.tick(20_000)
+    expect(asked()).toBe(before)
+    expect(called(host, 'queue::find')).toMatchObject([{ message_ids: ['new'] }])
   })
 
   it('reads what none holds when some left by another hand, and the order stays', async () => {
@@ -279,7 +334,9 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
   // This engine counts less for the same messages than a phone's: there they were past its 64 MiB.
   const memoryLimit = 12 << 20
   const lines = Array.from({ length: 660 }, (_, i) => ({ s: i, q: i % 9 }))
-  const five = (own = false): World => {
+  // Two thousand values of one letter: many times their bytes.
+  const codes = { codes: Array.from({ length: 1990 }, (_, i) => 'ABCDEFG'[i % 7]) }
+  const five = (own = false, short = false): World => {
     const w = only(['inventory.sync'])
     const [row] = w.queues
     w.queues = NAMES.map((name) => ({ ...row, name, dlq_depth: 300, failed: 300 }))
@@ -290,7 +347,7 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
           // Nineteen hundred fields, no two with one name: names are what takes most.
           const payload = own
             ? Object.fromEntries(lines.concat(lines, lines.slice(0, 580)).map((_, k) => [`${name}${i}_${k}`, k]))
-            : { warehouse: `${name}-${i}`, rows: lines }
+            : { warehouse: `${name}-${i}`, ...(short ? codes : { rows: lines }) }
           const size_bytes = JSON.stringify(payload).length
           return { ...STOCK[0], id: `${name}${i}`, sent_at: NOW - (300 - i) * 1000, payload, size_bytes }
         }),
@@ -310,7 +367,7 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
     // One by itself has all the room, and shows more.
     await host.mount('gave-up', { queue: 'c' })
     await host.tick(6000)
-    expect(has300()).toBeGreaterThan(150)
+    expect(has300()).toBeGreaterThan(60)
   })
 
   it('has room for messages whose fields all have names of their own', async () => {
@@ -325,12 +382,22 @@ describe('five queues where hundreds of messages hold as much as one may', () =>
     }
   })
 
+  it('has room for messages of many small values', async () => {
+    host = await app(five(false, true), { stay: true, memoryLimit: 8 << 20 })
+    for (const name of NAMES) {
+      const page = await host.mount('gave-up', { queue: name })
+      await host.tick(6000)
+      expect(has300()).toBeGreaterThan(5)
+      await host.unmount(page)
+    }
+  })
+
   it('forgets the ones that are not on the screen for the one that is', async () => {
     host = await app(five(), { stay: true, memoryLimit })
     for (const name of [...NAMES, 'a']) {
       const page = await host.mount('gave-up', { queue: name })
       await host.tick(6000)
-      expect(has300()).toBeGreaterThan(150)
+      expect(has300()).toBeGreaterThan(60)
       await host.unmount(page)
     }
   })

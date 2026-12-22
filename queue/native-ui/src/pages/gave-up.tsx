@@ -36,6 +36,7 @@ import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
 import {
   allRead,
+  anyOnes,
   clock,
   deadCount,
   deadOf,
@@ -229,7 +230,7 @@ function Letters(props: { params: JsonObject }) {
             footer={
               <Column>
                 <Text role="small" tone="muted" padding={[12, 16]} visible={partly()} testTag="partly">
-                  {`These are the first ${lettersOf(name).length} of ${grouped(total())}. The others show as these leave.`}
+                  {`These are ${anyOnes(queueOf(name)) ? '' : 'the first '}${lettersOf(name).length} of ${grouped(total())}. The others show as these leave.`}
                 </Text>
                 <Text
                   role="small"

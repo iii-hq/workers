@@ -19,6 +19,7 @@ import {
   lettersOf,
   load,
   lookFor,
+  nextTurn,
   queueOf,
   reread,
   sentTrial,
@@ -264,7 +265,9 @@ async function throwNow(
     void finish(queue)
   }
   const go = await lookFurther(notYet, moved, 'thrown away')
-  if (!go || !begin(queue)) return before + moved ? 'done' : null
+  if (!go) return before + moved ? 'done' : null
+  // The toast comes while the list is read again: whoever is that quick waits for it.
+  await nextTurn(queue)
   return throwNow(queue, notYet.ids, others, before + moved, further(ms))
 }
 
@@ -277,7 +280,10 @@ async function follow(
   hideFirst: boolean,
   ms = LOOK,
 ): Promise<Outcome> {
-  if (!online() || !begin(queue)) return null
+  if (!online()) return null
+  // Asked to look further, it goes on as soon as the list was read again.
+  if (ms > LOOK) await nextTurn(queue)
+  else if (!begin(queue)) return null
   // Before it hides: its name comes from the others.
   const trial = beginTrial(queue, { ...letter, data })
   if (hideFirst) hide(queue, [letter.id], true)

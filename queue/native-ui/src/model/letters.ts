@@ -481,6 +481,17 @@ const weights = new WeakMap<Letter, number>()
 
 /** A field with a name of its own takes so many bytes more than are in the message. */
 const NAMED = 64
+/** And each value: a list of small ones takes many times the bytes it has in the message. */
+const VALUE = 10
+/** Of a long list its first ones say how much is in each. */
+const SAMPLE = 50
+function valuesIn(value: JsonValue): number {
+  if (!value || typeof value !== 'object') return 1
+  const all = Array.isArray(value) ? value : Object.values(value)
+  const some = all.slice(0, SAMPLE)
+  const n = some.reduce<number>((sum, v) => sum + valuesIn(v ?? null), 0)
+  return 1 + (some.length ? (n * all.length) / some.length : 0)
+}
 
 /** About how many bytes of a message are here. */
 export function weightOf(letter: Letter): number {
@@ -489,7 +500,7 @@ export function weightOf(letter: Letter): number {
     const fields = Object.keys(fieldsOf(letter.data) ?? {}).length
     bytes = letter.cut.length ? JSON.stringify(letter.data).length : letter.bytes
     // Messages of a few fields have the same ones, and share their names.
-    bytes += NAMED * Math.max(0, fields - FIELDS)
+    bytes += NAMED * Math.max(0, fields - FIELDS) + VALUE * valuesIn(letter.data)
     weights.set(letter, bytes)
   }
   return bytes

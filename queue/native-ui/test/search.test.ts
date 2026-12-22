@@ -100,6 +100,31 @@ describe('what was not found in time', () => {
     expect(w.dead.emails).toEqual([])
   })
 
+  it('goes too when that is tapped as soon as it is said', async () => {
+    const w = broker(120)
+    await open('gave-up', { queue: 'emails' }, w, [true])
+    w.reach = 60
+    await host.tick(1500)
+    await host.press('throw')
+    await host.tick(3000)
+    expect(called(host, DISCARD).map((p) => [(p.message_ids as string[]).length, p.max_ms])).toEqual([
+      [120, undefined],
+      [60, 30_000],
+    ])
+    expect(w.dead.emails).toEqual([])
+    expect(said().at(-1)).toBe('60 thrown away')
+  })
+
+  it('goes back too when that is tapped as soon as it is said', async () => {
+    const w = broker(120)
+    await open('message', { queue: 'emails', id: 'x100' }, w, [true])
+    w.reach = 60
+    await host.press('put-back')
+    await host.tick(3000)
+    expect(called(host, REDRIVE).map((p) => p.max_ms)).toEqual([undefined, 30_000])
+    expect(w.dead.emails).toHaveLength(119)
+  })
+
   it('is still there when nobody wants that', async () => {
     const w = broker(120)
     await open('gave-up', { queue: 'emails' }, w)
@@ -189,9 +214,15 @@ describe('a named queue on RabbitMQ', () => {
   })
 
   it('shows the ones it had time to look at, and that there are more', async () => {
-    await open('gave-up', { queue: 'emails' }, broker(120, 60))
+    const w = broker(120)
+    await open('gave-up', { queue: 'emails' }, w)
+    // Others are there now, and one more.
+    w.reach = 60
+    w.dead.emails = Array.from({ length: 121 }, (_, i) => ({ ...LETTERS[0], id: `y${i}`, sent_at: undefined }))
+    w.queues[0].dlq_depth = 121
+    await host.tick(6000)
     expect((host.find('letters').items as unknown[]).length).toBe(60)
-    expect(host.prop('partly', 'text')).toContain('These are the first 60 of 120.')
+    expect(host.prop('partly', 'text')).toContain('These are the first 60 of 121.')
     // What had no time is not looked for again at once: the next reading does.
     expect(called(host, 'queue::find')).toHaveLength(1)
   })

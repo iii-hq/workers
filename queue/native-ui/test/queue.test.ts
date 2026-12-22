@@ -196,7 +196,7 @@ describe('a queue', () => {
     expect(host.storage.get('pin')).toBe('emails')
   })
 
-  it('says what RabbitMQ can’t tell of a topic', async () => {
+  it('says what isn’t told of a topic', async () => {
     const [, stock] = queues()
     const blank = { depth: null, running: null, dlq_depth: null, delivered: null, failed: null, recent: undefined }
     await open(

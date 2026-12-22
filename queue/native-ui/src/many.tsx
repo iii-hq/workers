@@ -10,6 +10,7 @@ import { lineText, type Move, moveOf, sentText, unheardText } from './model/pace
 import { count, grouped, listText, plural } from './model/time'
 import {
   allRead,
+  anyOnes,
   clock,
   deadCount,
   deadKnown,
@@ -117,7 +118,7 @@ export function manyText(q: Queue): string {
       : kind
         ? ` The ${gone} ${kind} ${plural(gone, 'one has', 'ones have')} expired.`
         : ` ${gone} ${plural(gone, 'has', 'have')} expired.`
-  const part = isPart(q) ? ` These are the first ${letters.length}.` : ''
+  const part = isPart(q) ? ` These are ${anyOnes(q) ? `${letters.length} of them` : `the first ${letters.length}`}.` : ''
   const alone = q.unheard ? ` ${unheardText(q)}` : ''
   return `${sentText(letters, clock(), now())}${expired}${part}${alone}`
 }
