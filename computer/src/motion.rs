@@ -354,9 +354,20 @@ mod tests {
 
     #[test]
     fn nobody_can_say_on_a_screen_that_moves_all_over() {
-        let film = |n: u32| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| (x * 150 + n * 9, 0, 75, 390));
-        let all = [film(1), film(5), film(6), film(7), film(8)];
-        assert_eq!(after(all.each_ref().map(|p| &p[..]), FINGER), None);
+        // The finger is on none of it: how much of the screen it is decides.
+        let film = |n: u32, height: u32| {
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|x| (x * 150 + n * 9, 0, 75, height))
+        };
+        let of = |height| {
+            let all = [1, 5, 6, 7, 8].map(|n| film(n, height));
+            after(all.each_ref().map(|p| &p[..]), Some((640, 700)))
+        };
+        assert_eq!(of(390), None);
+        assert_eq!(
+            of(90),
+            Some(false),
+            "a strip of it says nothing of the rest"
+        );
     }
 
     #[test]

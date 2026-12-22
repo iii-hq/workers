@@ -31,12 +31,13 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::clock::{self, now_ms, steady_ms};
 use crate::config::SharedConfig;
 use crate::driver::Shot;
 use crate::events::{Emitter, EventKind};
 use crate::motion::Motion;
 use crate::semantic::Target;
-use crate::session::{Session, digest, now_ms};
+use crate::session::{Session, digest};
 
 /// Most bytes of pictures in memory.
 pub const MEMORY_BYTES: usize = 64 * 1024 * 1024;
@@ -67,22 +68,38 @@ pub struct Conversation {
     pub name: Option<String>,
 }
 
+/// Where a call the harness makes for a session by itself names it, as for an
+/// agent's observer: its baggage is empty, or of whoever caused the event
+/// (`harness/src/clients/engine.rs`).
+const SESSION_STAMP: &str = "__harness_session";
+
 impl Conversation {
-    /// The calling turn's conversation, from the baggage the harness stamps on
-    /// it; `None` for a call no conversation made (a person's, a script's).
-    /// Read it in the handler's own task.
+    /// The conversation this call is made for, as the harness says: on the
+    /// call itself, or in the baggage of a turn. `None` for a call no
+    /// conversation made (a person's, a script's). Read it in the handler's own
+    /// task.
     pub fn calling() -> Option<Self> {
         use opentelemetry::baggage::BaggageExt;
         let context = opentelemetry::Context::current();
-        let read = |key: &'static str| {
-            let value = context.baggage().get(key)?.to_string();
+        let short = |value: &str| -> Option<String> {
             let value: String = value.trim().chars().take(200).collect();
             (!value.is_empty()).then_some(value)
         };
-        Some(Self {
-            id: read("iii.session.id")?,
-            name: read("iii.session.name"),
-        })
+        let read = |key: &'static str| short(context.baggage().get(key)?.as_ref());
+        let stamped = iii_sdk::current_invocation()
+            .and_then(|call| short(call.metadata?.get(SESSION_STAMP)?.as_str()?));
+        let turn = read("iii.session.id");
+        let name = || read("iii.session.name");
+        match stamped {
+            Some(id) => Some(Self {
+                name: name().filter(|_| turn.as_ref() == Some(&id)),
+                id,
+            }),
+            None => Some(Self {
+                id: turn?,
+                name: name(),
+            }),
+        }
     }
 }
 
@@ -233,6 +250,7 @@ enum Line {
 pub struct Seen {
     pub shot: Arc<Shot>,
     pub digest: u64,
+    /// When its capture began ([`steady_ms`]).
     pub at: i64,
 }
 
@@ -253,7 +271,7 @@ impl Seen {
             id: format!("{}-{:016x}", session.computer(), self.digest),
             width: screen.width,
             height: screen.height,
-            timestamp: self.at,
+            timestamp: clock::told(self.at),
         }
     }
 }
@@ -574,7 +592,7 @@ impl Journal {
             }
             if session
                 .seen_since_act()
-                .is_none_or(|seen| seen.at < now_ms() - 100)
+                .is_none_or(|seen| seen.at < steady_ms() - 100)
                 && !session.screencast_active()
             {
                 let _ = session.shoot().await;
@@ -682,7 +700,7 @@ impl Journal {
                 match private_file(&path, false).and_then(|mut f| f.write_all(&seen.shot.bytes)) {
                     Ok(()) => {
                         let bytes = seen.shot.byte_len() as u64;
-                        store.files.insert(id.clone(), (bytes, seen.at));
+                        store.files.insert(id.clone(), (bytes, picture.timestamp));
                     }
                     Err(e) => tracing::warn!(error = %e, "journal: a picture was not kept on disk"),
                 }
@@ -979,7 +997,7 @@ async fn look(
     began: tokio::time::Instant,
     next_act: &mut tokio::sync::watch::Receiver<u64>,
 ) -> Looked {
-    let after = now_ms();
+    let after = steady_ms();
     let mut newest: Option<Seen> = None;
     let mut looks: Vec<Arc<Shot>> = Vec::new();
     // Read only once something differs: a screen at rest costs nothing.
@@ -1114,6 +1132,18 @@ mod tests {
             }
         }
         found
+    }
+
+    /// The harness may rename it: whoever it calls for has to be known.
+    #[test]
+    fn the_stamp_on_a_call_is_the_harness_own() {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/clients/engine.rs"
+        );
+        let harness = std::fs::read_to_string(source).expect("the harness, beside this worker");
+        let stamp = format!("pub const SESSION_STAMP: &str = \"{SESSION_STAMP}\";");
+        assert!(harness.contains(&stamp), "no `{stamp}` in {source}");
     }
 
     #[tokio::test]

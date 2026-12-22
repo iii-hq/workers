@@ -24,6 +24,7 @@ use xa11y_core::{ElementData, Role};
 
 use super::invalid;
 use super::observe::TreeScope;
+use crate::clock::now_ms;
 use crate::journal::{Act, Conversation};
 use crate::judge::{self, JudgeError};
 use crate::presence::{
@@ -33,7 +34,7 @@ use crate::semantic::{
     Code, FIND_POLL, MAX_SET_VALUE_CHARS, Query, Row, SemanticError, SemanticSession, SnapshotOut,
     Target, Verb, is_secret, label, secure_role,
 };
-use crate::session::{Session, now_ms};
+use crate::session::Session;
 
 pub const DEFAULT_MAX_STEPS: u32 = 10;
 pub const MAX_STEPS: u32 = 60;
@@ -868,12 +869,22 @@ fn interrupted(why: impl Into<String>) -> End {
 /// Why a run ends though nothing went wrong in the app.
 fn called_off(session: &Session, stop: &AtomicBool) -> Option<End> {
     if stop.load(Ordering::SeqCst) {
-        return Some(interrupted("somebody ended the run"));
+        return Some(interrupted("the run was ended"));
     }
     // Whoever started it: nothing acts by itself under a person's hands.
     session
         .held()
-        .map(|_| interrupted("a person took the wheel of this computer"))
+        .map(|_| interrupted("the wheel of this computer was taken"))
+}
+
+/// The same, as soon as it is so.
+async fn until_called_off(session: &Session, stop: &AtomicBool) -> End {
+    loop {
+        if let Some(end) = called_off(session, stop) {
+            return end;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 const OUTSIDE_INPUT: &str =
@@ -1143,9 +1154,12 @@ where
         let request = evaluation(&req.goal, &snap, &steps, &req.inputs);
         // The judge's input is a step's whole cost: size and time per ask.
         let bytes = serde_json::to_vec(&request).map_or(0, |b| b.len());
-        let judged = judge(request, remaining.min(JUDGE_TIMEOUT_MS))
-            .await
-            .and_then(|(answers, ms)| Ok((decide(&answers, &snap.rows)?, ms)));
+        // Whoever ends the run, or takes the wheel, doesn't wait for a model.
+        let answered = tokio::select! {
+            answered = judge(request, remaining.min(JUDGE_TIMEOUT_MS)) => answered,
+            end = until_called_off(session, &task.stop) => break end,
+        };
+        let judged = answered.and_then(|(answers, ms)| Ok((decide(&answers, &snap.rows)?, ms)));
         tracing::info!(
             session = %session.id,
             judge_requests,
@@ -1281,6 +1295,10 @@ where
             }
             session.touch();
             let noted = session.journal().starts(session, told).await;
+            // The look at the screen took a while.
+            if let Some(end) = called_off(session, &task.stop) {
+                break end;
+            }
             let r = snap.rows[j].r#ref.clone();
             (layer.act(r, verb, text).await, noted)
         };
@@ -2584,6 +2602,15 @@ mod tests {
                     };
                     let other = as_conversation("s-2", async { end() }).await;
                     assert_eq!(code(other.unwrap_err()), "invalid_input");
+                    // Nor is closing the computer a way around it.
+                    let close = || async {
+                        let who = Conversation::calling();
+                        crate::functions::sessions::may_stop(&ending, who.as_ref()).map_err(code)
+                    };
+                    let other = as_conversation("s-2", close()).await;
+                    assert_eq!(other.unwrap_err(), "busy");
+                    close().await.expect("its own");
+                    crate::functions::sessions::may_stop(&ending, None).expect("a person");
                     assert!(end().unwrap().was_running);
                     Ok((reply(&e, CLICK, Some("Salvar"), 0.0), 1))
                 }
@@ -2592,7 +2619,7 @@ mod tests {
         });
         assert_eq!(
             out.await.unwrap().reason.as_deref(),
-            Some("somebody ended the run")
+            Some("the run was ended")
         );
     }
 
@@ -2638,7 +2665,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.status, RunStatus::Interrupted);
-        assert_eq!(out.reason.as_deref(), Some("somebody ended the run"));
+        assert_eq!(out.reason.as_deref(), Some("the run was ended"));
         assert!(!s.end_task(None), "nothing runs");
 
         let holding = s.clone();
@@ -2650,8 +2677,82 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out.status, RunStatus::Interrupted);
-        assert!(out.reason.unwrap().contains("took the wheel"));
+        assert!(
+            out.reason
+                .unwrap()
+                .contains("wheel of this computer was taken")
+        );
         assert!(t.actions().is_empty(), "neither acted");
+    }
+
+    /// The judge is a model somewhere else: it may take half a minute.
+    #[tokio::test]
+    async fn an_end_never_waits_for_the_judge() {
+        let (s, t) = form();
+        for (why, taken) in [
+            ("the run was ended", false),
+            ("the wheel of this computer was taken", true),
+        ] {
+            let go = req(json!({"session_id":"c1","app_name":"App","goal":"saved"}));
+            let (asked, judge_has_it) = tokio::sync::oneshot::channel();
+            let asked = std::sync::Mutex::new(Some(asked));
+            let run = handle(&s, go, |_, _| {
+                let _ = asked.lock().unwrap().take().unwrap().send(());
+                std::future::pending()
+            });
+            let ending = async {
+                judge_has_it.await.unwrap();
+                if taken {
+                    s.desktop.hold(30, "phone");
+                } else {
+                    assert!(s.end_task(None));
+                }
+            };
+            let ended = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(run, ending).0
+            });
+            let out = ended.await.expect("it ended").unwrap();
+            assert_eq!(out.status, RunStatus::Interrupted);
+            assert_eq!(out.reason.as_deref(), Some(why));
+        }
+        assert!(t.actions().is_empty());
+    }
+
+    /// The screen is looked at before a step: who takes the wheel, or ends the
+    /// run, in the middle of that look has nothing land after it.
+    #[tokio::test]
+    async fn a_step_that_only_looked_so_far_is_not_taken() {
+        let t = FakeTree::new("App", 1);
+        let w = t.add(0, Role::Window, "W");
+        t.add(w, Role::Button, "Salvar");
+        let t = Arc::new(t);
+        let tree = SemanticSession::new(t.factory());
+        let (s, d, _) = crate::test_support::session_kept(Default::default(), None, Some(tree));
+        d.look_ms.store(120, Ordering::SeqCst);
+        for taken in [true, false] {
+            // The last picture is too old to be the one from before.
+            tokio::time::sleep(Duration::from_millis(1_050)).await;
+            let looked = d.shots.load(Ordering::SeqCst);
+            let go = req(json!({"session_id":"c1","app_name":"App","goal":"saved"}));
+            let run = handle(&s, go, |e, _| {
+                let answers = reply(&e, CLICK, Some("Salvar"), 0.0);
+                async move { Ok((answers, 1)) }
+            });
+            let ending = async {
+                while d.shots.load(Ordering::SeqCst) == looked {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if taken {
+                    s.desktop.hold(30, "phone");
+                } else {
+                    assert!(s.end_task(None));
+                }
+            };
+            let out = tokio::join!(run, ending).0.unwrap();
+            assert_eq!(out.status, RunStatus::Interrupted, "{:?}", out.reason);
+            s.desktop.give_back("phone");
+        }
+        assert!(t.actions().is_empty(), "{:?}", t.actions());
     }
 
     #[tokio::test]

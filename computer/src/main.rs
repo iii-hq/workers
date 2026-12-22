@@ -143,7 +143,7 @@ async fn run() -> Result<()> {
         iii.clone(),
     ))));
 
-    let frames = computer::frames::register(&iii);
+    let frames = computer::frames::FrameNotifier::new((*iii).clone());
 
     let data_dir = iii_worker_paths::resolve_path(&shared.load().data_dir);
     let journal = Journal::new(
@@ -155,7 +155,7 @@ async fn run() -> Result<()> {
     let sessions = Sessions::new(
         shared.clone(),
         emitter,
-        frames,
+        frames.clone(),
         journal.clone(),
         iii.clone(),
     );
@@ -165,6 +165,7 @@ async fn run() -> Result<()> {
     // restored desktop already owns.
     sessions.restore().await;
 
+    computer::frames::register(&iii, &frames);
     functions::register_all(&iii, &sessions, &shared);
 
     configuration::observe_config_changes(&iii, shared.clone(), journal.clone());

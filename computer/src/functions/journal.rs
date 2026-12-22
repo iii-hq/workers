@@ -9,8 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::invalid;
-use crate::journal::{Act, Computer, Journal, Keeps, Picture, Query};
-use crate::session::{Session, Sessions, now_ms};
+use crate::clock::now_ms;
+use crate::journal::{Act, Computer, Conversation, Journal, Keeps, Picture, Query};
+use crate::session::{Session, Sessions};
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
@@ -106,7 +107,15 @@ pub struct PictureOutput {
     pub mime: String,
 }
 
+/// Also one of what a person did at the wheel, which no conversation gets, then
+/// or later.
 pub async fn picture(sessions: &Sessions, req: PictureInput) -> Result<PictureOutput, Error> {
+    if Conversation::calling().is_some() {
+        return Err(invalid(
+            "the kept pictures are for people who look at what was done: \
+             take a computer::screenshot",
+        ));
+    }
     let kept = match sessions.journal().shot(&req.id) {
         Some(shot) => Some(shot),
         None => sessions.shown(&req.id).await,
@@ -173,7 +182,7 @@ pub async fn keep(
     journal: &Arc<Journal>,
     req: KeepInput,
 ) -> Result<Keeps, Error> {
-    if crate::journal::Conversation::calling().is_some() {
+    if Conversation::calling().is_some() {
         return Err(invalid(
             "how long pictures of a screen are kept is for a person to say",
         ));

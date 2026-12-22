@@ -69,7 +69,8 @@ mod tests {
         assert_eq!(app["app"]["title"], "Computer");
         assert_eq!(app["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(app["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
-        assert_eq!(app["catalog"], CATALOG);
+        // Written out: an app of catalogue 5 has to say that it is too old for this one.
+        assert_eq!(app["catalog"], 6);
         assert!(!app["widgets"].as_array().unwrap().is_empty());
     }
 

@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use super::invalid;
 use crate::aim::Tap;
+use crate::clock::steady_ms;
 use crate::driver::{Driver, Screen};
 use crate::journal::{Act, Conversation};
 use crate::semantic::{Code, MAX_SET_VALUE_CHARS, SemanticError, SemanticSession, Verb};
-use crate::session::{Session, now_ms};
+use crate::session::Session;
 use crate::typed::{self, Press};
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -355,7 +356,7 @@ fn wheel(session: &Session, req: &mut ActInput) -> Result<Option<()>, Error> {
 
 pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
     // Read here, in the handler's own context.
-    let (who, came) = (Conversation::calling(), now_ms());
+    let (who, came) = (Conversation::calling(), steady_ms());
     if let Some(verb) = Verb::parse(&req.action) {
         return by_ref(session, &req, verb, who).await;
     }
@@ -419,6 +420,10 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
         }
     }
     let started = session.journal().starts(session, told).await;
+    // The look at the screen took a while: a person may have it now.
+    session
+        .refuse_if_held(who.as_ref(), req.holder.as_deref())
+        .map_err(SemanticError::into_iii)?;
     // Refs taken before this input die now; `_after` (dropped before
     // `_guard`) kills the ones a concurrent walk takes while it lands.
     if let Some(semantic) = &session.semantic {
@@ -506,6 +511,9 @@ async fn by_ref(
         .map_err(SemanticError::into_iii)?;
     session.touch();
     let started = session.journal().starts(session, told).await;
+    session
+        .refuse_if_held(who.as_ref(), req.holder.as_deref())
+        .map_err(SemanticError::into_iii)?;
     let done = layer.act_on(r.to_string(), verb, text).await;
     session.frame_soon();
     match done {
@@ -619,7 +627,7 @@ mod tests {
     const BUTTON: Box = (340, 280, 120, 40);
     const DIALOG: Box = (200, 200, 500, 300);
     const CHANGED: &str = "The screen changed, nothing was clicked";
-    const MOVES: &str = "This keeps moving. Tap again to click it anyway";
+    const MOVES: &str = "This keeps moving. Tap again and it clicks, unless something new came";
     const SIZE: &str = "The screen has another size, nothing was clicked";
 
     #[tokio::test]
@@ -727,6 +735,46 @@ mod tests {
         assert_eq!(phone.clicks(), 1);
     }
 
+    /// The page comes as the person goes for "Tap again and it clicks".
+    #[tokio::test]
+    async fn the_next_tap_never_lands_on_a_page_nobody_saw() {
+        let phone = at_a_film().await;
+        assert_eq!(phone.tap(400, phone.newest()).await, Err(MOVES.into()));
+        let seen = phone.sure_next().await;
+        let page = crate::test_support::plain((480, 360), [200, 20, 20]);
+        *phone.desktop.screen.lock().unwrap() = Some(page);
+        phone.desktop.film.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(phone.tap(400, seen).await, Err(CHANGED.into()));
+        assert_eq!(phone.clicks(), 0);
+        // Once they have seen it, it is a button like any other.
+        let seen = phone.next(seen).await;
+        assert_eq!(phone.tap(400, seen).await, Ok(()));
+    }
+
+    /// Somebody sets the clock 20 s back between two taps, or ahead.
+    #[tokio::test]
+    async fn a_clock_that_is_set_holds_no_tap_up() {
+        // The second one from 20 s behind to 20 s ahead.
+        for by in [-20_000, 40_000] {
+            let phone = Phone::new(&[BUTTON]).await;
+            let first = phone.next(0).await;
+            assert_eq!(phone.tap(400, first).await, Ok(()));
+            crate::clock::step(by);
+            phone.show(&[BUTTON, (900, 100, 300, 300)]);
+            let seen = phone.next(first).await;
+            let tapped = tokio::time::timeout(Duration::from_secs(4), phone.tap(400, seen));
+            assert_eq!(tapped.await, Ok(Ok(())), "{by}");
+            // And it is held to what is on the screen now.
+            phone.show(&[BUTTON, DIALOG]);
+            let newer = phone.next(seen).await;
+            assert_eq!(phone.tap(400, seen).await, Err(CHANGED.into()), "{by}");
+            // Tapped again on what they see by now, it lands.
+            assert_eq!(phone.tap(400, newer).await, Ok(()), "{by}");
+            assert_eq!(phone.clicks(), 3);
+        }
+    }
+
     #[tokio::test]
     async fn on_a_screen_that_was_turned_a_tap_lands_nowhere() {
         let phone = Phone::new(&[BUTTON]).await;
@@ -771,9 +819,20 @@ mod tests {
         let click = || does(json!({ "action": "click", "x": 640, "y": 400 }));
         looks().await.unwrap();
         click().await.unwrap();
+        // The looks after that click are over: nothing else learns the size.
+        let last = crate::journal::Query {
+            limit: 1,
+            ..Default::default()
+        };
+        let acts = || s.journal().list(&last).0;
+        while acts().iter().any(|act| !act.settled) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let looked = desktop.shots.load(Ordering::SeqCst);
         *desktop.screen.lock().unwrap() = Some(painted_at((800, 1_280), &[BUTTON]));
-        // Nobody looked since: the worker does, a second later.
         tokio::time::sleep(Duration::from_millis(1_050)).await;
+        assert_eq!(desktop.shots.load(Ordering::SeqCst), looked);
+        // Nobody looked since: the act itself does.
         assert_eq!(code(click().await.unwrap_err()), "screen_changed");
         // What has no place needs no picture.
         does(json!({ "action": "press", "keys": ["enter"] }))
@@ -782,6 +841,38 @@ mod tests {
         looks().await.unwrap();
         click().await.unwrap();
         assert_eq!(desktop.inputs.load(Ordering::SeqCst), 3);
+    }
+
+    /// An act looks at the screen first. Whoever takes the wheel in the middle
+    /// of that look has it: nothing lands under their hands.
+    #[tokio::test]
+    async fn an_act_that_only_looked_so_far_lands_on_nobody() {
+        let t = FakeTree::new("App", 1);
+        let w = t.add(0, Role::Window, "W");
+        t.add(w, Role::Button, "Salvar");
+        let t = Arc::new(t);
+        let tree = SemanticSession::new(t.factory());
+        let (s, d, _) = session_kept(Default::default(), None, Some(tree));
+        let r = observed_salvar(&s).await;
+        for act in [
+            json!({ "session_id": "c1", "action": "click", "x": 1, "y": 1 }),
+            json!({ "session_id": "c1", "action": "invoke", "ref": r }),
+        ] {
+            // The last picture is too old to be the one from before.
+            tokio::time::sleep(Duration::from_millis(1_050)).await;
+            d.look_ms.store(120, Ordering::SeqCst);
+            let looked = d.shots.load(Ordering::SeqCst);
+            let (done, ()) = tokio::join!(handle(&s, req(act.clone())), async {
+                while d.shots.load(Ordering::SeqCst) == looked {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                s.desktop.hold(30, "phone");
+            });
+            assert_eq!(code(done.unwrap_err()), "busy", "{act}");
+            s.desktop.give_back("phone");
+        }
+        assert_eq!(d.inputs.load(Ordering::SeqCst), 0);
+        assert!(t.actions().is_empty());
     }
 
     async fn semantic_session() -> (

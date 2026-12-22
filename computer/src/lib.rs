@@ -3,6 +3,7 @@
 //! boot sequence; everything testable lives here.
 
 pub mod aim;
+pub mod clock;
 pub mod config;
 pub mod configuration;
 pub mod desktop;

@@ -15,8 +15,10 @@
 //! - an observer names one session in its args (`{ session_id }`, required);
 //!   the match hook files it under that id, so a change reaches only the
 //!   observers of its session;
-//! - at most [`MAX_FRAME_OBSERVERS`] observers, of both together; the added
-//!   hook rejects more with `OBSERVER_LIMIT`;
+//! - of a session that is open; the added hook rejects others with
+//!   `UNKNOWN_SESSION`. At most [`MAX_FRAME_OBSERVERS`] observers, of both
+//!   together, and [`MAX_AGENT_OBSERVERS`] of them agents'; it rejects more
+//!   with `OBSERVER_LIMIT`;
 //! - per observer, one [`DeliverySlot`], opened by the added hook and closed
 //!   by the removed hook: at most ONE call in flight and ONE pending
 //!   notification. A newer notification replaces the pending one (latest
@@ -26,13 +28,17 @@
 //!   viewer on a slow line would see an ever older screen;
 //! - the slot calls through its observer and waits for the answer, bounded
 //!   by [`DELIVERY_TIMEOUT_MS`], so a slow consumer keeps its slot busy and
-//!   the worker coalesces instead of pushing into engine or socket buffers.
+//!   the worker coalesces instead of pushing into engine or socket buffers;
+//! - what didn't arrive, or was not answered in time, is offered again after
+//!   [`RETRY_MS`], then after twice as long each time, up to [`RETRY_MOST_MS`]:
+//!   a viewer that comes back never stays on an old picture, and one that never
+//!   answers costs next to nothing.
 //!
 //! The deliver hook applies each observer's filters, offers the change to
 //! the slots of those that match, and answers the caller with
 //! `{ offered }`, the number of slots it reached.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -69,9 +75,15 @@ const NOT_FOR_AGENTS: &str = "the live picture is for people who watch, also whi
      drives: an agent reads the screen with computer::screenshot";
 /// Upper bound on live observers, of both functions together.
 pub const MAX_FRAME_OBSERVERS: usize = 64;
+/// How many of them agents may have, all together: the rest is for people.
+pub const MAX_AGENT_OBSERVERS: usize = 16;
 /// Per-call timeout; a consumer slower than this only loses intermediate
 /// notifications, never blocks the pump.
 pub const DELIVERY_TIMEOUT_MS: u64 = 5_000;
+/// How long after a delivery that failed the next one goes, and the longest it
+/// gets to be when they keep failing.
+const RETRY_MS: u64 = 500;
+const RETRY_MOST_MS: u64 = 8_000;
 
 /// The args of `computer::on-frame-changed` and `computer::on-frame-event`.
 /// `session_id` is required: a
@@ -213,7 +225,8 @@ struct SlotState {
     /// The newest notification offered, so one that arrives late (calls of
     /// the function can overtake each other) is dropped.
     newest: Option<(i64, u64, bool)>,
-    /// The last picture that went out, `(epoch, frame_seq)`: none goes twice.
+    /// The last picture that went out, `(epoch, frame_seq)`: none that arrived
+    /// goes twice.
     sent: Option<(i64, u64)>,
     in_flight: bool,
     closed: bool,
@@ -268,6 +281,7 @@ impl DeliverySlot {
     }
 
     async fn drain(self: Arc<Self>) {
+        let mut pause = RETRY_MS;
         loop {
             let next = {
                 let mut st = self.lock();
@@ -280,17 +294,21 @@ impl DeliverySlot {
                     }
                 }
             };
-            let Some(next) = self.with_picture(next) else {
+            let Some(goes) = self.with_picture(next.clone()) else {
                 continue;
             };
-            match self.target.deliver(next).await {
-                Ok(()) => {
-                    self.delivered.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(e) => {
-                    tracing::debug!(observer_id = %self.target.id(), error = %e, "frame change not delivered");
-                }
-            }
+            let Err(e) = self.target.deliver(goes).await else {
+                self.delivered.fetch_add(1, Ordering::Relaxed);
+                pause = RETRY_MS;
+                continue;
+            };
+            tracing::debug!(observer_id = %self.target.id(), error = %e, "frame change not delivered");
+            // The screen may never change again: this one goes once more,
+            // unless a newer one comes meanwhile.
+            self.lock().sent = None;
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            pause = (pause * 2).min(RETRY_MOST_MS);
+            self.lock().pending.get_or_insert(next);
         }
     }
 
@@ -351,6 +369,8 @@ struct FrameObserver {
     /// The function it observes.
     function_id: &'static str,
     session_id: String,
+    /// An agent set it up.
+    agents: bool,
     slot: Arc<DeliverySlot>,
 }
 
@@ -358,6 +378,8 @@ struct FrameObserver {
 /// follows) and their delivery slots.
 pub struct FrameNotifier {
     observers: Mutex<HashMap<String, FrameObserver>>,
+    /// The sessions that are open.
+    sessions: Mutex<HashSet<String>>,
     pictures: Pictures,
     /// Calls the functions, and answers [`watching`](Self::watching) from
     /// their observers. `None` (tests): what is told goes straight to the
@@ -374,6 +396,7 @@ impl FrameNotifier {
     pub fn new(iii: IIIClient) -> Arc<Self> {
         Arc::new(Self {
             observers: Mutex::default(),
+            sessions: Mutex::default(),
             pictures: Pictures::default(),
             iii: Some(iii),
         })
@@ -384,6 +407,7 @@ impl FrameNotifier {
     pub fn detached() -> Arc<Self> {
         Arc::new(Self {
             observers: Mutex::default(),
+            sessions: Mutex::default(),
             pictures: Pictures::default(),
             iii: None,
         })
@@ -393,27 +417,52 @@ impl FrameNotifier {
         self.observers.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// `session_id` can be followed from now on.
+    pub fn session_opened(&self, session_id: &str) {
+        lock(&self.sessions).insert(session_id.to_string());
+    }
+
+    pub fn session_closed(&self, session_id: &str) {
+        lock(&self.sessions).remove(session_id);
+    }
+
     /// Open the slot of an observer that follows `session_id` by
-    /// `function_id`. Rejects anything past [`MAX_FRAME_OBSERVERS`]
-    /// (`OBSERVER_LIMIT`).
+    /// `function_id`; `agents` when an agent set it up. Rejects a session that
+    /// is not open (`UNKNOWN_SESSION`), and what is past
+    /// [`MAX_FRAME_OBSERVERS`] or [`MAX_AGENT_OBSERVERS`] (`OBSERVER_LIMIT`).
     pub fn open(
         &self,
         function_id: &'static str,
         session_id: String,
+        agents: bool,
         target: Arc<dyn FrameTarget>,
     ) -> Result<(), ObserveRejection> {
+        if !lock(&self.sessions).contains(&session_id) {
+            return Err(ObserveRejection::new(
+                "UNKNOWN_SESSION",
+                format!("{function_id}: no session '{session_id}' is open"),
+            ));
+        }
         let id = target.id().to_string();
         let mut map = self.lock();
-        if !map.contains_key(&id) && map.len() >= MAX_FRAME_OBSERVERS {
-            return Err(ObserveRejection::new(
+        let others = || map.iter().filter(|(known, _)| **known != id);
+        let full = |limit: usize, whose: &str| {
+            Err(ObserveRejection::new(
                 "OBSERVER_LIMIT",
-                format!("{function_id}: observer limit ({MAX_FRAME_OBSERVERS}) reached"),
-            ));
+                format!("{function_id}: observer limit ({limit}{whose}) reached"),
+            ))
+        };
+        if others().count() >= MAX_FRAME_OBSERVERS {
+            return full(MAX_FRAME_OBSERVERS, "");
+        }
+        if agents && others().filter(|(_, o)| o.agents).count() >= MAX_AGENT_OBSERVERS {
+            return full(MAX_AGENT_OBSERVERS, " for agents");
         }
         let pictures = (function_id == ON_FRAME_EVENT_FN).then(|| self.pictures.clone());
         let observer = FrameObserver {
             function_id,
             session_id,
+            agents,
             slot: DeliverySlot::new(target, pictures),
         };
         if let Some(old) = map.insert(id, observer) {
@@ -546,11 +595,10 @@ impl FrameNotifier {
     }
 }
 
-/// Register both functions with their hooks and return the notifier the
-/// screencast pump feeds.
-pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
-    let notifier = FrameNotifier::new(iii.clone());
-
+/// Register both functions with their hooks, which hand the observers to the
+/// `notifier` the screencast pump feeds. Once the sessions of before are open
+/// again: an observer of a session nobody knows is refused.
+pub fn register(iii: &IIIClient, notifier: &Arc<FrameNotifier>) {
     // Hooks by id before registering, so they see every observer.
     for function_id in [ON_FRAME_CHANGED_FN, ON_FRAME_EVENT_FN] {
         iii.on_observer_added_for(function_id, {
@@ -561,12 +609,13 @@ pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
                     let args: FrameArgs = observer.args()?;
                     let session_id = followed_session(function_id, &args)
                         .map_err(|message| ObserveRejection::new("INVALID_ARGS", message))?;
-                    if function_id == ON_FRAME_EVENT_FN && observer.target() == AGENTS_TARGET {
+                    let agents = observer.target() == AGENTS_TARGET;
+                    if function_id == ON_FRAME_EVENT_FN && agents {
                         return Err(ObserveRejection::new("NOT_FOR_AGENTS", NOT_FOR_AGENTS));
                     }
                     tracing::info!(observer_id = %observer.id(), session = %session_id, "frame observer added");
                     let target = Arc::new(ObserverTarget::new(iii, observer));
-                    notifier.open(function_id, session_id, target)
+                    notifier.open(function_id, session_id, agents, target)
                 }
             }
         });
@@ -614,7 +663,6 @@ pub fn register(iii: &IIIClient) -> Arc<FrameNotifier> {
             .args_format::<FrameArgs>()
             .private(),
     );
-    notifier
 }
 
 /// Files an observer, and a call, under its session.
@@ -648,6 +696,10 @@ mod tests {
     pub(crate) struct Recorder {
         pub seen: Mutex<Vec<(String, Value)>>,
         pub delay: Duration,
+        /// This many of the next ones don't arrive.
+        pub lost: AtomicU64,
+        /// When each was tried.
+        pub tried: Mutex<Vec<tokio::time::Instant>>,
     }
 
     /// One observer whose deliveries the shared [`Recorder`] records.
@@ -663,7 +715,17 @@ mod tests {
         }
 
         async fn deliver(&self, payload: Value) -> Result<(), String> {
+            let now = tokio::time::Instant::now();
+            self.recorder.tried.lock().unwrap().push(now);
             tokio::time::sleep(self.recorder.delay).await;
+            let less = |left: u64| left.checked_sub(1);
+            let lost = &self.recorder.lost;
+            if lost
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
+                .is_ok()
+            {
+                return Err("OVERFLOW".to_string());
+            }
             self.recorder
                 .seen
                 .lock()
@@ -677,6 +739,8 @@ mod tests {
         Arc::new(Recorder {
             seen: Mutex::new(Vec::new()),
             delay: Duration::from_millis(delay_ms),
+            lost: AtomicU64::new(0),
+            tried: Mutex::default(),
         })
     }
 
@@ -691,15 +755,16 @@ mod tests {
         function_id: &'static str,
         session_id: &str,
     ) {
-        n.open(
-            function_id,
-            session_id.to_string(),
-            Arc::new(Viewer {
-                id: id.to_string(),
-                recorder: rec.clone(),
-            }),
-        )
-        .unwrap();
+        n.session_opened(session_id);
+        n.open(function_id, session_id.to_string(), false, viewer(rec, id))
+            .unwrap();
+    }
+
+    fn viewer(rec: &Arc<Recorder>, id: &str) -> Arc<Viewer> {
+        Arc::new(Viewer {
+            id: id.to_string(),
+            recorder: rec.clone(),
+        })
     }
 
     fn picture(seq: u64) -> Arc<LatestFrame> {
@@ -768,23 +833,44 @@ mod tests {
         for i in 0..MAX_FRAME_OBSERVERS {
             open(&n, &rec, &format!("o{i}"), "c1");
         }
-        let err = n
-            .open(
-                ON_FRAME_EVENT_FN,
-                "c1".to_string(),
-                Arc::new(Viewer {
-                    id: "one-too-many".to_string(),
-                    recorder: rec.clone(),
-                }),
+        let try_open = |session: &str, agents: bool, id: &str| {
+            n.open(
+                ON_FRAME_CHANGED_FN,
+                session.to_string(),
+                agents,
+                viewer(&rec, id),
             )
-            .unwrap_err();
-        assert_eq!(err.code, "OBSERVER_LIMIT");
+            .map_err(|e| e.code)
+        };
+        assert_eq!(
+            try_open("c1", false, "one-too-many"),
+            Err("OBSERVER_LIMIT".into())
+        );
         // Opening an existing id again replaces its slot, not a new observer.
         open(&n, &rec, "o0", "c2");
         assert_eq!(n.observer_count(), MAX_FRAME_OBSERVERS);
         n.close("o1");
         open(&n, &rec, "one-more", "c1");
         assert_eq!(n.observer_count(), MAX_FRAME_OBSERVERS);
+
+        // However many agents follow, there is room for people.
+        for i in 0..MAX_FRAME_OBSERVERS {
+            n.close(&format!("o{i}"));
+        }
+        for i in 0..MAX_AGENT_OBSERVERS {
+            try_open("c1", true, &format!("a{i}")).unwrap();
+        }
+        assert_eq!(try_open("c1", true, "a"), Err("OBSERVER_LIMIT".into()));
+        try_open("c1", true, "a0").expect("the same one again");
+        try_open("c1", false, "person").expect("a person");
+
+        // Of a computer that is not open there is nothing to follow.
+        assert_eq!(
+            try_open("c9", false, "early"),
+            Err("UNKNOWN_SESSION".into())
+        );
+        n.session_closed("c1");
+        assert_eq!(try_open("c1", false, "late"), Err("UNKNOWN_SESSION".into()));
     }
 
     #[tokio::test]
@@ -839,6 +925,18 @@ mod tests {
         assert_eq!(slot.pending_len(), 0);
     }
 
+    /// The harness may rename it: the refusal has to follow.
+    #[test]
+    fn an_agents_observer_is_known_by_the_harness_own_target() {
+        let source = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/functions/observer_deliver.rs"
+        );
+        let harness = std::fs::read_to_string(source).expect("the harness, beside this worker");
+        let target = format!("pub const DELIVER_ID: &str = \"{AGENTS_TARGET}\";");
+        assert!(harness.contains(&target), "no `{target}` in {source}");
+    }
+
     #[tokio::test]
     async fn a_slow_viewer_gets_the_newest_picture_next_and_none_twice() {
         let (slow, quick, told) = (recorder(50), recorder(0), recorder(0));
@@ -886,6 +984,98 @@ mod tests {
 
         assert!(quick.seen.lock().unwrap().is_empty(), "another computer's");
         assert!(told.seen.lock().unwrap().is_empty(), "told by notify only");
+    }
+
+    /// The news of a picture can come after the picture: what went out with the
+    /// news before it, already the newest, does not go again with its own.
+    #[tokio::test]
+    async fn a_picture_that_went_with_older_news_goes_once() {
+        let rec = recorder(0);
+        let n = FrameNotifier::detached();
+        open_by(&n, &rec, "phone", ON_FRAME_EVENT_FN, "c1");
+        let news = |seq: u64| json!({ "session_id": "c1", "epoch": 7, "frame_seq": seq });
+        lock(&n.pictures).insert("c1".to_string(), (7, picture(3)));
+        for seq in [1, 2, 3] {
+            n.offer(["phone"], &news(seq));
+            settle(&n, &["phone"]).await;
+        }
+        n.show("c1", 7, picture(4));
+        settle(&n, &["phone"]).await;
+        // Nobody who comes once the screen is closed gets its last one.
+        n.forget("c1");
+        open_by(&n, &rec, "late", ON_FRAME_EVENT_FN, "c1");
+        n.offer(["late"], &news(5));
+        settle(&n, &["late"]).await;
+        let seen = rec.seen.lock().unwrap().clone();
+        let seqs: Vec<_> = seen.iter().map(|(_, p)| p["frame_seq"].clone()).collect();
+        assert_eq!(seqs, [3, 4]);
+    }
+
+    /// A phone without a signal while the page finishes loading: the screen
+    /// never changes again, and it may not stay on the old one.
+    #[tokio::test(start_paused = true)]
+    async fn what_did_not_arrive_goes_again_later_and_later() {
+        for function_id in [ON_FRAME_EVENT_FN, ON_FRAME_CHANGED_FN] {
+            let rec = recorder(0);
+            let n = FrameNotifier::detached();
+            open_by(&n, &rec, "phone", function_id, "c1");
+            let tell = |seq| {
+                n.show("c1", 7, picture(seq));
+                n.notify(&change("c1", seq));
+            };
+            rec.lost.store(7, Ordering::SeqCst);
+            tell(1);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            // What comes meanwhile waits too, and only the newest goes.
+            tell(2);
+            tell(3);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            settle(&n, &["phone"]).await;
+            let seen: Vec<_> = rec.seen.lock().unwrap().clone();
+            let seqs: Vec<_> = seen.iter().map(|(_, p)| p["frame_seq"].clone()).collect();
+            assert_eq!(seqs, [3], "{function_id}");
+            let tried = rec.tried.lock().unwrap().clone();
+            let pauses: Vec<_> = tried
+                .windows(2)
+                .map(|two| (two[1] - two[0]).as_millis())
+                .collect();
+            // Give or take the timer's own millisecond.
+            for (pause, want) in pauses
+                .iter()
+                .zip([500, 1_000, 2_000, 4_000, 8_000, 8_000, 8_000])
+            {
+                assert!(pause.abs_diff(want) <= 2, "{pauses:?}");
+            }
+            assert_eq!(pauses.len(), 7, "{pauses:?}");
+            // It answers again: the next one that is lost is tried again soon.
+            rec.lost.store(1, Ordering::SeqCst);
+            tell(4);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert_eq!(rec.seen.lock().unwrap().len(), 2, "{function_id}");
+        }
+    }
+
+    /// On a film the next one always waits already: the slot never rests.
+    #[tokio::test(start_paused = true)]
+    async fn after_a_bad_moment_a_film_goes_on_as_before() {
+        let rec = recorder(50);
+        let n = FrameNotifier::detached();
+        open_by(&n, &rec, "phone", ON_FRAME_EVENT_FN, "c1");
+        rec.lost.store(6, Ordering::SeqCst);
+        let mut under_way = 0;
+        for seq in 1..=4_000 {
+            if seq == 3_000 {
+                assert!(rec.seen.lock().unwrap().len() > 10, "it answers again");
+                under_way = rec.tried.lock().unwrap().len() - 1;
+                rec.lost.store(1, Ordering::SeqCst);
+            }
+            n.show("c1", 7, picture(seq));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let tried = rec.tried.lock().unwrap().clone();
+        let pauses = tried[under_way..].windows(2).map(|two| two[1] - two[0]);
+        let longest = pauses.max().unwrap();
+        assert!((500..700).contains(&longest.as_millis()), "{longest:?}");
     }
 
     #[tokio::test]

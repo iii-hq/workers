@@ -11,7 +11,7 @@ use iii_sdk::errors::Error;
 use super::invalid;
 use crate::driver::Screen;
 use crate::journal::Conversation;
-use crate::presence::{HoldTold, RunBrief};
+use crate::presence::{HoldTold, RunBrief, Stage};
 use crate::semantic::{Code, SemanticError};
 use crate::session::Session;
 
@@ -238,25 +238,30 @@ pub async fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error
 
 /// Read the screen for somebody, but not while a person has the wheel: what
 /// they do there, and what they type, is not for others. Nor is a reading that
-/// was under way when they took it answered.
+/// was under way when they took it answered, also when they gave it back since.
 pub async fn reading<T>(
     session: &Session,
     read: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
-    let free = || {
-        session
-            .refuse_if_held(None, None)
-            .map_err(SemanticError::into_iii)
-    };
-    free()?;
+    let taken = session.desktop.times_taken();
+    session
+        .refuse_if_held(None, None)
+        .map_err(SemanticError::into_iii)?;
     let read = read.await?;
-    free()?;
+    if session.desktop.times_taken() != taken {
+        return Err(SemanticError::with_recovery(
+            Code::Busy,
+            "a person took the wheel of this computer meanwhile",
+            "wait until `hold` is gone in computer::sessions::list, then read the screen again",
+        )
+        .into_iii());
+    }
     Ok(read)
 }
 
-/// The live picture is for whoever watches, another person too; a conversation
-/// gets none while a person has the wheel.
-pub fn may_watch(session: &Session, who: Option<&Conversation>) -> Result<(), Error> {
+/// While a person has the wheel, a conversation neither sees the live picture
+/// nor changes the session's name. Other people do both.
+pub fn hands_off(session: &Session, who: Option<&Conversation>) -> Result<(), Error> {
     if who.is_none() {
         return Ok(());
     }
@@ -266,24 +271,27 @@ pub fn may_watch(session: &Session, who: Option<&Conversation>) -> Result<(), Er
 }
 
 /// A conversation closes no computer under the hands of a person, nor with a
-/// question of theirs: what they wrote for that task would go with it.
+/// task of somebody else's on it, as it ends none (`run::stop`): what they
+/// wrote for it would go with it.
 pub fn may_stop(session: &Session, who: Option<&Conversation>) -> Result<(), Error> {
-    if who.is_none() {
+    hands_off(session, who)?;
+    let Some(task) = session.task().filter(|task| !task.answers_to(who)) else {
         return Ok(());
-    }
-    session
-        .refuse_if_held(who, None)
-        .map_err(SemanticError::into_iii)?;
-    let theirs = |task: crate::presence::Task| task.answerable() && !task.answers_to(who);
-    if session.task().is_some_and(theirs) {
-        return Err(SemanticError::with_recovery(
-            Code::Busy,
+    };
+    let (what, recovery) = if task.brief.stage == Stage::Running {
+        (
+            "a task of this computer works for somebody else",
+            "leave the session open: the task ends by itself",
+        )
+    } else if task.answerable() {
+        (
             "a task of this computer waits for a person's answer",
             "leave the session open: they answer it, or end it, in the iii app",
         )
-        .into_iii());
-    }
-    Ok(())
+    } else {
+        return Ok(());
+    };
+    Err(SemanticError::with_recovery(Code::Busy, what, recovery).into_iii())
 }
 
 /// Longest name of a session.
@@ -303,8 +311,13 @@ pub struct RenameOutput {
     pub name: Option<String>,
 }
 
-/// The name in `asked`: one line, trimmed; `None` takes it away.
-pub fn name(asked: &str) -> Result<Option<String>, Error> {
+/// The name `who` may give `session`: one line, trimmed; `None` takes it away.
+pub fn name(
+    session: &Session,
+    who: Option<&Conversation>,
+    asked: &str,
+) -> Result<Option<String>, Error> {
+    hands_off(session, who)?;
     let name = asked.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.chars().count() > MAX_NAME {
         return Err(invalid(format!("a name has at most {MAX_NAME} characters")));
@@ -347,6 +360,9 @@ mod tests {
         let take = async |s: &Session, asked| hold(s, asked).await.map(|out| out.hold);
         let taken = take(&s1, ask(30, "phone", false)).await.unwrap().unwrap();
         assert!(taken.yours);
+        // Who doesn't say a word is not told that it is theirs, nor whose it is.
+        let told = s1.held().unwrap();
+        assert!(!told.told(None).yours && !told.told(Some("desk")).yours);
         let kept = take(&s1, ask(60, "phone", true)).await.unwrap().unwrap();
         assert_eq!(kept.since_ms, taken.since_ms);
         assert!(kept.until_ms > taken.until_ms);
@@ -442,18 +458,32 @@ mod tests {
             Ok(())
         });
         assert_eq!(code(under_way.await.unwrap_err()), "busy");
+        // And given back before it ended: it may show what they did.
+        s2.desktop.give_back("phone");
+        let in_between = reading(&s1, async {
+            s2.desktop.hold(30, "phone");
+            s2.desktop.give_back("phone");
+            Ok(())
+        });
+        assert_eq!(code(in_between.await.unwrap_err()), "busy");
+        s2.desktop.hold(30, "phone");
         let before = looked();
         assert_eq!(code(look(&s1).await.unwrap_err()), "busy");
         let agent = as_conversation("s-1", look(&s1)).await;
         assert_eq!(code(agent.unwrap_err()), "busy");
         assert_eq!(looked(), before, "no picture was taken");
 
-        // The live picture: other people watch, a conversation doesn't.
-        may_watch(&s1, None).expect("another person");
-        let watch = || async { may_watch(&s1, Conversation::calling().as_ref()) };
+        // The live picture, and the name: other people's, no conversation's.
+        hands_off(&s1, None).expect("another person");
+        let watch = || async { hands_off(&s1, Conversation::calling().as_ref()) };
         let refused = as_conversation("s-1", watch()).await;
         assert_eq!(code(refused.unwrap_err()), "busy");
+        name(&s1, None, "Desk").expect("another person");
+        let named = || async { name(&s1, Conversation::calling().as_ref(), "Desk") };
+        let refused = as_conversation("s-1", named()).await;
+        assert_eq!(code(refused.unwrap_err()), "busy");
         s1.desktop.give_back("phone");
+        as_conversation("s-1", named()).await.expect("given back");
         as_conversation("s-1", watch()).await.expect("given back");
         look(&s1).await.expect("given back");
     }
@@ -543,8 +573,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_name_is_one_short_line() {
+    #[tokio::test]
+    async fn a_name_is_one_short_line() {
+        let (s, _) = session_with(None);
+        let name = |asked: &str| name(&s, None, asked);
         assert_eq!(
             name("  packing \n desk ").unwrap().as_deref(),
             Some("packing desk")

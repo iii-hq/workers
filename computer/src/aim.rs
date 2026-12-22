@@ -7,7 +7,8 @@
 //! Only the place is compared, not the screen: a clock or a film elsewhere
 //! never stands in the way of a button. In a place that keeps moving no picture
 //! is ever the one that was seen: the person is told so, and their next tap
-//! there lands, once.
+//! there lands, once, on what that place has shown them already. A page that
+//! took the spinner's place meanwhile is nothing they said yes to.
 //!
 //! No clock tells a double tap from two taps the network held up: what comes
 //! right after a tap is held to what the place shows as well.
@@ -44,6 +45,8 @@ const PART: usize = 4;
 /// A place that changed this often within [`MOVES_MS`] keeps moving.
 const MOVES: usize = 3;
 const MOVES_MS: i64 = 5_000;
+/// How many pictures, from the newest back, say what a place has shown.
+const SHOWN_MOST: usize = 60;
 
 pub type Point = (i64, i64);
 
@@ -53,7 +56,8 @@ pub struct Tap {
     /// The picture it was made on.
     pub seen: u64,
     pub point: Point,
-    /// When it reached the worker.
+    /// When it reached the worker ([`crate::clock::steady_ms`], as every moment
+    /// here).
     pub came: i64,
 }
 
@@ -230,14 +234,18 @@ impl Aim {
                 past.push(picture);
             }
         }
+        let anyway = again.is_some_and(|r| r.moving);
+        let had = self.shown.iter().rev();
+        let had = had.filter(|p| anyway && p.at <= tap.came - REACTION_MS);
         Question {
             aimed: aimed.picture.shot.clone(),
             now,
+            had: had.take(SHOWN_MOST).map(|p| p.shot.clone()).collect(),
             goes_on: last.is_some_and(|last| {
                 tap.came - last.came <= GESTURE_MS && near(last.point, tap.point, screen)
             }),
             again: again.is_some(),
-            anyway: again.is_some_and(|r| r.moving),
+            anyway,
             past: past.into_iter().map(|p| p.shot.clone()).collect(),
             point: tap.point,
             screen,
@@ -254,6 +262,8 @@ pub struct Question {
     again: bool,
     /// They were told that this place keeps moving.
     anyway: bool,
+    /// What they had time to see since, the newest first.
+    had: Vec<Arc<Shot>>,
     past: Vec<Arc<Shot>>,
     point: Point,
     screen: Screen,
@@ -267,8 +277,16 @@ impl Question {
         let look = |shot: &Shot, reach| place(shot, self.point, reach, self.screen);
         let whole = reach(self.screen);
         let now = look(&self.now, whole)?;
-        if !differs(&look(&self.aimed, whole)?, &now) || self.anyway {
+        if !differs(&look(&self.aimed, whole)?, &now) {
             return Ok(Verdict::Lands);
+        }
+        if self.anyway {
+            // Something else is there now: that the place moves is no news.
+            return Ok(if self.shown_before(&now)? {
+                Verdict::Lands
+            } else {
+                Verdict::Changed
+            });
         }
         // The second tap of a double tap finds what the first one selected.
         if self.goes_on && recoloured(&look(&self.aimed, whole / 2)?, &look(&self.now, whole / 2)?)
@@ -288,6 +306,37 @@ impl Question {
         } else {
             Verdict::Changed
         })
+    }
+}
+
+impl Question {
+    /// Whether the place has shown `now` already: each of its pixels in some
+    /// picture, as two things that move never look the same twice, and no
+    /// further from the nearest one than two in a row are from each other.
+    fn shown_before(&self, now: &RgbImage) -> Result<bool, String> {
+        let all = now.pixels().len();
+        let mut new = vec![true; all];
+        let (mut nearest, mut apart) = (all, 0);
+        let mut last: Option<RgbImage> = None;
+        for shot in &self.had {
+            let picture = place(shot, self.point, reach(self.screen), self.screen)?;
+            if picture.dimensions() != now.dimensions() {
+                break;
+            }
+            nearest = nearest.min(unlike(&picture, now).filter(|unlike| *unlike).count());
+            for (new, unlike) in new.iter_mut().zip(unlike(&picture, now)) {
+                *new &= unlike;
+            }
+            if let Some(last) = &last {
+                apart = apart.max(unlike(&picture, last).filter(|unlike| *unlike).count());
+            }
+            let unseen = new.iter().filter(|new| **new).count();
+            if few(unseen, all) && nearest <= apart {
+                return Ok(true);
+            }
+            last = Some(picture);
+        }
+        Ok(false)
     }
 }
 
@@ -312,12 +361,21 @@ fn differs(a: &RgbImage, b: &RgbImage) -> bool {
     if a.dimensions() != b.dimensions() {
         return true;
     }
-    let changed = a
-        .pixels()
-        .zip(b.pixels())
-        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > COLOUR))
-        .count();
-    changed * 100 > a.pixels().len() * PART
+    let changed = unlike(a, b).filter(|unlike| *unlike).count();
+    !few(changed, a.pixels().len())
+}
+
+/// Each pixel, whether it has another colour in `b`.
+fn unlike(a: &RgbImage, b: &RgbImage) -> impl Iterator<Item = bool> {
+    let another = |(a, b): (&image::Rgb<u8>, &image::Rgb<u8>)| {
+        a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > COLOUR)
+    };
+    a.pixels().zip(b.pixels()).map(another)
+}
+
+/// So few of the pixels that the place is the same.
+fn few(pixels: usize, of: usize) -> bool {
+    pixels * 100 <= of * PART
 }
 
 /// `b` shows what `a` does in other colours: what is selected, or pressed.
@@ -493,6 +551,81 @@ mod tests {
         aim.clicked(tap(6, 6_500), 6_510);
         aim.show(film(9, 7_000), true);
         assert_ne!(tried(&aim, 9, 7_500, &film(10, 7_500)), Verdict::Lands);
+    }
+
+    /// They read "Tap again and it clicks" of a spinner, and the page
+    /// comes before they do.
+    #[test]
+    fn the_yes_to_a_place_that_moves_is_not_one_to_what_comes_there() {
+        // A bar that goes across, a little further on each picture.
+        let spinner = |seq: u64, at: i64| {
+            let bar = (372 + 7 * (seq as u32 % 8), 270, 7, 60);
+            shown(seq, at, &[bar])
+        };
+        let page = |colour: [u8; 3]| Shown {
+            seq: 99,
+            at: 0,
+            shot: Arc::new(crate::test_support::plain((1280, 800), colour)),
+        };
+        // `mark` moves too, never twice to the same place.
+        let promised = |two: bool| {
+            let mut aim = Aim::default();
+            for seq in 1..=24 {
+                let mut picture = spinner(seq, seq as i64 * 200);
+                if two {
+                    let bar = (372 + 7 * (seq as u32 % 8), 270, 7, 60);
+                    let mark = (372, 280 + 5 * (seq as u32 % 7), 56, 5);
+                    picture = shown(seq, seq as i64 * 200, &[bar, mark]);
+                }
+                aim.show(picture, true);
+            }
+            aim.refused(AT, 4_850, true);
+            for seq in 25..=30 {
+                aim.show(spinner(seq, seq as i64 * 200), true);
+            }
+            aim
+        };
+        let aim = promised(false);
+        assert_eq!(tried(&aim, 30, 6_400, &spinner(27, 0)), Verdict::Lands);
+        for colour in [[200, 20, 20], [30, 30, 30]] {
+            let now = page(colour);
+            assert_eq!(tried(&aim, 30, 6_400, &now), Verdict::Changed, "{colour:?}");
+        }
+        // Nor had they time to see what came as they went for the spinner.
+        let mut late = promised(false);
+        let red = page([200, 20, 20]);
+        late.show(
+            Shown {
+                seq: 31,
+                at: 6_200,
+                ..red.clone()
+            },
+            true,
+        );
+        assert_eq!(tried(&late, 31, 6_400, &red), Verdict::Changed);
+        assert_eq!(tried(&late, 31, 6_600, &red), Verdict::Lands);
+
+        // No two pictures alike, and yet nothing new: seen piece by piece.
+        let aim = promised(true);
+        let mixed = shown(98, 0, &[(379, 270, 7, 60), (372, 310, 56, 5)]);
+        assert_eq!(tried(&aim, 30, 6_400, &mixed), Verdict::Lands);
+        assert_eq!(tried(&aim, 30, 6_400, &red), Verdict::Changed);
+        assert_eq!(tried(&aim, 30, 6_400, &page([30; 3])), Verdict::Changed);
+
+        // It flashes: the page is no further from it than its own pictures are
+        // from each other.
+        let (blue, green) = ([20, 20, 200], [20, 160, 20]);
+        let mut flashes = Aim::default();
+        for seq in 1..=30 {
+            let at = seq as i64 * 200;
+            let picture = page(if seq % 2 == 0 { blue } else { green });
+            flashes.show(Shown { seq, at, ..picture }, true);
+            if seq == 24 {
+                flashes.refused(AT, 4_850, true);
+            }
+        }
+        assert_eq!(tried(&flashes, 30, 6_400, &page(green)), Verdict::Lands);
+        assert_eq!(tried(&flashes, 30, 6_400, &red), Verdict::Changed);
     }
 
     #[test]

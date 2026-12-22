@@ -11,8 +11,8 @@ use std::time::Duration;
 use computer::config::WorkerConfig;
 use computer::events::{Emitter, IiiEventSink};
 use computer::frames::{
-    self, FrameChange, FrameChangeKind, FrameEvent, MAX_FRAME_OBSERVERS, ON_FRAME_CHANGED_FN,
-    ON_FRAME_EVENT_FN,
+    self, FrameChange, FrameChangeKind, FrameEvent, FrameNotifier, MAX_FRAME_OBSERVERS,
+    ON_FRAME_CHANGED_FN, ON_FRAME_EVENT_FN,
 };
 use computer::functions::{self, catalog};
 use computer::journal::Journal;
@@ -239,7 +239,11 @@ async fn ack(rx: &mut mpsc::UnboundedReceiver<Value>, id: &str) -> Value {
 async fn frame_changes_reach_the_matching_observers_of_their_session() {
     let (address, wire, mut captured) = engine().await;
     let iii = register_worker(&address, InitOptions::default());
-    let notifier = frames::register(&iii);
+    let notifier = FrameNotifier::new(iii.clone());
+    for open in ["c1", "c2", "c3"] {
+        notifier.session_opened(open);
+    }
+    frames::register(&iii, &notifier);
 
     let registration = next_matching(&mut captured, |v| {
         v["type"] == "registerfunction" && v["id"] == ON_FRAME_CHANGED_FN
@@ -290,14 +294,14 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
     // Up to 64 observers; the 65th is refused by the added hook.
     let fillers = MAX_FRAME_OBSERVERS - 3;
     for n in 0..fillers {
-        script.add(&format!("f{n}"), "c9", json!({}));
+        script.add(&format!("f{n}"), "c3", json!({}));
     }
     for n in 0..fillers {
         let ack = ack(&mut captured, &format!("f{n}")).await;
         assert!(ack["error"].is_null(), "{ack}");
     }
     assert_eq!(notifier.observer_count(), MAX_FRAME_OBSERVERS);
-    script.add("one-too-many", "c9", json!({}));
+    script.add("one-too-many", "c3", json!({}));
     let refused = ack(&mut captured, "one-too-many").await;
     assert_eq!(refused["error"]["code"], "OBSERVER_LIMIT", "{refused}");
     assert_eq!(notifier.observer_count(), MAX_FRAME_OBSERVERS);
@@ -413,7 +417,11 @@ async fn frame_changes_reach_the_matching_observers_of_their_session() {
 async fn a_frame_goes_only_to_those_who_asked_for_that_computer() {
     let (address, wire, mut rx) = engine().await;
     let iii = register_worker(&address, InitOptions::default());
-    let notifier = frames::register(&iii);
+    let notifier = FrameNotifier::new(iii.clone());
+    for open in ["c1", "c2"] {
+        notifier.session_opened(open);
+    }
+    frames::register(&iii, &notifier);
     next_matching(&mut rx, |v| {
         v["type"] == "registerfunction" && v["id"] == ON_FRAME_EVENT_FN
     })
@@ -449,9 +457,13 @@ async fn a_frame_goes_only_to_those_who_asked_for_that_computer() {
     observe("curious", 2, json!({}));
     let refused = ack(&mut rx, "curious").await;
     assert_eq!(refused["error"]["code"], "INVALID_ARGS", "{refused}");
+    // Nor one that names a computer nobody opened.
+    observe("early", 3, json!({ "session_id": "c9" }));
+    let refused = ack(&mut rx, "early").await;
+    assert_eq!(refused["error"]["code"], "UNKNOWN_SESSION", "{refused}");
     // Nor does an agent: it would see what a person does at the wheel.
     let agents = "harness::observer::deliver";
-    observe_for("agent", 3, json!({ "session_id": "c2" }), agents);
+    observe_for("agent", 4, json!({ "session_id": "c2" }), agents);
     let refused = ack(&mut rx, "agent").await;
     assert_eq!(refused["error"]["code"], "NOT_FOR_AGENTS", "{refused}");
     assert!(notifier.watching("c1") && !notifier.watching("c2"));
@@ -503,7 +515,8 @@ async fn what_carries_typed_text_cannot_be_observed() {
     let (address, _wire, mut captured) = engine().await;
     let iii: Arc<IIIClient> = Arc::new(register_worker(&address, InitOptions::default()));
     let emitter = Arc::new(Emitter::new(Arc::new(IiiEventSink::new(iii.clone()))));
-    let notifier = frames::register(&iii);
+    let notifier = FrameNotifier::new((*iii).clone());
+    frames::register(&iii, &notifier);
     let config = WorkerConfig::default().into_shared();
     let journal = Journal::new(config.clone(), emitter.clone(), None);
     let sessions = Sessions::new(config.clone(), emitter, notifier, journal, iii.clone());
@@ -530,6 +543,8 @@ async fn what_carries_typed_text_cannot_be_observed() {
             functions::RUN_ID,
             functions::RUN_STATUS_ID,
             functions::JOURNAL_PICTURE_ID,
+            functions::FRAME_ID,
+            functions::LOOK_ID,
         ];
         if private.contains(&id) {
             assert_eq!(registration["observable"], false, "{registration}");

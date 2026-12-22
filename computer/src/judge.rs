@@ -21,6 +21,8 @@ use judge_contract::{EvaluateRequest, Evaluation};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::clock::steady_ms;
+
 /// After an outage, skip the judge for this long (the directory's policy).
 pub const PAUSE_MS: i64 = 30_000;
 
@@ -103,10 +105,6 @@ impl std::fmt::Display for JudgeError {
     }
 }
 
-fn now_ms() -> i64 {
-    crate::session::now_ms()
-}
-
 /// Ask one evaluation of `provider` (`None` = the hub's default); returns
 /// its answers by question id plus the round trip in ms.
 pub async fn evaluate(
@@ -116,7 +114,7 @@ pub async fn evaluate(
     provider: Option<&str>,
 ) -> Result<(BTreeMap<String, Value>, u64), JudgeError> {
     let key = provider.unwrap_or_default();
-    if paused(key, now_ms()) {
+    if paused(key, steady_ms()) {
         return Err(JudgeError::Unavailable(
             "paused after a recent failure".into(),
         ));
@@ -158,7 +156,7 @@ pub async fn evaluate(
     if let Err(JudgeError::Unavailable(reason)) = &answers {
         tracing::debug!(%reason, "judge unavailable for computer::run");
         if pauses(reason) {
-            pause(key, now_ms() + PAUSE_MS);
+            pause(key, steady_ms() + PAUSE_MS);
         }
     }
     Ok((answers?, started.elapsed().as_millis() as u64))

@@ -17,10 +17,11 @@ use std::sync::Arc;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
+use crate::clock::now_ms;
 use crate::config::SharedConfig;
 use crate::journal::Conversation;
 use crate::presence::{DEFAULT_LEASE_MS, LEASE_MS};
-use crate::session::{Session, Sessions, now_ms};
+use crate::session::{Session, Sessions};
 
 pub const SESSIONS_START_ID: &str = "computer::sessions::start";
 pub const SESSIONS_START_DESC: &str = "Start a computer-use session and return its session_id. Pass `image` to boot a fresh desktop \
@@ -111,8 +112,8 @@ pub const JOURNAL_LIST_DESC: &str = "What was done on the computers, the newest 
      (computer::journal::picture). Of what was typed, only how many characters. Read-only.";
 pub const JOURNAL_PICTURE_ID: &str = "computer::journal::picture";
 pub const JOURNAL_PICTURE_DESC: &str = "A part of a kept picture of a computer's screen, before or after an act: { data (base64), \
-     size, mime }. `not_found` once it is no longer kept. Read-only. For the UI: agents use \
-     computer::screenshot.";
+     size, mime }. `not_found` once it is no longer kept. Read-only. For people: a \
+     conversation is refused, and uses computer::screenshot.";
 pub const JOURNAL_KEEP_ID: &str = "computer::journal::keep";
 pub const JOURNAL_KEEP_DESC: &str = "Say what the journal keeps: picture_days on the disk of the worker's machine (0 deletes \
      those there and keeps pictures in memory only), and enabled (false forgets everything). \
@@ -401,8 +402,9 @@ fn register_sessions_rename(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::RenameInput| {
             let sessions = sessions.clone();
             async move {
+                let who = Conversation::calling();
                 let session = get_session(&sessions, &req.session_id).await?;
-                let name = sessions::name(&req.name)?;
+                let name = sessions::name(&session, who.as_ref(), &req.name)?;
                 sessions.rename(&session, name.clone()).await;
                 Ok::<_, Error>(sessions::RenameOutput { ok: true, name })
             }
@@ -627,12 +629,15 @@ fn register_frame(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
             let sessions = sessions.clone();
             async move {
                 let session = get_session(&sessions, &req.session_id).await?;
-                sessions::may_watch(&session, Conversation::calling().as_ref())?;
+                sessions::hands_off(&session, Conversation::calling().as_ref())?;
                 Ok::<_, Error>(frame::read_latest(&session, req.since_frame))
             }
         })
         .description(FRAME_DESC)
-        .metadata(serde_json::json!({ "internal": true })),
+        .metadata(serde_json::json!({ "internal": true }))
+        // The screen goes to whoever asks: an observer would get it each time
+        // somebody else does.
+        .observable(false),
     );
 }
 
@@ -644,13 +649,14 @@ fn register_journal(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>, config: &Sha
             let sessions = open.clone();
             async move {
                 let session = get_session(&sessions, &req.session_id).await?;
-                sessions::may_watch(&session, Conversation::calling().as_ref())?;
+                sessions::hands_off(&session, Conversation::calling().as_ref())?;
                 require_coordinates(&session)?;
                 journal::look(&session, req.max_age_ms).await
             }
         })
         .description(LOOK_DESC)
-        .metadata(serde_json::json!({ "internal": true })),
+        .metadata(serde_json::json!({ "internal": true }))
+        .observable(false),
     );
     let kept = sessions.journal().clone();
     iii.register_function(

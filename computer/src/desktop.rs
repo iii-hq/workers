@@ -3,14 +3,16 @@
 //! it goes one at a time, and a person at its wheel has it from all of them.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::Mutex;
 
+use crate::clock::{now_ms, steady_ms};
 use crate::events::What;
 use crate::presence::{HOLD_SECONDS, Hold};
-use crate::session::{Session, now_ms};
+use crate::session::Session;
 
 /// Which desktop a session drives.
 #[derive(Debug, Clone)]
@@ -59,6 +61,11 @@ impl Address {
                     && self.peer.is_some()
                     && answers(self) == answers(other)))
     }
+
+    /// Two names.
+    fn is_another_name(&self, other: &Self) -> bool {
+        self.host != other.host && !self.is_bare() && !other.is_bare()
+    }
 }
 
 impl Place {
@@ -72,21 +79,63 @@ impl Place {
     }
 }
 
-/// The desktops somebody drives, or holds.
-static KNOWN: StdMutex<Vec<(Place, Arc<Desktop>)>> = StdMutex::new(Vec::new());
+/// A desktop somebody drives, or holds, and each way it was reached.
+struct Known {
+    places: Vec<Place>,
+    desktop: Arc<Desktop>,
+}
+
+static KNOWN: StdMutex<Vec<Known>> = StdMutex::new(Vec::new());
 
 /// The desktop at `place`: the one its other sessions have, when there are any.
-/// A hold outlives the session it was taken on, so stopping one and starting
-/// another is no way around it.
-pub fn at(place: Place) -> Arc<Desktop> {
+/// A hold is the desktop's: opening it once more is no way around it.
+///
+/// A machine's number can stand for any desktop behind it. With one name of
+/// that machine it is the same one; with two, whose wheel it shares can't be
+/// told, so the third is refused.
+pub fn at(place: Place) -> Result<Arc<Desktop>, String> {
     let mut known = lock(&KNOWN);
-    known.retain(|(_, desktop)| Arc::strong_count(desktop) > 1 || desktop.held().is_some());
-    if let Some((_, desktop)) = known.iter().find(|(there, _)| there.same(&place)) {
-        return desktop.clone();
+    known.retain(|k| Arc::strong_count(&k.desktop) > 1 || k.desktop.held().is_some());
+    let mut here: Vec<&mut Known> = known
+        .iter_mut()
+        .filter(|k| k.places.iter().any(|there| there.same(&place)))
+        .collect();
+    if let Place::Remote(asked) = &place {
+        let open: Vec<&Address> = here
+            .iter()
+            .flat_map(|k| &k.places)
+            .filter_map(|there| match there {
+                Place::Remote(address) => Some(address),
+                _ => None,
+            })
+            .collect();
+        if here.len() > 1 || open.iter().any(|there| there.is_another_name(asked)) {
+            let mut open: Vec<_> = open.iter().map(|there| there.host.as_str()).collect();
+            open.retain(|host| *host != asked.host);
+            return Err(format!(
+                "{} can't be told apart from {}, which lead to the same machine: close what is \
+                 open there first",
+                asked.host,
+                open.join(" and "),
+            ));
+        }
+    }
+    if let Some(there) = here.first_mut() {
+        let known = |known: &Place| match (known, &place) {
+            (Place::Remote(known), Place::Remote(asked)) => known.host == asked.host,
+            _ => true,
+        };
+        if !there.places.iter().any(known) {
+            there.places.push(place);
+        }
+        return Ok(there.desktop.clone());
     }
     let desktop = Arc::new(Desktop::default());
-    known.push((place, desktop.clone()));
-    desktop
+    known.push(Known {
+        places: vec![place],
+        desktop: desktop.clone(),
+    });
+    Ok(desktop)
 }
 
 #[derive(Default)]
@@ -95,6 +144,8 @@ pub struct Desktop {
     /// never land between a semantic action's checks and its dispatch.
     pub act_lock: Mutex<()>,
     hold: StdMutex<Option<Hold>>,
+    /// How often the wheel was taken.
+    taken: AtomicU64,
     sessions: StdMutex<Vec<Weak<Session>>>,
 }
 
@@ -104,6 +155,19 @@ impl Desktop {
         let mut sessions = lock(&self.sessions);
         sessions.retain(|s| s.strong_count() > 0);
         sessions.push(Arc::downgrade(session));
+    }
+
+    /// `session` is closed. With no other one on this screen nobody is at its
+    /// wheel any more, and the next one doesn't wait for a hold to end.
+    pub(crate) fn closed(&self, session: &Session) {
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|s| {
+            s.upgrade()
+                .is_some_and(|s| !std::ptr::eq(Arc::as_ptr(&s), session))
+        });
+        if sessions.is_empty() {
+            *lock(&self.hold) = None;
+        }
     }
 
     /// Whoever follows any of its sessions hears that the wheel changed hands.
@@ -119,7 +183,13 @@ impl Desktop {
 
     /// The person at the wheel now.
     pub fn held(&self) -> Option<Hold> {
-        lock(&self.hold).clone().filter(|h| h.until_ms > now_ms())
+        lock(&self.hold).clone().filter(|h| h.until > steady_ms())
+    }
+
+    /// How often it was taken so far: the same number twice, and nobody had it
+    /// in between unless they have it still.
+    pub fn times_taken(&self) -> u64 {
+        self.taken.load(Ordering::SeqCst)
     }
 
     /// Take the wheel for `seconds`, whoever had it, or go on with one's own.
@@ -136,29 +206,32 @@ impl Desktop {
     }
 
     fn set(self: &Arc<Self>, seconds: u64, holder: &str, only_mine: bool) -> Option<Hold> {
-        let now = now_ms();
+        let now = steady_ms();
         let seconds = seconds.clamp(*HOLD_SECONDS.start(), *HOLD_SECONDS.end());
         let mut held = lock(&self.hold);
         let kept = held
-            .take_if(|h| h.until_ms > now && h.holder == holder)
+            .take_if(|h| h.until > now && h.holder == holder)
             .map(|h| h.since_ms);
         if only_mine && kept.is_none() {
             return None;
         }
         let hold = Hold {
-            since_ms: kept.unwrap_or(now),
-            until_ms: now + seconds as i64 * 1_000,
+            since_ms: kept.unwrap_or_else(now_ms),
+            until: now + seconds as i64 * 1_000,
             holder: holder.to_string(),
         };
         *held = Some(hold.clone());
+        if kept.is_none() {
+            self.taken.fetch_add(1, Ordering::SeqCst);
+        }
         drop(held);
         if kept.is_none() {
             self.tell();
         }
-        let (desktop, until) = (self.clone(), hold.until_ms);
+        let (desktop, until) = (self.clone(), hold.until);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(seconds)).await;
-            let ended = lock(&desktop.hold).take_if(|h| h.until_ms == until);
+            let ended = lock(&desktop.hold).take_if(|h| h.until == until);
             if ended.is_some() {
                 desktop.tell();
             }
@@ -194,6 +267,7 @@ mod tests {
 
     #[test]
     fn one_desktop_has_one_wheel_however_it_is_reached() {
+        let at = |place| super::at(place).unwrap();
         let desk = at(there("ws://Desk.acme.test:8901/ws", "10.0.0.5:8901"));
         for same in [
             "http://desk.acme.test:8901",
@@ -209,8 +283,6 @@ mod tests {
             ("ws://desk.acme.test:8902", "10.0.0.5:8902"),
             ("ws://desk.acme.test:8901/two", "10.0.0.5:8901"),
             ("ws://10.0.0.6:8901", "10.0.0.6:8901"),
-            // Another name behind the same door.
-            ("ws://till.acme.test:8901", "10.0.0.5:8901"),
         ] {
             let other_desk = at(there(other, peer));
             assert!(!Arc::ptr_eq(&desk, &other_desk), "{other}");
@@ -227,8 +299,35 @@ mod tests {
         }
     }
 
+    /// Two names of one machine can be two desktops. Its number can be either:
+    /// it is opened with one of them, or alone, never with both.
+    #[test]
+    fn a_number_shares_the_wheel_of_one_name_only() {
+        let refused = |url: &str, peer: &str| at(there(url, peer)).err().unwrap();
+        let open = |url: &str, peer: &str| at(there(url, peer)).unwrap();
+        let peer = "10.0.7.5:8901";
+        let (one, two) = (open("one.test:8901", peer), open("two.test:8901", peer));
+        assert!(!Arc::ptr_eq(&one, &two));
+        let why = refused("10.0.7.5:8901", peer);
+        assert!(why.contains("one.test and two.test"), "{why}");
+        drop(two);
+        assert!(Arc::ptr_eq(&one, &open("10.0.7.5:8901", peer)));
+
+        // The number first: the first name joins it, the second is refused.
+        let peer = "10.0.8.5:8901";
+        let bare = open("10.0.8.5:8901", peer);
+        let three = open("three.test:8901", peer);
+        assert!(Arc::ptr_eq(&bare, &three));
+        let why = refused("four.test:8901", peer);
+        assert!(why.starts_with("four.test can't be told apart"), "{why}");
+        assert!(Arc::ptr_eq(&bare, &open("three.test:8901", peer)));
+        drop((bare, three));
+        open("four.test:8901", peer);
+    }
+
     #[test]
     fn every_native_session_is_on_this_machines_desktop() {
+        let at = |place| super::at(place).unwrap();
         let (a, b) = (at(Place::Native), at(Place::Native));
         assert!(Arc::ptr_eq(&a, &b));
         let sandbox = |id: &str| at(Place::Sandbox(id.into()));
@@ -237,8 +336,24 @@ mod tests {
         assert!(Arc::ptr_eq(&one, &sandbox("one")));
     }
 
+    /// Whoever closes the last computer on a screen leaves its wheel: the next
+    /// one is anybody's at once, and not half a minute later.
     #[tokio::test]
-    async fn a_hold_outlives_the_session_it_was_taken_on() {
+    async fn closing_a_computer_gives_its_wheel_back() {
+        use crate::test_support::session_sharing;
+        let desktop = Arc::new(Desktop::default());
+        let (one, _) = session_sharing("c1", &desktop, None);
+        let (two, _) = session_sharing("c2", &desktop, None);
+        desktop.hold(30, "phone");
+        one.shutdown().await;
+        assert!(desktop.held().is_some(), "they drive the other one");
+        two.shutdown().await;
+        assert!(desktop.held().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_hold_is_the_desktops_and_not_the_sessions() {
+        let at = |place| super::at(place).unwrap();
         let place = || Place::Sandbox("held".into());
         at(place()).hold(60, "phone");
         assert!(at(place()).held().is_some());
@@ -246,12 +361,29 @@ mod tests {
         assert!(at(place()).held().is_none());
     }
 
+    /// Somebody sets the machine's clock, or the network does.
+    #[tokio::test]
+    async fn a_clock_that_is_set_neither_ends_a_hold_nor_keeps_it() {
+        let desktop = Arc::new(Desktop::default());
+        let hold = desktop.hold(30, "phone");
+        crate::clock::step(31_000);
+        assert!(desktop.held().is_some(), "not over yet");
+        // What is told goes by the clock the asker is told too.
+        let left = |hold: &Hold| hold.told(None).until_ms - now_ms();
+        assert!((25_000..=30_000).contains(&left(&hold)));
+        crate::clock::step(-3_600_000);
+        assert!((25_000..=30_000).contains(&left(&hold)));
+        assert!(desktop.renew(1, "phone").is_some());
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert!(desktop.held().is_none(), "over in time");
+    }
+
     #[tokio::test]
     async fn a_hold_ends_within_a_minute_and_is_renewed_by_its_holder_only() {
         let desktop = Arc::new(Desktop::default());
-        let now = now_ms();
+        let now = steady_ms();
         let hold = desktop.hold(86_400, "phone");
-        assert!(hold.until_ms <= now + 61_000, "a minute at most");
+        assert!(hold.until <= now + 61_000, "a minute at most");
         assert!(desktop.renew(30, "tablet").is_none(), "not theirs");
         assert_eq!(desktop.held().unwrap().holder, "phone");
         let again = desktop.renew(30, "phone").unwrap();

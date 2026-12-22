@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::clock;
 use crate::journal::Conversation;
 
 /// How long a viewer's lease may last, and how long it does when it says
@@ -84,8 +85,10 @@ impl Viewers {
 /// A person at the wheel: until it ends, nobody else does anything there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
+    /// When it was taken, by the clock people see.
     pub since_ms: i64,
-    pub until_ms: i64,
+    /// When it ends ([`clock::steady_ms`]): no clock that is set ends it, or keeps it.
+    pub until: i64,
     /// What the holder calls itself. Whoever says it acts as them: it is
     /// compared, and never told.
     pub holder: String,
@@ -105,7 +108,7 @@ impl Hold {
     pub fn told(&self, asker: Option<&str>) -> HoldTold {
         HoldTold {
             since_ms: self.since_ms,
-            until_ms: self.until_ms,
+            until_ms: clock::told(self.until),
             yours: asker == Some(self.holder.as_str()),
         }
     }

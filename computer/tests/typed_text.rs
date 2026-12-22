@@ -8,18 +8,15 @@
 #![cfg(unix)]
 
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use base64::Engine as _;
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+#[path = "support/loopback.rs"]
+mod loopback;
+use loopback::{Engine, FOLDER, desktop};
 
 /// Typed as text, set by `run`, sent as a number, and as single keys. Each is
 /// spelled only here.
@@ -32,8 +29,6 @@ const SHIFTED: &str = "Ψ";
 /// In the address of a desktop.
 const PASSWORD: &str = "open-sesame-of-the-desk";
 const TOKEN: &str = "tk-0f3a9b-packing";
-/// Where the sandbox types from.
-const FOLDER: &str = "/tmp/.iii-computer.AbCdEf0123";
 
 /// What the worker tells whoever observes it.
 const EVENTS: [&str; 5] = [
@@ -43,246 +38,6 @@ const EVENTS: [&str; 5] = [
     "computer::on-acted",
     "computer::on-session-changed",
 ];
-
-/// Every frame the worker sent: the path of its connection, and its bytes.
-type Wire = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
-
-struct Engine {
-    port: u16,
-    wire: Wire,
-    /// Frames for the worker's bus connection.
-    to_worker: mpsc::UnboundedSender<Value>,
-    answers: Arc<Mutex<std::collections::HashMap<String, Value>>>,
-    registered: Arc<Mutex<Vec<String>>>,
-    calls: Mutex<u64>,
-    /// The sandbox types nothing.
-    cannot_type: AtomicBool,
-}
-
-/// The worker, ended with the test however that ends.
-struct Worker(Child);
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// What the workers `computer` depends on would answer.
-fn reply(function_id: &str, data: &Value, port: u16, cannot_type: bool) -> Value {
-    match function_id {
-        "engine::channels::create" => {
-            let end = |direction: &str| json!({ "channel_id": format!("chan-{port}"), "access_key": "k", "direction": direction });
-            json!({ "writer": end("write"), "reader": end("read") })
-        }
-        "state::list" => json!([]),
-        "sandbox::create" => json!({ "sandbox_id": "7d3f1f0e-0000-4000-8000-000000000001" }),
-        "sandbox::exec" => {
-            let runs = data.to_string();
-            let failed = cannot_type && runs.contains("xdotool");
-            json!({
-                "stdout": if runs.contains("mktemp") { format!("{FOLDER}\n") } else { String::new() },
-                "exit_code": i32::from(failed),
-                "success": !failed,
-            })
-        }
-        "sandbox::fs::write" => json!({ "bytes_written": 1, "path": data["path"] }),
-        _ => json!({}),
-    }
-}
-
-impl Engine {
-    async fn start() -> Arc<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (to_worker, from_test) = mpsc::unbounded_channel();
-        let engine = Arc::new(Self {
-            port: listener.local_addr().unwrap().port(),
-            wire: Wire::default(),
-            to_worker,
-            answers: Arc::default(),
-            registered: Arc::default(),
-            calls: Mutex::new(0),
-            cannot_type: AtomicBool::new(false),
-        });
-        let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
-        let accepting = engine.clone();
-        tokio::spawn(async move {
-            while let Ok((tcp, _)) = listener.accept().await {
-                tokio::spawn(accepting.clone().serve(tcp, from_test.clone()));
-            }
-        });
-        engine
-    }
-
-    async fn serve(
-        self: Arc<Self>,
-        tcp: TcpStream,
-        from_test: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Value>>>,
-    ) {
-        let mut path = String::new();
-        #[allow(clippy::result_large_err)]
-        let seen = |request: &Request, response: Response| {
-            path = request.uri().path().to_string();
-            Ok(response)
-        };
-        let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(tcp, seen).await else {
-            return;
-        };
-        let bus = path == "/" || path.is_empty();
-        if bus {
-            let hello = json!({
-                "type": "workerregistered",
-                "worker_id": "computer-test",
-                "features": ["observe.v1", "observe.v2"],
-            });
-            ws.send(WsMessage::Text(hello.to_string().into()))
-                .await
-                .unwrap();
-        }
-        let mut from_test = if bus {
-            Some(from_test.lock().await)
-        } else {
-            None
-        };
-        loop {
-            let inbound = tokio::select! {
-                outbound = async { from_test.as_mut().unwrap().recv().await }, if bus => {
-                    let Some(outbound) = outbound else { return };
-                    let _ = ws.send(WsMessage::Text(outbound.to_string().into())).await;
-                    continue;
-                }
-                inbound = ws.next() => inbound,
-            };
-            let Some(Ok(message)) = inbound else { return };
-            let bytes = match &message {
-                WsMessage::Text(text) => text.as_bytes().to_vec(),
-                WsMessage::Binary(bytes) => bytes.to_vec(),
-                _ => continue,
-            };
-            self.wire
-                .lock()
-                .unwrap()
-                .push((path.clone(), bytes.clone()));
-            let Ok(frame) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
-            if !bus {
-                continue;
-            }
-            match frame["type"].as_str() {
-                Some("registerfunction") => self
-                    .registered
-                    .lock()
-                    .unwrap()
-                    .push(frame["id"].as_str().unwrap().to_string()),
-                Some("invocationresult") => {
-                    let id = frame["invocation_id"].as_str().unwrap().to_string();
-                    self.answers.lock().unwrap().insert(id, frame);
-                }
-                Some("invokefunction") if frame["invocation_id"].is_string() => {
-                    let function_id = frame["function_id"].as_str().unwrap();
-                    let answer = json!({
-                        "type": "invocationresult",
-                        "invocation_id": frame["invocation_id"],
-                        "function_id": function_id,
-                        "result": reply(
-                            function_id,
-                            &frame["data"],
-                            self.port,
-                            self.cannot_type.load(Ordering::SeqCst),
-                        ),
-                    });
-                    let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
-                }
-                _ => {}
-            }
-        }
-    }
-
-    async fn registered(&self, function_id: &str) {
-        for _ in 0..600 {
-            if self
-                .registered
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|f| f == function_id)
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("{function_id} never registered");
-    }
-
-    /// Calls the worker as anybody on the bus does; the whole answer.
-    async fn call(&self, function_id: &str, data: Value) -> Value {
-        let id = {
-            let mut calls = self.calls.lock().unwrap();
-            *calls += 1;
-            format!("00000000-0000-4000-8000-{:012}", *calls)
-        };
-        self.to_worker
-            .send(json!({
-                "type": "invokefunction",
-                "invocation_id": id,
-                "function_id": function_id,
-                "data": data,
-            }))
-            .unwrap();
-        for _ in 0..600 {
-            if let Some(answer) = self.answers.lock().unwrap().remove(&id) {
-                return answer;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("{function_id} never answered");
-    }
-}
-
-/// A desktop behind the guest-executor wire. It refuses a text that starts
-/// with `refuse`, repeating it; what it was asked goes to the returned list.
-async fn desktop() -> (u16, Arc<Mutex<Vec<Value>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let log = asked.clone();
-    let screen = {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbImage::from_pixel(64, 40, image::Rgb([30, 60, 90]))
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
-    };
-    tokio::spawn(async move {
-        while let Ok((tcp, _)) = listener.accept().await {
-            let (log, screen) = (log.clone(), screen.clone());
-            tokio::spawn(async move {
-                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    let WsMessage::Text(text) = message else {
-                        continue;
-                    };
-                    let request: Value = serde_json::from_str(&text).unwrap();
-                    let text = request["params"]["text"].as_str().unwrap_or_default();
-                    let answer = if request["command"] == "get_screen_size" {
-                        json!({ "success": true, "size": { "width": 640, "height": 400 } })
-                    } else if request["command"] == "screenshot" {
-                        json!({ "success": true, "image_data": screen })
-                    } else if text.starts_with("refuse") {
-                        json!({ "success": false, "error": format!("cannot type {text:?}") })
-                    } else {
-                        json!({ "success": true })
-                    };
-                    log.lock().unwrap().push(request);
-                    let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
-                }
-            });
-        }
-    });
-    (port, asked)
-}
 
 fn holds(bytes: &[u8], secret: &str) -> bool {
     // As JSON writes a character outside ASCII, too.
@@ -306,22 +61,8 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
     let engine = Engine::start().await;
     let (port, asked) = desktop().await;
     let log = tempfile("log");
-    let out = std::fs::File::create(&log).unwrap();
     let project = tempfile("project");
-    std::fs::create_dir_all(&project).unwrap();
-    let worker = Command::new(env!("CARGO_BIN_EXE_computer"))
-        .env("III_URL", format!("ws://127.0.0.1:{}", engine.port))
-        // Asked to keep payloads and to log more: neither may bring them back.
-        .env("III_DISABLE_TRACE_PAYLOADS", "0")
-        .env("RUST_LOG", "debug")
-        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
-        .env("III_COMPOSE_DIR", &project)
-        .stdout(Stdio::from(out.try_clone().unwrap()))
-        .stderr(Stdio::from(out))
-        .spawn()
-        .expect("spawn computer");
-    let mut worker = Worker(worker);
-    engine.registered("computer::journal::keep").await;
+    let mut worker = engine.worker(&log, &project).await;
     for (n, id) in EVENTS.iter().enumerate() {
         engine
             .to_worker

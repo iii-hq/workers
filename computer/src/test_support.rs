@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_trait::async_trait;
 
+use crate::clock::now_ms;
 use crate::desktop::Desktop;
 use crate::driver::{Driver, Screen, Shot};
 use crate::frames::FrameNotifier;
 use crate::journal::Journal;
 use crate::semantic::SemanticSession;
-use crate::session::{Session, now_ms};
+use crate::session::Session;
 
 /// Every screenshot is a distinct ~64 KB JPEG-looking buffer (the same one
 /// while `still` is set: a desktop where nothing moves); `fail` makes
@@ -28,9 +29,11 @@ pub(crate) struct FakeDesktop {
     pub fail_input: AtomicBool,
     /// What the screen shows, when a test looks at it.
     pub screen: std::sync::Mutex<Option<Shot>>,
-    /// Something at (400, 300) never rests: no two of 512 screenshots are alike
-    /// there, however slow the machine.
+    /// Something at (400, 300) never rests: no two of 280 screenshots are alike
+    /// there, however slow the machine, and after eight all of it was shown.
     pub film: AtomicBool,
+    /// How long a screenshot takes (ms).
+    pub look_ms: AtomicU64,
 }
 
 /// A picture of a 1280 × 800 screen: white, with a box at each `(x, y, width,
@@ -51,6 +54,12 @@ pub(crate) fn painted_at((width, height): (u32, u32), boxes: &[(u32, u32, u32, u
             .map_or(250, |n| 30 + 70 * (n % 4) as u8);
         image::Rgb([shade; 3])
     });
+    Shot::new(crate::driver::encode_jpeg(picture.into(), width, height, 70).unwrap())
+}
+
+/// A screen of one colour.
+pub(crate) fn plain((width, height): (u32, u32), colour: [u8; 3]) -> Shot {
+    let picture = image::RgbImage::from_pixel(width, height, image::Rgb(colour));
     Shot::new(crate::driver::encode_jpeg(picture.into(), width, height, 70).unwrap())
 }
 
@@ -80,16 +89,20 @@ impl Driver for FakeDesktop {
             return Err("display went away".to_string());
         }
         let n = self.shots.fetch_add(1, Ordering::SeqCst);
+        let look_ms = self.look_ms.load(Ordering::SeqCst);
+        if look_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(look_ms)).await;
+        }
         if self.film.load(Ordering::SeqCst) {
-            // Three bars, each eight times slower than the one before, on a
-            // small screen: it takes no time to draw.
-            let at = |every: u64| 3 * (n / every % 8) as u32;
+            // Three bars, each with steps of its own to its round, on a small
+            // screen: it takes no time to draw.
+            let at = |steps: u64| 3 * (n % steps) as u32;
             return Ok(painted_at(
                 (480, 360),
                 &[
-                    (388 + at(1), 288, 3, 24),
-                    (388, 288 + at(8), 24, 3),
-                    (388 + at(64), 288, 3, 24),
+                    (388 + at(8), 288, 3, 24),
+                    (388, 288 + at(7), 24, 3),
+                    (388 + at(5), 288, 3, 24),
                 ],
             ));
         }

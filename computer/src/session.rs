@@ -16,7 +16,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use iii_sdk::{CallRequest, IIIClient};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use crate::aim::{self, Aim, Tap, Verdict};
+use crate::clock::{self, now_ms, steady_ms};
 use crate::config::SharedConfig;
 use crate::desktop::{self, Desktop, Place};
 use crate::driver::{Driver, RemoteClient, Screen, Shot};
@@ -60,13 +61,6 @@ pub(crate) fn digest(bytes: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     hasher.finish()
-}
-
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Build the native (drive-this-machine) driver. Only available on desktop
@@ -136,13 +130,15 @@ fn native_semantic(_: Arc<AtomicU64>) -> Option<crate::semantic::SemanticSession
 /// The desktop at `place`, which its other sessions share, and its
 /// accessibility layer: only this machine's has one. Input on any native
 /// session kills the refs of all of them, so they share one counter.
-fn desktop_for(place: Place) -> (Arc<Desktop>, Option<crate::semantic::SemanticSession>) {
+fn desktop_for(
+    place: Place,
+) -> Result<(Arc<Desktop>, Option<crate::semantic::SemanticSession>), String> {
     static NATIVE_INVALIDATIONS: LazyLock<Arc<AtomicU64>> = LazyLock::new(Default::default);
     let semantic = match place {
         Place::Native => native_semantic(NATIVE_INVALIDATIONS.clone()),
         _ => None,
     };
-    (desktop::at(place), semantic)
+    Ok((desktop::at(place)?, semantic))
 }
 
 /// The newest screencast frame, handed to `computer::frame` without a capture
@@ -250,7 +246,7 @@ pub struct Session {
     /// When this worker process created (or restored) this session object;
     /// `frame_seq` starts over with it.
     pub epoch: i64,
-    last_used_ms: AtomicI64,
+    last_used: AtomicI64,
     driver: Arc<dyn Driver>,
     screencast_active: AtomicBool,
     /// Console viewers of the live screen (the page and the corner previews,
@@ -313,7 +309,8 @@ impl Session {
         desktop: Arc<Desktop>,
         semantic: Option<crate::semantic::SemanticSession>,
     ) -> Arc<Self> {
-        let epoch = now_ms();
+        // Past those of any earlier session, also on a clock that was set back.
+        let epoch = steady_ms();
         let session = Arc::new(Self {
             id,
             endpoint,
@@ -322,7 +319,7 @@ impl Session {
             told_size: StdMutex::new(None),
             created_ms,
             epoch,
-            last_used_ms: AtomicI64::new(now_ms()),
+            last_used: AtomicI64::new(steady_ms()),
             driver,
             screencast_active: AtomicBool::new(false),
             screencast_viewers: Mutex::default(),
@@ -367,7 +364,7 @@ impl Session {
     }
 
     pub fn touch(&self) {
-        self.last_used_ms.store(now_ms(), Ordering::Relaxed);
+        self.last_used.store(steady_ms(), Ordering::Relaxed);
     }
 
     /// Ask the screencast for a frame soon: an act just changed (or tried to
@@ -380,7 +377,7 @@ impl Session {
     }
 
     pub fn last_used_ms(&self) -> i64 {
-        self.last_used_ms.load(Ordering::Relaxed)
+        clock::told(self.last_used.load(Ordering::Relaxed))
     }
 
     pub fn screencast_active(&self) -> bool {
@@ -429,7 +426,7 @@ impl Session {
     /// Take a picture of the screen now. Everything that is known of it is
     /// learned here, its size too.
     pub async fn shoot(&self) -> Result<Seen, String> {
-        let (at, began) = (now_ms(), std::time::Instant::now());
+        let (at, began) = (steady_ms(), std::time::Instant::now());
         let shot = self.driver.screenshot().await?;
         if shot.mime == "application/octet-stream" {
             // An undetectable encoding would otherwise reach the model inside
@@ -513,7 +510,7 @@ impl Session {
         }
         let newest = self
             .seen_since_act()
-            .filter(|seen| seen.at >= now_ms() - BEFORE_MS);
+            .filter(|seen| seen.at >= steady_ms() - BEFORE_MS);
         let before = match newest {
             Some(seen) => Some(seen),
             None if self.look_ms.load(Ordering::Relaxed) > LOOK_BEFORE_MS => None,
@@ -554,7 +551,7 @@ impl Session {
     /// The screen for a person to see: the newest picture there is when it is
     /// at most `max_age_ms` old and nothing was done since, else a new one.
     pub async fn glance(&self, max_age_ms: i64) -> Result<Picture, String> {
-        let asked = now_ms();
+        let asked = steady_ms();
         let _one = self.looking.lock().await;
         // Another one that looked meanwhile took it for this one too.
         let newest = self.seen_since_act();
@@ -593,7 +590,7 @@ impl Session {
                 "try again",
             )
         };
-        let wait = lock(&self.aim).wait(tap, now_ms());
+        let wait = lock(&self.aim).wait(tap, steady_ms());
         if wait > 0 {
             tokio::time::sleep(Duration::from_millis(wait as u64)).await;
         }
@@ -622,7 +619,7 @@ impl Session {
         }
         let screen = self.screen();
         let moving = {
-            let (mut aim, now) = (lock(&self.aim), now_ms());
+            let (mut aim, now) = (lock(&self.aim), steady_ms());
             let moving = verdict == Verdict::Moving && aim.may_promise(tap.point, now, screen);
             aim.refused(tap.point, now, moving);
             moving
@@ -630,7 +627,7 @@ impl Session {
         // The person taps on the new picture: it comes now.
         self.frame_soon();
         Err(refused(if moving {
-            "This keeps moving. Tap again to click it anyway"
+            "This keeps moving. Tap again and it clicks, unless something new came"
         } else {
             "The screen changed, nothing was clicked"
         }))
@@ -638,7 +635,7 @@ impl Session {
 
     /// A tap landed: what comes at once at the same place goes on with it.
     pub fn tapped(&self, tap: Tap) {
-        lock(&self.aim).clicked(tap, now_ms());
+        lock(&self.aim).clicked(tap, steady_ms());
     }
 
     /// Why a place on the picture numbered `seen` is no place on the screen as
@@ -675,7 +672,7 @@ impl Session {
     }
 
     pub fn act_ended(&self) {
-        self.act_ended_ms.store(now_ms(), Ordering::SeqCst);
+        self.act_ended_ms.store(steady_ms(), Ordering::SeqCst);
         let rested = &mut *lock(&self.rested);
         let now = std::mem::take(&mut rested.now);
         if now.len() > 1 {
@@ -691,7 +688,7 @@ impl Session {
     /// for the next move. A slow drag scrolls like a fast one.
     pub fn notches(&self, x: f64, y: f64) -> (i64, i64) {
         let mut rest = lock(&self.wheel);
-        let now = now_ms();
+        let now = steady_ms();
         if now - rest.at > WHEEL_REST_MS {
             *rest = WheelRest::default();
         }
@@ -929,7 +926,7 @@ impl Session {
                     lock(&self.aim).show(
                         aim::Shown {
                             seq,
-                            at: now_ms(),
+                            at: steady_ms(),
                             shot: shot.clone(),
                         },
                         self.held().is_some(),
@@ -1005,7 +1002,7 @@ impl Session {
 
     /// Tear down: stop the screencast pump (clearing the stored frame), then
     /// close the driver. Idempotent.
-    async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         // A run ends with its computer, and what it could type goes with it.
         if let Some(task) = lock(&self.task).take() {
             task.stop.store(true, Ordering::SeqCst);
@@ -1016,6 +1013,7 @@ impl Session {
             semantic.close();
         }
         self.stop_screencast().await;
+        self.desktop.closed(self);
         if let Err(e) = self.driver.close().await {
             tracing::warn!(session = %self.id, error = %e, "driver close failed");
         }
@@ -1178,7 +1176,7 @@ impl Sessions {
 
         let seq = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
         let id = format!("c{seq}");
-        let (desktop, semantic) = desktop_for(place);
+        let (desktop, semantic) = desktop_for(place)?;
         let session = Session::new(
             id.clone(),
             endpoint_used,
@@ -1195,6 +1193,7 @@ impl Sessions {
         // The slot this session claimed becomes the map entry; releasing the
         // guard after the insert keeps the two counts from ever both missing it.
         self.map.lock().await.insert(id.clone(), session.clone());
+        self.frames.session_opened(&id);
         drop(cap_slot);
         self.persist(&session).await;
         self.emitter
@@ -1243,6 +1242,7 @@ impl Sessions {
         let removed = self.map.lock().await.remove(id);
         match removed {
             Some(session) => {
+                self.frames.session_closed(id);
                 session.shutdown().await;
                 self.forget(id).await;
                 self.emitter
@@ -1298,7 +1298,7 @@ impl Sessions {
         if idle_ms == 0 {
             return;
         }
-        let cutoff = now_ms() - idle_ms as i64;
+        let cutoff = steady_ms() - idle_ms as i64;
         // A live screencast is somebody watching, so it counts as use: the
         // console viewport would otherwise have the desktop stopped under it
         // for the crime of not clicking anything. So does a run, and one that
@@ -1306,7 +1306,11 @@ impl Sessions {
         let stale: Vec<String> = {
             let map = self.map.lock().await;
             map.values()
-                .filter(|s| s.last_used_ms() < cutoff && !s.screencast_active() && !s.at_work())
+                .filter(|s| {
+                    s.last_used.load(Ordering::Relaxed) < cutoff
+                        && !s.screencast_active()
+                        && !s.at_work()
+                })
                 .map(|s| s.id.clone())
                 .collect()
         };
@@ -1351,6 +1355,7 @@ impl Sessions {
                     }
                     map.insert(rec.session_id.clone(), session);
                     drop(map);
+                    self.frames.session_opened(&rec.session_id);
                     restored += 1;
                 }
                 Err(e) => {
@@ -1404,7 +1409,7 @@ impl Sessions {
                 (Arc::new(client), label, place)
             };
         let screen = driver.screen_size().await?;
-        let (desktop, semantic) = desktop_for(place);
+        let (desktop, semantic) = desktop_for(place)?;
         let session = Session::new(
             rec.session_id.clone(),
             endpoint_used,
@@ -1563,10 +1568,12 @@ mod tests {
 
     /// What the added hook does for an observer `id` of `session_id`.
     fn observe(notifier: &FrameNotifier, viewers: &Arc<Viewers>, id: &str, session_id: &str) {
+        notifier.session_opened(session_id);
         notifier
             .open(
                 crate::frames::ON_FRAME_CHANGED_FN,
                 session_id.to_string(),
+                false,
                 Arc::new(Viewer {
                     id: id.to_string(),
                     viewers: viewers.clone(),
@@ -1951,9 +1958,9 @@ mod tests {
 
     #[test]
     fn native_sessions_share_a_desktop_and_others_do_not() {
-        let (a, _) = desktop_for(Place::Native);
-        let (b, _) = desktop_for(Place::Native);
-        let (c, semantic) = desktop_for(Place::Sandbox("5b1f".into()));
+        let (a, _) = desktop_for(Place::Native).unwrap();
+        let (b, _) = desktop_for(Place::Native).unwrap();
+        let (c, semantic) = desktop_for(Place::Sandbox("5b1f".into())).unwrap();
         assert!(Arc::ptr_eq(&a, &b));
         assert!(!Arc::ptr_eq(&a, &c));
         assert!(semantic.is_none());
@@ -1998,6 +2005,13 @@ mod tests {
             let after_an_act = session.glance(60_000).await.unwrap();
             assert_ne!(after_an_act.id, again.id);
             assert_eq!(taken(), before + 1);
+            // Set back, the machine's clock makes no picture older than the act.
+            crate::clock::step(-20_000);
+            session.act_ended();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let first_since = session.glance(60_000).await.unwrap();
+            let used_again = session.glance(60_000).await.unwrap();
+            assert_eq!(used_again.id == first_since.id, journal);
 
             for _ in 0..SHOWN {
                 session.act_ended();
