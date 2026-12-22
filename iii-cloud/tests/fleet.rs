@@ -6,6 +6,7 @@
 mod support;
 
 use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,6 +33,8 @@ struct Cp {
     history: Vec<Value>,
     /// What `remote::execute` answers.
     answer: Option<Value>,
+    /// The sets of names, as `federation::view` gives them.
+    names: Vec<Value>,
 }
 
 fn control_plane(fake: &Fake) -> Arc<Mutex<Cp>> {
@@ -51,14 +54,22 @@ fn control_plane(fake: &Fake) -> Arc<Mutex<Cp>> {
         }))
     });
     let c = cp.clone();
-    fake.on("control-plane::federation::view", move |_| {
+    fake.on("control-plane::federation::view", move |req| {
         let cp = c.lock().unwrap();
-        Ok(json!({
+        let mut view = json!({
             "contract": 1, "revision": cp.revision, "generated_at": 1,
             "machine": {"local_id": LOCAL, "name": "Work laptop", "os": "linux", "arch": "x86_64",
                         "iii_version": "0.28.0", "control_plane_version": "0.1.0", "public_key": "PK"},
             "projects": [], "activities": [], "attention": []
-        }))
+        });
+        if let Some(have) = req["names_have"].as_array() {
+            let has = |set: &Value| {
+                have.iter()
+                    .any(|h| h["key_id"] == set["key_id"] && h["rev"] == set["rev"])
+            };
+            view["names"] = cp.names.iter().filter(|s| !has(s)).cloned().collect();
+        }
+        Ok(view)
     });
     let c = cp.clone();
     fake.on("control-plane::federation::history", move |req| {
@@ -1135,7 +1146,12 @@ async fn the_worker_never_logs_the_ciphertext() {
     );
     let server = MockServer::start().await;
     quiet_stream(&server).await;
-    let (h, _cp) = linked(&server).await;
+    let (h, cp) = linked(&server).await;
+    // The names go beside the view.
+    cp.lock().unwrap().names = vec![names_of("k1", 10)];
+    fleet::reconcile(&h.ctx).await;
+    let sent = body_of(&server, "PUT", &format!("{MACHINE}/view")).await;
+    assert!(sent.last().unwrap()["names"].to_string().contains(SENTINEL));
     let url = format!("{MACHINE}/chat/frames");
     // Refused, unreachable, then accepted: every path of the sender.
     for status in [413, 503, 204] {
@@ -1165,6 +1181,150 @@ async fn the_worker_never_logs_the_ciphertext() {
     assert!(!log.contains(SENTINEL), "the ciphertext reached the log");
 }
 
+/// Set `key` as it was at `rev`, with a ciphertext nothing should log or read.
+fn names_of(key: &str, rev: i64) -> Value {
+    json!({"key_id": key, "rev": rev, "parts": [{"enc": "RU5D", "ct": format!("{SENTINEL}-{key}-{rev}")}]})
+}
+
+/// An iii cloud that keeps the names it is sent and answers what it has, as §5.1.4 says.
+async fn names_kept(server: &MockServer) {
+    let kept: Mutex<std::collections::BTreeMap<String, Value>> = Mutex::default();
+    Mock::given(method("PUT"))
+        .and(path(format!("{MACHINE}/view")))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let mut kept = kept.lock().unwrap();
+            for set in body["names"].as_array().into_iter().flatten() {
+                kept.insert(set["key_id"].as_str().unwrap().into(), set["rev"].clone());
+            }
+            let names: Vec<Value> = kept
+                .iter()
+                .map(|(key, rev)| json!({"key_id": key, "rev": rev}))
+                .collect();
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"revision": 1, "budgets": null, "names": names}))
+        })
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn the_names_iii_cloud_lacks_go_beside_the_view_and_a_change_of_names_alone_is_sent() {
+    let server = MockServer::start().await;
+    quiet_stream(&server).await;
+    enroll_ok(&server, 0).await;
+    names_kept(&server).await;
+    let (h, cp) = setup(&server);
+    {
+        let mut cp = cp.lock().unwrap();
+        cp.sharing = true;
+        cp.names = vec![names_of("k1", 10), names_of("k2", 10)];
+    }
+    let put = format!("{MACHINE}/view");
+    let view = "control-plane::federation::view";
+
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(calls(&h, view), vec![json!({"names_have": []})]);
+    let sent = body_of(&server, "PUT", &put).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["names"],
+        json!([names_of("k1", 10), names_of("k2", 10)])
+    );
+    assert!(sent[0]["view"].get("names").is_none(), "{}", sent[0]);
+
+    // iii cloud has both: nothing is due.
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(
+        calls(&h, view)[1],
+        json!({"names_have": [{"key_id": "k1", "rev": 10}, {"key_id": "k2", "rev": 10}]})
+    );
+    assert_eq!(count(&server, "PUT", &put).await, 1);
+
+    // One set changes, the view does not: only that one goes, now.
+    cp.lock().unwrap().names = vec![names_of("k1", 11), names_of("k2", 10)];
+    fleet::reconcile(&h.ctx).await;
+    let sent = body_of(&server, "PUT", &put).await;
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["revision"], sent[0]["revision"]);
+    assert_eq!(sent[1]["names"], json!([names_of("k1", 11)]));
+
+    // The view changes, the names do not: the body is the one of before.
+    cp.lock().unwrap().revision = 1;
+    fleet::reconcile(&h.ctx).await;
+    let sent = body_of(&server, "PUT", &put).await;
+    assert_eq!(sent.len(), 3);
+    assert!(sent[2].get("names").is_none(), "{}", sent[2]);
+}
+
+#[tokio::test]
+async fn an_iii_cloud_that_takes_no_names_is_not_sent_them_again_until_it_opens_the_stream_anew() {
+    let server = MockServer::start().await;
+    enroll_ok(&server, 0).await;
+    // The older iii cloud ignores the names. Once updated, it says which it has, and every
+    // stream starts with the browsers' keys; until then the stream only closes.
+    let updated = Arc::new(AtomicBool::new(false));
+    let put = format!("{MACHINE}/view");
+    let new = updated.clone();
+    Mock::given(method("PUT"))
+        .and(path(&put))
+        .respond_with(move |_: &wiremock::Request| {
+            let mut answer = json!({"revision": 1, "budgets": null});
+            if new.load(Ordering::SeqCst) {
+                answer["names"] = json!([{"key_id": "k1", "rev": 10}]);
+            }
+            ResponseTemplate::new(200).set_body_json(answer)
+        })
+        .mount(&server)
+        .await;
+    let new = updated.clone();
+    Mock::given(method("GET"))
+        .and(path(format!("{MACHINE}/commands/stream")))
+        .respond_with(move |_: &wiremock::Request| {
+            let keys = json!({"type": "chat_keys", "keys": [key("k1")]});
+            sse(&match new.load(Ordering::SeqCst) {
+                true => format!("event: chat_keys\ndata: {keys}\n\n"),
+                false => String::new(),
+            })
+        })
+        .mount(&server)
+        .await;
+    let (h, cp) = setup(&server);
+    h.fake.on("control-plane::federation::chat_keys", |_| {
+        Ok(json!({"applied": true}))
+    });
+    {
+        let mut cp = cp.lock().unwrap();
+        cp.sharing = true;
+        cp.names = vec![names_of("k1", 10)];
+    }
+    let view = "control-plane::federation::view";
+    fleet::reconcile(&h.ctx).await;
+    cp.lock().unwrap().revision = 1;
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(calls(&h, view)[1], json!({}), "it stopped asking");
+    let sent = body_of(&server, "PUT", &put).await;
+    assert_eq!(sent.len(), 2, "the view goes as before");
+    assert_eq!(sent[0]["names"], json!([names_of("k1", 10)]));
+    assert!(sent[1].get("names").is_none());
+
+    updated.store(true, Ordering::SeqCst);
+    for _ in 0..500 {
+        fleet::reconcile(&h.ctx).await;
+        if body_of(&server, "PUT", &put).await.len() > 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sent = body_of(&server, "PUT", &put).await;
+    assert_eq!(sent[2]["names"], json!([names_of("k1", 10)]));
+    fleet::reconcile(&h.ctx).await;
+    assert_eq!(
+        calls(&h, view).last().unwrap(),
+        &json!({"names_have": [{"key_id": "k1", "rev": 10}]})
+    );
+}
+
 #[tokio::test]
 async fn the_other_machines_reach_the_control_plane_newest_only_and_are_reset_on_unshare() {
     let server = MockServer::start().await;
@@ -1176,11 +1336,11 @@ async fn the_other_machines_reach_the_control_plane_newest_only_and_are_reset_on
         .respond_with(ResponseTemplate::new(204))
         .mount(&server)
         .await;
-    let event = |m: u64, n: u64| json!({"type": "others", "machines": m, "needing_you": n});
+    // The first is an older iii cloud's, without the last two counts.
     let body = format!(
         "event: others\ndata: {}\n\nevent: others\ndata: {}\n\n",
-        event(2, 1),
-        event(3, 2)
+        json!({"type": "others", "machines": 2, "needing_you": 1}),
+        json!({"type": "others", "machines": 3, "needing_you": 2, "offline": 1, "waiting": 4}),
     );
     let stream = format!("{MACHINE}/commands/stream");
     Mock::given(method("GET"))
@@ -1198,11 +1358,11 @@ async fn the_other_machines_reach_the_control_plane_newest_only_and_are_reset_on
         .await;
     let up = Arc::new(Mutex::new(false));
     let taken: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let attempts = Arc::new(Mutex::new(0usize));
+    let tried: Arc<Mutex<Vec<Value>>> = Arc::default();
     {
-        let (up, taken, attempts) = (up.clone(), taken.clone(), attempts.clone());
+        let (up, taken, tried) = (up.clone(), taken.clone(), tried.clone());
         h.fake.on("control-plane::federation::others", move |req| {
-            *attempts.lock().unwrap() += 1;
+            tried.lock().unwrap().push(req.clone());
             if !*up.lock().unwrap() {
                 return Err(iii_cloud::error::CloudError::new("UNAVAILABLE", "away"));
             }
@@ -1212,15 +1372,22 @@ async fn the_other_machines_reach_the_control_plane_newest_only_and_are_reset_on
     }
     cp.lock().unwrap().sharing = true;
     fleet::reconcile(&h.ctx).await;
-    until("both were tried", || *attempts.lock().unwrap() >= 2).await;
+    let newest = json!({"machines": 3, "needing_you": 2, "offline": 1, "waiting": 4});
+    until("both were tried", || {
+        tried.lock().unwrap().last() == Some(&newest)
+    })
+    .await;
+    assert!(
+        tried
+            .lock()
+            .unwrap()
+            .contains(&json!({"machines": 2, "needing_you": 1, "offline": 0, "waiting": 0}))
+    );
     assert!(taken.lock().unwrap().is_empty());
 
     *up.lock().unwrap() = true;
     fleet::reconcile(&h.ctx).await;
-    assert_eq!(
-        taken.lock().unwrap().clone(),
-        vec![json!({"machines": 3, "needing_you": 2})]
-    );
+    assert_eq!(taken.lock().unwrap().clone(), vec![newest]);
     fleet::reconcile(&h.ctx).await;
     assert_eq!(taken.lock().unwrap().len(), 1, "given once");
 
@@ -1230,7 +1397,7 @@ async fn the_other_machines_reach_the_control_plane_newest_only_and_are_reset_on
     fleet::reconcile(&h.ctx).await;
     assert_eq!(
         taken.lock().unwrap().clone()[1..].to_vec(),
-        vec![json!({"machines": 0, "needing_you": 0})]
+        vec![json!({"machines": 0, "needing_you": 0, "offline": 0, "waiting": 0})]
     );
 }
 
