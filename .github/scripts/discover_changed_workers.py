@@ -214,6 +214,7 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # and it imports ide/ui), provider icons, and fixtures shared with Rust crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
+    "packages/native-ui-web/",
     "packages/traces-ui/",
     "packages/console-ui/",
     "packages/editor-prefs/",
