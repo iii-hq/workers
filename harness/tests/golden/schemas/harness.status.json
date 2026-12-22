@@ -30,11 +30,25 @@
     ],
     "definitions": {
       "AccountRef": {
-        "description": "`account {id, source}`: what the verbose `harness::status` and the turn events show.",
+        "description": "`account {id, source, family?, name?}`: what the verbose `harness::status`, the turn events and another harness's turn show.",
         "properties": {
+          "family": {
+            "description": "The account family (harness-hub D101) when it isn't Claude Code's: `codex`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
-            "description": "The tmux account id.",
+            "description": "The account id in its family.",
             "type": "string"
+          },
+          "name": {
+            "description": "The name people gave it, for the words of a turn that can't run on it.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
             "$ref": "#/definitions/AccountSource"

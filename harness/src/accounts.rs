@@ -92,25 +92,39 @@ pub enum AccountSource {
     Global,
 }
 
-/// `account {id, source}`: what the verbose `harness::status` and the turn
-/// events show.
+/// `account {id, source, family?, name?}`: what the verbose
+/// `harness::status`, the turn events and another harness's turn show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AccountRef {
-    /// The tmux account id.
+    /// The account id in its family.
     pub id: String,
     pub source: AccountSource,
+    /// The account family (harness-hub D101) when it isn't Claude Code's:
+    /// `codex`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// The name people gave it, for the words of a turn that can't run on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The account a turn runs on, as its record keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnAccount {
-    /// The tmux account id.
+    /// The account id in its family.
     pub id: String,
     pub source: AccountSource,
     /// The project the turn's tokens count under in the usage ledger: the
     /// session's when the turn started (a sub-agent's is its parent's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Its family when it isn't Claude Code's (harness-hub W8): absent on
+    /// every record written before, all Claude Code's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Its name when the turn began, for another family's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl TurnAccount {
@@ -118,7 +132,14 @@ impl TurnAccount {
         AccountRef {
             id: self.id.clone(),
             source: self.source,
+            family: self.family.clone(),
+            name: self.name.clone(),
         }
+    }
+
+    /// The account family it belongs to.
+    pub fn family(&self) -> &str {
+        self.family.as_deref().unwrap_or(PROVIDER)
     }
 }
 
@@ -396,6 +417,8 @@ fn pick(list: &TmuxClaude, pin: Pin) -> Resolved {
                 id,
                 source,
                 project_id: pin.project_id,
+                family: None,
+                name: None,
             };
             if list.has(&account.id) {
                 Resolved::Account(account)
@@ -408,6 +431,8 @@ fn pick(list: &TmuxClaude, pin: Pin) -> Resolved {
             id: list.global.clone(),
             source: AccountSource::Global,
             project_id: pin.project_id,
+            family: None,
+            name: None,
         }),
     }
 }
@@ -415,8 +440,12 @@ fn pick(list: &TmuxClaude, pin: Pin) -> Resolved {
 /// The projects, when the session's project may pin its account: it names
 /// a project and no account of its own. `Err` when the store cannot be read
 /// then: the pin it may hold is unknown.
-async fn projects_for(deps: &Deps, metadata: &Map<String, Value>) -> Result<Vec<Project>, String> {
-    if session_choice(metadata, PROVIDER).is_some() || project_id_of(metadata).is_none() {
+async fn projects_for(
+    deps: &Deps,
+    family: &str,
+    metadata: &Map<String, Value>,
+) -> Result<Vec<Project>, String> {
+    if session_choice(metadata, family).is_some() || project_id_of(metadata).is_none() {
         return Ok(Vec::new());
     }
     let path = deps.cfg().await.projects_file_path.clone();
@@ -433,7 +462,7 @@ async fn resolve_session(deps: &Deps, metadata: &Map<String, Value>) -> Resolved
         Ok(Tmux::Absent) => return Resolved::None,
         Err(error) => return Resolved::Unavailable(error),
     };
-    match projects_for(deps, metadata).await {
+    match projects_for(deps, PROVIDER, metadata).await {
         Ok(projects) => pick(&list, pin_of(PROVIDER, metadata, &projects)),
         Err(error) => Resolved::Unavailable(error),
     }
@@ -477,6 +506,8 @@ async fn inherited(
             id: id.to_string(),
             source: AccountSource::Session,
             project_id: None,
+            family: None,
+            name: None,
         }),
     };
     Ok(match account {
@@ -505,6 +536,8 @@ async fn side_chat_account(
             id: id.to_string(),
             source: AccountSource::Session,
             project_id: project_id_of(metadata).map(str::to_string),
+            family: None,
+            name: None,
         })
     });
     if let Some(account) = locked {
@@ -631,32 +664,81 @@ pub(crate) fn leave_removed(
 /// turn's account.
 const FOREIGN_RETRY_MS: u64 = 500;
 
-/// The account of a turn in another harness that declares `accounts`
-/// (chat-harnesses H22): resolved as a conversation of its own resolves
-/// (D139), from the session's metadata, every time one of its turns starts.
-/// Sub-agents and side chats are iii's: a foreign session is a plain
-/// conversation. tmux, the projects or the session store that cannot
-/// answer are asked once more before the turn fails with
+/// The account of a turn in another harness that runs on an account family
+/// (chat-harnesses H22; harness-hub W8: `account_family`, not only
+/// `accounts`): resolved as a conversation of its own resolves (D139), from
+/// the session's metadata, every time one of its turns starts: its own
+/// choice, its project's pin, else the family's default account. Sub-agents
+/// and side chats are iii's: a foreign session is a plain conversation.
+/// The family's owner, the projects or the session store that cannot answer
+/// are asked once more before the turn fails with
 /// [`ACCOUNTS_UNAVAILABLE_CODE`].
-pub(crate) async fn resolve_foreign(deps: &Deps, session_id: &str) -> Resolved {
-    let first = resolve_foreign_once(deps, session_id).await;
+pub(crate) async fn resolve_foreign(deps: &Deps, session_id: &str, family: &str) -> Resolved {
+    let first = resolve_foreign_once(deps, session_id, family).await;
     if !matches!(first, Resolved::Unavailable(_)) {
         return first;
     }
     tokio::time::sleep(std::time::Duration::from_millis(FOREIGN_RETRY_MS)).await;
-    resolve_foreign_once(deps, session_id).await
+    resolve_foreign_once(deps, session_id, family).await
 }
 
 /// A metadata read that fails is a refusal like tmux's, not an error: the
 /// turn's message is already in the transcript (a queued one has left the
 /// queue), so the turn must fail with it kept for a retry.
-async fn resolve_foreign_once(deps: &Deps, session_id: &str) -> Resolved {
+async fn resolve_foreign_once(deps: &Deps, session_id: &str, family: &str) -> Resolved {
     let session = deps.session().await;
     match session_metadata(&session, session_id).await {
-        Ok(metadata) => resolve_session(deps, &metadata).await,
+        Ok(metadata) if family == PROVIDER => resolve_session(deps, &metadata).await,
+        Ok(metadata) => resolve_owned(deps, family, &metadata).await,
         Err(error) => Resolved::Unavailable(format!(
             "the conversation's metadata could not be read: {error}"
         )),
+    }
+}
+
+/// D139 for a family another worker holds (`codex`, D460): its pins are
+/// `accounts.<family>`, its accounts and default what its owner lists now.
+/// With no worker holding the family there is nothing to run on but the
+/// agent's own sign-in, as before (`None`); a pin is then never kept on
+/// another account (D308, D462): the turn can't be decided.
+async fn resolve_owned(deps: &Deps, family: &str, metadata: &Map<String, Value>) -> Resolved {
+    let projects = match projects_for(deps, family, metadata).await {
+        Ok(projects) => projects,
+        Err(error) => return Resolved::Unavailable(error),
+    };
+    let pin = pin_of(family, metadata, &projects);
+    match crate::accounts_facade::owner_family(deps, family).await {
+        Ok(Some(listed)) => pick_owned(family, &listed, pin),
+        Ok(None) => match pin.account {
+            None => Resolved::None,
+            Some((id, _)) => Resolved::Unavailable(format!(
+                "no worker holds the {} accounts, and the conversation runs on {id}",
+                family_name(family).unwrap_or(family)
+            )),
+        },
+        Err(error) => Resolved::Unavailable(error),
+    }
+}
+
+fn pick_owned(family: &str, listed: &crate::accounts_facade::wire::Family, pin: Pin) -> Resolved {
+    let name_of = |id: &str| {
+        let account = listed.accounts.iter().find(|account| account.id == id);
+        account.map(|account| account.name.clone())
+    };
+    let account = |id: String, source| TurnAccount {
+        name: name_of(&id),
+        id,
+        source,
+        project_id: pin.project_id.clone(),
+        family: Some(family.to_string()),
+    };
+    match pin.account.clone() {
+        Some((id, source)) if name_of(&id).is_some() => Resolved::Account(account(id, source)),
+        Some((id, source)) => Resolved::Unknown(account(id, source)),
+        None => match listed.default.clone() {
+            Some(id) => Resolved::Account(account(id, AccountSource::Global)),
+            None => Resolved::None,
+        },
     }
 }
 
@@ -741,9 +823,35 @@ pub fn unknown_account_message(id: &str) -> String {
     format!("The Claude Code account {id} no longer exists.")
 }
 
+/// The same for an account of `family`.
+pub fn unknown_account_message_in(family: &str, id: &str) -> String {
+    match family_name(family) {
+        Some(name) => format!("The {name} account {id} no longer exists."),
+        None => unknown_account_message(id),
+    }
+}
+
 /// The public message of a turn whose account could not be decided.
 pub const ACCOUNTS_UNAVAILABLE_MESSAGE: &str =
     "The Claude Code account for this turn could not be decided.";
+
+/// The same for an account of `family`.
+pub fn accounts_unavailable_message_in(family: &str) -> String {
+    match family_name(family) {
+        Some(name) => format!("The {name} account for this turn could not be decided."),
+        None => ACCOUNTS_UNAVAILABLE_MESSAGE.to_string(),
+    }
+}
+
+/// What people call another family than Claude Code's.
+fn family_name(family: &str) -> Option<&str> {
+    match family {
+        PROVIDER => None,
+        crate::accounts_facade::tmux::CODEX => Some("Codex"),
+        "antigravity" => Some("Antigravity"),
+        other => Some(other),
+    }
+}
 
 // ── harness::retry ──
 

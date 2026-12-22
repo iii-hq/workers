@@ -132,6 +132,11 @@ pub struct ExtTurnRecord {
     /// message that starts after it gets an account too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accounts: bool,
+    /// The account family the harness declared when the turn started, when
+    /// it isn't Claude Code's (harness-hub W8: `codex`, D461): a queued message
+    /// that starts after it gets one of its accounts too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_family: Option<String>,
     /// The harness declared `retry` when the turn started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry: bool,
@@ -139,8 +144,8 @@ pub struct ExtTurnRecord {
     /// runs is offered to `<namespace>::harness::steer` (chat-harnesses H24).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
-    /// The Claude Code account the turn runs on, or the pinned one that is
-    /// gone (chat-harnesses H22).
+    /// The account the turn runs on, or the pinned one that is gone
+    /// (chat-harnesses H22): Claude Code's, or its family's (`family`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::accounts::TurnAccount>,
     /// Whether the turn's Claude Code skips permission prompts, and which
@@ -195,6 +200,10 @@ impl ExtTurnRecord {
             name: self.name.clone(),
             worker: self.worker.clone(),
             accounts: self.accounts,
+            account_family: self
+                .account_family
+                .clone()
+                .or_else(|| self.accounts.then(|| crate::accounts::PROVIDER.to_string())),
             retry: self.retry,
             // A running turn's target only reaches its worker again (the
             // queued messages after it); whether a send may carry
@@ -256,6 +265,14 @@ impl TurnEnd {
     }
 }
 
+/// The family a foreign turn resolves its account in: the one its harness
+/// declares, Claude Code's for one that declares `accounts` (records of
+/// before harness-hub W8 have only that), else none.
+fn family_of(target: &ForeignTarget) -> Option<&str> {
+    let declared = target.account_family.as_deref();
+    declared.or(target.accounts.then_some(crate::accounts::PROVIDER))
+}
+
 /// The account a foreign turn runs on, and the end of one that cannot run.
 async fn turn_account(
     deps: &Deps,
@@ -263,10 +280,10 @@ async fn turn_account(
     session_id: &str,
 ) -> (Option<crate::accounts::TurnAccount>, Option<TurnEnd>) {
     use crate::accounts::Resolved;
-    if !target.accounts {
+    let Some(family) = family_of(target) else {
         return (None, None);
-    }
-    match crate::accounts::resolve_foreign(deps, session_id).await {
+    };
+    match crate::accounts::resolve_foreign(deps, session_id, family).await {
         Resolved::None => (None, None),
         Resolved::Account(account) => (Some(account), None),
         Resolved::Unknown(account) => {
@@ -278,23 +295,23 @@ async fn turn_account(
                     ..Default::default()
                 }),
             };
-            let message = crate::accounts::unknown_account_message(&account.id);
+            let message = crate::accounts::unknown_account_message_in(family, &account.id);
             (
                 Some(account),
                 Some(TurnEnd::refused(message, failure, None)),
             )
         }
-        Resolved::Unavailable(detail) => (None, Some(accounts_unavailable(detail))),
+        Resolved::Unavailable(detail) => (None, Some(accounts_unavailable(detail, family))),
     }
 }
 
-fn accounts_unavailable(detail: String) -> TurnEnd {
+fn accounts_unavailable(detail: String, family: &str) -> TurnEnd {
     let failure = TurnFailure {
         code: crate::accounts::ACCOUNTS_UNAVAILABLE_CODE.into(),
         retryable: true,
         details: None,
     };
-    let message = crate::accounts::ACCOUNTS_UNAVAILABLE_MESSAGE.to_string();
+    let message = crate::accounts::accounts_unavailable_message_in(family);
     TurnEnd::refused(message, failure, Some(detail))
 }
 
@@ -1045,6 +1062,10 @@ async fn launch(
         reason: None,
         result_error: None,
         accounts: target.accounts,
+        // Claude Code's stays `accounts`, as every record before.
+        account_family: family_of(target)
+            .filter(|family| *family != crate::accounts::PROVIDER)
+            .map(str::to_string),
         retry: target.retry,
         steer: target.steer,
         account: account.clone(),
@@ -1061,12 +1082,15 @@ async fn launch(
             "the turn record of session {session_id} changed while a turn started"
         )));
     }
+    // Only Claude Code's folders are removed through the harness: another
+    // family's owner refuses a removal while its CLI runs there.
     if refused.is_none()
         && let Some(account) = &account
+        && account.family() == crate::accounts::PROVIDER
         && let Some(removal) = given.removal(&account.id)
     {
         let why = crate::accounts::being_removed(removal);
-        refused = Some(accounts_unavailable(why.into()));
+        refused = Some(accounts_unavailable(why.into(), account.family()));
     }
     let waiting = format!("waiting for {}", target.name);
     if let Err(error) = deps

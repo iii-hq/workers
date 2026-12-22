@@ -486,6 +486,23 @@ async fn served(deps: &Deps, harness: &str, what: &str) -> Result<Served, Harnes
     }
 }
 
+/// A family's accounts as the worker that holds it lists them now, for a
+/// turn of a harness that runs on them (harness-hub W8): `Ok(None)` when no
+/// worker holds it, `Err` (why, in words) when the one that does can't say.
+/// `claude-code` is tmux's, and never asked here.
+pub(crate) async fn owner_family(
+    deps: &Deps,
+    family: &str,
+) -> Result<Option<wire::Family>, String> {
+    let Some(owned) = owners::find(deps, family).await else {
+        return Ok(None);
+    };
+    match owners::read(deps, &owned, Instant::now()).await {
+        Ok(listed) => Ok(Some(listed)),
+        Err(error) => Err(handlers::told(&error).1),
+    }
+}
+
 /// Whether `id` can name an account family.
 pub(crate) fn is_family(id: &str) -> bool {
     owners::named(id)

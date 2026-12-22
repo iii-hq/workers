@@ -140,9 +140,15 @@ async fn owned_family(deps: &Deps, owned: &owners::Owned, since: Instant) -> Opt
     family.runs.extend(more);
     // The windows' accounts are tmux's to pin.
     family.can.pin.retain(|kind| *kind != PinKind::Window);
-    // Of several accounts, a turn doesn't say yet which one it ran on.
+    // One account: every conversation of its harnesses. Of several, those
+    // whose last turn ran on each (harness-hub W8, D478); a turn that named none
+    // (an older harness worker) isn't anybody's.
     if let ([account], false) = (&mut family.accounts[..], family.multi) {
         account.used_by.conversations = conversations.by(&family.runs);
+    } else if family.multi {
+        for account in &mut family.accounts {
+            account.used_by.conversations = conversations.of(&family.id, &account.id);
+        }
     }
     Some(family)
 }

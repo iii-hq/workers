@@ -1819,6 +1819,26 @@ window?, resets_at_ms?, account?}}`, which `harness::status` answers as the
 turn's `failure`, and writes the same `error` notice as the iii loop, which
 the Chat's limit card reads.
 
+**Another family's accounts in another harness** (harness-hub W8). A
+harness whose description names a family another worker holds
+(`account_family: "codex"`: acp-client's built-in Codex) runs on that
+family's accounts the same way. Each of its turns, when it starts, resolves
+its account from the conversation's `accounts.<family>`, else its project's
+pin on `accounts.<family>`, else the default account the family's owner
+lists now (`"global"` in the conversation follows the default, even in a
+pinned project); its owner is asked, never tmux. `<namespace>::harness::turn`
+gets it as `account {id, source, family, name}`, the record and the verbose
+`harness::status` keep it. With no worker holding the family, a turn gets no
+account, as before; one pinned to an account fails with
+`harness.accounts_unavailable` then, so it never runs on another (D308). A
+pin to an account the owner no longer lists fails with
+`harness.unknown_account` ("The Codex account … no longer exists."), and an
+owner that can't answer, asked twice 500 ms apart, with
+`harness.accounts_unavailable`. The family's `harness::accounts::list` counts
+each account's conversations (`used_by.conversations`) by the account their
+last turn ran on. `switch_now` for such a family answers `not_supported`: its
+agents start on the account at each turn, and nothing waits.
+
 **Skipping Claude Code's permission prompts.** Every turn of the harness
 `claude-code` (provider-claude-code) that reaches its worker resolves, when it
 starts, whether its Claude Code runs with `--dangerously-skip-permissions`

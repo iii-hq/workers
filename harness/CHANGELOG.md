@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- **Codex conversations run on their account** (harness-hub W8). A harness
+  that describes `account_family` of a family another worker holds (`codex`,
+  acp-client's built-in Codex) gets an account at each turn, resolved as
+  Claude Code's is: the conversation's `accounts.codex`, its project's pin,
+  else the default account its owner lists. `<namespace>::harness::turn`
+  gets `account {id, source, family, name}`; the turn record, the verbose
+  `harness::status` and `harness::on-turn-started` carry `family` and `name`
+  (absent for Claude Code's, as before). A pin with no owner to place it, or
+  to an account the owner no longer lists, fails the turn
+  (`harness.accounts_unavailable`, `harness.unknown_account`) in the
+  family's words; no pin and no owner runs as before. A multi-account
+  family's `used_by.conversations` counts each account's conversations.
+
 ### Changed
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
