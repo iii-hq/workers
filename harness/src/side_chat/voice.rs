@@ -87,10 +87,19 @@ pub fn notice(record: &TurnRecord, entries: &[LoadedEntry], window: &Window) -> 
     let text = match marked(&record.options) {
         Some(_) => VOICE_NOTICE,
         // Nobody spoke here, or a compaction took the notice with it.
-        None if told != Some(VOICE_NOTICE) => return None,
+        None if told != Some(VOICE_NOTICE) || !typed(record) => return None,
         None => TYPED_NOTICE,
     };
     (told != Some(text)).then(|| text.to_string())
+}
+
+/// A person wrote the turn's message: not the harness, which asks for the
+/// summary and delivers notifications.
+fn typed(record: &TurnRecord) -> bool {
+    let metadata = record.options.metadata.as_ref();
+    let summary = metadata.and_then(|m| m.get(super::SUMMARY_TURN_KEY));
+    let preview = record.message_preview.as_deref().unwrap_or_default();
+    summary != Some(&json!(true)) && !preview.starts_with("[notification]")
 }
 
 /// How far the person heard the reply they cut, told once, right after the
@@ -192,6 +201,12 @@ mod tests {
             notice(&typed, &log, &window(&log)).as_deref(),
             Some(TYPED_NOTICE)
         );
+        let mut summary = turn(None);
+        summary.options.metadata.as_mut().unwrap()[super::super::SUMMARY_TURN_KEY] = json!(true);
+        assert_eq!(notice(&summary, &log, &window(&log)), None);
+        let mut notified = turn(None);
+        notified.message_preview = Some("[notification] child ended".into());
+        assert_eq!(notice(&notified, &log, &window(&log)), None);
         log.push(entry("n_2", Some((VOICE_NOTICE_KIND, TYPED_NOTICE))));
         assert_eq!(notice(&typed, &log, &window(&log)), None);
         assert!(notice(&spoken, &log, &window(&log)).is_some());
