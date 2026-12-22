@@ -125,7 +125,7 @@ jobs:
 
       - name: Run the ${{ matrix.suite }} suite on the published memory
         id: e2e
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@36c41f00bf0b23919b82e75ab72c86aec101f485
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
         with:
           token: ${{ steps.app.outputs.token }}
           versions: ${{ needs.version.outputs.versions }}
@@ -170,7 +170,7 @@ jobs:
       - name: Run the memory-gain suite on the ${{ matrix.stack }} stack
         id: e2e
         # The memory gain arms; the stacks run harness-e2e latest, 0.33.0 or later.
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@34f19f5c331d993777c58decab0a0c7d0062c96d
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
         with:
           token: ${{ steps.app.outputs.token }}
           # Only the consolidated stack declares memory-consolidate; the others refuse its version.
