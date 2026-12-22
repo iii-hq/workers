@@ -54,8 +54,8 @@ export function queueHeadline(q: Queue): string {
     /(?<=,)/,
   )
   const clear = clearText(q, clock(), now())
-  const when = clear ? ` ${clear[0].toUpperCase()}${clear.slice(1)}`.replace(/(\S+)$/, '*$1*.') : ''
-  return `*${first}*${rest.length ? ` ${rest.join(' ')}` : ''}.${when}`
+  const when = clear ? ` ${clear[0].toUpperCase()}${clear.slice(1)}`.replace(/(\S+)$/, '*$1*') : ''
+  return rest.length ? `*${first}* ${rest.join(' ')}.${when}` : `*${first}.*${when}`
 }
 
 export function QueuePage(props: { params: JsonObject }) {

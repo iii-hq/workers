@@ -20,7 +20,7 @@ describe('a queue', () => {
   it('says how its line does, its last minutes, and when what gave up was sent', async () => {
     await open('queue', { queue: 'emails' })
     expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('calls mailer::send · live')
-    expect(read(host, 'headline')).toBe('312 wait, 27 fewer each minute. Clear at 14:38.')
+    expect(read(host, 'headline')).toBe('312 wait, 27 fewer each minute. Clear at 14:38')
     expect(host.prop('pace-emails', 'legend')).toEqual(['arrive 9 a minute', 'done 36 a minute'])
     expect(read(host, 'wait-now')).toBe('One sent now is handled in about 9 min')
     expect(read(host, 'when-sent')).toContain('1 in 71\n12:38\n13:11\n13:41\nnow')
