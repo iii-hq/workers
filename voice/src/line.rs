@@ -4,8 +4,8 @@
 //! messages around, so a chunk can overtake the one before it. Each waits
 //! here until its turn comes: `seq` rises by one a chunk.
 
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -23,16 +23,20 @@ const GRACE: Duration = Duration::from_millis(30);
 #[derive(Default)]
 pub struct Line {
     state: Mutex<State>,
-    moved: Notify,
+    /// Nobody waits and nobody has its turn.
+    idle: Notify,
 }
 
 #[derive(Default)]
 struct State {
     /// The last chunk that had its turn.
     last: Option<u64>,
-    waiting: BTreeSet<u64>,
+    /// How to wake each of those that wait.
+    waiting: BTreeMap<u64, Arc<Notify>>,
     /// One has its turn now.
     busy: bool,
+    #[cfg(test)]
+    tries: usize,
 }
 
 impl State {
@@ -41,14 +45,25 @@ impl State {
             Some(last) if seq <= last => Err(format!(
                 "chunk seq {seq} is not after the last accepted seq {last}"
             )),
-            _ if self.waiting.contains(&seq) => Err(format!("chunk seq {seq} came twice")),
+            _ if self.waiting.contains_key(&seq) => Err(format!("chunk seq {seq} came twice")),
             _ => Ok(()),
+        }
+    }
+
+    /// Wake the first of those that wait: nobody else can go.
+    fn wake(&self) {
+        if let Some(first) = self.waiting.values().next() {
+            first.notify_one();
         }
     }
 
     /// Whether `seq` goes now. A `late` one waits for nobody missing.
     fn enter(&mut self, seq: u64, late: bool) -> bool {
-        if self.busy || self.waiting.first() != Some(&seq) {
+        #[cfg(test)]
+        {
+            self.tries += 1;
+        }
+        if self.busy || self.waiting.keys().next() != Some(&seq) {
             return false;
         }
         let next = match self.last {
@@ -80,8 +95,10 @@ impl Drop for Turn<'_> {
         } else {
             state.waiting.remove(&self.seq);
         }
-        drop(state);
-        self.line.moved.notify_waiters();
+        state.wake();
+        if state.waiting.is_empty() && !state.busy {
+            self.line.idle.notify_waiters();
+        }
     }
 }
 
@@ -92,30 +109,28 @@ impl Line {
 
     /// Wait for the turn of chunk `seq`. Refused when a later one had it.
     pub async fn turn(&self, seq: u64) -> Result<Turn<'_>, String> {
+        let called = Arc::new(Notify::new());
         {
             let mut state = self.lock();
             state.refuse(seq)?;
-            state.waiting.insert(seq);
+            state.waiting.insert(seq, called.clone());
+            // It may be the one too many that lets the first go.
+            state.wake();
         }
         let mut turn = Turn {
             line: self,
             seq,
             has_it: false,
         };
-        // It may be the one too many that lets the oldest go.
-        self.moved.notify_waiters();
         let until = Instant::now() + HOLD;
         loop {
-            let moved = self.moved.notified();
-            tokio::pin!(moved);
-            moved.as_mut().enable();
             let late = Instant::now() >= until;
             if self.lock().enter(seq, late) {
                 turn.has_it = true;
                 return Ok(turn);
             }
             tokio::select! {
-                () = &mut moved => {}
+                () = called.notified() => {}
                 () = tokio::time::sleep_until(until), if !late => {}
             }
         }
@@ -126,16 +141,16 @@ impl Line {
         tokio::time::sleep(GRACE).await;
         let until = Instant::now() + 2 * HOLD;
         loop {
-            let moved = self.moved.notified();
-            tokio::pin!(moved);
-            moved.as_mut().enable();
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
             {
                 let state = self.lock();
                 if state.waiting.is_empty() && !state.busy {
                     return;
                 }
             }
-            if tokio::time::timeout_at(until, moved).await.is_err() {
+            if tokio::time::timeout_at(until, idle).await.is_err() {
                 return;
             }
         }
@@ -145,7 +160,6 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     /// The chunks arrive in this order, all at once; the order they went in,
     /// and those refused.
@@ -210,6 +224,19 @@ mod tests {
         let order: Vec<u64> = (10..=10 + MOST as u64).collect();
         assert_eq!(arrive(&line, &order).await.0, order);
         assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_flood_wakes_only_whoever_is_next() {
+        let line = Arc::new(Line::default());
+        // Backwards in blocks, so that nearly all of them wait.
+        let order: Vec<u64> = (0..32)
+            .flat_map(|block| (1..=60).rev().map(move |seq| block * 60 + seq))
+            .collect();
+        let (went, refused) = arrive(&line, &order).await;
+        assert!(went.is_sorted() && refused.is_empty());
+        let tries = line.lock().tries;
+        assert!(tries <= 4 * order.len(), "{tries} for {}", order.len());
     }
 
     #[tokio::test(start_paused = true)]
