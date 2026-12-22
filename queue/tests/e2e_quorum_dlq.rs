@@ -914,7 +914,8 @@ async fn a_look_at_a_classic_queue_waits_for_no_alarm() {
 async fn a_queue_that_takes_none_back_is_not_looked_at_again_and_again() {
     for version in versions() {
         let broker = broker(&version, None).await;
-        for full in [true, false] {
+        // The policy of the second round would refuse what fills the first.
+        for full in [false, true] {
             let adapter = adapter(&broker).await;
             let queue = many_dead(&broker, &adapter, DEAD).await;
             let dlq = dlq_of(&queue);
@@ -931,6 +932,8 @@ async fn a_queue_that_takes_none_back_is_not_looked_at_again_and_again() {
                 let unbound = channel.queue_unbind(&dlq, &exchange, &queue, FieldTable::default());
                 unbound.await.unwrap();
             }
+            // `rabbitmqctl` doesn't wait until the queue has its policy.
+            tokio::time::sleep(Duration::from_secs(2)).await;
             let why = format!("{version}, full: {full}");
             let last = many_ids(DEAD)[DEAD - 1].clone();
             for _ in 0..5 {
