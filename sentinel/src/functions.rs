@@ -24,17 +24,17 @@ use crate::registry::EngineRegistry;
 use crate::service::Service;
 use crate::store::Store;
 use crate::{
-    Counters, DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisRecordRequestV1,
-    DiagnosisRecordResponseV1, DoorbellResponseV1, EvidenceGetRequestV1, EvidenceGetResponseV1,
-    GroupActionRequestV1, GroupChangedEventV1, GroupChangedOpV1, GroupGetRequestV1,
-    GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1,
-    GroupsListRequestV1, GroupsListResponseV1, IgnoreRequestV1, InvestigateRequestV1,
-    InvestigateResponseV1, InvestigationCancelRequestV1, InvestigationChangedEventV1,
-    InvestigationGetRequestV1, InvestigationGetResponseV1, InvestigationSummaryV1,
-    InvestigationsListRequestV1, InvestigationsListResponseV1, LogsListRequestV1,
-    LogsListResponseV1, OccurrencesListRequestV1, OccurrencesListResponseV1, ResolveRequestV1,
-    StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1, TurnCompletedEventV1,
-    ids,
+    ActivityRequestV1, ActivityResponseV1, Counters, DiagnosesListRequestV1,
+    DiagnosesListResponseV1, DiagnosisRecordRequestV1, DiagnosisRecordResponseV1,
+    DoorbellResponseV1, EvidenceGetRequestV1, EvidenceGetResponseV1, GroupActionRequestV1,
+    GroupChangedEventV1, GroupChangedOpV1, GroupGetRequestV1, GroupGetResponseV1,
+    GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1, GroupsListRequestV1,
+    GroupsListResponseV1, IgnoreRequestV1, InvestigateRequestV1, InvestigateResponseV1,
+    InvestigationCancelRequestV1, InvestigationChangedEventV1, InvestigationGetRequestV1,
+    InvestigationGetResponseV1, InvestigationSummaryV1, InvestigationsListRequestV1,
+    InvestigationsListResponseV1, LogsListRequestV1, LogsListResponseV1, OccurrencesListRequestV1,
+    OccurrencesListResponseV1, ResolveRequestV1, StatusRequestV1, StatusResponseV1,
+    TraceGetRequestV1, TraceGetResponseV1, TurnCompletedEventV1, ids,
 };
 
 pub const STATUS_ID: &str = "sentinel::status";
@@ -105,6 +105,9 @@ pub const DIAGNOSIS_RECORD_ID: &str = "sentinel::diagnosis::record";
 pub const DIAGNOSIS_RECORD_DESC: &str = "Record what an investigation concluded about a group. Called by the agent from inside its own investigation session; the session's identity comes from the invocation, never from the payload. Each call is a new version and the most recent one stands.";
 
 pub use crate::configuration::{CONFIG_CHANGE_DESC, CONFIG_CHANGE_ID};
+
+pub const GROUPS_ACTIVITY_ID: &str = "sentinel::groups::activity";
+pub const GROUPS_ACTIVITY_DESC: &str = "When the errors came: the count of every hour that had any, per group, for up to the 30 days the counts are kept, and with `times` the moment of each error still on record. Says where the range begins when it had to be cut, and carries the clock of `viewer_timezone` so the reader can write local times. Reads only.";
 
 /// The `observability::on-span` event, delivered as output: trace ids only,
 /// coalesced.
@@ -217,6 +220,22 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             async move { deps.service.list(request).await.map_err(Into::into) }
         })
         .description(GROUPS_LIST_DESC),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        GROUPS_ACTIVITY_ID,
+        RegisterFunction::new_async(move |request: ActivityRequestV1| {
+            let deps = current.clone();
+            async move {
+                let kept_days = deps.config.read().await.retention.buckets_days;
+                deps.service
+                    .activity(request, kept_days)
+                    .await
+                    .map_err(iii_sdk::errors::Error::from)
+            }
+        })
+        .description(GROUPS_ACTIVITY_DESC),
     );
 
     let current = deps.clone();
@@ -775,6 +794,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<StatusRequestV1, StatusResponseV1>(STATUS_ID, STATUS_DESC),
         spec::<GroupsListRequestV1, GroupsListResponseV1>(GROUPS_LIST_ID, GROUPS_LIST_DESC),
+        spec::<ActivityRequestV1, ActivityResponseV1>(GROUPS_ACTIVITY_ID, GROUPS_ACTIVITY_DESC),
         spec::<GroupGetRequestV1, GroupGetResponseV1>(GROUPS_GET_ID, GROUPS_GET_DESC),
         spec::<ResolveRequestV1, GroupStateResponseV1>(GROUPS_RESOLVE_ID, GROUPS_RESOLVE_DESC),
         spec::<IgnoreRequestV1, GroupStateResponseV1>(GROUPS_IGNORE_ID, GROUPS_IGNORE_DESC),

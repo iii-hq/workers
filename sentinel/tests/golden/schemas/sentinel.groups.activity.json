@@ -1,0 +1,202 @@
+{
+  "description": "When the errors came: the count of every hour that had any, per group, for up to the 30 days the counts are kept, and with `times` the moment of each error still on record. Says where the range begins when it had to be cut, and carries the clock of `viewer_timezone` so the reader can write local times. Reads only.",
+  "function_id": "sentinel::groups::activity",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "When errors came, for one group, some of them or all.",
+    "properties": {
+      "from_ms": {
+        "default": null,
+        "description": "Defaults to a day before `to_ms`. Hourly counts are kept for `retention.buckets_days`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "group_ids": {
+        "default": null,
+        "description": "At most 200. Absent is every group with errors in the range.",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 200,
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "times": {
+        "default": false,
+        "description": "Also return the moment of each error still on record.",
+        "type": "boolean"
+      },
+      "to_ms": {
+        "default": null,
+        "description": "Defaults to now.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "viewer_timezone": {
+        "default": null,
+        "description": "The IANA timezone `clock` is for. UTC when absent or unknown.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ActivityRequestV1",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ClockOffsetV1": {
+        "additionalProperties": false,
+        "description": "A stretch during which a zone's clock keeps one offset.",
+        "properties": {
+          "from": {
+            "description": "Where it starts, epoch ms. It ends where the next one starts.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "seconds": {
+            "description": "Seconds to add to UTC to read the clock.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from",
+          "seconds"
+        ],
+        "type": "object"
+      },
+      "ClockV1": {
+        "additionalProperties": false,
+        "description": "A timezone's clock: local time = instant + the offset of the last entry that starts at or before it.",
+        "properties": {
+          "now": {
+            "description": "The worker's time when it answered, epoch ms.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "offsets": {
+            "description": "In order; the first also covers everything before it.",
+            "items": {
+              "$ref": "#/definitions/ClockOffsetV1"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "description": "The IANA name. `UTC` when the one asked for is not known here.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "now",
+          "offsets",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "GroupActivityV1": {
+        "additionalProperties": false,
+        "properties": {
+          "group_id": {
+            "type": "string"
+          },
+          "hours": {
+            "description": "Oldest first, without the hours that had none.",
+            "items": {
+              "$ref": "#/definitions/HourCountV1"
+            },
+            "type": "array"
+          },
+          "times": {
+            "description": "With `times`: the moment of each error on record, oldest first, epoch ms.",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "times_cut": {
+            "description": "`times` has fewer than `hours` counted: older errors keep their count and not their moment.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "group_id",
+          "hours"
+        ],
+        "type": "object"
+      },
+      "HourCountV1": {
+        "additionalProperties": false,
+        "properties": {
+          "at_ms": {
+            "description": "The start of the hour, in UTC.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at_ms",
+          "count"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "clock": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ClockV1"
+          }
+        ],
+        "description": "The viewer's clock, for a reader with no timezone data of its own."
+      },
+      "cut": {
+        "description": "`from_ms` is later than asked: older counts are gone, or the range held more than one answer carries. Ask for fewer groups to go back further.",
+        "type": "boolean"
+      },
+      "from_ms": {
+        "description": "Where the answer begins, on an hour: every group is whole from here.",
+        "format": "int64",
+        "type": "integer"
+      },
+      "groups": {
+        "description": "Only the groups with errors in the range, the latest first.",
+        "items": {
+          "$ref": "#/definitions/GroupActivityV1"
+        },
+        "type": "array"
+      },
+      "to_ms": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "clock",
+      "cut",
+      "from_ms",
+      "groups",
+      "to_ms"
+    ],
+    "title": "ActivityResponseV1",
+    "type": "object"
+  }
+}

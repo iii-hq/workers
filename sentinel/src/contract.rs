@@ -235,6 +235,29 @@ pub struct GroupSummaryV1 {
     pub triage: Option<GroupTriageV1>,
     /// Whether the default list shows it; see [`RelevanceV1::Relevant`].
     pub relevant: bool,
+    /// The diagnosis in force, in short: only when the request asked for it
+    /// with `with_diagnosis`. The whole of it is in `sentinel::groups::get`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnosis: Option<DiagnosisBriefV1>,
+}
+
+/// What a list needs of a diagnosis: whether there is a cause, how sure the
+/// agent was, and whether something can be done about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisBriefV1 {
+    pub id: String,
+    pub investigation_id: String,
+    pub created_ms: i64,
+    /// Cut at 400 characters.
+    pub summary: String,
+    pub category: DiagnosisCategoryV1,
+    pub confidence: ConfidenceV1,
+    /// Whether the agent proposed a fix.
+    pub has_fix: bool,
+    /// Groups the agent believes share this cause.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_groups: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -254,6 +277,9 @@ pub struct GroupsListRequestV1 {
     /// Absent lists both sides.
     #[serde(default)]
     pub relevance: Option<RelevanceV1>,
+    /// Also return each group's diagnosis in short.
+    #[serde(default)]
+    pub with_diagnosis: bool,
     #[serde(default)]
     pub offset: Option<u32>,
     #[serde(default)]
@@ -293,6 +319,74 @@ impl GroupGetRequestV1 {
             _caller_worker_id: None,
         }
     }
+}
+
+/// When errors came, for one group, some of them or all.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityRequestV1 {
+    /// At most 200. Absent is every group with errors in the range.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    pub group_ids: Option<Vec<String>>,
+    /// Defaults to a day before `to_ms`. Hourly counts are kept for
+    /// `retention.buckets_days`.
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    /// Defaults to now.
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+    /// Also return the moment of each error still on record.
+    #[serde(default)]
+    pub times: bool,
+    /// The IANA timezone `clock` is for. UTC when absent or unknown.
+    #[serde(default)]
+    pub viewer_timezone: Option<String>,
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityResponseV1 {
+    /// The viewer's clock, for a reader with no timezone data of its own.
+    pub clock: crate::zone::ClockV1,
+    /// Where the answer begins, on an hour: every group is whole from here.
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// `from_ms` is later than asked: older counts are gone, or the range
+    /// held more than one answer carries. Ask for fewer groups to go back
+    /// further.
+    pub cut: bool,
+    /// Only the groups with errors in the range, the latest first.
+    pub groups: Vec<GroupActivityV1>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupActivityV1 {
+    pub group_id: String,
+    /// Oldest first, without the hours that had none.
+    pub hours: Vec<HourCountV1>,
+    /// With `times`: the moment of each error on record, oldest first, epoch
+    /// ms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<i64>,
+    /// `times` has fewer than `hours` counted: older errors keep their count
+    /// and not their moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub times_cut: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HourCountV1 {
+    /// The start of the hour, in UTC.
+    pub at_ms: i64,
+    pub count: u64,
 }
 
 /// One recorded instance of a group.

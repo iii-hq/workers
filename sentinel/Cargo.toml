@@ -17,6 +17,9 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+# Only a clock's offsets: `ClockV1` in src/zone.rs.
+chrono = { version = "0.4", default-features = false }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 cron = "0.12"
 iii-config-client = { path = "../crates/config-client" }

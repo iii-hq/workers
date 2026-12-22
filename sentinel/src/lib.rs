@@ -10,6 +10,7 @@
 /// so it is a constant rather than a string spelled out per call site.
 pub const WORKER_NAME: &str = "sentinel";
 
+mod activity;
 pub mod adapters;
 mod config;
 pub mod configuration;
@@ -37,6 +38,7 @@ mod status;
 pub mod store;
 pub mod triage;
 pub mod ui;
+pub mod zone;
 
 pub use adapters::ErrorEvent;
 pub use config::{
@@ -46,15 +48,16 @@ pub use config::{
 };
 pub use configuration::{ConfigCell, ConfigErrorCell};
 pub use contract::{
-    ConfidenceV1, DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisCategoryV1,
-    DiagnosisEvidenceV1, DiagnosisRecordRequestV1, DiagnosisRecordResponseV1, DiagnosisRecordV1,
-    DiagnosisSourceV1, DiagnosisV1, DoorbellResponseV1, EngineStatusV1, ErrorSourceV1,
-    EvidenceGetRequestV1, EvidenceGetResponseV1, EvidenceKindV1, GroupActionRequestV1,
+    ActivityRequestV1, ActivityResponseV1, ConfidenceV1, DiagnosesListRequestV1,
+    DiagnosesListResponseV1, DiagnosisBriefV1, DiagnosisCategoryV1, DiagnosisEvidenceV1,
+    DiagnosisRecordRequestV1, DiagnosisRecordResponseV1, DiagnosisRecordV1, DiagnosisSourceV1,
+    DiagnosisV1, DoorbellResponseV1, EngineStatusV1, ErrorSourceV1, EvidenceGetRequestV1,
+    EvidenceGetResponseV1, EvidenceKindV1, GroupActionRequestV1, GroupActivityV1,
     GroupChangeReasonV1, GroupChangedEventV1, GroupChangedOpV1, GroupCountsV1, GroupGetRequestV1,
     GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1,
     GroupStatusV1, GroupSummaryV1, GroupTransitionV1, GroupTriageV1, GroupsListRequestV1,
-    GroupsListResponseV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1, IngestStatusV1,
-    InvestigateRequestV1, InvestigateResponseV1, InvestigationCancelRequestV1,
+    GroupsListResponseV1, HourCountV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1,
+    IngestStatusV1, InvestigateRequestV1, InvestigateResponseV1, InvestigationCancelRequestV1,
     InvestigationChangedEventV1, InvestigationChangedOpV1, InvestigationCountsV1,
     InvestigationGetRequestV1, InvestigationGetResponseV1, InvestigationModeV1,
     InvestigationStatusV1, InvestigationSummaryV1, InvestigationsListRequestV1,

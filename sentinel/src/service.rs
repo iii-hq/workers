@@ -14,19 +14,22 @@ use serde_json::{Value, json};
 use crate::store::{Db, Statement, Store, integer, number};
 use crate::triage;
 use crate::{
-    DiagnosesListRequestV1, DiagnosesListResponseV1, ErrorSourceV1, EvidenceGetRequestV1,
-    EvidenceGetResponseV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1,
-    GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupState,
-    GroupStateResponseV1, GroupStatusV1, GroupSummaryV1, GroupTriageV1, GroupsListRequestV1,
-    GroupsListResponseV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1, NamedRow,
-    OccurrenceSummaryV1, OccurrencesListRequestV1, OccurrencesListResponseV1, RelevanceV1,
-    ResolveRequestV1, SentinelError, Transition, evidence::EvidenceBundleV1, ids, lifecycle,
+    DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisBriefV1, DiagnosisV1, ErrorSourceV1,
+    EvidenceGetRequestV1, EvidenceGetResponseV1, GroupActionRequestV1, GroupChangeReasonV1,
+    GroupGetRequestV1, GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1,
+    GroupState, GroupStateResponseV1, GroupStatusV1, GroupSummaryV1, GroupTriageV1,
+    GroupsListRequestV1, GroupsListResponseV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1,
+    NamedRow, OccurrenceSummaryV1, OccurrencesListRequestV1, OccurrencesListResponseV1,
+    RelevanceV1, ResolveRequestV1, SentinelError, Transition, evidence::EvidenceBundleV1, ids,
+    lifecycle,
 };
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 const SPARKLINE_HOURS: i64 = 24;
 const HOUR_MS: i64 = 3_600_000;
+/// Of a diagnosis' summary, in a list.
+const BRIEF_CHARS: usize = 400;
 /// A decision taken again with another scope keeps where the group was before
 /// the first one. Its one parameter is the status being written.
 const PREVIOUS_STATUS: &str =
@@ -46,6 +49,10 @@ pub struct Service<D: Db> {
 impl<D: Db> Service<D> {
     pub fn new(store: Arc<Store<D>>, traces: Arc<dyn TraceAvailability>) -> Self {
         Self { store, traces }
+    }
+
+    pub(crate) fn store(&self) -> &Store<D> {
+        &self.store
     }
 
     pub async fn list(
@@ -149,15 +156,23 @@ impl<D: Db> Service<D> {
         let ids: Vec<String> = rows.iter().filter_map(|row| text(row, "id")).collect();
         let sessions = self.sessions_by_group(&ids).await?;
         let sparklines = self.sparklines_by_group(&ids).await?;
+        let mut diagnoses = if request.with_diagnosis {
+            self.diagnoses_in_short(&rows).await?
+        } else {
+            HashMap::new()
+        };
         let groups = rows
             .iter()
             .map(|row| {
                 let id = text(row, "id").unwrap_or_default();
-                summary(
-                    row,
-                    sessions.get(&id).copied().unwrap_or(0),
-                    sparklines.get(&id).cloned().unwrap_or_else(empty_sparkline),
-                )
+                GroupSummaryV1 {
+                    diagnosis: diagnoses.remove(&id),
+                    ..summary(
+                        row,
+                        sessions.get(&id).copied().unwrap_or(0),
+                        sparklines.get(&id).cloned().unwrap_or_else(empty_sparkline),
+                    )
+                }
             })
             .collect();
         Ok(GroupsListResponseV1 {
@@ -497,6 +512,52 @@ impl<D: Db> Service<D> {
             .ok_or_else(|| SentinelError::NotFound(format!("group {group_id}")))
     }
 
+    /// The diagnosis in force of each group of a page, by group, in one
+    /// query. One that no longer parses is left out, as if there were none.
+    async fn diagnoses_in_short(
+        &self,
+        groups: &[NamedRow],
+    ) -> Result<HashMap<String, DiagnosisBriefV1>, SentinelError> {
+        let ids: Vec<Value> = groups
+            .iter()
+            .filter_map(|row| text(row, "diagnosis_id"))
+            .map(|id| json!(id))
+            .collect();
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let slots = vec!["?"; ids.len()].join(", ");
+        Ok(self
+            .store
+            .db()
+            .query(
+                &format!(
+                    "SELECT id, group_id, investigation_id, diagnosis, created_ms \
+                     FROM sentinel_diagnoses WHERE id IN ({slots})"
+                ),
+                ids,
+            )
+            .await?
+            .iter()
+            .filter_map(|row| {
+                let diagnosis: DiagnosisV1 = serde_json::from_str(&text(row, "diagnosis")?).ok()?;
+                Some((
+                    text(row, "group_id")?,
+                    DiagnosisBriefV1 {
+                        id: text(row, "id")?,
+                        investigation_id: text(row, "investigation_id")?,
+                        created_ms: number(row, "created_ms").unwrap_or_default(),
+                        summary: cut(&diagnosis.summary, BRIEF_CHARS),
+                        category: diagnosis.category,
+                        confidence: diagnosis.confidence,
+                        has_fix: diagnosis.proposed_fix.is_some(),
+                        related_groups: diagnosis.related_groups,
+                    },
+                ))
+            })
+            .collect())
+    }
+
     /// Session counts for a page of groups, in one query.
     async fn sessions_by_group(
         &self,
@@ -720,7 +781,18 @@ fn summary(row: &NamedRow, sessions_affected: u64, sparkline: Vec<u64>) -> Group
             first_seen_ms,
             last_seen_ms,
         ),
+        diagnosis: None,
     }
+}
+
+/// `text` in at most `chars` characters, the last one an ellipsis when it was
+/// cut.
+fn cut(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(chars - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 fn transition(row: &NamedRow) -> crate::GroupTransitionV1 {

@@ -1143,6 +1143,51 @@ async fn a_pass_that_recorded_leaves_the_group_diagnosed_and_the_cost_on_the_rec
 }
 
 #[tokio::test]
+async fn a_list_carries_the_diagnosis_in_short_when_it_is_asked_to() {
+    let fixture = fixture(MODEL).await;
+    let (_, session_id) = open(&fixture).await;
+    let mut diagnosis = a_diagnosis(&"a cause ".repeat(80));
+    diagnosis.related_groups = vec!["grp_other".into()];
+    diagnosis.proposed_fix = Some(sentinel::ProposedFixV1 {
+        description: "retry twice".into(),
+        files: vec!["compose/src/up.rs".into()],
+        risk: sentinel::RiskV1::Low,
+        steps: vec![],
+    });
+    fixture
+        .investigations
+        .record(
+            Caller {
+                session_id: Some(session_id),
+                turn_id: Some("turn-1".into()),
+            },
+            DiagnosisRecordRequestV1 {
+                group_id: fixture.group_id.clone(),
+                diagnosis,
+                _caller_worker_id: None,
+            },
+        )
+        .await
+        .expect("recorded");
+
+    let list = |with_diagnosis| {
+        fixture.service.list(sentinel::GroupsListRequestV1 {
+            with_diagnosis,
+            ..Default::default()
+        })
+    };
+    assert_eq!(list(false).await.expect("list").groups[0].diagnosis, None);
+
+    let listed = list(true).await.expect("list");
+    let brief = listed.groups[0].diagnosis.as_ref().expect("in short");
+    assert_eq!(brief.summary.chars().count(), 400);
+    assert!(brief.summary.ends_with("cause…"), "{}", brief.summary);
+    assert_eq!(brief.confidence, ConfidenceV1::Medium);
+    assert!(brief.has_fix);
+    assert_eq!(brief.related_groups, ["grp_other"]);
+}
+
+#[tokio::test]
 async fn a_pass_that_failed_puts_the_group_back_and_says_why() {
     let fixture = fixture(MODEL).await;
     let (investigation_id, _) = open(&fixture).await;

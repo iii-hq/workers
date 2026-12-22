@@ -118,6 +118,11 @@
           "array",
           "null"
         ]
+      },
+      "with_diagnosis": {
+        "default": false,
+        "description": "Also return each group's diagnosis in short.",
+        "type": "boolean"
       }
     },
     "title": "GroupsListRequestV1",
@@ -127,6 +132,88 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "definitions": {
+      "ConfidenceV1": {
+        "enum": [
+          "high",
+          "medium",
+          "low"
+        ],
+        "type": "string"
+      },
+      "DiagnosisBriefV1": {
+        "additionalProperties": false,
+        "description": "What a list needs of a diagnosis: whether there is a cause, how sure the agent was, and whether something can be done about it.",
+        "properties": {
+          "category": {
+            "$ref": "#/definitions/DiagnosisCategoryV1"
+          },
+          "confidence": {
+            "$ref": "#/definitions/ConfidenceV1"
+          },
+          "created_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_fix": {
+            "description": "Whether the agent proposed a fix.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "investigation_id": {
+            "type": "string"
+          },
+          "related_groups": {
+            "description": "Groups the agent believes share this cause.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "description": "Cut at 400 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "confidence",
+          "created_ms",
+          "has_fix",
+          "id",
+          "investigation_id",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "DiagnosisCategoryV1": {
+        "oneOf": [
+          {
+            "enum": [
+              "bug",
+              "configuration",
+              "dependency",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Real, but it went away on its own: a timeout, a restart, a race.",
+            "enum": [
+              "transient"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The failure is the designed behaviour of the code.",
+            "enum": [
+              "expected"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "ErrorSourceV1": {
         "description": "Where an error event came from. Part of the fingerprint: the same text seen as a span and as a log is two groups, because one has a trace to investigate and the other does not.",
         "oneOf": [
@@ -191,6 +278,17 @@
         "additionalProperties": false,
         "description": "A group as the list shows it.",
         "properties": {
+          "diagnosis": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/DiagnosisBriefV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The diagnosis in force, in short: only when the request asked for it with `with_diagnosis`. The whole of it is in `sentinel::groups::get`."
+          },
           "exception_type": {
             "type": [
               "string",
