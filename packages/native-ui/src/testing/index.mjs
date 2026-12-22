@@ -1203,7 +1203,8 @@ class TestHost {
    * `index` of a Lanes (one lane per page): shown at once, then `select`.
    * On a data type, what the event carries: a point's index, a HeatGrid's
    * row and column, a Timeline's track and mark… A Scroll with snap: the
-   * child its content came to rest at.
+   * child its content came to rest at (the last one where several rest at
+   * the end of the content: this host has no sizes to tell).
    */
   async select(target, ...args) {
     const { id, type } = this.find(target)

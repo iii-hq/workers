@@ -59,9 +59,9 @@ app; `env`, `theme`, `windowClass`, `calls` and `observers` go to the running on
   stops it (the watchdog), unless the tab is hidden.
 - **The host** (`WebHost`, `src/host/host.ts`) waits for `ready`, sends `init` (`HOST_CATALOG`, catalogue 4, its
   features, `host: "web 0.1.0"`, the env) and mounts the first page. A bundle that declares a newer catalogue fails
-  to load with "Needs a newer iii app", as on an older iii app: catalogue 5's types have no renderer here yet. It
-  applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged, never
-  thrown; a List's and a DataGrid's rows come by `listSplice`), resolves `$item` bindings per List row,
+  to load with "Needs a newer iii app", as on an older iii app: what catalogues 5 and 6 added has no renderer here
+  yet. It applies the ops to its tree (`HostTree`, the same rules as the SDK's test harness: violations are logged,
+  never thrown; a List's and a DataGrid's rows come by `listSplice`), resolves `$item` bindings per List row,
   and sends events and item events only when the node's `events` mask has them. A TextField's text follows the
   handshake: the person's edits count up, a script write lands only at the host's count and not while an IME
   composes. Switch, Checkbox, Segmented, Lanes, Sheet and ListDetail show the person's change at once (outside

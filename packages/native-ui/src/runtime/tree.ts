@@ -25,6 +25,7 @@ import {
   TYPES,
   type TypeSpec,
 } from '../generated/catalog'
+import { EVENT_PROPS } from '../generated/events'
 import type { NodeRef } from '../types'
 import { dropLastEntry, ids, lastEntry, onFlush, push, schedule } from './wire'
 
@@ -289,8 +290,8 @@ function defaultsOf(node: ElementNode): Map<number, unknown> {
   let d = defaultsByType.get(node.typeName)
   if (!d) {
     d = new Map()
-    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3])
-    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3])
+    for (const spec of Object.values(COMMON_PROPS)) d.set(spec[0], spec[3] ?? null)
+    for (const spec of Object.values(node.spec.props)) d.set(spec[0], spec[3] ?? null)
     defaultsByType.set(node.typeName, d)
   }
   return d
@@ -508,8 +509,8 @@ export function setNamedProp(node: ElementNode, name: string, value: unknown): v
     setProp(node, spec[0], encodeProp(spec, value, `${node.typeName}.${name}`))
     return
   }
-  const event = node.spec.events[name]
-  if (event !== undefined) {
+  const event = EVENT_PROPS[name]
+  if (event !== undefined && node.spec.events & (1 << event)) {
     setHandler(node, event, typeof value === 'function' ? (value as (...args: any[]) => void) : undefined)
     return
   }
