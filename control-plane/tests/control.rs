@@ -450,8 +450,13 @@ async fn stopping_a_session_takes_its_own_schedule_along_and_no_saved_one() {
         id("schedule", "poll"),
     ];
     assert_eq!(stopped, expected, "the schedule goes after its session");
-    let left = list(&caller, "ag", "active").await;
-    assert_eq!(left.len(), 1, "{left:?}");
+    // The provider's own word that each one stopped comes after the answer.
+    let left = until(5, || async {
+        let left = list(&caller, "ag", "active").await;
+        (left.len() == 1).then_some(left)
+    })
+    .await
+    .expect("only the saved one is left");
     assert_eq!(left[0]["id"], id("schedule", "backup"));
 }
 
