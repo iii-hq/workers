@@ -4,6 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::speech_text::{Prose, ends_sentence, growing};
+
 /// Longest stretch synthesized at once, in characters: a longer sentence is
 /// cut at a space.
 const LONGEST: usize = 240;
@@ -31,8 +33,10 @@ pub struct Sentence {
 /// Reads one message while it is written, never the same words twice.
 #[derive(Debug, Default)]
 pub struct Reader {
-    /// The prose already handed out.
+    /// The message up to where it was handed out.
     taken: String,
+    /// The letters handed out, for a message that is written again.
+    letters: Vec<char>,
     /// References of a stretch that had nothing else to say.
     refs: Vec<CodeRef>,
     done: bool,
@@ -46,13 +50,22 @@ impl Reader {
             return Vec::new();
         }
         self.done = complete;
-        let prose = crate::speech_text::streaming_text(raw, complete);
+        let mut rest = growing(raw, complete);
         // What was said cannot be unsaid: an edit of it is not read again.
-        let Some(rest) = prose.strip_prefix(self.taken.as_str()) else {
+        let Some(from) = self.resumes(raw, &rest) else {
             return Vec::new();
         };
-        let (chunks, consumed) = cut(rest, complete);
-        self.taken.push_str(&consumed);
+        rest.drain(..from);
+        let (chunks, consumed) = cut(&rest, complete);
+        let taken = &rest[..consumed];
+        if let Some((last, at)) = taken.last() {
+            let end = match rest.get(consumed) {
+                Some((_, next)) => *next,
+                None => raw.ceil_char_boundary(at + last.len_utf8()),
+            };
+            self.taken = raw[..end].to_string();
+        }
+        self.letters.extend(letters(taken));
         chunks
             .iter()
             .filter_map(|chunk| {
@@ -66,19 +79,50 @@ impl Reader {
             })
             .collect()
     }
+
+    /// Where in `prose`, the message `raw`, the words not handed out begin. By
+    /// its place in the message, since a mark that is closed later changes the
+    /// prose before it; by its letters when the message was written again with
+    /// other spaces. `None`: what was said is not in it any more.
+    fn resumes(&self, raw: &str, prose: &Prose) -> Option<usize> {
+        if raw.starts_with(&self.taken) {
+            let taken = |(_, at): &(char, usize)| *at < self.taken.len();
+            return Some(prose.partition_point(taken));
+        }
+        let mut said = self.letters.iter();
+        let mut end = 0;
+        for (index, (c, _)) in prose.iter().enumerate() {
+            if !c.is_alphanumeric() {
+                continue;
+            }
+            match said.next() {
+                Some(letter) if letter == c => end = index + 1,
+                Some(_) => return None,
+                None => break,
+            }
+        }
+        // What closes the last word goes with it.
+        let closes = prose[end..].iter().take_while(|(c, _)| !c.is_whitespace());
+        said.next().is_none().then(|| end + closes.count())
+    }
 }
 
-/// Whole sentences of `text` and how much of it they take. The end of a text
+fn letters(prose: &[(char, usize)]) -> impl Iterator<Item = char> + '_ {
+    prose
+        .iter()
+        .map(|(c, _)| *c)
+        .filter(|c| c.is_alphanumeric())
+}
+
+/// Whole sentences of `prose` and how much of it they take. The end of a text
 /// that still grows waits, since the next letters may belong to it.
-fn cut(text: &str, complete: bool) -> (Vec<String>, String) {
-    let chars: Vec<char> = text.chars().collect();
+fn cut(prose: &[(char, usize)], complete: bool) -> (Vec<String>, usize) {
     let mut chunks = Vec::new();
     let mut from = 0;
-    while from < chars.len() {
-        let rest = &chars[from..];
+    while from < prose.len() {
+        let rest: Vec<char> = prose[from..].iter().map(|(c, _)| *c).collect();
         let ends = |i: usize| {
-            matches!(rest[i], '.' | '!' | '?' | '。' | '！' | '？' | '…')
-                && rest.get(i + 1).map_or(complete, |c| c.is_whitespace())
+            ends_sentence(rest[i]) && rest.get(i + 1).map_or(complete, |c| c.is_whitespace())
         };
         let sentence = (0..rest.len().min(LONGEST))
             .find(|&i| ends(i))
@@ -98,7 +142,7 @@ fn cut(text: &str, complete: bool) -> (Vec<String>, String) {
             chunks.push(chunk.trim().to_string());
         }
     }
-    (chunks, chars[..from].iter().collect())
+    (chunks, from)
 }
 
 /// `text` as a person says it, and the references taken out of it. A bracket
@@ -263,6 +307,102 @@ mod tests {
                 .read("The wait doubles. So five tries", true)
                 .is_empty()
         );
+    }
+
+    /// What an agent that writes code answers, in the demonstration too.
+    const ANSWER: &str = "The wait doubles each time, so five tries already cover a quarter of an \
+        hour [src/sync.ts:42-48]. A sixth would run past the delivery window. After that the \
+        queue holds the order for a person.";
+
+    #[test]
+    fn a_sentence_with_a_bracket_is_said_when_it_ends_not_when_the_reply_does() {
+        let mut reader = Reader::default();
+        let mut raw = String::new();
+        let mut words = 0;
+        let said = loop {
+            let word = ANSWER
+                .split_inclusive(' ')
+                .nth(words)
+                .expect("said before the end");
+            raw.push_str(word);
+            words += 1;
+            let said = reader.read(&raw, false);
+            if !said.is_empty() {
+                break said;
+            }
+        };
+        assert_eq!(
+            texts(&said),
+            ["The wait doubles each time, so five tries already cover a quarter of an hour."]
+        );
+        assert_eq!(said[0].refs[0].end_line, Some(48));
+        assert!(
+            raw.ends_with("[src/sync.ts:42-48]. "),
+            "{words} words: {raw}"
+        );
+    }
+
+    /// Every message reads the same a letter at a time as it does whole, and
+    /// each sentence is out once the next one has begun.
+    #[test]
+    fn a_growing_reply_is_read_whole_and_in_time() {
+        for (raw, sentences) in [
+            (ANSWER, 3),
+            (
+                "**Two things. The first** is `a_b`. The [second](https://e.test/x_(y)?z) is not. End.",
+                4,
+            ),
+            (
+                "It is there [src/a.ts:1][src/b.ts:2]. Then [src/c.ts:3] go on. Stop.",
+                3,
+            ),
+            (
+                "Run `npm test -- a.b *c*`. It takes 2 * 3 minutes. Fine.",
+                3,
+            ),
+            (
+                "A note[^1] first. Then <b>bold</b> text. Done.\n\n[^1]: Not read.",
+                3,
+            ),
+            ("It sets a<b> and _x. Then a_b_ is &amp; c. So [be it.", 3),
+            (
+                "Look.\n\n```ts\nconst a = [1, 2].map(x => x * 2)\n```\n\nIt maps. Good.",
+                3,
+            ),
+            (
+                "- **One.** It is so.\n- *Two.* It is [src/a.ts:1] not.\n\nThree. Four.",
+                6,
+            ),
+            (
+                "Emojis 🎉 *são* lidos. Olá [Tomé](https://e.test) à noite. Sim.",
+                3,
+            ),
+        ] {
+            let whole = Reader::default().read(raw, true);
+            assert_eq!(whole.len(), sentences, "{:?}", texts(&whole));
+            let mut reader = Reader::default();
+            let mut said = Vec::new();
+            for (end, c) in raw.char_indices() {
+                let end = end + c.len_utf8();
+                said.extend(reader.read(&raw[..end], false));
+            }
+            let in_time = said.len();
+            said.extend(reader.read(raw, true));
+            assert_eq!(texts(&said), texts(&whole));
+            assert!(
+                in_time + 1 >= sentences,
+                "{in_time} of {sentences} in time: {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_written_again_with_other_spaces_goes_on() {
+        let mut reader = Reader::default();
+        let said = reader.read("\n\nFive **tries.** And", false);
+        assert_eq!(texts(&said), ["Five tries."]);
+        let said = reader.read("Five **tries.**\nAnd no more.", true);
+        assert_eq!(texts(&said), ["And no more."]);
     }
 
     #[test]

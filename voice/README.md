@@ -501,7 +501,9 @@ iii call voice::call::stop call_id=c_… call_token=…
   `thinking`, `tool`, `speaking`, `needs-approval`, `ended`) and what came with
   it. A `sentence` has its sound, its exact text, and in `refs` the places in
   the code the agent named in brackets, which the voice skips. Order the events
-  by `seq`: deliveries may overtake each other.
+  by `seq`: deliveries may overtake each other. A sentence is read once it is
+  whole, while the rest is still being written: a mark that may be Markdown
+  (`[`, `*`, `` ` ``, `<`) holds back its own sentence at most.
 - **Talking over the agent.** The first word (or volume, without live words)
   sends `interrupts`: pause the speaker. A noise sends `resume`. Words send
   `discard`: the rest is thrown away, the turn is stopped, and the next message
