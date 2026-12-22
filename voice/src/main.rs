@@ -73,7 +73,21 @@ async fn wait_for_shutdown() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Turns off the payloads iii-sdk records on every handler's span
+/// (`iii.invocation.input` and `iii.invocation.output`): they would keep the
+/// microphone's sound, the voice that answers and every word said in the
+/// engine's trace store. Always, whatever the environment says.
+///
+/// # Safety
+/// The entire process must be single-threaded.
+unsafe fn disable_trace_payloads() {
+    // SAFETY: the caller guarantees the process is single-threaded.
+    unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
+}
+
 fn main() -> anyhow::Result<()> {
+    // SAFETY: runs first in main, before the runtime or any other thread.
+    unsafe { disable_trace_payloads() };
     let cli = Cli::parse();
     #[cfg(voice_accelerator)]
     if cli.sherpa_accelerator_worker {
