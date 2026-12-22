@@ -58,8 +58,25 @@
   `not_supported` and changes nothing), and the answer says
   `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
   only their project pins.
+- A send may hold its session to its folder with `metadata.fs_scope.boundary: "workspace"`,
+  whatever `filesystem_boundary` is and with or without approval-gate. Its scoped calls
+  (`coder::*`, `shell::fs::*`, an exec's `cwd`) then stay in the folder; a command that an
+  allowed `shell::exec` runs is not a scoped call. The session, its later turns, its sub-agents
+  and its side chats keep the folder and the functions they were opened with: a later
+  message may narrow them, never widen them, and a sub-agent in another harness is refused
+  (`session_held`). A message that names a folder outside it is refused, and so is one that asks
+  for the hold while a turn without it runs. `harness::filesystem::info` answers
+  `session_boundary: true`.
 
 ### Added
+
+- **A worker's question card takes a free-text question, a longer list and a choice with no
+  free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
+  the person types the answer to, a question may have up to 12 options (it was 4), and
+  `free_text: false` on a question makes it take only its options: the card shows no
+  "Something else" row, and an answer with `other` text for it is refused. A model's
+  `harness::ask` keeps its 2 to 4 options and its free-text row, and is refused when it sends
+  `free_text`. The Chat's question card shows each of the three.
 
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
   conversation }` (internal; the person approves) has the Chat harness that runs a conversation

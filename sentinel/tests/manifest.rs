@@ -41,14 +41,20 @@ fn identity_guard_accepts_formatting_but_rejects_context_losing_reads() {
 }
 
 #[test]
-fn live_e2e_guard_precedes_client_creation_and_connection() {
+fn a_test_connects_to_no_engine_it_was_not_given() {
+    // `engine::named` has no default and refuses the default engine's port.
+    for source in [
+        include_str!("e2e_ingest.rs"),
+        include_str!("event_functions.rs"),
+    ] {
+        let connect = &source[source.find("async fn connect(").unwrap()..];
+        assert!(
+            connect.find("engine::named()").unwrap() < connect.find("register_worker(").unwrap(),
+            "the engine is named before any client exists"
+        );
+        assert_eq!(source.matches("register_worker(").count(), 1);
+    }
     let source = include_str!("e2e_ingest.rs");
-    let connect = &source[source.find("async fn connect(").unwrap()..];
-    assert!(
-        connect.find("if !live_e2e_opted_in()").unwrap()
-            < connect.find("register_worker(").unwrap(),
-        "opt-in is checked before any client exists"
-    );
     let test = &source[source
         .find("async fn a_real_failure_becomes_a_group_attributed_to_the_worker_that_owns_it()")
         .unwrap()..];

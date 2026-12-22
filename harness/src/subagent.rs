@@ -731,20 +731,23 @@ async fn seed_child(
         .as_ref()
         .and_then(|o| o.filesystem_root.as_deref());
     // Under a `workspace` boundary the parent may write only its root and
-    // grants, so an in-turn spawn cannot root its child anywhere else.
-    let confine_to = match (
-        explicit_root,
-        parent,
-        parent_record.and_then(|r| r.options.filesystem_root()),
-    ) {
-        (Some(_), Some(p), Some(root))
-            if deps.filesystem_boundary("shell::exec").await
-                == crate::filesystem_scope::FilesystemBoundary::Workspace =>
+    // grants, so an in-turn spawn cannot root its child anywhere else. A held
+    // parent can't leave a reused child elsewhere either, nor root one when it
+    // has no folder itself.
+    let held = parent_record.is_some_and(|r| r.options.keeps_to_folder());
+    let parent_root = parent_record.and_then(|r| r.options.filesystem_root());
+    let confine_to = match parent {
+        Some(p)
+            if (held || explicit_root.is_some() && parent_root.is_some())
+                && deps
+                    .filesystem_boundary("shell::exec", parent_record.map(|r| &r.options))
+                    .await
+                    == crate::filesystem_scope::FilesystemBoundary::Workspace =>
         {
             let mut roots =
                 crate::filesystem_grants::roots(&deps.iii, &p.session_id, cfg.session_timeout_ms)
                     .await?;
-            roots.push(root.to_string());
+            roots.extend(parent_root.map(str::to_string));
             Some(roots)
         }
         _ => None,
@@ -809,6 +812,10 @@ async fn seed_child(
             .unwrap_or(cfg.max_validation_retries),
         max_transient_resumes: cfg.max_transient_resumes,
     };
+    // The child of a session held to its folder is held to its own.
+    if let Some(parent) = parent_record {
+        options.keep_to_folder_as(&parent.options);
+    }
     // A child continuing the parent's profile takes the profiles the parent
     // added to it too (`harness::agent::extend`), resolved for the child like
     // its own profile: under its policy, after its own contracts.
@@ -979,6 +986,14 @@ async fn seed_child(
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
         options.metadata = None;
+        // Held like a new child of this parent, in the folder it has.
+        if let Some(parent) = parent_record.filter(|_| held) {
+            let own = previous_child
+                .as_ref()
+                .and_then(|child| child.options.filesystem_root());
+            options.metadata = child_filesystem_scope(own, Some(parent), confine_to.as_deref())?;
+            options.keep_to_folder_as(&parent.options);
+        }
     }
     // A sub-agent of a live turn keeps the folders its parent was granted, or
     // it could not reach them under a `workspace` boundary.
@@ -1450,25 +1465,32 @@ fn child_filesystem_scope(
             "spawn filesystem_root must be an absolute path, got {root:?}"
         )));
     }
-    if let Some(allowed) = confine_to {
-        let resolve = |path: &str| resolve_confined(std::path::Path::new(path));
-        let inside = resolve(root).is_some_and(|child| {
-            allowed
-                .iter()
-                .filter_map(|a| resolve(a))
-                .any(|a| child.starts_with(a))
-        });
-        if !inside {
-            return Err(HarnessError::InvalidRequest(format!(
-                "spawn filesystem_root {root:?} is outside this session's folder and grants \
-                 ({}); under the `workspace` filesystem boundary a child is rooted inside them — \
-                 pick a folder there, or omit filesystem_root (a new child inherits the \
-                 parent's root, a reused child keeps its own)",
-                allowed.join(", ")
-            )));
-        }
+    if let Some(allowed) = confine_to
+        && !is_within(root, allowed)
+    {
+        return Err(HarnessError::InvalidRequest(format!(
+            "spawn filesystem_root {root:?} is outside this session's folder and grants \
+             ({}); under the `workspace` filesystem boundary a child is rooted inside them — \
+             pick a folder there, or omit filesystem_root (a new child inherits the \
+             parent's root, a reused child keeps its own)",
+            allowed.join(", ")
+        )));
     }
     Ok(Some(fs_scope_metadata(root)))
+}
+
+/// Whether `path` leads into one of `folders`.
+pub(crate) fn is_within(path: &str, folders: &[impl AsRef<str>]) -> bool {
+    let resolve = |path: &str| {
+        let path = std::path::Path::new(path);
+        path.is_absolute().then(|| resolve_confined(path)).flatten()
+    };
+    resolve(path).is_some_and(|path| {
+        folders
+            .iter()
+            .filter_map(|folder| resolve(folder.as_ref()))
+            .any(|folder| path.starts_with(folder))
+    })
 }
 
 /// Where `path` leads, symlinks resolved the way the shell worker resolves

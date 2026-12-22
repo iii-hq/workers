@@ -9,6 +9,7 @@ pub mod hotkey;
 pub mod manifest;
 pub mod models;
 mod piper_catalog;
+pub mod refusal;
 pub mod router;
 pub mod session;
 #[cfg(voice_accelerator)]

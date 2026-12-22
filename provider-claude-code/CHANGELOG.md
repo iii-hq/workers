@@ -61,6 +61,64 @@
 
 ### Fixed
 
+- **A pasted message can't end its own paste.** The marker that ends a paste
+  was taken out of the text once, so one inside another was put together
+  again, and Claude Code read the rest as keys: a line that starts with `!`
+  runs in the shell without a permission question. Every control character
+  but a newline and a tab is left out now, in the one place that types. An
+  agent's message to its sub-agent was refused already when it had one.
+
+- **A character nobody sees no longer leaves a turn waiting.** Claude Code
+  takes such characters out at the Enter and then may wait for a second one
+  ("review your prompt"): any of them in 2.1.277 to 2.1.315, the marks around
+  a phone number copied on a phone in 2.1.355. The worker takes them out
+  before it types. An emoji made of several, a flag, and the joiners of
+  Persian, Hindi and other scripts are typed as they are. Each of Unicode's
+  ends of a line is a new line, the one Word puts inside a paragraph too. A
+  `/` behind such a character is the command it shows, and a `!` stays text:
+  what runs in the shell without a permission question is only what was
+  written with a `!` first. An agent's message to its sub-agent is refused
+  with either.
+
+- **The Enter sends the message, whatever it ends in.** After a last `\` it
+  made a new line, and after an unfinished `:tada` or `@./src` it picked an
+  emoji or a file: the turn never began, and the next message was added to
+  this one. A `/name` alone that is no command ran the one most like it
+  (`/ex` closed Claude Code, `/cl` cleared the conversation); Claude Code
+  says now that it doesn't know it. A `/` with no name after it is sent as
+  text, and so is a `!` alone: nothing was sent for it, and the next message
+  ran in the shell.
+
+- **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
+  Claude Code.** It is typed with a full stop, and the model answers it.
+
+- **A message sent while Claude Code works is known in the form Claude Code
+  writes it.** One of four lines or more, or some 800 characters, comes back
+  between two `<pasted_content>` tags (2.1.355), an accent typed apart as one
+  letter with it, and a `<pasted_content>` of the person's own with a `\`.
+  The worker took such a message, or the tags left of it, for one typed in
+  the terminal, and a second turn ran for it; or the Chat said that it did not
+  reach Claude Code, which had answered it.
+
+- **A message that starts with `/` always runs as a turn of its own.** One
+  with no name after it, or whose name begins with a digit or a letter
+  outside a–z (`/ x`, `/9x`), was typed into the turn Claude Code was in:
+  Claude Code answered it itself, the model never read it, and the Chat said
+  that it was lost. Claude Code's words on how a command is written show as
+  its answer, not as something typed in the terminal.
+
+- **So does one that starts with `!`.** Sent while Claude Code worked, its
+  command ran, and the Chat then said that it did not reach Claude Code and
+  to send it again: the command ran twice.
+
+- **Attachments with some names open.** Claude Code writes a prompt, and the
+  path in it, with a letter and its marks as one character, and Read didn't
+  find a file named with them apart, as a Mac names one in Korean. A name of
+  80 letters in Korean or Japanese was too long for the disk, and the file
+  wasn't saved. A name cut at its 80th letter lost its extension, and Read
+  showed a PDF as its raw source. A name keeps up to 200 bytes now, its
+  extension among them.
+
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
@@ -87,7 +145,25 @@
   sign-in names the background commands that ended with it, as one for
   another setting does.
 
+- **The Chat's list has the commands of the person's plugins.** They were left
+  out: the worker looked for their descriptions in the person's own commands
+  folder, and a command without one isn't listed. They are read in the
+  plugin's folder now, the ones of its skills too, and a command that has no
+  description says which plugin it is from. The person's own commands in a
+  subfolder (`git:push`) are listed as well.
+
 ### Changed
+
+- **A command alone in a message takes its whole name.** The Enter picked the
+  one most like it from Claude Code's list, so these ran and don't any more:
+  the short name of a plugin's command (`/greet` for `/demo:greet`) or of one
+  in a subfolder (`/review-it` for `/team:review-it`), an MCP prompt written
+  `/server:prompt` (its name is `/mcp__server__prompt`), and a name in other
+  capitals (`/Cost`). The Chat shows Claude Code's answer now, "Unknown
+  command: /greet", as it did for one with arguments. A skill's short name
+  works as before. One whose name begins with a digit or with a letter
+  outside a–z (`/1on1`, `/über`) is sent as text in Claude Code 2.1.300, and
+  runs in 2.1.348.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,

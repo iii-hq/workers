@@ -20,7 +20,6 @@ use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
 use crate::models::{self, ModelKind};
 
-const STDERR_LIMIT: usize = 600;
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
 // Vulkan registration mutates ggml's process-wide backend registry.
 static EMBEDDED_INFERENCE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
@@ -307,10 +306,14 @@ pub(crate) fn custom_model_size(configured: &str) -> Result<u64, String> {
         return Err("Enter the path to a Whisper GGML model file on the worker".to_string());
     }
     let path = iii_worker_paths::resolve_path(configured);
-    if !path.is_file() {
-        return Err(model_error(&path, "is missing or is not a file"));
-    }
-    read_model_file(path, true).map(|model| model.len)
+    // The path came with the call, and an error does not repeat it.
+    let shown = path.display().to_string();
+    let size = if path.is_file() {
+        read_model_file(path, true).map(|model| model.len)
+    } else {
+        Err(model_error(&path, "is missing or is not a file"))
+    };
+    size.map_err(|error| error.replace(&shown, "path"))
 }
 
 fn read_model_file(path: PathBuf, require_ggml: bool) -> Result<ModelFile, String> {
@@ -580,6 +583,8 @@ fn transcribe_embedded(
     })
 }
 
+const UNKNOWN_LANGUAGE: &str = "Whisper does not support this language; pass a code such as `pt`";
+
 fn decoder_params(language: &str) -> Result<FullParams<'static, 'static>, String> {
     let mut params = FullParams::new(SamplingStrategy::BeamSearch {
         beam_size: 5,
@@ -601,9 +606,8 @@ fn decoder_params(language: &str) -> Result<FullParams<'static, 'static>, String
         let id = (!language.contains('\0'))
             .then(|| whisper_rs::get_lang_id(language))
             .flatten()
-            .ok_or_else(|| format!("Whisper does not support language `{language}`"))?;
-        let code = whisper_rs::get_lang_str(id)
-            .ok_or_else(|| format!("Whisper does not support language `{language}`"))?;
+            .ok_or(UNKNOWN_LANGUAGE)?;
+        let code = whisper_rs::get_lang_str(id).ok_or(UNKNOWN_LANGUAGE)?;
         let mut by_language = BY_LANGUAGE.lock().map_err(|e| e.to_string())?;
         params = by_language
             .entry(id)
@@ -663,7 +667,7 @@ async fn transcribe_cli(
         return Err(format!(
             "whisper.cpp exited with {}: {}",
             output.status,
-            clipped_stderr(&output.stderr)
+            crate::refusal::printed(&output.stderr, &[language])
         ));
     }
 
@@ -672,14 +676,6 @@ async fn transcribe_cli(
         .await
         .map_err(|e| format!("read whisper.cpp output {}: {e}", output_path.display()))?;
     parse_output(&body, duration_secs)
-}
-
-fn clipped_stderr(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr)
-        .trim()
-        .chars()
-        .take(STDERR_LIMIT)
-        .collect()
 }
 
 fn parse_output(body: &str, duration_secs: f32) -> Result<Transcript, String> {
