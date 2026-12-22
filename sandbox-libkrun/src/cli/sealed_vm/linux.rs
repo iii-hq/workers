@@ -2,10 +2,7 @@ use super::{BootPlan, InstalledBackend, ReceivedGrants, SealJournal};
 use crate::{
     cli::firmware::libkrunfw_bytes::LIBKRUNFW_BYTES, sealed::boot_plan::Lower, wire::SealBoundary,
 };
-use iii_network::{
-    NetworkConfig, SmoltcpNetwork,
-    seal::{SealPolicy, SealedNetwork},
-};
+use iii_network::{NetworkConfig, SmoltcpNetwork, seal::SealedNetwork};
 use iii_supervisor::{
     env_channel,
     sealed_gate::{HostGate, MountSpec},
@@ -13,7 +10,7 @@ use iii_supervisor::{
 use std::{
     fs::File,
     io,
-    net::{Shutdown, ToSocketAddrs},
+    net::Shutdown,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{net::UnixStream, process::CommandExt},
@@ -506,30 +503,9 @@ async fn boot(
     pairs.push((ARGV_ENV.into(), encode_argv(&work.argv)?));
     let env_frame = env_channel::encode_frame(&pairs)
         .map_err(|_| io::Error::other("invalid sealed workload environment"))?;
-    // A system NSS resolver is blocking and not cancellable. Do not make
-    // runtime shutdown wait on it. This one-shot process owns a single lookup
-    // thread, started before any grants/cgroups/VMM are handed off to a child.
+    // Before any grants/cgroups/VMM are handed off to a child.
     attempting(VmStage::SealedNetwork);
-    let (reply, lookup) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("sealed-resolver".into())
-        .spawn(move || {
-            let destinations: Vec<_> = plan.network.into_iter().map(Into::into).collect();
-            let policy = SealPolicy::compile(&destinations, |name| {
-                if reply.is_closed() {
-                    return Err(io::Error::other("sealed resolution cancelled"));
-                }
-                (name, 0)
-                    .to_socket_addrs()?
-                    .find(|a| a.is_ipv4())
-                    .map(|a| a.ip())
-                    .ok_or_else(|| unsupported("no pinned IPv4 transport for sealed destination"))
-            });
-            let _ = reply.send(policy);
-        })?;
-    let policy = timeout(Duration::from_secs(10), lookup)
-        .await?
-        .map_err(io::Error::other)??;
+    let policy = crate::cli::sealed_names::pin(plan.network).await?;
     let mut stack = SmoltcpNetwork::new_sealed(
         NetworkConfig::default(),
         0,

@@ -730,13 +730,13 @@ fn the_jail_refusal_of_exact_files_is_the_managers_s305() {
     use crate::sandbox_daemon::errors::SandboxErrorCode;
     use crate::sealed::{control, supervisor};
     let failure = |f| supervisor::Error::Control(control::Error::Startup(f));
-    let refused = start_error(failure(control::StartupFailure::ExactFilesNeedVm));
+    let refused = start_error(failure(control::StartupFailure::ExactFilesNeedVm), &[]);
     assert!(
         matches!(&refused, SandboxError::BoundaryUnavailable(r) if r == EXACT_FILES_NEED_VM),
         "{refused}"
     );
     assert_eq!(refused.code(), SandboxErrorCode::S305);
-    let other = start_error(failure(control::StartupFailure::JailUnsupported));
+    let other = start_error(failure(control::StartupFailure::JailUnsupported), &[]);
     assert!(matches!(other, SandboxError::BootFailed(_)), "{other}");
 }
 
@@ -782,9 +782,46 @@ fn a_failed_start_forgets_the_jail_probe() {
         control::StartupFailure::RootStep(control::RootStepReason::Absent),
     ] {
         let before = forgotten();
-        let _ = start_error(supervisor::Error::Control(control::Error::Startup(failure)));
+        let _ = start_error(
+            supervisor::Error::Control(control::Error::Startup(failure)),
+            &[],
+        );
         assert_eq!(forgotten(), before + 1, "{failure:?}");
     }
+}
+
+/// The boot owner sends only the place of the destination: the text has the
+/// host of the request, and the reason.
+#[test]
+fn a_refused_destination_names_its_host_and_reason() {
+    use crate::sandbox_daemon::errors::SandboxErrorCode;
+    use crate::sealed::{control, supervisor};
+    use iii_network::seal::DestinationFault;
+    let network: Vec<crate::wire::SealDestination> = serde_json::from_value(serde_json::json!([
+        { "host": "a.test", "port": 80 }, { "host": "b.test", "port": 443 }
+    ]))
+    .unwrap();
+    let text = |index, fault| {
+        let failure = control::StartupFailure::Destination { index, fault };
+        let e = supervisor::Error::Control(control::Error::Startup(failure));
+        let refused = start_error(e, &network);
+        assert_eq!(refused.code(), SandboxErrorCode::S300);
+        refused.to_string()
+    };
+    for (fault, why) in [
+        (DestinationFault::Temporary, "temporary failure"),
+        (DestinationFault::Resolver, "resolver failed"),
+        (DestinationFault::Timeout, "did not answer in time"),
+        (DestinationFault::Loopback, "loopback address"),
+        (DestinationFault::NotUnicast, "not a unicast address"),
+        (DestinationFault::OnlyIpv6, "only IPv6"),
+    ] {
+        let text = text(1, fault);
+        assert!(text.contains(" b.test: ") && text.contains(why), "{text}");
+        assert!(!text.contains("a.test"), "{text}");
+    }
+    // A place that the request does not have still gives the reason.
+    assert!(text(2, DestinationFault::Loopback).contains("destination 2 refused: its address is"));
 }
 
 /// A group drop that failed at launch is S300 with the preflight's text.
@@ -793,9 +830,10 @@ fn a_failed_group_drop_is_the_preflights_s300() {
     use crate::cli::sealed_jail::groups::{DROP_REMEDY, REMEDY};
     use crate::sandbox_daemon::errors::SandboxErrorCode;
     use crate::sealed::{control, supervisor};
-    let failed = start_error(supervisor::Error::Control(control::Error::Startup(
-        control::StartupFailure::GroupsDrop,
-    )));
+    let failed = start_error(
+        supervisor::Error::Control(control::Error::Startup(control::StartupFailure::GroupsDrop)),
+        &[],
+    );
     assert_eq!(failed.code(), SandboxErrorCode::S300);
     assert!(
         matches!(&failed, SandboxError::BootFailed(m)

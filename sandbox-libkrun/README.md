@@ -141,7 +141,9 @@ Hypervisor.framework, with no jail and no cgroup: without it,
   `EROFS` in a jail. Grant the folder to keep data on the host, or use
   `/workspace` or `/tmp` for data of one run.
 - **Names.** A host name that resolves to a loopback address (`127.0.0.0/8`)
-  is refused at setup.
+  is refused at setup. A host name with no address, such as
+  `metadata.google.internal` outside Google Cloud, stays closed and does not
+  stop the start.
 - **A killed adapter.** A run's write claim
   (`~/.iii/sandbox/workers/.sealed-write-claims-v1/<vm_id>`) normally ends
   with the run. When the adapter dies first (`kill -9`), the claim and the
@@ -304,12 +306,20 @@ process starts.
   until a host process recovers the file; and in a WAL database, which opens
   only with `immutable=1`, no row that is still in the `-wal` file.
 
-The current sealed network supports unicast IPv4 peers. A trusted resolver pins
-one address per declared name at setup; an unsupported or unresolved peer fails
-setup rather than widening access. Guest DNS is answered locally. An unknown name
-gets NXDOMAIN; a DNS lookup alone is not a refused TCP or UDP connection. The
-bounded refusal journal belongs to one network instance and is not persistent
-engine breach state.
+The current sealed network supports unicast IPv4 peers. At setup the host's
+resolver pins one address per declared name:
+
+| The host's resolver says | The start | The name in the run |
+|---|---|---|
+| a unicast IPv4 address | goes on | pinned to the first IPv4 address |
+| no such name, or no address | goes on; one warning in the worker's console log names the host | closed: NXDOMAIN at once, for the life of the run |
+| a temporary or other failure, or no answer in 10 s for all the names | refused (S300); the error names the host and the reason | - |
+| a loopback address, an address that is not unicast, or only IPv6 | refused (S300); the error names the host and the reason | - |
+
+The next start looks up every name again. Guest DNS is answered locally. An
+unknown name gets NXDOMAIN; a DNS lookup alone is not a refused TCP or UDP
+connection. The bounded refusal journal belongs to one network instance and is
+not persistent engine breach state.
 
 ## Configuration
 

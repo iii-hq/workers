@@ -15,7 +15,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_network::seal::{SealEventPage, SealJournal, SealRun};
+use iii_network::seal::{DestinationFault, SealEventPage, SealJournal, SealRun};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout_at};
@@ -278,6 +278,10 @@ pub(crate) enum StartupFailure {
         "sealed network setup failed; check destination reachability and network prerequisites"
     )]
     Network,
+    /// The host has no permitted address for `seal.network[index]`, or its
+    /// resolver failed. The manager adds the host (S300).
+    #[error("sealed destination {index} refused: {fault}")]
+    Destination { index: u16, fault: DestinationFault },
     #[error("sealed release was not acknowledged; check backend and control liveness")]
     ReleaseUnconfirmed,
 }

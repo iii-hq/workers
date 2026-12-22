@@ -27,7 +27,7 @@ fn shared_peer_does_not_share_authority() {
     let mut lookups = Vec::new();
     let policy = SealPolicy::compile(&grants, |name| {
         lookups.push(name.to_owned());
-        Ok(PEER.into())
+        Ok(vec![PEER.into()])
     })
     .unwrap();
     assert_eq!(lookups, ["a.test", "b.test"]);
@@ -35,7 +35,7 @@ fn shared_peer_does_not_share_authority() {
     let b = policy.dns_a("b.test").unwrap();
     assert_ne!(a, b);
     grants.reverse();
-    let reordered = SealPolicy::compile(&grants, |_| Ok(PEER.into())).unwrap();
+    let reordered = SealPolicy::compile(&grants, |_| Ok(vec![PEER.into()])).unwrap();
     assert_eq!(reordered.dns_a("a.test"), Some(a));
     for name in ["x.a.test", "a.test..", "203.0.113.9", "other.test"] {
         assert_eq!(policy.dns_a(name), None);
@@ -111,36 +111,105 @@ fn malformed_or_oversized_grants_never_call_resolver() {
     );
 }
 
+fn refused(index: usize, fault: DestinationFault) -> CompileError {
+    CompileError::Destination { index, fault }
+}
+
+/// A name with an address has a supported one, or the refusal says which
+/// destination and why.
 #[test]
-fn every_name_requires_a_supported_pin() {
-    for pin in ["198.18.0.1", "::1", "0.0.0.0", "255.255.255.255"] {
-        assert!(SealPolicy::compile(&[grant("a", 80)], |_| Ok(pin.parse().unwrap())).is_err());
+fn an_unsupported_or_unknown_pin_refuses_the_destination() {
+    use DestinationFault::*;
+    for (addresses, fault) in [
+        (&["198.18.0.1"][..], NotUnicast),
+        (&["0.0.0.0"], NotUnicast),
+        (&["255.255.255.255"], NotUnicast),
+        (&["::1"], OnlyIpv6),
+        (&["2001:db8::9", "2001:db8::8"], OnlyIpv6),
+        // The first IPv4 address decides, as the order of the resolver.
+        (&["2001:db8::9", "224.0.0.1", "203.0.113.9"], NotUnicast),
+    ] {
+        let result = SealPolicy::compile(&[grant("a", 80)], |_| {
+            Ok(addresses.iter().map(|a| a.parse().unwrap()).collect())
+        });
+        assert_eq!(result.unwrap_err(), refused(0, fault), "{addresses:?}");
     }
-    let result = SealPolicy::compile(&[grant("a", 80), grant("b", 80)], |name| match name {
-        "a" => Ok(PEER.into()),
-        _ => Err(io::ErrorKind::NotFound.into()),
-    });
-    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+    // The first declaration of the name, not its place in the sorted table.
+    let grants = [grant("b", 80), grant("b", 81), grant("a", 80)];
+    for fault in [Temporary, Resolver, Timeout] {
+        let result = SealPolicy::compile(&grants, |name| match name {
+            "a" => Ok(vec![PEER.into()]),
+            _ => Err(fault),
+        });
+        assert_eq!(result.unwrap_err(), refused(0, fault));
+    }
+    // A literal has no lookup, and the same reasons.
+    for (host, fault) in [("224.0.0.1", NotUnicast), ("::1", OnlyIpv6)] {
+        let result = SealPolicy::compile(&[grant("a", 80), grant(host, 80)], |_| unreachable!());
+        assert_eq!(result.unwrap_err(), refused(1, fault), "{host}");
+    }
+}
+
+/// metadata.google.internal has an address only on Google Cloud: a name that
+/// does not exist stays closed, and the policy of the others does not change.
+#[test]
+fn a_name_without_address_stays_closed_and_moves_no_alias() {
+    let grants = [
+        grant("a.test", 80),
+        grant("b.test", 80),
+        grant("c.test", 443),
+    ];
+    let without = |missing: &'static str| {
+        SealPolicy::compile(&grants, |name| {
+            Ok(if name == missing {
+                vec![]
+            } else {
+                vec![PEER.into()]
+            })
+        })
+        .unwrap()
+    };
+    let all = without("");
+    assert_eq!(all.without_address().count(), 0);
+    for missing in ["a.test", "b.test", "c.test"] {
+        let policy = without(missing);
+        assert_eq!(policy.without_address().collect::<Vec<_>>(), [missing]);
+        for SealDestination { host, port } in &grants {
+            let alias = all.dns_a(host).unwrap();
+            let to = (alias, *port).into();
+            if host == missing {
+                assert_eq!(policy.dns_a(host), None, "{missing}");
+                // An address that the guest got from nobody: not the name's.
+                assert_eq!(policy.route(to, GW), Err(alias.to_string()));
+            } else {
+                assert_eq!(policy.dns_a(host), Some(alias), "{missing}");
+                assert_eq!(policy.route(to, GW), Ok((PEER, *port).into()));
+            }
+        }
+    }
+    let none = SealPolicy::compile(&grants, |_| Ok(vec![])).unwrap();
+    assert_eq!(none.without_address().count(), 3);
 }
 
 /// Host loopback holds the engine's operator listener. Only the exact gateway
 /// grant reaches it, never a name, whatever loopback address it resolves to.
 #[test]
 fn a_name_resolving_to_loopback_is_refused() {
+    let loopback = refused(0, DestinationFault::Loopback);
     for pin in ["127.0.0.1", "127.0.0.53", "127.255.255.254"] {
-        let error =
-            SealPolicy::compile(&[grant("engine.test", 49134)], |_| Ok(pin.parse().unwrap()))
-                .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{pin}");
-        assert!(!error.to_string().contains("engine.test"), "{error}");
+        let error = SealPolicy::compile(&[grant("engine.test", 49134)], |_| {
+            Ok(vec![pin.parse().unwrap()])
+        })
+        .unwrap_err();
+        assert_eq!(error, loopback, "{pin}");
     }
     // One loopback name refuses the whole seal, before any later name resolves.
     let mut lookups = Vec::new();
     let result = SealPolicy::compile(&[grant("a.test", 80), grant("b.test", 80)], |name| {
         lookups.push(name.to_owned());
-        Ok(Ipv4Addr::LOCALHOST.into())
+        Ok(vec![Ipv4Addr::LOCALHOST.into()])
     });
-    assert!(result.is_err());
+    assert_eq!(result.unwrap_err(), loopback);
     assert_eq!(lookups, ["a.test"]);
     // The gateway literal still routes to host loopback.
     let policy = SealPolicy::compile(&[grant("100.96.0.1", 49134)], |_| unreachable!()).unwrap();

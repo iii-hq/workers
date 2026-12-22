@@ -30,7 +30,7 @@ use crate::sealed::staging::record::VmmRecord;
 use crate::wire::SealBoundary;
 use iii_network::{
     NetworkConfig, SmoltcpNetwork,
-    seal::{SealJournal, SealPolicy, SealedNetwork},
+    seal::{SealJournal, SealedNetwork},
 };
 use iii_supervisor::{env_channel, sealed_gate::HostGate};
 use nix::fcntl::OFlag;
@@ -38,7 +38,7 @@ use nix::sys::stat::Mode;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::net::{Shutdown, ToSocketAddrs};
+use std::net::Shutdown;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::process::ExitStatus;
@@ -353,29 +353,8 @@ async fn boot(
     pairs.push((ARGV_ENV.into(), encode_argv(&work.argv)?));
     let env_frame = env_channel::encode_frame(&pairs)
         .map_err(|_| io::Error::other("invalid sealed workload environment"))?;
-    // A system resolver lookup blocks and cannot be cancelled: one thread
-    // of its own, as on Linux.
     attempting(VmStage::SealedNetwork);
-    let (reply, lookup) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("sealed-resolver".into())
-        .spawn(move || {
-            let destinations: Vec<_> = plan.network.into_iter().map(Into::into).collect();
-            let policy = SealPolicy::compile(&destinations, |name| {
-                if reply.is_closed() {
-                    return Err(io::Error::other("sealed resolution cancelled"));
-                }
-                (name, 0)
-                    .to_socket_addrs()?
-                    .find(|a| a.is_ipv4())
-                    .map(|a| a.ip())
-                    .ok_or_else(|| unsupported("no pinned IPv4 transport for sealed destination"))
-            });
-            let _ = reply.send(policy);
-        })?;
-    let policy = timeout(Duration::from_secs(10), lookup)
-        .await?
-        .map_err(io::Error::other)??;
+    let policy = crate::cli::sealed_names::pin(plan.network).await?;
     let mut stack = SmoltcpNetwork::new_sealed(
         NetworkConfig::default(),
         0,

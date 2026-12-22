@@ -18,7 +18,7 @@ use crate::{
 };
 use iii_network::{
     SmoltcpNetwork,
-    seal::{SealJournal, SealPolicy, SealedNetwork},
+    seal::{SealJournal, SealedNetwork},
 };
 use iii_supervisor::sealed_gate::{HostGate, MountSpec};
 use nix::fcntl::{OFlag, OpenHow, ResolveFlag, openat2};
@@ -26,7 +26,6 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
-    net::ToSocketAddrs,
     os::{
         fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
@@ -250,16 +249,7 @@ fn run(
         env: w.env.into_iter().collect(),
     }
     .encode()?;
-    let policy = SealPolicy::compile(
-        &plan.network.into_iter().map(Into::into).collect::<Vec<_>>(),
-        |name| {
-            (name, 0)
-                .to_socket_addrs()?
-                .find(|a| a.is_ipv4())
-                .map(|a| a.ip())
-                .ok_or_else(|| unsupported("sealed destination has no supported IPv4 address"))
-        },
-    )?;
+    let policy = runtime.block_on(crate::cli::sealed_names::pin(plan.network))?;
     let mut network = SmoltcpNetwork::new_sealed(
         Default::default(),
         0,
