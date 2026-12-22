@@ -92,6 +92,7 @@ page whose pieces send events says the last one on top, `<prefix>-last`.
 | `report` | `rp-page`, `rp-last`. `name` in the params: `sealed.html`, `stuck.html` (also `open-sealed`, `open-stuck`) |
 | `html` | `hv-links`, `hv-count` with `hv-next`, `hv-scheme`, `hv-missing`, `hv-unset`, `hv-tall` |
 | `words` | `wd-hour`, `wd-texts`, `wd-price`, `wd-large`, `wd-small`, `wd-lines`, `wd-other`, `wd-new`, `wd-gone`, `wd-same`, `wd-fields`, `wd-rtl`, `wd-long` |
+| `patch` | `pt-own`: two hunks with the file's own lines (12 to 19, 1039 to 1043, a removed line its old one, none at a hunk's title), line 10 marked, `pt-last` says the position picked and what it shows; `pt-wrap`; `pt-short`: the second hunk is blank; `pt-counted`: from 98, as before |
 | `rows` | `dg-letters` (41 rows, two marked) with `dg-only-<all, receipt, shipped, password-reset>` and `dg-put-back`, `dg-last`; `dg-few`: the script keeps three at most, a fourth mark goes back |
 | `bars` | `br-call` (opposed, live, a fifth of a second a bar), `br-planned` (to pick), `br-beside`, `br-live`, `br-only-ahead`, `br-no-ahead`, `br-thin` |
 | `hold` | `hd-mic` with `hd-says`, `hd-all` (press and long press too), `hd-only`, `hd-off`, `hd-loading` |

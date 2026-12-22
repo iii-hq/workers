@@ -972,6 +972,7 @@ export const TYPES = {
       highlight: [20, 'json'],
       wrap: [21, 'bool', null, false],
       selectable: [22, 'bool', null, false],
+      numbers: [23, 'json'],
     },
     events: 32, // select
     slots: {},
@@ -1267,7 +1268,7 @@ const ADDED: Readonly<Record<number, string>> = {
   3: 'Checkbox Avatar Timestamp CodeView Stat Chart Gauge Meter Steps Waveform Card.tone List.anchor List.onStartReached',
   4: 'Widget List.fit Stat.chart Chart.curve',
   5: 'Slider TimePicker Sentence DataGrid Countdown Timeline Dial HeatGrid ValueView Diff Treemap Flow Divider.now Divider.zone ListRow.time ListRow.hue ListRow.depth ListRow.expandable ListRow.expanded ListRow.zone ListRow.timeTone Stat.control Stat.footer Chart.tones Chart.selected Chart.stack Chart.live Meter.selected Meter.onSelect',
-  6: 'Video HtmlView Image.file Image.aspect Image.region Image.point Image.zoom Image.onPress Image.onRegion Image.onError RemoteScreen.zoom RemoteScreen.region RemoteScreen.point RemoteScreen.onRegion Scroll.snap Scroll.at Scroll.onSelect Markdown.images Markdown.onOpen ListRow.subtitleTone DataGrid.checked DataGrid.onCheck Diff.role Chart.ahead Waveform.source Button.onHold IconButton.onHold Page.shortcuts Page.onShortcut',
+  6: 'Video HtmlView Image.file Image.aspect Image.region Image.point Image.zoom Image.onPress Image.onRegion Image.onError RemoteScreen.zoom RemoteScreen.region RemoteScreen.point RemoteScreen.onRegion Scroll.snap Scroll.at Scroll.onSelect Markdown.images Markdown.onOpen ListRow.subtitleTone CodeView.numbers DataGrid.checked DataGrid.onCheck Diff.role Chart.ahead Waveform.source Button.onHold IconButton.onHold Page.shortcuts Page.onShortcut',
 }
 
 /** The catalogue version that added a type, or a `Type.prop` / `Type.onEvent` of an older type. */

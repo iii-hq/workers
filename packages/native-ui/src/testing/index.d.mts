@@ -258,7 +258,7 @@ export interface TestHost {
   /**
    * A Segmented's option, or a Lanes' lane (one per page): shown at once,
    * then `select [index]`. A Chart's or a Stat's point, a Steps' step, a
-   * CodeView's line (numbered from startLine), a Waveform's fraction
+   * CodeView's line (from startLine, whatever `numbers` shows), a Waveform's fraction
    * (0..1), a Meter's segment, a Sentence's slot, a DataGrid's key, a
    * Dial's mark, a Treemap's tile or a Flow's node: `select [value]`. A
    * HeatGrid's row and column, a Timeline's track and mark (none: null):
