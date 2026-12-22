@@ -118,6 +118,11 @@ fn slack_answer(r: &Request) -> Response {
             Response::json(json!({ "ok": true, "user": { "name": name.to_lowercase(),
                 "profile": { "display_name": name } } }))
         }
+        "/api/conversations.replies" if args["channel"] == "C0MARKUP" => {
+            Response::json(json!({ "ok": true, "messages": [
+                { "ts": "100.000100", "user": BOB, "text": "<@UANA> and <@UBOB>, look" },
+            ] }))
+        }
         "/api/conversations.replies" => Response::json(json!({ "ok": true, "messages": [
             { "ts": "100.000100", "user": BOB, "text": "root question" },
             { "ts": "100.000200", "user": ANA, "text": "my first answer" },
@@ -817,4 +822,52 @@ async fn status_says_the_persons_name_as_slack_shows_it() {
     let rig = rig(true, &[]).await;
     let status = slack::channel::status(&rig.deps).await;
     assert_eq!(status.person.as_deref(), Some("Ana"));
+}
+
+#[tokio::test]
+async fn the_reported_text_is_plain_not_slack_markup() {
+    let rig = rig(true, &[]).await;
+    let reply = in_thread(
+        event(
+            "message",
+            Some("channel"),
+            "C0GERAL",
+            BOB,
+            "<@UANA> ask <@UEVE> or <@U0ZED|zed>, see <#C0GERAL|random> and <#C0GERAL>",
+            "100.000300",
+        ),
+        "100.000100",
+    );
+    slack::dispatch::process_event(&rig.deps, reply).await;
+    settle().await;
+
+    let message = &rig.received()[0];
+    // The person was still recognised in the raw text.
+    assert_eq!(message["why"], "mention");
+    assert_eq!(
+        message["text"],
+        "@you ask @Eve or @zed, see #random and #general"
+    );
+}
+
+#[tokio::test]
+async fn the_earlier_messages_of_a_thread_are_plain_too() {
+    let rig = rig(true, &[]).await;
+    let reply = in_thread(
+        event(
+            "message",
+            Some("channel"),
+            "C0MARKUP",
+            BOB,
+            "<@UANA|ana> thoughts?",
+            "100.000300",
+        ),
+        "100.000100",
+    );
+    slack::dispatch::process_event(&rig.deps, reply).await;
+    settle().await;
+
+    let message = &rig.received()[0];
+    assert_eq!(message["text"], "@you thoughts?");
+    assert_eq!(message["earlier"][0]["text"], "@you and @Bob, look");
 }
