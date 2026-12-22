@@ -145,10 +145,10 @@ gets the whole conversation, GitHub gets the words of a search, under the login
 of `gh` on this machine, and the diagnosis goes into this worker's store. The
 agent can't pick another server: it has no web, and none of the GitHub functions
 that take the name of a repository, because an address can carry a file out. A
-picture in a reply is an address too, and a browser that draws the reply asks
-for it. With a harness from before a session could be held, an investigation
-gets no code to read, and the first message you type in it brings back every
-function the chat would have.
+picture is an address too, in a reply or in a diagnosis (both are drawn as
+Markdown), and a browser that draws one asks for it. With a harness from before
+a session could be held, an investigation gets no code to read, and the first
+message you type in it brings back every function the chat would have.
 
 **Open in chat** does the same thing without running anything: the session is
 created with the evidence already in the transcript and waits for you to
