@@ -93,8 +93,9 @@ pub fn form(params: &Value) -> Option<Form> {
         let description = property["description"].as_str().unwrap_or_default().trim();
         // omp names a choice's free text `<key>__other` and puts the question
         // in the title, with its short header, when it has one, in the description.
-        let titled =
-            !title.trim().is_empty() && custom.is_some_and(|c| *c == format!("{key}__other"));
+        // A field it found no question for has its own name as the title.
+        let asks = !title.trim().is_empty() && title.trim() != key.as_str();
+        let titled = asks && custom.is_some_and(|c| *c == format!("{key}__other"));
         let header = Some(single_line(
             if titled { description } else { title },
             MAX_HEADER_CHARS,
@@ -426,6 +427,21 @@ mod tests {
             false,
         );
         assert_eq!(outcome(&form, &only_the_other), decline());
+    }
+
+    #[test]
+    fn a_title_that_is_only_the_fields_name_is_not_omps_question() {
+        // omp titles a field that has no label, caption or section title with its name.
+        let mut params = omp_form();
+        params["message"] = json!("Pick the store for sessions");
+        params["requestedSchema"]["properties"]["database"]["title"] = json!("database");
+        let card = request(&params);
+        assert_eq!(card["questions"][0]["header"], "database");
+        assert_eq!(
+            card["questions"][0]["question"],
+            "Pick the store for sessions"
+        );
+        assert!(card["about"].is_null(), "{card}");
     }
 
     #[test]

@@ -167,6 +167,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   question in the title: the card shows the title in full as the question
   and the description, when there is one, as the header. The title was the
   header before, cut at 80 characters, over the question "Fill in the form".
+  A title that is only the field's name is not taken as the question.
   An answer typed for such a question now counts when the question is
   required: it was sent as a decline, which stopped omp's run.
 - A sign-in command that stays open after it signed the agent in, as pi's
