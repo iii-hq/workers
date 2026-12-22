@@ -18,13 +18,10 @@
 
 import type { Host } from '@iii-dev/console-ui'
 
+import { type MermaidBundle, openMermaidFrame } from './mermaid-frame'
+
 export const MERMAID_ASSET_PATH = 'canvas/mermaid.js'
 export const FREEFORM_ASSET_PATH = 'canvas/freeform.js'
-
-/** The named surface of the mermaid vendor bundle (see ../../mermaid-entry.ts). */
-export interface MermaidBundle {
-  mermaid: typeof import('mermaid').default
-}
 
 /** The named surface of the freeform vendor bundle (see ../../freeform-entry.ts). */
 export interface FreeformBundle {
@@ -34,6 +31,7 @@ export interface FreeformBundle {
   convertToExcalidrawElements: typeof import('@excalidraw/excalidraw').convertToExcalidrawElements
   exportToBlob: typeof import('@excalidraw/excalidraw').exportToBlob
   exportToSvg: typeof import('@excalidraw/excalidraw').exportToSvg
+  normalizeLink: typeof import('@excalidraw/excalidraw').normalizeLink
   parseMermaidToExcalidraw: typeof import('@excalidraw/mermaid-to-excalidraw').parseMermaidToExcalidraw
   serializeAsJSON: typeof import('@excalidraw/excalidraw').serializeAsJSON
   excalidrawCss: string
@@ -46,7 +44,7 @@ export interface FreeformBundle {
  * theme pair, curves smoothed. Security stays strict; parse errors are
  * ours to surface, not mermaid's bomb SVG.
  */
-export function mermaidInitConfig(theme: 'light' | 'dark') {
+function mermaidInitConfig(theme: 'light' | 'dark') {
   return {
     startOnLoad: false,
     securityLevel: 'strict',
@@ -69,6 +67,16 @@ export function mermaidInitConfig(theme: 'light' | 'dark') {
     a dark png from a light console must not sample light-theme vars. */
 export const EXPORT_BG = { light: '#ffffff', dark: '#101014' } as const
 
+/** Mermaid in the canvas look. It drops what the last diagram set for itself
+    first: a colour Mermaid can't read in there would stop every later one. */
+export function initMermaid(
+  mermaid: MermaidBundle['mermaid'],
+  theme: 'light' | 'dark',
+): void {
+  mermaid.mermaidAPI.globalReset()
+  mermaid.initialize(mermaidInitConfig(theme))
+}
+
 /**
  * Mermaid takes its theme through one global initialize. Every canvas
  * surface (page pane, chat cards) shares this guard so a theme flip
@@ -81,7 +89,7 @@ export function initMermaidOnce(
   theme: 'light' | 'dark',
 ): void {
   if (initializedMermaidTheme === theme) return
-  mermaid.initialize(mermaidInitConfig(theme))
+  initMermaid(mermaid, theme)
   initializedMermaidTheme = theme
 }
 
@@ -97,10 +105,9 @@ function assetUrl(path: string): string {
 
 let mermaidLoad: Promise<MermaidBundle> | null = null
 
-/** Import the mermaid vendor bundle, once. */
-export function loadMermaid(_host: Host): Promise<MermaidBundle> {
-  mermaidLoad ??= import(/* @vite-ignore */ assetUrl(MERMAID_ASSET_PATH)).then(
-    (mod) => mod as unknown as MermaidBundle,
+/** Open the mermaid vendor bundle in its own document, once. */
+export function loadMermaid(): Promise<MermaidBundle> {
+  mermaidLoad ??= openMermaidFrame(assetUrl(MERMAID_ASSET_PATH)).catch(
     (err) => {
       mermaidLoad = null
       throw err

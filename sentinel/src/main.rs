@@ -45,6 +45,7 @@ const JOIN_SWEEP_INTERVAL: Duration = Duration::from_millis(500);
 const JOIN_SWEEP_BATCH: usize = 100;
 /// How often groups due for triage are looked at.
 const TRIAGE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Ingest jobs in flight. Four traces at a time keeps up with a burst
 /// without turning it into database contention.
 const INGEST_CONCURRENCY: u32 = 4;
@@ -218,7 +219,8 @@ async fn claim_dependencies(
     observers: Observers,
     deps: Arc<functions::Deps<IiiRegistry>>,
 ) {
-    dependencies::claim(store, queue, counters).await;
+    dependencies::claim(store.clone(), queue, counters.clone()).await;
+    tokio::spawn(sentinel::rescan::keep(store, config.clone(), counters));
 
     let mut interval = tokio::time::interval(RECOVERY_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -277,7 +279,8 @@ async fn sweep_triage(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        if !counters.is_ready() {
+        // Until then a group may still hold a secret, and a judge reads it.
+        if !counters.is_ready() || !counters.may_jobs_go() {
             continue;
         }
         let snapshot = config.read().await.clone();
