@@ -104,8 +104,10 @@ The main recovery codes are `router/provider_unavailable`,
 A provider can add `error_details` to its error terminal's assistant message:
 `{usage_limit, window?, resets_at_ms?}`, with `window` `five_hour` or `week`
 and `resets_at_ms` in milliseconds since the epoch. `usage_limit: true` means
-the account's usage limit is reached (today `provider-claude-code` sets it from
-Anthropic's `anthropic-ratelimit-unified-*` headers). The kind stays
+the account's usage limit is reached (`provider-claude-code` and
+`provider-anthropic` set it from Anthropic's `anthropic-ratelimit-unified-*`
+headers, `provider-openai` from a 429 whose error type is `usage_limit_reached`,
+`provider-antigravity` from Antigravity's quota). The kind stays
 `rate_limited` and the code `router/provider_rate_limited`, but the router does
 not retry it, the `error` object says `retryable: false`, and it carries the
 same `error_details`. The field is omitted when absent, and readers that do not

@@ -42,10 +42,18 @@ and costs nothing).
   channel write (caller gone / `router::abort`) drops the SSE receiver and
   aborts the in-flight HTTP request.
 - **Errors:** 401/403 → `auth_expired`, 429 → `rate_limited` (except
-  `insufficient_quota`, a billing wall → `permanent`),
+  `insufficient_quota`, a billing wall → `permanent`; `usage_limit_reached`
+  stays `rate_limited` but is not retried, see below),
   `context_length_exceeded` → `context_overflow`, 5xx/network → `transient`,
   other 4xx → `permanent`. No transport retries here — the router owns
   retry policy.
+- **Usage limits:** a ChatGPT subscription's used-up plan arrives as a 429
+  whose error `type` is `usage_limit_reached`, with `resets_at` or
+  `resets_in_seconds`; this provider sees it when `api_url` points at a
+  gateway that forwards a subscription account's answer. It stays
+  `rate_limited` but carries `error_details {usage_limit, resets_at_ms?}`,
+  so the router does not retry it (see llm-router's README). Other 429s are
+  read as listed under Errors.
 - **Structured output:** native. A `response_format` with a schema maps to
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated

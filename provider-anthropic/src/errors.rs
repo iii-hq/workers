@@ -4,6 +4,9 @@ use iii_sdk::errors::Error;
 use llm_router::types::events::ErrorKind;
 use serde_json::Value;
 
+/// The message of a usage-limit error frame (see `limits`).
+pub const USAGE_LIMIT_REACHED: &str = "This Anthropic account has reached its usage limit.";
+
 /// Map an Anthropic HTTP status + error body to the shared taxonomy.
 /// `None` status = the request never got a response (connect/read failure).
 pub fn classify(status: Option<u16>, message: &str) -> ErrorKind {
