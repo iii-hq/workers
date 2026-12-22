@@ -24,7 +24,7 @@ import {
   workViewState,
 } from './model'
 import { FEDERATION_EVENTS, LIVE_EVENTS } from './api'
-import type { ActivitySummary, AttentionItem, Preview, ProjectRow } from './types'
+import type { ActivitySummary, AttentionItem, Preview, PreviewItem, ProjectRow } from './types'
 
 function activity(id: string, over: Partial<ActivitySummary> = {}): ActivitySummary {
   return {
@@ -327,6 +327,13 @@ describe('the stop preview', () => {
     const two = previewView(preview({ kept_shared: [{ activity_id: 'k', name: 'K' }, { activity_id: 'l', name: 'L' }] }))
     expect(nothingToDoText('stop', two).detail).toMatch(/^2 items are kept because other work uses them\./)
     expect(nothingToDoText('stop', previewView(preview())).headline).toBe('Nothing to stop')
+  })
+  it('names what goes on, and why, when nothing here can be stopped (D-98)', () => {
+    const left = (...skipped: PreviewItem[]) => nothingToDoText('stop', previewView(preview({ skipped })))
+    expect(left({ activity_id: 'b', name: 'shop-api', why: 'provider_unavailable' })).toEqual({ headline: 'shop-api goes on', detail: "Its worker isn't connected. Try again when it is back." })
+    expect(left({ activity_id: 'b', name: 'build', why: 'no_capability' })).toEqual({ headline: 'build goes on', detail: "Can't be stopped from here." })
+    expect(left({ activity_id: 'b', name: 'B', why: 'observed' }, { activity_id: 'c', name: 'C', why: 'no_capability' }).headline).toBe('Nothing here can be stopped')
+    expect(left({ activity_id: 'b', name: 'B', why: 'terminal' }).headline).toBe('Nothing to stop')
   })
 })
 

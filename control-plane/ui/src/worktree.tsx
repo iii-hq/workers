@@ -8,7 +8,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Folder, Hash, Link, ListOrdered, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
+import { Ban, Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Folder, Hash, Link, ListOrdered, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
 import { Button, DropdownMenuItem, IconButton } from './held'
@@ -159,7 +159,7 @@ function descendants(node: TreeNode): { count: number; waits: boolean } {
   return { count, waits }
 }
 
-const MARK_ICON = { stop: CircleStop, keep: Link, aff: Unplug } as const
+const MARK_ICON = { stop: CircleStop, keep: Link, left: Ban, aff: Unplug } as const
 
 function rowStatus(a: ActivitySummary, rk: RowKind, ctx: TreeCtx) {
   return statusOf(a, rk, {

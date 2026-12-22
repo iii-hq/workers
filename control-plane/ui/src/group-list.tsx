@@ -1,9 +1,32 @@
-import { type ReactNode, useState } from 'react'
-import type { Group } from './confirm'
+import { Fragment, type ReactNode, useState } from 'react'
+import type { Group, Under } from './confirm'
 import { Button } from './held'
 import { KIND_ICON } from './kinds'
 
 const SHOWN = 6
+
+/** "used by loja-api and Tests", each with the icon of what it is. */
+function UnderLine({ text, who, more }: Under) {
+  return (
+    <span className="cp-grp-u">
+      {text}
+      {who.map((w, n) => {
+        const Icon = KIND_ICON[w.kind]
+        return (
+          <Fragment key={w.id}>
+            {n > 0 && (more > 0 ? ', ' : ' and ')}
+            <span className="cp-grp-who">
+              {' '}
+              <Icon size={16} aria-hidden="true" />
+              {w.name}
+            </span>
+          </Fragment>
+        )
+      })}
+      {more > 0 && ` and ${more} more`}
+    </span>
+  )
+}
 
 /** What an action does to a group of things, by name. `whole`: all of them at once, in a list that scrolls. */
 export function GroupList({ effect, n, word, port, items, whole = false, children }: Omit<Group, 'key'> & { whole?: boolean; children?: ReactNode }) {
@@ -25,7 +48,10 @@ export function GroupList({ effect, n, word, port, items, whole = false, childre
               <span className="cp-grp-i" aria-hidden="true">
                 <Icon size={16} />
               </span>
-              <b className="cp-ui-trunc">{i.name}</b>
+              <span className="cp-grp-w">
+                <b className="cp-ui-trunc">{i.name}</b>
+                {i.under && <UnderLine {...i.under} />}
+              </span>
               <span className={`cp-ui-faint ${i.port != null ? 'cp-ui-mono' : ''}`}>{i.port != null ? `:${i.port}` : i.note}</span>
             </li>
           )

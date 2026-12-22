@@ -436,9 +436,35 @@ export interface PreviewView {
   counts: { stop: number; keep: number; aff: number; skip: number }
   classes: Map<string, BlastClass>
   memoryBytes: number | null
+  /** What it can't reach and goes on as it is. */
+  left: PreviewItem[]
   hasShared: boolean
   needsApproval: boolean
   nothingToDo: boolean
+}
+
+/** A ticket and a conversation hold work and never run. */
+const NOT_WORK = new Set(['ticket', 'message.thread'])
+
+/** What goes on because an action can't be done there: not what had already ended, nor what never ran. */
+export const leftOf = (preview: Pick<Preview, 'skipped'>): PreviewItem[] => preview.skipped.filter((i) => i.why !== 'terminal' && !NOT_WORK.has(i.kind ?? ''))
+
+const DONE_TO: Record<string, string> = { stop: 'stopped', close: 'closed', pause: 'paused', resume: 'resumed', restart: 'restarted' }
+
+/** Why something is left as it is, in words. A code is never shown. */
+export function whyWords(code: string | null | undefined, action: string): string {
+  switch (code) {
+    case 'observed':
+      return 'iii only watches it'
+    case 'provider_unavailable':
+      return "its worker isn't connected"
+    case 'not_adoptable':
+      return 'its worker left'
+    case 'not_observed':
+      return 'already managed'
+    default:
+      return `can't be ${DONE_TO[action] ?? 'changed'} from here`
+  }
 }
 
 export function previewView(preview: Preview): PreviewView {
@@ -459,15 +485,22 @@ export function previewView(preview: Preview): PreviewView {
     },
     classes,
     memoryBytes: preview.memory_in_use_bytes,
+    left: leftOf(preview),
     hasShared: preview.kept_shared.length > 0,
     needsApproval: preview.requires_approval,
     nothingToDo: preview.will_apply.length === 0,
   }
 }
 
-/** What the stop preview says when nothing will apply: shared work kept back is not "nothing". */
+/** What the stop preview says when nothing will apply: shared work kept back is not "nothing", nor is what can't be stopped. */
 export function nothingToDoText(action: string, view: PreviewView): { headline: string; detail: string } {
   const kept = view.counts.keep
+  const [one, ...more] = view.left
+  if (kept === 0 && one) {
+    if (more.length > 0) return { headline: `Nothing here can be ${DONE_TO[action] ?? 'changed'}`, detail: 'It all goes on as it is.' }
+    const why = whyWords(one.why, action)
+    return { headline: `${one.name || one.label || 'It'} goes on`, detail: `${why.charAt(0).toUpperCase()}${why.slice(1)}.${one.why === 'provider_unavailable' ? ' Try again when it is back.' : ''}` }
+  }
   if (kept === 0) return { headline: `Nothing to ${action}`, detail: 'Everything in this selection is finished or not managed by iii.' }
   const [n, them] = kept === 1 ? ['1 item is', 'it'] : [`${kept} items are`, 'them']
   return {

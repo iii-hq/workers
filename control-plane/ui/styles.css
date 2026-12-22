@@ -680,13 +680,13 @@
 [data-iii-ui='control-plane'] .cp-wk-row.is-faded { opacity: 0.62; }
 [data-iii-ui='control-plane'] .cp-wk-row.is-mark-stop { background: var(--color-alert-muted); }
 [data-iii-ui='control-plane'] .cp-wk-row.is-mark-aff { background: var(--color-warn-muted); }
-[data-iii-ui='control-plane'] .cp-wk-row.is-mark-keep { background: var(--color-surface-selected); }
+[data-iii-ui='control-plane'] .cp-wk-row.is-mark-keep, [data-iii-ui='control-plane'] .cp-wk-row.is-mark-left { background: var(--color-surface-selected); }
 [data-iii-ui='control-plane'] .cp-wk-row.is-mark-check, [data-iii-ui='control-plane'] .cp-wk-row.is-mark-look { background: repeating-linear-gradient(115deg, var(--color-surface) 0 8px, transparent 8px 16px); }
 [data-iii-ui='control-plane'] .cp-wk-line { grid-column: 1 / -1; min-width: 0; padding: 2px 0; }
 [data-iii-ui='control-plane'] .cp-wk-tag { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 8px 0 6px; border-radius: var(--radius-sm); font-size: 12px; font-weight: var(--font-weight-medium); white-space: nowrap; }
 [data-iii-ui='control-plane'] .cp-wk-tag.is-stop { background: var(--color-alert-muted); color: var(--color-alert-strong); box-shadow: inset 0 0 0 1px var(--color-alert); }
 [data-iii-ui='control-plane'] .cp-wk-tag.is-aff { background: color-mix(in oklab, var(--color-warn) 18%, transparent); color: var(--color-warn-strong); }
-[data-iii-ui='control-plane'] .cp-wk-tag.is-keep { background: var(--color-panel-raised); color: var(--color-ink); box-shadow: inset 0 0 0 1px var(--color-edge); }
+[data-iii-ui='control-plane'] .cp-wk-tag.is-keep, [data-iii-ui='control-plane'] .cp-wk-tag.is-left { background: var(--color-panel-raised); color: var(--color-ink); box-shadow: inset 0 0 0 1px var(--color-edge); }
 [data-iii-ui='control-plane'] .cp-wk-name { display: flex; align-items: stretch; min-width: 0; width: 100%; gap: 0; }
 [data-iii-ui='control-plane'] .cp-wk-name > * { align-self: center; }
 [data-iii-ui='control-plane'] .cp-wk-name > .cp-wk-guides { align-self: stretch; }
@@ -823,6 +823,7 @@
 
 /* ---- the page: detail beside the tree, ask bar at the foot ---- */
 [data-iii-ui='control-plane'] .cp-ui-split { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 16px; align-items: start; }
+[data-iii-ui='control-plane'] .cp-ui-split > aside { position: sticky; top: 0; }
 
 /* ---- received messages (design/mensagens.md §1) ---- */
 [data-iii-ui='control-plane'] .cp-ms-av { position: relative; display: inline-flex; flex: none; font-weight: var(--font-weight-semibold); line-height: 1; }
@@ -1141,7 +1142,12 @@
 [data-iii-ui='control-plane'] .cp-grp ul { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 [data-iii-ui='control-plane'] .cp-grp.is-whole ul { max-height: 320px; overflow: auto; }
 [data-iii-ui='control-plane'] .cp-grp li { display: flex; align-items: center; gap: 10px; min-height: 38px; min-width: 0; font-size: 13px; }
-[data-iii-ui='control-plane'] .cp-grp li b { flex: 1; min-width: 0; font-weight: var(--font-weight-semibold); }
+[data-iii-ui='control-plane'] .cp-grp li b { min-width: 0; font-weight: var(--font-weight-semibold); }
+[data-iii-ui='control-plane'] .cp-grp-w { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+[data-iii-ui='control-plane'] .cp-grp li:has(.cp-grp-u) { align-items: flex-start; padding-block: 5px; }
+[data-iii-ui='control-plane'] .cp-grp-u { font-size: 12px; line-height: 18px; color: var(--color-ink-faint); overflow-wrap: anywhere; }
+[data-iii-ui='control-plane'] .cp-grp-who { color: var(--color-ink); }
+[data-iii-ui='control-plane'] .cp-grp-who svg { display: inline-block; margin-right: 3px; vertical-align: -3px; color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-grp-i { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--radius-md); background: var(--color-surface); }
 [data-iii-ui='control-plane'] .cp-grp.is-stop .cp-grp-i { background: var(--color-alert-muted); color: var(--color-alert); }
 [data-iii-ui='control-plane'] .cp-grp.is-aff .cp-grp-i { background: var(--color-warn-muted); color: var(--color-warn); }

@@ -4,9 +4,9 @@
  * preview, which is the only one that can run.
  */
 
-import { nameIn, rowKindIn, type RowKind } from './model-work'
+import { nameIn, rowKindIn, rowKindOf, type RowKind } from './model-work'
 import { isOutside } from './model-outside'
-import { managedByIii, type PreviewState } from './model'
+import { leftOf, managedByIii, type PreviewState, whyWords } from './model'
 import type { ActivitySummary, Preview, PreviewItem, PreviewRequest } from './types'
 
 const TERMINAL = new Set(['completed', 'stopped', 'failed'])
@@ -54,14 +54,17 @@ export function placeFor(request: PreviewRequest, state: PreviewState, found: Fo
   if (!stopsWork(request.action)) return 'line'
   if (found.stop.length + found.checking.length > 1 || found.checking.length > 0) return 'panel'
   const preview = 'preview' in state ? state.preview : null
-  return !preview || (preview.will_apply.length <= 1 && preview.impacted.length === 0 && preview.kept_shared.length === 0) ? 'line' : 'panel'
+  if (!preview) return 'line'
+  // Alone in the line is only what was asked for: what ends with it, or goes on without it, is named in the panel.
+  const alone = leftOf(preview).every((i) => i.activity_id === request.target.activity_id)
+  return preview.will_apply.length <= 1 && preview.impacted.length === 0 && preview.kept_shared.length === 0 && !preview.stops_with?.length && alone ? 'line' : 'panel'
 }
 
 // --- the marks on the tree ---------------------------------------------------------------------------
 
 export interface Mark {
-  /** `check`: something uses it. `look`: it uses something being checked, and keeps its own status. */
-  effect: 'stop' | 'keep' | 'aff' | 'check' | 'look'
+  /** `left`: the action can't reach it. `check`: something uses it. `look`: it uses something being checked, and keeps its own status. */
+  effect: 'stop' | 'keep' | 'left' | 'aff' | 'check' | 'look'
   text: string | null
 }
 
@@ -86,13 +89,53 @@ export function marksFor(request: PreviewRequest, state: PreviewState, found: Fo
       const port = portLost(i.activity_id, state.preview, byId)
       marks.set(i.activity_id, { effect: 'aff', text: port != null ? `Loses :${port}` : 'Loses what it uses' })
     }
+    if (stopsWork(request.action)) for (const i of leftOf(state.preview)) marks.set(i.activity_id, { effect: 'left', text: `Won't ${request.action}` })
+    for (const { a } of underKept(state.preview, byId)) marks.set(a.id, { effect: 'keep', text: 'Kept' })
     for (const i of state.preview.kept_shared) marks.set(i.activity_id, { effect: 'keep', text: 'Kept · shared' })
-    for (const i of state.preview.will_apply) marks.set(i.activity_id, { effect: 'stop', text: will })
+    for (const i of [...(state.preview.stops_with ?? []), ...state.preview.will_apply]) marks.set(i.activity_id, { effect: 'stop', text: will })
   }
   return marks.size > 0 ? marks : null
 }
 
 // --- the panel ------------------------------------------------------------------------------------------
+
+/** What is under something that is kept: the control plane leaves it alone too, and doesn't list it. */
+function underKept(preview: Preview, byId: ReadonlyMap<string, ActivitySummary>): { a: ActivitySummary; of: PreviewItem }[] {
+  const kept = new Map(preview.kept_shared.map((i) => [i.activity_id, i]))
+  if (kept.size === 0) return []
+  const listed = new Set([...preview.will_apply, ...(preview.stops_with ?? []), ...preview.kept_shared, ...preview.skipped, ...preview.impacted].map((i) => i.activity_id))
+  return [...byId.values()].flatMap((a) => {
+    if (listed.has(a.id) || TERMINAL.has(a.observed_state)) return []
+    const seen = new Set([a.id])
+    for (let up = a.parent_id; up && !seen.has(up); up = byId.get(up)?.parent_id ?? null) {
+      const of = kept.get(up)
+      if (of) return [{ a, of }]
+      seen.add(up)
+    }
+    return []
+  })
+}
+
+/** What the second line of an item says: a few words, and the work they are about, each with its icon. */
+export interface Under {
+  text: string
+  who: { id: string; name: string; kind: RowKind }[]
+  /** How many more of them there are. */
+  more: number
+}
+
+const WHO_SHOWN = 2
+
+/** "used by loja-api and Tests", "used by loja-api, Tests and 3 more". */
+export function underWords({ text, who, more }: Under): string {
+  const names = who.map((w) => w.name)
+  return [text, more > 0 ? `${names.join(', ')} and ${more} more` : names.join(' and ')].filter(Boolean).join(' ')
+}
+
+/** "A", "A and B", "A and 2 more": the names a line has room for. */
+export function someOf(names: readonly string[]): string {
+  return names.length > 2 ? `${names[0]} and ${names.length - 1} more` : names.join(' and ')
+}
 
 export interface Group {
   key: string
@@ -101,16 +144,27 @@ export interface Group {
   word: string
   /** The port a group loses, drawn as a port. */
   port: number | null
-  items: { id: string; name: string; kind: RowKind; note: string | null; port: number | null }[]
+  items: { id: string; name: string; kind: RowKind; note: string | null; port: number | null; under?: Under | null }[]
 }
 
 /** The groups of the panel, only those that are not empty, each name once. */
 export function groupsFor(preview: Preview, action: string, byId: ReadonlyMap<string, ActivitySummary>, projectName: (id: string | null) => string | null): Group[] {
   const seen = new Set<string>()
   const once = (items: readonly PreviewItem[]) => items.filter((i) => !seen.has(i.activity_id) && seen.add(i.activity_id))
-  const item = (i: PreviewItem, note: string | null, port: number | null = null) => {
+  const item = (i: PreviewItem, note: string | null, port: number | null = null, under: Under | null = null) => {
     const a = byId.get(i.activity_id)
-    return { id: i.activity_id, name: a ? nameIn(a, byId) : i.name || i.label || 'Activity', kind: a ? rowKindIn(a, byId) : ('other' as RowKind), note, port }
+    // What left the tree is still drawn as what it was.
+    return { id: i.activity_id, name: a ? nameIn(a, byId) : i.name || i.label || 'Activity', kind: a ? rowKindIn(a, byId) : rowKindOf({ kind: i.kind ?? '' } as ActivitySummary, null), note, port, under }
+  }
+  const words = (text: string): Under => ({ text, who: [], more: 0 })
+  const known = (id: string | undefined, name: string | undefined, kind = '') => {
+    const { name: called, kind: rk } = item({ activity_id: id ?? '', name: name ?? '', kind }, null)
+    return { id: id ?? '', name: called, kind: rk }
+  }
+  const users = (i: PreviewItem): Under | null => {
+    const { used_by: ids = [], used_by_names: names = [] } = i
+    const who = ids.flatMap((id, n) => (byId.has(id) ? [known(id, undefined)] : names.length === ids.length ? [known(id, names[n])] : []))
+    return who.length > 0 ? { text: 'used by', who: who.slice(0, WHO_SHOWN), more: ids.length - Math.min(who.length, WHO_SHOWN) } : null
   }
   const stopping = (i: PreviewItem) => {
     const row = item(i, null, byId.get(i.activity_id)?.ports?.[0] ?? null)
@@ -123,13 +177,19 @@ export function groupsFor(preview: Preview, action: string, byId: ReadonlyMap<st
     const port = portLost(i.activity_id, preview, byId)
     lost.set(port, [...(lost.get(port) ?? []), i])
   }
-  const kept = once(preview.kept_shared)
-  const skipped = once(preview.skipped.filter((i) => i.why !== 'terminal'))
+  const too = once(preview.stops_with ?? [])
+  const kept = once(preview.kept_shared).map((i) => {
+    const under = users(i)
+    return item(i, under ? null : project(i), null, under)
+  })
+  for (const { a, of } of underKept(preview, byId)) kept.push(item({ activity_id: a.id, name: a.name }, null, null, { text: 'with', who: [known(of.activity_id, of.name, of.kind)], more: 0 }))
+  const skipped = once(leftOf(preview))
   const groups: Group[] = [
     { key: 'stop', effect: 'stop', n: stops.length, word: `will ${action}`, port: null, items: stops.map(stopping) },
+    { key: 'too', effect: 'stop', n: too.length, word: too.length === 1 ? 'stops too' : 'stop too', port: null, items: too.map((i) => item(i, null, null, { text: 'with', who: [known(i.with, i.with_name)], more: 0 })) },
     ...[...lost].map(([port, items]): Group => ({ key: `lost:${port}`, effect: 'aff', n: items.length, word: port != null ? (items.length === 1 ? 'loses' : 'lose') : `${items.length === 1 ? 'loses' : 'lose'} what ${items.length === 1 ? 'it uses' : 'they use'}`, port, items: items.map((i) => item(i, project(i))) })),
-    { key: 'keep', effect: 'keep', n: kept.length, word: 'kept, other work uses it', port: null, items: kept.map((i) => item(i, project(i))) },
-    { key: 'skip', effect: 'skip', n: skipped.length, word: 'skipped', port: null, items: skipped.map((i) => item(i, SKIPPED[i.why ?? ''] ?? null)) },
+    { key: 'keep', effect: 'keep', n: kept.length, word: kept.every((i) => i.under) ? 'kept' : 'kept, other work uses it', port: null, items: kept },
+    { key: 'skip', effect: stopsWork(action) ? 'keep' : 'skip', n: skipped.length, word: stopsWork(action) ? `won't ${action}` : 'skipped', port: null, items: skipped.map((i) => item(i, null, null, words(whyWords(i.why, action)))) },
   ]
   return groups.filter((g) => g.n > 0)
 }
@@ -137,13 +197,6 @@ export function groupsFor(preview: Preview, action: string, byId: ReadonlyMap<st
 /** The Stop of a saved schedule deletes it (the machine says `deleted`; an older one does not). */
 export function deletesItem(item: Pick<PreviewItem, 'effect'>, action: string, kind: RowKind): boolean {
   return item.effect != null ? item.effect === 'deleted' : action === 'stop' && kind === 'schedule'
-}
-
-const SKIPPED: Record<string, string> = {
-  observed: 'only watched',
-  no_capability: "can't do this",
-  not_adoptable: 'its worker left',
-  not_observed: 'already managed',
 }
 
 /** The bar: one block per thing, or by weight past `max` of them. */

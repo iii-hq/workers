@@ -323,6 +323,11 @@ export interface PreviewItem {
   kind?: string
   project_id?: string | null
   used_by?: string[]
+  /** Who `used_by` is, in the same order when every name may be seen. */
+  used_by_names?: string[]
+  /** In `stops_with`: what it ends with, by id and by name. */
+  with?: string
+  with_name?: string
   /** What the action does to it beyond the verb: `deleted` on the Stop of a saved schedule. */
   effect?: string | null
   why?: string
@@ -334,8 +339,10 @@ export interface Preview {
   expires_at: number
   action: string
   target: Record<string, unknown>
-  counts: { will_apply: number; kept_shared: number; impacted: number; skipped: number }
+  counts: { will_apply: number; stops_with?: number; kept_shared: number; impacted: number; skipped: number }
   will_apply: PreviewItem[]
+  /** What has no stop of its own and ends with something of `will_apply`, as the step of a workflow. An older control plane has it in `skipped`. */
+  stops_with?: PreviewItem[]
   kept_shared: PreviewItem[]
   impacted: PreviewItem[]
   skipped: PreviewItem[]

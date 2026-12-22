@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deletesItem, doneWords, extentOf, foundFor, groupsFor, lineNote, lineTitle, marksFor, placeFor } from './confirm'
+import { deletesItem, doneWords, extentOf, foundFor, groupsFor, lineNote, lineTitle, marksFor, placeFor, someOf, underWords } from './confirm'
 import type { ActivitySummary, Preview, PreviewItem, PreviewRequest } from './types'
 
 const act = (over: Partial<ActivitySummary> & { id: string }): ActivitySummary =>
@@ -90,14 +90,73 @@ describe('the panel', () => {
   it('lists each thing once, in the groups that are not empty', () => {
     const p = preview({ will_apply: items('Fix the release step', 'Dev server'), impacted: items('New checkout'), skipped: [{ activity_id: 'ended', name: 'ended', why: 'terminal' }, { activity_id: 'seen', name: 'seen', why: 'observed' }, { activity_id: 'Dev server', name: 'Dev server', why: 'observed' }] })
     const groups = groupsFor(p, 'stop', byId, project)
-    expect(groups.map((g) => [g.n, g.word, g.port])).toEqual([[2, 'will stop', null], [1, 'loses', 3000], [1, 'skipped', null]])
+    expect(groups.map((g) => [g.n, g.word, g.port])).toEqual([[2, 'will stop', null], [1, 'loses', 3000], [1, "won't stop", null]])
     expect(groups[0]?.items[1]).toMatchObject({ name: 'Dev server', kind: 'devserver', port: 3000 })
     expect(groups[1]?.items[0]).toMatchObject({ name: 'New checkout', note: 'Project Y' })
-    expect(groups[2]?.items).toMatchObject([{ name: 'seen', note: 'only watched' }])
+    expect(groups[2]?.items).toMatchObject([{ name: 'seen', under: { text: 'iii only watches it' } }])
   })
   it('draws a block for each thing, and weights when there are many', () => {
     expect(extentOf([{ effect: 'stop', n: 2 }, { effect: 'aff', n: 1 }, { effect: 'skip', n: 9 }])).toEqual([{ effect: 'stop', weight: 1 }, { effect: 'stop', weight: 1 }, { effect: 'aff', weight: 1 }])
     expect(extentOf([{ effect: 'stop', n: 40 }, { effect: 'aff', n: 2 }])).toEqual([{ effect: 'stop', weight: 40 }, { effect: 'aff', weight: 2 }])
+  })
+})
+
+describe('a stop that names what goes with it and what stays (D-98)', () => {
+  const tree = [
+    act({ id: 'wf', name: 'Build the shop site', kind: 'workflow.run' }),
+    act({ id: 'step', name: 'build', kind: 'workflow.node', parent_id: 'wf', capabilities: [] }),
+    act({ id: 'srv', name: 'Dev server', kind: 'shell.job', parent_id: 'wf', used_by_count: 2 }),
+    act({ id: 'watch', name: 'Watch the files', kind: 'shell.job', parent_id: 'srv' }),
+    act({ id: 'mute', name: 'Sync the images', kind: 'shell.job', parent_id: 'wf', capabilities: [] }),
+    act({ id: 'api', name: 'Shop API', project_id: 'y' }),
+  ]
+  const all = new Map(tree.map((a) => [a.id, a]))
+  const plan = preview({
+    will_apply: [{ activity_id: 'wf', name: 'Build the shop site', kind: 'workflow.run' }],
+    stops_with: [{ activity_id: 'step', name: 'build', kind: 'workflow.node', with: 'wf', with_name: 'Build the shop site' }],
+    kept_shared: [{ activity_id: 'srv', name: 'Dev server', kind: 'shell.job', used_by: ['api', 'tests'], used_by_names: ['Shop API', 'Integration tests'] }],
+    skipped: [{ activity_id: 'mute', name: 'Sync the images', kind: 'shell.job', why: 'no_capability' }, { activity_id: 'gone', name: 'shop-api', kind: 'browser.session', why: 'provider_unavailable' }, { activity_id: 'kan', name: 'KAN-1', kind: 'ticket', why: 'no_capability' }],
+  })
+  const lines = (p: Preview, known = all) => groupsFor(p, 'stop', known, project).map((g) => [`${g.n} ${g.word}`, ...g.items.map((i) => [i.name, i.under ? underWords(i.under) : i.note].filter(Boolean).join(': '))])
+
+  it('says by name what stops with it, what is kept and for whom, and what no one can stop from here', () => {
+    expect(lines(plan)).toEqual([
+      ['1 will stop', 'Build the shop site'],
+      ['1 stops too', 'build: with Build the shop site'],
+      ['2 kept', 'Dev server: used by Shop API and Integration tests', 'Watch the files: with Dev server'],
+      ['2 won\'t stop', "Sync the images: can't be stopped from here", "shop-api: its worker isn't connected"],
+    ])
+  })
+  it('draws each one as what it is, also what the tree does not have', () => {
+    const groups = groupsFor(plan, 'stop', new Map(), project)
+    expect(groups.flatMap((g) => g.items.map((i) => i.kind))).toEqual(['workflow', 'step', 'shell', 'shell', 'browser'])
+    expect(groupsFor(plan, 'stop', all, project).find((g) => g.key === 'keep')?.items[0]?.under?.who.map((w) => w.kind)).toEqual(['agent', 'other'])
+  })
+  it('counts who uses it past two, and those whose name is not said', () => {
+    const kept = (used_by: string[], used_by_names?: string[]) => lines(preview({ kept_shared: [{ activity_id: 'srv', name: 'Dev server', used_by, used_by_names }] }))[0]?.[1]
+    expect(kept(['a', 'b', 'c', 'd'], ['A', 'B', 'C', 'D'])).toBe('Dev server: used by A, B and 2 more')
+    expect(kept(['api', 'hidden'], ['Shop API'])).toBe('Dev server: used by Shop API and 1 more')
+    // An older control plane sends the ids alone, and one older still not even them.
+    expect(kept(['api'])).toBe('Dev server: used by Shop API')
+    expect(lines(preview({ kept_shared: items('srv') }))[0]).toEqual(['2 kept, other work uses it', 'Dev server: Project X', 'Watch the files: with Dev server'])
+  })
+  it('marks each one in the tree with what happens to it', () => {
+    const marks = marksFor(stop('wf'), { phase: 'ready', changed: null, preview: plan }, { stop: [], checking: [] }, all)
+    expect(Object.fromEntries([...(marks ?? [])].map(([id, m]) => [id, m.text]))).toEqual({ wf: 'Will stop', step: 'Will stop', srv: 'Kept · shared', watch: 'Kept', mute: "Won't stop", gone: "Won't stop" })
+  })
+  it('opens the panel when something stops with it, or goes on without it', () => {
+    const at = (p: Partial<Preview>) => placeFor(stop('wf'), { phase: 'ready', changed: null, preview: preview({ will_apply: items('wf'), ...p }) }, { stop: tree.slice(0, 1), checking: [] })
+    expect(at({})).toBe('line')
+    expect(at({ stops_with: plan.stops_with })).toBe('panel')
+    expect(at({ skipped: plan.skipped.slice(0, 1) })).toBe('panel')
+    expect(at({ skipped: [{ activity_id: 'x', name: 'x', why: 'terminal' }, ...plan.skipped.slice(2)] })).toBe('line')
+    expect(at({ will_apply: [], skipped: [{ activity_id: 'wf', name: 'wf', why: 'provider_unavailable' }] })).toBe('line')
+  })
+  it('keeps "skipped" for what is not a stop', () => {
+    expect(groupsFor(plan, 'pause', all, project).at(-1)).toMatchObject({ effect: 'skip', word: 'skipped' })
+  })
+  it('names some of them in one line', () => {
+    expect([['A'], ['A', 'B'], ['A', 'B', 'C']].map(someOf)).toEqual(['A', 'A and B', 'A and 2 more'])
   })
 })
 

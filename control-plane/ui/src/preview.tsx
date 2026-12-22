@@ -24,7 +24,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { executePreview, isStale, requestPreview } from './api'
-import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork } from './confirm'
+import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork, underWords } from './confirm'
 import { GroupList } from './group-list'
 import { Button } from './held'
 import { ACTION_ICON } from './kinds'
@@ -152,9 +152,10 @@ export function PreviewPanel({
   const toggleShared = async (next: boolean) => {
     if (!next) return controls.setIncludeShared(false)
     const first = preview?.kept_shared[0]
+    const used = first && groups.find((g) => g.key === 'keep')?.items.find((i) => i.id === first.activity_id)?.under
     const agreed = await ask({
       title: 'Include shared work?',
-      description: `${first ? `${first.name} is used by other work.` : 'Some work is used by other work.'} Stopping it breaks what depends on it.`,
+      description: `${first ? `${first.name} is ${used ? underWords(used) : 'used by other work'}.` : 'Some work is used by other work.'} Stopping it breaks what depends on it.`,
       confirmLabel: `Include and ${request.action}`,
       tone: 'danger',
     })

@@ -40,9 +40,9 @@ import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
-import { lineTitle, stopsWork } from './confirm'
+import { lineTitle, someOf, stopsWork } from './confirm'
 import { HELD, useDown } from './held'
-import { actionWord, activityWord, attentionKindWord, failedResults, nothingToDoText, outcomeOf, previewView, sortQueue } from './model'
+import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sortQueue } from './model'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
 export const PAGE_ID = 'control-plane'
@@ -246,7 +246,8 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   }
 
   if (asked) {
-    const n = asked.will_apply.length
+    const n = asked.will_apply.length + (asked.stops_with?.length ?? 0)
+    const stay = [...asked.kept_shared, ...leftOf(asked)].map((i) => i.name || i.label || 'something')
     return (
       <div className="cp-co-nrow" role="group" aria-label={lineTitle(asked.action, who)}>
         <span className={`cp-co-ntile is-${item.severity}`} aria-hidden="true">
@@ -254,7 +255,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
         </span>
         <span className="cp-co-ntext">
           <b className="cp-ui-trunc">{lineTitle(asked.action, who)}</b>
-          <span className="cp-ui-faint cp-ui-trunc">{n > 1 ? `${n} will ${asked.action}` : text}</span>
+          <span className="cp-ui-faint cp-ui-trunc">{n > 1 || stay.length > 0 ? `${n} will ${asked.action}${stay.length > 0 ? ` · ${someOf(stay)} won't` : ''}` : text}</span>
         </span>
         <span className="cp-co-nact">
           <Button size="sm" variant="ghost" disabled={phase === 'busy'} onClick={() => setAsked(null)}>
