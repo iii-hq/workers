@@ -101,6 +101,9 @@ fn expect_ok(id: &str, out: GhOutcome, ok_codes: &[i32]) -> Result<GhOutcome, Er
     }
     match out.exit_code {
         Some(code) if ok_codes.contains(&code) => Ok(out),
+        Some(_) if out.stderr.contains("Head branch was modified") => {
+            Err(GhError::new(writes::HEAD_MOVED, out.stderr.trim()).into())
+        }
         Some(code) => Err(Error::Handler(format!(
             "{id}: gh exited {code}: {}",
             out.stderr.trim()
@@ -158,7 +161,7 @@ fn register_json<Req>(
                 let args = build(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, id, args_summary, repo, async move {
+                events::run_and_emit(&emitter, id, args_summary, repo, false, async move {
                     let cfg = cell.read().await.clone();
                     let out = gh::run(&cfg, &args, None, None)
                         .await
@@ -197,7 +200,7 @@ fn register_text<Req>(
                 let args = build(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, id, args_summary, repo, async move {
+                events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
                     let cfg = cell.read().await.clone();
                     let out = gh::run(&cfg, &args, None, None)
                         .await
@@ -229,17 +232,24 @@ fn register_diff(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                 let args = pr::diff_args(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, pr::DIFF_ID, args_summary, repo, async move {
-                    let cfg = cell.read().await.clone();
-                    let out = gh::run(&cfg, &args, None, None)
-                        .await
-                        .map_err(Error::from)?;
-                    let out = expect_ok(pr::DIFF_ID, out, OK)?;
-                    Ok::<_, Error>(DiffResponse {
-                        truncated: out.stdout_truncated,
-                        diff: out.stdout,
-                    })
-                })
+                events::run_and_emit(
+                    &emitter,
+                    pr::DIFF_ID,
+                    args_summary,
+                    repo,
+                    false,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        let out = gh::run(&cfg, &args, None, None)
+                            .await
+                            .map_err(Error::from)?;
+                        let out = expect_ok(pr::DIFF_ID, out, OK)?;
+                        Ok::<_, Error>(DiffResponse {
+                            truncated: out.stdout_truncated,
+                            diff: out.stdout,
+                        })
+                    },
+                )
                 .await
             }
         })
@@ -268,6 +278,7 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
                     attention::ATTENTION_ID,
                     args_summary,
                     repo,
+                    false,
                     async move {
                         let cfg = cell.read().await.clone();
                         attention::attention(&cfg, &req).await
@@ -280,8 +291,8 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
     );
 }
 
-/// `github::pr::review` is hand-registered: with comments on lines it is a
-/// REST call with a JSON body, without them `gh pr review` as before.
+/// `github::pr::review` is hand-registered: with a commit or comments on lines
+/// it is a REST call with a JSON body, without them `gh pr review` as before.
 fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
     let cell = cell.clone();
     let emitter = emitter.clone();
@@ -291,36 +302,33 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
             let cell = cell.clone();
             let emitter = emitter.clone();
             async move {
-                let comments = req.comments.as_deref().unwrap_or_default();
+                let comments = req.comments.as_deref().unwrap_or_default().len();
                 let args = pr::review_args(&req);
                 let mut args_summary = events::summarize_args(&args);
-                if !comments.is_empty() {
-                    args_summary.push_str(&format!(" ({} on lines)", comments.len()));
+                if comments > 0 {
+                    args_summary.push_str(&format!(" ({comments} on lines)"));
                 }
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, pr::REVIEW_ID, args_summary, repo, async move {
-                    let cfg = cell.read().await.clone();
-                    let output = if comments.is_empty() {
-                        let out = gh::run(&cfg, &args, None, None)
-                            .await
-                            .map_err(Error::from)?;
-                        expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
-                    } else {
-                        let (args, stdin) = writes::review_with_comments(
-                            &crate::reads::gh::Repo::parse(&req.repo)?,
-                            req.number,
-                            req.event.as_event(),
-                            req.body.as_deref(),
-                            req.commit_sha.as_deref(),
-                            comments,
-                        );
-                        writes::printed(&cfg, &args, stdin)
-                            .await
-                            .map(TextResponse::printed)
-                    };
-                    crate::reads::forget();
-                    output
-                })
+                events::run_and_emit(
+                    &emitter,
+                    pr::REVIEW_ID,
+                    args_summary,
+                    repo,
+                    true,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        let output = if comments == 0 && req.commit_sha.is_none() {
+                            let out = gh::run(&cfg, &args, None, None)
+                                .await
+                                .map_err(Error::from)?;
+                            expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
+                        } else {
+                            writes::review(&cfg, &req).await.map(TextResponse::printed)
+                        };
+                        crate::reads::forget();
+                        output
+                    },
+                )
                 .await
             }
         })
@@ -351,6 +359,7 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                     writes::VIEWED_ID,
                     args_summary,
                     repo,
+                    true,
                     async move {
                         let cfg = cell.read().await.clone();
                         let output = writes::viewed(&cfg, &req).await;
@@ -685,13 +694,16 @@ pub(crate) fn push_bool(a: &mut Vec<String>, flag: &str, v: Option<bool>) {
     }
 }
 
-/// Push `flag value` once per element.
+/// Push `flag value` once per element, for a flag that takes a list: gh reads
+/// each value as a row of a CSV file, where a comma ends a name.
 pub(crate) fn push_each(a: &mut Vec<String>, flag: &str, vs: &Option<Vec<String>>) {
-    if let Some(vs) = vs {
-        for v in vs {
-            a.push(flag.to_string());
-            a.push(v.clone());
-        }
+    for v in vs.iter().flatten() {
+        a.push(flag.to_string());
+        a.push(if v.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", v.replace('"', "\"\""))
+        } else {
+            v.clone()
+        });
     }
 }
 

@@ -14,6 +14,7 @@ use super::facts::{self, Card, FRAGMENTS, Kind, Person, nodes, some, text};
 use super::gh::{Problem, Rate, Repo, failure, graphql};
 use super::kept::Kept;
 use super::pending::new_for;
+use super::who::answered;
 use crate::config::Config;
 
 pub const OVERVIEW_ID: &str = "github::repo::overview";
@@ -196,7 +197,7 @@ pub(crate) fn assess(data: &Value) -> Option<OverviewResponse> {
     Some(OverviewResponse {
         read_at: String::new(),
         late: None,
-        refresh_ms: Rate::list_refresh_ms(rate.as_ref()),
+        refresh_ms: Rate::list_refresh_ms(rate.as_ref(), chrono::Utc::now()),
         prs: rows(&lists["prs"], &viewer.login, &name),
         issues: rows(&lists["issues"], &viewer.login, &name),
         repo: name,
@@ -231,23 +232,18 @@ pub(crate) async fn overview(cfg: &Config, r: &OverviewRequest) -> Result<Overvi
             format!("a search has {SEARCH_CHARS} characters at most"),
         ));
     }
-    let question = super::question(cfg, &json!([repo.full(), closed, words])).await;
-    let got = KEPT
-        .get(&question, r.fresh == Some(true), || async {
-            let answer = graphql(
-                cfg,
-                repo.host.as_deref(),
-                &query(words.is_some()),
-                variables(&repo, closed, words),
-            )
-            .await?;
-            let mut found = assess(&answer.data)
-                .ok_or_else(|| failure("not_found", format!("{} is not there", repo.full())))?;
-            found.problems = answer.problems;
-            let new_for = new_for(Rate::read(&answer.data).as_ref());
-            Ok((found, new_for))
-        })
-        .await?;
+    let host = repo.host.as_deref();
+    let of = json!([repo.full(), closed, words]);
+    let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
+        let vars = variables(&repo, closed, words);
+        let answer = graphql(cfg, host, &query(words.is_some()), vars).await?;
+        let mut found = assess(&answer.data)
+            .ok_or_else(|| failure("not_found", format!("{} is not there", repo.full())))?;
+        found.problems = answer.problems;
+        let new_for = new_for(Rate::read(&answer.data).as_ref());
+        Ok((found, new_for))
+    })
+    .await?;
     Ok(OverviewResponse {
         read_at: got.read_at(),
         late: got.late,
@@ -323,27 +319,23 @@ pub(crate) fn assess_choices(repo: &Value) -> ChoicesResponse {
     }
 }
 
-static CHOICES: LazyLock<Kept<ChoicesResponse>> = LazyLock::new(Kept::new);
+pub(crate) static CHOICES: LazyLock<Kept<ChoicesResponse>> = LazyLock::new(Kept::new);
 
 pub(crate) async fn choices(cfg: &Config, r: &ChoicesRequest) -> Result<ChoicesResponse, Error> {
     let repo = Repo::parse(&r.repo)?;
-    let question = super::question(cfg, &json!(repo.full())).await;
-    let got = CHOICES
-        .get(&question, false, || async {
-            let vars = json!({ "owner": repo.owner, "name": repo.name });
-            let answer = graphql(cfg, repo.host.as_deref(), CHOICES_QUERY, vars).await?;
-            if !answer.data["repository"].is_object() {
-                return Err(failure(
-                    "not_found",
-                    format!("{} is not there", repo.full()),
-                ));
-            }
-            Ok((
-                assess_choices(&answer.data["repository"]),
-                Duration::from_secs(120),
-            ))
-        })
-        .await?;
+    let host = repo.host.as_deref();
+    let of = json!(repo.full());
+    let got = answered(&CHOICES, cfg, host, &of, false, || async {
+        let vars = json!({ "owner": repo.owner, "name": repo.name });
+        let answer = graphql(cfg, host, CHOICES_QUERY, vars).await?;
+        let found = &answer.data["repository"];
+        if !found.is_object() {
+            let said = format!("{} is not there", repo.full());
+            return Err(failure("not_found", said));
+        }
+        Ok((assess_choices(found), Duration::from_secs(120)))
+    })
+    .await?;
     Ok((*got.value).clone())
 }
 

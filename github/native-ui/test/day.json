@@ -57,6 +57,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": null,
@@ -163,6 +164,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": null,
@@ -207,7 +209,11 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": ["squash", "merge", "rebase"],
+      "methods": [
+        "squash",
+        "merge",
+        "rebase"
+      ],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -317,6 +323,7 @@
       "waits": null
     },
     "closed_at": "2026-12-17T17:26:00Z",
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": {
@@ -389,7 +396,11 @@
         "login": "ana",
         "name": "Ana"
       },
-      "methods": ["squash", "merge", "rebase"],
+      "methods": [
+        "squash",
+        "merge",
+        "rebase"
+      ],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -503,6 +514,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": null,
@@ -565,7 +577,11 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": ["squash", "merge", "rebase"],
+      "methods": [
+        "squash",
+        "merge",
+        "rebase"
+      ],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -682,6 +698,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": null,
@@ -848,6 +865,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": {
@@ -916,7 +934,11 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": ["squash", "merge", "rebase"],
+      "methods": [
+        "squash",
+        "merge",
+        "rebase"
+      ],
       "my_review": null,
       "open_threads": 0,
       "queue": false
@@ -1143,6 +1165,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": null,
@@ -1270,6 +1293,7 @@
       }
     },
     "closed_at": null,
+    "cut": false,
     "earlier": null,
     "late": null,
     "milestone": null,
@@ -1323,7 +1347,11 @@
       "merge_state": "BLOCKED",
       "merged_at": null,
       "merged_by": null,
-      "methods": ["squash", "merge", "rebase"],
+      "methods": [
+        "squash",
+        "merge",
+        "rebase"
+      ],
       "my_review": null,
       "open_threads": 1,
       "queue": false
@@ -1935,6 +1963,7 @@
       "login": "acme-agent",
       "name": null
     },
+    "cut": false,
     "kind": "report",
     "late": null,
     "media": [
@@ -1953,6 +1982,7 @@
         "url": "https://github.com/user-attachments/assets/72c0e1c9-6083-4475-9baa-c81807304808"
       }
     ],
+    "more_media": 0,
     "name": "Checkout with a slow warehouse",
     "number": 1,
     "read_at": "2026-12-18T17:26:00Z",
@@ -2010,6 +2040,7 @@
       "login": "acme-agent",
       "name": null
     },
+    "cut": false,
     "kind": "report",
     "late": null,
     "media": [
@@ -2042,6 +2073,7 @@
         "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
       }
     ],
+    "more_media": 0,
     "name": "Checkout with a slow warehouse",
     "number": 1,
     "read_at": "2026-12-18T17:26:00Z",
@@ -2099,6 +2131,7 @@
       "login": "acme-agent",
       "name": null
     },
+    "cut": false,
     "kind": "report",
     "late": null,
     "media": [
@@ -2152,6 +2185,7 @@
         "url": "https://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a"
       }
     ],
+    "more_media": 0,
     "name": "Checkout with a slow warehouse",
     "number": 1,
     "read_at": "2026-12-18T17:26:00Z",
@@ -2209,9 +2243,11 @@
       "login": "acme-agent",
       "name": null
     },
+    "cut": false,
     "kind": "html",
     "late": null,
     "media": [],
+    "more_media": 0,
     "name": "Orders lost with a slow warehouse",
     "number": 2,
     "read_at": "2026-12-18T17:26:00Z",
@@ -2241,9 +2277,11 @@
       "login": "acme-agent",
       "name": null
     },
+    "cut": false,
     "kind": "report",
     "late": null,
     "media": [],
+    "more_media": 0,
     "name": "Test report",
     "number": 3,
     "read_at": "2026-12-18T17:26:00Z",

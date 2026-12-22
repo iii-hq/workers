@@ -15,6 +15,7 @@ mod kept;
 pub mod media;
 pub mod overview;
 pub mod pending;
+mod who;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -24,22 +25,18 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::functions::{FunctionSpec, spec};
 
-/// What a kept answer is an answer to: the question, and who asked GitHub.
-async fn question(cfg: &Config, of: &Value) -> String {
-    let epoch = crate::token::installed().epoch_for(&cfg.token).await;
-    format!("{epoch}\n{}\n{of}", cfg.gh_bin())
-}
-
 /// Something was written to GitHub: every list is read again.
 pub(crate) fn forget() {
+    artifacts::LISTS.forget();
+    artifacts::WHOLE.forget();
     pending::KEPT.forget();
     overview::KEPT.forget();
+    overview::CHOICES.forget();
     item::KEPT.forget();
     files::KEPT.forget();
 }
@@ -221,7 +218,7 @@ pub fn documents() -> Vec<(&'static str, String)> {
 mod demo {
     use std::path::PathBuf;
 
-    use serde_json::{Map, json};
+    use serde_json::{Map, Value, json};
 
     use super::*;
     use crate::functions::{issue, pr, writes};
@@ -453,7 +450,7 @@ mod demo {
         )];
         let (args, stdin) =
             writes::review_with_comments(&repo, 482, "COMMENT", None, None, &comments);
-        writes::printed(cfg, &args, stdin).await.unwrap();
+        writes::printed(cfg, &args, Some(stdin)).await.unwrap();
         let item = day.item("acme/shop", 482).await;
         assert_eq!(item.pull.as_ref().unwrap().open_threads, 1);
         // An approval, dismissed.

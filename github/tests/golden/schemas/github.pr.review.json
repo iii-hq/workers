@@ -1,5 +1,5 @@
 {
-  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body.",
+  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body. commit_sha is the commit that was read: an approval or a request for changes then fails with head_moved when a newer one arrived, and nothing is sent.",
   "function_id": "github::pr::review",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -86,7 +86,7 @@
         ]
       },
       "commit_sha": {
-        "description": "The commit the comments were written on (default: the newest one).",
+        "description": "The commit that was read (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one.",
         "type": [
           "string",
           "null"

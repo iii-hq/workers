@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """A gh with one day of acme in it, for the tests of the reads and for a demo.
 
-GH_TOKEN is the path of its state file, not a token: a file with nothing in
-it, or with `{"now": "2026-12-18T17:26:00Z"}`, becomes the day as it was then.
+GH_TOKEN is the path of its state file, not a token; without one it is what the
+file `~/active-login` holds. A state file with nothing in it, or with
+`{"now": "2026-12-18T17:26:00Z"}`, becomes the day as it was then.
 The GraphQL queries are carried out field by field over that state, and one
 that asks for something the state does not have fails, so an answer has the
 shape GitHub gives. What is written changes the state: a check that runs again
 passes 45 seconds later.
 """
+import csv
 import datetime as dt
 import fcntl
 import json
@@ -491,6 +493,9 @@ class Graph:
     def __init__(self, state, now):
         self.s, self.now = state, now
 
+    def labels(self):
+        return {**LABELS, **self.s.get('labels', {})}
+
     def person(self, login):
         return PEOPLE.get(login) or {'__typename': 'User', 'login': login, 'name': None}
 
@@ -563,7 +568,7 @@ class Graph:
             'url': f'https://github.com/acme/{repo}/{kind}/{number}', 'state': i['state'], 'createdAt': i['createdAt'], 'updatedAt': i['updatedAt'],
             'body': i['body'], 'repository': lambda: self.repo(repo),
             'author': self.person(i['author']), 'assignees': [self.person(a) for a in i['assignees']],
-            'labels': [{'name': n, 'color': LABELS.get(n, ('ededed', ''))[0]} for n in i['labels']],
+            'labels': [{'name': n, 'color': self.labels().get(n, ('ededed', ''))[0]} for n in i['labels']],
             'milestone': self.milestone(repo, i['milestone']), 'comments': [t for t in talk if t['__typename'] == 'IssueComment'],
             'timelineItems': talk, 'closedAt': i['closedAt'], 'viewerCanClose': i['state'] == 'OPEN', 'viewerCanReopen': i['state'] == 'CLOSED',
         }
@@ -618,7 +623,7 @@ class Graph:
             'pullRequests': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'pr'],
             'issues': lambda: [self.item(i) for i in self.s['items'] if i['repo'] == name and i['kind'] == 'issue'],
             'milestones': [self.milestone(name, m['title']) for m in r['milestones']],
-            'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(LABELS.items())],
+            'labels': [{'name': n, 'color': c, 'description': d} for n, (c, d) in sorted(self.labels().items())],
             'assignableUsers': [PEOPLE[p] for p in ('ana', 'leo', 'mira')],
         }
 
@@ -789,6 +794,7 @@ def carry_out(graph, query, variables):
                     select(obj, inside, out)
                 continue
             _, alias, name, args, inside = s
+            trail.append(alias)
             if name not in obj:
                 raise Missing(f"no {name} on {obj.get('__typename', 'this')}")
             v = obj[name]
@@ -802,24 +808,25 @@ def carry_out(graph, query, variables):
                 merge(out, {alias: [select(x, inside, {}) for x in v]})
             else:
                 merge(out, {alias: None if v is None else select(v, inside, {})})
+            trail.pop()
         return out
 
     def repository(owner, name):
         r = graph.repo(name) if owner == 'acme' else None
         if r is None:
-            errors.append({'type': 'NOT_FOUND', 'path': ['repository'], 'message': f"Could not resolve to a Repository with the name '{owner}/{name}'."})
+            errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f"Could not resolve to a Repository with the name '{owner}/{name}'."})
             return None
 
         def one(kind):
             def get(number):
                 i = graph.find(name, number, kind)
                 if i is None:
-                    errors.append({'type': 'NOT_FOUND', 'path': ['repository', 'pullRequest'], 'message': f'Could not resolve to a PullRequest with the number of {number}.'})
+                    errors.append({'type': 'NOT_FOUND', 'path': list(trail), 'message': f'Could not resolve to a PullRequest with the number of {number}.'})
                 return i and graph.item(i)
             return get
         return {**r, '__call__': True, 'issueOrPullRequest': one(None), 'pullRequest': one('pr')}
 
-    errors = []
+    errors, trail = [], []
     if word == 'mutation':
         _, name, _, args, _ = root[0]
         given = {k: fill(v) for k, v in args['input'].items()}
@@ -857,6 +864,19 @@ def flags(args, single=()):
     return out, plain
 
 
+CELL = '("([^"]|"")*"|[^",]*)'
+
+
+def rows(given):
+    """What `--add-label a,b` names: gh reads each as a row of a CSV file."""
+    out = []
+    for text in given:
+        if not re.fullmatch(f'{CELL}(,{CELL})*', text):
+            fail(f'invalid argument {json.dumps(text)} for "--add-label" flag: parse error on line 1, column 4: bare " in non-quoted-field')
+        out += next(csv.reader([text]), [])
+    return out
+
+
 SINGLE = ('--approve', '--request-changes', '--comment-review', '--squash', '--merge', '--rebase', '--auto', '--disable-auto', '--delete-branch',
           '--remove-milestone', '--failed', '--log-failed', '--draft', '--paginate', '--include')
 
@@ -891,12 +911,16 @@ def merge_in(state, graph, item, now):
             tied['talk'].append({'__typename': 'ClosedEvent', 'createdAt': iso(now), 'actor': state['login'], 'stateReason': 'COMPLETED', 'closer': f"{item['repo']}#{item['number']}"})
 
 
-def edit(item, f, me):
-    said = [x.replace('@me', me) for x in f.get('--add-assignee', [])]
-    item['labels'] += [x for x in f.get('--add-label', []) if x not in item['labels']]
-    item['labels'] = [x for x in item['labels'] if x not in f.get('--remove-label', [])]
-    item['assignees'] += [x for x in said if x not in item['assignees']]
-    item['assignees'] = [x for x in item['assignees'] if x not in [y.replace('@me', me) for y in f.get('--remove-assignee', [])]]
+def edit(graph, item, f, me):
+    given = {flag: [x.replace('@me', me) if 'assignee' in flag else x for x in rows(f.get(flag, []))] for flag in ('--add-label', '--remove-label', '--add-assignee', '--remove-assignee')}
+    known = {'label': graph.labels(), 'assignee': PEOPLE}
+    for flag, names in given.items():
+        for name in names:
+            if name not in known[flag.split('-')[-1]]:
+                fail(f"failed to update https://github.com/acme/{item['repo']}/issues/{item['number']}: '{name}' not found\nfailed to update 1 issue")
+    for key, what in (('labels', 'label'), ('assignees', 'assignee')):
+        item[key] += [x for x in given[f'--add-{what}'] if x not in item[key]]
+        item[key] = [x for x in item[key] if x not in given[f'--remove-{what}']]
     for flag, key in (('--title', 'title'), ('--body', 'body'), ('--milestone', 'milestone')):
         if flag in f:
             item[key] = f[flag][0]
@@ -904,9 +928,34 @@ def edit(item, f, me):
         item['milestone'] = None
 
 
+def oid(sha):
+    return sha + '0' * (40 - len(sha))
+
+
+def reviewed(state, item, kind, body, now, commit=None, comments=()):
+    """Refuses what GitHub refuses, and keeps the review with its commit."""
+    commits = [oid(item['sha'])] + [t['commit']['oid'] for t in item['talk'] if t['__typename'] == 'PullRequestCommit']
+    changed = {p for p, _, _ in item['files']}
+    no = 'gh: Unprocessable Entity (HTTP 422)\n'
+    if commit is not None and commit not in commits:
+        fail(no + 'commit_id is not part of the pull request')
+    if kind != 'COMMENTED' and item['author'] == state['login']:
+        fail(no + ('Review Can not approve your own pull request' if kind == 'APPROVED' else 'Review Can not request changes on your own pull request'))
+    if not body and (kind == 'CHANGES_REQUESTED' or kind == 'COMMENTED' and not comments):
+        fail(no + 'Body can not be blank')
+    if any(c['path'] not in changed for c in comments):
+        fail(no + 'Pull request review thread path is invalid')
+    return comment(state, item, body, now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': commit or commits[0]})
+
+
 def rest(state, graph, now, args, stdin):
     f, plain = flags(args, SINGLE)
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
+    m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)', path)
+    if m and method == 'GET' and graph.find(m[1], int(m[2]), 'pr'):
+        head = {'sha': oid(graph.find(m[1], int(m[2]), 'pr')['sha'])}
+        print(head['sha'] if f.get('--jq') == ['.head.sha'] else json.dumps({'head': head}))
+        return
     if path == 'user':
         print(state['login'])
         return
@@ -936,8 +985,9 @@ def rest(state, graph, now, args, stdin):
     elif what == 'reviews' and method == 'POST':
         given = json.loads(stdin)
         kind = {'APPROVE': 'APPROVED', 'REQUEST_CHANGES': 'CHANGES_REQUESTED', 'COMMENT': 'COMMENTED'}[given['event']]
-        print(comment(state, item, given.get('body', ''), now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha'] + '0' * (40 - len(item['sha']))}))
-        for c in given['comments']:
+        comments = given.get('comments', [])
+        print(reviewed(state, item, kind, given.get('body', ''), now, given.get('commit_id'), comments))
+        for c in comments:
             state['id'] += 1
             item['threads'].append({'isResolved': False, 'isOutdated': False, 'path': c['path'], 'line': c['line'], 'startLine': c.get('start_line'), 'originalLine': c['line'],
                                     'diffSide': c.get('side', 'RIGHT'), 'comments': [{'fullDatabaseId': str(state['id']), 'author': state['login'], 'body': c['body'],
@@ -963,7 +1013,7 @@ def rest(state, graph, now, args, stdin):
 def command(state, graph, now, argv, stdin):
     verb, args = ' '.join(argv[:2]), argv[2:]
     if verb == 'auth token':
-        print('demo')
+        print(os.environ['GH_TOKEN'])
         return
     if verb == 'api graphql':
         given = json.loads(stdin)
@@ -990,8 +1040,12 @@ def command(state, graph, now, argv, stdin):
                 c.update(startedAt=iso(now), seconds=45, conclusion='SUCCESS')
         return
     if verb == 'issue create':
-        new = Day(now).issue(repo, state['next'], f['--title'][0], state['login'], 0, f['--body'][0], f.get('--label', []),
-                             assignees=[a.replace('@me', state['login']) for a in f.get('--assignee', [])], opened=iso(now), talk=[])
+        labels = rows(f.get('--label', []))
+        for name in labels:
+            if name not in graph.labels():
+                fail(f"could not add label: '{name}' not found")
+        new = Day(now).issue(repo, state['next'], f['--title'][0], state['login'], 0, f['--body'][0], labels,
+                             assignees=[a.replace('@me', state['login']) for a in rows(f.get('--assignee', []))], opened=iso(now), talk=[])
         state['next'] += 1
         state['items'].append(new)
         print(f"https://github.com/acme/{repo}/issues/{new['number']}")
@@ -1003,7 +1057,7 @@ def command(state, graph, now, argv, stdin):
     if verb in ('issue comment', 'pr comment'):
         print(comment(state, item, f['--body'][0], now))
     elif verb in ('issue edit', 'pr edit'):
-        edit(item, f, state['login'])
+        edit(graph, item, f, state['login'])
         print(url)
     elif verb == 'issue close' and item['state'] == 'CLOSED':
         already(item, 'is already closed')
@@ -1020,14 +1074,14 @@ def command(state, graph, now, argv, stdin):
         item['talk'].append({'__typename': 'ReopenedEvent', 'createdAt': iso(now), 'actor': state['login']})
     elif verb == 'pr review':
         kind = 'APPROVED' if '--approve' in f else 'CHANGES_REQUESTED' if '--request-changes' in f else 'COMMENTED'
-        comment(state, item, f.get('--body', [''])[0], now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': item['sha'] + '0' * (40 - len(item['sha']))})
+        reviewed(state, item, kind, f.get('--body', [''])[0], now)
     elif verb == 'pr merge':
         node = graph.item(item)
         if item['state'] == 'MERGED' and '--disable-auto' not in f:
             return already(item, 'was already merged')
         if item['state'] == 'CLOSED':
             fail('GraphQL: Pull Request is closed (mergePullRequest)')
-        if f.get('--match-head-commit', [item['sha']])[0][:7] != item['sha']:
+        if f.get('--match-head-commit', [oid(item['sha'])])[0] != oid(item['sha']):
             fail('GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)')
         if '--disable-auto' in f:
             if not item['auto']:
@@ -1054,6 +1108,11 @@ def command(state, graph, now, argv, stdin):
 def main():
     argv = sys.argv[1:]
     path = os.environ.get('GH_TOKEN', '')
+    active = os.path.expanduser('~/active-login')
+    if not path and os.path.exists(active):
+        # What `gh auth switch` changes.
+        with open(active, encoding='utf-8') as file:
+            path = os.environ['GH_TOKEN'] = file.read().strip()
     if not path.startswith('/'):
         fail('To get started with GitHub CLI, please run:  gh auth login', 4)
     stdin = sys.stdin.read() if '--input' in argv else ''

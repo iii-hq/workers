@@ -1,5 +1,5 @@
 {
-  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha refuses the merge when a newer commit arrived.",
+  "description": "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved and nothing is merged.",
   "function_id": "github::pr::merge",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -30,7 +30,7 @@
         ]
       },
       "head_sha": {
-        "description": "The newest commit the caller saw: with a newer one nothing is merged.",
+        "description": "The newest commit the caller saw, whole: with a newer one the call fails with the code `head_moved` and nothing is merged.",
         "type": [
           "string",
           "null"

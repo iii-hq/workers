@@ -56,6 +56,10 @@ pub struct CalledEvent {
     pub repo: Option<String>,
     /// True when the function returned Ok.
     pub ok: bool,
+    /// True when it can have changed something on GitHub: what a list shows may
+    /// be old now. False for a function, or a gh command, that only reads.
+    #[serde(default)]
+    pub wrote: bool,
     /// Wall-clock duration of the wrapped handler, in ms.
     pub duration_ms: u64,
     /// Short human string derived from the result (e.g. "3 pull requests") —
@@ -136,6 +140,7 @@ pub async fn run_and_emit<Resp, Fut>(
     function_id: &'static str,
     args_summary: String,
     repo: Option<String>,
+    wrote: bool,
     fut: Fut,
 ) -> Result<Resp, Error>
 where
@@ -170,6 +175,7 @@ where
         args_summary,
         repo,
         ok,
+        wrote,
         duration_ms,
         result_summary,
         kind,
@@ -518,6 +524,20 @@ fn pluralize(noun: &str, n: usize) -> String {
     }
 }
 
+/// The flags whose value is what somebody wrote, or a secret (`gh secret set
+/// NAME -b …`): it stays out of the event.
+const TEXTS: &[&str] = &[
+    "--body",
+    "-b",
+    "--body-file",
+    "--input",
+    "--comment",
+    "-c",
+    "--notes",
+    "-n",
+    "--notes-file",
+];
+
 /// A one-line echo of the salient gh input: the subcommand words, `-R` repo,
 /// number, and query flags. The `--json` field list is dropped (plumbing) and
 /// body/field values are redacted — gh keeps the auth token in the env, never
@@ -539,8 +559,9 @@ pub fn summarize_args(argv: &[String]) -> String {
                     out.push(format!("{key}=…"));
                 }
             }
-            // Bodies/inputs are long free text — echo the flag, redact the value.
-            "--body" | "--body-file" | "--input" => {
+            // What somebody writes, or a secret's value: echo the flag, redact
+            // the value.
+            flag if TEXTS.contains(&flag) => {
                 out.push(tok.clone());
                 if iter.next().is_some() {
                     out.push("…".to_string());
@@ -563,12 +584,19 @@ pub fn summarize_args(argv: &[String]) -> String {
 /// its key); `--json=` is plumbing noise and dropped whole to match the
 /// separate-arg form. `None` drops the token; non-inline tokens pass through.
 fn redact_inline(tok: &str) -> Option<String> {
+    // `-bwords` and `-b=words`, as gh takes them too.
+    if let Some(short) = TEXTS
+        .iter()
+        .find(|t| !t.starts_with("--") && tok.len() > 2 && tok.starts_with(**t))
+    {
+        return Some(format!("{short}…"));
+    }
     let Some((flag, value)) = tok.split_once('=') else {
         return Some(tok.to_string());
     };
     match flag {
         "--json" => None,
-        "--body" | "--body-file" | "--input" => Some(format!("{flag}=…")),
+        flag if TEXTS.contains(&flag) => Some(format!("{flag}=…")),
         "--field" | "--raw-field" => {
             let key = value.split('=').next().unwrap_or("");
             Some(format!("{flag}={key}=…"))
@@ -931,6 +959,38 @@ mod tests {
         );
     }
 
+    /// A comment left while closing, notes of a release, the value of a secret:
+    /// whoever observes the feed does not read them.
+    #[test]
+    fn args_summary_keeps_what_was_written_to_itself() {
+        let close: crate::functions::issue::CloseRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 7, "comment": "words of mine"
+        }))
+        .unwrap();
+        let reopen: crate::functions::issue::ReopenRequest = serde_json::from_value(json!({
+            "repo": "o/r", "number": 7, "comment": "words of mine"
+        }))
+        .unwrap();
+        let notes: crate::functions::release::CreateRequest = serde_json::from_value(json!({
+            "repo": "o/r", "tag": "v1", "notes": "words of mine"
+        }))
+        .unwrap();
+        let argv = |line: &[&str]| line.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for args in [
+            crate::functions::issue::close_args(&close),
+            crate::functions::issue::reopen_args(&reopen),
+            crate::functions::release::create_args(&notes),
+            argv(&["issue", "close", "7", "-c", "words of mine"]),
+            argv(&["issue", "close", "7", "--comment=words of mine"]),
+            argv(&["secret", "set", "TOKEN", "-bwords of mine"]),
+            argv(&["secret", "set", "TOKEN", "-b=words of mine"]),
+        ] {
+            let summary = summarize_args(&args);
+            assert!(!summary.contains("words"), "{summary}");
+            assert!(summary.contains('…'), "{summary}");
+        }
+    }
+
     #[test]
     fn args_summary_redacts_inline_flag_values() {
         let argv: Vec<String> = [
@@ -1017,6 +1077,7 @@ mod tests {
             "github::pr::create",
             "pr create".into(),
             None,
+            true,
             async {
                 Ok::<_, Error>(Out {
                     output: "hello".to_string(),
@@ -1031,11 +1092,15 @@ mod tests {
             }
         );
 
-        let err =
-            run_and_emit::<Out, _>(&emitter, "github::pr::create", String::new(), None, async {
-                Err(Error::Handler("boom".to_string()))
-            })
-            .await;
+        let err = run_and_emit::<Out, _>(
+            &emitter,
+            "github::pr::create",
+            String::new(),
+            None,
+            true,
+            async { Err(Error::Handler("boom".to_string())) },
+        )
+        .await;
         assert!(matches!(err, Err(Error::Handler(m)) if m == "boom"));
     }
 }

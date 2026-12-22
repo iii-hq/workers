@@ -245,6 +245,10 @@
             "description": "Markdown, as its author wrote it, 20,000 characters at most.",
             "type": "string"
           },
+          "cut": {
+            "description": "True when `body` is only the start of it.",
+            "type": "boolean"
+          },
           "id": {
             "format": "uint64",
             "minimum": 0.0,
@@ -257,6 +261,7 @@
         "required": [
           "at",
           "body",
+          "cut",
           "id",
           "who"
         ],

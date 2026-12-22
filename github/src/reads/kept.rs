@@ -101,20 +101,22 @@ impl<T> Kept<T> {
 
     /// The answer to `question`: the kept one while it is new, else what
     /// `read` gives with how long that is new. Callers with one question wait
-    /// for one read.
+    /// for one read. An answer is as old as the moment it was asked for: what
+    /// was written while GitHub answered may not be in it.
     pub async fn get<F, Fut>(&self, question: &str, fresh: bool, read: F) -> Result<Got<T>, Error>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<(T, Duration), Error>>,
     {
         let slot = self.slot(question);
+        let asked = Instant::now();
         let mut slot = slot.lock().await;
         let now = Instant::now();
         let since = *self.since.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((got, at, new_for)) = &slot.answer {
             let written = since.is_some_and(|since| since >= *at);
             let new_for = if fresh { FRESH_EVERY } else { *new_for };
-            if !written && now.duration_since(*at) < new_for {
+            if !written && asked.saturating_duration_since(*at) < new_for {
                 return Ok(got.clone());
             }
         }
@@ -124,14 +126,15 @@ impl<T> Kept<T> {
         {
             return Ok(late(got, problem));
         }
+        let read_at = Utc::now();
         match read().await {
             Ok((value, new_for)) => {
                 let got = Got {
                     value: Arc::new(value),
-                    read_at: Utc::now(),
+                    read_at,
                     late: None,
                 };
-                slot.answer = Some((got.clone(), Instant::now(), new_for));
+                slot.answer = Some((got.clone(), now, new_for));
                 slot.failed = None;
                 Ok(got)
             }
@@ -208,6 +211,34 @@ mod tests {
         tokio::time::advance(Duration::from_millis(5)).await;
         kept.forget();
         assert_eq!(*kept.get("q", false, read).await.unwrap().value, 4);
+    }
+
+    /// GitHub had answered before the write, and the answer arrived after it.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_asked_for_before_a_write_is_not_new_after_it() {
+        let kept = Arc::new(Kept::new());
+        let reads = Arc::new(AtomicU32::new(0));
+        let ask = |fresh| {
+            let (kept, reads) = (kept.clone(), reads.clone());
+            async move {
+                let read = || async {
+                    let n = reads.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok((n, Duration::from_secs(600)))
+                };
+                *kept.get("q", fresh, read).await.unwrap().value
+            }
+        };
+        let slow = tokio::spawn(ask(false));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        kept.forget();
+        // The one that waits for it asked after the write.
+        assert_eq!(ask(true).await, 1);
+        assert_eq!(slow.await.unwrap(), 0);
+        // Without a write, two that ask together still share one read.
+        tokio::time::sleep(Duration::from_secs(700)).await;
+        let (a, b) = tokio::join!(ask(true), ask(true));
+        assert_eq!((a, b), (2, 2));
     }
 
     #[tokio::test(start_paused = true)]

@@ -14,6 +14,7 @@ use super::facts::{nodes, some, text};
 use super::gh::{Problem, Repo, args, classify, failure, graphql, rest, run};
 use super::item::{THREADS, Thread, threads};
 use super::kept::Kept;
+use super::who::answered;
 use crate::config::Config;
 
 pub const FILES_ID: &str = "github::pr::files";
@@ -231,12 +232,12 @@ async fn read(cfg: &Config, repo: &Repo, number: u64) -> Result<Whole, Error> {
 
 pub(crate) async fn files(cfg: &Config, r: &FilesRequest) -> Result<FilesResponse, Error> {
     let repo = Repo::parse(&r.repo)?;
-    let question = super::question(cfg, &json!([repo.full(), r.number])).await;
-    let got = KEPT
-        .get(&question, r.fresh == Some(true), || async {
-            Ok((read(cfg, &repo, r.number).await?, Duration::from_secs(20)))
-        })
-        .await?;
+    let host = repo.host.as_deref();
+    let of = json!([repo.full(), r.number]);
+    let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
+        Ok((read(cfg, &repo, r.number).await?, Duration::from_secs(20)))
+    })
+    .await?;
     let path = r.path.as_deref().filter(|p| !p.is_empty());
     let mut found = answer(&got.value, path, r.patches == Some(true));
     if let (Some(path), true) = (path, found.files.is_empty()) {

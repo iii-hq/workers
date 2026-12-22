@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::facts::{self, Card, FRAGMENTS, Kind, Person, Reason, Ref, nodes, some};
-use super::gh::{Problem, Rate, Repo, failure, graphql};
+use super::gh::{Answer, Problem, Rate, Repo, failure, graphql};
 use super::kept::Kept;
+use super::who::answered;
 use crate::config::Config;
 
 pub const PENDING_ID: &str = "github::pending";
@@ -65,7 +66,7 @@ pub struct PendingResponse {
     /// Why this is an older answer, when GitHub did not give a new one:
     /// `offline`, `rate_limited`, `timeout` or `github_error`.
     pub late: Option<Problem>,
-    /// Ask again after this many milliseconds: a minute, more as the hour's
+    /// Ask again after this many milliseconds: two minutes, more as the hour's
     /// points go.
     pub refresh_ms: u64,
     /// What is left of the hour's GraphQL points.
@@ -95,6 +96,10 @@ pub struct RepoPending {
     pub open_issues: u64,
     /// What waits, in the order of `order`.
     pub items: Vec<Card>,
+    /// Only for one that was asked for by name: why GitHub gives nothing of
+    /// it. `not_found` is one that is not there, or that they cannot see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Problem>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -203,8 +208,8 @@ fn variables(repos: &[Repo]) -> Value {
 /// What a read is new for: 20 seconds, or until shortly before it should be
 /// asked for again when the points run low.
 pub(crate) fn new_for(rate: Option<&Rate>) -> Duration {
-    match Rate::refresh_ms(rate, chrono::Utc::now()) {
-        ms if ms <= 60_000 => NEW_FOR,
+    match Rate::list_refresh_ms(rate, chrono::Utc::now()) {
+        ms if ms <= 120_000 => NEW_FOR,
         ms => Duration::from_millis(ms - 5_000),
     }
 }
@@ -238,11 +243,14 @@ fn counts(node: &Value) -> Option<RepoPending> {
         open_prs: node["pullRequests"]["totalCount"].as_u64().unwrap_or(0),
         open_issues: node["issues"]["totalCount"].as_u64().unwrap_or(0),
         items: Vec::new(),
+        problem: None,
     })
 }
 
-/// Everything but when it was read, from the answer to [`query`].
-pub(crate) fn assess(data: &Value, named: usize, limit: usize) -> PendingResponse {
+/// Everything but when it was read, from the answer to [`query`] for the
+/// repositories `named`.
+pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> PendingResponse {
+    let data = &answer.data;
     let viewer = Person::read(&data["viewer"]);
     let mut repos: Vec<RepoPending> = Vec::new();
     let add = |repos: &mut Vec<RepoPending>, node: &Value| {
@@ -252,8 +260,26 @@ pub(crate) fn assess(data: &Value, named: usize, limit: usize) -> PendingRespons
             repos.push(repo);
         }
     };
-    for i in 0..named {
-        add(&mut repos, &data[format!("r{i}")]);
+    for (i, name) in named.iter().enumerate() {
+        let node = &data[format!("r{i}")];
+        if node.is_object() {
+            add(&mut repos, node);
+            continue;
+        }
+        let why = answer.missing.iter().find(|(n, _)| *n == i);
+        repos.push(RepoPending {
+            repo: name.clone(),
+            open_prs: 0,
+            open_issues: 0,
+            items: Vec::new(),
+            problem: Some(why.map_or_else(
+                || Problem {
+                    code: "not_found".into(),
+                    message: format!("GitHub says nothing of {name}"),
+                },
+                |(_, problem)| problem.clone(),
+            )),
+        });
     }
     let mut found: HashMap<(String, u64), (Card, &Value, bool)> = HashMap::new();
     let mut left_out = 0;
@@ -314,12 +340,12 @@ pub(crate) fn assess(data: &Value, named: usize, limit: usize) -> PendingRespons
         viewer,
         read_at: String::new(),
         late: None,
-        refresh_ms: Rate::list_refresh_ms(rate.as_ref()),
+        refresh_ms: Rate::list_refresh_ms(rate.as_ref(), chrono::Utc::now()),
         rate,
         left_out,
         repos,
         order,
-        problems: Vec::new(),
+        problems: answer.problems.clone(),
     }
 }
 
@@ -350,17 +376,15 @@ pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingR
     }
     let limit = r.limit.unwrap_or(LIMIT).clamp(1, MAX_LIMIT);
     let names: Vec<String> = repos.iter().map(Repo::full).collect();
-    let question = super::question(cfg, &json!([names, limit])).await;
-    let got = KEPT
-        .get(&question, r.fresh == Some(true), || async {
-            let answer =
-                graphql(cfg, host.as_deref(), &query(repos.len()), variables(&repos)).await?;
-            let mut found = assess(&answer.data, repos.len(), limit);
-            found.problems = answer.problems;
-            let new_for = new_for(found.rate.as_ref());
-            Ok((found, new_for))
-        })
-        .await?;
+    let host = host.as_deref();
+    let of = json!([names, limit]);
+    let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
+        let answer = graphql(cfg, host, &query(repos.len()), variables(&repos)).await?;
+        let found = assess(&answer, &names, limit);
+        let new_for = new_for(found.rate.as_ref());
+        Ok((found, new_for))
+    })
+    .await?;
     Ok(PendingResponse {
         read_at: got.read_at(),
         late: got.late,
@@ -433,6 +457,14 @@ mod tests {
         }))
     }
 
+    fn answered(data: Value) -> Answer {
+        Answer {
+            data,
+            problems: Vec::new(),
+            missing: Vec::new(),
+        }
+    }
+
     fn day() -> Value {
         json!({
             "viewer": { "__typename": "User", "login": "ana", "name": "Ana", "repositoriesContributedTo": { "nodes": [
@@ -455,7 +487,7 @@ mod tests {
 
     #[test]
     fn by_repository_and_in_the_order_that_frees_the_most() {
-        let r = assess(&day(), 0, 50);
+        let r = assess(&answered(day()), &[], 50);
         assert_eq!(r.viewer.login, "ana");
         let order: Vec<u64> = r.order.iter().map(|o| o.number).collect();
         assert_eq!(order, [482, 212, 477]);
@@ -480,25 +512,48 @@ mod tests {
 
     #[test]
     fn past_the_limit_it_says_how_many() {
-        let r = assess(&day(), 0, 1);
+        let r = assess(&answered(day()), &[], 1);
         assert_eq!(r.order.len(), 1);
         assert_eq!(r.left_out, 43);
     }
 
+    /// One that is there and has nothing, one GitHub does not find, and one an
+    /// organization keeps, as GitHub answers for them.
     #[test]
     fn a_chosen_repository_stays_when_nothing_waits() {
         let mut data = day();
         merge(
             &mut data,
-            json!({ "r0": repository("acme/docs", 1, 3), "r1": null, "asked": found(0, vec![]), "given": found(0, vec![]) }),
+            json!({ "r0": repository("acme/docs", 1, 3), "r1": null, "r2": null, "asked": found(0, vec![]), "given": found(0, vec![]) }),
         );
         data["viewer"]["repositoriesContributedTo"] = Value::Null;
-        let r = assess(&data, 2, 50);
-        assert_eq!(r.repos.len(), 1);
+        let body = json!({ "data": data, "errors": [
+            { "type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve to a Repository with the name 'acme/gone'." },
+            { "type": "FORBIDDEN", "path": ["r2"], "message": "Resource protected by organization SAML enforcement." }
+        ] });
+        let answer = super::super::gh::read_answer(body).unwrap();
+        let named = ["acme/docs", "acme/gone", "norte/routes"].map(String::from);
+        let r = assess(&answer, &named, 50);
+        let rows: Vec<_> = r
+            .repos
+            .iter()
+            .map(|r| {
+                (
+                    r.repo.as_str(),
+                    r.open_issues,
+                    r.problem.as_ref().map(|p| p.code.as_str()),
+                )
+            })
+            .collect();
         assert_eq!(
-            (r.repos[0].repo.as_str(), r.repos[0].open_issues),
-            ("acme/docs", 3)
+            rows,
+            [
+                ("acme/docs", 3, None),
+                ("acme/gone", 0, Some("not_found")),
+                ("norte/routes", 0, Some("saml"))
+            ]
         );
+        assert!(r.problems.is_empty());
     }
 
     #[test]

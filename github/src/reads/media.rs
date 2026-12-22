@@ -27,12 +27,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Semaphore, watch};
-use tokio::time::Instant;
 
-use super::gh::{Repo, args, classify, failure, run};
+use super::gh::{Repo, failure};
+use super::who;
 use crate::config::Config;
 use crate::gh::GhError;
-use crate::token::{self, Token};
 
 pub const MEDIA_ID: &str = "github::pr::artifact-media";
 pub const MEDIA_DESC: &str = "Read-only. Part of a file a pull request or an issue shows, as `{ data, size, mime }` with `data` in base64: a picture or a video attached on GitHub (`url`), or an artifact that is an HTML page (`artifact`). Only GitHub's own hosts are read. Ask for it part by part with `offset` and `length`.";
@@ -822,60 +821,6 @@ async fn part(net: &Net, url: Url, want: Wanted<'_>) -> Result<MediaResponse, Er
     Ok(answer(bytes, size, mime))
 }
 
-// ---- who ----
-
-/// The token gh would use for github.com, and whose it is, kept in memory for
-/// a while: a video comes in a hundred parts.
-type Known = Option<([u8; 32], Option<String>, String, Instant)>;
-static WHO: LazyLock<tokio::sync::Mutex<Known>> = LazyLock::new(tokio::sync::Mutex::default);
-const KNOWN_FOR: Duration = Duration::from_secs(120);
-
-async fn who(cfg: &Config) -> Result<(Option<String>, String), Error> {
-    let configured = token::installed()
-        .token(&cfg.token)
-        .await
-        .map_err(Error::from)?;
-    let mut hash = Sha256::new();
-    hash.update(cfg.gh_bin().as_bytes());
-    if let Token::Value(value) = &configured {
-        hash.update([1]);
-        hash.update(value.as_bytes());
-    }
-    let digest: [u8; 32] = hash.finalize().into();
-    let mut known = WHO.lock().await;
-    if let Some((of, token, login, at)) = known.as_ref()
-        && *of == digest
-        && at.elapsed() < KNOWN_FOR
-    {
-        return Ok((token.clone(), login.clone()));
-    }
-    let token = match configured {
-        Token::Value(value) => Some(value),
-        Token::Ambient => {
-            let out = run(
-                cfg,
-                &args(["auth", "token", "--hostname", TOKEN_HOST]),
-                None,
-            )
-            .await?;
-            let token = out.stdout.trim();
-            (out.exit_code == Some(0) && !token.is_empty()).then(|| token.to_string())
-        }
-    };
-    let login = if token.is_some() {
-        let out = run(cfg, &args(["api", "user", "--jq", ".login"]), None).await?;
-        if out.exit_code != Some(0) {
-            return Err(classify(&out));
-        }
-        out.stdout.trim().to_string()
-    } else {
-        // Nobody: what is public is still there to see.
-        String::new()
-    };
-    *known = Some((digest, token.clone(), login.clone(), Instant::now()));
-    Ok((token, login))
-}
-
 pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaResponse, Error> {
     let repo = Repo::parse(&r.repo)?;
     let offset = r.offset.unwrap_or(0);
@@ -884,12 +829,13 @@ pub(crate) async fn media(cfg: &Config, r: &MediaRequest) -> Result<MediaRespons
         (Some(url), None) => {
             let url = address(url)
                 .ok_or_else(|| failure("forbidden", "only files attached on GitHub are read"))?;
-            let (token, login) = who(cfg).await?;
+            let account = who::account(cfg, Some(TOKEN_HOST)).await?;
+            let login = who::login(cfg, &account).await?;
             let want = Wanted {
                 folder: Path::new(&cfg.media.path),
                 max_bytes: cfg.media.max_mb.min(KEPT_MB) * 1024 * 1024,
                 login: &login,
-                token,
+                token: account.token,
                 offset,
                 length,
             };
@@ -1184,6 +1130,30 @@ mod tests {
             for file in std::fs::read_dir(&folder).unwrap().flatten() {
                 assert_eq!(mode(&file.path()), 0o600);
             }
+        }
+    }
+
+    /// The other hosts serve pictures with a signature of their own, or to
+    /// anybody: a token there is a token given away.
+    #[tokio::test]
+    async fn only_github_com_is_ever_shown_the_token() {
+        let paths = [
+            "/acme/shop/raw/main/a.png",
+            "/acme/shop/main/a.png",
+            "/1/a.png",
+            "/1/2-3.png",
+        ];
+        for (host, path) in HOSTS.into_iter().zip(paths) {
+            let (net, seen) = server(vec![("/", "200 OK\r\n".into(), png(100))]).await;
+            let dir = tempfile::tempdir().unwrap();
+            let url = address(&format!("https://{host}{path}")).unwrap_or_else(|| panic!("{host}"));
+            part(&net, url, want(dir.path(), "ana", 0, 10))
+                .await
+                .unwrap();
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let sent = seen[0].to_lowercase().contains("gho_demo");
+            assert_eq!(sent, host == "github.com", "{host}: {}", seen[0]);
         }
     }
 

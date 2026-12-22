@@ -568,6 +568,17 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "problem": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Problem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for one that was asked for by name: why GitHub gives nothing of it. `not_found` is one that is not there, or that they cannot see."
+          },
           "repo": {
             "description": "`owner/name`.",
             "type": "string"
@@ -710,7 +721,7 @@
         "type": "string"
       },
       "refresh_ms": {
-        "description": "Ask again after this many milliseconds: a minute, more as the hour's points go.",
+        "description": "Ask again after this many milliseconds: two minutes, more as the hour's points go.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"

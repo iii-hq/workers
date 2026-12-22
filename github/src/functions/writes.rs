@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::pr::{ReviewEvent, ReviewRequest};
 use super::{argv, attention, push_bool, push_opt};
 use crate::config::Config;
 use crate::reads::gh::{Repo, classify, failure, graphql, push_host, run};
@@ -50,7 +51,52 @@ pub enum Side {
     Right,
 }
 
-/// A review with line comments, through REST: `gh pr review` has none. The
+/// The error of a write that was meant for a commit that is no longer the
+/// newest.
+pub(crate) const HEAD_MOVED: &str = "head_moved";
+
+/// A review of the commit that was read. GitHub takes an approval of an older
+/// one and counts it as one of the pull request: here it stops instead.
+pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Error> {
+    let repo = Repo::parse(&r.repo)?;
+    let mut commit = r.commit_sha.clone();
+    if let Some(read) = commit.as_mut()
+        && !matches!(r.event, ReviewEvent::Comment)
+    {
+        let mut args = argv([
+            "api",
+            &repo.path(&format!("pulls/{}", r.number)),
+            "--jq",
+            ".head.sha",
+        ]);
+        push_host(&mut args, repo.host.as_deref());
+        let newest = printed(cfg, &args, None).await?;
+        // A short one names it as well.
+        if read.len() < 7 || !newest.starts_with(&read.to_ascii_lowercase()) {
+            return Err(failure(
+                HEAD_MOVED,
+                format!(
+                    "{}#{}: the newest commit is {}, not {read}. Nothing was sent.",
+                    repo.full(),
+                    r.number,
+                    newest.get(..7).unwrap_or(&newest),
+                ),
+            ));
+        }
+        *read = newest;
+    }
+    let (args, stdin) = review_with_comments(
+        &repo,
+        r.number,
+        r.event.as_event(),
+        r.body.as_deref(),
+        commit.as_deref(),
+        r.comments.as_deref().unwrap_or_default(),
+    );
+    printed(cfg, &args, Some(stdin)).await
+}
+
+/// A review with a commit or line comments, through REST: `gh pr review` has none. The
 /// argv, and the JSON for its stdin.
 pub(crate) fn review_with_comments(
     repo: &Repo,
@@ -212,8 +258,12 @@ pub(crate) async fn viewed(cfg: &Config, r: &ViewedRequest) -> Result<String, Er
 }
 
 /// Run an argv with its stdin and answer what it printed.
-pub(crate) async fn printed(cfg: &Config, args: &[String], stdin: String) -> Result<String, Error> {
-    let out = run(cfg, args, Some(stdin)).await?;
+pub(crate) async fn printed(
+    cfg: &Config,
+    args: &[String],
+    stdin: Option<String>,
+) -> Result<String, Error> {
+    let out = run(cfg, args, stdin).await?;
     if out.exit_code != Some(0) {
         return Err(classify(&out));
     }

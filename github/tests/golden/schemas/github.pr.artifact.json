@@ -223,7 +223,7 @@
     "description": "`github::pr::artifact` response.",
     "properties": {
       "body": {
-        "description": "Markdown, as its author wrote it. Null for an HTML page: its bytes come from github::pr::artifact-media.",
+        "description": "Markdown, as its author wrote it, 20,000 characters at most. Null for an HTML page: its bytes come from github::pr::artifact-media.",
         "type": [
           "string",
           "null"
@@ -231,6 +231,10 @@
       },
       "by": {
         "$ref": "#/definitions/Person"
+      },
+      "cut": {
+        "description": "True when `body` is only the start of it.",
+        "type": "boolean"
       },
       "kind": {
         "$ref": "#/definitions/ArtifactKind"
@@ -247,11 +251,17 @@
         "description": "Why this is an older answer, when GitHub did not give a new one."
       },
       "media": {
-        "description": "The pictures and videos in it, in order.",
+        "description": "The pictures and videos in it, in order: 100 at most.",
         "items": {
           "$ref": "#/definitions/Media"
         },
         "type": "array"
+      },
+      "more_media": {
+        "description": "How many there are beyond those.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
       },
       "name": {
         "description": "The name it has in this version.",
@@ -285,8 +295,10 @@
     },
     "required": [
       "by",
+      "cut",
       "kind",
       "media",
+      "more_media",
       "name",
       "number",
       "read_at",

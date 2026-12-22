@@ -77,6 +77,9 @@ pub(crate) struct Answer {
     pub data: Value,
     /// What was kept from it: `data` has a null in that place.
     pub problems: Vec<Problem>,
+    /// The same for one of several repositories asked for by name (the fields
+    /// `r0`, `r1`…), by its place: one of them may not be there at all.
+    pub missing: Vec<(usize, Problem)>,
 }
 
 /// Run `gh api graphql` with the query and its variables on stdin, so that no
@@ -101,23 +104,37 @@ pub(crate) async fn graphql(
 
 /// A GraphQL answer with `errors` is still one when every error only keeps a
 /// part of it back.
-fn read_answer(mut body: Value) -> Result<Answer, Error> {
+pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     let mut problems: Vec<Problem> = Vec::new();
+    let mut missing: Vec<(usize, Problem)> = Vec::new();
     for error in body["errors"].as_array().into_iter().flatten() {
         let message = error["message"]
             .as_str()
             .unwrap_or("GitHub refused the query");
         let kind = error["type"].as_str().unwrap_or("");
         let code = graphql_code(kind, message);
+        let problem = || Problem {
+            code: code.to_string(),
+            message: message.to_string(),
+        };
+        let one_of = error["path"][0]
+            .as_str()
+            .and_then(|field| field.strip_prefix('r')?.parse::<usize>().ok());
+        if let Some(n) = one_of.filter(|n| {
+            matches!(code, "not_found" | "missing_scope" | "saml" | "forbidden")
+                && body["data"]
+                    .get(format!("r{n}"))
+                    .is_some_and(Value::is_null)
+        }) {
+            missing.push((n, problem()));
+            continue;
+        }
         let partial = matches!(code, "missing_scope" | "saml" | "forbidden");
         if !partial || body["data"].is_null() {
             return Err(failure(code, message));
         }
         if !problems.iter().any(|p| p.message == message) {
-            problems.push(Problem {
-                code: code.to_string(),
-                message: message.to_string(),
-            });
+            problems.push(problem());
         }
     }
     let data = body["data"].take();
@@ -125,7 +142,11 @@ fn read_answer(mut body: Value) -> Result<Answer, Error> {
         let message = body["message"].as_str().unwrap_or("GitHub sent no data");
         return Err(failure(text_code(message), message));
     }
-    Ok(Answer { data, problems })
+    Ok(Answer {
+        data,
+        problems,
+        missing,
+    })
 }
 
 fn graphql_code(kind: &str, message: &str) -> &'static str {
@@ -252,10 +273,13 @@ impl Rate {
         })
     }
 
-    /// How long a list may stand before it is read again: two minutes, as a
-    /// read of one takes up to 20 of the hour's 5,000 points.
-    pub fn list_refresh_ms(rate: Option<&Self>) -> u64 {
-        Self::refresh_ms(rate, chrono::Utc::now()).max(120_000)
+    /// How long a list may stand before it is read again. By GitHub's formula
+    /// a read of `github::pending` takes 25 of the hour's 5,000 points and one
+    /// of `github::repo::overview` 15: two minutes while most of them are
+    /// there, and longer as they go. A screen reads at most twice as often
+    /// after a write, and no more often than this once it is over two minutes.
+    pub fn list_refresh_ms(rate: Option<&Self>, now: chrono::DateTime<chrono::Utc>) -> u64 {
+        (2 * Self::refresh_ms(rate, now)).min(15 * 60_000)
     }
 
     /// The same for one pull request or issue: a minute, longer as the hour's
@@ -405,5 +429,36 @@ mod tests {
         assert_eq!(at(rate(10, "2026-12-18T14:36:00Z")), 10);
         assert_eq!(at(rate(10, "2026-12-18T15:20:00Z")), 15);
         assert_eq!(at(rate(10, "nonsense")), 5);
+        let list = |r: Rate| Rate::list_refresh_ms(Some(&r), now) / 60_000;
+        assert_eq!(Rate::list_refresh_ms(None, now), 120_000);
+        assert_eq!(list(rate(4000, "2026-12-18T15:00:00Z")), 2);
+        assert_eq!(list(rate(1500, "2026-12-18T15:00:00Z")), 4);
+        assert_eq!(list(rate(400, "2026-12-18T15:00:00Z")), 10);
+        assert_eq!(list(rate(10, "2026-12-18T14:36:00Z")), 15);
+    }
+
+    /// Everything open on a computer (what waits, and four repositories) with
+    /// an agent that writes all the time: an hour's points last the hour.
+    #[test]
+    fn an_hour_of_screens_fits_in_an_hour_of_points() {
+        let start = chrono::DateTime::parse_from_rfc3339("2026-12-18T14:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut rate = Rate {
+            limit: 5000,
+            remaining: 5000,
+            reset_at: "2026-12-18T15:00:00Z".into(),
+        };
+        let mut second = 0;
+        while second < 3600 {
+            let took = 25 + 4 * 15;
+            assert!(rate.remaining > took, "nothing is left after {second} s");
+            rate.remaining -= took;
+            let now = start + chrono::Duration::seconds(second);
+            second += match Rate::list_refresh_ms(Some(&rate), now) {
+                120_000 => 60,
+                ms => ms as i64 / 1000,
+            };
+        }
     }
 }
