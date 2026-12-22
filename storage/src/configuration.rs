@@ -18,11 +18,13 @@ use crate::config::{BucketConfig, WorkerConfig};
 use crate::events::dispatcher::EngineDispatcher;
 use crate::events::pollers::{cf_queue, pubsub, sqs};
 use crate::events::source::{self, WiredBuckets};
+use crate::fx::{AdcFile, GceMetadata, GceMetadataName, GoogleOauth, LiveBuckets, PubSub};
 use crate::handlers::{AppState, Catalog};
 use crate::material::{self, BucketError, Material, Stage};
 use crate::secrets::Refetch;
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Fx, Get, Post, Read, Write};
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -69,11 +71,11 @@ pub trait ConfigStore: Send + Sync {
     /// The stored value: `raw` as written (`${VAR}` templates and
     /// references unexpanded), else env-expanded. `Null` when nothing is
     /// stored.
-    async fn get(&self, raw: bool) -> Result<Value, String>;
+    async fn read_entry(&self, raw: bool) -> Result<Value, String>;
     /// Replace the whole stored value (validated against the registered
     /// schema, then announced to every consumer). Answers the value it
     /// replaced, when the store says (there is no compare-and-set).
-    async fn set(&self, value: Value) -> Result<Option<Value>, String>;
+    async fn write_entry(&self, value: Value) -> Result<Option<Value>, String>;
 }
 
 /// [`ConfigStore`] over the configuration worker.
@@ -89,7 +91,7 @@ impl EngineStore {
 
 #[async_trait]
 impl ConfigStore for EngineStore {
-    async fn get(&self, raw: bool) -> Result<Value, String> {
+    async fn read_entry(&self, raw: bool) -> Result<Value, String> {
         let mut payload = json!({ "id": config_id() });
         if raw {
             payload["raw"] = json!(true);
@@ -101,7 +103,7 @@ impl ConfigStore for EngineStore {
         }
     }
 
-    async fn set(&self, value: Value) -> Result<Option<Value>, String> {
+    async fn write_entry(&self, value: Value) -> Result<Option<Value>, String> {
         // One attempt: a rejected value (schema) must surface at once.
         let response = self
             .iii
@@ -195,7 +197,7 @@ impl StorageRuntime {
             return Err("no configuration store".into());
         };
         let _apply = self.apply_lock.lock().await;
-        let value = store.get(false).await?;
+        let value = store.read_entry(false).await?;
         let cfg = if value.is_null() {
             WorkerConfig::default()
         } else {
@@ -209,7 +211,13 @@ impl StorageRuntime {
     /// is never overwritten with an older value.
     pub async fn reapply(&self, state: &AppState) -> Result<(), String> {
         let _apply = self.apply_lock.lock().await;
-        let cfg = state.catalog.read().await.config.clone();
+        let cfg = state
+            .catalog
+            .read()
+            .await
+            .config
+            .clone()
+            .fx::<Read<LiveBuckets>>();
         self.prepare_and_publish(state, cfg).await
     }
 
@@ -237,7 +245,7 @@ impl StorageRuntime {
         let built =
             build_buckets(state, &cfg, local_update.context(), &current, &fingerprints).await;
 
-        let previous = state.catalog.read().await.clone();
+        let previous = state.catalog.read().await.clone().fx::<Read<LiveBuckets>>();
         let mut new_backends = HashMap::new();
         let mut new_fingerprints = HashMap::new();
         let mut materials = HashMap::new();
@@ -313,7 +321,7 @@ impl StorageRuntime {
         // the multi-resource publication atomic from their perspective.
         let _publish = state.reconfigure_gate.write().await;
         self.local.commit(local_update).await;
-        *state.backends.write().await = new_backends;
+        *state.backends.write().await.fx::<Write<LiveBuckets>>() = new_backends;
         *self.wired_buckets.write().await = new_wired_buckets;
         // Under the gate: an observer admitted from here on sees the new set.
         source::revalidate_observers(&self.dispatcher.iii, &sourced);
@@ -336,7 +344,7 @@ impl StorageRuntime {
             || bucket_names(&previous.config) != bucket_names(&cfg);
         let bucket_count = cfg.buckets.len() + cfg.invalid.len();
         let unavailable = errors.len();
-        *state.catalog.write().await = Catalog {
+        *state.catalog.write().await.fx::<Write<LiveBuckets>>() = Catalog {
             config: cfg,
             errors,
             notification_errors,
@@ -386,7 +394,8 @@ impl StorageRuntime {
             .config
             .buckets
             .values()
-            .any(|bucket| material::references(bucket).iter().any(|r| r == reference));
+            .any(|bucket| material::references(bucket).iter().any(|r| r == reference))
+            .fx::<Read<LiveBuckets>>();
         if !referenced {
             state.secrets.forget(reference);
             return;
@@ -417,7 +426,8 @@ impl StorageRuntime {
                     .await
                     .errors
                     .values()
-                    .any(|error| error.stage != Stage::Config);
+                    .any(|error| error.stage != Stage::Config)
+                    .fx::<Read<LiveBuckets>>();
                 let stale = state.secrets.stale_keys();
                 let rotated = !stale.is_empty()
                     && !state
@@ -610,9 +620,14 @@ impl PollerSource {
             } => {
                 let client_config = gcloud_pubsub::client::ClientConfig::default()
                     .with_auth()
+                    .fx::<Read<AdcFile>>()
+                    .fx::<Post<GoogleOauth>>()
+                    .fx::<Get<GceMetadata>>()
+                    .fx::<Get<GceMetadataName>>()
                     .await
                     .map_err(|error| format!("Pub/Sub auth for `{subscription}`: {error}"))?;
                 let client = gcloud_pubsub::client::Client::new(client_config)
+                    .fx::<Post<PubSub>>()
                     .await
                     .map_err(|error| format!("Pub/Sub client for `{subscription}`: {error}"))?;
                 Ok(PreparedPoller::Pubsub(

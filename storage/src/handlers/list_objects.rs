@@ -49,7 +49,10 @@ pub struct ListObjectsResp {
     pub next_cursor: Option<String>,
 }
 
-pub async fn handle(state: &AppState, req: ListObjectsReq) -> Result<ListObjectsResp, String> {
+pub async fn handle_list_objects(
+    state: &AppState,
+    req: ListObjectsReq,
+) -> Result<ListObjectsResp, String> {
     if req.limit == 0 || req.limit > MAX_LIMIT {
         return Err(err_to_str(StorageError::ConfigError {
             message: format!("limit must be between 1 and {MAX_LIMIT}"),
@@ -131,7 +134,8 @@ mod tests {
         let state = AppState::new(map);
         let request: ListObjectsReq =
             serde_json::from_value(json!({"bucket": "acme-reports", "prefix": "q4/"})).unwrap();
-        let listed = serde_json::to_value(handle(&state, request).await.unwrap()).unwrap();
+        let listed =
+            serde_json::to_value(handle_list_objects(&state, request).await.unwrap()).unwrap();
         assert_eq!(
             listed["objects"][0]["uri"],
             "iii://storage/acme-reports/q4/summary.pdf"

@@ -390,6 +390,24 @@ def test_check_ships_the_file_the_check_wrote_and_warns_that_it_differs_from_git
     assert (tmp_path / "work" / "logs" / "check.log").read_text(encoding="utf-8") == f"progress of {worker}\n"
 
 
+def test_check_stubs_the_console_ui_of_each_worker_of_the_compose_run(
+    tmp_path: Path, source: Path, fake_iii: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The daemon also builds the dependencies and dependents of the target.
+    for folder in (source / "workers" / "smoke", source / "dependent"):
+        folder.mkdir(exist_ok=True)
+        (folder / "iii.worker.yaml").write_text(f"name: {folder.name}\n", encoding="utf-8")
+        (folder / "build.rs").write_text('ensure_console_ui(&["dist/page.js"]);\n', encoding="utf-8")
+
+    assert check(tmp_path, source, fake_iii, "ok") == 0
+
+    err = capsys.readouterr().err
+    for folder in (source / "workers" / "smoke", source / "dependent"):
+        page = folder / "ui" / "dist" / "page.js"
+        assert f"SKIP_UI_BUILD=1): {page}" in err
+        assert not page.exists()  # removed after the check
+
+
 def test_check_with_the_bytes_of_git_has_no_warning(
     tmp_path: Path, source: Path, fake_iii: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

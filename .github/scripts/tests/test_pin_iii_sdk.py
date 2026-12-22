@@ -157,9 +157,12 @@ ALPHA = {
     "0.28.0-alpha.3": {
         "github/Cargo.toml",
         "http/Cargo.toml",
+        "kanban/Cargo.toml",
         "queue/Cargo.toml",
         "session-manager/Cargo.toml",
         "state/Cargo.toml",
+        "storage/Cargo.toml",
+        "web/Cargo.toml",
     },
 }
 

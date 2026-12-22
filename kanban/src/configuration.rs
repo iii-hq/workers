@@ -7,10 +7,12 @@ use std::sync::Arc;
 
 use iii_config_client::{EntrySpec, Reload};
 use iii_sdk::IIIClient;
+use iii_sdk::fx::{Call, Fx};
 use serde_json::Value;
 
 use crate::config::{self, CONFIG_DESCRIPTION, CONFIG_ID, CONFIG_NAME, KanbanConfig};
 use crate::events;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::store::ConfigCell;
 
 /// Process-stable entry identity; the form family remains CONFIG_ID.
@@ -44,13 +46,18 @@ fn entry_spec() -> EntrySpec {
 /// default becomes `initial_value` only when nothing is stored yet.
 pub async fn register(iii: &IIIClient, seed: Option<Value>) -> Result<(), String> {
     let seed = seed.map(|value| config::normalize(&value).to_json());
-    iii_config_client::ensure(iii, &entry_spec(), seed).await
+    iii_config_client::ensure(iii, &entry_spec(), seed)
+        .fx::<Call<ConfigurationEnsure>>()
+        .fx::<Call<ConfigurationGet>>()
+        .fx::<Call<ConfigurationRegister>>()
+        .await
 }
 
 /// The live value, repaired by [`config::normalize`]; the built-in default
 /// when nothing is stored.
 pub async fn fetch(iii: &IIIClient) -> Result<KanbanConfig, String> {
     Ok(iii_config_client::fetch(iii, config_id())
+        .fx::<Call<ConfigurationGet>>()
         .await?
         .map(|value| config::normalize(&value))
         .unwrap_or_default())

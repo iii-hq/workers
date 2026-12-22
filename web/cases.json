@@ -1,0 +1,355 @@
+{
+  "cases": [
+    {
+      "function": "web::fetch",
+      "name": "no url",
+      "payload": {}
+    },
+    {
+      "function": "web::fetch",
+      "name": "unknown method",
+      "payload": {
+        "url": "http://93.184.216.34/",
+        "method": "FETCH"
+      }
+    },
+    {
+      "function": "web::fetch",
+      "name": "not an http url",
+      "payload": {
+        "url": "ftp://93.184.216.34/"
+      }
+    },
+    {
+      "function": "web::fetch",
+      "name": "link-local metadata address",
+      "payload": {
+        "url": "http://169.254.169.254/latest/meta-data/"
+      }
+    },
+    {
+      "function": "web::fetch",
+      "name": "private address",
+      "payload": {
+        "url": "http://10.0.0.1/"
+      }
+    },
+    {
+      "function": "web::fetch",
+      "name": "a json body wins over body",
+      "payload": {
+        "url": "http://93.184.216.34/api",
+        "method": "POST",
+        "json": {
+          "n": 1
+        },
+        "body": "x"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "POST"
+          },
+          "response": {
+            "status": 201,
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "ok": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a text page",
+      "payload": {
+        "url": "http://93.184.216.34/text"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "body": "hello"
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a json response",
+      "payload": {
+        "url": "http://93.184.216.34/data",
+        "response_format": "json"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "headers": {
+              "content-type": "application/json"
+            },
+            "body": {
+              "a": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a base64 response",
+      "payload": {
+        "url": "http://93.184.216.34/bin",
+        "response_format": "base64"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "body": "bytes"
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a page as markdown",
+      "payload": {
+        "url": "http://93.184.216.34/page",
+        "format": "markdown",
+        "include_links": true,
+        "include_media": true,
+        "excluded_tags": [
+          "footer"
+        ],
+        "target_elements": [
+          "main"
+        ]
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "headers": {
+              "content-type": "text/html"
+            },
+            "body": "<html><head><title>Doc</title></head><body><nav>menu</nav><main><h1>Title</h1><p>Hello <a href=\"/more\">more</a> and <a href=\"http://other.example/x\">out</a>.</p><img src=\"/a.png\"></main><footer>foot</footer></body></html>"
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a page as text with a pruning filter",
+      "payload": {
+        "url": "http://93.184.216.34/page",
+        "format": "text",
+        "content_filter": {
+          "type": "pruning"
+        }
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "headers": {
+              "content-type": "text/html"
+            },
+            "body": "<html><head><title>Doc</title></head><body><nav>menu</nav><main><h1>Title</h1><p>Hello <a href=\"/more\">more</a> and <a href=\"http://other.example/x\">out</a>.</p><img src=\"/a.png\"></main><footer>foot</footer></body></html>"
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a page with a bm25 filter",
+      "payload": {
+        "url": "http://93.184.216.34/page",
+        "format": "html",
+        "content_filter": {
+          "type": "bm25",
+          "query": "hello"
+        }
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "headers": {
+              "content-type": "text/html"
+            },
+            "body": "<html><head><title>Doc</title></head><body><nav>menu</nav><main><h1>Title</h1><p>Hello <a href=\"/more\">more</a> and <a href=\"http://other.example/x\">out</a>.</p><img src=\"/a.png\"></main><footer>foot</footer></body></html>"
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a redirect to a blocked address",
+      "payload": {
+        "url": "http://93.184.216.34/go"
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 302,
+            "headers": {
+              "location": "http://169.254.169.254/"
+            },
+            "body": ""
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "redirects off",
+      "payload": {
+        "url": "http://93.184.216.34/go",
+        "follow_redirects": false
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 302,
+            "headers": {
+              "location": "http://93.184.216.34/x"
+            },
+            "body": ""
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::fetch",
+      "name": "a body cap",
+      "payload": {
+        "url": "http://93.184.216.34/big",
+        "max_bytes": 5
+      },
+      "mocks": [
+        {
+          "type": "http",
+          "host": "93.184.216.34",
+          "port": 80,
+          "request": {
+            "method": "GET"
+          },
+          "response": {
+            "status": 200,
+            "body": "0123456789"
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::inject-guidance",
+      "name": "a prompt",
+      "payload": {
+        "generate": {
+          "system_prompt": "You are an agent."
+        }
+      }
+    },
+    {
+      "function": "web::inject-guidance",
+      "name": "no prompt",
+      "payload": {}
+    },
+    {
+      "function": "web::on-config-change",
+      "payload": {
+        "id": "web"
+      },
+      "name": "the configuration changed: inject guidance off",
+      "mocks": [
+        {
+          "type": "function",
+          "function": "configuration::get",
+          "response": {
+            "result": {
+              "value": {
+                "inject_guidance": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "function": "web::ui-content",
+      "name": "the page script",
+      "payload": {
+        "path": "web/page.js"
+      }
+    },
+    {
+      "function": "web::ui-content",
+      "name": "the stylesheet",
+      "payload": {
+        "path": "web/styles.css"
+      }
+    },
+    {
+      "function": "web::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": {
+        "path": "web/nope.js"
+      }
+    }
+  ]
+}

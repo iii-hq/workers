@@ -1,0 +1,195 @@
+{
+  "config": {
+    "providers": { "local": { "data_dir": "/tmp/fxst", "http": { "bind_address": "0.0.0.0:0" } } },
+    "buckets": {
+      "scratch": { "provider": "local" },
+      "archive": { "provider": "local", "bucket": "archive-data" }
+    }
+  },
+  "cases": [
+    { "function": "storage::listBuckets", "payload": {} },
+    { "function": "storage::getBucket", "payload": { "name": "scratch" } },
+    {
+      "function": "storage::getBucket",
+      "name": "a bucket that is not configured",
+      "payload": { "name": "nope" }
+    },
+    {
+      "function": "storage::putObject",
+      "payload": { "bucket": "scratch", "key": "a/one.txt", "body_base64": "aGVsbG8=", "content_type": "text/plain" }
+    },
+    {
+      "function": "storage::putObject",
+      "name": "the same key again",
+      "payload": { "bucket": "scratch", "key": "a/one.txt", "body_base64": "aGVsbG8gYWdhaW4=", "content_type": "text/plain" }
+    },
+    {
+      "function": "storage::putObject",
+      "name": "a bucket that is not configured",
+      "payload": { "bucket": "nope", "key": "k", "body_base64": "aGVsbG8=" }
+    },
+    { "function": "storage::headObject", "payload": { "bucket": "scratch", "key": "a/one.txt" } },
+    {
+      "function": "storage::headObject",
+      "name": "a key that is not there",
+      "payload": { "bucket": "scratch", "key": "a/none.txt" }
+    },
+    { "function": "storage::getObject", "payload": { "bucket": "scratch", "key": "a/one.txt" } },
+    {
+      "function": "storage::getObject",
+      "name": "a byte range",
+      "payload": { "bucket": "scratch", "key": "a/one.txt", "offset": 2, "length": 3 }
+    },
+    {
+      "function": "storage::getObject",
+      "name": "a key that is not there",
+      "payload": { "bucket": "scratch", "key": "a/none.txt" }
+    },
+    {
+      "function": "storage::copyObject",
+      "payload": { "source_bucket": "scratch", "source_key": "a/one.txt", "bucket": "scratch", "key": "a/two.txt" }
+    },
+    {
+      "function": "storage::copyObject",
+      "name": "to another bucket",
+      "payload": { "source_bucket": "scratch", "source_key": "a/one.txt", "bucket": "archive", "key": "one.txt" }
+    },
+    {
+      "function": "storage::copyObject",
+      "name": "a source that is not there",
+      "payload": { "source_bucket": "scratch", "source_key": "a/none.txt", "bucket": "scratch", "key": "a/three.txt" }
+    },
+    { "function": "storage::listObjects", "payload": { "bucket": "scratch", "prefix": "a/" } },
+    {
+      "function": "storage::listObjects",
+      "name": "folders and pages",
+      "payload": { "bucket": "scratch", "delimiter": "/", "limit": 1 }
+    },
+    {
+      "function": "storage::presignUrl",
+      "payload": { "bucket": "scratch", "key": "a/one.txt", "method": "GET", "expires_in_seconds": 300 }
+    },
+    {
+      "function": "storage::presignUrl",
+      "name": "an upload",
+      "payload": { "bucket": "scratch", "key": "a/up.txt", "method": "PUT", "content_type": "text/plain" }
+    },
+    {
+      "function": "storage::presignPost",
+      "payload": { "bucket": "scratch", "key": "a/post.txt", "content_type": "text/plain", "expires_in_seconds": 300 }
+    },
+    { "function": "storage::multipartCapabilities", "payload": { "bucket": "scratch" } },
+    {
+      "function": "storage::createMultipartUpload",
+      "name": "a local bucket has no multipart",
+      "payload": { "bucket": "scratch", "key": "big.bin", "content_type": "application/octet-stream", "metadata": {} }
+    },
+    {
+      "function": "storage::presignUploadPart",
+      "name": "a local bucket has no multipart",
+      "payload": {
+        "bucket": "scratch",
+        "key": "big.bin",
+        "upload_id": "u1",
+        "part_number": 1,
+        "size": 5242880,
+        "checksum_sha256": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+        "expires_in_seconds": 300
+      }
+    },
+    {
+      "function": "storage::listMultipartParts",
+      "name": "a local bucket has no multipart",
+      "payload": { "bucket": "scratch", "key": "big.bin", "upload_id": "u1" }
+    },
+    {
+      "function": "storage::completeMultipartUpload",
+      "name": "a local bucket has no multipart",
+      "payload": {
+        "bucket": "scratch",
+        "key": "big.bin",
+        "upload_id": "u1",
+        "parts": [{ "part_number": 1, "size": 5242880, "etag": "\"e1\"", "checksum_sha256": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=" }]
+      }
+    },
+    {
+      "function": "storage::abortMultipartUpload",
+      "name": "a local bucket has no multipart",
+      "payload": { "bucket": "scratch", "key": "big.bin", "upload_id": "u1" }
+    },
+    { "function": "storage::testBucket", "payload": { "name": "scratch" } },
+    {
+      "function": "storage::testBucket",
+      "name": "a candidate entry",
+      "payload": { "bucket": { "provider": "local", "bucket": "candidate" } }
+    },
+    { "function": "storage::saveBucket", "payload": { "name": "extra", "bucket": { "provider": "local" } } },
+    {
+      "function": "storage::saveBucket",
+      "name": "a rename",
+      "payload": { "name": "extra2", "previous_name": "extra", "bucket": { "provider": "local", "bucket": "extra" } }
+    },
+    { "function": "storage::deleteBucket", "payload": { "name": "extra2" } },
+    {
+      "function": "storage::deleteBucket",
+      "name": "a bucket that is not configured",
+      "payload": { "name": "nope" }
+    },
+    { "function": "storage::deleteObject", "payload": { "bucket": "scratch", "key": "a/two.txt" } },
+    {
+      "function": "storage::deleteObject",
+      "name": "a key that is not there",
+      "payload": { "bucket": "scratch", "key": "a/none.txt" }
+    },
+    { "function": "storage::on-config-change", "payload": { "id": "storage" } },
+    {
+      "function": "storage::on-secret-change",
+      "payload": {
+        "observer_id": "o1",
+        "activation_id": "a1",
+        "function_id": "secrets::on-changed",
+        "invocation_id": "i1",
+        "status": "success",
+        "output": { "name": "FX_KEY", "action": "rotated" },
+        "started_at_ms": 0,
+        "duration_ms": 0
+      }
+    },
+    {
+      "function": "storage::on-secret-change",
+      "name": "an activation with no event",
+      "payload": {
+        "observer_id": "o1",
+        "activation_id": "a2",
+        "function_id": "secrets::on-changed",
+        "invocation_id": "i2",
+        "status": "success",
+        "started_at_ms": 0,
+        "duration_ms": 0
+      }
+    },
+    {
+      "function": "storage::on-object-created",
+      "payload": {
+        "bucket": "scratch",
+        "key": "a/one.txt",
+        "size": 5,
+        "etag": "\"e1\"",
+        "content_type": "text/plain",
+        "created_at": "2026-12-21T00:00:00Z",
+        "raw_event_id": "ev1"
+      }
+    },
+    {
+      "function": "storage::on-object-deleted",
+      "payload": { "bucket": "scratch", "key": "a/two.txt", "deleted_at": "2026-12-21T00:00:00Z", "raw_event_id": "ev2" }
+    },
+    { "function": "storage::ui-content", "name": "the page script", "payload": { "path": "storage/page.js" } },
+    { "function": "storage::ui-content", "name": "the stylesheet", "payload": { "path": "storage/styles.css" } },
+    {
+      "function": "storage::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "storage/nope.js" }
+    }
+  ]
+}

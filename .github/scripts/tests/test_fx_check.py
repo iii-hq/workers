@@ -459,6 +459,37 @@ def test_the_assets_of_another_frontend_get_stand_ins_that_are_not_empty(tmp_pat
     assert fx_check.stub_console_ui(tmp_path) == []  # all there now
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_run_removes_only_the_stand_ins_that_it_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    worker = tmp_path / "w"
+    (worker / "ui" / "dist").mkdir(parents=True)
+    (worker / "build.rs").write_text(
+        'fn main() {\n    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);\n}\n'
+    )
+    (worker / "ui" / "dist" / "page.js").write_text("built")
+    seen: list[bool] = []
+
+    def run(*args: object) -> None:
+        seen.append((worker / "ui" / "dist" / "styles.css").exists())
+        if fails:
+            raise RuntimeError("no check")
+        return fx_check.Row("w", "full", None, 0, "{}", "", None, "refuse", 0.0)
+
+    monkeypatch.setattr(fx_check, "run", run)
+    argv = ["--work", str(tmp_path / "work"), "--root", str(tmp_path), "--engine", "ws://x", "--compose", "c"]
+    if fails:
+        with pytest.raises(RuntimeError):
+            fx_check.main([*argv, "--full", '["w"]'])
+    else:
+        fx_check.main([*argv, "--full", '["w"]'])
+    assert seen == [True]
+    assert not (worker / "ui" / "dist" / "styles.css").exists()
+    assert (worker / "ui" / "dist" / "page.js").read_text() == "built"
+
+
 def test_run_with_nothing_to_check_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert fx_check.main(["--work", str(tmp_path)]) == 0
