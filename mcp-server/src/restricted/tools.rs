@@ -101,6 +101,7 @@ pub(super) fn sensitive(v: &Value) -> bool {
         Value::String(s) => {
             s.to_ascii_lowercase().contains("bearer ")
                 || s.contains("PRIVATE KEY-----")
+                || s.contains("PRIVATE KEY BLOCK-----")
                 || s.contains("secret://")
         }
         _ => false,

@@ -139,6 +139,7 @@ async fn the_guards_reason_reaches_the_client_and_nothing_else_it_says_does() {
         json!({"decision":"deny","reason":"send Bea\u{1}rer abc"}),
         json!({"decision":"deny","reason":"Authorization: Bearer\nabc"}),
         json!({"decision":"deny","reason":"-----BEGIN PRIVATE\u{0} KEY-----"}),
+        json!({"decision":"deny","reason":"-----BEGIN PGP PRIVATE KEY BLOCK-----"}),
         json!({"decision":"hold","reason":why}),
         json!({"decision":"continue","mutations":{},"reason":why}),
         json!({"reason":why}),
