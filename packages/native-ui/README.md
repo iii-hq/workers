@@ -661,6 +661,8 @@ What catalogue 6 adds to older pieces:
   cancels), `back`, and at the end `release` or `cancel`. Every `start` has
   its end: when the button leaves the page, or its row the List, the SDK
   itself calls the handler with `cancel`. A short press is still `onPress`.
+  The app's question about the microphone ends the hold with `cancel` too:
+  the first time, the person holds it again to talk.
 - **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
   as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere),
   each the character it writes in the person's layout. Put a ListDetail
