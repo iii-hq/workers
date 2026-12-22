@@ -14,6 +14,7 @@ import {
   EmptyState,
   For,
   type JsonObject,
+  ListRow,
   Markdown,
   Meter,
   Page,
@@ -27,11 +28,11 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack } from '../actions'
 import { keyOf, type Memory } from '../model/api'
-import { has, hits, inTile, inView, tiles, VIEWS, type View } from '../model/find'
+import { finder, hits, inTile, inView, tiles, VIEWS, type View } from '../model/find'
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import { memories, memory, moment, place, places, ready, useGone } from '../store'
+import { memories, memory, moment, place, places, ready, unread, useGone } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useKept, useOpened, Waiting } from '../ui'
 import { newMemory } from './book'
 
@@ -70,7 +71,8 @@ export function FindPage(props: { params: JsonObject }) {
   }
 
   const words = (m: Memory) => `${m.text} ${m.about.join(' ')}`
-  const base = createMemo(() => memories().filter((m) => inView(m, view(), moment()) && has(words(m), q())))
+  const finds = createMemo(() => finder(q()))
+  const base = createMemo(() => memories().filter((m) => inView(m, view(), moment()) && finds()(words(m))))
   const map = createMemo(() => tiles(base(), places(), inside() ? place(bank()) : null))
   const found = createMemo(() =>
     base()
@@ -81,7 +83,7 @@ export function FindPage(props: { params: JsonObject }) {
   const gone = useGone(() => (wantsGone() ? places().map((p) => p.bank) : []))
   const left = createMemo(() =>
     (wantsGone() ? (gone() ?? []) : []).filter(
-      (m) => (!bank() || m.bank === bank()) && !memory(m.key) && has(m.text, q()),
+      (m) => (!bank() || m.bank === bank()) && !memory(m.key) && finds()(m.text),
     ),
   )
   const label = () => {
@@ -195,6 +197,9 @@ export function FindPage(props: { params: JsonObject }) {
           <Text role="small" tone="muted" padding={16} visible={left().length > ROWS}>
             {`${count(left().length - ROWS, 'older one', 'older ones')} not shown. Search for a word of it.`}
           </Text>
+          <Text testTag="unread" role="small" tone="muted" padding={16} visible={unread() > 0}>
+            {`${count(unread(), 'older one is', 'older ones are')} not read here.`}
+          </Text>
           <Show when={!found().length && !left().length && (!wantsGone() || gone() !== null)}>
             <EmptyState
               testTag="none"
@@ -258,27 +263,35 @@ function Found(props: { id: string; query: string; opened: Opened }) {
             .join(' · ')
         return (
           <Column testTag={`row:${m().key}`}>
-            <Column gap={3} padding={[11, 16]}>
-              <Show
-                when={props.query}
-                fallback={
-                  <Text testTag={`text:${m().key}`} role="strong" onPress={toggle} onLongPress={() => openPage(m())}>
-                    {m().text}
-                  </Text>
-                }
-              >
+            <Show
+              when={props.query}
+              fallback={
+                <ListRow
+                  testTag={`text:${m().key}`}
+                  hue={place(m().bank).hue}
+                  title={m().text}
+                  titleLines={3}
+                  subtitle={meta()}
+                  onPress={toggle}
+                  onLongPress={() => openPage(m())}
+                />
+              }
+            >
+              <Column gap={3} padding={[11, 16]}>
                 <Markdown testTag={`text:${m().key}`} text={marked(m().text, hits(props.query))} />
-              </Show>
-              <Row gap={8} align="center">
-                <StatusDot hue={place(m().bank).hue} />
-                <Text testTag={`meta:${m().key}`} role="small" tone="muted" weight={1} onPress={toggle}>
-                  {meta()}
-                </Text>
-              </Row>
-              <Show when={props.opened.is(m())}>
+                <Row gap={8} align="center">
+                  <StatusDot hue={place(m().bank).hue} />
+                  <Text testTag={`meta:${m().key}`} role="small" tone="muted" weight={1} onPress={toggle}>
+                    {meta()}
+                  </Text>
+                </Row>
+              </Column>
+            </Show>
+            <Show when={props.opened.is(m())}>
+              <Column padding={[0, 16, 12, 16]}>
                 <Open memory={m()} opened={props.opened} all={() => openPage(m())} />
-              </Show>
-            </Column>
+              </Column>
+            </Show>
             <Divider />
           </Column>
         )

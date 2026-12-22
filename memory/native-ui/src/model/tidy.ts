@@ -39,53 +39,104 @@ const stem = (word: string): string => word.replace(/ies$/, 'y').replace(/([^s])
 const stems = (text: string): Set<string> => new Set(spoken(keywords(text)).map(stem))
 const numbers = (text: string): Set<string> => new Set(text.match(/\d+/g) ?? [])
 
+interface Words {
+  stems: ReadonlySet<string>
+  numbers: ReadonlySet<string>
+}
+/** The words of a text, taken apart once: a search over thousands of memories reads each many times. */
+let taken = new Map<string, Words>()
+const wordsOf = (text: string): Words => {
+  let words = taken.get(text)
+  if (!words) {
+    words = { stems: stems(text), numbers: numbers(text) }
+    taken.set(text, words)
+  }
+  return words
+}
+
+const common = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
+  let n = 0
+  for (const x of a) if (b.has(x)) n++
+  return n
+}
+
 /** Whether two memories of one place say the same thing: with other numbers, or in other words. */
 export function pair(a: Memory, b: Memory): 'two' | 'twice' | null {
   if (a.bank !== b.bank || a.pinned || b.pinned || !a.about.some((x) => b.about.includes(x))) return null
-  const [x, y] = [stems(a.text), stems(b.text)]
-  const both = [...x].filter((w) => y.has(w)).length
-  const least = Math.min(x.size, y.size)
-  const [m, n] = [numbers(a.text), numbers(b.text)]
-  if (m.size && n.size && ![...m].some((d) => n.has(d))) return both >= 2 && both * 2 >= least ? 'two' : null
+  const [x, y] = [wordsOf(a.text), wordsOf(b.text)]
+  const both = common(x.stems, y.stems)
+  const least = Math.min(x.stems.size, y.stems.size)
+  if (x.numbers.size && y.numbers.size && !common(x.numbers, y.numbers)) {
+    return both >= 2 && both * 2 >= least ? 'two' : null
+  }
   return both >= 3 && both * 5 >= least * 3 ? 'twice' : null
 }
 
-/** Memories compared with each other of one subject: more is a topic, not a repetition. */
-const MOST = 60
+export interface Pair {
+  kind: 'two' | 'twice'
+  /** The one said last, which is the answer it proposes. */
+  a: string
+  b: string
+}
 
-function pairs(memories: readonly Memory[]): { kind: 'two' | 'twice'; a: Memory; b: Memory }[] {
-  const by = new Map<string, Memory[]>()
-  for (const m of memories) {
+/** How far back it looks for one said again: the last said, and the ones of its subject said before it. */
+const RECENT = 400
+const BEFORE = 40
+/** Enough of each kind: a few are asked at once, and some are of a memory another question is about. */
+const ENOUGH = 12
+/** Texts and pairs read in one go: a page must answer meanwhile. */
+const STEP = 250
+
+/**
+ * The memories that repeat or contradict another, the last said first. It
+ * stops every `STEP`: a bank can hold thousands.
+ */
+export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): Generator<void, Pair[]> {
+  const last = [...memories].sort((a, b) => b.last - a.last)
+  const groups = new Map<string, Memory[]>()
+  for (const m of last) {
     for (const about of m.about) {
       const key = `${m.bank}/${about}`
-      by.set(key, [...(by.get(key) ?? []), m])
+      const group = groups.get(key)
+      if (group) group.push(m)
+      else groups.set(key, [m])
     }
   }
-  const seen = new Set<string>()
-  const out: { kind: 'two' | 'twice'; a: Memory; b: Memory }[] = []
-  for (const group of by.values()) {
-    if (group.length > MOST) continue
-    // What was said last is the answer it proposes.
-    group.sort((a, b) => b.last - a.last)
-    for (let i = 0; i < group.length; i++) {
-      for (let j = i + 1; j < group.length; j++) {
-        const [a, b] = [group[i], group[j]]
-        const id = `${a.key} ${b.key}`
-        if (seen.has(id)) continue
-        seen.add(id)
+  if (taken.size > 2 * memories.length + 1000) taken = new Map()
+  const out: Pair[] = []
+  const counts = { two: 0, twice: 0 }
+  const place = new Map(last.map((m, i) => [m.key, i]))
+  let read = 0
+  for (const a of last.slice(0, RECENT)) {
+    const seen = new Set<string>()
+    for (const about of a.about) {
+      const group = groups.get(`${a.bank}/${about}`) ?? []
+      let before = 0
+      for (const b of group) {
+        if ((place.get(b.key) ?? 0) <= (place.get(a.key) ?? 0) || seen.has(b.key)) continue
+        if (++before > BEFORE) break
+        seen.add(b.key)
         const kind = pair(a, b)
-        if (kind) out.push({ kind, a, b })
+        if (kind && !kept.has(idOf(kind, [a.key, b.key]))) {
+          counts[kind]++
+          if (counts[kind] <= ENOUGH) out.push({ kind, a: a.key, b: b.key })
+        }
+        if (++read % STEP === 0) yield
       }
     }
+    if (counts.two >= ENOUGH && counts.twice >= ENOUGH) break
   }
-  return out.sort((x, y) => y.a.last - x.a.last)
+  return out
 }
+
+const idOf = (kind: Ask, keys: readonly string[]): string => `${kind} ${[...keys].sort().join(' ')}`
 
 /** How many of each kind are asked at once. */
 const EACH: Record<Ask, number> = { two: 2, twice: 2, ending: 2, note: 1, old: 1 }
 
 export function questions(
   memories: readonly Memory[],
+  pairs: readonly Pair[],
   place: (bank: string) => Place,
   at: Moment,
   kept: ReadonlySet<string> = new Set(),
@@ -95,35 +146,33 @@ export function questions(
   const used = new Set<string>()
   const counts: Record<Ask, number> = { two: 0, twice: 0, ending: 0, note: 0, old: 0 }
   const add = (kind: Ask, ms: readonly Memory[], more: Omit<Question, 'id' | 'kind' | 'keys'>, id = '') => {
-    const q = {
-      id: `${kind} ${ms
-        .map((m) => m.key)
-        .sort()
-        .join(' ')}${id}`,
-      kind,
-      keys: ms.map((m) => m.key),
-      ...more,
-    }
-    if (counts[kind] >= EACH[kind] || kept.has(q.id) || ms.some((m) => used.has(m.key))) return
+    const keys = ms.map((m) => m.key)
+    const q = { id: `${idOf(kind, keys)}${id}`, kind, keys, ...more }
+    if (kept.has(q.id) || keys.some((key) => used.has(key))) return
     counts[kind]++
     for (const m of ms) used.add(m.key)
     out.push(q)
   }
 
-  for (const { kind, a, b } of pairs(told)) {
-    const about = a.about.find((x) => b.about.includes(x)) ?? ''
-    if (kind === 'two') {
-      add('two', [a, b], {
-        title: `Two answers about ${about}`,
-        why: 'Same subject, other numbers. Which one should a chat be told?',
-        yes: 'Keep this one',
-        no: 'Both are true',
-        after: 'The other one leaves, and points to the one you keep.',
-      })
-    }
+  const full = (kind: Ask): boolean => counts[kind] >= EACH[kind]
+  const now = new Map(pairs.length ? told.map((m) => [m.key, m]) : [])
+  const both = (kind: Pair['kind']) =>
+    pairs.flatMap((p) => {
+      const [a, b] = [now.get(p.a), now.get(p.b)]
+      return p.kind === kind && a && b ? [[a, b] as const] : []
+    })
+  for (const [a, b] of both('two')) {
+    if (full('two')) break
+    add('two', [a, b], {
+      title: `Two answers about ${a.about.find((x) => b.about.includes(x)) ?? ''}`,
+      why: 'Same subject, other numbers. Which one should a chat be told?',
+      yes: 'Keep this one',
+      no: 'Both are true',
+      after: 'The other one leaves, and points to the one you keep.',
+    })
   }
-  for (const { kind, a, b } of pairs(told)) {
-    if (kind !== 'twice') continue
+  for (const [a, b] of both('twice')) {
+    if (full('twice')) break
     // The one said more is the one to keep.
     const [first, second] = b.said > a.said ? [b, a] : [a, b]
     add('twice', [first, second], {
@@ -138,6 +187,7 @@ export function questions(
     .filter((m) => m.until !== null && m.until - at.now < NEAR)
     .sort((a, b) => (a.until ?? 0) - (b.until ?? 0))
   for (const m of ending) {
+    if (full('ending')) break
     const when = endDay(m.until ?? 0, at)
     add(
       'ending',
@@ -156,6 +206,7 @@ export function questions(
     )
   }
   for (const m of told.filter((m) => m.note).sort((a, b) => b.first - a.first)) {
+    if (full('note')) break
     add('note', [m], {
       title: 'Nobody told it this',
       why: m.title
@@ -176,6 +227,7 @@ export function questions(
       at.now - m.last > QUIET * DAY,
   )
   for (const m of quiet.sort((a, b) => a.last - b.last)) {
+    if (full('old')) break
     add('old', [m], {
       title: `Said once, ${Math.floor((at.now - m.last) / DAY)} days ago`,
       why: 'It never came up again in anything you said.',

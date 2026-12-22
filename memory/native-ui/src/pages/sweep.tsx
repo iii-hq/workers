@@ -29,11 +29,11 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack, forget, right } from '../actions'
 import { keyOf, type Memory } from '../model/api'
-import { has } from '../model/find'
+import { finder } from '../model/find'
 import { fits, LOOKS, rowOf, type Sort, type SweepRow, sorted, turned } from '../model/sweep'
-import { clockTime, count, daysAway } from '../model/time'
+import { clockTime, count, midnight } from '../model/time'
 import { day, ends, heard, subject } from '../model/words'
-import { clock, learntOn, memories, memory, moment, place, places, ready, rulesOf, useGone } from '../store'
+import { clock, learntOn, memories, memory, moment, place, places, ready, rulesOf, unread, useGone } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, type Opened, openPage, useOpened } from '../ui'
 import { AlsoAbout, How, UsedToSay } from './memory'
@@ -61,6 +61,8 @@ export function reveal(m: Memory): void {
   setPicked(m.key)
 }
 
+/** Rows the table gets at once. */
+const ROWS = 200
 /** Six and more are one bar. */
 const OFTEN = 6
 const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
@@ -74,7 +76,8 @@ export function useSweep() {
       show() === 'gone'
         ? (gone() ?? []).filter((m) => !memory(m.key))
         : memories().filter((m) => fits(m, show(), moment(), learntOn(m)))
-    return query().trim() ? all.filter((m) => has(words(m), query())) : all
+    const finds = finder(query())
+    return all.filter((m) => finds(words(m)))
   })
   const rows = createMemo(() => {
     const n = times()
@@ -229,13 +232,23 @@ function Side() {
 function Table(props: { sweep: Sweeping }) {
   const { sweep } = props
   const source = createList<SweepRow>({ key: 'key' })
+  /** How many rows it holds: more come as they are reached, and the one picked is always among them. */
+  const [most, setMost] = createSignal(ROWS)
+  createEffect(() => {
+    for (const what of [show, query, sort, times]) what()
+    setMost(ROWS)
+  })
+  const held = createMemo(() => Math.max(most(), Math.ceil((sweep.at() + 30) / ROWS) * ROWS))
   createEffect(() => {
     const at = moment()
-    source.set(sweep.rows().map((m) => rowOf(m, at, (ms) => clockTime(at.clock, ms))))
+    const rows = sweep.rows().slice(0, held())
+    source.set(rows.map((m) => rowOf(m, at, (ms) => clockTime(at.clock, ms))))
   })
   const gone = () => show() === 'gone'
-  const today = (at: (m: Memory) => number) =>
-    sweep.base().filter((m) => daysAway(clock(), at(m), moment().now) === 0).length
+  const today = (at: (m: Memory) => number) => {
+    const start = midnight(clock(), moment().now)
+    return sweep.base().filter((m) => at(m) >= start).length
+  }
   const columns = createMemo((): GridColumn<SweepRow>[] => {
     const base = sweep.base()
     const here = places().map((p) => ({ p, n: base.filter((m) => m.bank === p.bank).length }))
@@ -317,10 +330,16 @@ function Table(props: { sweep: Sweeping }) {
       selected={sweep.one()?.key}
       onSort={(id: string) => setSort((now) => turned(now, id))}
       onFilter={onFilter}
+      onEndReached={() => setMost((n) => (n < sweep.rows().length ? n + ROWS : n))}
       onSelect={(key: string | number) => {
         sweep.opened.leave()
         setPicked(String(key))
       }}
+      footer={
+        <Text role="small" tone="muted" padding={12} visible={unread() > 0}>
+          {`${count(unread(), 'older one is', 'older ones are')} not read here.`}
+        </Text>
+      }
       empty={
         <Text testTag="table-none" tone="muted" align="center" padding={24}>
           {query().trim() ? `Nothing about “${query().trim()}”.` : 'Nothing it knows fits that.'}

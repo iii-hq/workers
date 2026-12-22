@@ -1,7 +1,7 @@
 /** The questions worth a look now, and the ones this device answered with "both" or "keep". */
 
-import { createMemo, createRoot, createSignal, iii, untrack } from '@iii-dev/native-ui'
-import { questions } from './model/tidy'
+import { createEffect, createMemo, createRoot, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
+import { type Pair, questions, seek } from './model/tidy'
 import { memories, moment, place, ready } from './store'
 
 const KEPT = 'kept'
@@ -31,10 +31,32 @@ export function keep(ids: readonly string[], on = true): void {
   store()
 }
 
-const shared = createRoot(() => createMemo(() => (ready() ? questions(memories(), place, moment(), kept()) : [])))
+const [pairs, setPairs] = createSignal<readonly Pair[]>([])
+/** Whether it is still looking for the ones that repeat or contradict another. */
+const [looking, setLooking] = createSignal(true)
+
+const shared = createRoot(() => {
+  createEffect(() => {
+    if (!ready()) return
+    const search = seek(memories(), kept())
+    let next: ReturnType<typeof setTimeout> | undefined
+    const step = (): void => {
+      const { done, value } = search.next()
+      if (!done) {
+        next = setTimeout(step, 0)
+        return
+      }
+      setPairs(value)
+      setLooking(false)
+    }
+    step()
+    onCleanup(() => clearTimeout(next))
+  })
+  return createMemo(() => (ready() ? questions(memories(), pairs(), place, moment(), kept()) : []))
+})
 
 /** The questions there are now. */
 export function useQuestions() {
   void restore()
-  return { all: shared, count: () => shared().length }
+  return { all: shared, count: () => shared().length, looking }
 }

@@ -39,7 +39,7 @@ interface Done {
 
 export const TidyPage = screen(() => {
   const page = usePage()
-  const { all } = useQuestions()
+  const { all, looking } = useQuestions()
   const [done, setDone] = createSignal<readonly Done[]>([])
   const [at, setAt] = createSignal('')
   const [picks, setPicks] = createSignal<Readonly<Record<string, number>>>({})
@@ -53,7 +53,7 @@ export const TidyPage = screen(() => {
     setRound(untrack(all).map((q) => ({ q, as: untrack(() => as(q)) })))
   }
   createEffect(() => {
-    if (ready() && !untrack(round)) start()
+    if (ready() && !looking() && !untrack(round)) start()
   })
   const has = (qs: readonly Question[], id: string) => qs.some((q) => q.id === id)
   const left = createMemo(() =>

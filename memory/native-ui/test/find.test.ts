@@ -1,7 +1,7 @@
 /** Finding one (M14): the map, the kinds, a search over what is told and what is not. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { has } from '../src/model/find'
+import { finder } from '../src/model/find'
 import { SHOP, SITE, YOU } from './data'
 import { app, called, read, shown, type World, world } from './fake'
 
@@ -89,14 +89,14 @@ describe('find', () => {
   it('opened from a place, it starts there', async () => {
     await find({ bank: SITE })
     expect(label()).toBe('6 IN ACME/SITE')
-    await host.press(`meta:${SITE}/t2`)
+    await host.press(`text:${SITE}/t2`)
     expect(shown(host, `open:${SITE}/t2`)).toBe(true)
     expect(shown(host, `open:${YOU}/y1`)).toBe(false)
   })
 
   it('accents and case do not count', async () => {
     host = await app(world())
-    expect(has('Ana lives in São Paulo', 'sao PAU')).toBe(true)
-    expect(has('Ana lives in São Paulo', 'aulo x')).toBe(false)
+    expect(finder('sao PAU')('Ana lives in São Paulo')).toBe(true)
+    expect(finder('aulo x')('Ana lives in São Paulo')).toBe(false)
   })
 })

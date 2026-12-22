@@ -117,8 +117,14 @@ const shared = (a: ReadonlySet<string>, b: readonly string[]): number => b.filte
 /** Of what is known, the memory closest to `text`: two words of it at least. */
 export function closest(text: string, known: readonly Memory[]): Memory | null {
   const words = new Set(spoken(keywords(text)))
+  const list = [...words]
   let best: { m: Memory; n: number } | null = null
   for (const m of known) {
+    // Taking a text apart is slow, and there can be thousands of them.
+    const low = m.text.toLowerCase()
+    let near = 0
+    for (const word of list) if (low.includes(word) && ++near === 2) break
+    if (near < 2) continue
     const n = shared(words, keywords(m.text))
     if (n < 2) continue
     if (!best || n > best.n || (n === best.n && m.said > best.m.said)) best = { m, n }

@@ -6,9 +6,12 @@ import type { Place } from './places'
 import { count } from './time'
 import { type Moment, subject } from './words'
 
+const PLAIN = /^[\x20-\x7e]*$/
+
 /** Without case nor accents: "sao" finds "São". */
 export function folded(text: string): string {
   const small = text.toLowerCase()
+  if (PLAIN.test(small)) return small
   try {
     return small.normalize('NFD').replace(/\p{M}/gu, '')
   } catch {
@@ -19,13 +22,33 @@ export function folded(text: string): string {
 
 const WORD = /[\p{L}\p{N}]+/gu
 
-/** Whether every word of `query` begins a word of `text`, or the whole of it is in it. */
-export function has(text: string, query: string): boolean {
-  const [t, q] = [folded(text), folded(query.trim())]
-  if (!q || t.includes(q)) return true
+const PART = /[\p{L}\p{N}]/u
+/** Whether a word of `text` begins with `word`. */
+function begins(text: string, word: string): boolean {
+  for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
+    if (i === 0 || !PART.test(text[i - 1])) return true
+  }
+  return false
+}
+
+/** The texts read before, folded: each key typed looks through all of them again. */
+let read = new Map<string, string>()
+const MANY = 10_000
+
+/** Whether every word of `query` begins a word of a text, or the whole of it is in it. */
+export function finder(query: string): (text: string) => boolean {
+  const q = folded(query.trim())
+  if (!q) return () => true
   const words = q.match(WORD) ?? []
-  const own = t.match(WORD) ?? []
-  return words.length > 0 && words.every((w) => own.some((o) => o.startsWith(w)))
+  return (text) => {
+    let t = read.get(text)
+    if (t === undefined) {
+      if (read.size > MANY) read = new Map()
+      t = folded(text)
+      read.set(text, t)
+    }
+    return t.includes(q) || (words.length > 0 && words.every((w) => begins(t, w)))
+  }
 }
 
 /** The words of `query`, to show in what was found. */

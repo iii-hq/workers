@@ -44,6 +44,7 @@ import {
   ready,
   ruleCount,
   rulesOf,
+  unread,
 } from '../store'
 import { useQuestions } from '../tidying'
 import { Heading, Notice, Open, openPage, useKept, useOpened, Waiting } from '../ui'
@@ -80,7 +81,7 @@ export const actions = (): JSX.Element => [
 export const totals = (): string | null => {
   if (!ready()) return null
   const rules = ruleCount()
-  return `${count(memories().length, 'memory', 'memories')}${rules ? `, ${count(rules, 'rule')}` : ''}`
+  return `${count(memories().length + unread(), 'memory', 'memories')}${rules ? `, ${count(rules, 'rule')}` : ''}`
 }
 
 export function BookPage() {
@@ -155,6 +156,7 @@ export function NewToday() {
           kind="bar"
           width={112}
           height={32}
+          zeros
           a11yLabel="Learnt a day, the last 14 days"
           series={days().map((d) => d.learnt)}
           tones={days().map((_, i) => (i === days().length - 1 ? 'success' : 'faint'))}

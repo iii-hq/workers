@@ -163,14 +163,21 @@ export const memory = (key: string): Memory | null => shared.index().get(whereab
 
 const read = (fn: string, payload: JsonObject) => iii.call(fn, payload, { timeoutMs: 20_000 })
 
+const [beyond, setBeyond] = createSignal<Readonly<Record<string, number>>>({})
+/** Memories there are and this did not read: the ones past the newest `MOST` of a bank. */
+export const unread = (): number => Object.values(beyond()).reduce((n, x) => n + x, 0)
+
 /** The memories of a bank, page by page. */
 async function readBank(bank: string, more: JsonObject = {}): Promise<Memory[]> {
   const all = new Map<string, Memory>()
+  let total = 0
   for (let offset = 0; offset < MOST; offset += PAGE) {
     const page = readList(await read(FN.list, { bank, limit: PAGE, offset, titles: true, until: true, ...more }), bank)
     for (const m of page.memories) all.set(m.key, m)
-    if (offset + PAGE >= page.total) break
+    total = page.total
+    if (offset + PAGE >= total) break
   }
+  if (!Object.keys(more).length) setBeyond((now) => ({ ...now, [bank]: total > MOST ? total - all.size : 0 }))
   return [...all.values()]
 }
 
