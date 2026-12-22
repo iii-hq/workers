@@ -679,6 +679,7 @@ export function App({
         />
         {view === 'configuration' ? (
           <ConfigurationOverlay
+            hasWorkspace
             theme={themePreference}
             onThemeChange={setThemePreference}
             onDirtyChange={setSettingsDirty}
@@ -2015,6 +2016,7 @@ function PaneScreens({
 }
 
 interface ConfigurationOverlayProps {
+  hasWorkspace?: boolean
   theme: ThemePreference
   onThemeChange: (next: ThemePreference) => void
   onDirtyChange: (dirty: boolean) => void
@@ -2029,6 +2031,7 @@ interface ConfigurationOverlayProps {
  * were. Deep-linkable via `#/configuration` and its worker sub-routes.
  */
 export function ConfigurationOverlay({
+  hasWorkspace,
   theme,
   onThemeChange,
   onDirtyChange,
@@ -2059,6 +2062,7 @@ export function ConfigurationOverlay({
           Configure the ADE and registered workers.
         </DialogDescription>
         <Configuration
+          hasWorkspace={hasWorkspace}
           theme={theme}
           onThemeChange={onThemeChange}
           onDirtyChange={onDirtyChange}

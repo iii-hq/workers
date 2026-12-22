@@ -467,6 +467,12 @@ export interface ConfigFormProps {
   errors?: ReadonlyMap<string, string>
   /** Deep-link focus request; honoring it is the override's job. */
   focusField?: readonly string[]
+  /**
+   * Ask workspace Settings to close with the usual unsaved changes prompt.
+   * This does not wait for a pane to open. Standalone pages, embedded
+   * forms and older hosts omit this callback.
+   */
+  requestCloseSettings?(): void
 }
 
 /** Layout the Console should reserve for a configuration-form override. */
