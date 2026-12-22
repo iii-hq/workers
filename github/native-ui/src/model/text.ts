@@ -35,9 +35,10 @@ export function isReadable(url: string): boolean {
   return (parts[2] === 'assets' && parts.length === 5) || ((parts[2] === 'raw' || parts[2] === 'blob') && parts.length > 4)
 }
 
+export const MEDIA = 'github::pr::artifact-media'
 /** The bytes of a picture or a video. No key: what a private repository shows is not kept on the device. */
 export const fileOf = (repo: string, number: number, url: string) => ({
-  fn: 'github::pr::artifact-media',
+  fn: MEDIA,
   payload: { repo, number, url } as JsonObject,
 })
 

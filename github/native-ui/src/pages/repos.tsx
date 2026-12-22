@@ -14,7 +14,6 @@ import {
   createMemo,
   createSignal,
   Divider,
-  type DotTone,
   EmptyState,
   For,
   type Hue,
@@ -51,7 +50,7 @@ import {
   usePending,
   useSlot,
 } from '../store'
-import { dotOf, hueFor, iconFor, KeptBack, LateLine, Waiting } from '../ui'
+import { hueFor, iconFor, KeptBack, LateLine, Waiting } from '../ui'
 import { Peek, quick } from './peek'
 
 interface PlaceRow {
@@ -66,7 +65,6 @@ interface PlaceRow {
   who: string
   icon: string | null
   hue: Hue
-  dot: DotTone | null
   mark: string
   tone: Tone
   at: number | null
@@ -94,9 +92,8 @@ export const itemRow = (c: GitHubCard, me: Person): PlaceRow => {
     who: nameOf(c.author),
     icon: iconFor(c.author) ?? null,
     hue: hueFor(c.author),
-    dot: dotOf(said.tone),
     mark: kindIcon(c.kind),
-    tone: said.tone === 'default' ? 'muted' : said.tone,
+    tone: said.tone === 'muted' ? 'default' : said.tone,
     at: since(c),
   }
 }
@@ -149,7 +146,6 @@ export function ReposPage() {
         who: shortRepo(r.repo),
         icon: null,
         hue: 'none',
-        dot: null,
         mark: 'dot',
         tone: 'muted',
         at: null,
@@ -238,11 +234,12 @@ export function ReposPage() {
                 <ListRow
                   title={row.title}
                   subtitle={row.detail}
+                  subtitleTone={row.tone}
                   depth={1}
-                  leading={<Avatar name={row.who} hue={row.hue} icon={row.icon} status={row.dot} size={28} />}
+                  leading={<Avatar name={row.who} hue={row.hue} icon={row.icon} size={28} />}
                   trailing={
                     <>
-                      <Icon name={row.mark} size={14} tone={row.tone} />
+                      <Icon name={row.mark} size={14} tone="faint" />
                       <Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />
                     </>
                   }
@@ -479,7 +476,7 @@ function Chooser(props: { shown: string[]; onDone: () => void }) {
               title={repo}
               subtitle={totals(repo)}
               leading={<Avatar name={shortRepo(repo)} shape="rounded" size={36} />}
-              trailing={<Switch testTag={`follow-${repo}`} label={repo} checked={has(repo)} onChange={() => flip(repo)} />}
+              trailing={<Switch testTag={`follow-${repo}`} a11yLabel={repo} checked={has(repo)} onChange={() => flip(repo)} />}
             />
           )}
         </For>

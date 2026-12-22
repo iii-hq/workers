@@ -20,6 +20,7 @@ import {
 } from '@iii-dev/native-ui'
 import * as api from './model/api'
 import { same } from './model/say'
+import { MEDIA } from './model/text'
 
 export const FN = {
   pending: 'github::pending',
@@ -31,6 +32,7 @@ export const FN = {
   log: 'github::run::failed-log',
   artifacts: 'github::pr::artifacts',
   artifact: 'github::pr::artifact',
+  media: MEDIA,
   rerun: 'github::run::rerun',
   review: 'github::pr::review',
   dismiss: 'github::pr::dismiss-review',

@@ -10,7 +10,9 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { ArtifactPage } from './pages/artifact'
 import { ItemPage } from './pages/item'
+import { PicturePage } from './pages/picture'
 import { RepoPage } from './pages/repo'
 import { ReposPage } from './pages/repos'
 import { screen } from './ui'
@@ -22,6 +24,8 @@ defineApp({
     root: screen(ReposPage),
     repo: screen(RepoPage),
     item: screen(ItemPage),
+    artifact: screen(ArtifactPage),
+    picture: screen(PicturePage),
   },
   // In the gallery's order.
   widgets: { waiting },

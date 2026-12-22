@@ -211,7 +211,7 @@ export function About(props: { item: Item; artifacts: Reading<Artifacts>; bare?:
   )
 }
 
-const what = (a: ArtifactCard): string => {
+export const what = (a: ArtifactCard): string => {
   if (a.kind === 'html') return 'A report you can play with'
   const parts = [a.pictures ? count(a.pictures, 'picture') : '', a.videos ? count(a.videos, 'video') : ''].filter(Boolean)
   return parts.join(', ') || 'Text'

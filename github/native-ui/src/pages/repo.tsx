@@ -76,7 +76,7 @@ const row = (c: GitHubCard, me: Person): ThingRow => {
     detail: [`#${c.number}`, nameOf(c.author), said.text, ...labels].filter(Boolean).join(' · '),
     said: c.comments ? String(c.comments) : '',
     talked: c.comments > 0,
-    at: c.created,
+    at: c.updated ?? c.created,
   }
 }
 
@@ -404,11 +404,8 @@ function NewIssue(props: { repo: string; triage: boolean; onDone: () => void }) 
           </For>
         </Row>
       </Show>
-      <Row gap={12} align="center" visible={props.triage}>
-        <Text weight={1}>Give it to me</Text>
-        <Switch testTag="issue-mine" label="Give it to me" checked={mine()} onChange={setMine} />
-      </Row>
-      <Button testTag="create-issue" kind="primary" loading={busy()} enabled={!!title().trim()} onPress={() => void create()}>
+      <Switch testTag="issue-mine" visible={props.triage} label="Give it to me" checked={mine()} onChange={setMine} />
+      <Button testTag="create-issue" width={-1} kind="primary" loading={busy()} enabled={!!title().trim()} onPress={() => void create()}>
         Create issue
       </Button>
     </Column>
