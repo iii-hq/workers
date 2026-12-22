@@ -1,9 +1,10 @@
-/** examples/hello, catalog2, catalog3, catalog5 and widgets build (the known-good bundles for a host) and work in the harness. */
+/** examples/hello, catalog2, catalog3, catalog5, catalog6 and widgets build (the known-good bundles for a host) and work in the harness. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { calls, files } from '../examples/catalog6/fixtures.mjs'
 import { buildNativeUi } from '../src/build.mjs'
-import { createTestHost } from '../src/testing/index.mjs'
+import { createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
 import { pkg } from './helpers'
 
 const outfile = join(pkg, 'examples/hello/dist/native.js')
@@ -515,5 +516,138 @@ describe('examples/widgets', () => {
     expect(h.prop('projects', 'badge')).toBe('3 active')
     await h.setWidgetParams(inst, { projects: ['system'] })
     expect(h.prop('projects', 'badge')).toBe('1 active')
+  })
+})
+
+describe('examples/catalog6', () => {
+  const out = join(pkg, 'examples/catalog6/dist/catalog6.js')
+  const now = Date.UTC(2026, 11, 18, 14, 26)
+  let source = ''
+  beforeAll(async () => {
+    const r = await buildNativeUi({ entry: join(pkg, 'examples/catalog6/src/app.tsx'), outfile: out, ns: 'catalog6' })
+    expect(r.warnings).toEqual([])
+    expect(r.ready?.catalog).toBe(6)
+    expect(r.widgets.map((w) => w.id)).toEqual(['last-click'])
+    source = readFileSync(out, 'utf8')
+  })
+  const open = async (page: string, options: Partial<TestHostOptions> = {}) => {
+    const h = await createTestHost({ bundle: source, ns: 'catalog6', now, calls, ...options })
+    await h.mount('root', { now })
+    await h.press(`open-${page}`)
+    return h
+  }
+  const last = (h: TestHost, prefix: string) => h.prop(`${prefix}-last`, 'text')
+
+  it('opens every page, compact and wide, without a warning or a violation', async () => {
+    const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
+    await root.mount('root')
+    const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
+    expect(pages).toHaveLength(20)
+    for (const page of pages) {
+      for (const windowClass of ['compact', 'wide'] as const) {
+        const h = await open(page, { env: { windowClass } })
+        // One shortcut is wrong on purpose: hosts skip it.
+        expect(h.violations, page).toEqual([])
+        expect(
+          h.logs.filter((l) => l.level === 'warn' || l.level === 'error'),
+          page,
+        ).toEqual([])
+        h.dispose()
+      }
+    }
+  })
+
+  it('serves its files right: pictures, recordings and pages', async () => {
+    let h = await open('image')
+    expect(await h.readFile('im-file')).toMatchObject({ mime: 'image/png', size: files['cart-after.png'].bytes.length })
+    expect((await h.readFile('im-natural')).mime).toBe('image/webp')
+    await expect(h.readFile('im-missing')).rejects.toMatchObject({ code: 'not_found' })
+    await expect(h.readFile('im-too-big')).rejects.toThrow(/too_big/)
+    await expect(h.readFile('im-text')).rejects.toThrow(/unsupported/)
+    await expect(h.readFile('im-other')).rejects.toMatchObject({ code: 'forbidden' })
+    h = await open('video')
+    const { bytes, mime } = await h.readFile('vd-checkout', { chunkBytes: 50_000 })
+    expect(mime).toBe('video/mp4')
+    expect(new TextDecoder().decode(bytes.subarray(4, 8))).toBe('ftyp')
+    h = await open('sealed')
+    expect(new TextDecoder().decode((await h.readFile('rp-page')).bytes)).toMatch(/^<!DOCTYPE html>/)
+  })
+
+  it('goes from a picture to all of it, and says where the person went', async () => {
+    const h = await open('artifact')
+    await h.press('ab-picture', 0.5, 0.2)
+    expect(h.deck.at(-1)).toMatchObject({ name: 'zoom', params: { path: 'cart-after.png' } })
+    await h.region('zm-picture', [0.25, 0.25, 0.5, 0.5])
+    expect(last(h, 'zm')).toBe('0.25, 0.25, 0.50, 0.50')
+  })
+
+  it('follows a drag of the pictures', async () => {
+    const h = await open('snap')
+    await h.select('sp-center', 3)
+    expect(h.prop('sp-center', 'at')).toBe(3)
+    expect(last(h, 'sp')).toBe('center 3')
+  })
+
+  it('opens pictures and links of the text', async () => {
+    const h = await open('markdown')
+    await h.open('md-article', 'https://acme.test/recordings/checkout.mp4')
+    expect(last(h, 'md')).toBe('open https://acme.test/recordings/checkout.mp4')
+    await h.link('md-links', 'https://acme.test/runs/9f2c1ab')
+    expect(last(h, 'md')).toBe('link https://acme.test/runs/9f2c1ab')
+  })
+
+  it('keeps the marks through a filter, and three at most where the script says so', async () => {
+    const h = await open('rows', { env: { windowClass: 'wide' } })
+    await h.press('dg-only-shipped')
+    await h.checkAll('dg-letters')
+    expect(h.prop('dg-letters', 'checked')).toHaveLength(12)
+    expect(h.prop('dg-put-back', 'text')).toBe('Put back 12')
+    await h.press('dg-only-all')
+    for (const key of ['m2', 'm3', 'm4']) await h.check('dg-few', key)
+    expect(h.prop('dg-few', 'checked')).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('answers keys, the detail before the list, and none under a sheet', async () => {
+    const h = await open('keys')
+    await h.shortcut('j')
+    await h.shortcut('enter')
+    await h.shortcut('j')
+    expect(last(h, 'ky')).toBe('detail next')
+    await h.shortcut('mod+arrowleft')
+    await h.shortcut('mod+shift+arrowdown')
+    expect(last(h, 'ky')).toBe('list both')
+    await h.press('ky-sheet')
+    await expect(h.shortcut('j')).rejects.toThrow(/Sheet/)
+  })
+
+  it('records while the button is held, and to where it says later', async () => {
+    const h = await open('mic')
+    await h.hold('mc-hold', 'start')
+    await h.speak(1000)
+    await h.hold('mc-hold', 'release')
+    expect(last(h, 'mc')).toBe('stopped after 1.0 s')
+    await h.press('mc-later')
+    await h.speak(2000)
+    await h.press('mc-stop')
+    expect(last(h, 'mc')).toBe('stopped after 2.0 s')
+    expect(h.recordings.map((r) => r.chunks.reduce((ms, c) => ms + c.ms, 0))).toEqual([1000, 2000])
+    expect(h.recordings[1].chunks.at(-1)?.args).toMatchObject({ session: 's2', last: true })
+  })
+
+  it('opens the Chat, and the app from its widget', async () => {
+    const h = await open('chat', { ui: { chat: (asked) => !('session' in asked) || asked.session === 'demo-session' } })
+    for (const [button, says] of [
+      ['ch-start', 'start: opened'],
+      ['ch-open', 'open: opened'],
+      ['ch-gone', 'gone: not opened'],
+      ['ch-empty', 'empty: invalid'],
+    ]) {
+      await h.press(button)
+      expect(last(h, 'ch')).toBe(says)
+    }
+    const home = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
+    await home.mountWidget('last-click')
+    await home.press('wg-open')
+    expect(home.deck.map((c) => c.name)).toEqual(['root', 'zoom'])
   })
 })
