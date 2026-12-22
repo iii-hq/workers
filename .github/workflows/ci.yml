@@ -1920,8 +1920,8 @@ jobs:
 
       - name: Run the ${{ matrix.suite }} suite on the memory workers built from this PR
         id: e2e
-        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml.
-        uses: iii-hq/harness-e2e/.github/actions/verify-stack@3d1c3566d116882f4efdb07a9c445d9b662fe9c0
+        # A pin the stack does not declare is ignored; this commit has stacks/memory-consolidated.yaml and keeps the OpenAI key out of the memory stacks.
+        uses: iii-hq/harness-e2e/.github/actions/verify-stack@8c6684baee51eeb7db6b83f7506dc9e22a1e75c8
         with:
           token: ${{ steps.app.outputs.token }}
           comment-token: ${{ github.token }}

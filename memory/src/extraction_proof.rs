@@ -485,7 +485,7 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
     }
     // Queue messages carry correlation only, never history or a trusted flag.
     // Re-delivery is safe: extraction receipts bind effects to the original source.
-    let cfg = deps.config().await;
+    let cfg = deps.capture_config().await;
     if cfg.extraction_enabled {
         let stored = crate::store::run_blocking(|| store.authenticated_history(&input.session_id))
             .await
