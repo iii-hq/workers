@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { HOUR, MINUTE, SECOND } from '../src/model/time'
-import { NOW } from './data'
+import { look, NOW } from './data'
 import { called, changed, read, type World, world } from './fake'
 import { home, on, shown, tagged, WIDE } from './kit'
 
@@ -92,9 +92,23 @@ describe('a reading that ranks another first', () => {
         (host) => host.unmount(page),
       ],
       ['the lanes looked at', (host) => host.shortcut('l'), (host) => host.shortcut('l')],
+      ...(['link', 'conversation'] as const).map((tag): (typeof ways)[number] => [
+        tag,
+        async (host) => {
+          await host.press(tag)
+          await host.env({ visible: false })
+        },
+        (host) => host.env({ visible: true }),
+      ]),
     ]
     for (const [why, leave, back] of ways) {
       const w = two()
+      if (why === 'link')
+        w.groups.wh.row.link = { url: 'https://github.com/acme/shop/pull/7', title: 'Ask in turns', at_ms: 0 }
+      if (why === 'conversation') {
+        w.groups.wh.row.status = 'investigating'
+        w.looks.unshift(look('wh', { status: 'running', created_ms: NOW - 9000, finished_ms: undefined }))
+      }
       w.groups.smtp.row.status = 'resolved'
       const host = await on('root', {}, w, WIDE)
       expect(read(host, 'desk-title')).toEqual(['warehouse-api sent no reply'])

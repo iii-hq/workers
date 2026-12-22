@@ -386,25 +386,45 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         let captured_at_ms = ids::now_ms();
 
         let mut redactions = 0;
-        let mut failures = Vec::new();
+        let mut failures: Vec<(&trace_adapter::SpanNode, ErrorEvent, Identity)> = Vec::new();
         for leaf in trace_adapter::leaf_errors(&spans) {
-            // Somebody else's trace can still fail inside one of ours — the
-            // console timing out on `sentinel::groups::list`, a tab's handler
-            // gone. That failure is the monitor's own, not the caller's.
-            if leaf.function_id().is_some_and(|function| {
-                trace_adapter::is_own_function(&function, crate::WORKER_NAME)
-            }) {
-                self.counters.add_dropped_own_trace(1);
-                continue;
-            }
-            let mut event = trace_adapter::event_for(leaf, &context, &redactor, &mut redactions);
-            self.attribute(&mut event, config).await;
-            if config.ignore_services.contains(&event.service_name) {
-                self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+            let mut failed = leaf;
+            let event = loop {
+                // Somebody else's trace can still fail inside one of ours — the
+                // console timing out on `sentinel::groups::list`, a tab's handler
+                // gone. That failure is the monitor's own, not the caller's.
+                if failed.function_id().is_some_and(|function| {
+                    trace_adapter::is_own_function(&function, crate::WORKER_NAME)
+                }) {
+                    self.counters.add_dropped_own_trace(1);
+                    break None;
+                }
+                let mut event =
+                    trace_adapter::event_for(failed, &context, &redactor, &mut redactions);
+                self.attribute(&mut event, config).await;
+                if !config.ignore_services.contains(&event.service_name) {
+                    break Some(event);
+                }
+                if failed.span_id == leaf.span_id {
+                    self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+                }
+                // A caller that went on, and then broke for a reason of its own,
+                // is not the ignored one's.
+                match trace_adapter::own_failure_above(&spans, failed) {
+                    Some(caller) => failed = caller,
+                    None => break None,
+                }
+            };
+            let Some(event) = event else { continue };
+            // Two that an ignored worker failed lead to the same caller.
+            if failures
+                .iter()
+                .any(|(known, ..)| known.span_id == failed.span_id)
+            {
                 continue;
             }
             let identity = Identity::of(&event, &normalizer);
-            failures.push((leaf, event, identity));
+            failures.push((failed, event, identity));
         }
         self.count_cut(trace_id, &summary, &spans);
 
@@ -665,10 +685,11 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         let context = self.context(trace_id, &summary.trace_tags, config);
         let logs = self.telemetry.logs(trace_id).await.unwrap_or_default();
         let redactor = Redactor::new(&config.redaction.patterns).unwrap_or_default();
-        let Some(leaf) = trace_adapter::leaf_errors(&spans)
-            .into_iter()
-            .find(|leaf| span_id.as_ref().is_none_or(|id| *id == leaf.span_id))
-        else {
+        // Mostly a leaf; above one of an ignored worker it is a caller.
+        let Some(leaf) = (match &span_id {
+            Some(id) => spans.iter().find(|span| span.span_id == *id),
+            None => trace_adapter::leaf_errors(&spans).into_iter().next(),
+        }) else {
             return Ok(report);
         };
         let mut redactions = 0;
@@ -928,7 +949,6 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             trace_id,
             trace_tags,
             own_service: crate::WORKER_NAME,
-            ignore_services: &config.ignore_services,
             attribute_allowlist: &config.attribute_allowlist,
             aliases: &config.service_aliases,
         }
@@ -959,9 +979,6 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             || name.starts_with(&format!("fn_queue {}-", crate::WORKER_NAME))
         {
             return Some(trace_adapter::Exclusion::OwnTrace);
-        }
-        if config.ignore_services.contains(&service) {
-            return Some(trace_adapter::Exclusion::IgnoredService);
         }
         None
     }

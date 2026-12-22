@@ -2393,7 +2393,7 @@ async fn the_name_of_an_investigations_chat_is_one_line_of_words() {
             (
                 chat,
                 marks,
-                "Sentinel: SmtpError: too many connections from …, the next try is in…",
+                "Sentinel: SmtpError: … too many connections from …, the next try is in…",
             ),
         ]
     }) {

@@ -148,7 +148,7 @@ describe('a silence', () => {
 describe('where a problem stands', () => {
   const stands = (more: object) => {
     const watch = { on: true, since: 0, lost: null }
-    const around = { day: null, clock, looks: new Map(), allLooks: true, sent: {}, now: NOW, watch }
+    const around = { day: null, clock, looks: new Map(), allLooks: true, sent: {}, now: NOW, watch, ignored: [] }
     const { word, detail } = labelOf(cardsOf([problem(more)], around)[0], clock, NOW)
     return `${word} ${detail}`
   }
@@ -298,19 +298,27 @@ describe('what comes from outside', () => {
     // As the worker's own test has them: a conversation is called what its page is.
     for (const [title, said] of [
       ['TypeError: <str> is not a function', 'TypeError: … is not a function'],
-      ['SmtpError: <n> <n>.<n> too many connections from <n>', 'SmtpError: too many connections from …'],
-      ['Error: <n>: no such mailbox', 'no such mailbox'],
-      ['shop::pay: <n> declined', 'shop::pay: declined'],
+      ['SmtpError: <n> <n>.<n> too many connections from <n>', 'SmtpError: … too many connections from …'],
+      ['Error: too many connections', 'too many connections'],
+      ['<n> seconds without an answer', '… seconds without an answer'],
+      ['Error: <n>: no such mailbox', '…: no such mailbox'],
       ['<n> of <n> workers failed', '… of … workers failed'],
-      ['<n> ms without an answer', '… ms without an answer'],
-      ['PortError: <n> is taken', 'PortError: … is taken'],
       ['DiskError: <n>% used', 'DiskError: …% used'],
+      ['<n>:<n>:<n> no route to host', 'no route to host'],
+      ['<n>-<n>-<n>T<n>:<n>:<n>Z <n> of <n> failed', '… of … failed'],
+      ['DbError: [<id>] <n>.<n>:<n>: connection refused', 'DbError: connection refused'],
+      ['<n>.<n>:<n> refused the connection', '… refused the connection'],
+      ['shop::pay: <hex>: not found', 'shop::pay: not found'],
+      ['<id> was not found', '… was not found'],
+      ['<id>: ', '…:'],
       ['HttpError: <n>', 'HttpError: …'],
-      ['x: <n>, <n>-<n>. <n>: again', 'x: again'],
       ['sent <n>, <n>-<n>. <n>: again', 'sent …: again'],
       ['login of [redacted:email] failed', 'login of … failed'],
       ['a <b> and [x]', 'a <b> and [x]'],
       [`E: ${'word <id> '.repeat(20)}`.slice(0, 120), `E: ${'word … '.repeat(11)}word…`],
+      // Without spaces there is no word to cut at.
+      [`Error: ${'接続が多すぎます'.repeat(20)}`.slice(0, 120), `${'接続が多すぎます'.repeat(14)}…`],
+      [`${'x'.repeat(116)}<path>`.slice(0, 120), `${'x'.repeat(116)}…`],
     ])
       expect(problem({ title }).title).toBe(said)
   })

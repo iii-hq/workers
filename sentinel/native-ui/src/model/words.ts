@@ -113,6 +113,9 @@ export function labelOf(c: Card, clock: Clock, now: number): Label {
   return { word: fresh ? 'New' : 'Open', tone: 'default', detail: begun.replace(/^new today, /, '') }
 }
 
+/** Why nobody hears whether an open one goes on. */
+const UNREAD = 'its worker is ignored now'
+
 /** `quiet since 11:30`; `the last one at 11:30` when nobody can tell whether it stopped. */
 const stoppedText = (c: Card, clock: Clock, now: number): string =>
   c.stopped
@@ -126,8 +129,9 @@ export function lineOf(c: Card, h: Hours, clock: Clock, now: number): string {
   if (c.going) return [p.worker, pace].filter(Boolean).join(' · ')
   const like = likeLastWeek(h, clock, now)
   const quiet = `${stoppedText(c, clock, now)}${like ? `, ${like}` : ''}`
+  const deaf = c.ignored ? `, ${UNREAD}` : ''
   const why = c.found && p.brief ? `. The cause is found: ${firstSentence(p.brief.summary)}` : ''
-  return `${p.worker} · ${p.count === 1 && !c.back ? 'once' : quiet}${why}`
+  return `${p.worker} · ${p.count === 1 && !c.back ? 'once' : quiet}${deaf}${why}`
 }
 
 /** The first sentence of what an agent wrote, short enough for a card. */
@@ -158,6 +162,7 @@ export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: st
           : `${c.stopped ? 'stopped' : 'last'} at ${b}`,
     )
   }
+  if (c.ignored) said.push(UNREAD)
   return said.join(' · ')
 }
 
@@ -301,7 +306,9 @@ export function stateLine(c: Card, clock: Clock, now: number, often?: string | n
 /** The big words of a problem's page. */
 export function problemHero(c: Card, clock: Clock, now: number): { title: string; line: string } {
   const p = c.problem
-  const quiet = c.going ? 'It is still going.' : `${upper(stoppedText(c, clock, now))}.`
+  const quiet = c.going
+    ? 'It is still going.'
+    : `${upper(stoppedText(c, clock, now))}${c.ignored ? `, ${UNREAD}` : ''}.`
   if (p.status === 'ignored') {
     const s = silence(p)
     return {

@@ -94,6 +94,14 @@ impl SpanNode {
         (nanos / 1_000_000) as i64
     }
 
+    /// What it said when it broke; `None` when it said nothing.
+    fn words(&self) -> Option<String> {
+        self.exception_attribute("exception.message")
+            .or_else(|| self.status_description.clone())
+            .map(|words| words.trim().to_string())
+            .filter(|words| !words.is_empty())
+    }
+
     fn exception(&self) -> Option<&SpanEvent> {
         self.events.iter().find(|event| event.name == "exception")
     }
@@ -209,14 +217,12 @@ fn pairs(value: Option<&Value>) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// What the exclusion rules need to know about the trace and the operator's
-/// wishes.
+/// What the exclusion rules need to know about the trace.
 pub struct TraceContext<'a> {
     pub trace_id: &'a str,
     pub trace_tags: &'a BTreeMap<String, String>,
     /// This worker's registered name.
     pub own_service: &'a str,
-    pub ignore_services: &'a [String],
     pub attribute_allowlist: &'a [String],
     pub aliases: &'a BTreeMap<String, String>,
 }
@@ -268,9 +274,6 @@ pub fn exclusion(spans: &[SpanNode], context: &TraceContext) -> Option<Exclusion
         {
             return Some(Exclusion::OwnTrace);
         }
-        if context.ignore_services.contains(&service) {
-            return Some(Exclusion::IgnoredService);
-        }
     }
     None
 }
@@ -288,6 +291,37 @@ pub fn leaf_errors(spans: &[SpanNode]) -> Vec<&SpanNode> {
         // A span whose child also failed is the failure travelling upward.
         .filter(|span| !error_parents.contains(span.span_id.as_str()))
         .collect()
+}
+
+/// The nearest caller of `failed` that broke with words of its own.
+///
+/// One that hands on what a call of it said (`invocation_failed: <its words>`)
+/// or says nothing broke only because that call did. One that did not break
+/// caught the failure: what fails above it is a leaf of its own.
+pub fn own_failure_above<'a>(spans: &'a [SpanNode], failed: &SpanNode) -> Option<&'a SpanNode> {
+    let mut parent = failed.parent_span_id.as_deref();
+    while let Some(id) = parent {
+        let at = spans.iter().position(|span| span.span_id == id)?;
+        let caller = &spans[at];
+        if !caller.is_error() {
+            return None;
+        }
+        // The tree is flat, each span before all that it called.
+        let told = spans[at + 1..]
+            .iter()
+            .take_while(|span| span.depth > caller.depth)
+            .filter(|span| span.is_error())
+            .filter_map(SpanNode::words);
+        let own = caller.words().is_some_and(|words| {
+            told.into_iter()
+                .all(|said| words != said && !words.ends_with(&format!(": {said}")))
+        });
+        if own && !caller.is_internal() {
+            return Some(caller);
+        }
+        parent = caller.parent_span_id.as_deref();
+    }
+    None
 }
 
 /// The ancestors that carry the same failure upward.
@@ -526,14 +560,12 @@ mod tests {
 
     fn context<'a>(
         trace_tags: &'a BTreeMap<String, String>,
-        ignore: &'a [String],
         aliases: &'a BTreeMap<String, String>,
     ) -> TraceContext<'a> {
         TraceContext {
             trace_id: "t1",
             trace_tags,
             own_service: "sentinel",
-            ignore_services: ignore,
             attribute_allowlist: &[],
             aliases,
         }
@@ -644,7 +676,7 @@ mod tests {
     fn a_trace_rooted_in_this_worker_is_dropped_whole() {
         let tags = BTreeMap::new();
         let aliases = BTreeMap::new();
-        let context = context(&tags, &[], &aliases);
+        let context = context(&tags, &aliases);
 
         // The failure surfaces in `database`, not in the sentinel: excluding
         // by span would leave the loop open.
@@ -686,7 +718,7 @@ mod tests {
             "sentinel-inv-01j8m2".to_string(),
         );
         let aliases = BTreeMap::new();
-        let context = context(&tags, &[], &aliases);
+        let context = context(&tags, &aliases);
         let spans = flatten(&[span(
             "a",
             "execute coder::read-file",
@@ -698,27 +730,10 @@ mod tests {
     }
 
     #[test]
-    fn an_ignored_service_is_honoured_through_its_alias() {
-        let tags = BTreeMap::new();
-        let mut aliases = BTreeMap::new();
-        aliases.insert("noisy-bin".to_string(), "noisy".to_string());
-        let ignore = vec!["noisy".to_string()];
-        let context = context(&tags, &ignore, &aliases);
-        let spans = flatten(&[span(
-            "a",
-            "execute noisy::x",
-            "noisy-bin",
-            "error",
-            json!([]),
-        )]);
-        assert_eq!(exclusion(&spans, &context), Some(Exclusion::IgnoredService));
-    }
-
-    #[test]
     fn an_ordinary_trace_is_not_excluded() {
         let tags = BTreeMap::new();
         let aliases = BTreeMap::new();
-        assert_eq!(exclusion(&cascade(), &context(&tags, &[], &aliases)), None);
+        assert_eq!(exclusion(&cascade(), &context(&tags, &aliases)), None);
     }
 
     #[test]
@@ -727,7 +742,7 @@ mod tests {
         tags.insert("iii.session.id".into(), "s_7a1".into());
         tags.insert("iii.message.id".into(), "t_12".into());
         let aliases = BTreeMap::new();
-        let context = context(&tags, &[], &aliases);
+        let context = context(&tags, &aliases);
         let redactor = Redactor::default();
         let mut redactions = 0;
 
@@ -776,7 +791,7 @@ mod tests {
     fn the_bundle_keeps_the_whole_trace_with_the_origin_named() {
         let tags = BTreeMap::new();
         let aliases = BTreeMap::new();
-        let context = context(&tags, &[], &aliases);
+        let context = context(&tags, &aliases);
         let spans = cascade();
         let leaf = leaf_errors(&spans)[0];
         let logs = vec![json!({

@@ -113,36 +113,42 @@ const TITLE_CHARS: usize = 120;
 pub fn readable(title: &str) -> String {
     // One as long as that was cut, in the middle of a word or of a mark.
     let whole = shorten(title, TITLE_CHARS - 1);
+    let whole = torn_re().replace(&whole, "…");
     let said = whole.strip_prefix("Error: ").unwrap_or(&whole);
-    let said = without_code(said);
+    let said = without_preamble(said);
     let said = mark_re().replace_all(&said, "…");
     ellipses_re().replace_all(&said, "…").trim().to_string()
 }
 
-/// Numbers a message begins with are a code, and say nothing masked:
-/// `SmtpError: <n> <n>.<n> too many connections`. They stay where the words
-/// after them need them: `<n> of <n> failed`, `<n> ms without an answer`.
-fn without_code(title: &str) -> String {
-    const LEAN: [&str; 21] = [
-        "of", "is", "are", "was", "were", "has", "have", "had", "and", "or", "to", "in", "out",
-        "did", "does", "do", "can", "cannot", "s", "ms", "min",
-    ];
-    match code_re().captures(title) {
-        Some(at) if !LEAN.contains(&at[2].to_lowercase().as_str()) => {
-            format!("{}{}", &at[1], &title[at.get(2).unwrap().start()..])
-        }
+/// A time a message begins with, or an address or id set before it, says
+/// nothing masked: `<n>:<n>:<n> no route`, `[<id>] no route`. A number does,
+/// and so does an id in the sentence: `<n> seconds without an answer`,
+/// `<id> was not found`.
+fn without_preamble(title: &str) -> String {
+    match preamble_re().captures(title) {
+        Some(at) if at[0].len() < title.len() => format!("{}{}", &at[1], &title[at[0].len()..]),
         _ => title.to_string(),
     }
 }
 
-/// Cut at a word, with an ellipsis, when it is longer than `max` characters.
+/// The longest that a cut leaves out to end at a word. More than that is a
+/// language that puts no spaces between them, or one long name.
+const WORD_CHARS: usize = 24;
+
+/// Cut with an ellipsis when it is longer than `max` characters, at a word
+/// where there is one.
 pub fn shorten(text: &str, max: usize) -> String {
     let Some((end, _)) = text.char_indices().nth(max) else {
         return text.to_string();
     };
     let head = &text[..end];
     let head = match head.rfind(char::is_whitespace) {
-        Some(space) if !text[end..].starts_with(char::is_whitespace) => &head[..space],
+        Some(space)
+            if !text[end..].starts_with(char::is_whitespace)
+                && head[space..].chars().count() <= WORD_CHARS + 1 =>
+        {
+            &head[..space]
+        }
         _ => head,
     };
     let said = head.trim_end_matches(|c: char| c.is_whitespace() || ",:;.…".contains(c));
@@ -251,11 +257,23 @@ fn mark_re() -> &'static Regex {
     })
 }
 
-fn code_re() -> &'static Regex {
+/// A mark that a cut left without its end.
+fn torn_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?:<[a-z]*|\[[a-z_:]*)…$").expect("torn pattern compiles"))
+}
+
+/// The exception's type, then times, and addresses and ids that a sign sets
+/// apart from what follows.
+fn preamble_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^((?:[^\s:]+(?:::[^\s:]+)*: )?)<n>(?:[\s.,:;/-]*<n>)*[\s.,:;/-]+(\p{L}+)")
-            .expect("code pattern compiles")
+        let time = r"(?:<n>-<n>-<n>(?:[T ]<n>:<n>(?::<n>)?Z?)?|<n>:<n>:<n>Z?)";
+        let place = r"(?:<id>|<hex>|<n>\.<n>:<n>)";
+        Regex::new(&format!(
+            r"^((?:[^\s:<\[(][^\s:]*(?:::[^\s:]+)*: )?)(?:[\[(]?{time}[\])]?[\s:;,|-]+|[\[(]{place}[\])][\s:;,|-]+|{place}\s*[:;,|-]\s+)+"
+        ))
+        .expect("preamble pattern compiles")
     })
 }
 
@@ -414,14 +432,32 @@ mod tests {
             ),
             (
                 "SmtpError: <n> <n>.<n> too many connections from <n>",
-                "SmtpError: too many connections from …",
+                "SmtpError: … too many connections from …",
             ),
-            ("Error: <n>: no such mailbox", "no such mailbox"),
-            ("shop::pay: <n> declined", "shop::pay: declined"),
+            ("Error: too many connections", "too many connections"),
+            (
+                "<n> seconds without an answer",
+                "… seconds without an answer",
+            ),
+            ("Error: <n>: no such mailbox", "…: no such mailbox"),
             ("<n> of <n> workers failed", "… of … workers failed"),
-            ("<n> ms without an answer", "… ms without an answer"),
-            ("PortError: <n> is taken", "PortError: … is taken"),
             ("DiskError: <n>% used", "DiskError: …% used"),
+            ("<n>:<n>:<n> no route to host", "no route to host"),
+            (
+                "<n>-<n>-<n>T<n>:<n>:<n>Z <n> of <n> failed",
+                "… of … failed",
+            ),
+            (
+                "DbError: [<id>] <n>.<n>:<n>: connection refused",
+                "DbError: connection refused",
+            ),
+            (
+                "<n>.<n>:<n> refused the connection",
+                "… refused the connection",
+            ),
+            ("shop::pay: <hex>: not found", "shop::pay: not found"),
+            ("<id> was not found", "… was not found"),
+            ("<id>: ", "…:"),
             ("HttpError: <n>", "HttpError: …"),
             ("sent <n>, <n>-<n>. <n>: again", "sent …: again"),
             ("login of [redacted:email] failed", "login of … failed"),
@@ -438,6 +474,11 @@ mod tests {
             "{}",
             readable(&cut)
         );
+        // Without spaces there is no word to cut at.
+        let cut = title(Some("Error"), None, &"接続が多すぎます".repeat(20));
+        assert_eq!(readable(&cut).chars().count(), 113);
+        let cut = title(None, None, &format!("{}<path>", "x".repeat(116)));
+        assert_eq!(readable(&cut), format!("{}…", "x".repeat(116)));
     }
 
     #[test]
@@ -447,6 +488,9 @@ mod tests {
         assert_eq!(shorten("too many, connections", 9), "too many…");
         assert_eq!(shorten("too many connections", 8), "too many…");
         assert_eq!(shorten("connections", 4), "conn…");
+        // Not at a space that far from the end.
+        let long = format!("Error: {}", "接続".repeat(20));
+        assert_eq!(shorten(&long, 37), format!("Error: {}…", "接続".repeat(15)));
         assert_eq!(shorten("ação longa demais", 10), "ação longa…");
     }
 }

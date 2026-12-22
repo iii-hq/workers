@@ -360,7 +360,7 @@ triage:
   delay_ms: 300000                      # wait this long after first seen; a restart registers what it was missing
   model: ""                             # as the judge names it; empty keeps the judge's default
   # provider: openai                    # the judge-<provider> to ask; unset keeps the judge worker's default
-ignore_services: []                     # workers whose errors are not recorded, from a trace or from a log
+ignore_services: []                     # workers whose errors are not recorded, from a trace or from a log; see below
 projects:                               # where a worker's source lives on this machine (formerly `repositories`, still read)
   - id: workers
     path: /home/me/workspaces/workers
@@ -372,7 +372,16 @@ database: primary                       # a `database` worker connection, SQLite
 `retention.evidence_mb_per_day` is not in the stored configuration until you
 set it: a sentinel from before it refuses a setting it does not know, and waits
 with no functions until it is gone. Take it out before you go back to such a
-version.
+version. Meanwhile `configuration::get` refuses the stored value of `sentinel`
+too, so a client that reads it to change one key can't; `configuration::set`
+with the whole value, without that key, gets it going again.
+
+An error is an ignored worker's when the function that failed is its own, or,
+with no function to tell, when it wrote the log or the span: under its name or
+its alias in `service_aliases`. What other workers do wrong in a trace that it
+began is recorded. So is the error of a caller that catches the failure of an
+ignored worker and then breaks for a reason of its own. A caller that fails only
+because the ignored one did, and hands its words on, is not recorded either.
 
 There are deliberately **no turn, token or cost ceilings**: an investigation
 runs beside the group's page where you can watch it and stop it, and a ceiling

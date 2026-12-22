@@ -43,6 +43,8 @@ export interface Around {
   /** The worker's present. */
   now: number
   watch: Watch
+  /** The workers whose errors it was told not to read. */
+  ignored: readonly string[]
 }
 
 /** A problem with what is going on with it. */
@@ -56,6 +58,8 @@ export interface Card {
   going: boolean
   /** It is known that it went quiet: its pace says so, and it was read without a break since its last error. */
   stopped: boolean
+  /** Open, and its worker's errors are not read any more: whether it goes on is not known. */
+  ignored: boolean
   back: boolean
   look: Look | undefined
   /** It is known that nobody looked into it. */
@@ -99,12 +103,14 @@ export function latestLooks(looks: readonly Look[]): Map<string, Look> {
 
 export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
   const { day, clock, looks, sent, now, watch } = around
+  const unread = new Set(around.ignored)
   // The same for all of them.
   const [since, today] = [lastHours(clock, now)[0].from, midnight(clock, now)]
   return problems.map((problem) => {
     const hours = hoursOf(day, problem.id)
     const stretch = stretchOf(hours, problem)
     const { brief, link, backAt } = problem
+    const ignored = isOpen(problem) && unread.has(problem.worker)
     const mine = sent[problem.id]
     const look = looks.get(problem.id)
     // One that came back after its fix was sent needs a person again.
@@ -115,8 +121,9 @@ export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
       lately: between(hours, since, Number.POSITIVE_INFINITY),
       today: between(hours, today, Number.POSITIVE_INFINITY),
       // While it reads nothing, nobody knows what goes on.
-      going: isOpen(problem) && watch.on !== false && isGoing(stretch, now),
-      stopped: hasStopped(stretch, now) && sawAll(watch, problem.last),
+      going: isOpen(problem) && !ignored && watch.on !== false && isGoing(stretch, now),
+      stopped: !ignored && hasStopped(stretch, now) && sawAll(watch, problem.last),
+      ignored,
       back: isOpen(problem) && backAt !== null,
       look,
       unlooked: around.allLooks && !look && brief === null && !problem.hasCause,

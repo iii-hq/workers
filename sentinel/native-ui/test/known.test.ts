@@ -222,6 +222,26 @@ describe('a worker that reads nothing', () => {
     expect(shown(near, 'elapsed')).toBe(true)
   })
 
+  it('says of a problem whose worker is ignored that nobody reads it, not that it is quiet', async () => {
+    const w = world()
+    const words = async (page: string, params: object = {}) => {
+      const host = await on(page, params, w)
+      const said = text(host)
+      host.dispose()
+      return said
+    }
+    const wh = { id: 'grp_wh' }
+    expect(await words('problem', wh)).toMatch(/Quiet since 11:30[\s\S]*It stopped by itself again/)
+    w.status = { ...STATUS, ignore_services: ['inventory', 'mailer', 'checkout'] }
+    const said = await words('problem', wh)
+    expect(said).toContain('The last one at 11:30, its worker is ignored now.')
+    expect(said).not.toMatch(/quiet since|stopped/i)
+    const first = await words('root')
+    expect(first).toContain('inventory · the last one at 11:30, as last Friday, its worker is ignored now')
+    expect(first).toContain('checkout · last at 12:02 · its worker is ignored now')
+    expect(first).not.toMatch(/quiet since|stopped|still going/i)
+  })
+
   it('cleans what is stored first: what fails meanwhile waits, and nothing is called quiet', async () => {
     const cleaning = () => {
       const w = calm()

@@ -632,6 +632,16 @@ async fn an_ignored_worker_is_ignored_in_the_logs_as_in_the_traces() {
             "service_name": service,
         }),
     };
+    let in_trace = |job: IngestJob| match job {
+        IngestJob::Log { mut log, .. } => {
+            log["trace_id"] = json!("t1");
+            IngestJob::Log {
+                trace_id: "t1".into(),
+                log,
+            }
+        }
+        other => other,
+    };
     let (summary, tree) = cas_trace();
     let id = summary.trace_id.clone();
     let mut telemetry = FakeEngineTelemetry::default();
@@ -657,8 +667,22 @@ async fn an_ignored_worker_is_ignored_in_the_logs_as_in_the_traces() {
         ),
         (
             "a trace that has nothing of it",
-            IngestJob::Trace { trace_id: id },
+            IngestJob::Trace {
+                trace_id: id.clone(),
+            },
             "queue",
+            1,
+        ),
+        (
+            "a trace it began, in which another one fails",
+            IngestJob::Trace { trace_id: id },
+            "harness",
+            1,
+        ),
+        (
+            "another one's log in a trace it began",
+            in_trace(log("state", None)),
+            "harness",
             1,
         ),
     ] {
@@ -671,6 +695,120 @@ async fn an_ignored_worker_is_ignored_in_the_logs_as_in_the_traces() {
         assert_eq!(count(&harness.store, occurrences).await, kept, "{what}");
         let dropped = harness.counters.ingest_snapshot(0).dropped_ignored_service;
         assert_eq!(dropped, u64::from(kept == 0), "{what}");
+    }
+}
+
+/// `shop::refund` calls an ignored `state`, which fails, and what each says.
+fn refund(state: &str, refund: Option<&str>, more: Vec<Value>) -> (TraceSummary, Vec<Value>) {
+    let said = |mut span: Value, words: Option<&str>| {
+        span["status_description"] = json!(words);
+        span
+    };
+    let error = |id: &str, name: &str, service: &str, children: Value| {
+        span(id, name, service, "error", children)
+    };
+    let store = error("store", "execute state::get", "state", json!([]));
+    let store = with_parent(said(store, Some(state)), "call");
+    let call = error("call", "call state::get", "iii", json!([store]));
+    let handed = format!("invocation_failed: {state}");
+    let mut children = vec![with_parent(said(call, Some(&handed)), "refund")];
+    children.extend(more);
+    let own = error("refund", "execute shop::refund", "shop", json!(children));
+    let own = with_parent(said(own, refund), "root");
+    let root = error("root", "execute api::post", "api", json!([own]));
+    let handed = refund.map(|words| format!("invocation_failed: handler error: {words}"));
+    (
+        summary("t1", "api", "api::post", &[]),
+        vec![said(root, handed.as_deref())],
+    )
+}
+
+/// A worker that catches an ignored one's failure, and then breaks for a
+/// reason of its own, is heard; one that only hands the failure on is not.
+#[tokio::test]
+async fn behind_an_ignored_worker_the_caller_that_broke_by_itself_is_recorded() {
+    let mailer = |words: &str| {
+        let mut mailer = span("mail", "execute mailer::send", "mailer", "error", json!([]));
+        mailer["status_description"] = json!(words);
+        with_parent(mailer, "refund")
+    };
+    let second = || {
+        let mut second = span("again", "execute state::get", "state", "error", json!([]));
+        second["status_description"] = json!("state is down");
+        with_parent(second, "refund")
+    };
+    let groups = "SELECT COUNT(*) FROM sentinel_groups WHERE service_name = ?";
+    for (what, words, more, ignored, heard) in [
+        ("says nothing", None, vec![], vec!["state"], vec![]),
+        (
+            "hands it on",
+            Some("invocation_failed: state is down"),
+            vec![],
+            vec!["state"],
+            vec![],
+        ),
+        (
+            "has it within its own words",
+            Some("refund not read: state is down"),
+            vec![],
+            vec!["state"],
+            vec![],
+        ),
+        (
+            "breaks by itself",
+            Some("refund of 12 has no order"),
+            vec![],
+            vec!["state"],
+            vec!["shop"],
+        ),
+        (
+            "breaks by itself after two of them",
+            Some("refund of 12 has no order"),
+            vec![second()],
+            vec!["state"],
+            vec!["shop"],
+        ),
+        (
+            "is ignored too",
+            Some("refund of 12 has no order"),
+            vec![],
+            vec!["state", "shop"],
+            vec![],
+        ),
+        (
+            "hands on what another one said",
+            Some("invocation_failed: mailbox full"),
+            vec![mailer("mailbox full")],
+            vec!["state"],
+            vec!["mailer"],
+        ),
+    ] {
+        let (summary, tree) = refund("state is down", words, more);
+        let mut telemetry = FakeEngineTelemetry::default();
+        telemetry.summaries.insert("t1".into(), summary);
+        telemetry.trees.insert("t1".into(), tree);
+        let mut harness = harness(telemetry).await;
+        harness.config.ignore_services = ignored.into_iter().map(String::from).collect();
+        let job = IngestJob::Trace {
+            trace_id: "t1".into(),
+        };
+        let done = harness.ingest.handle(job, &harness.config).await;
+        done.expect(what);
+        let occurrences = "SELECT COUNT(*) FROM sentinel_occurrences";
+        let kept = count(&harness.store, occurrences).await;
+        assert_eq!(kept, heard.len() as i64, "{what}");
+        for worker in heard {
+            let of = harness.store.db().query(groups, vec![json!(worker)]).await;
+            let of = of.unwrap()[0]
+                .values()
+                .next()
+                .and_then(sentinel::store::integer);
+            assert_eq!(of, Some(1), "{what}");
+        }
+        // The re-read finds the same span, which is no leaf of the trace.
+        settle(&harness.ingest, "t1", &harness.config).await;
+        let settled = "SELECT COUNT(*) FROM sentinel_occurrences WHERE settled = 1";
+        assert_eq!(count(&harness.store, settled).await, kept, "{what}");
     }
 }
 
@@ -1561,7 +1699,7 @@ async fn a_job_waits_for_the_stored_groups_and_takes_the_settings_of_then() {
     assert_eq!(count(&harness.store, groups).await, 0);
 
     let mut without = harness.config.clone();
-    without.ignore_services = vec!["harness".into()];
+    without.ignore_services = vec!["state".into()];
     *config.write().await = Arc::new(without);
     harness.counters.let_jobs_go();
     let report = tokio::time::timeout(Duration::from_secs(10), taken).await;

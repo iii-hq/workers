@@ -211,6 +211,7 @@ const derived = createRoot(() => {
     sent: sent(),
     now: now(),
     watch: watch(),
+    ignored: health()?.unread ?? [],
   })
   const cards = createMemo((): Card[] => cardsOf(reading()?.problems ?? [], around()))
   const view = createMemo(() => today(cards()))

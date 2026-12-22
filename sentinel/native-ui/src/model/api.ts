@@ -246,13 +246,32 @@ function readBrief(v: unknown): Brief | null {
   }
 }
 
-/** `SmtpError: <n> <n>.<n> too many connections`: numbers a message begins with are a code, and say nothing masked. */
-const CODE = /^((?:[^\s:]+(?:::[^\s:]+)*: )?)<n>(?:[\s.,:;/-]*<n>)*[\s.,:;/-]+(\p{L}+)/u
-/** After these the words need the number: `<n> of <n> failed`, `<n> ms without an answer`. */
-const LEAN = 'of is are was were has have had and or to in out did does do can cannot s ms min'.split(' ')
+const TIME = '(?:<n>-<n>-<n>(?:[T ]<n>:<n>(?::<n>)?Z?)?|<n>:<n>:<n>Z?)'
+const PLACE = '(?:<id>|<hex>|<n>\\.<n>:<n>)'
+/**
+ * The exception's type, then what says nothing masked: times, and addresses
+ * and ids that a sign sets apart from what follows. A number stays, and an id
+ * in the sentence: `<n> seconds without an answer`, `<id> was not found`.
+ */
+const PREAMBLE = new RegExp(
+  `^((?:[^\\s:<\\[(][^\\s:]*(?:::[^\\s:]+)*: )?)(?:[\\[(]?${TIME}[\\])]?[\\s:;,|-]+|[\\[(]${PLACE}[\\])][\\s:;,|-]+|${PLACE}\\s*[:;,|-]\\s+)+`,
+)
 
 /** The longest title the worker keeps: one as long as that was cut, in the middle of a word or of a mark. */
 const TITLE_CHARS = 120
+
+/** The longest that a cut leaves out to end at a word: more is a language without spaces, or one long name. */
+const WORD_CHARS = 24
+
+/** Cut at a word where there is one. */
+function shorten(text: string, max: number): string {
+  const chars = [...text]
+  if (chars.length <= max) return text
+  const head = chars.slice(0, max).join('')
+  const last = /\s(\S*)$/.exec(head)
+  const torn = last && !/\s/.test(chars[max]) && [...last[1]].length <= WORD_CHARS
+  return `${(torn ? head.slice(0, last.index) : head).replace(/[\s,:;.…]+$/, '')}…`
+}
 
 /**
  * A group's title as a person reads it. The worker writes `<n>` or `<id>`
@@ -261,13 +280,16 @@ const TITLE_CHARS = 120
  * `Error`. The worker names its conversations by the same rule (`readable`).
  */
 export function titleText(title: string): string {
-  const cut = [...title].length >= TITLE_CHARS
-  const said = (cut ? title.replace(/\s+\S*$/, '…') : title)
+  const said = shorten(title, TITLE_CHARS - 1)
+    .replace(/(?:<[a-z]*|\[[a-z_:]*)…$/, '…')
     .replace(/^Error: /, '')
-    .replace(CODE, (all, type: string, word: string) => (LEAN.includes(word.toLowerCase()) ? all : type + word))
-    .replace(/<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]/g, '…')
-    .replace(/…(?:[\s.,:;/-]*…)+/g, '…')
-  return said.trim() || 'An error without a message'
+  const at = PREAMBLE.exec(said)
+  return (
+    (at && at[0].length < said.length ? at[1] + said.slice(at[0].length) : said)
+      .replace(/<(?:n|id|hex|path|str)>|\[redacted:[^\]\s]*\]/g, '…')
+      .replace(/…(?:[\s.,:;/-]*…)+/g, '…')
+      .trim() || 'An error without a message'
+  )
 }
 
 export function readProblem(v: unknown): Problem | null {
