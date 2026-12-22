@@ -41,8 +41,17 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 0,
       },
     ])
+  })
+
+  it('carries since when the call waits, which tells two holds of it apart', () => {
+    const [start] = translateTurnSource({
+      kind: 'approval-created',
+      record: pendingRecord({ pending_at: 1_800 }),
+    })
+    expect(start).toMatchObject({ functionCallId: 'fc-1', pendingAt: 1_800 })
   })
 
   it('carries the record namespace onto the pending fcall-start', () => {
@@ -70,6 +79,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 0,
       },
     ])
   })
@@ -95,6 +105,7 @@ describe('translateTurnSource — approvals', () => {
         pendingApproval: true,
         functionCallId: 'fc-1',
         sessionId: 'sess-a',
+        pendingAt: 0,
         filesystemAccess: {
           requestedRoot: '/abs/existing/dir',
           attemptedPath: '/abs/existing/dir/secret.txt',

@@ -1535,13 +1535,15 @@ async fn a_conversation_opens_reads_sends_watches_and_answers_what_waits_on_the_
     let external = w.external_of(&project);
     let call_id = "call_9";
     let approval_id = format!(
-        "default:{PROVIDER}:attention:needs-you:ny_a_{}_{external}.{call_id}",
+        "default:{PROVIDER}:attention:needs-you:ny_a_{}_{external}.{call_id}@1700",
         external.len()
     );
     let mut approval = attention(&approval_id, &external, "approval", &["approve", "deny"]);
     approval.subject = Some(AttentionSubject {
         kind: "function_id".into(),
         value: "shell::fs::write".into(),
+        words: None,
+        words_cut: false,
     });
     approval.activity_id = Some(project.clone());
     let question_id = format!("default:{PROVIDER}:attention:ask:{external}:q1");
@@ -2307,6 +2309,101 @@ async fn the_names_go_sealed_for_each_browser_when_they_change_and_never_in_the_
         for answer in &answers {
             assert!(!answer.to_string().contains(secret.as_str()), "{answer}");
         }
+        assert!(!log.contains(secret.as_str()), "the log has {secret}");
+    }
+}
+
+/// D-73: whoever answers an approval sees what it does, and to what, on every screen; iii cloud
+/// carries the line and cannot read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_says_what_it_does_sealed_for_the_browser_and_never_in_the_clear() {
+    let Some(mut w) = rig().await else { return };
+    w.share(json!({})).await;
+    let mut asking = session("s1", Some("p1"));
+    asking.name = "Tidy the tests".into();
+    asking.started_at = Some(iii_activity::now_ms());
+    w.put(asking).await;
+    let a = w.a.clone();
+    w.keys(&[&a]).await;
+
+    let (line, argument) = (sentinel("line"), sentinel("argument"));
+    let words = format!("Delete loja-api/testes/{line}, with everything in it");
+    let held = |call: &str, words: Option<&str>| {
+        let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.{call}@1700");
+        let mut record = attention(&id, "s1", "approval", &["approve", "deny"]);
+        record.title = "Call shell::fs::rm".into();
+        record.subject = Some(AttentionSubject {
+            kind: "function_id".into(),
+            value: "shell::fs::rm".into(),
+            words: words.map(str::to_owned),
+            words_cut: words.is_some(),
+        });
+        (id, record)
+    };
+    let (id, record) = held("c1", Some(&words));
+    // One from a gate of before: nothing to decide on, so nothing is said.
+    let (older, silent) = held("c2", None);
+    *w.pending.lock().unwrap() = json!({ "pending": { "function_id": "shell::fs::rm",
+        "pending_at": 1700, "arguments_excerpt": { "path": argument, "recursive": true } } });
+    w.raise(silent).await;
+    w.raise(record).await;
+
+    let view = until(10, || async {
+        let view = w.names(json!([])).await;
+        let (_, items) = w.open_names(&a, &view)?;
+        (items == json!({ id.clone(): { "words": words, "cut": true } })).then_some(view)
+    })
+    .await
+    .expect("the approval's line, in the browser's set");
+    let mut shown: Vec<&Value> = view["attention"].as_array().unwrap().iter().collect();
+    shown.sort_by_key(|item| item["id"].as_str());
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown[0]["id"], id.as_str());
+    assert_eq!(
+        shown[0]["subject"],
+        json!({ "type": "function_id", "value": "shell::fs::rm" }),
+        "in the clear, the function and nothing else"
+    );
+
+    // The Console has the same line in the list, and the arguments when it opens one.
+    let call_of = |item: &Value| item["call"].clone();
+    let list = call(&w.person, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    let find = |id: &str| {
+        let items = list["items"].as_array().unwrap();
+        items.iter().find(|item| item["id"] == id).unwrap().clone()
+    };
+    assert_eq!(
+        call_of(&find(&id)),
+        json!({ "function_id": "shell::fs::rm", "words": words, "cut": true, "arguments": null,
+                "asked_by": "Tidy the tests" })
+    );
+    let silent = call_of(&find(&older));
+    assert_eq!(
+        (&silent["words"], &silent["cut"]),
+        (&Value::Null, &json!(false))
+    );
+    let get = || {
+        call(
+            &w.person,
+            "control-plane::attention::get",
+            json!({ "item_id": id }),
+        )
+    };
+    let one = call_of(&get().await.unwrap());
+    assert_eq!(one["words"], words.as_str());
+    let arguments: Value = serde_json::from_str(one["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(arguments, json!({ "path": argument, "recursive": true }));
+    // Held for something else by now: what is held is not what this item asks.
+    w.pending.lock().unwrap()["pending"]["pending_at"] = json!(1701);
+    assert_eq!(call_of(&get().await.unwrap())["arguments"], Value::Null);
+
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    assert!(log.contains("control-plane"), "the log was captured");
+    for secret in [&line, &argument] {
+        assert!(!view.to_string().contains(secret.as_str()), "{view}");
         assert!(!log.contains(secret.as_str()), "the log has {secret}");
     }
 }

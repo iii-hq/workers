@@ -213,7 +213,12 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 question, an `action_required` and a message of a project do. An orphan, a failure and a warning do
 not: they are stuck, something to solve. Nor does a conflict, which only tells. `open_count` counts the open items that wait, the number
 `waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
-reads the field and never decides by `kind`. Items come from two places:
+reads the field and never decides by `kind`. An approval has a `call`: `words` (what it does, and to what, in
+one line; `null` when the worker that holds it is older, and then it is answered in the chat), `cut` (the call
+has more to it than the line), `function_id`, `asked_by` and, in `attention::get`, its `arguments`, or, when an
+agent asks for a command outside its tree, `will_apply`: every activity it would touch, as its preview listed
+them. An agent, but for a conversation of the person, reads the item without its `call`. Items come from two
+places:
 
 * **Providers** publish theirs (snapshot pages and `attention_set`/`attention_clear` events): the
   harness's approvals, questions, permissions and trust items. They close when the provider clears them, or
@@ -352,8 +357,9 @@ audit (`commands::list`: `browser.block`, `browser.allow`).
 **The names of the work.** iii cloud reads the kind and the state of the shared work, never its name. The
 names go beside the view, sealed for each of the person's browsers (`federation::view {names_have}`, HPKE in
 auth mode under `iii-fleet-names-v1`): what each activity in the view is called, with its parents and roots and
-what changed in the last 48 hours, who wrote a message, the step that failed and the kind of risk. The title of
-an item, a command, a path and what anybody wrote are never in it. A set is made in memory when a name changes, in
+what changed in the last 48 hours, who wrote a message, the step that failed, the kind of risk, and what an
+approval does and to what (`items[id].words`, with `cut: true` when the call has more to it than the line). That
+line may carry a command or a path; what anybody wrote and the whole arguments of a call are never in it. A set is made in memory when a name changes, in
 parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A blocked browser gets an empty
 set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract, and iii cloud's
 web opens the same file.

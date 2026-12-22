@@ -168,18 +168,21 @@ interface MessageListProps {
     functionCallId: string,
     decision: 'allow' | 'deny',
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
     functionCallId: string,
     functionId: string,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onResolveFilesystemAccess?: (
     sessionId: string,
     functionCallId: string,
     action: FilesystemAccessAction,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onManageFilesystemAccess?: () => void
   /** Open the model/provider picker from the empty provider state. */

@@ -294,6 +294,8 @@ export interface FunctionCallMessage extends BaseMessage {
   sessionId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /** Since when the held call waits — echoed on approval::resolve, so the decision is for this hold. */
+  pendingAt?: number
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -569,6 +571,7 @@ export interface MessagePatch {
   functionCallId?: string
   sessionId?: string
   namespace?: string
+  pendingAt?: number
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

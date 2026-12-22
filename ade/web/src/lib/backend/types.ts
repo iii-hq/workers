@@ -27,6 +27,8 @@ export type StreamEvent =
       functionId: string
       /** Engine namespace of a held call; echoed back when resolving it. */
       namespace?: string
+      /** Since when a held call waits; echoed back when resolving it. */
+      pendingAt?: number
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
@@ -358,11 +360,13 @@ export interface ChatBackend {
     /**
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
-     * allow a call held in another namespace.
+     * allow a call held in another namespace. `pendingAt`: the hold the
+     * person read; rejects when the call is held for something else by now.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
+      pendingAt?: number
     },
   ): Promise<void>
   /**

@@ -82,6 +82,14 @@ async fn resolve_record(
 ) -> Result<ResolveResponse, ApprovalError> {
     let iii = deps.iii.as_ref();
 
+    // The person read another hold of this call: what they decided on is gone.
+    if req.pending_at.is_some_and(|read| read != record.pending_at) {
+        return Ok(ResolveResponse {
+            resolved: false,
+            turn_resumed: None,
+        });
+    }
+
     // An old surface shows no namespace, so it may not allow a call held in
     // another one. `deny` is always safe.
     if let (ResolveDecision::Allow, Some(ns), true) = (
@@ -647,6 +655,8 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            words: None,
+            words_cut: false,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -675,6 +685,8 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            words: None,
+            words_cut: false,
             pending_at: 200,
             session_title: None,
             session_description: None,
@@ -699,6 +711,7 @@ mod tests {
             reason: reason.map(str::to_string),
             access_duration: None,
             namespace: None,
+            pending_at: None,
         }
     }
 
@@ -1125,6 +1138,32 @@ mod tests {
         .await;
     }
 
+    /// The call the person read was allowed elsewhere and is held again, for
+    /// something else, under the same ids: their answer is not for this hold.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_decision_on_an_earlier_hold_settles_nothing() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            seed_record(&stack.iii).await;
+            let (record, stored) = read_seeded(&stack.iii).await;
+            for decision in [ResolveDecision::Allow, ResolveDecision::Deny] {
+                let mut read_before = req(decision, None);
+                read_before.pending_at = Some(record.pending_at - 1);
+                let res = handle(&stack.deps, read_before).await.unwrap();
+                assert!(!res.resolved);
+            }
+            assert_eq!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await,
+                stored
+            );
+            assert!(log_snapshot(&stack.harness_calls).is_empty());
+
+            let mut read = req(ResolveDecision::Allow, None);
+            read.pending_at = Some(record.pending_at);
+            assert!(handle(&stack.deps, read).await.unwrap().resolved);
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn resolve_failed_owner_leaves_the_record_unmarked() {
         with_stack(
@@ -1313,6 +1352,7 @@ mod tests {
                     reason: None,
                     access_duration: None,
                     namespace: None,
+                    pending_at: None,
                 },
             )
             .await
@@ -1335,6 +1375,8 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": requested_root }),
+            words: None,
+            words_cut: false,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -1366,6 +1408,7 @@ mod tests {
             reason: None,
             access_duration: scope,
             namespace: None,
+            pending_at: None,
         }
     }
 
@@ -1714,6 +1757,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: None,
+                pending_at: None,
             };
             handle(&stack.deps, req).await.unwrap();
 
@@ -1742,6 +1786,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             handle(&stack.deps, req).await.unwrap();
 

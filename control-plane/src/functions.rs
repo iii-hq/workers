@@ -567,16 +567,24 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
             })
         },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "attention::get",
-        "One attention item.",
-        |ctx, req: AttentionGetRequest| {
-            queries::attention_get(&ctx.store, &req.item_id, read_scope(ctx).as_ref())
+        "One attention item. An open approval also has the held call's `call.arguments`, or everything an agent's command would touch: `call.will_apply`.",
+        |ctx, req: AttentionGetRequest| async move {
+            let scope = read_scope(&ctx);
+            let mut item = queries::attention_get(&ctx.store, &req.item_id, scope.as_ref())
                 .map_err(db)?
-                .ok_or_else(|| not_found("attention item"))
-                .map(Json)
+                .ok_or_else(|| not_found("attention item"))?;
+            if item.get("call").is_some() && item["state"] == "open" {
+                let held = crate::attention::held(&ctx, &req.item_id).await;
+                item["call"]["arguments"] = serde_json::json!(held.and_then(|held| held.arguments));
+                if let Some(all) = crate::attention::will_apply(&ctx, &req.item_id) {
+                    item["call"]["will_apply"] = serde_json::Value::Array(all);
+                }
+            }
+            Ok(Json(item))
         },
     );
     register_async(

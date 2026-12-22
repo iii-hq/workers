@@ -28,6 +28,7 @@ use crate::types::{
     AccessRequest, HookCall, HookInput, HookOutput, PendingApprovalRecord, PendingKind, now_ms,
     validate_id,
 };
+use crate::words;
 
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
     match filesystem_access::extract_hint(&input) {
@@ -215,6 +216,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         )
         .await;
 
+    let told = words::of_access(call, input.metadata.as_ref(), &hint);
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -223,6 +225,8 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        words: Some(told.line),
+        words_cut: told.cut,
         pending_at: now_ms(),
         session_title,
         session_description,
@@ -545,6 +549,8 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments_excerpt: json!({ "path": "/a/b" }),
+                words: None,
+                words_cut: false,
                 pending_at: 100,
                 session_title: None,
                 session_description: None,
@@ -593,6 +599,8 @@ mod tests {
             namespace: Some("laptop".into()),
             implicit_namespace: Some("default".into()),
             arguments_excerpt: json!({ "path": "/a/b" }),
+            words: None,
+            words_cut: false,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -632,6 +640,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -665,6 +674,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: namespace.map(str::to_string),
+                pending_at: None,
             };
             let old = crate::functions::resolve::handle(&stack.deps, allow(None)).await;
             assert!(
@@ -799,6 +809,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -827,6 +838,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
 
             // Generic-record arm: held for (default, default).

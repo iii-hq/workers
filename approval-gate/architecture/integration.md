@@ -14,7 +14,7 @@ operational contract).
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
 | `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. Never call directly. |
-| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace? }` → `{ resolved, turn_resumed? }`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
+| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, turn_resumed? }`. `pending_at` echoes the record the person read: the same call can be held again under the same ids, for something else, and a decision on the earlier hold answers `resolved: false`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
@@ -48,7 +48,8 @@ hook returns `hold` — never on the hook's hot path.
 
 Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 (`session_id`, `turn_id`, `function_call_id`, `function_id`), redacted
-`arguments_excerpt`, `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
+`arguments_excerpt`, `words` and `words_cut` (what the call does, and to what, in one line, and whether
+the call has more to it than the line), `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
@@ -57,7 +58,8 @@ and, for a `filesystem_access` hold, `access_request`. The optional
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped), but for `words`: it may carry
+a command or a path, and is for the person who decides, on this machine or sealed for their browser.
 
 ### `approval::on-pending-resolved`
 

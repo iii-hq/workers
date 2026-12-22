@@ -971,17 +971,28 @@ async function realResolveApproval(
   opts?: {
     accessDuration?: 'once' | 'session' | 'always'
     namespace?: string
+    pendingAt?: number
   },
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.call('approval::resolve', {
-    session_id: sessionId,
-    function_call_id: functionCallId,
-    decision,
-    // Only ride `access_duration` on filesystem_access resolutions.
-    ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
-    ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
-  })
+  const answer = await client.call<{ resolved?: boolean } | null>(
+    'approval::resolve',
+    {
+      session_id: sessionId,
+      function_call_id: functionCallId,
+      decision,
+      // Only ride `access_duration` on filesystem_access resolutions.
+      ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
+      ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
+      // The hold the person read: the gate settles no other.
+      ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
+    },
+  )
+  if (answer?.resolved === false) {
+    throw new Error(
+      'Nothing was decided: this request was already answered, or changed since you read it.',
+    )
+  }
 }
 
 async function realAbortRun(sessionId: string): Promise<void> {

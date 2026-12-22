@@ -53,9 +53,12 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
                 return;
             };
             let id = approval_item_id(session_id, function_call_id);
-            let change = deps
-                .needs_you
-                .approval_resolved(&id, AgentMessage::now_ms());
+            let now_ms = AgentMessage::now_ms();
+            // By the gate's clock, as the `pending_at` it is compared with.
+            let resolved_at = event.get("resolved_at").and_then(Value::as_i64);
+            let change =
+                deps.needs_you
+                    .approval_resolved(&id, resolved_at.unwrap_or(now_ms), now_ms);
             super::announce(deps, change).await;
         }
         _ => {}

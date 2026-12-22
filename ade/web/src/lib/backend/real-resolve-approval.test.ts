@@ -27,11 +27,21 @@ describe('approval::resolve request', () => {
     })
   })
 
+  it('sends the hold the person read, and says when it is not the one waiting', async () => {
+    await resolve('s', 'c', 'deny', { pendingAt: 1_700 })
+    expect(call.mock.calls[0]?.[1]).toMatchObject({ pending_at: 1_700 })
+    call.mockResolvedValue({ resolved: false })
+    await expect(
+      resolve('s', 'c', 'allow', { pendingAt: 1_700 }),
+    ).rejects.toThrow('changed since you read it')
+  })
+
   it('omits the namespace when undefined', async () => {
     await resolve('s', 'c', 'deny', { namespace: undefined })
     await resolve('s', 'c', 'deny')
     for (const [, body] of call.mock.calls) {
       expect(body).not.toHaveProperty('namespace')
+      expect(body).not.toHaveProperty('pending_at')
     }
   })
 })

@@ -131,8 +131,7 @@ pub enum Reply {
     },
     /// An approval decision answered; `Ok` carries the notice to show.
     Decided {
-        session_id: String,
-        function_call_id: String,
+        key: crate::app::ApprovalKey,
         result: Outcome<String>,
     },
     Traces {

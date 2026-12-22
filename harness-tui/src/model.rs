@@ -1032,6 +1032,9 @@ pub struct Approval {
     pub function_id: String,
     #[serde(default, alias = "args")]
     pub arguments: Value,
+    /// Since when it waits: the same call can be held again for something else.
+    #[serde(default)]
+    pub pending_at: Option<i64>,
 }
 
 #[cfg(test)]

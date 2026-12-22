@@ -501,19 +501,24 @@ async fn handle_callback(
         return Ok(());
     }
 
-    if let Some(token) = data.strip_prefix("a:") {
-        resolve_callback(deps, token, ResolveDecision::Allow, false, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Approved")).await?;
-        return Ok(());
-    }
-    if let Some(token) = data.strip_prefix("d:") {
-        resolve_callback(deps, token, ResolveDecision::Deny, false, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Rejected")).await?;
-        return Ok(());
-    }
-    if let Some(token) = data.strip_prefix("w:") {
-        resolve_callback(deps, token, ResolveDecision::Allow, true, &cfg).await?;
-        telegram::answer_callback_query(deps, &cb.id, Some("Approved always")).await?;
+    let decided = match data.split_at_checked(2) {
+        Some(("a:", token)) => Some((token, ResolveDecision::Allow, false, "Approved")),
+        Some(("d:", token)) => Some((token, ResolveDecision::Deny, false, "Rejected")),
+        Some(("w:", token)) => Some((token, ResolveDecision::Allow, true, "Approved always")),
+        _ => None,
+    };
+    if let Some((token, decision, always, word)) = decided {
+        let counted = resolve_callback(deps, token, decision, always, &cfg).await?;
+        // Its buttons decide nothing any more; a newer message, if the call
+        // is held for something else, keeps its own.
+        if let (false, Some(message)) = (counted, &cb.message) {
+            let _ = telegram::edit_message_reply_markup(deps, chat_id, message.message_id).await;
+        }
+        let said = match counted {
+            true => word,
+            false => "Nothing was decided: this request was already answered, or changed.",
+        };
+        telegram::answer_callback_query(deps, &cb.id, Some(said)).await?;
         return Ok(());
     }
 
@@ -521,18 +526,20 @@ async fn handle_callback(
     Ok(())
 }
 
+/// Whether the decision counted: `false` when there is nothing left to
+/// decide, or the call is held for something else than the message shows.
 async fn resolve_callback(
     deps: &Deps,
     token: &str,
     decision: ResolveDecision,
     approve_always: bool,
     cfg: &WorkerConfig,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     if !deps.approval_gate.is_available() {
-        return Ok(());
+        return Ok(false);
     }
     let Some(data) = kv::load_approval_callback(deps, token).await else {
-        return Ok(());
+        return Ok(false);
     };
     if approve_always {
         approval::approve_always(
@@ -549,7 +556,7 @@ async fn resolve_callback(
     } else {
         None
     };
-    approval::resolve(
+    let answer = approval::resolve(
         &deps.iii,
         approval::ResolveRequest {
             session_id: data.session_id,
@@ -557,12 +564,13 @@ async fn resolve_callback(
             decision,
             reason,
             namespace: data.namespace,
+            pending_at: data.pending_at,
         },
         cfg.timeout_ms,
     )
     .await?;
     kv::delete_approval_callback(deps, token).await;
-    Ok(())
+    Ok(answer.resolved)
 }
 
 pub async fn send_user_message(

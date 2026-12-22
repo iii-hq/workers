@@ -9,7 +9,9 @@
 //! validates and executes the response (P8), the control plane only routes.
 //!
 //! Ids: `<ns>:harness:attention:ask:<session_id>:<question_id>` for a card
-//! and `<ns>:harness:attention:needs-you:<item_id>` for a held call.
+//! and `<ns>:harness:attention:needs-you:<item_id>@<since_ms>` for a held
+//! call: the same call can be held again under the same item id, for something
+//! else, and an answer to the first must not reach the second.
 
 use iii_activity::{
     AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity, AttentionState,
@@ -32,15 +34,15 @@ pub fn ask_attention_id(ns: &str, session_id: &str, question_id: &str) -> String
     format!("{}ask:{session_id}:{question_id}", base(ns))
 }
 
-pub fn needs_you_attention_id(ns: &str, item_id: &str) -> String {
-    format!("{}needs-you:{item_id}", base(ns))
+pub fn needs_you_attention_id(ns: &str, item_id: &str, since_ms: i64) -> String {
+    format!("{}needs-you:{item_id}@{since_ms}", base(ns))
 }
 
 /// The attention id of a needs-you item: a card is an `ask`, a held call a
 /// `needs-you` item. `None` for an item without the ids its kind names.
 pub fn attention_id_of(ns: &str, item: &Item) -> Option<String> {
     match item.kind {
-        ItemKind::Approval => Some(needs_you_attention_id(ns, &item.id)),
+        ItemKind::Approval => Some(needs_you_attention_id(ns, &item.id, item.since_ms)),
         _ => Some(ask_attention_id(
             ns,
             &item.session_id,
@@ -49,11 +51,12 @@ pub fn attention_id_of(ns: &str, item: &Item) -> Option<String> {
     }
 }
 
-/// The attention id and session of an item known only by its id
-/// (`ny_q_<n>_<session_id>.<question_id>`, `ny_a_<n>_<session_id>.<call_id>`;
-/// `<n>` is the session id's length in bytes), for the clear of an item the
-/// index has already dropped.
-pub fn clear_target(ns: &str, item_id: &str) -> Option<(String, String)> {
+/// The session of an item known only by its id, for the clear of an item the
+/// index has already dropped (`ny_q_<n>_<session_id>.<question_id>`,
+/// `ny_a_<n>_<session_id>.<call_id>`; `<n>` is the session id's length in
+/// bytes), and its attention id, but for a held call's, which also says since
+/// when it waits: [`super::Hub`] keeps those.
+pub fn clear_target(ns: &str, item_id: &str) -> Option<(Option<String>, String)> {
     let (is_ask, rest) = match item_id.strip_prefix(ASK_PREFIX) {
         Some(rest) => (true, rest),
         None => (false, item_id.strip_prefix(APPROVAL_PREFIX)?),
@@ -62,11 +65,7 @@ pub fn clear_target(ns: &str, item_id: &str) -> Option<(String, String)> {
     let len: usize = len.parse().ok()?;
     let session_id = rest.get(..len)?;
     let reference = rest.get(len..)?.strip_prefix('.')?;
-    let id = if is_ask {
-        ask_attention_id(ns, session_id, reference)
-    } else {
-        needs_you_attention_id(ns, item_id)
-    };
+    let id = is_ask.then(|| ask_attention_id(ns, session_id, reference));
     Some((id, session_id.to_owned()))
 }
 
@@ -79,6 +78,9 @@ pub enum Target {
     },
     NeedsYou {
         item_id: String,
+        /// Since when the hold the person read waits; `None` in an id an
+        /// older harness wrote.
+        since_ms: Option<i64>,
     },
 }
 
@@ -91,8 +93,13 @@ pub fn parse_attention_id(
 ) -> Option<Target> {
     let rest = attention_id.strip_prefix(&base(ns))?;
     if let Some(item_id) = rest.strip_prefix("needs-you:") {
+        let (item_id, since_ms) = item_id
+            .rsplit_once('@')
+            .and_then(|(item_id, since)| Some((item_id, Some(since.parse().ok()?))))
+            .unwrap_or((item_id, None));
         return Some(Target::NeedsYou {
             item_id: item_id.to_owned(),
+            since_ms,
         });
     }
     let rest = rest.strip_prefix("ask:")?;
@@ -191,6 +198,8 @@ pub fn record(
         .map(|value| AttentionSubject {
             kind: "function_id".into(),
             value,
+            words: item.words.clone(),
+            words_cut: item.words_cut,
         });
     Some(AttentionRecord {
         id: attention_id_of(ns, item)?,
@@ -294,6 +303,8 @@ mod tests {
             harness: "iii".into(),
             title: Some("Release notes".into()),
             summary: "Which runner should builds use?".into(),
+            words: None,
+            words_cut: false,
             risk: Risk::Normal,
             subagent: Some(Subagent {
                 session_id: "s_1".into(),
@@ -327,6 +338,8 @@ mod tests {
         );
         held.risk = Risk::High;
         held.summary = "Call github::pr::create".into();
+        held.words = Some("Open the pull request “Fix” in ana/loja, from fix".into());
+        held.words_cut = true;
         held
     }
 
@@ -376,7 +389,7 @@ mod tests {
         let record = record("default", &approval(), None, None).unwrap();
         assert_eq!(
             record.id,
-            "default:harness:attention:needs-you:ny_a_3_s_1.call_7"
+            "default:harness:attention:needs-you:ny_a_3_s_1.call_7@1700000000000"
         );
         assert_eq!(record.kind, "approval");
         assert_eq!(record.severity, AttentionSeverity::Critical);
@@ -386,6 +399,28 @@ mod tests {
         assert_eq!(
             (subject.kind.as_str(), subject.value.as_str()),
             ("function_id", "github::pr::create")
+        );
+        // What it does is told apart: the title is what it always was.
+        assert_eq!(subject.words, approval().words);
+        assert!(subject.words_cut);
+        assert_eq!(record.title, "Call github::pr::create");
+    }
+
+    /// The same call held again (it needs a folder, after it was allowed) is
+    /// another item: an answer to the first finds it closed.
+    #[test]
+    fn a_call_held_again_is_another_item() {
+        let first = approval();
+        let mut again = first.clone();
+        again.since_ms += 1;
+        let id = |item: &Item| attention_id_of("default", item).unwrap();
+        assert_ne!(id(&first), id(&again));
+        assert_eq!(
+            parse_attention_id("default", &id(&again), None),
+            Some(Target::NeedsYou {
+                item_id: again.id.clone(),
+                since_ms: Some(again.since_ms)
+            })
         );
     }
 
@@ -410,14 +445,14 @@ mod tests {
     fn the_id_of_a_dropped_item_gives_back_its_attention_id_and_session() {
         assert_eq!(
             clear_target("default", "ny_q_3_s_1.q_9"),
-            Some(("default:harness:attention:ask:s_1:q_9".into(), "s_1".into()))
+            Some((
+                Some("default:harness:attention:ask:s_1:q_9".into()),
+                "s_1".into()
+            ))
         );
         assert_eq!(
             clear_target("default", "ny_a_3_s_1.call_7"),
-            Some((
-                "default:harness:attention:needs-you:ny_a_3_s_1.call_7".into(),
-                "s_1".into()
-            ))
+            Some((None, "s_1".into()))
         );
         // The length of the session id settles ids with dots and colons.
         assert_eq!(
@@ -465,7 +500,8 @@ mod tests {
                 None
             ),
             Some(Target::NeedsYou {
-                item_id: "ny_a_3_s_1.call_7".into()
+                item_id: "ny_a_3_s_1.call_7".into(),
+                since_ms: None
             })
         );
         assert_eq!(

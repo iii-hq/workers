@@ -130,8 +130,13 @@ async fn world() -> Option<World> {
         async move { Ok::<_, Error>(answer) }
     })
     .respond(move |request: RespondRequest| {
+        // `gone`: settled elsewhere, or held for something else since it was read.
+        let answer = match request.attention_id.rsplit(':').next() {
+            Some("gone") => RespondResponse::refused("not_open", SECRET_TEXT),
+            _ => RespondResponse::completed(),
+        };
         responds.lock().unwrap().responds.push(request);
-        async { Ok::<_, Error>(RespondResponse::completed()) }
+        async { Ok::<_, Error>(answer) }
     })
     .start(move |request: StartRequest| {
         let refuse = request.input["command"] == "refuse-me";
@@ -692,6 +697,8 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         subject: Some(iii_activity::AttentionSubject {
             kind: "function_id".into(),
             value: "github::pr::create".into(),
+            words: Some(SECRET_TEXT.into()),
+            words_cut: false,
         }),
         actions: vec![
             AttentionAction {
@@ -935,6 +942,7 @@ async fn each_command_is_judged_in_order_and_answered_without_names() {
     for (item, activity, kind) in [
         ("q", "a", "approval"),
         ("q2", "a", "question"),
+        ("gone", "a", "approval"),
         ("o", "other", "approval"),
     ] {
         w.raise(AttentionRecord {
@@ -983,6 +991,18 @@ async fn each_command_is_judged_in_order_and_answered_without_names() {
         .await;
     assert_eq!(done["status"], "completed", "{done}");
     assert_eq!(w.seen.lock().unwrap().responds[0].by.origin, Origin::Cloud);
+    // One the worker does not take, because the call is held for something else by now, is
+    // never `completed`.
+    let gone = w
+        .execute(
+            "attention.respond",
+            json!({ "item_id": item("gone", "a"), "action_id": "approve" }),
+            60,
+        )
+        .await;
+    assert_eq!(gone["status"], "refused", "{gone}");
+    assert_eq!(reason(&gone), "item_closed");
+    assert!(!gone.to_string().contains(SECRET_TEXT));
     // A question never; another project's item never; a closed item no more.
     let q = w
         .execute(

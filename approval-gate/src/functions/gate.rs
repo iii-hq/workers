@@ -38,6 +38,7 @@ use crate::types::{
     HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
     PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
+use crate::words;
 
 /// The harness gives the whole hook this long before it denies the call: the
 /// `timeout_ms` the gate registers its hook with.
@@ -296,6 +297,7 @@ async fn hold(
         fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
 
     let pending_at = now_ms();
+    let told = words::of_call(call, input.metadata.as_ref());
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -304,6 +306,8 @@ async fn hold(
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        words: Some(told.line),
+        words_cut: told.cut,
         pending_at,
         session_title,
         session_description,
@@ -803,6 +807,8 @@ mod tests {
             implicit_namespace: None,
             // As the hold redacts `hook_input`'s arguments.
             arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
+            words: None,
+            words_cut: false,
             pending_at: 100,
             session_title: None,
             session_description: None,

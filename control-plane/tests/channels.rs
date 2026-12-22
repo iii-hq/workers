@@ -242,6 +242,8 @@ fn item(id: &str, kind: &str, activity: &str) -> AttentionRecord {
         subject: (kind == "approval").then(|| iii_activity::AttentionSubject {
             kind: "function_id".into(),
             value: "github::pr::create".into(),
+            words: Some(SENTINEL.into()),
+            words_cut: false,
         }),
         actions,
         state: AttentionState::Open,

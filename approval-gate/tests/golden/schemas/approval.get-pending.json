@@ -159,6 +159,18 @@
           },
           "turn_id": {
             "type": "string"
+          },
+          "words": {
+            "description": "What the call does, and to what, in one line, written from the whole arguments ([`crate::words`]). It may carry a command or a path: unlike the excerpt it is for the person who decides, not for a channel. Absent from a record an older gate wrote.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words_cut": {
+            "default": false,
+            "description": "The call does something `words` does not say, or says shortened: who shows the line offers the whole call beside it.",
+            "type": "boolean"
           }
         },
         "required": [

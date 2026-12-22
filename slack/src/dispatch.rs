@@ -6,7 +6,7 @@ use crate::deps::Deps;
 use crate::inbound::{self, Event, Verdict};
 use crate::kv::{self, PendingMsg};
 use crate::turn;
-use crate::types::{EventCallback, InteractionPayload, MessageEvent, SlackEvent};
+use crate::types::{ApprovalCallback, EventCallback, InteractionPayload, MessageEvent, SlackEvent};
 use serde_json::json;
 
 /// Slack retries a failed delivery for a few minutes; keep the dedupe window a
@@ -215,70 +215,74 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
             crate::channel::on_click(deps, &payload, &action.action_id, &token).await;
             continue;
         }
-        let Some(cb) = kv::load_approval_cb(deps, &token).await else {
+        let (call, read) = ApprovalCallback::read(&token);
+        let Some(cb) = kv::load_approval_cb(deps, call).await else {
             continue;
         };
-        let result = match action.action_id.as_str() {
-            "slack_approve" => {
-                approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    true,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            "slack_reject" => {
-                approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    false,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            "slack_approve_always" => {
-                let _ = approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    true,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
+        // The call is held again, for something else, and a newer card asks
+        // for it: this click was on what the older one showed.
+        if read != cb.pending_at {
+            if let (Some(channel), Some(ts)) = (
+                payload.channel.as_ref(),
+                payload.message.as_ref().and_then(|m| m.ts.as_deref()),
+            ) {
+                close_card(
+                    deps,
+                    &channel.id,
+                    ts,
+                    "Nothing was decided: this request changed. Answer the newer one.",
                 )
                 .await;
-                approval::approve_always(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_id,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
             }
+            continue;
+        }
+        let allow = match action.action_id.as_str() {
+            "slack_approve" | "slack_approve_always" => true,
+            "slack_reject" => false,
             _ => continue,
         };
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "approval resolve failed");
+        // Before the call runs: held again while it does, its newer card
+        // stores its own callback here.
+        kv::delete_approval_cb(deps, call).await;
+        let result = approval::resolve(&deps.iii, &cb, allow, cfg.timeout_ms).await;
+        if action.action_id == "slack_approve_always"
+            && let Err(e) = approval::approve_always(
+                &deps.iii,
+                &cb.session_id,
+                &cb.function_id,
+                cb.namespace.as_deref(),
+                cfg.timeout_ms,
+            )
+            .await
+        {
+            tracing::warn!(error = %e, "approve always failed");
         }
-        // Clear the buttons.
-        let _ = slack::call(
-            deps,
-            "chat.update",
-            json!({
-                "channel": cb.channel,
-                "ts": cb.message_ts,
-                "text": format!("Approval resolved: {}", action.action_id.trim_start_matches("slack_")),
-                "blocks": [],
-            }),
-        )
-        .await;
-        kv::delete_approval_cb(deps, &token).await;
+        let said = match result {
+            Ok(false) => {
+                "Nothing was decided: this request was already answered, or changed.".to_owned()
+            }
+            result => {
+                if let Err(e) = result {
+                    tracing::warn!(error = %e, "approval resolve failed");
+                }
+                format!(
+                    "Approval resolved: {}",
+                    action.action_id.trim_start_matches("slack_")
+                )
+            }
+        };
+        close_card(deps, &cb.channel, &cb.message_ts, &said).await;
     }
+}
+
+/// Takes the buttons off an approval card and says what came of it.
+async fn close_card(deps: &Deps, channel: &str, ts: &str, text: &str) {
+    let _ = slack::call(
+        deps,
+        "chat.update",
+        json!({ "channel": channel, "ts": ts, "text": text, "blocks": [] }),
+    )
+    .await;
 }
 
 #[cfg(test)]

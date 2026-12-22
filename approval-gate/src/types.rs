@@ -186,6 +186,16 @@ pub struct PendingApprovalRecord {
     /// Redacted — safe to forward to notification channels.
     #[serde(default)]
     pub arguments_excerpt: Value,
+    /// What the call does, and to what, in one line, written from the whole
+    /// arguments ([`crate::words`]). It may carry a command or a path: unlike
+    /// the excerpt it is for the person who decides, not for a channel.
+    /// Absent from a record an older gate wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// The call does something `words` does not say, or says shortened: who
+    /// shows the line offers the whole call beside it.
+    #[serde(default)]
+    pub words_cut: bool,
     /// ms epoch
     pub pending_at: i64,
 
@@ -421,6 +431,12 @@ pub struct ResolveRequest {
     /// call held in another namespace.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// The `pending_at` of the record the person read. A call can be held
+    /// again under the same ids (for a folder it needs, after it was
+    /// allowed): with this set, a decision on the earlier hold settles
+    /// nothing and answers `resolved: false`.
+    #[serde(default)]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -680,6 +696,8 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            words: None,
+            words_cut: false,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -719,6 +737,8 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": "/a/b/x" }),
+            words: None,
+            words_cut: false,
             pending_at: 100,
             session_title: None,
             session_description: None,

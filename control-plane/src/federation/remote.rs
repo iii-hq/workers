@@ -342,7 +342,15 @@ async fn respond(ctx: &Arc<Ctx>, command: &Command, item: &str, payload: &Value)
         input: None,
     };
     match crate::attention::respond_as(ctx, request, by, true).await {
-        Ok(done) => completed(json!({ "status": done["status"].as_str().unwrap_or("completed") })),
+        // The answer reached nothing: the call was settled elsewhere, or is held for something
+        // else since the person read it. Never `completed`.
+        Ok(done) => match (done["status"].as_str(), done["reason"].as_str()) {
+            (_, Some("not_open")) => refused("item_closed"),
+            (_, Some("preview_stale")) => refused("preview_stale"),
+            (Some("failed"), _) => failed("failed"),
+            (status, _) => completed(json!({ "status": status.unwrap_or("completed") })),
+        },
+        Err(Error::Remote { code, .. }) if code == "not_open" => refused("item_closed"),
         Err(Error::Remote { code, .. }) => failed(&code),
         Err(_) => failed("failed"),
     }

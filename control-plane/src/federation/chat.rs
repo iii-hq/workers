@@ -1389,6 +1389,7 @@ async fn respond(asked: &Asked<'_>) -> Done {
     let by = authority(&asked.key.id, "respond");
     match crate::attention::respond_as(ctx, request, by, true).await {
         Ok(done) => match done["status"].as_str() {
+            Some("refused") if done["reason"] == "not_open" => Done::refused(item, "item_closed"),
             Some("refused" | "failed") => Done::refused(
                 item,
                 &code_of(done["reason"].as_str()).unwrap_or_else(|| "action_not_allowed".into()),
@@ -1784,30 +1785,18 @@ async fn item_body(
     if kind == "approval" {
         let function_id = subject
             .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .filter(|s| s["kind"] == "function_id")
+            .filter(|s| s["type"] == "function_id")
             .and_then(|s| s["value"].as_str().map(str::to_owned));
         let mut item = json!({ "item_id": id, "kind": "approval" });
         if let Some(function_id) = function_id {
             item["function_id"] = json!(function_id);
         }
-        if let Some((session, call)) = approval_ids(id)
-            && let Ok(answer) = ctx
-                .iii
-                .call(CallRequest {
-                    function_id: "approval::get-pending".into(),
-                    payload: json!({ "session_id": session, "function_call_id": call }),
-                    action: None,
-                    timeout_ms: Some(5_000),
-                })
-                .await
-        {
-            let excerpt = &answer["pending"]["arguments_excerpt"];
-            if !excerpt.is_null() && excerpt != &json!({}) {
-                item["arguments_excerpt"] =
-                    json!(excerpt.to_string().chars().take(4_000).collect::<String>());
+        if let Some(held) = crate::attention::held(ctx, id).await {
+            if let Some(arguments) = held.arguments {
+                item["arguments_excerpt"] = json!(arguments);
             }
             if item["function_id"].is_null()
-                && let Some(function_id) = answer["pending"]["function_id"].as_str()
+                && let Some(function_id) = held.function_id
             {
                 item["function_id"] = json!(function_id);
             }
@@ -1854,18 +1843,6 @@ async fn item_body(
     }))
 }
 
-/// `(session_id, function_call_id)` of a held call's attention id
-/// (`…:attention:needs-you:ny_a_<n>_<session_id>.<call_id>`, `<n>` the session id's length).
-fn approval_ids(attention_id: &str) -> Option<(String, String)> {
-    let (_, item) = attention_id.rsplit_once(":needs-you:")?;
-    let rest = item.strip_prefix("ny_a_")?;
-    let (len, rest) = rest.split_once('_')?;
-    let len: usize = len.parse().ok()?;
-    let session = rest.get(..len)?;
-    let call = rest.get(len..)?.strip_prefix('.')?;
-    Some((session.to_owned(), call.to_owned()))
-}
-
 /// What the observer of `session::on-message-added` hands over: only that it fired matters.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct MessageAdded {}
@@ -1904,20 +1881,6 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_held_calls_ids_come_from_its_attention_id() {
-        assert_eq!(
-            approval_ids("default:harness:attention:needs-you:ny_a_3_s_1.call_9"),
-            Some(("s_1".into(), "call_9".into()))
-        );
-        assert_eq!(approval_ids("default:harness:attention:ask:s_1:q"), None);
-        assert_eq!(
-            approval_ids("x:needs-you:ny_a_99_short.call"),
-            None,
-            "a length past the id is not an id"
-        );
-    }
 
     #[test]
     fn an_answer_is_the_option_the_options_or_the_words() {

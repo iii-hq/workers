@@ -16,6 +16,9 @@ pub struct ResolveRequest {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// The hold the message shows: the gate settles no other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -128,11 +131,13 @@ mod tests {
             decision: ResolveDecision::Allow,
             reason: None,
             namespace: namespace.map(str::to_string),
+            pending_at: namespace.map(|_| 1_700),
         };
         let with = serde_json::to_value(req(Some("laptop"))).unwrap();
         assert_eq!(with["namespace"], "laptop");
+        assert_eq!(with["pending_at"], 1_700);
         let without = serde_json::to_value(req(None)).unwrap();
-        assert!(without.get("namespace").is_none());
+        assert!(without.get("namespace").is_none() && without.get("pending_at").is_none());
     }
 
     #[test]

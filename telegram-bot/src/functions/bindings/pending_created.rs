@@ -28,7 +28,12 @@ pub async fn handle_internal(
         return Ok(BindingAck { ok: true });
     };
 
-    let token = short_token(&record.function_call_id);
+    // A call can be held again, for something else: each message's buttons
+    // carry the hold it shows.
+    let token = short_token(&match record.pending_at {
+        Some(at) => format!("{}@{at}", record.function_call_id),
+        None => record.function_call_id.clone(),
+    });
     kv::store_approval_callback(
         deps,
         &token,
@@ -37,6 +42,7 @@ pub async fn handle_internal(
             function_call_id: record.function_call_id.clone(),
             function_id: record.function_id.clone(),
             namespace: record.namespace.clone(),
+            pending_at: record.pending_at,
         },
     )
     .await?;
@@ -62,9 +68,9 @@ pub async fn handle_internal(
     Ok(BindingAck { ok: true })
 }
 
-fn short_token(function_call_id: &str) -> String {
+fn short_token(held: &str) -> String {
     let mut hash: u64 = 0;
-    for b in function_call_id.bytes() {
+    for b in held.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(u64::from(b));
     }
     format!("{:08x}", hash & 0xffff_ffff)

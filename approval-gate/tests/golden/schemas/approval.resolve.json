@@ -65,6 +65,15 @@
           "null"
         ]
       },
+      "pending_at": {
+        "default": null,
+        "description": "The `pending_at` of the record the person read. A call can be held again under the same ids (for a folder it needs, after it was allowed): with this set, a decision on the earlier hold settles nothing and answers `resolved: false`.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "reason": {
         "default": null,
         "description": "Surfaced to the model on deny.",

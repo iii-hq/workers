@@ -135,7 +135,10 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             "control-plane::messages::received" => {
                 Ok(json!({ "accepted": true, "thread_id": "th_1" }))
             }
-            "approval::resolve" => Ok(json!({ "resolved": true })),
+            // The gate holds the call since 1800.
+            "approval::resolve" => {
+                Ok(json!({ "resolved": data["pending_at"].as_i64().is_none_or(|at| at == 1_800) }))
+            }
             other => Err(other.to_string()),
         };
         let mut reply = json!({
@@ -498,6 +501,49 @@ async fn the_approval_buttons_of_a_session_chat_accept_anybody() {
         .await
         .unwrap();
     assert_eq!(rig.calls_of("approval::resolve").len(), 1);
+}
+
+#[tokio::test]
+async fn a_message_answers_only_the_hold_it_shows() {
+    let rig = rig(true, polling()).await;
+    rig.store("session:s_9:chat", json!(PAIRED));
+    // The same call is held twice: the second time for something else.
+    for at in [1_700, 1_800] {
+        let record =
+            serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+            "function_id": "shell::fs::rm", "pending_at": at }))
+            .unwrap();
+        telegram_bot::functions::bindings::pending_created::handle_internal(&rig.deps, record)
+            .await
+            .unwrap();
+    }
+    let buttons: Vec<String> = (rig.telegram.calls("sendMessage").iter())
+        .map(|m| {
+            m["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    assert_ne!(buttons[0], buttons[1]);
+    for (button, at, said) in [
+        (&buttons[0], 1_700, "Nothing was decided"),
+        (&buttons[1], 1_800, "Approved"),
+    ] {
+        webhook::process_update(&rig.deps, press(PAIRED, button))
+            .await
+            .unwrap();
+        let asked = rig.calls_of("approval::resolve").pop().unwrap();
+        assert_eq!(asked.data["pending_at"], at);
+        assert!(
+            answered_with(&rig).starts_with(said),
+            "{}",
+            answered_with(&rig)
+        );
+    }
+    // Only the message that decided nothing loses its buttons here.
+    assert_eq!(rig.telegram.calls("editMessageReplyMarkup").len(), 1);
 }
 
 #[tokio::test]

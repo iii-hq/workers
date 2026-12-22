@@ -75,6 +75,8 @@ struct Inner {
     runtime: OnceLock<ProviderRuntime>,
     facts: Mutex<HashMap<String, Facts>>,
     sent: Mutex<HashMap<String, ActivityRecord>>,
+    /// The attention id each open item was sent with, by item id.
+    items: Mutex<HashMap<String, String>>,
     /// Leases of sub-agents already released.
     released: Mutex<HashSet<String>>,
     /// One writer per session: rebuild and emit in order.
@@ -119,6 +121,7 @@ impl Hub {
             // Nobody listens: what was kept would go stale, so keep nothing.
             lock(&self.inner.facts).clear();
             lock(&self.inner.sent).clear();
+            lock(&self.inner.items).clear();
             None
         }
     }
@@ -239,6 +242,10 @@ impl Hub {
                     let shape = ask_shape(deps, &item).await;
                     let project = self.project_of(deps, &item.session_id).await;
                     if let Some(record) = attention::record(&ns, &item, project, shape.as_ref()) {
+                        let before = self.item_sent(&item.id, &record.id);
+                        if let Some(before) = before.filter(|before| *before != record.id) {
+                            runtime.emit_attention_clear(&before).await;
+                        }
                         runtime.emit_attention_set(record).await;
                     }
                     self.publish(deps, &item.session_id, Change::Recheck).await;
@@ -252,11 +259,19 @@ impl Hub {
                     else {
                         continue;
                     };
-                    runtime.emit_attention_clear(&id).await;
+                    let sent = lock(&self.inner.items).remove(&event.item_id);
+                    if let Some(id) = sent.or(id) {
+                        runtime.emit_attention_clear(&id).await;
+                    }
                     self.publish(deps, &session_id, Change::Recheck).await;
                 }
             }
         }
+    }
+
+    /// Keeps the attention id an item is sent with, and gives the one before.
+    fn item_sent(&self, item_id: &str, id: &str) -> Option<String> {
+        lock(&self.inner.items).insert(item_id.to_owned(), id.to_owned())
     }
 
     async fn project_of(&self, deps: &Deps, session_id: &str) -> Option<String> {
@@ -616,6 +631,7 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
             let shape = ask_shape(deps, item).await;
             let project = deps.activity.project_of(deps, &item.session_id).await;
             if let Some(record) = attention::record(&ns, item, project, shape.as_ref()) {
+                deps.activity.item_sent(&item.id, &record.id);
                 attention.push(record);
             }
         }
@@ -726,7 +742,11 @@ async fn attention_respond(
     };
     let by = answer_by(&request.by.actor.id);
     let outcome = match route(target, request.action_id.as_str()) {
-        Route::Resolve { item_id, allow } => resolve_approval(deps, &item_id, allow).await,
+        Route::Resolve {
+            item_id,
+            since_ms,
+            allow,
+        } => resolve_approval(deps, &item_id, since_ms, allow).await,
         Route::Answer {
             session_id,
             question_id,
@@ -770,6 +790,7 @@ enum Route {
     /// `approval::resolve` with `allow` or `deny`.
     Resolve {
         item_id: String,
+        since_ms: Option<i64>,
         allow: bool,
     },
     /// `harness::ask::answer`.
@@ -787,13 +808,10 @@ enum Route {
 
 fn route(target: attention::Target, action_id: &str) -> Route {
     match (target, action_id) {
-        (attention::Target::NeedsYou { item_id }, "approve") => Route::Resolve {
+        (attention::Target::NeedsYou { item_id, since_ms }, "approve" | "deny") => Route::Resolve {
             item_id,
-            allow: true,
-        },
-        (attention::Target::NeedsYou { item_id }, "deny") => Route::Resolve {
-            item_id,
-            allow: false,
+            since_ms,
+            allow: action_id == "approve",
         },
         (
             attention::Target::Ask {
@@ -825,6 +843,7 @@ fn resolve_payload(
     call_id: &str,
     allow: bool,
     namespace: Option<String>,
+    since_ms: Option<i64>,
 ) -> Value {
     let mut payload = json!({
         "session_id": session_id,
@@ -833,6 +852,11 @@ fn resolve_payload(
     });
     if let Some(namespace) = namespace {
         payload["namespace"] = json!(namespace);
+    }
+    // What the person read: the gate answers `resolved: false` when the call
+    // is held for something else by now.
+    if let Some(since_ms) = since_ms {
+        payload["pending_at"] = json!(since_ms);
     }
     payload
 }
@@ -897,19 +921,26 @@ async fn answer_ask(
     Ok(())
 }
 
-async fn resolve_approval(deps: &Deps, item_id: &str, allow: bool) -> Result<(), Refusal> {
+async fn resolve_approval(
+    deps: &Deps,
+    item_id: &str,
+    since_ms: Option<i64>,
+    allow: bool,
+) -> Result<(), Refusal> {
     let gone = || Refusal::new("not_open", "the approval is no longer waiting");
     let item = deps
         .needs_you
         .get(item_id)
         .filter(|item| item.kind == ItemKind::Approval)
+        .filter(|item| since_ms.is_none_or(|since_ms| since_ms == item.since_ms))
         .ok_or_else(gone)?;
     let call_id = item.reference.function_call_id.clone().ok_or_else(gone)?;
     let namespace =
         crate::needs_you::approvals::namespace_of(deps, &item.session_id, &call_id).await;
-    let payload = resolve_payload(&item.session_id, &call_id, allow, namespace);
+    let payload = resolve_payload(&item.session_id, &call_id, allow, namespace, since_ms);
     let timeout_ms = deps.cfg().await.dispatch_timeout_ms;
-    deps.iii
+    let answer = deps
+        .iii
         .call(iii_sdk::protocol::CallRequest {
             function_id: crate::needs_you::approvals::RESOLVE_FN.into(),
             payload,
@@ -917,11 +948,15 @@ async fn resolve_approval(deps: &Deps, item_id: &str, allow: bool) -> Result<(),
             timeout_ms: Some(timeout_ms),
         })
         .await
-        .map(|_| ())
         .map_err(|error| Refusal {
             reason: "failed",
             message: format!("approval::resolve: {error}"),
-        })
+        })?;
+    // Settled elsewhere, or held for something else: this answer did nothing.
+    match answer["resolved"] == false {
+        true => Err(gone()),
+        false => Ok(()),
+    }
 }
 
 /// Local details for the session's screen: what the turn is doing, never

@@ -352,6 +352,31 @@ async fn an_agent_acts_in_its_tree_and_needs_a_person_outside_it() {
         .unwrap();
     assert_eq!(open["open_count"], 1);
     assert_eq!(open["items"][0]["kind"], "approval");
+    // It says what it would stop; the whole list, as the preview had it, comes with the item alone.
+    // The activity is what it would stop, and not who asks.
+    let asked = &open["items"][0]["call"];
+    let name = preview["will_apply"][0]["name"].as_str().unwrap();
+    assert_eq!(asked["words"], format!("Stop “{name}”"), "{asked}");
+    assert_eq!(asked["asked_by"], Value::Null);
+    assert!(asked.get("will_apply").is_none(), "{asked}");
+    let one = call(
+        &caller,
+        "control-plane::attention::get",
+        json!({ "item_id": item }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(one["call"]["will_apply"], preview["will_apply"]);
+    // An agent reads that something waits, and not what a held call does.
+    for (function, request) in [
+        ("control-plane::attention::list", json!({})),
+        ("control-plane::attention::get", json!({ "item_id": item })),
+    ] {
+        let read = as_agent(function, request).await.unwrap();
+        let read = read["items"].get(0).unwrap_or(&read);
+        assert_eq!(read["id"], item.as_str(), "{read}");
+        assert!(read.get("call").is_none(), "{read}");
+    }
     // The same key returns the same waiting command.
     let repeat = as_agent(
         "control-plane::commands::execute",

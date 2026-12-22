@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 use crate::support::router::Reply;
 use crate::support::*;
 
+/// This machine, as iii cloud names it.
+const MACHINE: &str = "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answered_approval_ends_resolved() {
     let Some(mut stack) = Stack::start("e7", Parts::all()).await else {
@@ -39,11 +42,14 @@ async fn an_answered_approval_ends_resolved() {
             async move { Ok::<_, iii_sdk::Error>(json!({ "pending": *list.lock().unwrap() })) }
         }),
     );
-    let (list, gate2) = (held.clone(), gate.clone());
+    // What each answer said it was for.
+    let answers: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (list, gate2, asked) = (held.clone(), gate.clone(), answers.clone());
     gate.register_function(
         "approval::resolve",
         RegisterFunction::new_async(move |input: Value| {
             let (list, gate) = (list.clone(), gate2.clone());
+            asked.lock().unwrap().push(input["pending_at"].clone());
             async move {
                 let call = input["function_call_id"]
                     .as_str()
@@ -51,21 +57,35 @@ async fn an_answered_approval_ends_resolved() {
                     .to_owned();
                 let record = {
                     let mut held = list.lock().unwrap();
-                    let at = held
-                        .iter()
-                        .position(|r| r["function_call_id"] == call.as_str());
+                    let at = held.iter().position(|r| {
+                        r["function_call_id"] == call.as_str()
+                            && (input["pending_at"].is_null()
+                                || r["pending_at"].is_null()
+                                || r["pending_at"] == input["pending_at"])
+                    });
                     at.map(|at| held.remove(at))
                 };
-                if let Some(record) = record {
+                let resolved = record.is_some();
+                if let Some(mut record) = record {
+                    record["resolved_at"] = json!(now_ms());
                     let _ = call_for(&gate, "approval::on-pending-resolved", record, 5_000).await;
                 }
-                Ok::<_, iii_sdk::Error>(json!({ "ok": true }))
+                Ok::<_, iii_sdk::Error>(json!({ "resolved": resolved }))
             }
         }),
     );
 
     router.script("a", vec![Reply::text("done").into()]);
-    send(&caller, "session-w2", "a", None, &[]).await;
+    let project = ok(
+        &caller,
+        "harness::projects::create",
+        json!({ "name": "Shop", "color": "blue", "folders": [stack.root.join("data/work")] }),
+    )
+    .await["project"]["id"]
+        .as_str()
+        .expect("the project's id")
+        .to_owned();
+    send(&caller, "session-w2", "a", Some(&project), &[]).await;
     wait_turn_done(&caller, "session-w2", 60).await;
 
     for n in 0..5 {
@@ -119,4 +139,124 @@ async fn an_answered_approval_ends_resolved() {
     )
     .await;
     assert!(left.is_some(), "still open: {still:?}");
+
+    // D-73: the item says what the call does. Held again for something else, under the same ids,
+    // it is another item: an answer to the first reaches nothing.
+    // The gate holds the call, in place of what it held before; `hold` tells the machine too.
+    let held_as = |words: &str| {
+        let record = json!({
+            "session_id": "session-w2", "function_call_id": "call-again",
+            "function_id": "shell::fs::rm", "approved": false,
+            "pending_at": now_ms(), "words": words, "words_cut": false,
+        });
+        *held.lock().unwrap() = vec![record.clone()];
+        record
+    };
+    let hold = async |words: &str| {
+        let record = held_as(words);
+        call(&gate, "approval::on-pending-created", record)
+            .await
+            .unwrap();
+        let open = async || {
+            let open = json!({ "state": "open" });
+            ok(&caller, "control-plane::attention::list", open).await["items"].take()
+        };
+        let alone = until(20, || async {
+            let items = open().await;
+            let item = &items[0];
+            (items[1].is_null() && item["call"]["words"] == words).then(|| item.clone())
+        })
+        .await;
+        match alone {
+            Some(item) => item,
+            None => panic!("not the held call, with its line, alone: {}", open().await),
+        }
+    };
+    // Since when the call of an item waits: its id says it.
+    let since = |item: &Value| -> Value {
+        let (_, at) = item["id"].as_str().unwrap().rsplit_once('@').unwrap();
+        json!(at.parse::<i64>().unwrap())
+    };
+    let first = hold("Delete loja-api/dist").await;
+    let second = hold("Delete /etc, which needs access to /etc").await;
+    assert_ne!(first["id"], second["id"]);
+    let approve = |item: &Value| {
+        call(
+            &caller,
+            "control-plane::attention::respond",
+            json!({ "item_id": item["id"], "action_id": "approve" }),
+        )
+    };
+    let late = approve(&first).await;
+    assert_ne!(
+        late.as_ref().map(|answer| answer["status"].clone()).ok(),
+        Some(json!("completed")),
+        "{late:?}"
+    );
+    let stays = |held: &Mutex<Vec<Value>>| held.lock().unwrap().len();
+    assert_eq!(stays(&held), 1, "the second hold still waits");
+    assert_eq!(approve(&second).await.unwrap()["status"], "completed");
+    assert_eq!(stays(&held), 0);
+    assert_eq!(answers.lock().unwrap().last(), Some(&since(&second)));
+
+    // The same from iii cloud, where the person reads it and answers later. The call was allowed,
+    // and asks for something else as it runs: it shows again at once.
+    let cloud = connect(&stack.url, "iii-cloud").await;
+    cloud.register_function(
+        "iii-cloud::machine::status",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, iii_sdk::Error>(json!({ "state": "linked", "machine_id": MACHINE }))
+        }),
+    );
+    until(30, || async {
+        let set = json!({ "sharing": true, "remote_commands": "respond",
+                          "projects": { (project.as_str()): true } });
+        call(&caller, "control-plane::federation::set", set)
+            .await
+            .ok()
+    })
+    .await
+    .expect("the project is shared");
+    let respond = |item: &Value| {
+        let now = now_ms();
+        let command = json!({
+            "id": format!("cmd-{}", uuid::Uuid::new_v4()), "machine_id": MACHINE,
+            "kind": "attention.respond",
+            "payload": { "item_id": item["id"], "action_id": "approve" },
+            "issued_by": { "platform": "web" }, "issued_at": now, "expires_at": now + 60_000,
+        });
+        ok(
+            &cloud,
+            "control-plane::remote::execute",
+            json!({ "command": command }),
+        )
+    };
+    let read = hold("Delete loja-api/dist").await;
+    // The gate holds the call for something else, and the machine was not told yet: only the
+    // hold that was read, sent with the answer, keeps it from being approved.
+    let access = "Delete /etc, which needs access to /etc";
+    held_as(access);
+    let late = respond(&read).await;
+    assert_eq!(
+        answers.lock().unwrap().last(),
+        Some(&since(&read)),
+        "{late}"
+    );
+    assert_eq!(
+        (&late["status"], &late["reason"]),
+        (&json!("refused"), &json!("item_closed"))
+    );
+    assert_eq!(stays(&held), 1, "nothing was approved");
+    // Told by now: the item that was read is closed, and the new one is another.
+    let now_held = hold(access).await;
+    let later = respond(&read).await;
+    assert_eq!(
+        (&later["status"], &later["reason"]),
+        (&json!("refused"), &json!("item_closed"))
+    );
+    assert_eq!(stays(&held), 1);
+    let done = respond(&now_held).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(answers.lock().unwrap().last(), Some(&since(&now_held)));
+    assert_eq!(stays(&held), 0);
 }

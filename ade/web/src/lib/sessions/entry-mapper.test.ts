@@ -2111,7 +2111,7 @@ describe('applyEntryUpsert', () => {
     })
   })
 
-  it('keeps the approval namespace when the transcript entry replaces the pending row', () => {
+  it('keeps the approval namespace and since when it waits when the transcript entry replaces the pending row', () => {
     const local: Message = {
       id: 'local-1',
       role: 'function-call',
@@ -2122,6 +2122,7 @@ describe('applyEntryUpsert', () => {
       functionCallId: 'fc-1',
       sessionId: 'sess-a',
       namespace: 'laptop',
+      pendingAt: 1_800,
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2140,6 +2141,7 @@ describe('applyEntryUpsert', () => {
       id: 'e-a:0',
       pendingApproval: true,
       namespace: 'laptop',
+      pendingAt: 1_800,
     })
   })
 

@@ -98,6 +98,17 @@
               "string",
               "null"
             ]
+          },
+          "words": {
+            "description": "What a held call does, and to what, in one line, as approval-gate wrote it. It may carry a command or a path, so a surface that sends an item outside this machine uses `summary`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words_cut": {
+            "description": "The call does something `words` does not say, or says shortened.",
+            "type": "boolean"
           }
         },
         "required": [

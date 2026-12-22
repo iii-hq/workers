@@ -121,6 +121,8 @@ fn sample_wire_shapes() {
         harness: "iii".into(),
         title: Some("Fix the flaky build".into()),
         summary: "Call github::pr::create".into(),
+        words: None,
+        words_cut: false,
         risk: crate::needs_you::Risk::High,
         subagent: None,
         quick: None,
@@ -134,6 +136,7 @@ fn sample_wire_shapes() {
 fn needs_you_target(item_id: &str) -> attention::Target {
     attention::Target::NeedsYou {
         item_id: item_id.into(),
+        since_ms: Some(7),
     }
 }
 
@@ -150,6 +153,7 @@ fn approve_and_deny_go_to_the_approval_gate() {
         route(needs_you_target("ny_a_3_s_1.call_1"), "approve"),
         Route::Resolve {
             item_id: "ny_a_3_s_1.call_1".into(),
+            since_ms: Some(7),
             allow: true
         }
     );
@@ -157,18 +161,19 @@ fn approve_and_deny_go_to_the_approval_gate() {
         route(needs_you_target("ny_a_3_s_1.call_1"), "deny"),
         Route::Resolve {
             item_id: "ny_a_3_s_1.call_1".into(),
+            since_ms: Some(7),
             allow: false
         }
     );
     assert_eq!(
-        resolve_payload("s_1", "call_1", true, Some("acme".into())),
+        resolve_payload("s_1", "call_1", true, Some("acme".into()), Some(7)),
         json!({
             "session_id": "s_1", "function_call_id": "call_1",
-            "decision": "allow", "namespace": "acme",
+            "decision": "allow", "namespace": "acme", "pending_at": 7,
         })
     );
     assert_eq!(
-        resolve_payload("s_1", "call_1", false, None),
+        resolve_payload("s_1", "call_1", false, None, None),
         json!({ "session_id": "s_1", "function_call_id": "call_1", "decision": "deny" })
     );
 }

@@ -200,11 +200,11 @@ fn approval_label(rec: &PendingApprovalRecord) -> String {
     }
 }
 
-async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> {
+pub async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> {
     let Some(target) = kv::session_target(deps, &rec.session_id).await else {
         return Ok(());
     };
-    let token = &rec.function_call_id;
+    let token = &ApprovalCallback::token(&rec.function_call_id, rec.pending_at);
     let blocks = json!([
         { "type": "section", "text": { "type": "mrkdwn",
             "text": format!("*Approve function call* {}?", approval_label(rec)) } },
@@ -236,8 +236,9 @@ async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), E
         channel: target.channel,
         message_ts,
         namespace: rec.namespace.clone(),
+        pending_at: rec.pending_at,
     };
-    kv::store_approval_cb(deps, token, &cb).await
+    kv::store_approval_cb(deps, &rec.function_call_id, &cb).await
 }
 
 /// Assistant messages only.

@@ -282,10 +282,34 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "activity_label": r.get::<_, Option<String>>(16)?,
     });
     // What a message's brief warns of, so its row says it unopened (5.6.3).
-    if let Some(risk) = r.get::<_, Option<String>>(17)? {
+    if let Some(risk) = r.get::<_, Option<String>>(18)? {
         item["risk"] = Value::String(risk);
     }
+    // What the person approves, and who asks. `attention::get` adds the arguments. An approval of
+    // ours hangs on the first activity it would touch, which is not who asks.
+    if item["kind"] == "approval" {
+        let subject = &item["subject"];
+        let text = |key: &str| item[key].as_str().unwrap_or_default();
+        let (words, cut) =
+            crate::attention::words_of(subject, text("title"), text("description")).unzip();
+        item["call"] = json!({
+            "function_id": subject["value"].as_str().filter(|_| subject["type"] == "function_id"),
+            "words": words, "cut": cut.unwrap_or_default(), "arguments": null,
+            "asked_by": r.get::<_, Option<String>>(17)?.filter(|_| item["source"] != "control-plane"),
+        });
+        if let Some(subject) = item["subject"].as_object_mut() {
+            subject.retain(|key, _| key == "type" || key == "value");
+        }
+    }
     Ok(item)
+}
+
+/// An agent reads that its project has an approval open, and not what a call of another one does:
+/// the gate keeps its held calls from every agent. The person and their conversations read it all.
+fn for_reader(item: &mut Value, scope: Option<&Scope>) {
+    if let (Some(_), Some(item)) = (scope, item.as_object_mut()) {
+        item.remove("call");
+    }
 }
 
 /// What the channels did with the item (`deliveries`), and, when a channel
@@ -322,7 +346,7 @@ fn with_channels(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Res
 
 const ATTENTION_SELECT: &str = "SELECT t.id, t.activity_id, t.source, t.kind, t.severity, t.title, t.description,
     t.subject, t.actions, t.state, t.created_at, t.resolved_at, t.resolved_by, t.cp_rev, a.project_id, a.kind,
-    a.label, (SELECT json_extract(m.brief, '$.risk.kind') FROM message_threads m
+    a.label, a.name, (SELECT json_extract(m.brief, '$.risk.kind') FROM message_threads m
               WHERE t.kind = 'message' AND m.id = t.activity_id)
     FROM attention t LEFT JOIN activities a ON a.id = t.activity_id";
 
@@ -358,6 +382,7 @@ pub fn attention_list(
         let mut page: Vec<Value> = visible.into_iter().skip(offset).take(limit).collect();
         for item in &mut page {
             with_channels(conn, item)?;
+            for_reader(item, scope);
         }
         Ok((page, open, next))
     })
@@ -382,6 +407,7 @@ pub fn attention_get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<O
         });
         if let Some(item) = item.as_mut() {
             with_channels(conn, item)?;
+            for_reader(item, scope);
         }
         Ok(item)
     })

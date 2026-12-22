@@ -32,6 +32,10 @@ async fn hold_writes_record_emits_once_and_is_idempotent() {
         .expect("state get");
         assert_eq!(record["function_id"], json!("shell::run"));
         assert_eq!(record["arguments_excerpt"]["api_key"], json!("<redacted>"));
+        assert_eq!(
+            record["words"],
+            json!(r#"Call shell::run with `{"api_key":"<redacted>","cmd":"ls"}`"#)
+        );
         assert_eq!(record["session_title"], json!("Integration session"));
 
         let again = call(

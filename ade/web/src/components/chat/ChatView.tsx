@@ -165,8 +165,8 @@ import {
 } from '@/lib/limit-card'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
-  preferredStartingModel,
   type ProviderListEntry,
+  preferredStartingModel,
 } from '@/lib/models-catalog'
 import {
   onboardingWizardAvailable,
@@ -2143,7 +2143,8 @@ export function ChatView({
       functionCallId: string,
       decision: 'allow' | 'deny',
       namespace?: string,
-    ) => fn(sessionId, functionCallId, decision, { namespace })
+      pendingAt?: number,
+    ) => fn(sessionId, functionCallId, decision, { namespace, pendingAt })
   }, [backend])
 
   // Approval UI + `approval::*` RPC require BOTH the harness AND the optional
@@ -2194,6 +2195,7 @@ export function ChatView({
             functionCallId: event.functionCallId,
             sessionId: event.sessionId,
             namespace: event.namespace,
+            pendingAt: event.pendingAt,
             filesystemAccess: event.filesystemAccess,
           })
           return
@@ -2208,6 +2210,7 @@ export function ChatView({
           functionCallId: event.functionCallId,
           sessionId: event.sessionId,
           namespace: event.namespace,
+          pendingAt: event.pendingAt,
           filesystemAccess: event.filesystemAccess,
           createdAt: Date.now(),
         }
@@ -2420,9 +2423,10 @@ export function ChatView({
       functionCallId: string,
       functionId: string,
       namespace?: string,
+      pendingAt?: number,
     ) => {
       await approvalSettings.approveAlways(functionId, namespace)
-      await resolveFn(sId, functionCallId, 'allow', { namespace })
+      await resolveFn(sId, functionCallId, 'allow', { namespace, pendingAt })
       announcer.announce(approvedAlwaysText(functionId, namespace))
     }
   }, [backend, approvalSettings, announcer])
@@ -2441,6 +2445,7 @@ export function ChatView({
       functionCallId: string,
       action: FilesystemAccessAction,
       namespace?: string,
+      pendingAt?: number,
     ) => {
       const requestedRoot = messagesRef.current.find(
         (m): m is FunctionCallMessage =>
@@ -2448,7 +2453,7 @@ export function ChatView({
       )?.filesystemAccess?.requestedRoot
 
       if (action === 'deny') {
-        await resolveFn(sId, functionCallId, 'deny')
+        await resolveFn(sId, functionCallId, 'deny', { pendingAt })
         announcer.announce(
           filesystemDecisionText(
             requestedRoot
@@ -2463,6 +2468,7 @@ export function ChatView({
       await resolveFn(sId, functionCallId, 'allow', {
         accessDuration: action,
         namespace,
+        pendingAt,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
         filesystemGrants.addOptimistic(requestedRoot)
@@ -3241,6 +3247,7 @@ export function ChatView({
                     functionCallId: event.functionCallId,
                     sessionId: event.sessionId,
                     namespace: event.namespace,
+                    pendingAt: event.pendingAt,
                     filesystemAccess: event.filesystemAccess,
                   })
                   fcallId = existing
@@ -3264,6 +3271,7 @@ export function ChatView({
                 functionCallId: event.functionCallId,
                 sessionId: event.sessionId,
                 namespace: event.namespace,
+                pendingAt: event.pendingAt,
                 filesystemAccess: event.filesystemAccess,
                 createdAt: Date.now(),
               }

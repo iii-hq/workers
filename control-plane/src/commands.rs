@@ -100,7 +100,7 @@ impl Info {
 /// What an action does to an activity when it is more than its verb
 /// (ARCHITECTURE-empresa A22 c): the stop of a saved schedule deletes it, and
 /// it never runs again (D-37).
-fn effect_of(action: &str, info: &Info) -> Option<&'static str> {
+pub(crate) fn effect_of(action: &str, info: &Info) -> Option<&'static str> {
     (action == "stop" && info.provider == "cron" && info.kind == "schedule").then_some("deleted")
 }
 
@@ -479,6 +479,12 @@ impl Plan {
         (!measured.is_empty()).then(|| measured.iter().sum())
     }
 
+    /// Every activity the command is applied to.
+    pub fn applying(&self) -> Vec<Value> {
+        let of = |info: &Info| info.item(&self.action);
+        self.will_apply.iter().map(of).collect()
+    }
+
     pub fn to_json(&self, preview_id: &str, expires_at: i64, authority: &Authority) -> Value {
         let with = |info: &Info, key: &str, value: Value| {
             let mut item = info.base();
@@ -490,7 +496,7 @@ impl Plan {
             "action": self.action, "target": self.target, "args": self.args,
             "counts": { "will_apply": self.will_apply.len(), "kept_shared": self.kept_shared.len(),
                         "impacted": self.impacted.len(), "skipped": self.skipped.len() },
-            "will_apply": self.will_apply.iter().map(|i| i.item(&self.action)).collect::<Vec<_>>(),
+            "will_apply": self.applying(),
             "kept_shared": self.kept_shared.iter().map(|(i, users)| with(i, "used_by", json!(users)))
                 .collect::<Vec<_>>(),
             "impacted": self.impacted.iter().map(|(i, effect)| with(i, "effect", json!(effect)))

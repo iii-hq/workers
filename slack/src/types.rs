@@ -143,6 +143,29 @@ pub struct ApprovalCallback {
     pub message_ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Since when the call its card shows waits. A call held again, for
+    /// something else, has a newer card, which takes this callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+}
+
+impl ApprovalCallback {
+    /// What a button of a call's card carries: the call, and the hold shown.
+    pub fn token(function_call_id: &str, pending_at: Option<i64>) -> String {
+        match pending_at {
+            Some(at) => format!("{function_call_id}@{at}"),
+            None => function_call_id.to_owned(),
+        }
+    }
+
+    /// The call and the hold of a button's `token`; a card posted before
+    /// holds were told apart carries the call alone.
+    pub fn read(token: &str) -> (&str, Option<i64>) {
+        token
+            .rsplit_once('@')
+            .and_then(|(call, at)| Some((call, Some(at.parse().ok()?))))
+            .unwrap_or((token, None))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +253,9 @@ pub struct PendingApprovalRecord {
     pub arguments_excerpt: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Since when it waits (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

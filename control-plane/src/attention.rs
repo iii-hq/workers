@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use iii_activity::{
-    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority,
-    CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
+    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject,
+    Authority, CommandStatus, Origin, RespondRequest, RespondResponse, now_ms,
 };
 use iii_sdk::{CallRequest, Error};
 use rusqlite::params;
@@ -181,8 +181,124 @@ pub async fn request_approval(
             action("deny", "Deny", Some("danger")),
         ],
     );
+    let record = AttentionRecord {
+        subject: Some(plan_says(plan)),
+        ..record
+    };
     raise(ctx, record).await?;
     Ok(id)
+}
+
+/// Everything an agent's command waiting here would touch, as its preview listed it. The plan is
+/// made again, as the answer will: one that changed since it was asked is refused, and says nothing
+/// here.
+pub fn will_apply(ctx: &Ctx, item_id: &str) -> Option<Vec<Value>> {
+    let command_id = item_id.strip_prefix("control-plane:approval:")?;
+    let (original, mut requester, hash) = stored_request(ctx, command_id).ok()?;
+    let scope = crate::authority::scope(ctx, &mut requester);
+    let plan = commands::plan(&ctx.store, &requester, scope.as_ref(), &original).ok()?;
+    (plan.plan_hash == hash).then(|| plan.applying())
+}
+
+/// A call held on this machine, as the gate has it now.
+pub struct Held {
+    pub function_id: Option<String>,
+    /// Its arguments with the credentials out, up to 4,000 characters.
+    pub arguments: Option<String>,
+}
+
+/// What a held call's item waits on; `None` when it is not held any more, or not the same hold.
+pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
+    let (session, call, since) = held_ids(item_id)?;
+    let answer = ctx
+        .iii
+        .call(CallRequest {
+            function_id: "approval::get-pending".into(),
+            payload: json!({ "session_id": session, "function_call_id": call }),
+            action: None,
+            timeout_ms: Some(5_000),
+        })
+        .await
+        .ok()?;
+    let pending = answer.get("pending").filter(|pending| !pending.is_null())?;
+    if since.is_some_and(|since| pending["pending_at"].as_i64().is_some_and(|at| at != since)) {
+        return None;
+    }
+    let arguments = &pending["arguments_excerpt"];
+    Some(Held {
+        function_id: pending["function_id"].as_str().map(str::to_owned),
+        arguments: (!arguments.is_null() && arguments != &json!({}))
+            .then(|| arguments.to_string().chars().take(4_000).collect()),
+    })
+}
+
+/// `(session_id, function_call_id, since)` of a held call's attention id
+/// (`…:attention:needs-you:ny_a_<n>_<session_id>.<call_id>@<since>`, `<n>` the session id's
+/// length; a harness from before says no `since`).
+fn held_ids(attention_id: &str) -> Option<(String, String, Option<i64>)> {
+    let (_, item) = attention_id.rsplit_once(":needs-you:")?;
+    let rest = item.strip_prefix("ny_a_")?;
+    let (len, rest) = rest.split_once('_')?;
+    let len: usize = len.parse().ok()?;
+    let session = rest.get(..len)?;
+    let call = rest.get(len..)?.strip_prefix('.')?;
+    let (call, since) = call
+        .rsplit_once('@')
+        .and_then(|(call, since)| Some((call, Some(since.parse().ok()?))))
+        .unwrap_or((call, None));
+    Some((session.to_owned(), call.to_owned(), since))
+}
+
+/// What an approval's line says, and whether what runs has more to it than the line. A held call
+/// says it in its subject, or nothing here: its title names the function and not what it touches,
+/// which is no ground to decide on. Any other approval's title is its question, and its description
+/// the rest.
+pub(crate) fn words_of(subject: &Value, title: &str, description: &str) -> Option<(String, bool)> {
+    let (words, cut) = match (subject["words"].as_str(), subject["type"].as_str()) {
+        (Some(words), _) => (words, subject["words_cut"] == true),
+        (None, Some("function_id")) => return None,
+        (None, _) => (title, !description.is_empty()),
+    };
+    let words: String = words.chars().filter(|c| !c.is_control()).collect();
+    let words = words.trim();
+    // The gate writes 360 characters at most, and what it says it left out.
+    match words.char_indices().nth(WORDS_MAX) {
+        Some((at, _)) => Some((format!("{}…", &words[..at]), true)),
+        None => (!words.is_empty()).then(|| (words.to_owned(), cut)),
+    }
+}
+
+const WORDS_MAX: usize = 400;
+
+/// "Stop “Dev server”, “Tests” and 3 more": every activity counts, five are named.
+fn plan_says(plan: &Plan) -> AttentionSubject {
+    const NAMED: usize = 5;
+    let mut action = plan.action.replace('_', " ");
+    if let Some(first) = action.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let mut named: Vec<String> = Vec::new();
+    let more = plan.will_apply.len().saturating_sub(NAMED);
+    let with = plan.args.as_object().is_some_and(|args| !args.is_empty());
+    let mut cut = more > 0 || with;
+    for info in plan.will_apply.iter().take(NAMED) {
+        let name = crate::federation::names::clip(&info.name).unwrap_or_else(|| info.id.clone());
+        cut |= name.chars().count() < info.name.trim().chars().count();
+        named.push(match commands::effect_of(&plan.action, info) {
+            Some("deleted") => format!("“{name}” (this deletes it)"),
+            _ => format!("“{name}”"),
+        });
+    }
+    let mut words = format!("{action} {}", named.join(", "));
+    if more > 0 {
+        words += &format!(" and {more} more");
+    }
+    AttentionSubject {
+        kind: "command".into(),
+        value: plan.action.clone(),
+        words: Some(words),
+        words_cut: cut,
+    }
 }
 
 /// An active activity nobody publishes or owns any more.
@@ -513,6 +629,14 @@ pub async fn admission_approval(
     );
     let record = AttentionRecord {
         project_id: asking.project_id.clone(),
+        subject: Some(AttentionSubject {
+            kind: "command".into(),
+            value: "start".into(),
+            words: Some(format!(
+                "Let an agent {what} past the project's daily cost limit ({why})"
+            )),
+            words_cut: false,
+        }),
         ..record
     };
     let _ = raise(ctx, record).await;
@@ -952,6 +1076,102 @@ pub async fn expire_approvals(ctx: &Arc<Ctx>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_command_says_what_it_would_touch_and_counts_the_rest() {
+        let plan_of = |activities: &[(&str, &str, &str)]| {
+            let store = crate::store::Store::open_in_memory().unwrap();
+            store
+                .with_conn(|c| {
+                    for (id, kind, name) in activities {
+                        c.execute(
+                            "INSERT INTO activities (id, provider, kind, name, observed_state, capabilities,
+                                                     management, project_id)
+                             VALUES (?1, ?2, ?3, ?4, 'running', '[\"stop\"]', 'managed', 'p')",
+                            params![id, if *kind == "schedule" { "cron" } else { "shell" }, kind, name],
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let request = PreviewRequest {
+                action: "stop".into(),
+                target: json!({ "project_id": "p" }),
+                include_shared: None,
+                args: None,
+            };
+            let person = Authority::local_user();
+            let said = plan_says(&commands::plan(&store, &person, None, &request).unwrap());
+            (said.words.unwrap(), said.words_cut)
+        };
+        assert_eq!(
+            plan_of(&[
+                ("a", "shell.job", "Dev server"),
+                ("b", "schedule", "Nightly")
+            ]),
+            (
+                "Stop “Dev server”, “Nightly” (this deletes it)".into(),
+                false
+            )
+        );
+        let many: Vec<String> = (0..7).map(|i| format!("j{i}")).collect();
+        let many: Vec<_> = many
+            .iter()
+            .map(|id| (id.as_str(), "shell.job", id.as_str()))
+            .collect();
+        let (words, cut) = plan_of(&many);
+        assert!(
+            words.starts_with("Stop “j") && words.ends_with(" and 2 more"),
+            "{words}"
+        );
+        assert!(cut);
+        let long = "n".repeat(130);
+        assert!(plan_of(&[("a", "shell.job", &long)]).1, "a shortened name");
+    }
+
+    #[test]
+    fn an_approval_says_what_it_does_or_nothing_when_only_its_function_is_known() {
+        let title = "Call shell::fs::rm";
+        let held = json!({ "type": "function_id", "value": "shell::fs::rm" });
+        let mut told = held.clone();
+        told["words"] = json!("Delete loja-api/testes/dist,\u{7} with everything in it");
+        let line = "Delete loja-api/testes/dist, with everything in it".to_owned();
+        assert_eq!(words_of(&told, title, ""), Some((line.clone(), false)));
+        told["words_cut"] = json!(true);
+        assert_eq!(words_of(&told, title, ""), Some((line, true)));
+        // A gate from before this one: the browser sends the person to the chat.
+        assert_eq!(words_of(&held, title, ""), None);
+        // A provider's own approval: its title is the question, its description the rest.
+        let publish = "Publish site-loja?";
+        let own = |description| words_of(&Value::Null, publish, description);
+        assert_eq!(own(""), Some((publish.into(), false)));
+        assert_eq!(own("Version 1.4"), Some((publish.into(), true)));
+        let (long, cut) = words_of(&Value::Null, &"é".repeat(401), "").unwrap();
+        assert_eq!(
+            (long.chars().count(), long.ends_with('…'), cut),
+            (401, true, true)
+        );
+    }
+
+    #[test]
+    fn a_held_calls_ids_come_from_its_attention_id() {
+        let of = |id: &str| held_ids(&format!("default:harness:attention:{id}"));
+        assert_eq!(
+            of("needs-you:ny_a_3_s_1.call_9@1700"),
+            Some(("s_1".into(), "call_9".into(), Some(1700)))
+        );
+        // A harness from before says no moment, and a call's id may have an `@`.
+        assert_eq!(
+            of("needs-you:ny_a_3_s_1.call@x"),
+            Some(("s_1".into(), "call@x".into(), None))
+        );
+        assert_eq!(of("ask:s_1:q"), None);
+        assert_eq!(
+            of("needs-you:ny_a_99_short.call"),
+            None,
+            "a length past the id is not an id"
+        );
+    }
 
     #[test]
     fn an_orphan_item_ends_with_its_activity() {

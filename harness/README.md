@@ -2684,7 +2684,8 @@ turn events.
 harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
 `{ id, revision, kind, session_id, root_session_id, parent_session_id?,
 ref: { question_id? | function_call_id? , function_id? }, since_ms, harness, title?,
-summary, risk, subagent?, quick? }`:
+summary, words?, words_cut?, risk, subagent?, quick? }`, `words` being what a held
+call does, and to what, as approval-gate wrote it:
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
@@ -3008,11 +3009,14 @@ activity; a session made by a person is its own root.
 
 **Attention items.** Every item of the [Needs-you index](#needs-you-index) is
 one: ids `<ns>:harness:attention:ask:<session_id>:<question_id>` and
-`<ns>:harness:attention:needs-you:<item_id>`; kinds `question` (Answer, Dismiss),
-`approval` (Approve, Deny; the subject is the function id), `action_required`
+`<ns>:harness:attention:needs-you:<item_id>` (with `@<since_ms>` for a held call:
+held again, for something else, it is another item); kinds `question` (Answer, Dismiss),
+`approval` (Approve, Deny; the subject is the function id, with the `words` that
+say what the call does), `action_required`
 (permission, trust) and `failure` (terminal, relay failed). They are set when
 they open and cleared when they close. `harness::activities::respond` routes
-`approve`/`deny` to `approval::resolve`, and `answer`/`dismiss` to
+`approve`/`deny` to `approval::resolve` with the `pending_at` that was read (what
+the gate no longer holds answers `not_open`), and `answer`/`dismiss` to
 `harness::ask::answer`/`dismiss` with `by.channel = "control-plane"`.
 
 **Starting work from iii cloud.** `harness::activities::start` (control plane

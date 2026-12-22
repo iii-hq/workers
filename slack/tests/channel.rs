@@ -151,7 +151,7 @@ async fn rig(pair_ok: bool) -> Rig {
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
-            "approval::resolve" => Ok(Value::Null),
+            "approval::resolve" => Ok(json!({ "resolved": data["pending_at"] != 1_900 })),
             other => Err(other.to_string()),
         };
         let mut reply = json!({
@@ -254,6 +254,7 @@ fn click(user: &str, action_id: &str, value: &str) -> InteractionPayload {
         "user": { "id": user, "team_id": "T1" },
         "team": { "id": "T1" },
         "channel": { "id": "D1" },
+        "message": { "ts": "1.1" },
         "actions": [{ "action_id": action_id, "value": value }]
     }))
     .unwrap()
@@ -500,6 +501,77 @@ async fn the_buttons_of_a_session_thread_accept_anybody() {
     slack::dispatch::process_interaction(&rig.deps, click("UBOB", "slack_approve", "c_1")).await;
     assert_eq!(rig.calls_of("approval::resolve").len(), 1);
     assert!(rig.slack_calls("chat.postEphemeral").is_empty());
+}
+
+#[tokio::test]
+async fn a_card_answers_only_the_hold_it_shows() {
+    let rig = rig(true).await;
+    rig.store(
+        "session:s_9:target",
+        json!({ "channel": "C9", "thread_ts": "5.0" }),
+    );
+    let hold = |at: i64| {
+        serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+            "function_id": "shell::fs::rm", "pending_at": at }))
+        .unwrap()
+    };
+    // The same call is held twice: the second time for something else.
+    for at in [1_700, 1_800] {
+        slack::functions::bindings::post_approval(&rig.deps, &hold(at))
+            .await
+            .unwrap();
+    }
+    let buttons: Vec<String> = (rig.slack_calls("chat.postMessage").iter())
+        .map(|card| {
+            card["blocks"][1]["elements"][0]["value"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    assert_ne!(buttons[0], buttons[1]);
+
+    // A late click on the first card approves nothing, and the first card says so.
+    slack::dispatch::process_interaction(&rig.deps, click("UANA", "slack_approve", &buttons[0]))
+        .await;
+    assert!(rig.calls_of("approval::resolve").is_empty());
+    let told = rig.slack_calls("chat.update").pop().unwrap();
+    assert_eq!(
+        (&told["channel"], &told["ts"]),
+        (&json!("D1"), &json!("1.1"))
+    );
+    assert!(
+        told["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was decided")
+    );
+
+    // The second still answers, for the hold it shows.
+    slack::dispatch::process_interaction(&rig.deps, click("UANA", "slack_approve", &buttons[1]))
+        .await;
+    assert_eq!(
+        rig.calls_of("approval::resolve")[0].data["pending_at"],
+        1_800
+    );
+    let told = rig.slack_calls("chat.update").pop().unwrap();
+    assert_eq!(told["text"], "Approval resolved: approve");
+
+    // Held again before its card came: the gate refuses, and the card does not say approved.
+    slack::functions::bindings::post_approval(&rig.deps, &hold(1_900))
+        .await
+        .unwrap();
+    let last = rig.slack_calls("chat.postMessage").pop().unwrap();
+    let value = last["blocks"][1]["elements"][0]["value"].as_str().unwrap();
+    slack::dispatch::process_interaction(&rig.deps, click("UANA", "slack_approve", value)).await;
+    let told = rig.slack_calls("chat.update").pop().unwrap();
+    assert!(
+        told["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was decided")
+    );
 }
 
 #[tokio::test]

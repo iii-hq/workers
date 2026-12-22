@@ -264,6 +264,14 @@ pub struct AttentionSubject {
     #[serde(rename = "type")]
     pub kind: String,
     pub value: String,
+    /// What an approval does, and to what, in one line. It may carry a
+    /// command or a path: it leaves the machine only sealed for the person's
+    /// own browsers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// It does something `words` does not say, or says shortened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub words_cut: bool,
 }
 
 /// Input an action asks for (`choice` or `text`).

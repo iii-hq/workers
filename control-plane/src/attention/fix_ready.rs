@@ -134,6 +134,8 @@ impl Ready {
             subject: Some(AttentionSubject {
                 kind: SUBJECT.into(),
                 value: json!(of).to_string(),
+                words: None,
+                words_cut: false,
             }),
             ..item(
                 format!("{PREFIX}{}", uuid::Uuid::new_v4().simple()),
