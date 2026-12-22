@@ -4777,8 +4777,13 @@ fn favicon_ok(icon: &str) -> bool {
     if icon.len() > FAVICON_MAX_LEN {
         return false;
     }
-    let lower = icon.get(..24).unwrap_or(icon).to_ascii_lowercase();
-    lower.starts_with("data:image/") || lower.starts_with("data:application/octet-stream")
+    // The second is what an icon served without a content type reads as.
+    ["data:image/", "data:application/octet-stream"]
+        .iter()
+        .any(|kind| {
+            icon.get(..kind.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(kind))
+        })
 }
 
 /// The tab's inactivity timer: sleeps until `last_used + inactive_after_ms`
@@ -6152,6 +6157,9 @@ mod tests {
         let tab = tab("https://a.test/", "A");
         assert!(tab.set_favicon("data:image/png;base64,AAAA"));
         assert!(!tab.set_favicon("data:image/png;base64,AAAA"));
+        // An icon served without a content type.
+        assert!(tab.set_favicon("data:application/octet-stream;base64,AAAA"));
+        assert_eq!(tab.favicon(), "data:application/octet-stream;base64,AAAA");
         // Anything else clears the icon rather than reaching an <img>, an
         // address above all: loading it would tell the site who watches.
         for other in [
@@ -6159,6 +6167,7 @@ mod tests {
             "HTTP://cdn.test/icon.svg",
             "//cdn.test/icon.svg",
             "javascript:alert(1)",
+            "data:text/html,x",
         ] {
             assert!(tab.set_favicon(other), "{other}");
             assert_eq!(tab.favicon(), "", "{other}");
