@@ -1,0 +1,93 @@
+namespace state_blood
+
+priv fn json(text: str) -> std.json.Value fails { canon.BadJson } { canon.parse(std.bytes.of_str(text))? }
+
+priv fn new_store() -> store.Store { store.Store.from_loaded(disk.Loaded { scopes: [], skipped: [] }) }
+
+test "keeps insertion order across remove and overwrite" {
+    let s = new_store()
+    for k in ["a", "b", "c"] { let _ = s.set("s", k, json("1")?) }
+    assert s.remove("s", "a") is .Some(_)
+    assert s.set("s", "b", json("2")?) == .Some(json("1")?)
+    assert s.keys("s") == ["b", "c"]
+    let _ = s.set("s", "a", json("3")?)
+    assert s.keys("s") == ["b", "c", "a"]
+    assert s.list("s") == [json("2")?, json("1")?, json("3")?]
+    assert s.get("s", "a") == .Some(json("3")?)
+    assert s.get("s", "zz") is .None && s.get("zz", "a") is .None
+    assert s.keys("zz").len() == 0 && s.list("zz").len() == 0
+}
+
+test "an emptied scope is still listed" {
+    let s = new_store()
+    let _ = s.set("s", "k", json("1")?)
+    let _ = s.set("b", "k", json("1")?)
+    assert s.remove("s", "k") is .Some(_)
+    assert s.remove("s", "k") is .None
+    assert s.remove("nope", "k") is .None
+    assert s.scopes() == ["b", "s"]
+}
+
+test "compare and set treats null as absent" {
+    let s = new_store()
+    assert s.compare_and_set("s", "k", .None, json("null")?) is .Swapped
+    assert s.compare_and_set("s", "k", .None, json("{\"a\":1,\"b\":2}")?) is .Swapped
+    assert s.compare_and_set("s", "k", .Some(json("{\"b\":2,\"a\":1}")?), json("1")?) is .Swapped
+    match s.compare_and_set("s", "k", .Some(json("1.0")?), json("2")?) {
+        .Missed { current } => assert current == json("1")?,
+        .Swapped => assert false,
+    }
+    match s.compare_and_set("s", "new", .Some(json("1")?), json("2")?) {
+        .Missed { current } => assert current.is_null(),
+        .Swapped => assert false,
+    }
+    assert s.compare_and_set("s", "new", .Some(json("null")?), json("2")?) is .Swapped
+}
+
+test "a missed compare and set creates nothing" {
+    let s = new_store()
+    let _ = s.compare_and_set("s", "k", .Some(json("1")?), json("2")?)
+    assert s.scopes().len() == 0 && !s.is_dirty()
+}
+
+test "update inserts even when an op fails" {
+    let s = new_store()
+    let ops = update_ops.parse_ops(json(r#"[{"type":"append","path":"__proto__","value":1}]"#)?)?
+    let r = s.update("s", "k", ops)
+    assert r.old is .None
+    assert r.new.encode() == "{}"
+    assert r.errors.len() == 1
+    assert s.get("s", "k") == .Some(json("{}")?)
+}
+
+test "flush writes changed scopes and deletes empty ones" {
+    provide { std.sys.MemFs } {
+        let s = new_store()
+        let _ = s.set("s", "b", json("1")?)
+        let _ = s.set("s", "a", json("2")?)
+        assert s.is_dirty()
+        assert s.flush("/d") == 0
+        assert !s.is_dirty()
+        let back = store.Store.from_loaded(disk.load("/d")?)
+        assert back.keys("s") == ["b", "a"] && !back.is_dirty()
+        let _ = s.remove("s", "nope")
+        assert !s.is_dirty()
+        let _ = s.remove("s", "a")
+        let _ = s.remove("s", "b")
+        assert s.flush("/d") == 0
+        assert !std.sys.Fs.exists("/d/s.bin")?
+    }
+}
+
+test "a failed flush is retried" {
+    let s = new_store()
+    let _ = s.set("s", "k", json("1")?)
+    provide { std.sys.Fs.Empty } {
+        assert s.flush("/d") == 1
+        assert s.is_dirty()
+    }
+    provide { std.sys.MemFs } {
+        assert s.flush("/d") == 0
+        assert std.sys.Fs.exists("/d/s.bin")?
+    }
+}

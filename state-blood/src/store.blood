@@ -1,0 +1,140 @@
+/// Every scope in memory, and which ones the disk does not have yet.
+namespace state_blood.store
+
+/// A scope that lost its last key stays here, and stays listed, until the worker restarts.
+priv struct Scope { name: str, items: std.OrderedMap<str, std.json.Value>, dirty: bool }
+
+pub struct Store { priv scopes: Vec<Scope>, priv index: Map<str, u64> }
+
+pub struct Updated {
+    pub old: Option<std.json.Value>
+    pub new: std.json.Value
+    pub errors: Vec<state_blood.update_ops.OpError>
+}
+
+pub enum Cas { Swapped, Missed { current: std.json.Value } }
+
+pub fn Store.from_loaded(move l: state_blood.disk.Loaded) -> Store {
+    let s = Store { scopes: [], index: Map.new() }
+    let state_blood.disk.Loaded { scopes, .. } = move l
+    for entry in move scopes {
+        let (name, value) = move entry
+        let at = s.open(name)
+        let .Object { keys, values } = move value else { continue }
+        for i in 0..keys.len() {
+            s.scopes[at].items.insert(keys[i].clone(), std.mem.replace(mut values[i], std.json.Value.Null))
+        }
+        s.scopes[at].dirty = false
+    }
+    s
+}
+
+pub fn Store.set(mut s: Store, scope: str, key: str, move value: std.json.Value) -> Option<std.json.Value> {
+    let at = s.open(scope)
+    s.scopes[at].items.replace(key.clone(), move value)
+}
+
+pub fn Store.get(s: Store, scope: str, key: str) -> Option<std.json.Value> {
+    let .Some(at) = s.find(scope) else { return .None }
+    s.scopes[at].items.get_cloned(key)
+}
+
+pub fn Store.remove(mut s: Store, scope: str, key: str) -> Option<std.json.Value> {
+    let .Some(at) = s.find(scope) else { return .None }
+    let old = s.scopes[at].items.remove(key)
+    if old is .Some(_) { s.scopes[at].dirty = true }
+    old
+}
+
+/// A missing key starts from {} and is stored even when every operation fails.
+pub fn Store.update(mut s: Store, scope: str, key: str, ops: [state_blood.update_ops.Op]) -> Updated {
+    let at = s.open(scope)
+    let old = s.scopes[at].items.get_cloned(key)
+    let state_blood.update_ops.Applied { value, errors } = state_blood.update_ops.apply(old.clone(), ops)
+    s.scopes[at].items.insert(key.clone(), value.clone())
+    Updated { old: move old, new: move value, errors: move errors }
+}
+
+/// Writes value only when the stored one equals expected; null and absent are the same.
+pub fn Store.compare_and_set(
+    mut s: Store,
+    scope: str,
+    key: str,
+    expected: Option<std.json.Value>,
+    move value: std.json.Value,
+) -> Cas {
+    let current = s.get(scope, key) ?? std.json.Value.Null
+    let hit = match expected {
+        .Some(want) => state_blood.canon.same(want, current),
+        .None => current.is_null(),
+    }
+    if !hit { return Cas.Missed { current: move current } }
+    let _ = s.set(scope, key, move value)
+    Cas.Swapped
+}
+
+pub fn Store.list(s: Store, scope: str) -> Vec<std.json.Value> {
+    let .Some(at) = s.find(scope) else { return [] }
+    s.scopes[at].items.values()
+}
+
+pub fn Store.keys(s: Store, scope: str) -> Vec<str> {
+    let .Some(at) = s.find(scope) else { return [] }
+    s.scopes[at].items.keys()
+}
+
+pub fn Store.scopes(s: Store) -> Vec<str> {
+    let out = [scope.name.clone() for scope in s.scopes]
+    out.sort()
+    out
+}
+
+pub fn Store.is_dirty(s: Store) -> bool {
+    for scope in s.scopes { if scope.dirty { return true } }
+    false
+}
+
+/// Writes every changed scope and returns how many failed. Those stay marked for the next call.
+pub fn Store.flush(mut s: Store, dir: str) -> u64 needs { std.sys.Fs } {
+    let failed: u64 = 0
+    for i in 0..s.scopes.len() {
+        if !s.scopes[i].dirty { continue }
+        try {
+            if s.scopes[i].items.is_empty() {
+                state_blood.disk.delete(dir, s.scopes[i].name)?
+            } else {
+                state_blood.disk.save(dir, s.scopes[i].name, encode(s.scopes[i].items))?
+            }
+            s.scopes[i].dirty = false
+        } catch {
+            _ => failed += 1,
+        }
+    }
+    failed
+}
+
+priv fn Store.find(s: Store, scope: str) -> Option<u64> { s.index.get_cloned(scope) }
+
+/// The scope's position, created when missing. The caller is about to change it.
+priv fn Store.open(mut s: Store, scope: str) -> u64 {
+    if s.find(scope) is .Some(at) {
+        s.scopes[at].dirty = true
+        return at
+    }
+    let at = s.scopes.len()
+    s.scopes.push(Scope { name: scope.clone(), items: std.OrderedMap.new(), dirty: true })
+    s.index.insert(scope.clone(), at)
+    at
+}
+
+priv fn encode(items: std.OrderedMap<str, std.json.Value>) -> str {
+    let out: str = "{"
+    items.for_each { key, value =>
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(key))
+        out.push(":")
+        out.push(value.encode())
+    }
+    out.push("}")
+    out
+}
