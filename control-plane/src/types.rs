@@ -118,6 +118,11 @@ pub struct ActivitySummary {
     /// The scope of a conversation: `company`, `project`, `activity` or `shared`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_scope: Option<String>,
+    /// What runs outside iii (a port nobody owns, a heavy process, a container,
+    /// an agent outside tmux) carries its attributes in the list, where the
+    /// Console groups and names it (D-48): its compose project, its state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Value>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -46,7 +46,9 @@ pub const SUMMARY_COLUMNS: &str =
       ORDER BY l.created_at DESC LIMIT 1),
     COALESCE((SELECT r.started_from FROM activities r WHERE r.id = activities.root_id AND r.id <> activities.id),
              started_from),
-    (SELECT c.scope FROM chat_scopes c WHERE c.activity_id = activities.id)";
+    (SELECT c.scope FROM chat_scopes c WHERE c.activity_id = activities.id),
+    CASE WHEN kind IN ('process.listener', 'process.outside', 'container', 'terminal.agent')
+      THEN attributes END";
 
 /// The ports an activity targets that an activity it uses listens on.
 fn used_ports(targets: Option<String>, listened: Option<String>) -> Option<Vec<u16>> {
@@ -110,6 +112,9 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         queue_position: row.get::<_, Option<i64>>(30)?.map(|p| p.max(0) as u32),
         started_from: row.get(31)?,
         chat_scope: row.get(32)?,
+        attributes: row
+            .get::<_, Option<String>>(33)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
     })
 }
 

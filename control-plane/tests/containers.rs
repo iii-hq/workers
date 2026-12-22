@@ -174,6 +174,14 @@ async fn containers_outside_iii_show_stop_and_restart_through_the_system_worker(
     assert!(names.contains(&"db".to_owned()), "{names:?}");
     assert!(!names.contains(&"old".to_owned()), "{names:?}");
     assert!(!names.contains(&"own".to_owned()), "{names:?}");
+    // D-48: the list carries what the Console groups and names them by.
+    let listed = rows(&caller).await;
+    let web_row = listed.iter().find(|a| a["name"] == "web").unwrap();
+    assert_eq!(
+        web_row["attributes"]["compose_project"], "shop",
+        "{web_row}"
+    );
+    assert_eq!(web_row["attributes"]["state"], "running");
     assert_eq!(web["kind"], "container");
     assert_eq!(web["label"], "Container");
     assert_eq!(web["management"], "observed");
