@@ -216,7 +216,7 @@ fn button_for(name: &str) -> Result<Btn, String> {
         "left" => Ok(Btn::Left),
         "right" => Ok(Btn::Right),
         "middle" => Ok(Btn::Middle),
-        other => Err(format!("unknown button '{other}' (left, right, middle)")),
+        _ => Err("unknown button (left, right, middle)".to_string()),
     }
 }
 

@@ -4,6 +4,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "after": {
+        "default": null,
+        "description": "The other way: the acts made right after this one. Their newest comes first here too, and `more` says that newer ones are left.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "before": {
         "default": null,
         "description": "The page after this act: the last `id` of the page before.",
@@ -107,7 +115,7 @@
             ]
           },
           "changed": {
-            "description": "Whether the screen changed. Absent while it settles (`settled` is false), and when there was no picture to compare with.",
+            "description": "Whether the screen changed. Absent while it settles (`settled` is false), when there was no picture to compare with, and when it can't be told (`unsure` says why). What moved by itself before is left out.",
             "type": [
               "boolean",
               "null"
@@ -216,6 +224,16 @@
             "type": [
               "integer",
               "null"
+            ]
+          },
+          "unsure": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Unsure"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "x": {
@@ -396,6 +414,25 @@
           "role"
         ],
         "type": "object"
+      },
+      "Unsure": {
+        "description": "Why nobody can say whether an act changed the screen.",
+        "oneOf": [
+          {
+            "description": "Another one came before the screen could show it.",
+            "enum": [
+              "next_act"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too much of the screen moves by itself, or the place it was made on.",
+            "enum": [
+              "moving"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -417,7 +454,7 @@
         "$ref": "#/definitions/Keeps"
       },
       "more": {
-        "description": "Older ones are left: ask again with `before`.",
+        "description": "Older ones are left: ask again with `before`. With `after`, newer ones.",
         "type": "boolean"
       },
       "now_ms": {

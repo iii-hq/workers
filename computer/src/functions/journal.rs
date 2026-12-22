@@ -39,6 +39,10 @@ pub struct ListInput {
     /// The page after this act: the last `id` of the page before.
     #[serde(default)]
     pub before: Option<String>,
+    /// The other way: the acts made right after this one. Their newest comes
+    /// first here too, and `more` says that newer ones are left.
+    #[serde(default)]
+    pub after: Option<String>,
     /// Most acts to answer (default 100, at most 500).
     #[serde(default)]
     pub limit: Option<usize>,
@@ -48,7 +52,7 @@ pub struct ListInput {
 pub struct ListOutput {
     /// The newest first.
     pub acts: Vec<Act>,
-    /// Older ones are left: ask again with `before`.
+    /// Older ones are left: ask again with `before`. With `after`, newer ones.
     pub more: bool,
     /// The computers those acts were made on, open or not.
     pub computers: Vec<Computer>,
@@ -66,6 +70,7 @@ pub fn list(journal: &Journal, req: ListInput) -> ListOutput {
         since: req.since.max(within),
         until: req.until,
         before: req.before,
+        after: req.after,
         session_id: req.session_id,
         computer: req.computer,
         limit: req.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),

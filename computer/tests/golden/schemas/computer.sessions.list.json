@@ -3,6 +3,16 @@
   "function_id": "computer::sessions::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "holder": {
+        "default": null,
+        "description": "Who asks, as they say it to computer::sessions::hold: `hold.yours` is told by it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
     "title": "ListInput",
     "type": "object"
   },
@@ -27,28 +37,27 @@
         ],
         "type": "object"
       },
-      "Hold": {
-        "description": "A person at the wheel: until it ends, what a conversation asks of this computer is refused.",
+      "HoldTold": {
+        "description": "A hold as it is told.",
         "properties": {
-          "holder": {
-            "description": "What the holder called itself, to tell its own hold from another's.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "since_ms": {
             "format": "int64",
             "type": "integer"
           },
           "until_ms": {
+            "description": "It ends then, unless it is renewed.",
             "format": "int64",
             "type": "integer"
+          },
+          "yours": {
+            "description": "It is the hold of the `holder` who asks.",
+            "type": "boolean"
           }
         },
         "required": [
           "since_ms",
-          "until_ms"
+          "until_ms",
+          "yours"
         ],
         "type": "object"
       },
@@ -141,13 +150,13 @@
           "hold": {
             "anyOf": [
               {
-                "$ref": "#/definitions/Hold"
+                "$ref": "#/definitions/HoldTold"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "A person has the wheel: what a conversation asks of this computer is refused until it is given back."
+            "description": "A person has the wheel of this desktop, on this session or another one: nobody else does anything there until it is given back."
           },
           "last_used_ms": {
             "format": "int64",

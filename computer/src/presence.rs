@@ -81,15 +81,34 @@ impl Viewers {
     }
 }
 
-/// A person at the wheel: until it ends, what a conversation asks of this
-/// computer is refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A person at the wheel: until it ends, nobody else does anything there.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hold {
     pub since_ms: i64,
     pub until_ms: i64,
-    /// What the holder called itself, to tell its own hold from another's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub holder: Option<String>,
+    /// What the holder calls itself. Whoever says it acts as them: it is
+    /// compared, and never told.
+    pub holder: String,
+}
+
+/// A hold as it is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct HoldTold {
+    pub since_ms: i64,
+    /// It ends then, unless it is renewed.
+    pub until_ms: i64,
+    /// It is the hold of the `holder` who asks.
+    pub yours: bool,
+}
+
+impl Hold {
+    pub fn told(&self, asker: Option<&str>) -> HoldTold {
+        HoldTold {
+            since_ms: self.since_ms,
+            until_ms: self.until_ms,
+            yours: asker == Some(self.holder.as_str()),
+        }
+    }
 }
 
 /// Where a run is.
@@ -130,8 +149,9 @@ pub struct Task {
     /// How it ended (`done`, `blocked`, ...), and why.
     pub status: Option<crate::functions::run::RunStatus>,
     pub reason: Option<String>,
-    /// The field it asks for.
+    /// The field it asks for, and whether that hides what is typed in it.
     pub asks: Option<String>,
+    pub asks_secret: bool,
     pub asked: Option<Instant>,
     /// Somebody asked it to end.
     pub stop: Arc<AtomicBool>,
@@ -140,6 +160,17 @@ pub struct Task {
 impl Task {
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Who may go on with it, or end it: a person, or the conversation it
+    /// works for.
+    pub fn answers_to(&self, who: Option<&Conversation>) -> bool {
+        who.is_none_or(|who| {
+            self.brief
+                .conversation
+                .as_ref()
+                .is_some_and(|its| its.id == who.id)
+        })
     }
 
     /// Its answer can still come: the inputs are there.

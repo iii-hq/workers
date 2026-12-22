@@ -5,6 +5,7 @@
 pub mod aim;
 pub mod config;
 pub mod configuration;
+pub mod desktop;
 pub mod driver;
 pub mod events;
 pub mod frames;
@@ -12,6 +13,7 @@ pub mod functions;
 pub mod journal;
 pub mod judge;
 pub mod manifest;
+pub mod motion;
 pub mod native_ui;
 pub mod presence;
 pub mod semantic;

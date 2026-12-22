@@ -1,19 +1,20 @@
 {
-  "description": "Take the wheel of a computer for a while (at most 60 s; ask again to keep it): until it is given back, what a conversation asks of that computer is refused, and nothing a person does is. seconds: 0 gives it back. For people, not agents.",
+  "description": "Take the wheel of a computer for a while (at most 60 s; renew it to keep it): until it is given back, only computer::act calls with the same `holder` do anything on that desktop, through whichever session; everything else that would act on it is refused with `busy`. seconds: 0 gives it back. For people, not agents.",
   "function_id": "computer::sessions::hold",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "holder": {
-        "default": null,
-        "description": "A name of the caller's own choosing, to tell its hold from another's: with it, 0 gives back this holder's hold only.",
-        "type": [
-          "string",
-          "null"
-        ]
+        "description": "A word of the caller's own making that nobody can guess. Whoever says it to computer::act has the wheel; it is never told.",
+        "type": "string"
+      },
+      "renew": {
+        "default": false,
+        "description": "Go on with a hold that is still this holder's, and change nothing when it is not. Without it the wheel is taken, whoever has it.",
+        "type": "boolean"
       },
       "seconds": {
-        "description": "How long to keep the wheel (at most 60). Ask again before it ends to go on; it is given back by itself otherwise. 0 gives it back now.",
+        "description": "How long to keep the wheel (at most 60). Renew it before it ends to go on; it is given back by itself otherwise. 0 gives it back now, when it is this holder's.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
@@ -23,6 +24,7 @@
       }
     },
     "required": [
+      "holder",
       "seconds",
       "session_id"
     ],
@@ -32,28 +34,27 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
-      "Hold": {
-        "description": "A person at the wheel: until it ends, what a conversation asks of this computer is refused.",
+      "HoldTold": {
+        "description": "A hold as it is told.",
         "properties": {
-          "holder": {
-            "description": "What the holder called itself, to tell its own hold from another's.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "since_ms": {
             "format": "int64",
             "type": "integer"
           },
           "until_ms": {
+            "description": "It ends then, unless it is renewed.",
             "format": "int64",
             "type": "integer"
+          },
+          "yours": {
+            "description": "It is the hold of the `holder` who asks.",
+            "type": "boolean"
           }
         },
         "required": [
           "since_ms",
-          "until_ms"
+          "until_ms",
+          "yours"
         ],
         "type": "object"
       }
@@ -62,13 +63,13 @@
       "hold": {
         "anyOf": [
           {
-            "$ref": "#/definitions/Hold"
+            "$ref": "#/definitions/HoldTold"
           },
           {
             "type": "null"
           }
         ],
-        "description": "Who has the wheel now; absent when nobody does."
+        "description": "The wheel as it is now (`yours` says whose); absent when nobody has it."
       }
     },
     "title": "HoldOutput",

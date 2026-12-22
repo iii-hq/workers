@@ -9,7 +9,8 @@ use iii_sdk::errors::Error;
 use super::invalid;
 use crate::driver::Screen;
 use crate::journal::Conversation;
-use crate::presence::{Hold, RunBrief};
+use crate::presence::{HoldTold, RunBrief};
+use crate::semantic::{Code, SemanticError};
 use crate::session::Session;
 
 /// Whether the session takes one kind of action, and why not.
@@ -122,8 +123,13 @@ pub struct StartOutput {
     pub coordinates: Support,
 }
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub struct ListInput {}
+#[derive(Default, Deserialize, JsonSchema)]
+pub struct ListInput {
+    /// Who asks, as they say it to computer::sessions::hold: `hold.yours` is
+    /// told by it.
+    #[serde(default)]
+    pub holder: Option<String>,
+}
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SessionInfo {
@@ -138,10 +144,10 @@ pub struct SessionInfo {
     pub name: Option<String>,
     /// `computer` of this session's acts in computer::journal::list.
     pub computer: String,
-    /// A person has the wheel: what a conversation asks of this computer is
-    /// refused until it is given back.
+    /// A person has the wheel of this desktop, on this session or another one:
+    /// nobody else does anything there until it is given back.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hold: Option<Hold>,
+    pub hold: Option<HoldTold>,
     /// The last computer::run on this session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<RunBrief>,
@@ -174,42 +180,71 @@ pub struct StopOutput {
     pub was_running: bool,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 pub struct HoldInput {
     pub session_id: String,
-    /// How long to keep the wheel (at most 60). Ask again before it ends to
-    /// go on; it is given back by itself otherwise. 0 gives it back now.
+    /// How long to keep the wheel (at most 60). Renew it before it ends to go
+    /// on; it is given back by itself otherwise. 0 gives it back now, when it
+    /// is this holder's.
     pub seconds: u64,
-    /// A name of the caller's own choosing, to tell its hold from another's:
-    /// with it, 0 gives back this holder's hold only.
+    /// A word of the caller's own making that nobody can guess. Whoever says
+    /// it to computer::act has the wheel; it is never told.
+    pub holder: String,
+    /// Go on with a hold that is still this holder's, and change nothing when
+    /// it is not. Without it the wheel is taken, whoever has it.
     #[serde(default)]
-    pub holder: Option<String>,
+    pub renew: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct HoldOutput {
-    /// Who has the wheel now; absent when nobody does.
+    /// The wheel as it is now (`yours` says whose); absent when nobody has it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub hold: Option<Hold>,
+    pub hold: Option<HoldTold>,
 }
 
 /// Take, keep or give back the wheel. For people: a conversation that could
 /// hold a computer could lock its owner's other conversations out.
-pub fn hold(session: &std::sync::Arc<Session>, req: HoldInput) -> Result<HoldOutput, Error> {
+pub fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error> {
     if Conversation::calling().is_some() {
         return Err(invalid(
             "the wheel is for a person: a conversation acts with computer::act",
         ));
     }
-    let holder = super::frame::viewer(req.holder);
+    let holder = super::frame::viewer(Some(req.holder))
+        .ok_or_else(|| invalid("the wheel needs a `holder`: a word only its holder knows"))?;
     if req.seconds == 0 {
-        session.give_back(holder.as_deref());
+        session.desktop.give_back(&holder);
+    } else if req.renew {
+        session.desktop.renew(req.seconds, &holder);
     } else {
-        session.hold(req.seconds, holder);
+        session.desktop.hold(req.seconds, &holder);
     }
+    session.touch();
     Ok(HoldOutput {
-        hold: session.held(),
+        hold: session.held().map(|hold| hold.told(Some(&holder))),
     })
+}
+
+/// A conversation closes no computer under the hands of a person, nor with a
+/// question of theirs: what they wrote for that task would go with it.
+pub fn may_stop(session: &Session, who: Option<&Conversation>) -> Result<(), Error> {
+    if who.is_none() {
+        return Ok(());
+    }
+    session
+        .refuse_if_held(who, None)
+        .map_err(SemanticError::into_iii)?;
+    let theirs = |task: crate::presence::Task| task.answerable() && !task.answers_to(who);
+    if session.task().is_some_and(theirs) {
+        return Err(SemanticError::with_recovery(
+            Code::Busy,
+            "a task of this computer waits for a person's answer",
+            "leave the session open: they answer it, or end it, in the iii app",
+        )
+        .into_iii());
+    }
+    Ok(())
 }
 
 /// Longest name of a session.
@@ -247,48 +282,120 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn while_a_person_has_the_wheel_only_conversations_wait() {
-        use crate::config::WorkerConfig;
-        use crate::functions::act;
-        use crate::test_support::{as_conversation, code, session_kept};
-        let (s, desktop, told) = session_kept(WorkerConfig::default(), None, None);
-        let ask = |seconds, holder: &str| HoldInput {
+    async fn while_a_person_has_the_wheel_only_they_act() {
+        use crate::functions::{act, run};
+        use crate::test_support::{as_conversation, code, session_sharing};
+        let desktop = Arc::new(crate::desktop::Desktop::default());
+        // Two sessions on one screen, and one on another.
+        let tree = || SemanticSession::new(Arc::new(FakeTree::new("A", 1)).factory());
+        let (s1, d1) = session_sharing("c1", &desktop, Some(tree()));
+        let (s2, d2) = session_sharing("c2", &desktop, Some(tree()));
+        let (other, d3) = session_with(None);
+        let inputs = || [&d1, &d2, &d3].map(|d| d.inputs.load(std::sync::atomic::Ordering::SeqCst));
+        let ask = |seconds, holder: &str, renew| HoldInput {
             session_id: "c1".into(),
             seconds,
-            holder: Some(holder.into()),
+            holder: holder.into(),
+            renew,
         };
-        let click = || {
+        let click = |s: &Arc<Session>, holder: Option<&str>| {
             let click = serde_json::json!({
-                "session_id": "c1", "action": "click", "x": 1, "y": 1
+                "session_id": s.id, "action": "click", "x": 1, "y": 1, "holder": holder,
             });
-            act::handle(&s, serde_json::from_value(click).unwrap())
+            let s = s.clone();
+            async move { act::handle(&s, serde_json::from_value(click).unwrap()).await }
         };
-        let taken = hold(&s, ask(30, "phone")).unwrap().hold.unwrap();
-        let kept = hold(&s, ask(60, "phone")).unwrap().hold.unwrap();
+        let taken = hold(&s1, ask(30, "phone", false)).unwrap().hold.unwrap();
+        assert!(taken.yours);
+        let kept = hold(&s1, ask(60, "phone", true)).unwrap().hold.unwrap();
         assert_eq!(kept.since_ms, taken.since_ms);
         assert!(kept.until_ms > taken.until_ms);
 
-        assert_eq!(
-            code(as_conversation("s-1", click()).await.unwrap_err()),
-            "busy"
-        );
-        assert_eq!(desktop.inputs.load(std::sync::atomic::Ordering::SeqCst), 0);
-        click().await.expect("the owner is never locked out");
-        let refused = as_conversation("s-1", async { hold(&s, ask(30, "agent")) }).await;
+        // No agent, on either session, not even one that says the word.
+        for s in [&s1, &s2] {
+            for word in [None, Some("phone")] {
+                let refused = as_conversation("s-1", click(s, word)).await;
+                assert_eq!(code(refused.unwrap_err()), "busy");
+            }
+            // No script and no other person: they don't say whose hold it is.
+            for word in [None, Some(""), Some("desk")] {
+                assert_eq!(code(click(s, word).await.unwrap_err()), "busy");
+            }
+            let stop = as_conversation("s-1", async {
+                may_stop(s, Conversation::calling().as_ref())
+            });
+            assert_eq!(code(stop.await.unwrap_err()), "busy");
+            may_stop(s, None).expect("a person");
+            // Nor is a drag too short to scroll answered as if it had been done.
+            let drag = serde_json::json!({
+                "session_id": s.id, "action": "scroll", "x": 1, "y": 1, "scroll_px": [0, 1],
+            });
+            let refused = act::handle(s, serde_json::from_value(drag).unwrap()).await;
+            assert_eq!(code(refused.unwrap_err()), "busy");
+            let by_ref = serde_json::json!({
+                "session_id": s.id, "action": "invoke", "ref": "e1",
+            });
+            let refused = act::handle(s, serde_json::from_value(by_ref).unwrap()).await;
+            assert_eq!(code(refused.unwrap_err()), "busy");
+            let task = serde_json::json!({
+                "session_id": s.id, "app_name": "A", "goal": "counted",
+            });
+            let refused = run::handle(s, serde_json::from_value(task).unwrap(), |_, _| async {
+                panic!("nothing is asked of a model")
+            });
+            assert_eq!(code(refused.await.unwrap_err()), "busy");
+        }
+        assert_eq!(inputs(), [0, 0, 0]);
+        click(&s1, Some("phone")).await.expect("theirs");
+        click(&s2, Some("phone")).await.expect("the same screen");
+        as_conversation("s-1", click(&other, None))
+            .await
+            .expect("another screen");
+        assert_eq!(inputs(), [1, 1, 1]);
+
+        let refused = as_conversation("s-1", async { hold(&s1, ask(30, "agent", false)) }).await;
         assert_eq!(code(refused.unwrap_err()), "invalid_input");
+        assert_eq!(
+            code(hold(&s1, ask(30, " ", false)).unwrap_err()),
+            "invalid_input"
+        );
 
-        // The newest person has it; the first can no longer give it back.
-        hold(&s, ask(30, "desk")).unwrap();
-        assert!(hold(&s, ask(0, "phone")).unwrap().hold.is_some());
-        assert!(hold(&s, ask(0, "desk")).unwrap().hold.is_none());
-        as_conversation("s-1", click()).await.expect("given back");
+        // The newest person has it; the first can neither renew it nor give it back.
+        hold(&s1, ask(30, "desk", false)).unwrap();
+        let theirs = hold(&s1, ask(30, "phone", true)).unwrap().hold.unwrap();
+        assert!(!theirs.yours);
+        assert_eq!(code(click(&s1, Some("phone")).await.unwrap_err()), "busy");
+        assert!(hold(&s2, ask(0, "phone", false)).unwrap().hold.is_some());
+        assert!(hold(&s2, ask(0, "desk", false)).unwrap().hold.is_none());
+        // Nobody has it: renewing takes nothing.
+        assert!(hold(&s1, ask(30, "phone", true)).unwrap().hold.is_none());
+        as_conversation("s-1", click(&s1, None))
+            .await
+            .expect("given back");
+        as_conversation("s-1", async {
+            may_stop(&s1, Conversation::calling().as_ref())
+        })
+        .await
+        .expect("nobody is at it");
+    }
 
+    #[tokio::test]
+    async fn every_session_of_a_desktop_tells_who_has_its_wheel() {
+        use crate::config::WorkerConfig;
+        use crate::test_support::session_kept;
+        let (s, _, told) = session_kept(WorkerConfig::default(), None, None);
+        s.desktop.hold(30, "phone");
+        s.desktop.hold(30, "phone");
+        s.desktop.hold(30, "desk");
+        s.desktop.give_back("phone");
+        s.desktop.give_back("desk");
         // Whoever went away lets go by itself.
-        hold(&s, ask(1, "phone")).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        s.desktop.hold(1, "phone");
+        tokio::time::sleep(std::time::Duration::from_millis(1_150)).await;
         assert!(s.held().is_none());
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let told = told.0.lock().unwrap();
+        let said = serde_json::to_string(&*told).unwrap();
+        assert!(!said.contains("phone") && !said.contains("desk"), "{said}");
         let holds = told
             .iter()
             .filter(|(_, event)| event["what"] == "hold")

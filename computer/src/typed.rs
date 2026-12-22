@@ -140,6 +140,19 @@ pub fn keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<Str
     quietly(deserializer, "`keys` must be an array of strings")
 }
 
+/// Deserializes a field that takes a number or numbers: text put there by
+/// mistake is not repeated.
+pub fn number<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    quietly(
+        deserializer,
+        "a field that takes a number was given something else",
+    )
+}
+
 /// Deserializes `inputs`, whose values are typed.
 pub fn inputs<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where

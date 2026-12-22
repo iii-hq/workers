@@ -445,10 +445,10 @@ rules:
   - '!computer::look'
   - '!computer::on-config-change'
   # A person's own: the wheel (an agent holding it would lock the others out),
-  # ending a run, the kept pictures of a screen, and how long they are kept.
-  # journal::list only reads (counts, never text): it stays at the default.
+  # the kept pictures of a screen, and how long they are kept. journal::list
+  # only reads (counts, never text), and run::stop ends only the caller's own
+  # runs (the worker refuses the others): both stay at the default.
   - '!computer::sessions::hold'
-  - '!computer::run::stop'
   - '!computer::journal::picture'
   - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents

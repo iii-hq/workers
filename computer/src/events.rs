@@ -35,7 +35,7 @@ pub const ACTED_DESC: &str = "An action was made on a computer: which, where, fo
      computer::act, which cannot be observed.";
 pub const SESSION_CHANGED_DESC: &str = "Something about a computer changed that computer::sessions::list tells: `what` is `hold` \
      (a person took the wheel, or gave it back), `run` (a computer::run began, asks for a text, \
-     or ended) or `name`. No args; filter on input.session_id.";
+     or ended), `name` or `screen` (its size). No args; filter on input.session_id.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EventKind {
@@ -125,6 +125,8 @@ pub enum What {
     /// A run began, asks for a text, or ended.
     Run,
     Name,
+    /// The screen has another size.
+    Screen,
 }
 
 /// What `computer::on-session-changed` returns: read

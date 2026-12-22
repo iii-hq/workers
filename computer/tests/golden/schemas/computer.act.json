@@ -1,5 +1,5 @@
 {
-  "description": "Drive the desktop. By coordinates (pixels of the latest screenshot): click, right_click, double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or computer::find (native sessions): invoke, set_value (with text), toggle, select — no mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. A coordinate action invalidates refs. Refused with `busy` while a person has the wheel (`hold` in computer::sessions::list). Cannot be observed: what is typed can be a password; observe computer::on-acted instead.",
+  "description": "Drive the desktop. By coordinates (pixels of the latest screenshot): click, right_click, double_click, move, drag, scroll, type, press, hotkey. By ref from computer::observe or computer::find (native sessions): invoke, set_value (with text), toggle, select — no mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. A coordinate action invalidates refs. Refused with `busy` while a person has the wheel (`hold` in computer::sessions::list), and with `screen_changed` when the screen has another size than your last screenshot. Cannot be observed: what is typed can be a password; observe computer::on-acted instead.",
   "function_id": "computer::act",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -11,6 +11,14 @@
       "button": {
         "default": null,
         "description": "Mouse button for `drag` (`left`, `right`, `middle`). Default `left`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "holder": {
+        "default": null,
+        "description": "Who has the wheel, as they said it to computer::sessions::hold: while somebody does, only their own calls do anything. An agent has none.",
         "type": [
           "string",
           "null"
@@ -69,7 +77,7 @@
       },
       "seen_frame": {
         "default": null,
-        "description": "The `frame_seq` of the live picture a person made this click on (computer::on-frame-event). When the place under it looks different by now, or that picture is long gone, nothing is clicked and the call fails with `screen_changed`. For a click or the start of a drag; an agent leaves it out.",
+        "description": "The `frame_seq` of the live picture a person made this on (computer::on-frame-event). When the screen has another size than that picture by now, or the place under a click (or the start of a drag) looks different, or that picture is long gone, nothing is done and the call fails with `screen_changed`. An agent leaves it out.",
         "format": "uint64",
         "minimum": 0.0,
         "type": [

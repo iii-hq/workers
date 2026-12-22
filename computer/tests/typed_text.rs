@@ -8,7 +8,8 @@
 #![cfg(unix)]
 
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,11 @@ const INPUT: &str = "s3cret-of-the-shelf";
 const PIN: u64 = 48_213_377;
 const KEY: &str = "Ω";
 const SHIFTED: &str = "Ψ";
+/// In the address of a desktop.
+const PASSWORD: &str = "open-sesame-of-the-desk";
+const TOKEN: &str = "tk-0f3a9b-packing";
+/// Where the sandbox types from.
+const FOLDER: &str = "/tmp/.iii-computer.AbCdEf0123";
 
 /// What the worker tells whoever observes it.
 const EVENTS: [&str; 5] = [
@@ -49,10 +55,22 @@ struct Engine {
     answers: Arc<Mutex<std::collections::HashMap<String, Value>>>,
     registered: Arc<Mutex<Vec<String>>>,
     calls: Mutex<u64>,
+    /// The sandbox types nothing.
+    cannot_type: AtomicBool,
+}
+
+/// The worker, ended with the test however that ends.
+struct Worker(Child);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// What the workers `computer` depends on would answer.
-fn reply(function_id: &str, data: &Value, port: u16) -> Value {
+fn reply(function_id: &str, data: &Value, port: u16, cannot_type: bool) -> Value {
     match function_id {
         "engine::channels::create" => {
             let end = |direction: &str| json!({ "channel_id": format!("chan-{port}"), "access_key": "k", "direction": direction });
@@ -61,11 +79,12 @@ fn reply(function_id: &str, data: &Value, port: u16) -> Value {
         "state::list" => json!([]),
         "sandbox::create" => json!({ "sandbox_id": "7d3f1f0e-0000-4000-8000-000000000001" }),
         "sandbox::exec" => {
-            let makes_a_folder = data.to_string().contains("mktemp");
+            let runs = data.to_string();
+            let failed = cannot_type && runs.contains("xdotool");
             json!({
-                "stdout": if makes_a_folder { "/tmp/.iii-computer.AbCdEf0123\n" } else { "" },
-                "exit_code": 0,
-                "success": true,
+                "stdout": if runs.contains("mktemp") { format!("{FOLDER}\n") } else { String::new() },
+                "exit_code": i32::from(failed),
+                "success": !failed,
             })
         }
         "sandbox::fs::write" => json!({ "bytes_written": 1, "path": data["path"] }),
@@ -84,6 +103,7 @@ impl Engine {
             answers: Arc::default(),
             registered: Arc::default(),
             calls: Mutex::new(0),
+            cannot_type: AtomicBool::new(false),
         });
         let from_test = Arc::new(tokio::sync::Mutex::new(from_test));
         let accepting = engine.clone();
@@ -166,7 +186,12 @@ impl Engine {
                         "type": "invocationresult",
                         "invocation_id": frame["invocation_id"],
                         "function_id": function_id,
-                        "result": reply(function_id, &frame["data"], self.port),
+                        "result": reply(
+                            function_id,
+                            &frame["data"],
+                            self.port,
+                            self.cannot_type.load(Ordering::SeqCst),
+                        ),
                     });
                     let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                 }
@@ -284,7 +309,7 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
     let out = std::fs::File::create(&log).unwrap();
     let project = tempfile("project");
     std::fs::create_dir_all(&project).unwrap();
-    let mut worker = Command::new(env!("CARGO_BIN_EXE_computer"))
+    let worker = Command::new(env!("CARGO_BIN_EXE_computer"))
         .env("III_URL", format!("ws://127.0.0.1:{}", engine.port))
         // Asked to keep payloads and to log more: neither may bring them back.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
@@ -295,6 +320,7 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
         .stderr(Stdio::from(out))
         .spawn()
         .expect("spawn computer");
+    let mut worker = Worker(worker);
     engine.registered("computer::journal::keep").await;
     for (n, id) in EVENTS.iter().enumerate() {
         engine
@@ -392,6 +418,67 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
         "{refused}"
     );
 
+    // A guest that can't type is left without the text.
+    engine.cannot_type.store(true, Ordering::SeqCst);
+    let failed = engine
+        .call(
+            "computer::act",
+            json!({ "session_id": sandbox, "action": "type", "text": TEXT }),
+        )
+        .await;
+    assert!(failed["error"]["message"].is_string(), "{failed}");
+    let removed = engine.wire.lock().unwrap().iter().any(|(_, bytes)| {
+        serde_json::from_slice::<Value>(bytes).is_ok_and(|frame| {
+            frame["function_id"] == "sandbox::exec"
+                && frame["data"]["cmd"] == "rm"
+                && frame["data"]["args"] == json!(["-rf", FOLDER])
+        })
+    });
+    assert!(removed, "the file with the text stayed in the guest");
+    engine
+        .call("computer::sessions::stop", json!({ "session_id": sandbox }))
+        .await;
+
+    // An address with a password and a token: one that answers, one that not.
+    let with = |port: u16| format!("ws://mira:{PASSWORD}@127.0.0.1:{port}/ws?token={TOKEN}");
+    let started = engine
+        .call(
+            "computer::sessions::start",
+            json!({ "endpoint": with(port) }),
+        )
+        .await;
+    let behind = started["result"]["session_id"].clone();
+    assert!(behind.is_string(), "{started}");
+    let answer = engine
+        .call(
+            "computer::act",
+            json!({ "session_id": behind, "action": "click", "x": 5, "y": 5 }),
+        )
+        .await;
+    assert_eq!(answer["result"]["ok"], true, "{answer}");
+    engine.call("computer::sessions::list", json!({})).await;
+    let shut = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    engine
+        .call("computer::sessions::stop", json!({ "session_id": behind }))
+        .await;
+    let refused = engine
+        .call(
+            "computer::sessions::start",
+            json!({ "endpoint": with(shut) }),
+        )
+        .await;
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("127.0.0.1:{shut}")),
+        "{refused}"
+    );
+
     // What a person asks of it, and what it answers.
     for (function_id, data) in [
         ("computer::journal::keep", json!({ "picture_days": 3 })),
@@ -407,7 +494,7 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
         ("computer::run::status", json!({ "session_id": remote })),
         (
             "computer::act",
-            json!({ "session_id": remote, "action": "type", "text": TEXT }),
+            json!({ "session_id": remote, "action": "type", "text": TEXT, "holder": "phone" }),
         ),
     ] {
         let answer = engine.call(function_id, data).await;
@@ -436,11 +523,11 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
             .any(|r| r["params"]["text"] == TEXT)
     );
     let stopped = Command::new("kill")
-        .args(["-TERM", &worker.id().to_string()])
+        .args(["-TERM", &worker.0.id().to_string()])
         .status()
         .unwrap();
     assert!(stopped.success());
-    tokio::task::spawn_blocking(move || worker.wait())
+    tokio::task::spawn_blocking(move || worker.0.wait())
         .await
         .unwrap()
         .unwrap();
@@ -495,7 +582,7 @@ async fn typed_text_reaches_the_desktop_and_nothing_else() {
     assert!(names.iter().any(|n| n.ends_with(".img")), "{names:?}");
 
     let pin = PIN.to_string();
-    for secret in [TEXT, REFUSED, INPUT, &pin, KEY, SHIFTED] {
+    for secret in [TEXT, REFUSED, INPUT, &pin, KEY, SHIFTED, PASSWORD, TOKEN] {
         for (path, bytes) in wire
             .iter()
             .filter(|(path, _)| !path.starts_with("/ws/channels/"))

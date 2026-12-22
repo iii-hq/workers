@@ -68,7 +68,8 @@ impl Code {
             Code::EffectUnknown => {
                 "do not repeat the action; observe first to see whether it happened"
             }
-            Code::ScreenChanged => "tap again",
+            // Shown to a person as it is, on the new picture.
+            Code::ScreenChanged => "",
         }
     }
 }
@@ -90,9 +91,13 @@ impl SemanticError {
     /// A refusal with its own recovery hint instead of the code's generic
     /// one (a session without coordinates must not be told to act by them).
     pub fn with_recovery(code: Code, what: impl Into<String>, recovery: &str) -> Self {
+        let what = what.into();
         Self {
             code,
-            message: format!("{}; {recovery}", what.into()),
+            message: match recovery {
+                "" => what,
+                recovery => format!("{what}; {recovery}"),
+            },
             app_missing: false,
         }
     }

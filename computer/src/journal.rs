@@ -3,11 +3,12 @@
 //!
 //! - **Never the text.** An act says how many characters were typed
 //!   ([`crate::typed`]).
-//! - **Whether the screen changed.** The picture before an act is the newest
-//!   one anybody took since the act before it; the one after is taken while
-//!   the screen settles, in the background: no caller waits for it. The two
-//!   are compared byte by byte, so "nothing changed" is certain. With no
-//!   picture to compare, `changed` is absent.
+//! - **Whether the screen changed.** The picture before an act is from right
+//!   before it, taken for it when nobody has one; those after are taken while
+//!   the screen settles, in the background: no caller waits for them. Any
+//!   difference counts, however far from the finger, but for what was moving
+//!   before the act and moves on ([`crate::motion`]). Where that leaves nothing
+//!   to go by, or with no picture to compare, `changed` is absent.
 //! - **Pictures are of somebody's screen.** They stay in memory, at most
 //!   [`MEMORY_BYTES`], the oldest leaving first, and go with the worker. On
 //!   disk only once a person asks (`computer::journal::keep`), in files only
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::SharedConfig;
 use crate::driver::Shot;
 use crate::events::{Emitter, EventKind};
+use crate::motion::Motion;
 use crate::semantic::Target;
 use crate::session::{Session, digest, now_ms};
 
@@ -95,6 +97,16 @@ pub struct Picture {
     pub timestamp: i64,
 }
 
+/// Why nobody can say whether an act changed the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Unsure {
+    /// Another one came before the screen could show it.
+    NextAct,
+    /// Too much of the screen moves by itself, or the place it was made on.
+    Moving,
+}
+
 /// One action on a computer.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Act {
@@ -143,9 +155,12 @@ pub struct Act {
     /// False when the computer refused it.
     pub ok: bool,
     /// Whether the screen changed. Absent while it settles (`settled` is
-    /// false), and when there was no picture to compare with.
+    /// false), when there was no picture to compare with, and when it can't be
+    /// told (`unsure` says why). What moved by itself before is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure: Option<Unsure>,
     /// An act is told twice, with the same id: as it lands, and once the
     /// screen settled.
     pub settled: bool,
@@ -233,10 +248,11 @@ impl Seen {
     /// The picture of `session`'s screen this is: the same id for the same
     /// picture.
     pub fn picture(&self, session: &Session) -> Picture {
+        let screen = self.shot.size.unwrap_or_else(|| session.screen());
         Picture {
             id: format!("{}-{:016x}", session.computer(), self.digest),
-            width: session.screen.width,
-            height: session.screen.height,
+            width: screen.width,
+            height: screen.height,
             timestamp: self.at,
         }
     }
@@ -297,6 +313,8 @@ pub struct Started {
     /// The same act by itself, when `act` goes on with a gesture: what it is
     /// if the computer refuses it.
     alone: Option<Act>,
+    /// The screen at rest before it.
+    rest: Vec<Arc<Shot>>,
     computer: Computer,
 }
 
@@ -420,8 +438,9 @@ impl Journal {
     // ── acts ────────────────────────────────────────────────────────────
 
     /// An act is about to land on `session`. `act` holds what the caller
-    /// asked; this fills in the rest.
-    pub fn starts(&self, session: &Session, mut act: Act) -> Started {
+    /// asked; this fills in the rest. Call it with the act lock held.
+    pub async fn starts(&self, session: &Session, mut act: Act) -> Started {
+        let (before, rest) = session.before().await;
         act.session_id = session.id.clone();
         act.computer = session.computer();
         act.timestamp = now_ms();
@@ -430,10 +449,10 @@ impl Journal {
             act.timestamp,
             self.seq.fetch_add(1, Ordering::Relaxed) % 1_000_000
         );
-        act.before = session
-            .seen_since_act()
+        act.before = before
             .filter(|_| self.enabled())
             .map(|seen| self.picture(session, &seen));
+        let screen = session.screen();
         let last = self
             .lock()
             .acts
@@ -455,14 +474,15 @@ impl Journal {
         Started {
             act,
             alone,
+            rest,
             computer: Computer {
                 computer: session.computer(),
                 session_id: session.id.clone(),
                 name: session.name(),
                 endpoint: session.endpoint.clone(),
                 os: session.os.clone(),
-                width: session.screen.width,
-                height: session.screen.height,
+                width: screen.width,
+                height: screen.height,
                 created_ms: session.created_ms,
             },
         }
@@ -482,6 +502,7 @@ impl Journal {
         let Started {
             act,
             alone,
+            rest,
             computer,
         } = started;
         let mut act = alone.filter(|_| !ok).unwrap_or(act);
@@ -511,16 +532,24 @@ impl Journal {
                 return;
             }
             let told = act.clone();
-            let (after, whole) = look(&session, act.before.as_ref(), &mut next_act).await;
-            let after = after.map(|seen| journal.picture(&session, &seen));
-            act.changed = match (&act.before, &after) {
-                _ if act.changed == Some(true) => Some(true),
-                (Some(before), Some(after)) if before.id != after.id => Some(true),
-                // The same screen after every look. A look cut short by the
-                // next act says nothing.
-                (Some(_), Some(_)) if whole => Some(false),
-                _ => act.changed,
+            let began = tokio::time::Instant::now();
+            let before = act.before.as_ref().map(|p| p.id.clone());
+            let compare = Compare {
+                shot: before.as_ref().and_then(|id| journal.shot(id)),
+                before,
+                rest: rest.into(),
+                point: act.x.zip(act.y),
             };
+            let looked = look(&session, compare, began, &mut next_act).await;
+            let after = looked.after.map(|seen| journal.picture(&session, &seen));
+            // A run reads the app's tree: what it saw change did.
+            if act.changed != Some(true) {
+                (act.changed, act.unsure) = match looked.changed {
+                    Ok(Some(changed)) => (Some(changed), None),
+                    Ok(None) => (act.changed, None),
+                    Err(why) => (act.changed, act.changed.is_none().then_some(why)),
+                };
+            }
             act.after = after;
             act.settled = true;
             let before_it;
@@ -536,6 +565,19 @@ impl Journal {
             }
             for act in std::iter::once(act).chain(before_it) {
                 journal.tell(&act, Vec::new()).await;
+            }
+            // The screen at rest from this one: the next act's is held against
+            // it, to know what moves by itself. The live screen has it anyway.
+            tokio::select! {
+                _ = tokio::time::sleep_until(began + LOOKS[LOOKS.len() - 1]) => {}
+                _ = next_act.changed() => return,
+            }
+            if session
+                .seen_since_act()
+                .is_none_or(|seen| seen.at < now_ms() - 100)
+                && !session.screencast_active()
+            {
+                let _ = session.shoot().await;
             }
         });
     }
@@ -562,19 +604,37 @@ impl Journal {
             .since
             .unwrap_or(i64::MIN)
             .max(cutoff(self.keeps().days));
-        let mut found = store.acts.iter().rev().filter(|act| {
+        let wanted = |act: &&Act| {
             act.timestamp >= since
                 && query.until.is_none_or(|until| act.timestamp < until)
                 && query.before.as_ref().is_none_or(|id| act.id < *id)
+                && query.after.as_ref().is_none_or(|id| act.id > *id)
                 && query
                     .session_id
                     .as_ref()
                     .is_none_or(|id| act.session_id == *id)
                 && query.computer.as_ref().is_none_or(|id| act.computer == *id)
-        });
+        };
+        // One more than asked for says that there are more.
+        let most = query.limit + 1;
+        let mut found: Vec<&Act> = if query.after.is_some() {
+            let mut found: Vec<_> = store.acts.iter().filter(wanted).take(most).collect();
+            found.reverse();
+            found
+        } else {
+            store.acts.iter().rev().filter(wanted).take(most).collect()
+        };
+        let more = found.len() == most;
+        if more {
+            // The one that is farthest from where the page begins.
+            found.remove(if query.after.is_some() {
+                0
+            } else {
+                query.limit
+            });
+        }
         let acts: Vec<Act> = found
-            .by_ref()
-            .take(query.limit)
+            .into_iter()
             .cloned()
             .map(|mut act| {
                 act.before = act.before.filter(|p| store.holds(&p.id));
@@ -582,7 +642,6 @@ impl Journal {
                 act
             })
             .collect();
-        let more = found.next().is_some();
         let mut computers: Vec<Computer> = store
             .computers
             .values()
@@ -883,6 +942,7 @@ impl Store {
             })
             .map(|kept| {
                 kept.changed = Some(false);
+                kept.unsure = None;
                 kept.after = kept.before.clone();
                 kept.clone()
             })
@@ -894,34 +954,82 @@ impl Store {
     }
 }
 
-/// Look at the screen until it differs from `before`, it had time to settle,
-/// or another act begins. True when nothing cut it short.
+/// What the looks after an act are held against.
+struct Compare {
+    /// The picture before it, and its bytes while they are kept.
+    before: Option<String>,
+    shot: Option<Arc<Shot>>,
+    rest: Arc<[Arc<Shot>]>,
+    /// Where it was made.
+    point: Option<(i64, i64)>,
+}
+
+/// What the looks after an act say.
+struct Looked {
+    after: Option<Seen>,
+    /// `Ok(None)`: there is nothing to compare.
+    changed: Result<Option<bool>, Unsure>,
+}
+
+/// Look at the screen until the act shows, the screen had time to settle, or
+/// another act begins.
 async fn look(
     session: &Arc<Session>,
-    before: Option<&Picture>,
+    compare: Compare,
+    began: tokio::time::Instant,
     next_act: &mut tokio::sync::watch::Receiver<u64>,
-) -> (Option<Seen>, bool) {
-    let began = tokio::time::Instant::now();
+) -> Looked {
     let after = now_ms();
-    let mut newest = None;
+    let mut newest: Option<Seen> = None;
+    let mut looks: Vec<Arc<Shot>> = Vec::new();
+    // Read only once something differs: a screen at rest costs nothing.
+    let mut motion: Option<Motion> = None;
+    let said = |after, changed| Looked { after, changed };
     for wait in LOOKS {
         tokio::select! {
             _ = tokio::time::sleep_until(began + wait) => {}
-            _ = next_act.changed() => return (newest, false),
+            _ = next_act.changed() => return said(newest, Err(Unsure::NextAct)),
         }
         let Some(seen) = session.look(after).await else {
             continue;
         };
         if next_act.has_changed().unwrap_or(true) {
-            return (newest, false);
+            return said(newest, Err(Unsure::NextAct));
         }
-        let differs = before.is_none_or(|b| b.id != seen.picture(session).id);
-        newest = Some(seen);
-        if differs {
-            return (newest, true);
+        let Some(before) = &compare.before else {
+            return said(Some(seen), Ok(None));
+        };
+        let same = *before == seen.picture(session).id;
+        newest = Some(seen.clone());
+        looks.push(seen.shot);
+        if same && motion.is_none() {
+            continue;
+        }
+        // Pictures are opened away from the threads that serve calls.
+        let (known, shot, rest) = (motion.take(), compare.shot.clone(), compare.rest.clone());
+        let taken = looks.clone();
+        let judged = tokio::task::spawn_blocking(move || {
+            let (mut motion, from) = match known {
+                Some(motion) => (motion, taken.len() - 1),
+                None => (Motion::new(&rest, shot.as_deref()?)?, 0),
+            };
+            let changed = taken[from..].iter().any(|look| motion.look(look));
+            (!changed).then_some(motion)
+        });
+        motion = judged.await.unwrap_or_default();
+        if motion.is_none() {
+            return said(newest, Ok(Some(true)));
         }
     }
-    (newest, true)
+    let changed = match (&motion, newest.is_some()) {
+        (_, false) => Ok(None),
+        (None, true) => Ok(Some(false)),
+        (Some(motion), true) => motion
+            .end(compare.point, session.screen())
+            .map(Some)
+            .ok_or(Unsure::Moving),
+    };
+    said(newest, changed)
 }
 
 fn add<T: std::ops::Add<Output = T>>(a: Option<T>, b: Option<T>) -> Option<T> {
@@ -937,6 +1045,8 @@ pub struct Query {
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub before: Option<String>,
+    /// The ones right after this act, instead of the newest.
+    pub after: Option<String>,
     pub session_id: Option<String>,
     pub computer: Option<String>,
     pub limit: usize,
@@ -948,6 +1058,7 @@ mod tests {
     use crate::config::WorkerConfig;
     use crate::functions::act;
     use crate::semantic::{SemanticSession, fake::FakeTree};
+    use crate::session::AT_REST_MS;
     use crate::test_support::{as_conversation, session_kept};
     use serde_json::{Value, json};
 
@@ -1009,8 +1120,11 @@ mod tests {
     async fn an_act_says_whether_the_screen_changed() {
         let (s, desktop, told) = session_kept(WorkerConfig::default(), None, None);
         desktop.still.store(true, Ordering::SeqCst);
-        // Nobody looked before it: nothing is claimed, and what came is kept.
+        // It could not be seen before it: nothing is claimed, and what came is
+        // kept.
+        desktop.fail.store(true, Ordering::SeqCst);
         act(&s, json!({ "action": "click", "x": 10, "y": 20 })).await;
+        desktop.fail.store(false, Ordering::SeqCst);
         let first = settled(&s).await;
         assert_eq!((first.changed, first.before), (None, None));
         assert!(first.after.is_some());
@@ -1018,7 +1132,7 @@ mod tests {
         act(&s, json!({ "action": "click", "x": 10, "y": 20 })).await;
         let second = settled(&s).await;
         assert_eq!(second.changed, Some(false));
-        assert_eq!(second.before, first.after);
+        assert!(second.before.unwrap().timestamp >= first.after.unwrap().timestamp);
         desktop.still.store(false, Ordering::SeqCst);
         act(&s, json!({ "action": "click", "x": 10, "y": 20 })).await;
         let third = settled(&s).await;
@@ -1063,15 +1177,20 @@ mod tests {
             });
             acts.iter().map(|a| a.changed).collect::<Vec<_>>()
         };
-        // The first one had nothing to compare with, and still hasn't.
-        assert_eq!(changed(), [Some(false), Some(false), Some(false), None]);
+        assert_eq!(changed(), [Some(false); 4]);
         // One that led somewhere says nothing of those before it.
         desktop.still.store(false, Ordering::SeqCst);
         act(&s, json!({ "action": "click", "x": 9, "y": 1 })).await;
         settled(&s).await;
         assert_eq!(
             changed(),
-            [Some(true), Some(false), Some(false), Some(false), None]
+            [
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false)
+            ]
         );
     }
 
@@ -1299,5 +1418,104 @@ mod tests {
         assert!(more);
         let (last, more) = page(Some(second[1].id.clone()));
         assert_eq!((last.len(), more), (1, false));
+        // And back.
+        let back = |after: &Act| {
+            let (acts, more, _) = s.journal().list(&Query {
+                after: Some(after.id.clone()),
+                limit: 2,
+                ..Query::default()
+            });
+            (acts.iter().map(|a| a.x.unwrap()).collect::<Vec<_>>(), more)
+        };
+        assert_eq!(back(&last[0]), (vec![2, 1], true));
+        assert_eq!(back(&second[0]), (vec![4, 3], false));
+        assert_eq!(back(&first[0]), (vec![], false));
+    }
+
+    /// A clock in the corner that never stands still.
+    async fn with_a_clock<T>(
+        desktop: &crate::test_support::FakeDesktop,
+        more: &std::sync::Mutex<Vec<(u32, u32, u32, u32)>>,
+        work: impl Future<Output = T>,
+    ) -> T {
+        let ticks = async {
+            for n in 0u32.. {
+                let mut boxes = more.lock().unwrap().clone();
+                boxes.push((1_200 + n * 7 % 40, 8, 8, 14));
+                *desktop.screen.lock().unwrap() = Some(crate::test_support::painted(&boxes));
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            unreachable!()
+        };
+        tokio::select! {
+            done = work => done,
+            () = ticks => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_ticks_is_no_effect_of_a_click() {
+        let (s, desktop, _) = session_kept(WorkerConfig::default(), None, None);
+        let button = (600, 400, 120, 40);
+        let shows = std::sync::Mutex::new(vec![button]);
+        let click = || act(&s, json!({ "action": "click", "x": 640, "y": 420 }));
+        with_a_clock(&desktop, &shows, async {
+            for _ in 0..3 {
+                // The screen at rest from the act before, twice.
+                for _ in 0..3 {
+                    tokio::time::sleep(Duration::from_millis(AT_REST_MS as u64)).await;
+                    s.shoot().await.unwrap();
+                }
+                click().await;
+                let act = settled(&s).await;
+                assert_eq!((act.changed, act.unsure), (Some(false), None));
+            }
+            // A line far from the finger does count.
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_millis(AT_REST_MS as u64)).await;
+                s.shoot().await.unwrap();
+            }
+            click().await;
+            shows.lock().unwrap().push((40, 760, 90, 12));
+            assert_eq!(settled(&s).await.changed, Some(true));
+            // On the clock itself nobody can say, nor when the next act is there
+            // before the screen was looked at.
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_millis(AT_REST_MS as u64)).await;
+                s.shoot().await.unwrap();
+            }
+            act(&s, json!({ "action": "click", "x": 1_215, "y": 12 })).await;
+            let on_it = settled(&s).await;
+            assert_eq!((on_it.changed, on_it.unsure), (None, Some(Unsure::Moving)));
+            click().await;
+            act(&s, json!({ "action": "press", "keys": ["enter"] })).await;
+            settled(&s).await;
+            let (acts, ..) = s.journal().list(&Query {
+                limit: 2,
+                ..Query::default()
+            });
+            assert_eq!(
+                (acts[1].changed, acts[1].unsure),
+                (None, Some(Unsure::NextAct))
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_picture_before_an_act_is_from_right_before_it() {
+        let (s, desktop, _) = session_kept(WorkerConfig::default(), None, None);
+        let paint = |boxes: &[(u32, u32, u32, u32)]| {
+            *desktop.screen.lock().unwrap() = Some(crate::test_support::painted(boxes));
+        };
+        paint(&[(600, 400, 120, 40)]);
+        s.shoot().await.unwrap();
+        // It changed since, and nobody looked for longer than a second.
+        paint(&[(100, 100, 300, 300)]);
+        tokio::time::sleep(Duration::from_millis(1_050)).await;
+        act(&s, json!({ "action": "click", "x": 640, "y": 420 })).await;
+        let act = settled(&s).await;
+        assert!(act.timestamp - act.before.as_ref().unwrap().timestamp < 1_000);
+        assert_eq!(act.changed, Some(false), "it was so before the click");
     }
 }

@@ -34,9 +34,10 @@ pub const SESSIONS_STOP_ID: &str = "computer::sessions::stop";
 pub const SESSIONS_STOP_DESC: &str = "Stop a computer session and close its driver connection. Idempotent: stopping an unknown \
      or already-stopped session succeeds with was_running=false.";
 pub const SESSIONS_HOLD_ID: &str = "computer::sessions::hold";
-pub const SESSIONS_HOLD_DESC: &str = "Take the wheel of a computer for a while (at most 60 s; ask again to keep it): until it is \
-     given back, what a conversation asks of that computer is refused, and nothing a person does \
-     is. seconds: 0 gives it back. For people, not agents.";
+pub const SESSIONS_HOLD_DESC: &str = "Take the wheel of a computer for a while (at most 60 s; renew it to keep it): until it is \
+     given back, only computer::act calls with the same `holder` do anything on that desktop, \
+     through whichever session; everything else that would act on it is refused with `busy`. \
+     seconds: 0 gives it back. For people, not agents.";
 pub const SESSIONS_RENAME_ID: &str = "computer::sessions::rename";
 pub const SESSIONS_RENAME_DESC: &str =
     "Give a computer session the name people see, or take it away with an empty one.";
@@ -62,7 +63,8 @@ pub const ACT_DESC: &str = "Drive the desktop. By coordinates (pixels of the lat
      computer::find (native sessions): invoke, set_value (with text), toggle, select — no \
      mouse or keyboard involved, and the effect is not verified, so confirm with computer::find. \
      A coordinate action invalidates refs. Refused with `busy` while a person has the wheel \
-     (`hold` in computer::sessions::list). Cannot be observed: what is typed can be a password; \
+     (`hold` in computer::sessions::list), and with `screen_changed` when the screen has another \
+     size than your last screenshot. Cannot be observed: what is typed can be a password; \
      observe computer::on-acted instead.";
 pub const RUN_ID: &str = "computer::run";
 pub const RUN_DESC: &str = "Drive one app toward a goal in one call, with the judge worker choosing each step by element \
@@ -79,7 +81,7 @@ pub const RUN_STATUS_DESC: &str = "The last computer::run of a session: its goal
      Cannot be observed: a goal can say what is private.";
 pub const RUN_STOP_ID: &str = "computer::run::stop";
 pub const RUN_STOP_DESC: &str = "End the computer::run of a session before its next step, or stop waiting for the text it \
-     asked for. What it did stays done. For people, not agents.";
+     asked for. What it did stays done. A conversation ends its own runs only.";
 pub const SCREENCAST_START_ID: &str = "computer::screencast::start";
 pub const SCREENCAST_START_DESC: &str = "Internal: join the live desktop capture for a viewer (a console page or the iii app); the \
      first viewer starts it. With a viewer_id the viewer holds a lease it renews by calling \
@@ -225,35 +227,27 @@ pub(crate) fn require_coordinates(session: &Session) -> Result<(), Error> {
     }
 }
 
-/// Capture the desktop, refusing anything that is not a real image. An
-/// undetectable encoding would otherwise reach the model inside an image
-/// content block, where it renders as nothing with no explanation.
+/// Capture the desktop for a caller who acts on what it shows.
 async fn capture(session: &Arc<Session>) -> Result<Arc<crate::driver::Shot>, Error> {
     require_coordinates(session)?;
-    let at = now_ms();
-    let shot = session
-        .driver()
-        .screenshot()
-        .await
-        .map_err(Error::Handler)?;
-    if shot.mime == "application/octet-stream" {
-        return Err(Error::Handler(format!(
-            "session {} returned {} bytes that are neither PNG nor JPEG; the desktop's capture \
-             tool is misconfigured",
-            session.id,
-            shot.byte_len()
-        )));
+    let shot = session.shoot().await.map_err(Error::Handler)?.shot;
+    if Conversation::calling().is_some() {
+        session.told_size(shot.size);
     }
-    // The screen as its caller knew it: the journal's "before" of what comes.
-    let shot = Arc::new(shot);
-    session.saw(shot.clone(), at);
     Ok(shot)
 }
 
 async fn get_session(sessions: &Arc<Sessions>, id: &str) -> Result<Arc<Session>, Error> {
     sessions.get(id).await.ok_or_else(|| {
+        // Text put there by mistake is not repeated.
+        let plain = id.len() <= 12 && id.bytes().all(|b| b.is_ascii_alphanumeric());
+        let named = if plain {
+            format!(" '{id}'")
+        } else {
+            String::new()
+        };
         Error::Handler(format!(
-            "unknown session '{id}' (start one with computer::sessions::start)"
+            "unknown session{named} (start one with computer::sessions::start)"
         ))
     })
 }
@@ -312,7 +306,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     session_id: session.id.clone(),
                     endpoint: session.endpoint.clone(),
                     os: session.os.clone(),
-                    screen: session.screen,
+                    screen: session.screen(),
                     semantic: sessions::Support::semantic(&session, bus.as_ref()),
                     coordinates: sessions::Support::coordinates(&session),
                 })
@@ -326,7 +320,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sessions = sessions.clone();
     iii.register_function(
         SESSIONS_LIST_ID,
-        RegisterFunction::new_async(move |_req: sessions::ListInput| {
+        RegisterFunction::new_async(move |req: sessions::ListInput| {
             let sessions = sessions.clone();
             async move {
                 let live = sessions.list().await;
@@ -337,12 +331,12 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         session_id: s.id.clone(),
                         endpoint: s.endpoint.clone(),
                         os: s.os.clone(),
-                        screen: s.screen,
+                        screen: s.screen(),
                         created_ms: s.created_ms,
                         last_used_ms: s.last_used_ms(),
                         name: s.name(),
                         computer: s.computer(),
-                        hold: s.held(),
+                        hold: s.held().map(|hold| hold.told(req.holder.as_deref())),
                         run: s.task().map(|task| task.brief),
                         screencast_active: s.screencast_active(),
                         semantic: sessions::Support::semantic(s, bus.as_ref()),
@@ -366,6 +360,10 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: sessions::StopInput| {
             let sessions = sessions.clone();
             async move {
+                let who = Conversation::calling();
+                if let Some(session) = sessions.get(&req.session_id).await {
+                    sessions::may_stop(&session, who.as_ref())?;
+                }
                 let was_running = sessions.stop(&req.session_id, "stopped").await;
                 Ok::<_, Error>(sessions::StopOutput {
                     ok: true,
@@ -383,7 +381,7 @@ fn register_sessions_hold(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         SESSIONS_HOLD_ID,
         RegisterFunction::new_async(move |req: sessions::HoldInput| {
             let sessions = sessions.clone();
-            async move { sessions::hold(&get_session(&sessions, &req.session_id).await?, req) }
+            async move { sessions::hold(&*get_session(&sessions, &req.session_id).await?, req) }
         })
         .description(SESSIONS_HOLD_DESC),
     );
@@ -417,18 +415,19 @@ fn register_screenshot(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let shot = capture(&session).await?;
                 let bytes = shot.byte_len();
+                let screen = shot.size.unwrap_or_else(|| session.screen());
                 Ok::<_, Error>(screenshot::ScreenshotOutput {
                     content: vec![
                         screenshot::ContentBlock::image(shot.mime.clone(), shot.to_base64()),
                         screenshot::ContentBlock::text(format!(
                             "Desktop of session {} ({}x{}, {bytes} bytes)",
-                            session.id, session.screen.width, session.screen.height
+                            session.id, screen.width, screen.height
                         )),
                     ],
                     details: screenshot::ScreenshotDetails {
                         session_id: session.id.clone(),
-                        width: session.screen.width,
-                        height: session.screen.height,
+                        width: screen.width,
+                        height: screen.height,
                         mime: shot.mime.clone(),
                     },
                 })
@@ -560,13 +559,7 @@ fn register_run_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RUN_STOP_ID,
         RegisterFunction::new_async(move |req: run::RunStopInput| {
             let sessions = sessions.clone();
-            async move {
-                let session = get_session(&sessions, &req.session_id).await?;
-                Ok::<_, Error>(run::RunStopOutput {
-                    ok: true,
-                    was_running: session.end_task(req.run.as_deref()),
-                })
-            }
+            async move { run::stop(&*get_session(&sessions, &req.session_id).await?, req) }
         })
         .description(RUN_STOP_DESC),
     );

@@ -673,4 +673,44 @@ mod tests {
         let bad = ExecOut::from_reply(&json!({ "stderr": "no", "exit_code": 1 }));
         assert!(bad.is_err());
     }
+
+    /// With an `xdotool` that tells what it finds.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_typed_is_off_the_disk_before_the_first_letter() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("iii-type-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let xdotool = bin.join("xdotool");
+        std::fs::write(
+            &xdotool,
+            "#!/bin/sh\n[ -e \"$FOLDER\" ] && echo still there\necho \"$@\"\n[ \"$1\" = key ] || cat\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&xdotool, PermissionsExt::from_mode(0o755)).unwrap();
+        for (how, text, said) in [
+            (
+                "type",
+                "caixa 14\nção",
+                "type --clearmodifiers --file -\ncaixa 14\nção",
+            ),
+            ("key", "ctrl+c", "key --clearmodifiers ctrl+c\n"),
+        ] {
+            let folder = root.join(how);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("text"), text).unwrap();
+            let path = std::env::var("PATH").unwrap();
+            let ran = std::process::Command::new("sh")
+                .args(["-c", TYPE_SCRIPT, "sh"])
+                .arg(&folder)
+                .arg(how)
+                .env("PATH", format!("{}:{path}", bin.display()))
+                .env("FOLDER", &folder)
+                .output()
+                .unwrap();
+            assert_eq!(String::from_utf8(ran.stdout).unwrap(), said);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

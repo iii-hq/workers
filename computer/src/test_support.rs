@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use async_trait::async_trait;
 
+use crate::desktop::Desktop;
 use crate::driver::{Driver, Screen, Shot};
 use crate::frames::FrameNotifier;
 use crate::journal::Journal;
@@ -32,17 +33,22 @@ pub(crate) struct FakeDesktop {
 /// A picture of a 1280 × 800 screen: white, with a box at each `(x, y, width,
 /// height)`, each lighter than the one it lies on.
 pub(crate) fn painted(boxes: &[(u32, u32, u32, u32)]) -> Shot {
-    let picture = image::RgbImage::from_fn(1280, 800, |x, y| {
+    painted_at((1280, 800), boxes)
+}
+
+/// The same on a screen of another size.
+pub(crate) fn painted_at((width, height): (u32, u32), boxes: &[(u32, u32, u32, u32)]) -> Shot {
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
         let here = |&(left, top, width, height): &(u32, u32, u32, u32)| {
             (left..left + width).contains(&x) && (top..top + height).contains(&y)
         };
         let shade = boxes
             .iter()
             .rposition(here)
-            .map_or(250, |n| 30 + 70 * n as u8);
+            .map_or(250, |n| 30 + 70 * (n % 4) as u8);
         image::Rgb([shade; 3])
     });
-    Shot::new(crate::driver::encode_jpeg(picture.into(), 1280, 800, 70).unwrap())
+    Shot::new(crate::driver::encode_jpeg(picture.into(), width, height, 70).unwrap())
 }
 
 impl FakeDesktop {
@@ -117,28 +123,23 @@ pub(crate) fn session_on(
     id: &str,
     semantic: Option<SemanticSession>,
 ) -> (Arc<Session>, Arc<FakeDesktop>) {
-    session_built(
-        notifier,
-        id,
-        Arc::new(tokio::sync::Mutex::new(())),
-        semantic,
-    )
+    session_built(notifier, id, Arc::default(), semantic)
 }
 
-/// A session on a desktop shared with others: the same `act_lock` (build
-/// `semantic` on the same invalidation counter to share refs' fate too).
+/// A session on a desktop shared with others (build `semantic` on the same
+/// invalidation counter to share refs' fate too).
 pub(crate) fn session_sharing(
     id: &str,
-    act_lock: Arc<tokio::sync::Mutex<()>>,
+    desktop: &Arc<Desktop>,
     semantic: Option<SemanticSession>,
 ) -> (Arc<Session>, Arc<FakeDesktop>) {
-    session_built(&FrameNotifier::detached(), id, act_lock, semantic)
+    session_built(&FrameNotifier::detached(), id, desktop.clone(), semantic)
 }
 
 fn session_built(
     notifier: &Arc<FrameNotifier>,
     id: &str,
-    act_lock: Arc<tokio::sync::Mutex<()>>,
+    shared: Arc<Desktop>,
     semantic: Option<SemanticSession>,
 ) -> (Arc<Session>, Arc<FakeDesktop>) {
     let desktop = Arc::new(FakeDesktop::default());
@@ -162,7 +163,7 @@ fn session_built(
         cfg.clone(),
         notifier.clone(),
         Journal::detached(cfg),
-        act_lock,
+        shared,
         semantic,
     );
     (session, desktop)
@@ -199,7 +200,7 @@ pub(crate) fn session_driving(
         cfg.clone(),
         FrameNotifier::detached(),
         Journal::detached(cfg),
-        Arc::new(tokio::sync::Mutex::new(())),
+        Arc::default(),
         semantic,
     )
 }
@@ -248,7 +249,7 @@ pub(crate) fn session_kept(
         cfg,
         FrameNotifier::detached(),
         journal,
-        Arc::new(tokio::sync::Mutex::new(())),
+        Arc::default(),
         semantic,
     );
     (session, desktop, told)

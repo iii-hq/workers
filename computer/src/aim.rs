@@ -5,7 +5,12 @@
 //! there. Otherwise nothing is clicked, and the person taps on the new one.
 //!
 //! Only the place is compared, not the screen: a clock or a film elsewhere
-//! never stands in the way of a button.
+//! never stands in the way of a button. In a place that keeps moving no picture
+//! is ever the one that was seen: the person is told so, and their next tap
+//! there lands, once.
+//!
+//! No clock tells a double tap from two taps the network held up: what comes
+//! right after a tap is held to what the place shows as well.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -15,10 +20,12 @@ use image::RgbImage;
 use crate::driver::{Screen, Shot};
 
 /// Nobody goes for what appeared less than this before their tap (ms).
-const REACTION_MS: i64 = 300;
-/// A tap this soon after the last one, at the same place, goes on with it: a
-/// double tap, or a button pressed again and again (ms).
+pub const REACTION_MS: i64 = 300;
+/// The second tap of a double tap comes within this of the first (ms).
 const GESTURE_MS: i64 = 600;
+/// No finger taps twice in less (ms): these were made earlier, and the network
+/// held them up.
+const TOGETHER_MS: i64 = 60;
 /// How long a refused tap is remembered (ms).
 const REFUSED_MS: i64 = 10_000;
 /// How long the pictures a person may still have in front of them are kept
@@ -31,8 +38,21 @@ const COLOUR: u8 = 40;
 /// The part of the place that has to be different, in hundredths: a caret
 /// that blinks is less.
 const PART: usize = 4;
+/// A place that changed this often within [`MOVES_MS`] keeps moving.
+const MOVES: usize = 3;
+const MOVES_MS: i64 = 5_000;
 
 pub type Point = (i64, i64);
+
+/// A tap, as it came.
+#[derive(Debug, Clone, Copy)]
+pub struct Tap {
+    /// The picture it was made on.
+    pub seen: u64,
+    pub point: Point,
+    /// When it reached the worker.
+    pub came: i64,
+}
 
 /// A picture viewers were sent.
 #[derive(Clone)]
@@ -45,16 +65,24 @@ pub struct Shown {
 struct Refused {
     at: i64,
     point: Point,
-    /// The newest picture there was, and the screen the tap was held against.
+    /// The newest picture there was.
     seq: u64,
-    shot: Arc<Shot>,
+    /// The person was told that the place keeps moving.
+    moving: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Clicked {
+    came: i64,
+    at: i64,
+    point: Point,
 }
 
 /// The pictures a tap can be about, and what became of the last taps.
 #[derive(Default)]
 pub struct Aim {
     shown: VecDeque<Shown>,
-    clicked: Option<(i64, Point)>,
+    clicked: Option<Clicked>,
     refused: Option<Refused>,
 }
 
@@ -66,6 +94,25 @@ fn reach(screen: Screen) -> i64 {
 fn near(a: Point, b: Point, screen: Screen) -> bool {
     let reach = reach(screen);
     (a.0 - b.0).abs() <= reach && (a.1 - b.1).abs() <= reach
+}
+
+/// What a tap was aimed at.
+pub struct Aimed {
+    /// The picture it was made on: its size is what the point is in.
+    pub seen: Shown,
+    /// The one the finger went for: `seen`, or the one before when that had
+    /// only just come.
+    pub picture: Shown,
+}
+
+/// What becomes of a tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Lands,
+    /// The place looks different.
+    Changed,
+    /// It does all the time.
+    Moving,
 }
 
 impl Aim {
@@ -89,101 +136,140 @@ impl Aim {
         *self = Self::default();
     }
 
-    /// The picture a tap at `now` on `seen` was aimed at: `seen` itself, or
-    /// the one before when it had only just come. `None`: `seen` is not here
-    /// any more.
-    pub fn aimed(&self, seen: u64, now: i64) -> Option<Shown> {
+    /// The size of the picture numbered `seq`, while it is here.
+    pub fn size_of(&self, seq: u64) -> Option<Screen> {
+        self.shown.iter().find(|p| p.seq == seq)?.shot.size
+    }
+
+    /// What a tap that came at `came` on `seen` was aimed at. `None`: `seen` is
+    /// not here any more.
+    pub fn aimed(&self, seen: u64, came: i64) -> Option<Aimed> {
         let last = self.shown.iter().position(|p| p.seq == seen)?;
-        self.shown
+        let picture = self
+            .shown
             .iter()
             .take(last + 1)
-            .rfind(|p| p.at <= now - REACTION_MS)
-            .or(self.shown.front())
-            .cloned()
+            .rfind(|p| p.at <= came - REACTION_MS)
+            .or(self.shown.front())?;
+        Some(Aimed {
+            seen: self.shown[last].clone(),
+            picture: picture.clone(),
+        })
     }
 
-    /// The person is still at it: the last tap was here, a moment ago.
-    pub fn goes_on(&self, point: Point, now: i64, screen: Screen) -> bool {
+    /// How long to wait before the screen is looked at for a tap (ms). Two that
+    /// came together were made apart: the first one gets the time to show what
+    /// it did, or the second would land on it unseen.
+    pub fn wait(&self, tap: Tap, now: i64) -> i64 {
         self.clicked
-            .is_some_and(|(at, last)| now - at <= GESTURE_MS && near(last, point, screen))
+            .filter(|last| tap.came - last.came < TOGETHER_MS)
+            .map_or(0, |last| (last.at + REACTION_MS - now).max(0))
     }
 
-    pub fn clicked(&mut self, point: Point, at: i64) {
-        self.clicked = Some((at, point));
+    /// `tap` landed.
+    pub fn clicked(&mut self, tap: Tap, at: i64) {
+        self.clicked = Some(Clicked {
+            came: tap.came,
+            at,
+            point: tap.point,
+        });
         self.refused = None;
     }
 
-    pub fn refused(&mut self, point: Point, at: i64, shot: Arc<Shot>) {
-        let seq = self.shown.back().map_or(0, |p| p.seq);
+    pub fn refused(&mut self, point: Point, at: i64, moving: bool) {
         self.refused = Some(Refused {
             at,
             point,
-            seq,
-            shot,
+            seq: self.shown.back().map_or(0, |p| p.seq),
+            moving,
         });
     }
 
-    /// The screen a tap here was refused for, when `aimed` is a newer picture.
-    fn before(&self, aimed: &Shown, point: Point, now: i64, screen: Screen) -> Option<Arc<Shot>> {
-        self.refused
-            .as_ref()
-            .filter(|r| now - r.at <= REFUSED_MS && near(r.point, point, screen))
-            .filter(|r| aimed.seq > r.seq)
-            .map(|r| r.shot.clone())
-    }
-
-    /// What tells whether the place changed, to be answered away from the lock.
-    pub fn question(
-        &self,
-        aimed: Shown,
-        now: Arc<Shot>,
-        point: Point,
-        at: i64,
-        screen: Screen,
-    ) -> Question {
+    /// What tells whether `tap` may land on `now`, the screen as it is, to be
+    /// answered away from the lock.
+    pub fn question(&self, aimed: &Aimed, now: Arc<Shot>, tap: Tap, screen: Screen) -> Question {
+        // Refused here a moment ago, and they saw a newer picture since.
+        let again = self.refused.as_ref().filter(|r| {
+            tap.came - r.at <= REFUSED_MS
+                && near(r.point, tap.point, screen)
+                && tap.seen > r.seq
+                && tap.came >= r.at + REACTION_MS
+        });
+        let last = self.clicked;
+        // One a second is enough to see that something keeps moving.
+        let from = (tap.came - MOVES_MS).max(last.map_or(0, |last| last.at));
+        let mut past: Vec<&Shown> = Vec::new();
+        for picture in self.shown.iter().filter(|p| p.at >= from) {
+            if past.last().is_none_or(|last| picture.at - last.at >= 1_000) {
+                past.push(picture);
+            }
+        }
         Question {
-            before: self.before(&aimed, point, at, screen),
-            aimed: aimed.shot,
+            aimed: aimed.picture.shot.clone(),
             now,
-            point,
+            goes_on: last.is_some_and(|last| {
+                tap.came - last.came <= GESTURE_MS && near(last.point, tap.point, screen)
+            }),
+            again: again.is_some(),
+            anyway: again.is_some_and(|r| r.moving),
+            past: past.into_iter().map(|p| p.shot.clone()).collect(),
+            point: tap.point,
             screen,
         }
     }
 }
 
 pub struct Question {
-    before: Option<Arc<Shot>>,
     aimed: Arc<Shot>,
     now: Arc<Shot>,
+    /// It comes right after a tap that landed here.
+    goes_on: bool,
+    /// The one before it was refused here.
+    again: bool,
+    /// They were told that this place keeps moving.
+    anyway: bool,
+    past: Vec<Arc<Shot>>,
     point: Point,
     screen: Screen,
 }
 
 impl Question {
-    /// Whether a tap may land. A place that never rests, a film's, was already
-    /// refused once and is another again in what the person saw since: they
-    /// know, and mean it.
-    pub fn lands(&self) -> Result<bool, String> {
+    pub fn answer(&self) -> Result<Verdict, String> {
         if self.aimed.bytes == self.now.bytes {
-            return Ok(true);
+            return Ok(Verdict::Lands);
         }
-        let look = |shot: &Shot| place(shot, self.point, self.screen);
-        let aimed = look(&self.aimed)?;
-        if !differs(&aimed, &look(&self.now)?) {
-            return Ok(true);
+        let look = |shot: &Shot, reach| place(shot, self.point, reach, self.screen);
+        let whole = reach(self.screen);
+        let now = look(&self.now, whole)?;
+        if !differs(&look(&self.aimed, whole)?, &now) || self.anyway {
+            return Ok(Verdict::Lands);
         }
-        match &self.before {
-            Some(before) => Ok(differs(&look(before)?, &aimed)),
-            None => Ok(false),
+        // The second tap of a double tap finds what the first one selected.
+        if self.goes_on && recoloured(&look(&self.aimed, whole / 2)?, &look(&self.now, whole / 2)?)
+        {
+            return Ok(Verdict::Lands);
         }
+        let mut changes = 0;
+        let mut last: Option<RgbImage> = None;
+        for shot in &self.past {
+            let picture = look(shot, whole)?;
+            changes += usize::from(last.is_some_and(|last| differs(&last, &picture)));
+            last = Some(picture);
+        }
+        changes += usize::from(last.is_some_and(|last| differs(&last, &now)));
+        Ok(if self.again || changes >= MOVES {
+            Verdict::Moving
+        } else {
+            Verdict::Changed
+        })
     }
 }
 
-/// The part of a picture around `point`, which is in pixels of the screen.
-fn place(shot: &Shot, point: Point, screen: Screen) -> Result<RgbImage, String> {
+/// The part of a picture `reach` around `point`, which is in pixels of the
+/// screen.
+fn place(shot: &Shot, point: Point, reach: i64, screen: Screen) -> Result<RgbImage, String> {
     let picture = image::load_from_memory(&shot.bytes)
         .map_err(|e| format!("the picture of the screen could not be read: {e}"))?;
-    let reach = reach(screen);
     let side = |at: i64, screen: u32, picture: u32| {
         let scale = f64::from(picture) / f64::from(screen.max(1));
         let end =
@@ -208,6 +294,37 @@ fn differs(a: &RgbImage, b: &RgbImage) -> bool {
     changed * 100 > a.pixels().len() * PART
 }
 
+/// `b` shows what `a` does in other colours: what is selected, or pressed.
+/// Something has to be there to tell it by: a blank place says nothing.
+fn recoloured(a: &RgbImage, b: &RgbImage) -> bool {
+    const SHADES: usize = 32;
+    if a.dimensions() != b.dimensions() || a.pixels().len() == 0 {
+        return false;
+    }
+    let shade = |p: &image::Rgb<u8>| {
+        let [r, g, b] = p.0.map(usize::from);
+        (r * 3 + g * 6 + b) / 10 * SHADES / 256
+    };
+    // What each shade of `a` became, on the whole.
+    let mut became = [([0u32; 3], 0u32); SHADES];
+    for (a, b) in a.pixels().zip(b.pixels()) {
+        let (sum, n) = &mut became[shade(a)];
+        for (sum, value) in sum.iter_mut().zip(b.0) {
+            *sum += u32::from(value);
+        }
+        *n += 1;
+    }
+    let mut same = a.clone();
+    for pixel in same.pixels_mut() {
+        let (sum, n) = became[shade(pixel)];
+        pixel.0 = sum.map(|sum| (sum / n) as u8);
+    }
+    let mut blank = b.clone();
+    let first = *b.get_pixel(0, 0);
+    blank.pixels_mut().for_each(|p| *p = first);
+    !differs(&same, b) && differs(&blank, b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,9 +335,10 @@ mod tests {
         height: 800,
     };
     const AT: Point = (400, 300);
+    type Box = (u32, u32, u32, u32);
 
     /// `seq` sent at `at`, blank but for the boxes.
-    fn shown(seq: u64, at: i64, boxes: &[(u32, u32, u32, u32)]) -> Shown {
+    fn shown(seq: u64, at: i64, boxes: &[Box]) -> Shown {
         Shown {
             seq,
             at,
@@ -228,10 +346,19 @@ mod tests {
         }
     }
 
-    fn lands(aim: &Aim, seen: u64, at: i64, now: &Shown) -> bool {
-        let aimed = aim.aimed(seen, at).expect("still here");
-        aim.question(aimed, now.shot.clone(), AT, at, SCREEN)
-            .lands()
+    fn tap(seen: u64, came: i64) -> Tap {
+        Tap {
+            seen,
+            point: AT,
+            came,
+        }
+    }
+
+    /// What becomes of a tap at `AT`, with `now` on the screen.
+    fn tried(aim: &Aim, seen: u64, came: i64, now: &Shown) -> Verdict {
+        let aimed = aim.aimed(seen, came).expect("still here");
+        aim.question(&aimed, now.shot.clone(), tap(seen, came), SCREEN)
+            .answer()
             .unwrap()
     }
 
@@ -240,21 +367,14 @@ mod tests {
         let mut aim = Aim::default();
         let button = (340, 280, 120, 40);
         aim.show(shown(1, 0, &[button]), true);
-        assert!(lands(&aim, 1, 5_000, &shown(2, 5_000, &[button])));
+        let now = |boxes: &[Box]| tried(&aim, 1, 5_000, &shown(2, 5_000, boxes));
+        assert_eq!(now(&[button]), Verdict::Lands);
         // Something else moved, or a caret blinks where the finger is.
-        let elsewhere = [button, (900, 100, 300, 300)];
-        assert!(lands(&aim, 1, 5_000, &shown(2, 5_000, &elsewhere)));
-        let caret = [button, (400, 290, 2, 20)];
-        assert!(lands(&aim, 1, 5_000, &shown(2, 5_000, &caret)));
+        assert_eq!(now(&[button, (900, 100, 300, 300)]), Verdict::Lands);
+        assert_eq!(now(&[button, (400, 290, 2, 20)]), Verdict::Lands);
         // A dialog is over it now, or the page moved a button's height.
-        let dialog = [button, (200, 200, 500, 300)];
-        assert!(!lands(&aim, 1, 5_000, &shown(2, 5_000, &dialog)));
-        assert!(!lands(
-            &aim,
-            1,
-            5_000,
-            &shown(2, 5_000, &[(340, 240, 120, 40)])
-        ));
+        assert_eq!(now(&[button, (200, 200, 500, 300)]), Verdict::Changed);
+        assert_eq!(now(&[(340, 240, 120, 40)]), Verdict::Changed);
     }
 
     #[test]
@@ -264,40 +384,100 @@ mod tests {
         aim.show(shown(1, 0, &[]), true);
         aim.show(dialog.clone(), true);
         // The phone had the dialog for a tenth of a second.
-        assert!(!lands(&aim, 2, 10_000, &dialog));
+        assert_eq!(tried(&aim, 2, 10_000, &dialog), Verdict::Changed);
         // Half a second later it is what they tap on.
-        assert!(lands(&aim, 2, 10_500, &dialog));
+        assert_eq!(tried(&aim, 2, 10_500, &dialog), Verdict::Lands);
         // And a phone that still has the first picture taps on that one.
-        assert!(!lands(&aim, 1, 10_500, &dialog));
+        assert_eq!(tried(&aim, 1, 10_500, &dialog), Verdict::Changed);
+    }
+
+    /// Two words of a line, on `ground`.
+    fn line(ground: Box, words: [u32; 2]) -> Vec<Box> {
+        let mut boxes = vec![ground];
+        boxes.extend(words.map(|x| (x, 294, 5, 12)));
+        boxes
     }
 
     #[test]
-    fn a_double_tap_is_one_gesture() {
+    fn a_double_tap_goes_on_when_its_first_tap_only_coloured_the_place() {
         let mut aim = Aim::default();
-        aim.clicked(AT, 1_000);
-        assert!(aim.goes_on((405, 296), 1_300, SCREEN));
-        assert!(!aim.goes_on((405, 296), 1_700, SCREEN), "too late");
-        assert!(!aim.goes_on((600, 300), 1_300, SCREEN), "somewhere else");
+        let words = [392, 402];
+        // Selected: another ground, the same words.
+        let blank = (0, 0, 1_280, 800);
+        let row = shown(1, 0, &line((0, 0, 1, 1), words));
+        let selected = shown(2, 1_050, &line(blank, words));
+        aim.show(row, true);
+        aim.clicked(tap(1, 1_000), 1_010);
+        assert_eq!(tried(&aim, 1, 1_200, &selected), Verdict::Lands);
+        // Something else came to stand there: another button's words.
+        let other = shown(2, 1_050, &line(blank, [388, 397]));
+        assert_eq!(tried(&aim, 1, 1_200, &other), Verdict::Changed);
+        // A blank part of a button that has another colour now says nothing.
+        let (green, red) = ((340, 280, 120, 40), (340, 280, 120, 40));
+        let mut buttons = Aim::default();
+        buttons.show(shown(1, 0, &[green]), true);
+        buttons.clicked(tap(1, 1_000), 1_010);
+        let red = shown(2, 1_050, &[blank, red]);
+        assert_eq!(tried(&buttons, 1, 1_200, &red), Verdict::Changed);
+        // Later it is a tap of its own, and somewhere else too.
+        assert_eq!(tried(&aim, 1, 1_700, &selected), Verdict::Changed);
+        aim.clicked(
+            Tap {
+                point: (600, 300),
+                ..tap(1, 1_000)
+            },
+            1_010,
+        );
+        assert_eq!(tried(&aim, 1, 1_200, &selected), Verdict::Changed);
     }
 
     #[test]
-    fn a_place_that_never_rests_takes_a_second_tap() {
+    fn two_taps_that_came_together_were_made_apart() {
         let mut aim = Aim::default();
-        let film = |seq: u64, at| shown(seq, at, &[(360 + 10 * (seq as u32 % 7), 270, 30, 60)]);
+        assert_eq!(aim.wait(tap(1, 1_000), 1_000), 0);
+        aim.clicked(tap(1, 1_000), 1_020);
+        // The first one gets the time to show what it did.
+        assert_eq!(aim.wait(tap(1, 1_003), 1_030), 290);
+        assert_eq!(aim.wait(tap(1, 1_003), 2_000), 0, "it had it");
+        assert_eq!(aim.wait(tap(1, 1_150), 1_150), 0, "a double tap");
+    }
+
+    /// Something that never rests under the finger.
+    fn film(seq: u64, at: i64) -> Shown {
+        shown(seq, at, &[(360 + 10 * (seq as u32 % 7), 270, 30, 60)])
+    }
+
+    #[test]
+    fn a_place_that_never_rests_says_so_and_takes_the_next_tap_once() {
+        let mut aim = Aim::default();
+        for second in 1..=5 {
+            aim.show(film(second, second as i64 * 1_000), true);
+        }
+        assert_eq!(tried(&aim, 5, 5_500, &film(6, 5_500)), Verdict::Moving);
+        aim.refused(AT, 5_500, true);
+        // The same tap again, before they could read it, or on that picture.
+        aim.show(film(6, 5_600), true);
+        assert_eq!(tried(&aim, 6, 5_700, &film(8, 5_700)), Verdict::Moving);
+        assert_eq!(tried(&aim, 5, 6_500, &film(8, 6_500)), Verdict::Moving);
+        assert_eq!(tried(&aim, 6, 6_500, &film(8, 6_500)), Verdict::Lands);
+        // Once: the next one is held to what they saw again.
+        aim.clicked(tap(6, 6_500), 6_510);
+        aim.show(film(9, 7_000), true);
+        assert_ne!(tried(&aim, 9, 7_500, &film(10, 7_500)), Verdict::Lands);
+    }
+
+    #[test]
+    fn a_second_refusal_says_that_it_keeps_moving() {
+        let mut aim = Aim::default();
         aim.show(film(1, 0), true);
-        assert!(!lands(&aim, 1, 1_000, &film(3, 1_000)));
-        aim.show(film(3, 1_000), true);
-        aim.refused(AT, 1_000, film(3, 1_000).shot);
-        // The same tap again, on the same picture: refused as before.
-        assert!(!lands(&aim, 1, 1_100, &film(4, 1_100)));
-        aim.show(film(5, 1_500), true);
-        assert!(lands(&aim, 5, 2_000, &film(6, 2_000)));
-        // What was refused once and rested since is held to what it shows.
-        aim.show(film(3, 2_500), true);
-        aim.shown.back_mut().unwrap().seq = 7;
-        assert!(!lands(&aim, 7, 3_000, &film(6, 3_000)));
+        assert_eq!(tried(&aim, 1, 20_000, &film(3, 20_000)), Verdict::Changed);
+        aim.refused(AT, 20_000, false);
+        aim.show(film(3, 20_000), true);
+        assert_eq!(tried(&aim, 3, 21_000, &film(4, 21_000)), Verdict::Moving);
+        // It rested: what they see is what is there.
+        assert_eq!(tried(&aim, 3, 21_000, &film(3, 21_000)), Verdict::Lands);
         // Not for ever: that was another moment.
-        assert!(!lands(&aim, 5, 12_000, &film(6, 12_000)));
+        assert_eq!(tried(&aim, 3, 31_000, &film(4, 31_000)), Verdict::Changed);
     }
 
     #[test]
@@ -307,7 +487,7 @@ mod tests {
             aim.show(shown(seq, seq as i64 * 100, &[]), false);
         }
         assert!(aim.aimed(4, 1_000).is_none(), "nobody has the wheel");
-        assert_eq!(aim.aimed(5, 1_000).unwrap().seq, 5);
+        assert_eq!(aim.aimed(5, 1_000).unwrap().seen.seq, 5);
         aim.show(shown(6, 1_000, &[]), true);
         aim.show(shown(7, 10_500, &[]), true);
         // 5 was in front of people until a second ago, and 6 still is.

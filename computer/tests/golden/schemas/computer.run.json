@@ -6,7 +6,7 @@
     "properties": {
       "answers": {
         "default": null,
-        "description": "The run of this session that stopped to ask (`needs_text`), to go on with its inputs and the ones given here, in the same app unless this names one. It is a new run: it starts from what the screen shows now.",
+        "description": "The run of this session that stopped to ask (`needs_text`), to go on with its goal, its app and its inputs, and the ones given here. A person answers any, a conversation its own. It is a new run: it starts from what the screen shows now.",
         "type": [
           "string",
           "null"
@@ -36,7 +36,7 @@
         "type": "boolean"
       },
       "goal": {
-        "description": "The end state to reach, as the app would show it (\"the contact Ana is saved and listed\"), not the clicks to make. Name every value the outcome needs. With `answers`, empty keeps the goal of that run.",
+        "description": "The end state to reach, as the app would show it (\"the contact Ana is saved and listed\"), not the clicks to make. Name every value the outcome needs. With `answers`, empty: it is the goal of that run.",
         "type": "string"
       },
       "inputs": {

@@ -71,6 +71,25 @@
           "role"
         ],
         "type": "object"
+      },
+      "Unsure": {
+        "description": "Why nobody can say whether an act changed the screen.",
+        "oneOf": [
+          {
+            "description": "Another one came before the screen could show it.",
+            "enum": [
+              "next_act"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Too much of the screen moves by itself, or the place it was made on.",
+            "enum": [
+              "moving"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "description": "One action on a computer.",
@@ -106,7 +125,7 @@
         ]
       },
       "changed": {
-        "description": "Whether the screen changed. Absent while it settles (`settled` is false), and when there was no picture to compare with.",
+        "description": "Whether the screen changed. Absent while it settles (`settled` is false), when there was no picture to compare with, and when it can't be told (`unsure` says why). What moved by itself before is left out.",
         "type": [
           "boolean",
           "null"
@@ -215,6 +234,16 @@
         "type": [
           "integer",
           "null"
+        ]
+      },
+      "unsure": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Unsure"
+          },
+          {
+            "type": "null"
+          }
         ]
       },
       "x": {

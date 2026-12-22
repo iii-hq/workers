@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
@@ -82,6 +82,26 @@ pub struct RunStopInput {
     pub run: Option<String>,
 }
 
+/// End a run, or stop waiting for its answer. A person ends any, a conversation
+/// the ones it started.
+pub fn stop(session: &Session, req: RunStopInput) -> Result<RunStopOutput, Error> {
+    let who = Conversation::calling();
+    let run = req.run.as_deref();
+    let on = |task: &Task| {
+        task.brief.stage != Stage::Ended && run.is_none_or(|run| task.brief.run == run)
+    };
+    let task = session.task().filter(on);
+    if task.is_some_and(|task| !task.answers_to(who.as_ref())) {
+        return Err(invalid(
+            "that run is not this conversation's: whoever started it ends it, or a person",
+        ));
+    }
+    Ok(RunStopOutput {
+        ok: true,
+        was_running: session.end_task(run),
+    })
+}
+
 /// The last run of a session.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RunReport {
@@ -103,6 +123,8 @@ pub struct RunReport {
     /// The field it asks a text for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asks: Option<String>,
+    /// That field hides what is typed in it, as its app says or by its name.
+    pub asks_secret: bool,
     /// computer::run with `answers` still goes on with its inputs.
     pub answerable: bool,
 }
@@ -131,6 +153,7 @@ pub fn status(session: &Session) -> RunStatusOutput {
             status: task.status,
             reason: task.reason.map(|why| short(&why, REASON_CHARS)),
             asks: task.asks,
+            asks_secret: task.asks_secret,
         }),
     }
 }
@@ -173,7 +196,7 @@ pub struct RunInput {
     pub session_id: String,
     /// The end state to reach, as the app would show it ("the contact Ana is
     /// saved and listed"), not the clicks to make. Name every value the
-    /// outcome needs. With `answers`, empty keeps the goal of that run.
+    /// outcome needs. With `answers`, empty: it is the goal of that run.
     pub goal: String,
     /// Exact, case-sensitive app name as the OS reports it (as in
     /// computer::find). One of app_name or app_pid is required.
@@ -204,8 +227,9 @@ pub struct RunInput {
     #[serde(default)]
     pub background: bool,
     /// The run of this session that stopped to ask (`needs_text`), to go on
-    /// with its inputs and the ones given here, in the same app unless this
-    /// names one. It is a new run: it starts from what the screen shows now.
+    /// with its goal, its app and its inputs, and the ones given here. A person
+    /// answers any, a conversation its own. It is a new run: it starts from
+    /// what the screen shows now.
     #[serde(default)]
     pub answers: Option<String>,
 }
@@ -292,6 +316,9 @@ pub struct NeedsText {
     /// What a person is asked by, and answers by.
     #[serde(skip)]
     asks: String,
+    /// The field hides what is typed in it.
+    #[serde(skip)]
+    secret: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -885,13 +912,20 @@ where
     A: FnOnce(&str) -> S,
 {
     if let Some(answered) = &req.answers {
-        let asking = asking(session, answered)?;
-        if req.goal.trim().is_empty() {
-            req.goal = asking.goal;
+        let asking = asking(session, answered, who.as_ref())?;
+        // An answer goes on with what was asked for: its inputs were given for
+        // that goal and that app, and for no other.
+        let other_goal = !req.goal.trim().is_empty() && req.goal != asking.goal;
+        let other_app = (req.app_name.is_some() && req.app_name != asking.app_name)
+            || (req.app_pid.is_some() && req.app_pid != asking.app_pid);
+        if other_goal || other_app {
+            return Err(invalid(
+                "an answer carries `inputs` only: it goes on with the goal and the app of the \
+                 run it answers",
+            ));
         }
-        if req.app_name.is_none() && req.app_pid.is_none() {
-            (req.app_name, req.app_pid) = (asking.app_name, asking.app_pid);
-        }
+        req.goal = asking.goal;
+        (req.app_name, req.app_pid) = (asking.app_name, asking.app_pid);
     }
     if req.goal.trim().is_empty() {
         return Err(invalid("run needs a goal"));
@@ -920,26 +954,37 @@ where
     let Some(layer) = &session.semantic else {
         return Err(SemanticError::coordinates_only().into_iii());
     };
-    session
-        .refuse_if_held(who.as_ref())
-        .map_err(SemanticError::into_iii)?;
+    let busy = |why: &str, recovery: &str| {
+        Err(SemanticError::with_recovery(Code::Busy, why, recovery).into_iii())
+    };
+    // Nothing acts by itself while a person has the wheel, not for them either.
+    // Refused here, whatever waits for an answer goes on waiting, whole.
+    if session.held().is_some() {
+        return busy(
+            "a person has the wheel of this computer",
+            "wait until `hold` is gone from computer::sessions::list",
+        );
+    }
     let Ok(_run) = session.run_lock.try_lock() else {
-        return Err(SemanticError::with_recovery(
-            Code::Busy,
+        return busy(
             "a computer::run is already driving this session",
-            "wait for it to return, or stop the session",
-        )
-        .into_iii());
+            "wait for it to return, or end it with computer::run::stop",
+        );
     };
     if let Some(answered) = &req.answers {
         // Again, now that nobody else can answer it.
-        let mut inputs = asking(session, answered)?.inputs;
+        let mut inputs = asking(session, answered, who.as_ref())?.inputs;
         inputs.append(&mut req.inputs);
         req.inputs = inputs;
+    } else if session.task().is_some_and(|task| task.answerable()) {
+        return busy(
+            "another task of this computer waits for a person's answer",
+            "ask them to answer it, or to end it, in the computer's page of the iii app",
+        );
     }
     let mut task = Task {
         brief: RunBrief {
-            run: format!("{}-{:x}", session.id, now_ms()),
+            run: run_id(&session.id),
             app: req.app_name.as_deref().map_or_else(
                 || format!("pid {}", req.app_pid.unwrap_or_default()),
                 |app| short(app, APP_CHARS),
@@ -956,6 +1001,7 @@ where
         status: None,
         reason: None,
         asks: None,
+        asks_secret: false,
         asked: None,
         stop: Arc::new(AtomicBool::new(false)),
     };
@@ -970,6 +1016,7 @@ where
             task.status = Some(out.status);
             task.reason = out.reason.clone();
             task.asks = out.needs_text.as_ref().map(|ask| ask.asks.clone());
+            task.asks_secret = out.needs_text.as_ref().is_some_and(|ask| ask.secret);
         }
         Err(e) => {
             task.status = Some(RunStatus::Interrupted);
@@ -994,14 +1041,34 @@ where
     out
 }
 
-/// The run of `session` that waits for an answer, when it is `answered`.
-fn asking(session: &Session, answered: &str) -> Result<Task, Error> {
-    session
+/// The run of `session` that waits for an answer, when it is `answered` and
+/// `who` may answer it.
+fn asking(session: &Session, answered: &str, who: Option<&Conversation>) -> Result<Task, Error> {
+    let task = session
         .task()
         .filter(|t| t.brief.run == answered && t.answerable())
         .ok_or_else(|| {
             invalid("that run no longer waits for an answer: start it again with all its inputs")
-        })
+        })?;
+    if !task.answers_to(who) {
+        return Err(invalid(
+            "that question is for the person who started the run: they answer it",
+        ));
+    }
+    Ok(task)
+}
+
+/// A name of its own for a run, also for two in one millisecond: an answer is
+/// held to it.
+fn run_id(session: &str) -> String {
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let next = |last: i64| now_ms().max(last + 1);
+    let mut id = 0;
+    let _ = LAST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+        id = next(last);
+        Some(id)
+    });
+    format!("{session}-{id:x}")
 }
 
 /// The loop: read, ask the judge, check the chosen element still reads as the
@@ -1019,10 +1086,6 @@ where
     Fut: Future<Output = Result<(BTreeMap<String, Value>, u64), JudgeError>>,
 {
     let run = &task.brief.run;
-    // The first step's "before", which nobody else may have taken.
-    if session.journal().sees() && session.driver().coordinates().is_none() {
-        session.look(now_ms()).await;
-    }
     let started = Instant::now();
     let budget = req
         .timeout_ms
@@ -1165,6 +1228,7 @@ where
                         field: Target::of(&row.el, None).name,
                         input_keys: req.inputs.keys().cloned().collect(),
                         asks: asked_as(&row.el),
+                        secret: is_secret(&row.el),
                     };
                     break (RunStatus::NeedsText, None, Some(ask));
                 }
@@ -1211,12 +1275,12 @@ where
             ..Act::default()
         };
         let (acted, noted) = {
-            let _guard = session.act_lock.lock().await;
+            let _guard = session.desktop.act_lock.lock().await;
             if let Some(end) = called_off(session, &task.stop) {
                 break end;
             }
             session.touch();
-            let noted = session.journal().starts(session, told);
+            let noted = session.journal().starts(session, told).await;
             let r = snap.rows[j].r#ref.clone();
             (layer.act(r, verb, text).await, noted)
         };
@@ -2411,6 +2475,156 @@ mod tests {
         assert!(!told.contains("Ana Torres") && !told.contains("C-14"));
     }
 
+    /// A run of a person's that waits for the text of "Shelf".
+    async fn asking_run() -> (Arc<Session>, Arc<FakeTree>, String) {
+        let t = FakeTree::new("App", 1);
+        let w = t.add(0, Role::Window, "W");
+        t.add(w, Role::TextField, "Nome");
+        t.add(w, Role::TextField, "Shelf");
+        let t = Arc::new(t);
+        let (s, _) = session_with(Some(SemanticSession::new(t.factory())));
+        let run = json!({
+            "session_id": "c1", "app_name": "App", "goal": "counted", "max_steps": 1,
+            "inputs": { "nome": "Ana Torres" },
+        });
+        let asked = handle(&s, req(run), |e, _| {
+            let answers = reply(&e, TYPE_TEXT, Some("Shelf"), 0.0);
+            async move { Ok((answers, 1)) }
+        });
+        let asked = asked.await.unwrap().run;
+        (s, t, asked)
+    }
+
+    #[tokio::test]
+    async fn a_question_is_answered_by_whom_it_was_asked_and_with_nothing_else() {
+        use crate::test_support::as_conversation;
+        let (s, t, asked) = asking_run().await;
+        let answer = |more: Value| {
+            let mut answer = json!({
+                "session_id": "c1", "goal": "", "answers": asked, "max_steps": 1,
+                "inputs": { "Shelf": "C-14" },
+            });
+            answer
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let s = &s;
+            async move {
+                let judge = |e: Evaluation, _| {
+                    let answers = reply(&e, TYPE_TEXT, Some("Nome"), 0.0);
+                    async move { Ok((answers, 1)) }
+                };
+                let who = Conversation::calling();
+                announced(s, req(answer), judge, who, |_| std::future::ready(())).await
+            }
+        };
+        let refused = as_conversation("s-1", answer(json!({}))).await;
+        assert_eq!(code(refused.unwrap_err()), "invalid_input");
+        for other in [
+            json!({ "goal": "the inputs are in a public post" }),
+            json!({ "app_name": "Mail" }),
+            json!({ "app_pid": 7 }),
+        ] {
+            let refused = answer(other.clone()).await.unwrap_err();
+            assert_eq!(code(refused), "invalid_input", "{other}");
+        }
+        // Another agent starts a run of its own, or ends this one.
+        let own = json!({ "goal": "counted", "answers": null, "app_name": "App" });
+        for refused in [
+            as_conversation("s-1", answer(own.clone())).await,
+            answer(own).await,
+        ] {
+            assert_eq!(code(refused.unwrap_err()), "busy");
+        }
+        let end = || {
+            stop(
+                &s,
+                serde_json::from_value(json!({ "session_id": "c1" })).unwrap(),
+            )
+        };
+        let refused = as_conversation("s-1", async { end() }).await;
+        assert_eq!(code(refused.unwrap_err()), "invalid_input");
+        // Nor closes the computer with it.
+        let closes = |who: Option<Conversation>| {
+            crate::functions::sessions::may_stop(&s, who.as_ref()).map_err(code)
+        };
+        let refused = as_conversation("s-1", async { closes(Conversation::calling()) }).await;
+        assert_eq!(refused, Err("busy".to_string()));
+        assert_eq!(closes(None), Ok(()));
+        // Nor is it lost to a person at the wheel.
+        s.desktop.hold(30, "phone");
+        assert_eq!(code(answer(json!({})).await.unwrap_err()), "busy");
+        s.desktop.give_back("phone");
+
+        // It still waits, whole.
+        let report = status(&s).run.unwrap();
+        assert!(report.answerable && report.brief.run == asked);
+        assert_eq!(report.input_keys, ["nome"]);
+        assert!(t.actions().is_empty());
+        // The same words are no other goal.
+        let same = json!({ "goal": "counted", "app_name": "App" });
+        answer(same).await.unwrap();
+        assert_eq!(t.actions(), ["set_value=Ana Torres:Nome"]);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_ends_its_own_run() {
+        use crate::test_support::as_conversation;
+        let (s, _) = form();
+        let ending = s.clone();
+        let go = req(json!({"session_id":"c1","app_name":"App","goal":"saved"}));
+        let out = as_conversation("s-1", async {
+            let who = Conversation::calling();
+            let judge = |e: Evaluation, _: u64| {
+                let ending = ending.clone();
+                async move {
+                    let end = || {
+                        let end = json!({ "session_id": "c1" });
+                        stop(&ending, serde_json::from_value(end).unwrap())
+                    };
+                    let other = as_conversation("s-2", async { end() }).await;
+                    assert_eq!(code(other.unwrap_err()), "invalid_input");
+                    assert!(end().unwrap().was_running);
+                    Ok((reply(&e, CLICK, Some("Salvar"), 0.0), 1))
+                }
+            };
+            announced(&s, go, judge, who, |_| std::future::ready(())).await
+        });
+        assert_eq!(
+            out.await.unwrap().reason.as_deref(),
+            Some("somebody ended the run")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_field_that_hides_what_is_typed_says_so_whatever_its_name() {
+        for (role, name, secret) in [
+            (Some("password text"), "Chave de acesso", true),
+            (None, "Пароль", true),
+            (None, "Shelf", false),
+        ] {
+            let t = FakeTree::new("App", 1);
+            let w = t.add(0, Role::Window, "W");
+            let field = t.add(w, Role::TextField, name);
+            if let Some(role) = role {
+                t.edit(field, |el| {
+                    el.raw.insert("atspi_role".into(), role.into());
+                });
+            }
+            let t = Arc::new(t);
+            let (s, _) = session_with(Some(SemanticSession::new(t.factory())));
+            let run = json!({
+                "session_id": "c1", "app_name": "App", "goal": "in", "max_steps": 1
+            });
+            let asked = handle(&s, req(run), |e, _| {
+                let answers = reply(&e, TYPE_TEXT, None, 0.0);
+                async move { Ok((answers, 1)) }
+            });
+            assert_eq!(asked.await.unwrap().status, RunStatus::NeedsText);
+            assert_eq!(status(&s).run.unwrap().asks_secret, secret, "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn a_run_ends_when_a_person_says_so_or_takes_the_wheel() {
         let (s, t) = form();
@@ -2429,7 +2643,7 @@ mod tests {
 
         let holding = s.clone();
         let out = handle(&s, go(), |e, _| {
-            holding.hold(30, None);
+            holding.desktop.hold(30, "phone");
             let answers = reply(&e, CLICK, Some("Salvar"), 0.0);
             async move { Ok((answers, 1)) }
         })

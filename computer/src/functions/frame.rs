@@ -67,8 +67,9 @@ pub struct FrameOutput {
     pub width: u32,
     pub height: u32,
     pub frame_seq: u64,
-    /// Session incarnation in this worker process; `frame_seq` restarts when
-    /// it changes. Order frames by `(epoch, frame_seq)`.
+    /// Session incarnation in this worker process: `frame_seq` goes on from
+    /// it, so a number is never used twice. Order frames by
+    /// `(epoch, frame_seq)`.
     pub epoch: i64,
     pub timestamp: i64,
     /// False when no screencast is running (call screencast::start first).
@@ -102,8 +103,8 @@ pub fn read_latest(session: &Session, since_frame: Option<u64>) -> FrameOutput {
         None => FrameOutput {
             frame: None,
             mime: "image/png".to_string(),
-            width: session.screen.width,
-            height: session.screen.height,
+            width: session.screen().width,
+            height: session.screen().height,
             frame_seq: 0,
             epoch: session.epoch,
             timestamp: 0,

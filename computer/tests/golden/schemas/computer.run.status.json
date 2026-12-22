@@ -67,6 +67,10 @@
               "null"
             ]
           },
+          "asks_secret": {
+            "description": "That field hides what is typed in it, as its app says or by its name.",
+            "type": "boolean"
+          },
           "conversation": {
             "anyOf": [
               {
@@ -128,6 +132,7 @@
         "required": [
           "answerable",
           "app",
+          "asks_secret",
           "goal",
           "input_keys",
           "run",
