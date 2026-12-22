@@ -194,24 +194,47 @@ export function groupsFor(preview: Preview, action: string, byId: ReadonlyMap<st
   return groups.filter((g) => g.n > 0)
 }
 
-/** What is still there after a stop, each by name and with why: what didn't stop, first, then what the preview had said would stay. */
-export function stillGroup(preview: Preview, command: Pick<Command, 'status' | 'results' | 'action'>, action: string, byId: ReadonlyMap<string, ActivitySummary>, projectName: (id: string | null) => string | null): Group | null {
+/** All that an action ends, told to or along with something else: the one number of the button, the list and the result. */
+export const endsOf = (preview: Pick<Preview, 'will_apply' | 'stops_with'>): PreviewItem[] => [...preview.will_apply, ...(preview.stops_with ?? [])]
+
+type Ran = Pick<Command, 'status' | 'results' | 'action'>
+
+/** What a command left as it was: what it was told to and didn't, with why, and what goes with that. */
+function didntOf(preview: Preview, command: Ran, action: string): { item: PreviewItem; why: string | null }[] {
   const planned = new Map([...preview.will_apply, ...preview.skipped].map((i) => [i.activity_id, i]))
   const failed = failedResults(command, action)
   // Refused whole: nothing was told to stop, so all of it is still there.
   const all = failed.length === 0 && (command.status === 'failed' || command.status === 'refused')
-  const why = new Map(all ? preview.will_apply.map((i) => [i.activity_id, null]) : failed.map((f) => [f.activity_id, f.reason]))
-  const names = new Map(failed.map((f) => [f.activity_id, f.name]))
-  const didnt: Preview = {
+  const told = all ? preview.will_apply.map((item) => ({ item, why: null })) : failed.map((f) => ({ item: planned.get(f.activity_id) ?? { activity_id: f.activity_id, name: f.name ?? '' }, why: f.reason }))
+  const ids = new Set(told.map((t) => t.item.activity_id))
+  // The step of a workflow that didn't stop goes on with it.
+  return [...told, ...(preview.stops_with ?? []).filter((i) => i.with != null && ids.has(i.with)).map((item) => ({ item, why: null }))]
+}
+
+/** What is still there after a stop, each by name and with why: what didn't stop, first, then what the preview had said would stay. */
+export function stillGroup(preview: Preview, command: Ran, action: string, byId: ReadonlyMap<string, ActivitySummary>, projectName: (id: string | null) => string | null): Group | null {
+  const didnt = new Map(didntOf(preview, command, action).map((d) => [d.item.activity_id, d]))
+  const left: Preview = {
     ...preview,
-    will_apply: [...why.keys()].map((id) => planned.get(id) ?? { activity_id: id, name: names.get(id) ?? '' }),
-    // The step of a workflow that didn't stop goes on with it.
-    stops_with: (preview.stops_with ?? []).filter((i) => i.with != null && why.has(i.with)),
+    will_apply: [...didnt.values()].filter((d) => d.item.with == null).map((d) => d.item),
+    stops_with: [...didnt.values()].filter((d) => d.item.with != null).map((d) => d.item),
     impacted: [],
-    skipped: preview.skipped.filter((i) => !why.has(i.activity_id)),
+    skipped: preview.skipped.filter((i) => !didnt.has(i.activity_id)),
   }
-  const items = groupsFor(didnt, action, byId, projectName).flatMap((g) => g.items.map((i) => (why.has(i.id) ? { ...i, failed: true, note: null, port: null, under: why.get(i.id) ? { text: why.get(i.id) as string, who: [], more: 0 } : null } : i)))
+  const items = groupsFor(left, action, byId, projectName).flatMap((g) =>
+    g.items.map((i) => {
+      const d = didnt.get(i.id)
+      return d ? { ...i, failed: true, note: null, port: null, under: d.why ? { text: d.why, who: [], more: 0 } : i.under } : i
+    }),
+  )
   return items.length > 0 ? { key: 'still', effect: 'keep', n: items.length, word: 'still running', port: null, items } : null
+}
+
+/** "Stopped 1 · 2 didn't stop": the two make the number the button had. */
+export function partWords(action: string, preview: Preview, command: Ran): string {
+  const didnt = didntOf(preview, command, action).length || endsOf(preview).length
+  const did = Math.max(0, endsOf(preview).length - didnt)
+  return `${did > 0 ? `${PAST[action] ?? 'Done'} ${did} · ` : ''}${didnt} didn't ${action}`
 }
 
 /** The Stop of a saved schedule deletes it (the machine says `deleted`; an older one does not). */
@@ -257,14 +280,15 @@ const PAST: Record<string, string> = { stop: 'Stopped', close: 'Closed', pause: 
 
 /** "Stopped 4", or the name of the one thing; and who lost what. */
 export function doneWords(action: string, preview: Preview, byId: ReadonlyMap<string, ActivitySummary>): { headline: string; detail: string | null } {
-  const one = preview.will_apply.length === 1 ? preview.will_apply[0] : null
+  const ended = endsOf(preview)
+  const one = ended.length === 1 ? ended[0] : null
   const known = one && byId.get(one.activity_id)
   const lost = preview.impacted[0]
   const loser = lost && byId.get(lost.activity_id)
   const port = lost ? portLost(lost.activity_id, preview, byId) : null
   const more = preview.impacted.length - 1
   return {
-    headline: `${PAST[action] ?? 'Done'} ${one ? (known ? nameIn(known, byId) : one.name) : preview.will_apply.length}`,
+    headline: `${PAST[action] ?? 'Done'} ${one ? (known ? nameIn(known, byId) : one.name) : ended.length}`,
     detail: lost ? `${loser ? nameIn(loser, byId) : lost.name}${more > 0 ? ` and ${more} more` : ''} lost ${port != null ? `:${port}` : 'what it used'}` : null,
   }
 }

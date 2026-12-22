@@ -40,7 +40,7 @@ import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
-import { lineTitle, someOf, stopsWork } from './confirm'
+import { endsOf, lineTitle, someOf, stopsWork } from './confirm'
 import { HELD, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
@@ -246,7 +246,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   }
 
   if (asked) {
-    const n = asked.will_apply.length + (asked.stops_with?.length ?? 0)
+    const n = endsOf(asked).length
     const stay = [...asked.kept_shared, ...leftOf(asked)].map((i) => i.name || i.label || 'something')
     return (
       <div className="cp-co-nrow" role="group" aria-label={lineTitle(asked.action, who)}>

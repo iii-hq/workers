@@ -187,7 +187,7 @@ interface CommandJson {
   action?: string | null
   status?: string | null
   target?: { activity_id?: string; project_id?: string; root_id?: string } | null
-  preview?: { counts?: { will_apply?: number; kept_shared?: number; skipped?: number } } | null
+  preview?: { counts?: { will_apply?: number; stops_with?: number; kept_shared?: number; skipped?: number } } | null
   created_at?: number | null
 }
 
@@ -202,7 +202,7 @@ export function commandOf(c: CommandJson): TimelineCommand | null {
     status: c.status ?? 'working',
     activity_id: c.target?.activity_id ?? c.target?.root_id ?? null,
     project_id: c.target?.project_id ?? null,
-    counts: counts ? { stopped: counts.will_apply ?? 0, kept: counts.kept_shared ?? 0, skipped: counts.skipped ?? 0 } : null,
+    counts: counts ? { stopped: (counts.will_apply ?? 0) + (counts.stops_with ?? 0), kept: counts.kept_shared ?? 0, skipped: counts.skipped ?? 0 } : null,
   }
 }
 

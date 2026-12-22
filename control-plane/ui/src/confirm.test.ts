@@ -176,7 +176,7 @@ describe('what is still running after a stop (D-97)', () => {
     expect(still({ status: 'partial', results })).toEqual(['3 still running', "! shop-api: its worker isn't connected", 'Dev server: used by Integration tests', "Sync the images: can't be stopped from here"])
   })
   it('counts the step of a workflow that did not stop', () => {
-    expect(still({ status: 'partial', results: [{ activity_id: 'wf', status: 'failed', reason: 'call_failed', message: 'timeout: 30000ms' }] })?.slice(1, 3)).toEqual(["! Build the shop site: its worker didn't answer", 'build: with Build the shop site'])
+    expect(still({ status: 'partial', results: [{ activity_id: 'wf', status: 'failed', reason: 'call_failed', message: 'timeout: 30000ms' }] })?.slice(1, 3)).toEqual(["! Build the shop site: its worker didn't answer", '! build: with Build the shop site'])
   })
   it('names all of it when the whole command was refused, and nothing when it all stopped', () => {
     expect(still({ status: 'refused', results: null })?.slice(0, 3)).toEqual(['5 still running', '! Build the shop site', '! shop-api'])

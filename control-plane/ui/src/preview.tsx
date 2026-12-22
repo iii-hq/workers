@@ -24,7 +24,7 @@ import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { executePreview, isStale, requestPreview } from './api'
-import { doneWords, extentOf, type Found, type Group, groupsFor, stillGroup, stopsWork, underWords } from './confirm'
+import { doneWords, endsOf, extentOf, type Found, type Group, groupsFor, partWords, stillGroup, stopsWork, underWords } from './confirm'
 import { GroupList } from './group-list'
 import { Button } from './held'
 import { ACTION_ICON } from './kinds'
@@ -147,7 +147,7 @@ export function PreviewPanel({
   const note = bulkNote(request.target)
   const finished = state.phase === 'done'
   const busy = state.phase === 'running'
-  const n = preview?.will_apply.length ?? found.stop.length + found.checking.length
+  const n = preview ? endsOf(preview).length : found.stop.length + found.checking.length
 
   const toggleShared = async (next: boolean) => {
     if (!next) return controls.setIncludeShared(false)
@@ -220,13 +220,11 @@ export function PreviewPanel({
       )
     if (state.outcome === 'working') return <StatusPanel variant="info" role="status" headline="Still working" detail="The result appears in History when it settles." />
     const failed = failedResults(state.command, request.action)
-    const didnt = failed.length || state.preview.will_apply.length
-    const did = Math.max(0, state.preview.will_apply.length - didnt)
     return (
       <StatusPanel
         variant="warn"
         role="alert"
-        headline={`${did > 0 ? `${doneWords(request.action, { ...state.preview, will_apply: [] }, known).headline.replace(/ 0$/, '')} ${did} · ` : ''}${didnt} didn't ${request.action}`}
+        headline={partWords(request.action, state.preview, state.command)}
         detail={still ? undefined : failed.map((f) => `${nameOf(f)}: ${f.reason}.`).join(' ') || undefined}
         action={history}
       />

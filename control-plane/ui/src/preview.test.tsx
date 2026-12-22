@@ -25,11 +25,18 @@ const preview = {
 } as unknown as Preview
 
 function shown(state: PreviewState) {
+  const { button: _, red: _r, failed: _f, ...out } = drawn(state)
+  return out
+}
+
+/** `red`: how many are listed as ending. `failed`: how many of the list didn't. */
+function drawn(state: PreviewState) {
   const box = document.createElement('div')
   const root = createRoot(box)
   const none = () => undefined
   act(() => root.render(<PreviewPanel request={{ action: 'stop', target: { activity_id: 'wf' }, title: 'Build the shop site' }} controls={{ state, includeShared: false, setIncludeShared: none, confirm: none, again: none }} found={{ stop: [], checking: [] }} known={new Map()} projects={[]} onClose={none} onOpenHistory={none} onOpenPolicies={none} onOpenAttention={none} />))
-  const out = { said: box.querySelector('#said')?.textContent ?? null, rows: [...box.querySelectorAll('li')].map((li) => li.textContent?.replace(/\s+/g, ' ')), groups: [...box.querySelectorAll('section')].map((s) => s.getAttribute('aria-label')) }
+  const numbers = [...box.querySelectorAll('section.is-stop .cp-grp-n b')].map((b) => Number(b.textContent))
+  const out = { button: [...box.querySelectorAll('footer button')].at(-1)?.textContent ?? null, red: numbers.reduce((a, b) => a + b, 0), failed: box.querySelectorAll('li.is-failed').length, said: box.querySelector('#said')?.textContent ?? null, rows: [...box.querySelectorAll('li')].map((li) => li.textContent?.replace(/\s+/g, ' ')), groups: [...box.querySelectorAll('section')].map((s) => s.getAttribute('aria-label')) }
   act(() => root.unmount())
   return out
 }
@@ -45,10 +52,31 @@ it('the preview lists each group, and under a name who it is about (D-98)', () =
 it('after a stop, what is still running is there by name, with why (D-97)', () => {
   const done = (status: string, results: object[]) => shown({ phase: 'done', preview, outcome: status === 'completed' ? 'completed' : 'partial', command: { command_id: 'c', status, results } as never })
   expect(done('partial', [{ activity_id: 'web', name: 'shop-api', status: 'refused', reason: 'provider_unavailable' }, { activity_id: 'wf', status: 'completed' }])).toEqual({
-    said: "Stopped 1 · 1 didn't stop",
+    said: "Stopped 2 · 1 didn't stop",
     groups: ['2 still running'],
     rows: ["shop-apiits worker isn't connected", 'Dev serverused by Integration tests'],
   })
   // It said "Nothing else was using it" of a server two others use.
-  expect(done('completed', [])).toEqual({ said: 'Stopped 2', groups: ['1 still running'], rows: ['Dev serverused by Integration tests'] })
+  expect(done('completed', [])).toEqual({ said: 'Stopped 3', groups: ['1 still running'], rows: ['Dev serverused by Integration tests'] })
+})
+
+it('the button, the list and the result say the same number: all that stops', () => {
+  const command = (status: string, results: object[]) => ({ command_id: 'c', status, results }) as never
+  const asked = drawn({ phase: 'ready', preview, changed: null })
+  expect([asked.red, asked.button]).toEqual([3, 'Stop 3'])
+  expect(drawn({ phase: 'running', preview }).button).toBe('Stopping 3…')
+  expect(drawn({ phase: 'done', preview, outcome: 'completed', command: command('completed', []) }).said).toBe('Stopped 3')
+
+  // The workflow didn't stop, so neither did its step: two in the headline, two marked in the list.
+  const part = drawn({ phase: 'done', preview, outcome: 'partial', command: command('partial', [{ activity_id: 'wf', status: 'failed', reason: 'call_failed' }, { activity_id: 'web', status: 'completed' }]) })
+  expect([part.said, part.failed]).toEqual(["Stopped 1 · 2 didn't stop", 2])
+  expect(part.rows.slice(0, 2)).toEqual(["Build the shop siteits worker didn't answer", 'buildwith Build the shop site'])
+  const none = drawn({ phase: 'done', preview, outcome: 'failed', command: command('refused', []) })
+  expect([none.said, none.failed]).toEqual(["3 didn't stop", 3])
+
+  // An older machine says nothing of what goes along: what it is told to stop is all there is to count.
+  const { stops_with: _, ...older } = preview
+  const before = drawn({ phase: 'ready', preview: older, changed: null })
+  expect([before.red, before.button]).toEqual([2, 'Stop 2'])
+  expect(drawn({ phase: 'done', preview: older, outcome: 'completed', command: command('completed', []) }).said).toBe('Stopped 2')
 })
