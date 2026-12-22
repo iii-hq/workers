@@ -598,6 +598,32 @@ async fn ledger_survives_compaction() {
     assert!(step_notice(deps, &session, &turn("t_3"), 1).await.is_some());
 }
 
+/// The look at what was read is a call of the harness's own. For a session
+/// held to its folder it stays in there, as the session's calls do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_files_of_a_held_session_are_looked_at_in_its_folder() {
+    for (held, boundary) in [(true, "workspace"), (false, "configured_roots")] {
+        let fake = Fake::new().await;
+        let deps = &fake.deps;
+        let result = crate::call::normalized_result(json!({ "results": [
+            { "path": RETRY, "success": true, "content": "a\n", "mtime": READ_MTIME_S },
+        ] }));
+        let read = json!({ "paths": ["src/webhooks/retry.ts"] });
+        let id = "coder::read-file";
+        record_result(deps, "s_main", id, &read, &result, "e_1", Some(ROOT)).await;
+        fake.touch(RETRY, READ_MTIME_S);
+        let mut turn = turn("t_2");
+        if held {
+            let scope = json!({ "root": ROOT, "boundary": "workspace" });
+            turn.options.metadata = Some(json!({ "fs_scope": scope }));
+        }
+        step_notice(deps, &deps.session().await, &turn, 0).await;
+        let calls = fake.calls_to(id);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["fs_scope"]["boundary"], boundary);
+    }
+}
+
 /// The writers map keeps the newest 5,000 by `at_ms`; the rest are dropped.
 #[test]
 fn writers_past_the_newest_are_dropped() {

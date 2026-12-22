@@ -58,6 +58,15 @@
   `not_supported` and changes nothing), and the answer says
   `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
   only their project pins.
+- A send may hold its session to its folder with `metadata.fs_scope.boundary: "workspace"`,
+  whatever `filesystem_boundary` is and with or without approval-gate. Its scoped calls
+  (`coder::*`, `shell::fs::*`, an exec's `cwd`) then stay in the folder; a command that an
+  allowed `shell::exec` runs is not a scoped call. The session, its later turns, its sub-agents
+  and its side chats keep the folder and the functions they were opened with: a later
+  message may narrow them, never widen them, and a sub-agent in another harness is refused
+  (`session_held`). A message that names a folder outside it is refused, and so is one that asks
+  for the hold while a turn without it runs. `harness::filesystem::info` answers
+  `session_boundary: true`.
 
 ### Added
 

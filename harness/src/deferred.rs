@@ -396,7 +396,8 @@ pub async fn resolve(
                 &trusted_roots,
                 crate::filesystem_scope::release_boundary(
                     checkpoint.held_arguments.as_ref(),
-                    deps.filesystem_boundary(&function_id).await,
+                    deps.filesystem_boundary(&function_id, Some(&record.options))
+                        .await,
                 ),
             );
             if let Some(cp) = record.calls.get_mut(&req.function_call_id) {

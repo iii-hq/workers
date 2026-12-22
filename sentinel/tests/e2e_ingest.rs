@@ -11,9 +11,15 @@
 //! this test returns BEFORE creating a client or connecting to any engine.
 //! III_E2E_REQUIRE=1 also makes an unavailable engine a hard failure.
 //!
+//! `III_URL` names the engine, and there is no default: an engine in use is
+//! not for tests.
+//!
 //! ```text
-//! III_NAMESPACE=my-project III_E2E_REQUIRE=1 cargo test --test e2e_ingest -- --nocapture
+//! III_URL=ws://127.0.0.1:49500 III_E2E_REQUIRE=1 cargo test --test e2e_ingest
 //! ```
+
+#[path = "support/engine.rs"]
+mod engine;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,13 +30,9 @@ use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, register_wo
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-const DEFAULT_URL: &str = "ws://127.0.0.1:49134";
+const THIS: &str = "a real failure becomes a group";
 /// A capture goes through a coalesced tick, a queue hop and a transaction.
 const DEADLINE: Duration = Duration::from_secs(45);
-
-fn url() -> String {
-    std::env::var("III_URL").unwrap_or_else(|_| DEFAULT_URL.into())
-}
 
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct BoomRequest {
@@ -77,14 +79,15 @@ fn live_e2e_requires_explicit_positive_opt_in() {
 }
 
 async fn connect(name: &str) -> Option<Arc<IIIClient>> {
-    if !live_e2e_opted_in() {
-        eprintln!(
-            "[skip] live E2E not authorized: set III_E2E_REQUIRE=1 or SENTINEL_RUN_LIVE_E2E=1 explicitly"
-        );
-        return None;
-    }
+    let url = match engine::named() {
+        Ok(url) => url,
+        Err(why) => {
+            engine::skip_or_fail(THIS, &why);
+            return None;
+        }
+    };
     let iii = Arc::new(register_worker(
-        &url(),
+        &url,
         InitOptions {
             metadata: Some(WorkerMetadata {
                 runtime: "rust".into(),
@@ -96,20 +99,12 @@ async fn connect(name: &str) -> Option<Arc<IIIClient>> {
             ..InitOptions::default()
         },
     ));
-    for _ in 0..20 {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        if call(&iii, "engine::workers::list", json!({})).await.is_ok() {
-            return Some(iii);
-        }
+    let there = || async { call(&iii, "engine::workers::list", json!({})).await.is_ok() };
+    if engine::answers(there).await {
+        return Some(iii);
     }
     iii.shutdown_async().await;
-    if std::env::var("III_E2E_REQUIRE").as_deref() == Ok("1") {
-        panic!("no engine at {} and III_E2E_REQUIRE is set", url());
-    }
-    eprintln!(
-        "[skip] no iii engine at {} — set III_E2E_REQUIRE=1 to fail instead",
-        url()
-    );
+    engine::skip_or_fail(THIS, &format!("no iii engine at {url}"));
     None
 }
 
@@ -134,15 +129,15 @@ async fn sentinel_is_ingesting(iii: &IIIClient) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_real_failure_becomes_a_group_attributed_to_the_worker_that_owns_it() {
     if !live_e2e_opted_in() {
-        eprintln!("[skip] live E2E disabled before client creation");
+        engine::skip_or_fail(THIS, "set III_URL and III_E2E_REQUIRE=1 to run it");
         return;
     }
     let Some(iii) = connect("sentinel-e2e").await else {
         return;
     };
     if !sentinel_is_ingesting(&iii).await {
-        eprintln!("[skip] the sentinel is not up and ingesting on this engine");
         iii.shutdown_async().await;
+        engine::skip_or_fail(THIS, "no sentinel is up and ingesting on this engine");
         return;
     }
 
