@@ -1,0 +1,63 @@
+namespace state_blood
+
+priv fn call(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
+    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?)?.encode()
+}
+
+/// The error code of a call that must fail.
+priv fn code_of(id: str, data: str) -> str fails { canon.BadJson } {
+    let s = new_store()
+    let input = canon.parse(std.bytes.of_str(data))?
+    try {
+        let _ = handlers.dispatch(mut s, id, input)?
+        "no failure"
+    } catch {
+        handlers.HandlerError { code, .. } => code,
+    }
+}
+
+test "answers the eight functions like the Rust worker" {
+    let s = new_store()
+    assert call(mut s, "state::set", r#"{"scope":"s","key":"k","value":1}"#)? == r#"{"new_value":1,"old_value":null}"#
+    assert call(mut s, "state::set", r#"{"scope":"s","key":"k","data":{"a":1},"extra":0}"#)? == r#"{"new_value":{"a":1},"old_value":1}"#
+    assert call(mut s, "state::get", r#"{"scope":"s","key":"k"}"#)? == r#"{"a":1}"#
+    assert call(mut s, "state::get", r#"{"scope":"s","key":"x"}"#)? == "null"
+    assert call(mut s, "state::update", r#"{"scope":"s","key":"k","ops":[{"type":"increment","path":"a","by":2}]}"#)? == r#"{"new_value":{"a":3},"old_value":{"a":1}}"#
+    assert call(mut s, "state::update", r#"{"scope":"s","key":"k","ops":[{"type":"append","path":"a","value":"x"}]}"#)? == r#"{"errors":[{"code":"append.type_mismatch","doc_url":"https://workers.iii.dev/workers/iii-state#error-codes","message":"Cannot append at path 'a': target is number, expected array, string, null, or missing field.","op_index":0}],"new_value":{"a":3},"old_value":{"a":3}}"#
+    assert call(mut s, "state::compare-and-set", r#"{"scope":"s","key":"k","value":9}"#)? == r#"{"current":{"a":3},"swapped":false}"#
+    assert call(mut s, "state::compare-and-set", r#"{"scope":"s","key":"k","expected":{"a":3},"value":9}"#)? == r#"{"swapped":true}"#
+    assert call(mut s, "state::list", r#"{"scope":"nope"}"#)? == "[]"
+    assert call(mut s, "state::list", r#"{"scope":"s"}"#)? == "[9]"
+    assert call(mut s, "state::list_keys", r#"{"scope":"s"}"#)? == r#"{"keys":["k"]}"#
+    assert call(mut s, "state::list_groups", "{}")? == r#"{"groups":["s"]}"#
+    assert call(mut s, "state::delete", r#"{"scope":"s","key":"k"}"#)? == "9"
+    assert call(mut s, "state::delete", r#"{"scope":"s","key":"k"}"#)? == "null"
+}
+
+test "refuses bad input" {
+    for data in [
+        r#"{"key":"k","value":1}"#,
+        r#"{"scope":"s","key":1,"value":1}"#,
+        r#"{"scope":"s","key":"k"}"#,
+        r#"{"scope":"s","key":"k","value":1,"data":1}"#,
+        "null",
+        "[]",
+    ] {
+        assert code_of("state::set", data)? == "invocation_failed"
+    }
+    assert code_of("state::update", r#"{"scope":"s","key":"k"}"#)? == "invocation_failed"
+    assert code_of("state::update", r#"{"scope":"s","key":"k","ops":[{"type":"increment","path":"a","by":1.5}]}"#)? == "invocation_failed"
+    assert code_of("state::compare-and-set", r#"{"scope":"s","key":"k","expected":1}"#)? == "invocation_failed"
+    assert code_of("state::list_groups", "null")? == "invocation_failed"
+    assert code_of("state::nope", "{}")? == "function_not_found"
+}
+
+test "describes every function it serves" {
+    let all = handlers.functions()
+    assert all.len() == 8
+    for f in all {
+        assert canon.parse(std.bytes.of_str(f.request_format))?.is_object()
+        assert f.description.len() > 0
+        assert code_of(f.id, "null")? == "invocation_failed"
+    }
+}
