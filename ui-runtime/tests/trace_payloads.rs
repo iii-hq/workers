@@ -243,6 +243,20 @@ fn holds(bytes: &[u8], what: &str) -> bool {
     })
 }
 
+/// The spans that ended, in a frame of telemetry. One is also sent as it starts, with nothing in it yet.
+fn ended(frame: &[u8]) -> Vec<String> {
+    let json = frame.iter().position(|byte| *byte == b'{').unwrap_or(0);
+    let sent: Value = serde_json::from_slice(&frame[json..]).unwrap_or_default();
+    let each = |of: &Value, key: &str| of[key].as_array().cloned().unwrap_or_default();
+    each(&sent, "resourceSpans")
+        .iter()
+        .flat_map(|resource| each(resource, "scopeSpans"))
+        .flat_map(|scope| each(&scope, "spans"))
+        .filter(|span| span["endTimeUnixNano"] != "0")
+        .filter_map(|span| Some(span["name"].as_str()?.to_string()))
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_typed_or_shown_goes_to_the_traces() {
     let engine = Engine::start().await;
@@ -326,7 +340,20 @@ async fn nothing_typed_or_shown_goes_to_the_traces() {
     }
     engine.event(THROWN).await;
 
-    // Its spans leave in batches, the last one as it stops.
+    // The events are as many as the VM sent; the calls, as many as were made here.
+    for (function_id, calls) in functions.into_iter().zip([1..=1, 15..=15, 1..=usize::MAX]) {
+        let span = format!("execute {function_id}");
+        engine
+            .until(&format!("the end of each {span}"), |engine| {
+                let wire = engine.wire.lock().unwrap();
+                let frames = wire.iter().filter(|(path, _)| path == "/otel");
+                let ended = frames.flat_map(|(_, frame)| ended(frame));
+                let ended = ended.filter(|name| *name == span).count();
+                calls.contains(&ended).then_some(())
+            })
+            .await;
+    }
+
     let stopped = Command::new("kill")
         .args(["-TERM", &worker.0.id().to_string()])
         .status()
@@ -343,13 +370,6 @@ async fn nothing_typed_or_shown_goes_to_the_traces() {
     std::fs::remove_file(&log).unwrap();
     assert!(holds(&logged, "ui-runtime ready"), "the log was not kept");
     assert!(holds(&logged, "vm failed"), "the VM never failed");
-    for function_id in functions {
-        let span = format!("execute {function_id}");
-        assert!(
-            traces.iter().any(|(_, bytes)| holds(bytes, &span)),
-            "the trace of {function_id} never arrived: nothing was checked"
-        );
-    }
     let marks = [
         ("what the person typed", TYPED),
         ("a value in a wrong field", MISPLACED),

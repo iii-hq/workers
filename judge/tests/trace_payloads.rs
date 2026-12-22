@@ -175,6 +175,20 @@ fn holds(bytes: &[u8], what: &str) -> bool {
     bytes.windows(what.len()).any(|w| w == what.as_bytes())
 }
 
+/// The spans that ended, in a frame of telemetry. One is also sent as it starts, with nothing in it yet.
+fn ended(frame: &[u8]) -> Vec<String> {
+    let json = frame.iter().position(|byte| *byte == b'{').unwrap_or(0);
+    let sent: Value = serde_json::from_slice(&frame[json..]).unwrap_or_default();
+    let each = |of: &Value, key: &str| of[key].as_array().cloned().unwrap_or_default();
+    each(&sent, "resourceSpans")
+        .iter()
+        .flat_map(|resource| each(resource, "scopeSpans"))
+        .flat_map(|scope| each(&scope, "spans"))
+        .filter(|span| span["endTimeUnixNano"] != "0")
+        .filter_map(|span| Some(span["name"].as_str()?.to_string()))
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_judged_goes_to_the_traces() {
     let engine = Engine::start().await;
@@ -230,7 +244,16 @@ async fn nothing_judged_goes_to_the_traces() {
         assert!(!error.contains(SAID), "{error}");
     }
 
-    // Its spans leave in batches, the last one as it stops.
+    for (function_id, calls) in [("judge::evaluate", 1), (hook, 3), (resolve, 2)] {
+        let span = format!("execute {function_id}");
+        engine
+            .until(&format!("the end of each {span}"), |seen| {
+                let ended = seen.traces.iter().flat_map(|frame| ended(frame));
+                (ended.filter(|name| *name == span).count() == calls).then_some(())
+            })
+            .await;
+    }
+
     let stopped = Command::new("kill")
         .args(["-TERM", &worker.0.id().to_string()])
         .status()
@@ -244,13 +267,6 @@ async fn nothing_judged_goes_to_the_traces() {
     let traces = std::mem::take(&mut engine.seen.lock().unwrap().traces);
     let logged = std::fs::read(&log).unwrap();
     assert!(holds(&logged, "judge hub ready"), "the log was not kept");
-    for function_id in ["judge::evaluate", hook] {
-        let span = format!("execute {function_id}");
-        assert!(
-            traces.iter().any(|bytes| holds(bytes, &span)),
-            "the trace of {function_id} never arrived: nothing was checked"
-        );
-    }
     for mark in [STATE, SAID] {
         assert!(!holds(&logged, mark), "{mark} went to the log");
         let kept = traces.iter().any(|bytes| holds(bytes, mark));
