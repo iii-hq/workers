@@ -104,8 +104,13 @@ async fn main() -> Result<()> {
     // Injectable console UI — after the github::* functions so the console can
     // attribute the assets.
     github::ui::register(&iii);
+    // The native UI of the iii app; the handle lives as long as the worker.
+    let _native_ui = github::native_ui::register(&iii);
 
-    tracing::info!("github worker ready: 32 typed functions + github::exec + github::api");
+    tracing::info!(
+        functions = github::functions::catalog().len(),
+        "github worker ready"
+    );
 
     wait_for_shutdown_signal().await?;
     tracing::info!("github worker shutting down");

@@ -1,0 +1,514 @@
+/**
+ * What waits for the person, by repository (G11 A): one that fails on top,
+ * how many wait and the way through them, then each repository with its own.
+ */
+
+import {
+  type Accessor,
+  Avatar,
+  Button,
+  Card,
+  Column,
+  createEffect,
+  createList,
+  createMemo,
+  createSignal,
+  Divider,
+  type DotTone,
+  EmptyState,
+  For,
+  type Hue,
+  Icon,
+  IconButton,
+  iii,
+  List,
+  ListRow,
+  Page,
+  Row,
+  Sheet,
+  Show,
+  Spinner,
+  Switch,
+  Text,
+  TextField,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import { cardMenu, menu, open, openRepo, runAgain } from '../actions'
+import { type Card as GitHubCard, keyOf, type Pending, type Person, type Ref } from '../model/api'
+import { count, kindIcon, nameOf, same, shortRepo, why } from '../model/say'
+import {
+  forgetRerun,
+  itemSlot,
+  keepSettings,
+  type Reading,
+  type Rerun,
+  ready,
+  recentSlot,
+  rerunOf,
+  reruns,
+  settings,
+  usePending,
+  useSlot,
+} from '../store'
+import { dotOf, hueFor, iconFor, KeptBack, LateLine, Waiting } from '../ui'
+import { Peek, quick } from './peek'
+
+interface PlaceRow {
+  key: string
+  /** 0 a repository, 1 something that waits in it. */
+  kind: 0 | 1
+  title: string
+  detail: string
+  /** How many wait. */
+  many: string
+  first: boolean
+  who: string
+  icon: string | null
+  hue: Hue
+  dot: DotTone | null
+  mark: string
+  tone: Tone
+  at: number | null
+}
+
+/** How long it waits: since the question was asked, or since it was opened. */
+const since = (c: GitHubCard): number | null => (c.waits?.reason === 'reply' ? c.waits.at : null) ?? c.created
+
+export const matches = (c: GitHubCard, query: string, me: Person): boolean => {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  const words = `${c.title} ${c.repo}#${c.number} ${nameOf(c.author)} ${c.author.login} ${why(c, me).text}`.toLowerCase()
+  return q.split(/\s+/).every((w) => words.includes(w))
+}
+
+export const itemRow = (c: GitHubCard, me: Person): PlaceRow => {
+  const said = why(c, me)
+  return {
+    key: keyOf(c),
+    kind: 1,
+    title: c.title,
+    detail: said.text,
+    many: '',
+    first: false,
+    who: nameOf(c.author),
+    icon: iconFor(c.author) ?? null,
+    hue: hueFor(c.author),
+    dot: dotOf(said.tone),
+    mark: kindIcon(c.kind),
+    tone: said.tone === 'default' ? 'muted' : said.tone,
+    at: since(c),
+  }
+}
+
+export function ReposPage() {
+  const pending = usePending()
+  const [finding, setFinding] = createSignal(false)
+  const [query, setQuery] = createSignal('')
+  const [choosing, setChoosing] = createSignal(false)
+  const [peeked, setPeeked] = createSignal<string | null>(null)
+  const all = createMemo(() => (pending.value()?.repos ?? []).flatMap((r) => r.items))
+  const peek = () => all().find((c) => keyOf(c) === peeked()) ?? null
+
+  const owners = () => [...new Set((pending.value()?.repos ?? []).map((r) => r.repo.split('/')[0]))]
+  const under = () => {
+    const n = pending.value()?.repos.length
+    if (n === undefined) return undefined
+    return `${owners().length === 1 ? `${owners()[0]} · ` : ''}${count(n, 'repository', 'repositories')}`
+  }
+  const find = () => {
+    setQuery('')
+    setFinding(!finding())
+  }
+  let more: import('@iii-dev/native-ui').NodeRef | undefined
+  const openMenu = () =>
+    menu(more ?? null, 'GitHub', '', [
+      ['Choose repositories', 'folder-git-2', () => setChoosing(true)],
+      [
+        settings().quiet ? 'Show quiet ones too' : 'Hide quiet ones',
+        'list-filter',
+        () => keepSettings({ quiet: !settings().quiet }),
+      ],
+      ['Read GitHub again', 'refresh-cw', () => pending.load(true)],
+    ])
+
+  const rows = createList<PlaceRow>({ key: 'key', kind: 'kind' })
+  createEffect(() => {
+    const p = pending.value()
+    const out: PlaceRow[] = []
+    for (const r of p?.repos ?? []) {
+      const items = r.items.filter((c) => matches(c, query(), p?.viewer as Person))
+      if (!items.length && (settings().quiet || query().trim())) continue
+      out.push({
+        key: r.repo,
+        kind: 0,
+        title: r.repo,
+        detail: `${count(r.prs, 'pull request')} · ${count(r.issues, 'issue')}`,
+        many: items.length ? String(items.length) : '',
+        first: !out.length,
+        who: shortRepo(r.repo),
+        icon: null,
+        hue: 'none',
+        dot: null,
+        mark: 'dot',
+        tone: 'muted',
+        at: null,
+      })
+      for (const c of items) out.push(itemRow(c, p?.viewer as Person))
+    }
+    rows.set(out)
+  })
+  const [pulling, setPulling] = createSignal(false)
+  const refresh = () => {
+    setPulling(true)
+    void pending.load(true).finally(() => setPulling(false))
+  }
+  const card = (row: PlaceRow) => all().find((c) => keyOf(c) === row.key)
+  const press = (row: PlaceRow) => {
+    const c = card(row)
+    if (!c) return
+    if (quick(c)) setPeeked(row.key)
+    else open(c)
+  }
+
+  return (
+    <Page
+      title="GitHub"
+      subtitle={under()}
+      actions={
+        <>
+          <IconButton testTag="find" icon={finding() ? 'x' : 'search'} label={finding() ? 'Stop searching' : 'Search'} onPress={find} />
+          <IconButton testTag="more" ref={more} icon="ellipsis-vertical" label="More" onPress={() => void openMenu()} />
+        </>
+      }
+      top={
+        <Show when={finding()}>
+          <Column padding={[12, 16]}>
+            <TextField
+              testTag="query"
+              leadingIcon="search"
+              placeholder="A title, a number, a person"
+              value={query()}
+              clearable
+              autofocus
+              imeAction="search"
+              autocorrect={false}
+              onChange={setQuery}
+            />
+          </Column>
+        </Show>
+      }
+    >
+      <Show when={ready() && pending.value()} fallback={<Waiting of={pending} />}>
+        {(p: Accessor<Pending>) => (
+          <List
+            testTag="repos"
+            weight={1}
+            source={rows}
+            refreshing={pulling()}
+            onRefresh={refresh}
+            header={
+              <Column>
+                <LateLine of={pending} />
+                <KeptBack problems={p().problems} />
+                <Show when={!query().trim()}>
+                  <Column gap={14} padding={[14, 16]}>
+                    <Failing items={all()} order={p().order} />
+                    <Hero pending={p()} items={all()} />
+                  </Column>
+                </Show>
+              </Column>
+            }
+            templates={[
+              (row) => (
+                <Column>
+                  <Divider />
+                  <ListRow
+                    title={row.title}
+                    subtitle={row.detail}
+                    chevron
+                    padding={[8, 12, 8, 16]}
+                    leading={<Avatar name={row.who} shape="rounded" size={36} />}
+                    trailing={<Text role="heading" text={row.many} />}
+                    onPress={(item: PlaceRow) => openRepo(item.key)}
+                  />
+                </Column>
+              ),
+              (row) => (
+                <ListRow
+                  title={row.title}
+                  subtitle={row.detail}
+                  depth={1}
+                  leading={<Avatar name={row.who} hue={row.hue} icon={row.icon} status={row.dot} size={28} />}
+                  trailing={
+                    <>
+                      <Icon name={row.mark} size={14} tone={row.tone} />
+                      <Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />
+                    </>
+                  }
+                  onPress={press}
+                  onLongPress={(item: PlaceRow) => {
+                    const c = card(item)
+                    if (c) void cardMenu(c)
+                  }}
+                />
+              ),
+            ]}
+            footer={
+              <Column padding={[12, 16, 24, 16]} visible={p().leftOut > 0 && !query().trim()}>
+                <Text testTag="left-out" role="small" tone="muted">
+                  {`${count(p().leftOut, 'other')} open on GitHub ${p().leftOut === 1 ? 'is' : 'are'} not here. Open the repository to see all of it.`}
+                </Text>
+              </Column>
+            }
+            empty={
+              <EmptyState
+                testTag="empty"
+                icon="inbox"
+                title={query().trim() ? 'Nothing with that' : 'No repository here'}
+                description={
+                  query().trim()
+                    ? 'It looks in titles, numbers and people.'
+                    : settings().quiet
+                      ? 'The quiet ones are hidden: the menu brings them back.'
+                      : 'Choose some in the menu.'
+                }
+              />
+            }
+          />
+        )}
+      </Show>
+      <Peek card={peek()} me={pending.value()?.viewer ?? null} onClose={() => setPeeked(null)} />
+      <Choose open={choosing()} shown={(pending.value()?.repos ?? []).map((r) => r.repo)} onClose={() => setChoosing(false)} />
+    </Page>
+  )
+}
+
+/** How many wait, and the way through them one by one. */
+function Hero(props: { pending: Pending; items: GitHubCard[] }) {
+  const n = () => props.items.length
+  const places = () => props.pending.repos.filter((r) => r.items.length).length
+  return (
+    <Row gap={12} align="end">
+      <Column weight={1}>
+        <Text testTag="hero" role="display" maxLines={2}>
+          {n() ? `${n()} ${n() === 1 ? 'waits' : 'wait'} for you` : 'Nothing waits'}
+        </Text>
+        <Text tone="muted" maxLines={1}>
+          {n() ? `in ${count(places(), 'repository', 'repositories')}` : `in ${count(props.pending.repos.length, 'repository', 'repositories')}`}
+        </Text>
+      </Column>
+      <Button testTag="go-through" kind="primary" visible={n() > 0} onPress={() => void iii.nav.push('next')}>
+        Go through them
+      </Button>
+    </Row>
+  )
+}
+
+/** The first of the person's own that a check stops: run it again from here, and see how it ends. */
+function Failing(props: { items: GitHubCard[]; order: readonly Ref[] }) {
+  const broken = createMemo(() => props.items.find((c) => c.waits?.reason === 'checks' && c.pr?.checks.broken.length))
+  // Whether it goes well is only known here while somebody looks.
+  const asked = createMemo<Rerun | undefined>((before) => {
+    const now = reruns()[reruns().length - 1]
+    return now ?? (before && reruns().includes(before) ? before : undefined)
+  })
+  return (
+    <Show
+      when={asked()}
+      keyed
+      fallback={
+        <Show when={broken()}>
+          {(c: Accessor<GitHubCard>) => {
+            const check = () => c().pr?.checks.broken[0]
+            return (
+              <Card testTag="failing" tone="danger" padding={[4, 6, 4, 14]}>
+                <Row gap={12} align="center">
+                  <Icon name="circle-alert" tone="danger" size={18} />
+                  <Text role="strong" maxLines={2} weight={1} padding={[12, 0]} onPress={() => open(c())}>
+                    {`${check()?.name ?? 'A check'} failed on #${c().number}`}
+                  </Text>
+                  <Button
+                    testTag="run-again"
+                    kind="outline"
+                    small
+                    visible={!!check()?.run}
+                    onPress={() => void runAgain(c(), check()?.run as number, check()?.name ?? 'the check')}
+                  >
+                    Run again
+                  </Button>
+                </Row>
+              </Card>
+            )
+          }}
+        </Show>
+      }
+    >
+      {(a) => <Again asked={a} />}
+    </Show>
+  )
+}
+
+/** A check that was asked to run again, until it says how it went. */
+export function Again(props: { asked: Rerun; quiet?: boolean }) {
+  const item = useSlot(() => itemSlot(props.asked))
+  const state = createMemo(() => againState(props.asked, item))
+  const checks = () => item.value()?.card.pr?.checks
+  const say = () =>
+    state() === 'running'
+      ? `${props.asked.name} runs again on #${props.asked.number}`
+      : state() === 'failed'
+        ? `${props.asked.name} failed again on #${props.asked.number}`
+        : `#${props.asked.number} passed its ${count(checks()?.total ?? 0, 'check')}`
+  return (
+    <Card testTag="again" tone={state() === 'failed' ? 'danger' : 'default'} padding={[4, 6, 4, 14]}>
+      <Row gap={12} align="center">
+        <Show
+          when={state() === 'running'}
+          fallback={<Icon name={state() === 'failed' ? 'circle-alert' : 'circle-check'} tone={state() === 'failed' ? 'danger' : 'success'} size={18} />}
+        >
+          <Spinner size={16} />
+        </Show>
+        <Text role="strong" maxLines={2} weight={1} padding={[12, 0]} onPress={() => open(props.asked)}>
+          {say()}
+        </Text>
+        <Show
+          when={state() === 'running'}
+          fallback={
+            <Button
+              testTag="again-open"
+              kind={state() === 'failed' ? 'outline' : 'primary'}
+              small
+              onPress={() => {
+                forgetRerun(props.asked.run)
+                open(props.asked)
+              }}
+            >
+              Open
+            </Button>
+          }
+        >
+          <Timestamp at={props.asked.at} style="elapsed" role="codeSmall" tone="muted" />
+        </Show>
+      </Row>
+    </Card>
+  )
+}
+
+/** How a run asked for stands: what was read before GitHub knew of it says nothing. */
+export function againState(a: Rerun, item: Reading<import('../model/api').Item>): 'running' | 'passed' | 'failed' {
+  const v = item.value()
+  const checks = v?.card.pr?.checks
+  if (!v || !checks || (v.readAt ?? 0) < a.at + 5_000) return 'running'
+  if (checks.running) return 'running'
+  const still = checks.broken.some((b) => b.run === a.run)
+  // GitHub takes some seconds to take a failed check back.
+  if (still) return (v.readAt ?? 0) < a.at + 30_000 ? 'running' : 'failed'
+  return checks.failed + checks.cancelled ? 'failed' : 'passed'
+}
+
+/** Which repositories the first page shows. */
+function Choose(props: { open: boolean; shown: string[]; onClose: () => void }) {
+  return (
+    <Sheet testTag="choose" open={props.open} title="Repositories on this page" onDismiss={props.onClose}>
+      <Show when={props.open}>
+        <Chooser shown={props.shown} onDone={props.onClose} />
+      </Show>
+    </Sheet>
+  )
+}
+
+function Chooser(props: { shown: string[]; onDone: () => void }) {
+  const known = useSlot(recentSlot)
+  const [on, setOn] = createSignal<readonly string[]>(settings().repos ?? props.shown)
+  const [added, setAdded] = createSignal<readonly string[]>([])
+  const [typed, setTyped] = createSignal('')
+  const has = (repo: string) => on().some((r) => same(r, repo))
+  const all = createMemo(() => {
+    const names = [...props.shown, ...added(), ...(settings().repos ?? []), ...(known.value() ?? []).map((k) => k.repo)]
+    return names.filter((n, i) => names.findIndex((m) => same(m, n)) === i)
+  })
+  const shown = () => {
+    const q = typed().trim().toLowerCase()
+    return q ? all().filter((r) => r.toLowerCase().includes(q)) : all().slice(0, 40)
+  }
+  const other = () => {
+    const name = typed().trim()
+    return /^[\w.-]+\/[\w.-]+$/.test(name) && !all().some((r) => same(r, name)) ? name : null
+  }
+  const flip = (repo: string) => setOn(has(repo) ? on().filter((r) => !same(r, repo)) : [...on(), repo])
+  const totals = (repo: string) => {
+    const k = known.value()?.find((x) => same(x.repo, repo))
+    return k ? `${count(k.prs, 'pull request')} · ${count(k.issues, 'issue')}` : null
+  }
+  const done = () => {
+    keepSettings({ repos: on().length ? on().slice(0, 30) : null })
+    props.onDone()
+  }
+  return (
+    <Column gap={12} padding={[0, 0, 16, 0]}>
+      <TextField
+        testTag="repo-name"
+        leadingIcon="search"
+        placeholder="owner/name"
+        value={typed()}
+        clearable
+        autocorrect={false}
+        onChange={setTyped}
+      />
+      <Column>
+        <Show when={other()}>
+          {(name: Accessor<string>) => (
+            <ListRow
+              testTag="add-repo"
+              title={name()}
+              subtitle="Follow this one too"
+              icon="plus"
+              onPress={() => {
+                const repo = name()
+                setTyped('')
+                setOn([...on(), repo])
+                setAdded([repo, ...added()])
+              }}
+            />
+          )}
+        </Show>
+        <For each={shown()}>
+          {(repo) => (
+            <ListRow
+              title={repo}
+              subtitle={totals(repo)}
+              leading={<Avatar name={shortRepo(repo)} shape="rounded" size={36} />}
+              trailing={<Switch testTag={`follow-${repo}`} label={repo} checked={has(repo)} onChange={() => flip(repo)} />}
+            />
+          )}
+        </For>
+        <Show when={!known.value() && !known.error()}>
+          <Spinner padding={12} alignSelf="center" />
+        </Show>
+      </Column>
+      <Text role="small" tone="muted" visible={on().length > 30}>
+        Only the first 30 are followed.
+      </Text>
+      <Row gap={10}>
+        <Button
+          testTag="any-repo"
+          weight={1}
+          kind="outline"
+          visible={settings().repos !== null}
+          onPress={() => {
+            keepSettings({ repos: null })
+            props.onDone()
+          }}
+        >
+          Where I work
+        </Button>
+        <Button testTag="chosen" weight={1} kind="primary" onPress={done}>
+          Done
+        </Button>
+      </Row>
+    </Column>
+  )
+}
+
+export const rerunning = (r: Ref): boolean => !!rerunOf(r)

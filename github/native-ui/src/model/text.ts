@@ -1,0 +1,261 @@
+/**
+ * The Markdown of issues, pull requests and artifacts, which strangers write:
+ * GitHub's HTML in it becomes Markdown, a comment goes away, `<details>`
+ * becomes a fold, and pictures and videos are taken out where a host draws
+ * them. Nothing here is ever run or opened by itself.
+ *
+ * Every pattern is fixed and walks the text once: a text can be 60,000
+ * characters of anything, inside the VM's 250 ms.
+ */
+
+import { type JsonObject, parseUrl } from '@iii-dev/native-ui'
+
+export interface Shot {
+  url: string
+  alt: string
+}
+
+export type Block =
+  | { kind: 'text'; text: string }
+  | { kind: 'fold'; title: string; blocks: Block[] }
+  | { kind: 'compare'; before: Shot; after: Shot; names: [string, string] }
+  | { kind: 'picture'; shot: Shot }
+  | { kind: 'video'; url: string }
+
+/** What the worker may fetch: it checks again. */
+export function isReadable(url: string): boolean {
+  const u = parseUrl(url)
+  // A name or a port in the address is never one of GitHub's.
+  if (!u || u.protocol !== 'https:' || !/^https:\/\/[^/@:]+\//i.test(url)) return false
+  if (u.host !== 'github.com') {
+    return ['raw.githubusercontent.com', 'user-images.githubusercontent.com', 'private-user-images.githubusercontent.com'].includes(u.host)
+  }
+  const parts = u.pathname.split('/').slice(1)
+  if (parts[0] === 'user-attachments') return parts[1] === 'assets' && parts.length === 3 && !!parts[2]
+  return (parts[2] === 'assets' && parts.length === 5) || ((parts[2] === 'raw' || parts[2] === 'blob') && parts.length > 4)
+}
+
+/** The bytes of a picture or a video. No key: what a private repository shows is not kept on the device. */
+export const fileOf = (repo: string, number: number, url: string) => ({
+  fn: 'github::pr::artifact-media',
+  payload: { repo, number, url } as JsonObject,
+})
+
+const attribute = (tag: string, name: string): string => {
+  const at = new RegExp(`[\\s"']${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag)
+  return (at?.[1] ?? at?.[2] ?? at?.[3] ?? '').replace(/&amp;/g, '&')
+}
+
+/** Tags that only dress the text. */
+const DRESS =
+  /<\/?(?:p|div|span|center|sub|sup|ins|section|article|picture|source|font|small|big|u|nobr|dl|dt|dd|figure|figcaption|table|thead|tbody|tr|td|th|summary|details)(?:\s[^<>]*)?\/?>/gi
+const inline = (line: string): string => {
+  if (!line.includes('<')) return line
+  return line
+    .replace(/<img(?:\s[^<>]*)?>/gi, (tag) => {
+      const src = attribute(tag, 'src')
+      return src ? `![${attribute(tag, 'alt').replace(/[[\]\n]/g, ' ')}](${src.replace(/[ ()]/g, encodeURIComponent)})` : ''
+    })
+    .replace(/<br\s*\/?>/gi, line.includes('|') ? ' ' : '  \n')
+    .replace(/<hr\s*\/?>/gi, '\n---\n')
+    .replace(/<\/?(?:b|strong)>/gi, '**')
+    .replace(/<\/?(?:i|em)>/gi, '_')
+    .replace(/<\/?(?:s|del|strike)>/gi, '~~')
+    .replace(/<\/?(?:code|kbd|samp|tt)>/gi, '`')
+    .replace(/<h([1-6])(?:\s[^<>]*)?>/gi, (_, n) => `\n${'#'.repeat(Number(n))} `)
+    .replace(/<\/h[1-6]>/gi, '\n')
+    .replace(/<li(?:\s[^<>]*)?>/gi, '\n- ')
+    .replace(/<\/?(?:ul|ol|li)(?:\s[^<>]*)?>/gi, '')
+    .replace(/<a(?:\s[^<>]*)?>([^<]{0,500})<\/a>/gi, (tag, text) => {
+      const href = attribute(tag, 'href')
+      return /^https?:\/\//.test(href) ? `[${text}](${href.replace(/[ ()]/g, encodeURIComponent)})` : text
+    })
+    .replace(DRESS, '')
+}
+
+/** Applies `change` outside `code`. */
+const outsideCode = (line: string, change: (s: string) => string): string =>
+  line.includes('`')
+    ? line
+        .split(/(`+[^`]*`+)/)
+        .map((part, i) => (i % 2 ? part : change(part)))
+        .join('')
+    : change(line)
+
+const ALERT = /^(\s*>\s*)\[!(note|tip|important|warning|caution)\]\s*$/i
+/** `#482` and `acme/mailer#96` as links of our own; what is a link already stays. */
+const references = (line: string): string =>
+  line.includes('#')
+    ? line.replace(/(\[[^\]]*\]\([^)]*\))|(^|[\s(,;:"“>*_])((?:[\w.-]+\/[\w.-]+)?#\d{1,7})(?![\w-])/g, (all, link, lead, ref) =>
+        link ? all : `${lead}[${ref}](ref:${ref})`,
+      )
+    : line
+
+const PICTURE = /!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?[^)]*\)/
+const PICTURES = new RegExp(PICTURE.source, 'g')
+/** A picture that can't be fetched is a link to it. */
+const faraway = (line: string): string =>
+  line.includes('![') ? line.replace(PICTURES, (all, alt, url) => (isReadable(url) ? all : `[${alt || 'Picture'}](${url})`)) : line
+
+const cells = (row: string): string[] =>
+  row
+    .trim()
+    .replace(/^\||\|$/g, '')
+    .split('|')
+    .map((c) => c.trim())
+const shotOf = (cell: string): Shot | null => {
+  const m = PICTURE.exec(cell)
+  return m && m[0] === cell && isReadable(m[2]) ? { alt: m[1], url: m[2] } : null
+}
+const plain = (s: string): string => s.replace(/[*_`]/g, '').trim()
+
+/** A text as the blocks a page draws, one under the other. */
+export function blocks(markdown: string): Block[] {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const root: Block[] = []
+  const open: { title: string; into: Block[] }[] = [{ title: '', into: root }]
+  let kept: string[] = []
+  let fence = ''
+  const flush = () => {
+    const text = kept.join('\n').trim()
+    kept = []
+    if (text) open[open.length - 1].into.push({ kind: 'text', text })
+  }
+  const put = (block: Block) => {
+    flush()
+    open[open.length - 1].into.push(block)
+  }
+  for (let n = 0; n < lines.length; n++) {
+    let line = lines[n]
+    const trimmed = line.trimStart()
+    if (fence) {
+      kept.push(line)
+      if (trimmed.startsWith(fence)) fence = ''
+      continue
+    }
+    const mark = /^(```+|~~~+)/.exec(trimmed)?.[1]
+    if (mark) {
+      fence = mark
+      kept.push(line)
+      continue
+    }
+    // Comments, over as many lines as they take; one never closed hides the rest, as on GitHub.
+    for (let at = line.indexOf('<!--'); at >= 0; at = line.indexOf('<!--')) {
+      let end = line.indexOf('-->', at + 4)
+      let rest = line
+      while (end < 0 && n + 1 < lines.length) {
+        rest = lines[++n]
+        end = rest.indexOf('-->')
+      }
+      line = line.slice(0, at) + (end < 0 ? '' : rest.slice(end + 3))
+    }
+    const details = /<details(?:\s[^<>]*)?>/i.exec(line)
+    if (details) {
+      if (line.slice(0, details.index).trim()) kept.push(line.slice(0, details.index))
+      // Its title: here, or in the lines right under.
+      let head = line.slice(details.index + details[0].length)
+      for (let more = 0; more < 6 && !/<\/summary>/i.test(head) && n + 1 < lines.length; more++) head += `\n${lines[++n]}`
+      const summary = /<summary(?:\s[^<>]*)?>([\s\S]*?)<\/summary>/i.exec(head)
+      const title = summary ? plain(inline(summary[1]).replace(/\s+/g, ' ')) : ''
+      const rest = summary ? head.slice(summary.index + summary[0].length) : head
+      flush()
+      const into: Block[] = []
+      open[open.length - 1].into.push({ kind: 'fold', title: title || 'Details', blocks: into })
+      open.push({ title, into })
+      lines.splice(n + 1, 0, ...rest.split('\n'))
+      continue
+    }
+    const close = line.search(/<\/details>/i)
+    if (close >= 0) {
+      if (line.slice(0, close).trim()) kept.push(outsideCode(line.slice(0, close), inline))
+      flush()
+      if (open.length > 1) open.pop()
+      const rest = line.slice(close + 10)
+      if (rest.trim()) lines.splice(n + 1, 0, rest)
+      continue
+    }
+    const video = trimmed.trim()
+    const tagged = /^<video(?:\s[^<>]*)?>/i.exec(video)
+    const src = tagged ? attribute(tagged[0], 'src') : video
+    if ((tagged || /^https:\/\/github\.com\/\S*\/assets\/\S+$/.test(video)) && isReadable(src)) {
+      put({ kind: 'video', url: src })
+      continue
+    }
+    line = outsideCode(line, inline).replace(ALERT, (_, quote, word) => `${quote}**${word[0].toUpperCase()}${word.slice(1).toLowerCase()}**\n>`)
+    // Before | After over two pictures.
+    if (line.includes('|') && /^[\s|:-]*--[\s|:-]*$/.test(lines[n + 1] ?? '')) {
+      const names = cells(line).map(plain)
+      const pairs: [Shot, Shot][] = []
+      let at = n + 2
+      for (; at < lines.length && lines[at].includes('|'); at++) {
+        const [a, b, ...more] = cells(outsideCode(lines[at], inline)).map(shotOf)
+        if (!a || !b || more.length) break
+        pairs.push([a, b])
+      }
+      if (names.length === 2 && pairs.length && !(lines[at] ?? '').includes('|')) {
+        for (const [before, after] of pairs) put({ kind: 'compare', before, after, names: [names[0] || 'Before', names[1] || 'After'] })
+        n = at - 1
+        continue
+      }
+    }
+    // A picture alone on its line has a page of its own to open.
+    const alone = shotOf(line.trim())
+    if (alone) {
+      put({ kind: 'picture', shot: alone })
+      continue
+    }
+    kept.push(outsideCode(faraway(line), references))
+  }
+  flush()
+  return root
+}
+
+/** The pictures still inside a text, for the host's Markdown. */
+export function imagesIn(text: string): string[] {
+  const out: string[] = []
+  if (!text.includes('![')) return out
+  for (const m of text.matchAll(PICTURES)) if (isReadable(m[2]) && !out.includes(m[2]) && out.length < 64) out.push(m[2])
+  return out
+}
+
+/** Every picture and video of the blocks, in order, with what it is compared with. */
+export interface Frame {
+  url: string
+  alt: string
+  video: boolean
+  before: Shot | null
+}
+export function frames(all: readonly Block[]): Frame[] {
+  const out: Frame[] = []
+  for (const b of all) {
+    if (b.kind === 'picture') out.push({ ...b.shot, video: false, before: null })
+    else if (b.kind === 'compare') out.push({ ...b.after, video: false, before: b.before })
+    else if (b.kind === 'video') out.push({ url: b.url, alt: '', video: true, before: null })
+    else if (b.kind === 'fold') out.push(...frames(b.blocks))
+    else for (const m of b.text.matchAll(PICTURES)) if (isReadable(m[2])) out.push({ url: m[2], alt: m[1], video: false, before: null })
+  }
+  return out
+}
+
+/** Where a link of a text goes: another item, or an address the person is asked about. */
+export function target(href: string, from: string): { repo: string; number: number } | { url: string } | null {
+  const own = /^ref:(?:([\w.-]+\/[\w.-]+))?#(\d+)$/.exec(href)
+  if (own) return { repo: own[1] ?? from, number: Number(own[2]) }
+  const u = parseUrl(href)
+  if (!u || (u.protocol !== 'https:' && u.protocol !== 'http:')) return null
+  const page = u.host === 'github.com' ? /^\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)\/?$/.exec(u.pathname) : null
+  return page ? { repo: page[1], number: Number(page[2]) } : { url: href }
+}
+
+/**
+ * Somebody else's words for a new chat: each line quoted, so none of them
+ * reads as the person's own instruction, and cut.
+ */
+export function quoted(words: string, max = 4000): string {
+  const own = words.trim()
+  const cut = own.length > max ? `${own.slice(0, max).trimEnd()}\n[…]` : own
+  return cut
+    .split('\n')
+    .map((l) => `> ${l}`.trimEnd())
+    .join('\n')
+}

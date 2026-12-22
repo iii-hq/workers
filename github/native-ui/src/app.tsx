@@ -1,0 +1,26 @@
+/**
+ * The github worker's native app for the iii app: what waits for the person
+ * in each repository, one at a time, a repository, a pull request with its
+ * artifacts, checks and files, an issue, and the widgets. Published by
+ * src/native_ui.rs as github/native.js; it needs catalogue 6 (pictures and
+ * videos through the worker, HtmlView, the Chat, page shortcuts).
+ *
+ * Everything on screen that came from GitHub was written by somebody else:
+ * model/text makes Markdown of it, and nothing in it does anything by itself.
+ */
+
+import { defineApp } from '@iii-dev/native-ui'
+import { ItemPage } from './pages/item'
+import { ReposPage } from './pages/repos'
+import { screen } from './ui'
+import { waiting } from './widgets'
+
+defineApp({
+  catalog: 6,
+  pages: {
+    root: screen(ReposPage),
+    item: screen(ItemPage),
+  },
+  // In the gallery's order.
+  widgets: { waiting },
+})

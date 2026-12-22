@@ -1,0 +1,728 @@
+/** A pull request (G14): what it does, what it shows, its checks, its files and what was said, and the answers it takes. */
+
+import {
+  type Accessor,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  Chip,
+  CodeView,
+  Column,
+  createMemo,
+  createSignal,
+  EmptyState,
+  For,
+  Icon,
+  Image,
+  iii,
+  ListRow,
+  Match,
+  Row,
+  Scroll,
+  Segmented,
+  Sheet,
+  Show,
+  Spinner,
+  type StatusVariant,
+  StatusPanel,
+  Steps,
+  Text,
+  TextField,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import { Switch as Choose } from 'solid-js'
+import {
+  approve,
+  askForChanges,
+  copy,
+  dismissMine,
+  giveCheckToAgent,
+  giveToAgent,
+  type MenuItem,
+  merge,
+  mergeLater,
+  open,
+  revert,
+  runAgain,
+  stopAuto,
+  whole,
+} from '../actions'
+import { Body } from '../body'
+import type { ArtifactCard, Artifacts, ChangedFile, Check, Files, Item, Pull, PullFacts, Ref, Tie } from '../model/api'
+import {
+  byOutcome,
+  checkName,
+  count,
+  fileName,
+  folderOf,
+  kindIcon,
+  mergeStep,
+  nameOf,
+  opinionText,
+  type Standing,
+  standing,
+  stepState,
+  took,
+  wayName,
+  waySay,
+} from '../model/say'
+import { fileOf } from '../model/text'
+import { artifactsSlot, filesSlot, itemSlot, logSlot, type Reading, rerunOf, useSlot } from '../store'
+import { Section, Trouble, Waiting, Who } from '../ui'
+import { againState } from './repos'
+import { Answer, spoken, Talk } from './shared'
+
+export type Tab = 'about' | 'artifacts' | 'checks' | 'files' | 'talk'
+
+const LOOK: Record<Standing, { variant: StatusVariant; icon: string }> = {
+  bad: { variant: 'alert', icon: 'circle-alert' },
+  running: { variant: 'info', icon: 'hourglass' },
+  ok: { variant: 'success', icon: 'circle-check' },
+  waits: { variant: 'info', icon: 'clock' },
+  draft: { variant: 'info', icon: 'pen-line' },
+  in: { variant: 'info', icon: 'git-merge' },
+  closed: { variant: 'info', icon: 'circle-x' },
+}
+
+const facts = (i: Item) => i.card.pr as PullFacts
+const pullOf = (i: Item) => i.pull as Pull
+
+/** Its title, who and when, how much, and one sentence for how it stands. */
+export function PullHead(props: { item: Item; reading: Reading<Item>; children?: import('@iii-dev/native-ui').JSX.Element }) {
+  const card = () => props.item.card
+  const asked = () => rerunOf(card())
+  const now = createMemo(() => {
+    const a = asked()
+    if (a && againState(a, props.reading) === 'running') {
+      const said = opinionText(card(), props.item.viewer)
+      const after = pullOf(props.item).autoMethod ? ' It goes in when it passes.' : ''
+      return { state: 'running' as const, text: `${said ? `${said} ` : ''}${a.name} runs again.${after}`, since: a.at }
+    }
+    return { ...standing(card(), pullOf(props.item), props.item.viewer, props.item.milestone), since: null }
+  })
+  return (
+    <Column gap={14}>
+      <Text testTag="title" role="title" selectable>
+        {card().title}
+      </Text>
+      <Row gap={10} align="center">
+        <Who who={card().author} size={24} />
+        <Row gap={6} weight={1} align="center">
+          <Text tone="muted" maxLines={1}>
+            {nameOf(card().author)}
+          </Text>
+          <Timestamp at={card().created} style="relative" tone="muted" />
+        </Row>
+        <Size additions={facts(props.item).additions} deletions={facts(props.item).deletions} />
+      </Row>
+      <StatusPanel
+        testTag="standing"
+        variant={LOOK[now().state].variant}
+        icon={LOOK[now().state].icon}
+        headline={now().text}
+        action={
+          <Show when={now().since} fallback={<Spinner size={16} visible={now().state === 'running'} />}>
+            <Timestamp at={now().since} style="elapsed" role="codeSmall" tone="muted" />
+          </Show>
+        }
+      />
+    </Column>
+  )
+}
+
+export function Size(props: { additions: number; deletions: number }) {
+  return (
+    <Row gap={6}>
+      <Text role="codeSmall" tone="success">{`+${props.additions}`}</Text>
+      <Text role="codeSmall" tone="danger">{`−${props.deletions}`}</Text>
+    </Row>
+  )
+}
+
+/** The parts, one at a time. */
+export function PullTabs(props: { item: Item; tab: Tab; pick: (t: Tab) => void; artifacts: Artifacts | null }) {
+  const tabs = (): [Tab, string, number | null][] => [
+    ['about', 'Description', null],
+    ['artifacts', 'Artifacts', props.artifacts?.available ? props.artifacts.artifacts.length : null],
+    ['checks', 'Checks', facts(props.item).checks.total],
+    ['files', 'Files', facts(props.item).files],
+    ['talk', 'Conversation', spoken(props.item)],
+  ]
+  return (
+    <Scroll axis="horizontal" gap={8} testTag="tabs">
+      <For each={tabs()}>
+        {([id, name, n]) => (
+          <Chip testTag={`tab-${id}`} selected={props.tab === id} onPress={() => props.pick(id)}>
+            {n ? `${name} ${n}` : name}
+          </Chip>
+        )}
+      </For>
+    </Scroll>
+  )
+}
+
+export function PullView(props: { item: Item; reading: Reading<Item>; first?: Tab }) {
+  const [tab, setTab] = createSignal<Tab>(props.first ?? 'about')
+  const at = (): Ref => props.item.card
+  const artifacts = useSlot(() => artifactsSlot(at()))
+  return (
+    <Scroll weight={1} testTag="pull">
+      <Column gap={18} padding={16}>
+        <PullHead item={props.item} reading={props.reading} />
+        <PullTabs item={props.item} tab={tab()} pick={setTab} artifacts={artifacts.value()} />
+        <Choose>
+          <Match when={tab() === 'about'}>
+            <About item={props.item} artifacts={artifacts} />
+          </Match>
+          <Match when={tab() === 'artifacts'}>
+            <ArtifactList at={at()} of={artifacts} />
+          </Match>
+          <Match when={tab() === 'checks'}>
+            <Checks item={props.item} />
+          </Match>
+          <Match when={tab() === 'files'}>
+            <FileList at={at()} />
+          </Match>
+          <Match when={tab() === 'talk'}>
+            <Column gap={18}>
+              <Talk item={props.item} at={at()} />
+              <Answer item={props.item} />
+            </Column>
+          </Match>
+        </Choose>
+      </Column>
+    </Scroll>
+  )
+}
+
+// ── What it does ────────────────────────────────────────────────────────────
+
+export function About(props: { item: Item; artifacts: Reading<Artifacts>; bare?: boolean }) {
+  const at = (): Ref => props.item.card
+  return (
+    <Column gap={20}>
+      <Body text={props.item.body} at={at()} empty="It has no description." />
+      <Show when={!props.bare}>
+        <Strip at={at()} of={props.artifacts.value()} />
+        <Ties item={props.item} />
+      </Show>
+    </Column>
+  )
+}
+
+const what = (a: ArtifactCard): string => {
+  if (a.kind === 'html') return 'A report you can play with'
+  const parts = [a.pictures ? count(a.pictures, 'picture') : '', a.videos ? count(a.videos, 'video') : ''].filter(Boolean)
+  return parts.join(', ') || 'Text'
+}
+
+/** The pictures its artifacts carry, one touch from the description. */
+export function Strip(props: { at: Ref; of: Artifacts | null }) {
+  const from = () => props.of?.artifacts.find((a) => a.media.length)
+  return (
+    <Show when={from()}>
+      {(a: Accessor<ArtifactCard>) => (
+        <Section title="What it looks like" aside={what(a())} testTag="strip">
+          <Thumbs at={props.at} artifact={a()} size={128} most={8} />
+        </Section>
+      )}
+    </Show>
+  )
+}
+
+export function Thumbs(props: { at: Ref; artifact: ArtifactCard; size: number; most: number }) {
+  const show = (url: string) =>
+    void iii.nav.push('picture', { repo: props.at.repo, number: props.at.number, artifact: props.artifact.number, url })
+  return (
+    <Scroll axis="horizontal" gap={10} snap="start">
+      <For each={props.artifact.media.slice(0, props.most)}>
+        {(m) => (
+          <Show
+            when={m.kind === 'picture'}
+            fallback={
+              <Card a11yLabel="The recording" padding={0} onPress={() => show(m.url)}>
+                <Column width={props.size * 0.72} height={props.size} align="center" justify="center" gap={6}>
+                  <Icon name="play" size={22} />
+                  <Text role="small" tone="muted">
+                    Video
+                  </Text>
+                </Column>
+              </Card>
+            }
+          >
+            <Image
+              file={fileOf(props.at.repo, props.at.number, m.url)}
+              a11yLabel={m.alt || 'Picture'}
+              width={props.size * 0.72}
+              height={props.size}
+              fit="cover"
+              radius={10}
+              onPress={() => show(m.url)}
+            />
+          </Show>
+        )}
+      </For>
+    </Scroll>
+  )
+}
+
+/** What it closes, or what closes it. */
+export function Ties(props: { item: Item }) {
+  const state = (t: Tie) =>
+    t.state === 'MERGED' ? 'Merged' : t.state === 'CLOSED' ? 'Closed' : t.kind === 'issue' ? 'Closes when this goes in' : 'Open'
+  return (
+    <Show when={props.item.ties.length}>
+      <Section title="Tied to" testTag="ties">
+        <Column>
+          <For each={props.item.ties}>
+            {(t) => (
+              <ListRow
+                testTag={`tie-${t.number}`}
+                title={t.title}
+                subtitle={`#${t.number} · ${state(t)}`}
+                icon={kindIcon(t.kind)}
+                chevron
+                onPress={() => open(t)}
+              />
+            )}
+          </For>
+        </Column>
+      </Section>
+    </Show>
+  )
+}
+
+// ── What it shows ───────────────────────────────────────────────────────────
+
+/** For which commit it was made, against the newest. */
+export const freshness = (behind: number | null): { text: string; late: boolean } =>
+  behind === 0
+    ? { text: 'For the newest commit', late: false }
+    : behind === null
+      ? { text: 'For a commit that is no longer here', late: true }
+      : { text: `${count(behind, 'commit')} behind`, late: true }
+
+export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
+  return (
+    <Show when={props.of.value()} fallback={<Waiting of={props.of} />}>
+      {(a: Accessor<Artifacts>) => (
+        <Show
+          when={a().available}
+          fallback={
+            <EmptyState
+              testTag="no-artifacts-here"
+              icon="image"
+              title="GitHub doesn’t serve artifacts here"
+              description={a().why ?? 'They are a preview, and it is not on for this repository or this account.'}
+            />
+          }
+        >
+          <Show
+            when={a().artifacts.length}
+            fallback={
+              <EmptyState
+                testTag="no-artifacts"
+                icon="image"
+                title="No artifacts yet"
+                description="Pictures, a recording or a report of what was built, left here by whoever built it."
+              />
+            }
+          >
+            <Column gap={12} testTag="artifacts">
+              <For each={a().artifacts}>{(one) => <ArtifactBox at={props.at} artifact={one} />}</For>
+            </Column>
+          </Show>
+        </Show>
+      )}
+    </Show>
+  )
+}
+
+function ArtifactBox(props: { at: Ref; artifact: ArtifactCard }) {
+  const a = () => props.artifact
+  const open = () => void iii.nav.push('artifact', { repo: props.at.repo, number: props.at.number, artifact: a().number })
+  return (
+    <Card testTag={`artifact-${a().number}`} gap={12} onPress={open}>
+      <Show when={a().media.length}>
+        <Thumbs at={props.at} artifact={a()} size={150} most={4} />
+      </Show>
+      <Column gap={2}>
+        <Text role="strong" maxLines={2}>
+          {a().name}
+        </Text>
+        <Text role="small" tone="muted" maxLines={1}>
+          {`${what(a())} · by ${nameOf(a().by)}`}
+        </Text>
+      </Column>
+      <Text role="small" tone="muted" maxLines={2} visible={!a().media.length && !!a().excerpt}>
+        {a().excerpt}
+      </Text>
+      <Row gap={8} align="center">
+        <Badge text={freshness(a().behind).text} variant={freshness(a().behind).late ? 'warn' : 'ok'} />
+        <Timestamp at={a().updated} style="relative" role="small" tone="muted" />
+      </Row>
+    </Card>
+  )
+}
+
+// ── Its checks ──────────────────────────────────────────────────────────────
+
+export function Checks(props: { item: Item }) {
+  const checks = createMemo(() => byOutcome(pullOf(props.item).checks))
+  const steps = () =>
+    checks().map((c) => ({
+      title: checkName(c.name),
+      detail: c.outcome === 'running' ? 'Running' : took(c.started, c.completed) || undefined,
+      state: stepState(c.outcome),
+    }))
+  const bad = () => checks().filter((c) => c.outcome === 'failed' || c.outcome === 'cancelled')
+  return (
+    <Show
+      when={checks().length}
+      fallback={<EmptyState testTag="no-checks" icon="circle-check" title="No checks" description="Nothing runs on this pull request." />}
+    >
+      <Column gap={16} testTag="checks">
+        <For each={bad().slice(0, 5)}>{(c) => <Failed item={props.item} check={c} />}</For>
+        <Steps
+          items={steps()}
+          onSelect={(i) => {
+            const link = checks()[i]?.link
+            if (link) void iii.openUrl(link)
+          }}
+        />
+      </Column>
+    </Show>
+  )
+}
+
+/** A check that failed: why, in its own words, and what to do about it. */
+export function Failed(props: { item: Item; check: Check }) {
+  const [shown, setShown] = createSignal(false)
+  const at = (): Ref => props.item.card
+  const log = useSlot(() => (props.check.run ? logSlot(at().repo, props.check.run) : null))
+  const steps = createMemo(() => {
+    const all = log.value() ?? []
+    const own = all.filter((s) => props.check.name.includes(s.job) || s.job.includes(props.check.name))
+    return own.length ? own : all
+  })
+  const error = () => steps().find((s) => s.errors.length)?.errors[0]
+  const lines = () => steps().flatMap((s) => s.lines)
+  const marked = () => {
+    const errors = new Set(steps().flatMap((s) => s.errors))
+    return lines().flatMap((l, i) => (errors.has(l.trim()) || l.startsWith('>') ? [i + 1] : []))
+  }
+  const cancelled = () => props.check.outcome === 'cancelled'
+  const again = () => {
+    const a = rerunOf(at())
+    return a?.run === props.check.run
+  }
+  return (
+    <Card testTag={`failed-${props.check.name}`} tone={cancelled() ? 'warning' : 'danger'} gap={10}>
+      <Row gap={10} align="center">
+        <Icon name="circle-x" size={18} tone={cancelled() ? 'warning' : 'danger'} />
+        <Text role="strong" weight={1} maxLines={2}>
+          {`${checkName(props.check.name)} ${cancelled() ? 'was cancelled' : 'failed'}`}
+        </Text>
+        <Timestamp at={props.check.completed} style="time" role="codeSmall" tone="muted" />
+      </Row>
+      <Show when={error()}>{(e: Accessor<string>) => <Text selectable>{e()}</Text>}</Show>
+      <Show when={props.check.run && !log.value() && !log.error()}>
+        <Text role="small" tone="muted">
+          Reading what it printed…
+        </Text>
+      </Show>
+      <Show when={log.error()}>
+        {(e) => (
+          <Text role="small" tone="muted">
+            {`Its log could not be read: ${e().message}`}
+          </Text>
+        )}
+      </Show>
+      <Row gap={8} wrap>
+        <Button
+          testTag="run-again"
+          kind="outline"
+          small
+          icon="rotate-ccw"
+          visible={!!props.check.run && props.item.can.write}
+          loading={again()}
+          onPress={() => void runAgain(at(), props.check.run as number, props.check.name)}
+        >
+          Run again
+        </Button>
+        <Button testTag="log" kind="outline" small visible={lines().length > 0} onPress={() => setShown(!shown())}>
+          {shown() ? 'Hide the log' : 'See the log'}
+        </Button>
+        <Button
+          testTag="to-agent"
+          kind="outline"
+          small
+          icon="bot"
+          onPress={() => void giveCheckToAgent(props.item.card, props.check, lines().slice(-60).join('\n'))}
+        >
+          Give it to an agent
+        </Button>
+        <Button
+          kind="ghost"
+          small
+          visible={!props.check.run && !!props.check.link}
+          onPress={() => void iii.openUrl(props.check.link as string)}
+        >
+          Open where it ran
+        </Button>
+      </Row>
+      <Show when={shown()}>
+        <CodeView testTag="log-text" text={lines().join('\n')} highlight={marked()} />
+      </Show>
+    </Card>
+  )
+}
+
+// ── Its files ───────────────────────────────────────────────────────────────
+
+const STATUS: Record<string, string> = { added: 'New', removed: 'Removed', renamed: 'Renamed', copied: 'Copied' }
+export const fileLine = (f: ChangedFile): string =>
+  [
+    STATUS[f.status],
+    f.was && f.was !== f.path ? `was ${f.was}` : folderOf(f.path) || 'At the top',
+    f.openThreads ? count(f.openThreads, 'open thread') : '',
+    f.changedSince ? 'changed since you read it' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+export function FileList(props: { at: Ref; selected?: string; pick?: (f: ChangedFile) => void }) {
+  const files = useSlot(() => filesSlot(props.at))
+  const go = (f: ChangedFile) =>
+    props.pick ? props.pick(f) : void iii.nav.push('file', { repo: props.at.repo, number: props.at.number, path: f.path })
+  return (
+    <Show when={files.value()} fallback={<Waiting of={files} />}>
+      {(v: Accessor<Files>) => (
+        <Column testTag="files">
+          <Show when={v().files.some((f) => f.viewed)}>
+            <Text role="small" tone="muted" padding={[0, 0, 8, 0]}>
+              {`${v().files.filter((f) => f.viewed).length} of ${v().total} read`}
+            </Text>
+          </Show>
+          <For each={v().files}>
+            {(f) => (
+              <ListRow
+                testTag={`file-${f.path}`}
+                title={fileName(f.path)}
+                subtitle={fileLine(f)}
+                selected={props.selected === f.path}
+                padding={[4, 0]}
+                leading={<Icon name={f.viewed ? 'check' : 'file'} size={16} tone={f.viewed ? 'success' : 'muted'} />}
+                trailing={<Size additions={f.additions} deletions={f.deletions} />}
+                onPress={() => go(f)}
+              />
+            )}
+          </For>
+          <Text role="small" tone="muted" visible={v().total > v().files.length} padding={[8, 0]}>
+            {`${count(v().total - v().files.length, 'more file')} on GitHub`}
+          </Text>
+        </Column>
+      )}
+    </Show>
+  )
+}
+
+// ── The answers it takes ────────────────────────────────────────────────────
+
+/** The three answers, and what stands in their way. */
+export function PullFooter(props: { item: Item; reading: Reading<Item>; next?: () => void; stacked?: boolean }) {
+  const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
+  const [busy, setBusy] = createSignal(false)
+  const card = () => props.item.card
+  const mine = () => pullOf(props.item).myReview
+  const said = () => !!mine()?.approved && !mine()?.older
+  const yes = async () => {
+    if (busy()) return
+    setBusy(true)
+    const review = mine()
+    if (said() && review) await dismissMine(card(), review.id, true)
+    else await approve(card(), facts(props.item).head)
+    setBusy(false)
+  }
+  const isOpen = () => card().state === 'OPEN'
+  const auto = () => !!pullOf(props.item).autoMethod
+  const row = (): number => (props.stacked ? 0 : 1)
+  const buttons = () => (
+    <>
+      <Button testTag="ask" kind="outline" weight={row()} visible={isOpen() && props.item.can.review} onPress={() => setSheet('ask')}>
+        Ask for changes
+      </Button>
+      <Button testTag="approve" kind="outline" visible={isOpen() && props.item.can.review} icon={said() ? 'check' : undefined} loading={busy()} onPress={() => void yes()}>
+        {said() ? 'Approved' : 'Approve'}
+      </Button>
+      <Button testTag="merge" kind="primary" weight={row()} visible={isOpen() && props.item.can.merge && !auto()} onPress={() => setSheet('merge')}>
+        Merge
+      </Button>
+      <Button testTag="stop-auto" kind="outline" weight={row()} visible={isOpen() && props.item.can.merge && auto()} onPress={() => void stopAuto(card())}>
+        Don’t merge by itself
+      </Button>
+      <Button testTag="revert" kind="outline" weight={row()} visible={card().state === 'MERGED' && props.item.can.write} onPress={() => void revert(props.item)}>
+        Take it back out
+      </Button>
+      <Button testTag="whats-next" kind="primary" weight={row()} visible={!isOpen() && !props.stacked} onPress={() => void iii.nav.push('next')}>
+        What is next
+      </Button>
+    </>
+  )
+  return (
+    <>
+      <Show when={props.stacked} fallback={<Row gap={10} padding={[12, 16]} testTag="answers">{buttons()}</Row>}>
+        <Column gap={8} testTag="answers">
+          {buttons()}
+        </Column>
+      </Show>
+      <Sheet testTag="ask-sheet" open={sheet() === 'ask'} title="What should change?" onDismiss={() => setSheet('')}>
+        <Show when={sheet() === 'ask'}>
+          <AskFor item={props.item} onDone={() => setSheet('')} />
+        </Show>
+      </Sheet>
+      <Sheet testTag="merge-sheet" open={sheet() === 'merge'} title={mergeTitle(props.item)} onDismiss={() => setSheet('')}>
+        <Show when={sheet() === 'merge'}>
+          <MergeIt item={props.item} onDone={() => setSheet('')} />
+        </Show>
+      </Sheet>
+    </>
+  )
+}
+
+const mergeTitle = (i: Item): string => {
+  const { step, why } = mergeStep(i.card, pullOf(i), i.can)
+  return step === 'merge' || step === 'queue' || !why ? `Merge ${whole(i.card)} into ${pullOf(i).base}` : why.replace(/\.$/, '')
+}
+
+function AskFor(props: { item: Item; onDone: () => void }) {
+  const [typed, setTyped] = createSignal('')
+  const [busy, setBusy] = createSignal(false)
+  const card = () => props.item.card
+  const go = async () => {
+    setBusy(true)
+    const ok = await askForChanges(card(), facts(props.item).head, typed())
+    setBusy(false)
+    if (ok) props.onDone()
+  }
+  return (
+    <Column gap={14} padding={[0, 0, 16, 0]}>
+      <TextField
+        testTag="ask-text"
+        placeholder={card().author.bot ? `${nameOf(card().author)} reads this and pushes again` : `${nameOf(card().author)} reads this`}
+        lines={5}
+        autofocus
+        value={typed()}
+        onChange={setTyped}
+      />
+      <Row gap={10}>
+        <Button weight={1} kind="outline" onPress={props.onDone}>
+          Cancel
+        </Button>
+        <Button testTag="ask-send" weight={1} kind="primary" enabled={!!typed().trim()} loading={busy()} onPress={() => void go()}>
+          Ask for it
+        </Button>
+      </Row>
+    </Column>
+  )
+}
+
+function MergeIt(props: { item: Item; onDone: () => void }) {
+  const card = () => props.item.card
+  const pull = () => pullOf(props.item)
+  const now = () => mergeStep(card(), pull(), props.item.can)
+  const ways = () => pull().methods
+  const [way, setWay] = createSignal(0)
+  const method = () => ways()[way()] ?? 'merge'
+  const own = () => !pull().deletesBranch && !pull().fork
+  const [drop, setDrop] = createSignal(true)
+  const [busy, setBusy] = createSignal(false)
+  // Only when all of them are here to count.
+  const commits = () => (props.item.earlier ? 0 : props.item.talk.reduce((n, e) => n + e.commits.length, 0))
+  const first = () => facts(props.item).checks.broken[0]
+  const closes = () => {
+    const ties = facts(props.item).closes
+    if (!ties.length) return ''
+    const names = ties.slice(0, 3).map((t) => `#${t.number}`)
+    return `It closes ${names.join(' and ')}.`
+  }
+  const text = () => {
+    const base = pull().base
+    switch (now().step) {
+      case 'rerun':
+        return `${base} asks for it to pass. Run it again, and the pull request goes in by itself when it does.`
+      case 'auto':
+        return 'Say yes now, and it goes in by itself when everything passes.'
+      case 'queue':
+        return `${now().why} ${closes()}`.trim()
+      case 'merge':
+        return closes()
+      default:
+        return `${whole(card())} can’t go into ${base} from here yet.`
+    }
+  }
+  const label = () => {
+    switch (now().step) {
+      case 'rerun':
+        return 'Run again, then merge'
+      case 'auto':
+        return 'Merge when it passes'
+      case 'queue':
+        return 'Put it in the queue'
+      default:
+        return method() === 'merge' ? 'Merge' : `${wayName(method())} and merge`
+    }
+  }
+  const go = async () => {
+    if (busy()) return
+    setBusy(true)
+    const { head } = facts(props.item)
+    const branch = own() && drop()
+    const broken = first()
+    let ok = false
+    if (now().step === 'merge' || now().step === 'queue') ok = await merge(card(), method(), head, branch, now().step === 'queue')
+    else {
+      ok = await mergeLater(card(), method(), head, branch)
+      if (ok && now().step === 'rerun' && broken?.run) await runAgain(card(), broken.run, broken.name)
+    }
+    setBusy(false)
+    if (ok) props.onDone()
+  }
+  return (
+    <Column gap={14} padding={[0, 0, 16, 0]}>
+      <Text testTag="merge-say" tone="muted" visible={!!text()}>
+        {text()}
+      </Text>
+      <Show when={now().step !== 'no'} fallback={<Button kind="outline" onPress={props.onDone}>Close</Button>}>
+        <Show when={now().step !== 'queue'}>
+          <Segmented visible={ways().length > 1} options={ways().map(wayName)} selected={way()} onSelect={setWay} />
+          <Text role="small" tone="muted">
+            {waySay(method(), commits(), pull().base)}
+          </Text>
+        </Show>
+        <Checkbox testTag="drop-branch" visible={own()} checked={drop()} text={`Delete the branch ${pull().head}`} onChange={setDrop} />
+        <Button testTag="merge-go" kind="primary" loading={busy()} onPress={() => void go()}>
+          {label()}
+        </Button>
+      </Show>
+    </Column>
+  )
+}
+
+export const pullMenu = (item: Item, reload: () => unknown): MenuItem[] => {
+  const card = item.card
+  const mine = pullOf(item).myReview
+  const items: MenuItem[] = [
+    ['Give it to an agent', 'bot', () => giveToAgent(card, item.body, `Its branch: ${pullOf(item).head}, into ${pullOf(item).base}`)],
+    ['Copy the link', 'link', () => copy(card.url, 'The link is')],
+    ['Copy the branch', 'git-branch', () => copy(pullOf(item).head, 'The branch is')],
+    ['Open on GitHub', 'external-link', () => iii.openUrl(card.url)],
+    ['Read it again', 'refresh-cw', reload],
+  ]
+  if (mine && card.state === 'OPEN') {
+    items.push([mine.approved ? 'Take your approval back' : 'Take your review back', 'undo-2', () => dismissMine(card, mine.id, mine.approved), true])
+  }
+  return items
+}
+export { itemSlot, Trouble }

@@ -9,6 +9,7 @@ pub mod configuration;
 pub mod events;
 pub mod functions;
 pub mod gh;
+pub mod native_ui;
 pub mod reads;
 pub mod token;
 pub mod ui;
