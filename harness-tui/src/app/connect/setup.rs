@@ -232,6 +232,15 @@ fn with_router(current: &[String]) -> Option<Vec<String>> {
     Some(next)
 }
 
+/// A change to a secret, made for the person at this terminal: it carries the
+/// secrets worker's manager token, when that worker has one.
+async fn change_secret(engine: &Engine, id: &str, mut payload: Value) -> Result<Value> {
+    if let Ok(status) = engine.call(iii_secrets_manager::STATUS_FN, json!({})).await {
+        iii_secrets_manager::attach(&mut payload, &status);
+    }
+    engine.call(id, payload).await
+}
+
 /// Lets the router read the key. The secrets worker has no merge or
 /// compare-and-swap for an allowlist a foreign caller changes, so the write
 /// replaces the list read just before it: a change landing between that read
@@ -243,14 +252,17 @@ async fn allow_router(engine: &Engine, name: &str, mut current: Vec<String>) -> 
         let Some(next) = with_router(&current) else {
             return Ok(());
         };
-        engine
-            .call("secrets::access", json!({"name":name,"consumers":next}))
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "Could not let the router read the API key. Check the secrets worker and retry."
-                )
-            })?;
+        change_secret(
+            engine,
+            "secrets::access",
+            json!({"name":name,"consumers":next}),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "Could not let the router read the API key. Check the secrets worker and retry."
+            )
+        })?;
         let meta = engine
             .call("secrets::get", json!({"name":name}))
             .await
@@ -311,10 +323,13 @@ async fn save_key(engine: &Engine, provider: &str, name: &str, value: &str) -> R
     // force under its own lock when it rotates a value (`[]` for a new
     // secret), so a rotation cannot bring back a list read earlier. Its
     // answer carries that list.
-    let stored = engine
-        .call("secrets::set", json!({"name":name,"value":value.trim()}))
-        .await
-        .map_err(|_| anyhow!("Could not store the API key. Check the secrets worker and retry."))?;
+    let stored = change_secret(
+        engine,
+        "secrets::set",
+        json!({"name":name,"value":value.trim()}),
+    )
+    .await
+    .map_err(|_| anyhow!("Could not store the API key. Check the secrets worker and retry."))?;
     allow_router(engine, name, consumers_of(&stored)?).await?;
     let current = engine
         .call("configuration::get", json!({"id":router,"raw":true}))
