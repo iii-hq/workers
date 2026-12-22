@@ -1,5 +1,6 @@
 /** What the worker answers, read field by field: an entry that is not one is left out, never thrown. */
 
+import { descending } from './order'
 import type { Clock } from './time'
 
 type Fields = Record<string, unknown>
@@ -203,12 +204,19 @@ export function joined(all: readonly Journal[]): Journal {
     entries:
       all.length === 1
         ? all[0].entries
-        : all
-            .flatMap((j) => j.entries)
-            .filter((e) => e.at >= from)
-            .sort((a, b) => b.at - a.at),
+        : descending(
+            all.flatMap((j) => j.entries.filter((e) => e.at >= from)),
+            (e) => e.at,
+          ),
     from,
   }
+}
+
+/** A journal once these memories changed, and theirs was read again: what it says of the others is as it was. */
+export function renewed(had: Journal, some: Journal, ids: ReadonlySet<string>): Journal {
+  const theirs = some.entries.filter((e) => e.at >= had.from)
+  const others = had.entries.filter((e) => !ids.has(e.id))
+  return { ...some, entries: descending([...theirs, ...others], (e) => e.at), from: had.from }
 }
 
 export function readJournal(raw: unknown): Journal {

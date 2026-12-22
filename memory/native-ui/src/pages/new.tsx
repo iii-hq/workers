@@ -104,6 +104,8 @@ export function NewPage(props: { params: JsonObject }) {
   const [weeks, setWeeks] = createSignal<boolean | null>(null)
   /** The one the new words take the place of, as it was when that was chosen. */
   const [instead, setInstead] = createSignal<Memory | null>(null)
+  /** Why that is asked again ('': it is not), and how many times it was. */
+  const [undone, setUndone] = createSignal({ why: '', times: 0 })
   const [saved, setSaved] = createSignal<Saved | null>(null)
 
   const words = () => text().trim()
@@ -118,12 +120,30 @@ export function NewPage(props: { params: JsonObject }) {
   }
   const pinned = () => pins() ?? same()?.pinned ?? false
   const week = () => weeks() ?? (same() !== null && forWeek(same() as Memory))
-  // Another one, or other words: that is not what was chosen.
+  // Another one, or other words: that is not what was chosen. Its count, its label or its pin are not its words.
   createEffect(() => {
     const now = known()
     const then = untrack(instead)
-    if (then && (now?.key !== then.key || now.revision !== then.revision)) setInstead(null)
+    if (!then) return
+    if (now?.key === then.key && now.text === then.text) return void setInstead(now)
+    setInstead(null)
+    const is = untrack(() => memory(then.key))
+    // Neither: the person typed something else, which is closer to another one.
+    const what = !is
+      ? 'is not told any more'
+      : is.text !== then.text
+        ? 'says something else now'
+        : is.key !== then.key
+          ? 'is told in another place now'
+          : ''
+    if (!what) return
+    const why = now?.key === is?.key ? `It ${what}. Choose again.` : `The one you chose ${what}. This is another.`
+    setUndone(({ times }) => ({ why, times: times + 1 }))
   })
+  const choose = (m: Memory | null) => {
+    setUndone(({ times }) => ({ why: '', times }))
+    setInstead(m)
+  }
   const until = () => (!pinned() && (week() || namesWork(words())) ? moment().now + WEEK : null)
   const save = async () => {
     const chose = { pinned: pins() !== null, week: weeks() !== null }
@@ -156,6 +176,7 @@ export function NewPage(props: { params: JsonObject }) {
                   large
                   weight={1}
                   enabled={full() && !tooLong(words())}
+                  about={`choice ${undone().times}`}
                   act={save}
                 >
                   Remember it
@@ -214,7 +235,8 @@ export function NewPage(props: { params: JsonObject }) {
                     memory={old()}
                     same={same() !== null}
                     replace={instead() !== null}
-                    onReplace={(on) => setInstead(on ? old() : null)}
+                    undone={undone().why}
+                    onReplace={(on) => choose(on ? old() : null)}
                   />
                 )}
               </Show>
@@ -257,7 +279,14 @@ function Idea(props: { index: number; text: string; pick: (text: string) => void
 }
 
 /** The closest thing it knows, and what the new one is to it. */
-function Knows(props: { memory: Memory; same: boolean; replace: boolean; onReplace: (on: boolean) => void }) {
+function Knows(props: {
+  memory: Memory
+  same: boolean
+  replace: boolean
+  /** Why what was chosen is not any more. */
+  undone: string
+  onReplace: (on: boolean) => void
+}) {
   const steady = useHand(() => mark(props.memory))
   /** A choice made as the card changed is not of what it says now: it is shown, and taken back. */
   const [missed, setMissed] = createSignal(false)
@@ -288,6 +317,7 @@ function Knows(props: { memory: Memory; same: boolean; replace: boolean; onRepla
             selected={props.replace || missed() ? 1 : 0}
             onSelect={(i: number) => choose(i === 1)}
           />
+          <Text role="small" tone="warning" testTag="undone" visible={props.undone !== ''} text={props.undone} />
         </Show>
       </Card>
     </Column>

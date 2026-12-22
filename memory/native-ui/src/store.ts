@@ -28,6 +28,7 @@ import {
   readMemory,
   readRules,
   readSource,
+  renewed,
   type Source,
 } from './model/api'
 import { descending } from './model/order'
@@ -350,8 +351,12 @@ async function readBank(bank: string, most: number, more: JsonObject = {}): Prom
   return { bank, memories: [...all.values()], beyond: total > most ? total - all.size : 0 }
 }
 
-/** The days of these banks; `''`: of all, when there is none. */
-async function readDays(names: readonly string[]): Promise<Record<string, Journal>> {
+/** What changed of a bank: these memories; null: too many, or not known which. */
+type Changed = Set<string> | null
+
+/** The days of these banks; `''`: of all, when there is none. Of one read before, only what changed. */
+async function readDays(of: ReadonlyMap<string, Changed>): Promise<Record<string, Journal>> {
+  const names = [...of.keys()]
   const share = Math.max(SOME, Math.floor(CHANGES / Math.max(1, names.length)))
   const reached = back
   const ask = async () => {
@@ -360,6 +365,13 @@ async function readDays(names: readonly string[]): Promise<Record<string, Journa
       const letters = each.get(bank) ?? AROUND
       const limit = Math.min(share, Math.floor(ROOM / letters))
       const asked: JsonObject = { since, zone: iii.env.timeZone, limit, ...(bank ? { bank } : {}) }
+      const [ids, had] = [of.get(bank), untrack(daysOf)?.[bank]]
+      if (ids && ids.size <= FEW && had) {
+        return inTurn(ids.size * letters, async () => {
+          const some = readJournal(await read(FN.journal, { ...asked, ids: [...ids] }))
+          return [bank, renewed(had, some, ids)] as const
+        })
+      }
       return inTurn(limit * letters, async () => [bank, readJournal(await read(FN.journal, asked))] as const)
     })
     return Promise.all(all)
@@ -370,7 +382,7 @@ async function readDays(names: readonly string[]): Promise<Record<string, Journa
   // The device's clock is wrong: these are not the last days.
   if (Math.abs(ahead - before) >= HOUR) days = await ask()
   // A wider page opened meanwhile.
-  if (back !== reached) for (const bank of names) stale.days.add(bank)
+  if (back !== reached) for (const bank of names) stale.days.set(bank, null)
   return Object.fromEntries(days)
 }
 
@@ -379,7 +391,7 @@ export function reach(days: number): void {
   if (days <= back) return
   back = days
   // Not read yet: the first reading takes them.
-  for (const bank of Object.keys(untrack(daysOf) ?? {})) stale.days.add(bank)
+  for (const bank of Object.keys(untrack(daysOf) ?? {})) stale.days.set(bank, null)
   void catchUp()
 }
 
@@ -411,11 +423,11 @@ export function why(e: unknown): string {
 interface Stale {
   /** Everything: at first, after an outage, when the banks change. */
   whole: boolean
-  /** The memories of a bank that changed; null: too many, or not known which. */
-  banks: Map<string, Set<string> | null>
+  /** The memories of a bank that changed. */
+  banks: Map<string, Changed>
   rules: Set<string>
-  /** Banks whose days changed: read while something shows days. */
-  days: Set<string>
+  /** The memories whose days changed, by bank: read while something shows days. */
+  days: Map<string, Changed>
   /** Banks whose memories that are not told any more are wanted. */
   gone: Set<string>
 }
@@ -423,7 +435,7 @@ const nothing = (): Stale => ({
   whole: false,
   banks: new Map(),
   rules: new Set(),
-  days: new Set(),
+  days: new Map(),
   gone: new Set(),
 })
 let stale = nothing()
@@ -487,7 +499,7 @@ async function readAll(): Promise<void> {
   const most = shareOf(found)
   const [rules, ...parts] = await Promise.all([readRulesOf(names), ...names.map((bank) => readBank(bank, most))])
   // After them: how long theirs are says how many changes fit.
-  const days = await readDays(names.length ? names : [''])
+  const days = await readDays(new Map((names.length ? names : ['']).map((bank) => [bank, null])))
   // What came last is taken in; what is drawn with all of it is another step.
   await nextStep()
   batch(() => {
@@ -518,7 +530,7 @@ async function readSome(take: Stale): Promise<void> {
   if (!known || !named.every((bank) => known.banks.some((b) => b.name === bank))) return readAll()
   const whole: string[] = []
   // An answer is merged when it is drawn, not when it comes: a write of this app can land between the two.
-  const part = async ([bank, ids]: [string, Set<string> | null]): Promise<() => Part> => {
+  const part = async ([bank, ids]: [string, Changed]): Promise<() => Part> => {
     if (ids && ids.size <= FEW) {
       const more = { include_superseded: true, titles: true, until: true }
       const letters = ids.size * (each.get(bank) ?? LONGEST)
@@ -533,7 +545,7 @@ async function readSome(take: Stale): Promise<void> {
     const all = await readBank(bank, shareOf(known))
     return () => ({ ...all, memories: fresh(bank, all.memories) })
   }
-  const days = showingDays ? [...take.days] : []
+  const days = showingDays ? take.days : new Map<string, Changed>()
   const [some, rules, ...merges] = await Promise.all([
     readDays(days),
     readRulesOf([...take.rules]),
@@ -548,7 +560,7 @@ async function readSome(take: Stale): Promise<void> {
       setBeyond((all) => ({ ...all, ...byName(parts, 'beyond') }))
     }
     if (take.rules.size) setRulesBy((all) => ({ ...all, ...rules }))
-    if (days.length) setDaysOf((all) => ({ ...all, ...some }))
+    if (days.size) setDaysOf((all) => ({ ...all, ...some }))
   })
   forgetGone(whole)
 }
@@ -650,10 +662,11 @@ function watch(): () => void {
       const { bank, memory } = (event ?? {}) as { bank?: unknown; memory?: { id?: unknown } }
       if (typeof bank !== 'string') stale.whole = true
       else {
-        const ids = stale.banks.has(bank) ? stale.banks.get(bank) : new Set<string>()
         const id = memory?.id
-        stale.banks.set(bank, ids && typeof id === 'string' ? ids.add(id) : null)
-        stale.days.add(bank)
+        for (const old of [stale.banks, stale.days]) {
+          const ids = old.has(bank) ? old.get(bank) : new Set<string>()
+          old.set(bank, ids && typeof id === 'string' ? ids.add(id) : null)
+        }
       }
       later()
     })

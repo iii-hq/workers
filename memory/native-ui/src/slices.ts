@@ -4,6 +4,8 @@
  * of whoever asked, and what the person waits for goes before the rest.
  */
 
+import { type Accessor, createEffect, createSignal, onCleanup, untrack } from '@iii-dev/native-ui'
+
 interface Job {
   /** Does a part of it; whether there is more. */
   slice: () => boolean
@@ -47,6 +49,21 @@ export const bySlices = <P, R>(work: Generator<P, R>, on: (part: P | R, done: bo
     on(value, done)
     return !done
   }, waited)
+
+/** What `now` says, a step later: sums over all of it are worked out apart from what the person looks at. */
+export function useLate<T>(now: Accessor<T>): Accessor<T> {
+  const [late, setLate] = createSignal(untrack(now))
+  createEffect(() => {
+    const said = now()
+    if (said === untrack(late)) return
+    const say = () => {
+      setLate(() => said)
+      return false
+    }
+    onCleanup(everyStep(say, true))
+  })
+  return late
+}
 
 /** The next step: what came before it is drawn apart from what is done with it. */
 export const nextStep = (): Promise<void> => new Promise((go) => setTimeout(go, 0))

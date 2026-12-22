@@ -101,7 +101,7 @@ export function MemoryPage(props: { params: JsonObject }) {
               </Busy>
             </Show>
             <Show when={!editing() && alive()}>
-              <Answers news={shown.news()} got={shown.got} large>
+              <Answers news={shown.news()} about={about()} got={shown.got} large>
                 <Busy testTag="right" kind="primary" large weight={1} about={about()} act={() => right(m() as Memory)}>
                   That’s right
                 </Busy>

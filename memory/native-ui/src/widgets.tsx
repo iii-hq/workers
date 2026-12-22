@@ -259,7 +259,7 @@ function StillView() {
                 {heard(m(), moment())}
               </Text>
               <Column weight={1} />
-              <Answers news={turn.news()} got={() => turn.got(next)}>
+              <Answers news={turn.news()} about={turn.about()} got={() => turn.got(next)}>
                 <Row gap={8}>
                   <Busy testTag="still-yes" kind="primary" weight={1} about={turn.about()} act={stillTrue}>
                     Still true

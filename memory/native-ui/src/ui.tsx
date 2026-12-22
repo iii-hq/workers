@@ -364,13 +364,20 @@ export function Busy(props: {
 }
 
 /** What a memory is asked, or, while somebody else’s words or none are there, what they did: it is read first. */
-export function Answers(props: { news: string | null; got: () => void; large?: boolean; children: JSX.Element }) {
+export function Answers(props: {
+  news: string | null
+  /** What was read: the marks of the memories, as they are now. */
+  about: string
+  got: () => void
+  large?: boolean
+  children: JSX.Element
+}) {
   return (
     <Show when={props.news} fallback={props.children}>
       {(news) => (
         <Row gap={12} align="center" weight={props.large ? 1 : undefined}>
           <Text testTag="news" role={props.large ? 'body' : 'small'} tone="warning" weight={1} text={news()} />
-          <Busy testTag="got" kind="outline" offline large={props.large} act={props.got}>
+          <Busy testTag="got" kind="outline" offline large={props.large} about={props.about} act={props.got}>
             Got it
           </Busy>
         </Row>
@@ -435,12 +442,12 @@ export function Meanwhile(props: { draft: Draft }) {
           </Text>
           <Text visible={now().gone === null}>{now().text}</Text>
           <Row gap={8} visible={now().gone === null}>
-            <Button testTag="mine" kind="outline" small onPress={props.draft.mine}>
+            <Busy testTag="mine" kind="outline" offline about={mark(now())} act={props.draft.mine}>
               Keep mine
-            </Button>
-            <Button testTag="theirs" kind="outline" small onPress={props.draft.begin}>
+            </Busy>
+            <Busy testTag="theirs" kind="outline" offline about={mark(now())} act={props.draft.begin}>
               Take these
-            </Button>
+            </Busy>
           </Row>
         </Card>
       )}
@@ -505,7 +512,7 @@ export function Open(props: {
       <Show
         when={props.opened.editing()}
         fallback={
-          <Answers news={shown.news()} got={got}>
+          <Answers news={shown.news()} about={mark(props.memory)} got={got}>
             <Decide memory={props.memory} opened={props.opened} all={props.all}>
               {props.children}
             </Decide>

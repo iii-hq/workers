@@ -201,7 +201,7 @@ export function Fate(props: { id: string; next: string; go: (key: string) => voi
             <Text tone="secondary" visible={fate() !== ''}>
               {fate()}
             </Text>
-            <Answers news={news()} got={got}>
+            <Answers news={news()} about={mark(m())} got={got}>
               <Row gap={8} wrap>
                 <Button
                   testTag="without-number"

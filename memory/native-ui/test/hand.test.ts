@@ -123,6 +123,48 @@ describe('what changes by itself stays out from under the finger', () => {
     expect(wrote()).toEqual(['delete s7@4'])
   })
 
+  it('Got it is of the words that were there, not of others that came under the finger', async () => {
+    const w = world()
+    await page('memory', w, { bank: SHOP, id: 's7' })
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Mondays.' })
+    await host.tick(600)
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Sundays.' })
+    await lands(host, 'got')
+    expect(read(host, 'news')).toEqual(['Reworded just now'])
+    await host.press('got')
+    expect(shown(host, 'news')).toBe(false)
+  })
+
+  it('Keep mine writes over the words that were there, not over others that came under the finger', async () => {
+    const w = world()
+    await page('memory', w, { bank: SHOP, id: 's7' })
+    await host.press('change')
+    await host.type('draft', 'Releases leave on Thursdays.')
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Mondays.' })
+    await host.tick(600)
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's7', text: 'Releases leave on Sundays.' })
+    for (const tag of ['mine', 'theirs']) await lands(host, tag)
+    expect(read(host, 'meanwhile')).toContain('Releases leave on Sundays.')
+    expect(host.prop('draft', 'value')).toBe('Releases leave on Thursdays.')
+    await host.press('mine')
+    expect(shown(host, 'meanwhile')).toBe(false)
+  })
+
+  it('an open row: Forget is not of words that came under the finger', async () => {
+    const w = world()
+    await page('root', w)
+    await host.press(`place:${SHOP}`)
+    await host.press(`text:${SHOP}/s7`)
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's7', again: true })
+    await host.tick(600)
+    await theirs(w, 'memory::update', { bank: SHOP, id: 's7', again: true })
+    for (const act of ['right', 'change', 'forget']) await lands(host, `${act}:${SHOP}/s7`)
+    expect(wrote()).toEqual([])
+    expect(shown(host, 'draft')).toBe(false)
+    await host.press(`forget:${SHOP}/s7`)
+    expect(wrote()).toEqual(['delete s7@5'])
+  })
+
   it('a page: a count that changes is shown, and answered after a moment', async () => {
     const w = world()
     await page('memory', w, { bank: SHOP, id: 's7' })
@@ -220,6 +262,7 @@ describe('what changes by itself stays out from under the finger', () => {
     expect(wrote()).toEqual([])
     await host.tick(500)
     await host.shortcut('delete')
+    await host.tick(150)
     expect(wrote()).toEqual(['delete y4@2'])
   })
 
@@ -361,6 +404,34 @@ describe('two taps are one answer', () => {
     await host.shortcut('delete')
     await host.tick(100)
     await host.shortcut('delete')
+    expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
+  })
+
+  it('the key held down, in an app that tells it again and again', async () => {
+    const w = world()
+    await wide(w)
+    await host.tick(200)
+    await host.shortcut('delete')
+    await host.tick(660)
+    for (let i = 0; i < 90; i++) {
+      await host.shortcut('delete')
+      await host.tick(33)
+    }
+    await host.tick(400)
+    expect(wrote()).toEqual(['delete y4@1'])
+    await host.tick(1000)
+    await host.shortcut('delete')
+    expect(wrote()).toHaveLength(2)
+  })
+
+  it('the key pressed again soon is meant, when no other comes with it', async () => {
+    const w = world()
+    await wide(w)
+    await host.tick(200)
+    await host.shortcut('delete')
+    await host.tick(700)
+    await host.shortcut('delete')
+    await host.tick(150)
     expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
   })
 

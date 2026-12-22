@@ -35,7 +35,7 @@ import { keyOf, type Memory } from '../model/api'
 import { fitting, LOOKS, OFTEN, rowOf, type Sort, type SweepRow, sorted, summed, tallied, turned } from '../model/sweep'
 import { clockTime, count, midnight } from '../model/time'
 import { dayTime, ends, heard, type Moment, subject } from '../model/words'
-import { everyStep } from '../slices'
+import { everyStep, useLate } from '../slices'
 import {
   countOf,
   learning,
@@ -191,11 +191,30 @@ export const SHORTCUTS = [
   { id: 'forget', keys: 'delete', label: 'Forget it' },
 ]
 
+/** An older app tells a key held down again: first within `HELD`, and then every `REPEAT` at most. */
+const HELD = 1000
+const REPEAT = 150
+let [pressed, presses] = [Number.NEGATIVE_INFINITY, 0]
+/** Whether a key was pressed now, and not held since before: one that comes soon waits to see if more do. */
+async function anew(): Promise<boolean> {
+  const [ago, mine] = [Date.now() - pressed, ++presses]
+  pressed = Date.now()
+  if (ago < 0 || ago >= HELD) return true
+  if (ago < REPEAT) return false
+  await new Promise<void>((go) => setTimeout(go, REPEAT))
+  return mine === presses
+}
+
 export async function shortcut(id: string, sweep: Sweeping): Promise<void> {
-  const m = sweep.one()
   if (id === 'next') return sweep.step(1)
   if (id === 'before') return sweep.step(-1)
-  if (!m || m.gone !== null || !iii.env.online || sweep.shown.news() || !sweep.steady()) return
+  const m = sweep.one()
+  const ready = () => {
+    const now = sweep.one()
+    return !!now && now.gone === null && iii.env.online && !sweep.shown.news() && sweep.steady()
+  }
+  const meant = id !== 'forget' || anew()
+  if (!m || !ready() || !(await meant) || !ready() || sweep.one() !== m) return
   if (id === 'change') return sweep.opened.edit(m)
   if (sweep.opened.editing()) return
   await once(mark(m), async () => {
@@ -213,15 +232,7 @@ export function Sweep(props: { sweep: Sweeping }) {
       </Show>
       <Column weight={1}>
         <Show when={!roomy()}>
-          <Scroll axis="horizontal" gap={8} padding={[10, 16]} testTag="chips">
-            <For each={side()}>
-              {(s) => (
-                <Chip testTag={`show:${s.id}`} hue={s.hue} selected={show() === s.id} onPress={() => look(s.id)}>
-                  {`${s.text}  ${s.n ?? ''}`.trim()}
-                </Chip>
-              )}
-            </For>
-          </Scroll>
+          <Chips />
           <Divider />
         </Show>
         <Table sweep={props.sweep} />
@@ -233,9 +244,10 @@ export function Sweep(props: { sweep: Sweeping }) {
 }
 
 /** How many a row of the side has; null: it is read when it is opened. */
-const side = () => {
-  const n = tallied(memories(), moment(), learning())
-  return [
+function useSide() {
+  const late = useLate(createMemo(() => ({ all: memories(), at: moment(), learnt: learning() })))
+  const tally = createMemo(() => tallied(late().all, late().at, late().learnt))
+  return () => [
     {
       id: 'all',
       text: 'Everything',
@@ -253,16 +265,31 @@ const side = () => {
     ...LOOKS.map((l) => ({
       id: l.id as string,
       text: l.text,
-      n: l.id === 'gone' ? null : n[l.id],
+      n: l.id === 'gone' ? null : tally()[l.id],
       hue: 'none' as const,
       group: 1,
     })),
   ]
 }
 
+function Chips() {
+  const all = useSide()
+  return (
+    <Scroll axis="horizontal" gap={8} padding={[10, 16]} testTag="chips">
+      <For each={all()}>
+        {(s) => (
+          <Chip testTag={`show:${s.id}`} hue={s.hue} selected={show() === s.id} onPress={() => look(s.id)}>
+            {`${s.text}  ${s.n ?? ''}`.trim()}
+          </Chip>
+        )}
+      </For>
+    </Scroll>
+  )
+}
+
 function Side() {
   const { count: asked } = useQuestions()
-  const all = createMemo(side)
+  const all = createMemo(useSide())
   const row = (id: string) => all().find((s) => s.id === id)
   const ids = (group: number) => createMemo(() => all().flatMap((s) => (s.group === group ? [s.id] : [])))
   const line = (id: string) => (
@@ -362,8 +389,10 @@ function Table(props: { sweep: Sweeping }) {
     onCleanup(everyStep(more, true))
   })
   const gone = () => show() === 'gone'
+  const late = useLate(createMemo(() => ({ base: sweep.base(), at: moment(), learnt: learning() })))
+  const sums = createMemo(() => summed(late().base, late().at, late().learnt))
   const columns = createMemo((): GridColumn<SweepRow>[] => {
-    const { per, said, ending, learnt, last } = summed(sweep.base(), moment(), learning())
+    const { per, said, ending, learnt, last } = sums()
     const here = places().map((p) => ({ p, n: per.get(p.bank) ?? 0 }))
     const less = cramped()
     const n = sweep.rows().length

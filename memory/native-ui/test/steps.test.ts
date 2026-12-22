@@ -13,7 +13,7 @@ import { UTC } from '../src/model/time'
 import { closest, WEEK } from '../src/model/words'
 import { bySlices, nextStep } from '../src/slices'
 import { NOW, SHOP } from './data'
-import { app, read, type World } from './fake'
+import { app, elsewhere, read, type World } from './fake'
 import { counting, cyrillic, long, many, type Step, thing, tickets, word } from './worlds'
 
 /** Of `Step.work`, what takes some 40 ms of a computer; and letters of answers, some 30. */
@@ -135,6 +135,58 @@ describe('a slice at a time', () => {
     await host.tick(1500)
     expect(read(host, 'label')).toEqual(['1 FOUND'])
     expect(read(host, 'found').join(' ')).toContain('2345')
+  })
+})
+
+describe('one more letter, one more change', () => {
+  /** How many steps each took: a slice is as many letters read, or looked through, as fit in one. */
+  const slices = (steps: readonly Step[], what: string) => steps.filter((s) => s.what === `${what}: timers`).length
+
+  for (const wide of [false, true]) {
+    it(`a further letter reads no text again, ${wide ? 'in a wide window' : 'on a phone'}`, async () => {
+      const type = (text: string) => () => host.type(wide ? 'wide-find' : 'search', text)
+      const steps = await costs(many(4000, 110, cyrillic), wide, {
+        page: () => host.mount(wide ? 'root' : 'find'),
+        'the first': type('n'),
+        'the second': type('nu'),
+      })
+      expect(slices(steps, 'the first')).toBeGreaterThan(100)
+      expect(slices(steps, 'the second')).toBeLessThan(slices(steps, 'the first') / 4)
+    })
+  }
+
+  /** Of one change made elsewhere: its own words come, and no step goes over all there is more than once or twice. */
+  const [ONE, ITS] = [35, 20_000]
+  const again = (w: World, id: string) => () => elsewhere(host, w, 'memory::update', { bank: SHOP, id, again: true })
+  const ones = (steps: readonly Step[]) =>
+    steps.filter((s) => s.what.startsWith('one') && (s.work > ONE || s.letters > ITS))
+
+  it('one that somebody else changes reads and draws little, on a phone', async () => {
+    const w = many(6000)
+    const steps = await costs(w, false, {
+      'the book': () => host.mount('root'),
+      'one, in the book': again(w, 'b7'),
+      Find: () => host.mount('find'),
+      'one, in Find': again(w, 'b8'),
+      'its week': () => host.mount('week'),
+      'one, in the week': again(w, 'b10'),
+      'one more, new': () => elsewhere(host, w, 'memory::save', { bank: SHOP, text: 'Ana drinks tea.' }),
+    })
+    expect(ones(steps)).toEqual([])
+    expect(read(host, 'days').join(' ')).toContain('Ana drinks tea.')
+  })
+
+  it('one that somebody else changes reads and draws little, in a wide window', async () => {
+    const w = many(6000)
+    const steps = await costs(w, true, {
+      'the table': () => host.mount('root'),
+      'one, in the table': again(w, 'b7'),
+      'one less': () => elsewhere(host, w, 'memory::delete', { bank: SHOP, id: 'b8' }),
+      'what it learnt': () => host.select('view', 1),
+      'its five weeks': () => host.select('span', 2),
+      'one, in the weeks': again(w, 'b10'),
+    })
+    expect(ones(steps)).toEqual([])
   })
 })
 

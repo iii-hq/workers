@@ -214,7 +214,9 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
           dropped: of.filter((e) => e.kind === 'replaced' || e.kind === 'forgotten').length,
         })
       }
-      return { clock: clockOf(host.clock), days, entries: inside.slice(0, Number(p.limit)), total: inside.length }
+      const ids = p.ids as string[] | undefined
+      const asked = ids ? inside.filter((e) => ids.includes(String(e.id))) : inside
+      return { clock: clockOf(host.clock), days, entries: asked.slice(0, Number(p.limit)), total: asked.length }
     },
     'memory::transcript': ({ bank, id }) => {
       if (w.source[String(id)]) return w.source[String(id)]

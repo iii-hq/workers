@@ -2,7 +2,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type Json, memoryOf, NOW, SHOP, SITE, YOU } from './data'
-import { answersOf, app, called, elsewhere, find, read, shown, undoing, type World, world } from './fake'
+import { answersOf, app, called, elsewhere, find, lands, read, shown, undoing, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -62,6 +62,41 @@ describe('which one the new words replace', () => {
       text: 'Leo owns billing. Ask him about invoices, not Mira.',
     })
     expect(chosen()).toBe(0)
+    expect(read(host, 'knows')).toContain('It says something else now. Choose again.')
+    // A tap that was on its way is of the choice that was there.
+    await lands(host, 'remember')
+    expect(called(host, 'memory::save')).toEqual([])
+    await host.tick(600)
+    await host.select('keep', 1)
+    expect(read(host, 'knows')).not.toContain('It says something else now. Choose again.')
+    await host.press('remember')
+    expect(called(host, 'memory::supersede')).toHaveLength(1)
+    expect(find(w, SHOP, 's5').superseded_by).toBeDefined()
+  })
+
+  it('the choice stands when only how often it was said, its label or its pin changes', async () => {
+    const w = world()
+    await page('new', w, { bank: SHOP, text })
+    await host.select('keep', 1)
+    for (const change of [{ again: true }, { week: true }, { pinned: true }]) {
+      await theirs(w, 'memory::update', { bank: SHOP, id: 's5', ...change })
+      expect([change, chosen()]).toEqual([change, 1])
+    }
+    await host.press('remember')
+    // Told in every chat by now, it can't point to the new one: it is forgotten.
+    expect(find(w, SHOP, 's5').invalid_at).toBeDefined()
+    expect(shown(host, 'both')).toBe(false)
+  })
+
+  it('it is forgotten meanwhile: the card says so when it shows another', async () => {
+    const w = world()
+    w.records[SHOP].push(memoryOf('z9', 'Mira owns billing questions.'))
+    await page('new', w, { bank: SHOP, text })
+    await host.select('keep', 1)
+    await theirs(w, 'memory::delete', { bank: SHOP, id: 's5' })
+    expect(read(host, 'knows')[1]).toBe('Mira owns billing questions.')
+    expect(chosen()).toBe(0)
+    expect(read(host, 'knows')).toContain('The one you chose is not told any more. This is another.')
   })
 
   it('when it could not be replaced, both are told, and it can be tried again', async () => {

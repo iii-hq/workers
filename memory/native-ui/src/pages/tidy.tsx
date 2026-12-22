@@ -142,7 +142,7 @@ export const TidyPage = screen(() => {
               }
             >
               {(q) => (
-                <Answers news={turn.news()} got={() => turn.got(next)} large>
+                <Answers news={turn.news()} about={turn.about()} got={() => turn.got(next)} large>
                   <Busy testTag="yes" kind="primary" large weight={1} about={turn.about()} act={() => give(true)}>
                     {q().yes}
                   </Busy>

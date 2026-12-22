@@ -23,21 +23,14 @@ export function folded(text: string): string {
 
 const WORD = /[\p{L}\p{N}]+/gu
 
-type Read = Pick<Memory, 'key' | 'text' | 'about'>
+type Read = Pick<Memory, 'text' | 'about'>
 /** Of each memory, the letters of its words and of what it is about, folded: they are read once. */
-const letters = new Map<string, { of: Read; low: string }>()
-
-const known = (m: Read): string | undefined => {
-  const had = letters.get(m.key)
-  if (!had) return undefined
-  if (had.of !== m && (had.of.text !== m.text || had.of.about.join(' ') !== m.about.join(' '))) return undefined
-  return had.low
-}
+const letters = new WeakMap<Read, string>()
 const lettersOf = (m: Read): string => {
-  const had = known(m)
+  const had = letters.get(m)
   if (had !== undefined) return had
   const low = folded(`${m.text} ${m.about.join(' ')}`)
-  letters.set(m.key, { of: m, low })
+  letters.set(m, low)
   return low
 }
 
@@ -47,21 +40,18 @@ const STEP = 150_000
 const ACCENTED = 8
 const LOOK = 100
 const LOOKED = 0.1
-/** Memories that left are kept until there are this many more than there are to read. */
-const LEFT = 1000
 
 /**
  * The ones that have the words of `query`, in the order given. It stops every
  * `STEP`, with what it found so far: there can be thousands, and long ones.
  */
 export function* searching<T extends Read>(query: string, all: readonly T[]): Generator<readonly T[], readonly T[]> {
-  if (letters.size > 2 * all.length + LEFT) letters.clear()
   const is = finder(query)
   const found: T[] = []
   let spent = 0
   for (const m of all) {
     spent += LOOK + m.text.length * LOOKED
-    if (known(m) === undefined) spent += m.text.length * (PLAIN.test(m.text) ? 1 : ACCENTED)
+    if (!letters.has(m)) spent += m.text.length * (PLAIN.test(m.text) ? 1 : ACCENTED)
     if (is(m)) found.push(m)
     if (spent > STEP) {
       yield found

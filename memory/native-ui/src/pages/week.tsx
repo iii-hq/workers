@@ -70,6 +70,17 @@ export interface Line extends Entry {
   row: string
 }
 
+/** One line for a change, the same as long as it is: a row is written again only when what it says changed. */
+const made = new WeakMap<Entry, Line>()
+function lineOf(e: Entry): Line {
+  const had = made.get(e)
+  if (had) return had
+  const key = keyOf(e.bank, e.id)
+  const line = { ...e, key, row: `${e.kind} ${key}` }
+  made.set(e, line)
+  return line
+}
+
 /** What was learnt and dropped on a day, newest first. */
 export function linesOf(entries: readonly Entry[], start: number, end: number): Line[] {
   const inside = entries.filter((e) => e.at >= start && e.at < end)
@@ -77,8 +88,8 @@ export function linesOf(entries: readonly Entry[], start: number, end: number): 
     entries.flatMap((e) => (e.kind === 'replaced' && e.into ? [[keyOf(e.bank, e.into), e.at] as const] : [])),
   )
   return inside.flatMap((e) => {
-    const key = keyOf(e.bank, e.id)
-    const line = { ...e, key, row: `${e.kind} ${key}` }
+    const line = lineOf(e)
+    const { key } = line
     if (e.kind === 'learnt') return Math.abs((replaced.get(key) ?? 0) - e.at) <= SAME ? [] : [line]
     return e.kind === 'replaced' || e.kind === 'forgotten' ? [line] : []
   })
