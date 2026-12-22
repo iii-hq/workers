@@ -87,6 +87,13 @@
   sign-in names the background commands that ended with it, as one for
   another setting does.
 
+- **The Chat's list has the commands of the person's plugins.** They were left
+  out: the worker looked for their descriptions in the person's own commands
+  folder, and a command without one isn't listed. They are read in the
+  plugin's folder now, the ones of its skills too, and a command that has no
+  description says which plugin it is from. The person's own commands in a
+  subfolder (`git:push`) are listed as well.
+
 ### Changed
 
 - **The provider's display name is "Claude Code" again** (was "Claude
