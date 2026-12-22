@@ -17,6 +17,7 @@ pub mod graph;
 pub mod ingest;
 pub mod leases;
 pub mod legacy;
+pub mod live;
 pub mod manifest;
 pub mod messages;
 pub mod origin;
