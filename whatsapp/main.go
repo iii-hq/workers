@@ -14,6 +14,7 @@ import (
 	"time"
 
 	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
+	"github.com/iii-hq/workers/whatsapp/internal/databasestore"
 	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/store"
 )
@@ -21,6 +22,14 @@ import (
 var version = "0.1.0"
 
 const whatsmeowRevision = "1fbae988179a"
+
+const (
+	dataDirWaitLimit      = 10 * time.Minute
+	dataDirWaitInterval   = time.Second
+	databaseRetryBudget   = time.Minute
+	databaseRetryDelay    = time.Second
+	databaseRetryMaxDelay = 5 * time.Second
+)
 
 func main() {
 	// Pairing codes, tokens and message bodies must never become SDK telemetry.
@@ -109,13 +118,13 @@ func run() error {
 		<-ctx.Done()
 		return nil
 	}
-	storage, err := newDatabaseStorage(ctx, client, config)
+	storage, err := retryDatabaseStorage(ctx, func(ctx context.Context) (*databaseStorage, error) { return newDatabaseStorage(ctx, client, config) }, databaseRetryBudget, databaseRetryDelay, databaseRetryMaxDelay)
 	if err != nil {
-		return err
+		return startupError(ctx, err)
 	}
-	manager, err := NewManager(config, storage)
+	manager, err := acquireManager(ctx, config, storage, dataDirWaitLimit, dataDirWaitInterval)
 	if err != nil {
-		return err
+		return startupError(ctx, err)
 	}
 	defer func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), time.Duration(manager.Config().ShutdownTimeoutSecs)*time.Second)
@@ -140,6 +149,72 @@ func run() error {
 	log.Print("WhatsApp Go worker registered; sessions start only on explicit request")
 	<-ctx.Done()
 	return nil
+}
+
+// The database worker may not answer yet right after a deploy. Only this
+// startup path retries; every other caller of the discovery fails fast.
+func retryDatabaseStorage(ctx context.Context, open func(context.Context) (*databaseStorage, error), budget, delay, maxDelay time.Duration) (*databaseStorage, error) {
+	deadline := time.Now().Add(budget)
+	for first := true; ; first, delay = false, min(delay*2, maxDelay) {
+		storage, err := open(ctx)
+		if !errors.Is(err, databasestore.ErrUnavailable) {
+			return storage, err
+		}
+		if first && ctx.Err() == nil {
+			log.Printf("configured WhatsApp database is unavailable; retrying for up to %s", budget)
+		}
+		if err = startupPause(ctx, deadline, delay, err); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// During a rolling deploy the previous version still holds data_dir, and it
+// is destroyed only after this process is connected: wait for it, registering
+// nothing meanwhile, instead of exiting.
+func acquireManager(ctx context.Context, config Config, storage storageBackend, limit, interval time.Duration) (*Manager, error) {
+	started := time.Now()
+	for waited := false; ; waited = true {
+		manager, err := NewManager(config, storage)
+		if !errors.Is(err, errDataDirInUse) {
+			if err == nil && waited {
+				log.Printf("data_dir released after %s", time.Since(started).Round(time.Second))
+			}
+			return manager, err
+		}
+		if !waited && ctx.Err() == nil {
+			log.Printf("data_dir is in use by another WhatsApp Go worker; waiting up to %s for it to stop", limit)
+		}
+		if err = startupPause(ctx, started.Add(limit), interval, err); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// The context is checked before the deadline: a stop that lands during an
+// attempt must end startup as a stop, not as that attempt's failure.
+func startupPause(ctx context.Context, deadline time.Time, delay time.Duration, failure error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return failure
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(min(delay, remaining)):
+		return nil
+	}
+}
+
+// A stop signal during a startup wait is a clean exit, not a failure.
+func startupError(ctx context.Context, err error) error {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return nil
+	}
+	return err
 }
 
 // whatsmeow sends these process-wide values only when a new device pairs, so

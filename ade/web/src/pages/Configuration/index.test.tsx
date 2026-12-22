@@ -1,11 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkersConfigurationRoute } from '@/hooks/use-hash-route'
+import type { UiAssetsStatus } from '@/lib/ui-slots'
 import { Configuration } from '.'
+import { searchSettings } from './lib/settings-search'
 import type { ConfigurationSchemaView } from './tabs/WorkersTab/api'
 
 const harness = vi.hoisted(() => ({
   narrow: false,
+  assetsStatus: 'ready' as UiAssetsStatus,
   entries: [
     {
       id: 'browser',
@@ -46,8 +49,10 @@ vi.mock('@/hooks/use-hash-route', () => ({
 vi.mock('@/lib/ui-slots', () => ({
   useExtConfigForms: () =>
     harness.formIds.map((configurationId) => ({ configurationId })),
-  useUiAssetsStatus: () => 'ready',
+  useUiAssetsStatus: () => harness.assetsStatus,
 }))
+
+vi.mock('./lib/settings-search', { spy: true })
 
 vi.mock('./tabs/WorkersTab/hooks', () => ({
   useConfigurationsList: () => ({
@@ -134,9 +139,17 @@ function renderConfiguration() {
   )
 }
 
+function sidebarIndex() {
+  const index = vi.mocked(searchSettings).mock.lastCall?.[0]
+  if (!index) throw new Error('Missing settings index')
+  return index
+}
+
 describe('Configuration settings workspace', () => {
   beforeEach(() => {
+    vi.mocked(searchSettings).mockClear()
     harness.narrow = false
+    harness.assetsStatus = 'ready'
     harness.entries = [
       {
         id: 'browser',
@@ -160,7 +173,7 @@ describe('Configuration settings workspace', () => {
     harness.navigateWorker.mockClear()
   })
 
-  it('shows General and every worker with a registered UI in the desktop sidebar', () => {
+  it('shows General and the worker entries in the desktop sidebar', () => {
     const html = renderConfiguration()
 
     expect(html).toContain('data-testid="general-settings"')
@@ -169,13 +182,71 @@ describe('Configuration settings workspace', () => {
     expect(html).toContain('aria-current="page"')
   })
 
-  it('omits workers that do not register a settings UI', () => {
+  it('lists and finds an entry without offering links to fields it cannot edit', () => {
     harness.formIds = ['browser']
+    harness.entries[1].schema = {
+      type: 'object',
+      properties: { pool_size: { type: 'integer', title: 'Pool size' } },
+    }
+    const html = renderConfiguration()
+    expect(html).toContain('Browser')
+    expect(html).toContain('Database')
+    const index = sidebarIndex()
+    expect(searchSettings(index, 'database')[0].doc.id).toBe('database')
+    expect(searchSettings(index, 'pool size')).toEqual([])
+
+    harness.formIds = ['database']
+    renderConfiguration()
+    const [result] = searchSettings(sidebarIndex(), 'pool size')
+    expect(result.doc.id).toBe('database')
+    expect(result.fields[0].field.path).toEqual(['pool_size'])
+  })
+
+  it('shows a notice instead of mounting the value editor until a form registers', () => {
+    harness.formIds = []
+    harness.route = { open: true, configurationId: 'database', fieldPath: [] }
+    harness.assetsStatus = 'loading'
+    expect(renderConfiguration()).not.toContain('No settings form')
+
+    harness.assetsStatus = 'ready'
+    const html = renderConfiguration()
+    expect(html).toContain('No settings form')
+    expect(html).toContain('Database connections.')
+    expect(html).not.toContain('data-testid="worker-editor"')
+
+    harness.formIds = ['database']
+    expect(renderConfiguration()).toContain('data-worker-id="database"')
+  })
+
+  it('explains when the ADE cannot load worker interfaces', () => {
+    harness.formIds = []
+    harness.assetsStatus = 'unavailable'
+    harness.route = { open: true, configurationId: 'database', fieldPath: [] }
 
     const html = renderConfiguration()
+    expect(html).toContain('Worker interfaces unavailable')
+    expect(html).toContain('Database connections.')
+    expect(html).not.toContain('No settings form')
+    expect(html).not.toContain('data-testid="worker-editor"')
+  })
 
-    expect(html).toContain('Browser')
-    expect(html).not.toContain('Database')
+  it('keeps the narrow back button on a named instance without its family form', () => {
+    harness.narrow = true
+    harness.entries = [
+      {
+        id: 'team-voice',
+        name: 'Voice',
+        description: 'Speech to text.',
+        metadata: { ui_form: 'voice' },
+        schema: null,
+      },
+    ]
+    harness.route = { open: true, configurationId: 'voice', fieldPath: [] }
+    const html = renderConfiguration()
+    expect(html).toContain('No settings form')
+    expect(html).toContain('Speech to text.')
+    expect(html).toContain('>Settings</button>')
+    expect(html).not.toContain('data-testid="worker-editor"')
   })
 
   it('renders the route-selected worker with the shared editor shell', () => {
@@ -246,7 +317,6 @@ describe('Configuration settings workspace', () => {
 
   it('omits Console-owned persistence records from the worker catalog', () => {
     harness.entries = [
-      ...harness.entries,
       {
         id: 'coder',
         name: 'Coder tombstone',
@@ -263,8 +333,10 @@ describe('Configuration settings workspace', () => {
 
     const html = renderConfiguration()
 
+    expect(html).toContain('No worker settings are registered.')
     expect(html).not.toContain('Coder tombstone')
     expect(html).not.toContain('Shell UI state')
+    expect(searchSettings(sidebarIndex(), 'tombstone')).toEqual([])
   })
 
   it('assigns an intentional icon to every known worker configuration', () => {
