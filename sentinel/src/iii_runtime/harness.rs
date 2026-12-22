@@ -53,6 +53,17 @@ impl Harness for IiiHarness {
         }
     }
 
+    async fn checks_repos(&self) -> bool {
+        match self.runtime.call("github::info", json!({})).await {
+            Ok(info) => says_it_checks_repos(&info),
+            Err(error) => {
+                // One of before it had the function, or none at all.
+                tracing::debug!(%error, "the github worker doesn't say that it checks a repository");
+                false
+            }
+        }
+    }
+
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         if root.is_empty() {
             return;
@@ -284,6 +295,12 @@ fn says_it_holds(info: &Value) -> bool {
     info["session_boundary"] == json!(true)
 }
 
+/// Whether the github worker refuses a repository that names a host. By what
+/// it says, never by its version: an older one has no `github::info`.
+fn says_it_checks_repos(info: &Value) -> bool {
+    info["repo_boundary"] == json!(true)
+}
+
 /// Whether the session is observing: `observing`, or the deprecated
 /// `expects_wake` a harness built before the rename still sends. A current
 /// harness sends both with the same value.
@@ -327,6 +344,21 @@ mod tests {
             Value::Null,
         ] {
             assert!(!says_it_holds(&info), "{info}");
+        }
+    }
+
+    #[test]
+    fn only_a_github_worker_that_says_it_checks_a_repository_is_taken_to() {
+        assert!(says_it_checks_repos(
+            &json!({ "version": "0.3.0", "repo_boundary": true })
+        ));
+        for info in [
+            json!({ "version": "9.0.0" }),
+            json!({ "version": "9.0.0", "repo_boundary": false }),
+            json!({ "version": "9.0.0", "repo_boundary": "true" }),
+            Value::Null,
+        ] {
+            assert!(!says_it_checks_repos(&info), "{info}");
         }
     }
 

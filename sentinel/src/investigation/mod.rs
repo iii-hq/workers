@@ -111,6 +111,9 @@ pub trait Harness: Send + Sync {
     /// or without approval-gate. Without that an investigation gets no code to
     /// read: `coder::*` would reach every folder the machine has open to it.
     async fn holds_to_a_folder(&self) -> bool;
+    /// Whether the github worker refuses a repository that names a host.
+    /// Without that, the name an agent gives could be a stranger's server.
+    async fn checks_repos(&self) -> bool;
     /// Open the filesystem jail on one checkout. Best effort: a refused grant
     /// costs the agent its source, not the investigation.
     async fn grant_filesystem(&self, session_id: &str, root: &str);
@@ -419,8 +422,11 @@ impl<D: Db> Investigations<D> {
                     &format!("{investigation_id}:analysis"),
                     &title,
                     metadata,
-                    held,
-                    root,
+                    Reach {
+                        held,
+                        checkout: root,
+                        checks_repos: self.harness.checks_repos().await,
+                    },
                 );
                 match self.harness.send(payload).await {
                     Ok(outcome) => {
@@ -865,8 +871,11 @@ impl<D: Db> Investigations<D> {
             &format!("{}:nudge", investigation.id),
             "Sentinel",
             json!({ "sentinel": true, "sentinel_investigation_id": investigation.id }),
-            held,
-            root,
+            Reach {
+                held,
+                checkout: root,
+                checks_repos: self.harness.checks_repos().await,
+            },
         );
         match self.harness.send(payload).await {
             Ok(outcome) => {
@@ -1229,6 +1238,17 @@ async fn investigation_was_nudged<D: Db>(
         .unwrap_or(false))
 }
 
+/// What the turn may reach, as the workers it goes through answered.
+#[derive(Clone, Copy, Default)]
+struct Reach<'a> {
+    /// The harness holds the session to its folder and to its functions.
+    held: bool,
+    /// The checkout of the worker that failed.
+    checkout: Option<&'a str>,
+    /// The github worker refuses a repository that names a host.
+    checks_repos: bool,
+}
+
 /// The `harness::send` payload for one turn.
 ///
 /// There is deliberately no `options.output`: a structured-output turn makes
@@ -1253,10 +1273,10 @@ fn send_request(
     idempotency_key: &str,
     title: &str,
     mut metadata: Value,
-    held: bool,
-    checkout: Option<&str>,
+    reach: Reach<'_>,
 ) -> Value {
-    let checkout = checkout.filter(|_| held);
+    let held = reach.held;
+    let checkout = reach.checkout.filter(|_| held);
     let mut options = json!({});
     if held {
         metadata["held_to_reads"] = json!(session_id);
@@ -1280,7 +1300,7 @@ fn send_request(
             "system_prompt": message::SYSTEM_PROMPT,
             "system_prompt_strategy": "override",
             "functions": {
-                "allow": crate::functions::investigation_allow(checkout.is_some()),
+                "allow": crate::functions::investigation_allow(checkout.is_some(), reach.checks_repos),
                 "deny": crate::functions::INVESTIGATION_DENY,
                 "expose": "agent_call",
             },
@@ -1331,8 +1351,11 @@ mod tests {
             "inv:analysis",
             "Sentinel: boom",
             json!({}),
-            true,
-            Some("/repo"),
+            Reach {
+                held: true,
+                checkout: Some("/repo"),
+                checks_repos: false,
+            },
         );
         assert!(
             payload["options"].get("output").is_none(),
@@ -1351,7 +1374,7 @@ mod tests {
 
     #[test]
     fn a_turn_without_a_checkout_or_a_hold_reads_no_code() {
-        let turn = |held, checkout| {
+        let turn = |held, checkout, checks_repos| {
             send_request(
                 "sentinel-inv-x",
                 "body",
@@ -1360,17 +1383,20 @@ mod tests {
                 "inv:analysis",
                 "Sentinel",
                 json!({}),
-                held,
-                checkout,
+                Reach {
+                    held,
+                    checkout,
+                    checks_repos,
+                },
             )
         };
         for (payload, scope) in [
             (
-                turn(true, None),
+                turn(true, None, false),
                 json!({ "fs_scope": { "boundary": "workspace" } }),
             ),
-            (turn(false, Some("/repo")), json!({})),
-            (turn(false, None), json!({})),
+            (turn(false, Some("/repo"), true), json!({})),
+            (turn(false, None, false), json!({})),
         ] {
             assert_eq!(payload["options"]["metadata"], scope);
             assert!(

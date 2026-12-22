@@ -1010,11 +1010,9 @@ pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 /// nowhere else.
 ///
 /// Nothing here may take an address, or a name that can hold one. There is no
-/// `web::*`, where a plain GET carries a file, and no GitHub read that takes a
-/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host. They
-/// come back when the github worker says that it checks the name. Never
-/// `github::*`, which also holds `github::exec`, `github::api`, the comments
-/// and the merge.
+/// `web::*`, where a plain GET carries a file, and the GitHub reads that take a
+/// `repo` or an `owner` are [apart](GITHUB_REPO_READS). Never `github::*`, which
+/// also holds `github::exec`, `github::api`, the comments and the merge.
 pub const INVESTIGATION_ALLOW: [&str; 16] = [
     "coder::info",
     "coder::read-file",
@@ -1034,14 +1032,38 @@ pub const INVESTIGATION_ALLOW: [&str; 16] = [
     "github::search::repos",
 ];
 
+/// The GitHub reads that take a `repo` or an `owner`. `gh` reads
+/// `HOST/OWNER/REPO` and asks that host, so an investigation has them only on a
+/// github worker that says it refuses a host: `github::info` answers
+/// `repo_boundary: true`.
+pub const GITHUB_REPO_READS: [&str; 15] = [
+    "github::pr::view",
+    "github::pr::list",
+    "github::pr::diff",
+    "github::pr::checks",
+    "github::pr::files",
+    "github::issue::view",
+    "github::issue::list",
+    "github::run::view",
+    "github::run::list",
+    "github::run::failed-log",
+    "github::release::view",
+    "github::release::list",
+    "github::repo::view",
+    "github::repo::list",
+    "github::workflow::list",
+];
+
 /// What one investigation is allowed. `coder::*` only when it `reads_code`:
 /// a checkout is mapped to the worker that failed, and the harness holds the
 /// session to it. Without both, those functions reach whatever folders the
-/// machine has open to them.
-pub fn investigation_allow(reads_code: bool) -> Vec<&'static str> {
+/// machine has open to them. [`GITHUB_REPO_READS`] only when the github worker
+/// `checks_repos`.
+pub fn investigation_allow(reads_code: bool, checks_repos: bool) -> Vec<&'static str> {
     INVESTIGATION_ALLOW
         .into_iter()
         .filter(|id| reads_code || !id.starts_with("coder::"))
+        .chain(GITHUB_REPO_READS.into_iter().filter(|_| checks_repos))
         .collect()
 }
 
