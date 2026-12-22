@@ -28,6 +28,8 @@ pub struct Ctx {
     pub others: crate::federation::others::State,
     /// What the messages addressed to the person keep in memory.
     pub messages: crate::messages::State,
+    /// The first line of the answers on the "Just started" list.
+    pub started: crate::started::State,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -60,6 +62,7 @@ impl Ctx {
                 chat: crate::federation::chat::State::default(),
                 others: crate::federation::others::State::default(),
                 messages: crate::messages::State::default(),
+                started: crate::started::State::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,

@@ -137,26 +137,32 @@ fn company(iii: &IIIClient, ctx: &Arc<Ctx>) {
             out
         },
     );
-    register(
+    register_async(
         iii,
         ctx,
         "work::started",
         "What the person started and has not opened yet, newest first.",
-        |_, _: Empty| Ok(crate::started::StartedResponse::default()),
+        |ctx, _: Empty| async move {
+            let scope = read_scope(&ctx);
+            crate::started::started(&ctx, scope).await
+        },
     );
     register(
         iii,
         ctx,
         "work::opened",
         "Takes a work off the list of what the person just started. The person and their conversations.",
-        |_, _: ActivityIdRequest| Ok(crate::started::OpenedResponse { ok: true }),
+        |ctx, req: ActivityIdRequest| crate::started::opened(ctx, &req.activity_id),
     );
-    register(
+    register_async(
         iii,
         ctx,
         "activities::result",
         "The final answer of an activity, with how long it took and what it spent.",
-        |_, _: ActivityIdRequest| Ok(crate::started::ResultResponse::default()),
+        |ctx, req: ActivityIdRequest| async move {
+            let scope = read_scope(&ctx);
+            crate::started::result(&ctx, &req.activity_id, scope).await
+        },
     );
     register_async(
         iii,

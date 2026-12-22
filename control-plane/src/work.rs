@@ -238,6 +238,7 @@ pub async fn start(ctx: &Arc<Ctx>, request: WorkStartRequest) -> Result<WorkStar
     )
     .await
     .map_err(LaunchError::into_error)?;
+    crate::started::record(&ctx.store, &launched.activity_id);
     Ok(WorkStartResponse {
         activity_id: Some(launched.activity_id),
         session_id: Some(launched.external_id),

@@ -819,7 +819,7 @@ pub(crate) fn command_function(ctx: &Ctx, namespace: &str, provider: &str) -> Op
 }
 
 /// A function the connected provider's manifest names under `key`.
-fn manifest_function(ctx: &Ctx, namespace: &str, provider: &str, key: &str) -> Option<String> {
+pub fn manifest_function(ctx: &Ctx, namespace: &str, provider: &str, key: &str) -> Option<String> {
     ctx.store
         .with_conn(|c| rows::provider_get(c, namespace, provider))
         .ok()
