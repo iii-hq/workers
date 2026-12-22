@@ -21,6 +21,8 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 /// Said to the worker and read aloud by it. Spelled only here.
 const WORDS: &str = "Zanzibar marmalade";
+/// A voice the speech service does not have.
+const REFUSED: &str = "nobody";
 
 /// Every frame the worker sent: the path of its connection, and its bytes.
 type Wire = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
@@ -169,7 +171,8 @@ impl Drop for Worker {
     }
 }
 
-/// A speech service that answers every text with `sound`.
+/// A speech service that answers every text with `sound`, and the voice
+/// [`REFUSED`] with an error that repeats the text.
 async fn speech_service(sound: Vec<u8>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -184,12 +187,23 @@ async fn speech_service(sound: Vec<u8>) -> u16 {
                     _ => break,
                 }
             }
+            let (status, body) = if holds(&asked, REFUSED) {
+                let error = json!({ "error": {
+                    "message": format!("this voice cannot read \"{WORDS}\""),
+                    "type": "invalid_request_error",
+                    "param": "voice",
+                    "code": null,
+                } });
+                ("400 Bad Request", error.to_string().into_bytes())
+            } else {
+                ("200 OK", sound.clone())
+            };
             let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                sound.len()
+                "HTTP/1.1 {status}\r\ncontent-type: audio/wav\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
             );
             let _ = tcp.write_all(head.as_bytes()).await;
-            let _ = tcp.write_all(&sound).await;
+            let _ = tcp.write_all(&body).await;
         }
     });
     port
@@ -252,45 +266,94 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         .spawn()
         .expect("spawn voice");
     let mut worker = Worker(worker);
+    // What each call gets, and what its answer says: a refusal is kept with its
+    // span, so it names the field and never what was in it.
+    let sound = base64(&microphone);
     let calls = [
         (
             "voice::dictation::push",
-            json!({ "session_id": "d_0", "seq": 1, "pcm16_base64": base64(&microphone) }),
-        ),
-        (
-            "voice::call::push",
-            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": base64(&microphone) }),
-        ),
-        // The same in the wrong fields: a refusal is kept with its span.
-        (
-            "voice::dictation::push",
-            json!({ "session_id": base64(&microphone), "seq": 1, "pcm16_base64": "" }),
+            json!({ "session_id": "d_0", "seq": 1, "pcm16_base64": sound }),
+            "session_id",
         ),
         (
             "voice::dictation::push",
-            json!({ "session_id": "d_0", "seq": base64(&microphone), "pcm16_base64": "" }),
+            json!({ "session_id": sound, "seq": 1, "pcm16_base64": "" }),
+            "session_id",
         ),
-        ("voice::transcribe", json!({ "path": base64(&microphone) })),
+        (
+            "voice::dictation::push",
+            json!({ "session_id": "d_0", "seq": sound, "pcm16_base64": "" }),
+            "`seq` is not valid",
+        ),
+        (
+            "voice::dictation::start",
+            json!({ "output_function_id": WORDS }),
+            "output_function_id",
+        ),
+        (
+            "voice::dictation::start",
+            json!({ "output_function_id": "app::words", "language": WORDS }),
+            "`language`",
+        ),
+        (
+            "voice::dictation::stop",
+            json!({ "session_id": WORDS }),
+            "session_id",
+        ),
+        ("voice::transcribe", json!({ "path": sound }), "`path`"),
+        ("voice::transcribe", json!({ "path": WORDS }), "`path`"),
+        (
+            "voice::models::inspect_custom",
+            json!({ "path": WORDS }),
+            "`path`",
+        ),
+        ("voice::models::download", json!({ "id": WORDS }), "`id`"),
+        ("voice::models::remove", json!({ "id": WORDS }), "`id`"),
         (
             "voice::speak",
             json!({ "text": "Hi", "text_format": WORDS }),
+            "`text_format` is not valid",
+        ),
+        // The service refuses this voice, and repeats the text as it does.
+        (
+            "voice::speak",
+            json!({ "text": WORDS, "voice": REFUSED }),
+            "400 Bad Request (invalid_request_error, voice)",
         ),
         (
             "voice::call::push",
-            json!({ "call_id": base64(&microphone), "seq": 1, "pcm16_base64": "" }),
+            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": sound }),
+            "call_not_found",
         ),
         (
             "voice::call::push",
-            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": "", "playing": base64(&microphone) }),
+            json!({ "call_id": sound, "call_token": WORDS, "seq": 1, "pcm16_base64": "" }),
+            "call_id",
+        ),
+        (
+            "voice::call::push",
+            json!({ "call_id": "c_0", "seq": 1, "pcm16_base64": "", "playing": sound }),
+            "`playing` is not valid",
+        ),
+        (
+            "voice::call::cut",
+            json!({ "call_id": WORDS, "call_token": WORDS }),
+            "call_id",
+        ),
+        (
+            "voice::call::stop",
+            json!({ "call_id": WORDS, "call_token": WORDS }),
+            "call_id",
         ),
         (
             "voice::call::start",
-            json!({ "session_id": base64(&microphone), "output_function_id": "app::voice-call" }),
+            json!({ "session_id": WORDS, "output_function_id": "app::voice-call" }),
+            "harness_missing",
         ),
-        ("voice::speak", json!({ "text": WORDS })),
-        ("voice::doctor", json!({})),
+        ("voice::speak", json!({ "text": WORDS }), "audio_base64"),
+        ("voice::doctor", json!({}), "keeps"),
     ];
-    for (function_id, _) in &calls {
+    for (function_id, ..) in &calls {
         engine
             .until(function_id, |engine| {
                 let registered = engine.registered.lock().unwrap();
@@ -319,15 +382,23 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         }
     }
 
-    let mut answers = HashMap::new();
-    for (number, (function_id, data)) in (1..).zip(&calls) {
+    let mut answers = Vec::new();
+    for (number, (function_id, data, says)) in (1..).zip(&calls) {
         let answer = engine.call(number, function_id, data.clone()).await;
-        answers.insert(*function_id, answer);
+        assert!(answer.to_string().contains(says), "{function_id}: {answer}");
+        let refused = !["audio_base64", "keeps"].contains(says);
+        assert_eq!(
+            answer["error"].is_object(),
+            refused,
+            "{function_id}: {answer}"
+        );
+        answers.push(answer);
     }
-    let spoken = &answers["voice::speak"];
+    let [.., spoken, doctor] = &answers[..] else {
+        unreachable!()
+    };
     assert_eq!(spoken["result"]["audio_base64"], base64(&voice), "{spoken}");
     // The worker says what the rest of this test finds.
-    let doctor = &answers["voice::doctor"];
     assert_eq!(
         doctor["result"]["keeps"],
         json!({ "sound": false, "words": false }),
@@ -335,9 +406,9 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     );
 
     // A span carries its payloads once it ends, and leaves in a later batch.
-    for (function_id, _) in &calls {
+    for (function_id, ..) in &calls {
         let span = format!("execute {function_id}");
-        let made = calls.iter().filter(|(id, _)| id == function_id).count();
+        let made = calls.iter().filter(|(id, ..)| id == function_id).count();
         engine
             .until(&format!("the ended spans of {function_id}"), |engine| {
                 let wire = engine.wire.lock().unwrap();

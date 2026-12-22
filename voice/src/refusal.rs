@@ -1,16 +1,17 @@
 //! Errors that never repeat what was sent.
 //!
 //! iii keeps the error of a call with its span, in the engine's trace store.
-//! serde repeats the value it refuses, and handlers repeat an id they do not
-//! know, so sound or words sent in the wrong field would be kept there. A
-//! refusal names the field instead.
+//! serde repeats the value it refuses, a service or a command may repeat its
+//! input, and sound or words sent in the wrong field would be kept there too.
+//! So an error names the field, whoever writes it: a handler never quotes what
+//! it got, however short.
 
 use schemars::{JsonSchema, r#gen::SchemaGenerator, schema::Schema};
 use serde::de::{Deserialize, DeserializeOwned, Deserializer, Error as _};
 use serde_json::Value;
 
-/// Bytes an error may repeat. A model, a language or a voice is shorter; an
-/// id, a recording and a sentence worth keeping are not.
+/// Bytes a text needs to be looked for in every error, in case a handler
+/// quotes it all the same: a shorter one is part of other words.
 const SHORT: usize = 32;
 /// Bytes of a long text that find it again: a recording takes megabytes.
 const START: usize = 64;
@@ -68,6 +69,44 @@ impl Sent {
         }
         error
     }
+}
+
+/// What a speech service says of a request it refuses. Its message may repeat
+/// the text to read; in OpenAI's shape these three name what to mend.
+pub fn service_error(url: &str, status: reqwest::StatusCode, body: &[u8]) -> String {
+    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    let names: Vec<&str> = ["type", "code", "param"]
+        .iter()
+        .filter_map(|key| body["error"][*key].as_str())
+        .filter(|name| {
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-[]".contains(&byte);
+            name.len() <= 64 && name.bytes().all(plain)
+        })
+        .collect();
+    let names = match names.as_slice() {
+        [] => String::new(),
+        names => format!(" ({})", names.join(", ")),
+    };
+    format!("{url} answered {status}{names}; its message may repeat the request, so it is not here")
+}
+
+/// What a command printed, unless a part of `given` is in it.
+pub fn printed(output: &str, given: &str) -> String {
+    /// Letters in a row that both have by more than chance.
+    const RUN: usize = 12;
+    /// Fewer are part of any message, and say nothing.
+    const LEAST: usize = 4;
+    let letters = |text: &str| -> Vec<char> {
+        let letters = text.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let (told, given) = (letters(output), letters(given));
+    let run = given.len().clamp(LEAST, RUN);
+    let given: std::collections::HashSet<&[char]> = given.windows(run).collect();
+    if told.windows(run).any(|part| given.contains(part)) {
+        return "what it printed may repeat its input, so it is not here".to_string();
+    }
+    output.to_string()
 }
 
 /// What serde says of a value it refuses, without the value.
@@ -168,6 +207,43 @@ mod tests {
     }
 
     #[test]
+    fn a_service_that_repeats_the_text_leaves_only_names() {
+        let refused = |body: Value| {
+            let status = reqwest::StatusCode::BAD_REQUEST;
+            service_error("https://s/v1", status, body.to_string().as_bytes())
+        };
+        let error = refused(json!({ "error": {
+            "message": format!("cannot read: {WORDS}"), "type": "invalid_request_error",
+            "param": "input", "code": WORDS,
+        } }));
+        assert!(
+            error.starts_with(
+                "https://s/v1 answered 400 Bad Request (invalid_request_error, input);"
+            ),
+            "{error}"
+        );
+        assert!(!error.contains("Norte"), "{error}");
+        for body in [json!({ "detail": WORDS }), json!(WORDS), json!(null)] {
+            let error = refused(body);
+            assert!(!error.contains("Norte"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_repeats_its_input_is_not_quoted() {
+        let shown = |output: &str, given: &str| printed(output, given) == output;
+        let missing = "piper: error while loading shared libraries: libonnxruntime.so.1";
+        assert!(shown(missing, WORDS));
+        assert!(shown(missing, ""));
+        assert!(!shown(&format!("cannot say '{WORDS}'"), WORDS));
+        // A part of it, in other clothes.
+        assert!(!shown("bad phoneme in: ORDER OF  NORTE,", WORDS));
+        assert!(!shown("Voice `Mira' not found.", "Mira"));
+        let accents = "São Tomé e Príncipe";
+        assert!(!shown("não sei ler \"são tomé e príncipe\"", accents));
+    }
+
+    #[test]
     fn a_handler_that_repeats_a_long_text_says_its_field() {
         let sound = "UklGRiQAAABXQVZF".repeat(200);
         let sent = |request: Value| {
@@ -188,12 +264,6 @@ mod tests {
         // Sent as the name of a field.
         let named = sent(json!({ (sound.clone()): sound }));
         assert_eq!(named.hide(format!("not `{sound}`")), "not `a field`");
-        // Names stay: they say what to mend.
-        let error = "unknown model `whisper-huge`".to_string();
-        assert_eq!(
-            sent(json!({ "id": "whisper-huge" })).hide(error.clone()),
-            error
-        );
         let accents = "São Tomé e Príncipe, à tarde, às três".repeat(3);
         let error = format!("not `{accents}`");
         assert_eq!(sent(json!({ "text": accents })).hide(error), "not `text`");

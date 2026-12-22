@@ -112,9 +112,7 @@ pub fn tag(language: Option<&str>) -> Result<Option<String>, String> {
         && (2..=3).contains(&subtags[0].len())
         && subtags[0].chars().all(|c| c.is_ascii_alphabetic());
     if !well_formed {
-        return Err(format!(
-            "language must be a BCP-47 tag such as `en` or `pt-BR`, not `{tag}`"
-        ));
+        return Err("`language` must be a BCP-47 tag such as `en` or `pt-BR`".to_string());
     }
     Ok(Some(tag))
 }

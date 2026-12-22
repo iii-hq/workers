@@ -610,8 +610,10 @@ the `openai` backend with an empty `api_key`.
 iii's workers record what their functions get and answer on their trace spans,
 which the engine keeps on its machine, for 30 days unless `iii-observability`
 says otherwise. This worker never records them, whatever
-`III_DISABLE_TRACE_PAYLOADS` says, and its errors name the field they refuse
-instead of repeating it. Its spans keep names, times and errors.
+`III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
+error names the field it refuses instead of repeating it, and of a speech
+service's error it keeps the status, type, code and field, not the message,
+which may repeat the text.
 
 Other workers still record what this one sends them. `voice::doctor` says what
 that comes to for a dictation, as the worker is configured now:
