@@ -17,12 +17,14 @@ import {
   Skeleton,
   StatusDot,
   StatusPanel,
+  useConfirm,
 } from '@iii-dev/console-ui'
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { StepMarker, Steps } from '@iii-dev/native-ui-web/parts'
 import { Activity, ArrowLeft, Ban, Bot, Check, ChevronDown, ExternalLink, GitBranch, GitPullRequest, History, LoaderCircle, RefreshCw, Reply, Send, ShieldAlert, Sparkles, Square, Ticket, Unplug } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type AnswerText, EMPTY, follow, give, isOwn, keepWritten, openDraft, type, writtenIn } from './answer-box'
 import { fetchThread, respond, sendToThread } from './api'
 import { fetchChannels } from './api-company'
 import { cloudKnows, upWord } from './cloud-answer'
@@ -595,8 +597,10 @@ export function MessageScreen(props: MessageScreenProps) {
   const t = live.data
   const channels = useRead(host, 'message-channels', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
-  const [text, setText] = useState('')
-  const [fromDraft, setFromDraft] = useState(false)
+  const [box, setBox] = useState<AnswerText>(() => writtenIn(threadId))
+  const { text } = box
+  useEffect(() => keepWritten(threadId, box), [threadId, box])
+  const { confirm, dialog } = useConfirm()
   const [left, setLeft] = useState(false)
   const [stopped, setStopped] = useState(false)
   const [asked, setAsked] = useState<{ baseline: string | null; saw: boolean } | null>(null)
@@ -617,23 +621,24 @@ export function MessageScreen(props: MessageScreenProps) {
     return t?.draft_state ?? null
   }, [asked, t?.draft_state, t?.draft])
 
-  // What the person already wrote stays above it.
-  const addText = (value: string) => setText((mine) => (mine.trim() ? `${mine.trimEnd()}\n${value}` : value))
-  const useText = (value: string) => {
-    addText(value)
-    setFromDraft(true)
+  /** The box has one text: what the person wrote only leaves it when they say so. */
+  const mayReplace = async () =>
+    !isOwn(box) || (await confirm({ title: 'Replace what you wrote?', description: 'The answer box has one text. Yours goes away.', confirmLabel: 'Replace', cancelLabel: 'Keep mine' }))
+  const use = async (value: string, agent: boolean) => {
+    if (!(await mayReplace())) return
+    setBox(give(value, agent))
+    setLeft(false)
   }
 
-  // A draft written while the screen was closed waits in the box.
-  const opened = useRef(false)
+  // The draft of what waits is in the box while it is that message's: it goes when it is spent.
+  const draft = t ? openDraft(t) : undefined
+  const drafted = useRef<string | null>(null)
   useEffect(() => {
-    if (!t || opened.current) return
-    opened.current = true
-    if (!props.startDraft && t.item_id && t.draft_state === 'ready' && t.draft) {
-      setText(t.draft)
-      setFromDraft(true)
-    }
-  }, [t, props.startDraft])
+    if (draft === undefined || asked || draft === drafted.current) return
+    const before = drafted.current
+    drafted.current = draft
+    if (!stopped) setBox((now) => follow(now, before, draft))
+  }, [draft, asked, stopped])
 
   // The draft lands in the box, once, unless the person stopped it. So does an answer the agent did not send.
   useEffect(() => {
@@ -641,8 +646,8 @@ export function MessageScreen(props: MessageScreenProps) {
     if (t?.draft_state === 'preparing' && !asked.saw) setAsked({ ...asked, saw: true })
     if (draftState === 'ready' && t?.draft) {
       if (!stopped) {
-        setText(t.draft)
-        setFromDraft(true)
+        drafted.current = t.draft
+        setBox(give(t.draft, true))
         setLeft(agent === 'answering')
       }
       setAgent('idle')
@@ -665,6 +670,7 @@ export function MessageScreen(props: MessageScreenProps) {
     if (t.messages.length > agentBase.current && last?.role === 'agent') {
       setAgent('answered')
       setAsked(null)
+      setBox(EMPTY)
       onChanged()
     }
   }, [agent, t, onChanged])
@@ -678,10 +684,9 @@ export function MessageScreen(props: MessageScreenProps) {
   }, [agent, t?.draft_state])
 
   const askDraft = useCallback(async () => {
-    if (!itemId) return
+    if (!itemId || !(await mayReplace())) return
     setRefusal(null)
     setStopped(false)
-    setFromDraft(false)
     setLeft(false)
     setAsked({ baseline: t?.draft ?? null, saw: false })
     try {
@@ -694,7 +699,7 @@ export function MessageScreen(props: MessageScreenProps) {
       setAsked(null)
       setRefusal({ code: null, text: errorMessage(cause) })
     }
-  }, [host, itemId, t?.draft])
+  }, [host, itemId, t?.draft, box])
 
   // The Draft button of the row opens the screen already drafting.
   useEffect(() => {
@@ -705,7 +710,7 @@ export function MessageScreen(props: MessageScreenProps) {
   }, [props.startDraft, itemId, askDraft])
 
   const askAgent = async () => {
-    if (!itemId || !t) return
+    if (!itemId || !t || !(await mayReplace())) return
     setRefusal(null)
     agentBase.current = t.messages.length
     setStopped(false)
@@ -735,8 +740,7 @@ export function MessageScreen(props: MessageScreenProps) {
       if (code || isRefusal(answer)) {
         setRefusal({ code, text: (answer as { message?: string }).message || "It didn't go out. Your text is kept." })
       } else {
-        setText('')
-        setFromDraft(false)
+        setBox(EMPTY)
         setLeft(false)
         setAgent('idle')
         live.refresh()
@@ -777,7 +781,7 @@ export function MessageScreen(props: MessageScreenProps) {
 
   const channel = isMessageChannel(t?.channel) ? t.channel : null
   const down = channelDown(channels.data, channel)
-  const state = boxState({ channelDown: down, agent, draftState, stopped, text, fromDraft })
+  const state = boxState({ channelDown: down, agent, draftState, stopped, text, fromDraft: box.agent })
   const who = t?.from?.label ?? 'Someone'
   const crumbs = [
     ...(t?.project ? [{ label: t.project.name, onClick: onBack, key: 'project' }] : []),
@@ -807,10 +811,10 @@ export function MessageScreen(props: MessageScreenProps) {
   const risk = t && briefState(t) === 'ready' ? riskWords(t.brief?.risk?.kind) : null
   const band = risk && <RiskBand words={risk.long} reason={t?.brief?.risk?.reason} />
   const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
-  const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} onUse={canUse ? useText : null} />
+  const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} onUse={canUse ? (reply) => void use(reply, true) : null} />
   const cloud = t?.project ? props.cloudOf(t.project.id) : null
   const knows = t && cloudKnows(cloud, t.context, now)
-  const known = knows && <CloudKnowsCard knows={knows} text={text} onUse={canUse ? addText : null} />
+  const known = knows && <CloudKnowsCard knows={knows} text={text} onUse={canUse ? (reply) => void use(reply, false) : null} />
   const thread =
     t == null ? null : (
       <section className="cp-ms-thread" aria-label={`Conversation with ${who}`}>
@@ -823,19 +827,13 @@ export function MessageScreen(props: MessageScreenProps) {
           t={t}
           state={state}
           text={text}
-          onText={(v) => {
-            setText(v)
-            if (v === '') setFromDraft(false)
-          }}
+          onText={(v) => setBox((now) => type(now, v))}
           sending={sending}
           refusal={refusal}
           onSend={() => void send()}
           onDraft={() => void askDraft()}
           onAgent={() => void askAgent()}
-          onDiscard={() => {
-            setText('')
-            setFromDraft(false)
-          }}
+          onDiscard={() => setBox(EMPTY)}
           onStop={() => {
             setStopped(true)
             setAsked(null)
@@ -899,6 +897,7 @@ export function MessageScreen(props: MessageScreenProps) {
           {project}
         </div>
       )}
+      {dialog}
     </div>
   )
 }

@@ -49,7 +49,7 @@ export function CloudKnowsCard({ knows, text, onUse }: { knows: CloudKnows; text
         )}
       </header>
       {knows.answers.map((a) => {
-        const used = a.reply != null && text.includes(a.reply)
+        const used = a.reply != null && text === a.reply
         return (
           <div key={a.id} className="cp-ck-a">
             <Mark a={a} />
