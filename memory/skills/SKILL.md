@@ -161,8 +161,9 @@ rule; point-in-time information belongs in memories.
 - `memory::get / list / update / delete / pin` — memory CRUD; delete tombstones,
   update bumps a revision, pinned records are shown on every turn and are
   untouchable by automatic paths.
-  From a turn, update revises only a note saved from a turn, delete refuses a
-  pinned memory, and `memory::pin` is refused.
+  From a turn, update revises only a note saved from a turn that no person
+  confirmed or reworded since, delete refuses a pinned memory, and
+  `memory::pin` is refused.
 - `memory::recall` — rank a bank's memories against a query (the injection
   hook's exact scorer); response names the retrieval mode that ran; `tag`
   narrows to one label. A query matching a superseded memory's words returns
@@ -186,7 +187,8 @@ rule; point-in-time information belongs in memories.
   handed (its pinned ones first, then those past the relevance cut and token
   budget), and the appended message verbatim; `explain: true` adds the words
   that brought each one (`by`) and up to 20 that came close and are not told
-  (`left_out`, each with why);
+  (`left_out`, each with why), and `by_words: true` matches by words alone,
+  so the message goes to no embedding model;
   naming a directory's bank (`<name>-<6 hex>`) previews it with
   `default_bank` read under it, as its turns get it.
 - `memory::tags` — a bank's distinct tags with counts. Add `tags` on save
