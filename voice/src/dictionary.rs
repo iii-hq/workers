@@ -355,8 +355,13 @@ impl Store {
             Err(FetchError::Missing) => {
                 // No dictionary (yet): none to use, and a look again soon,
                 // since one may start after this worker.
+                if !state.failing {
+                    tracing::warn!(
+                        "dictionary worker unavailable or ownership unverified; clearing vocabulary"
+                    );
+                }
                 state.dict = None;
-                state.failing = false;
+                state.failing = true;
                 state.retry_at = Some(Instant::now() + RETRY);
                 return;
             }

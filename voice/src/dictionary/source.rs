@@ -20,7 +20,7 @@ fn owner_id(info: &Value, name: &str, namespace: &str) -> Option<String> {
 
 async fn fetch_with<F, Fut>(name: &str, namespace: &str, call: F) -> Result<Value, FetchError>
 where
-    F: Fn(&'static str, Value) -> Fut,
+    F: Fn(&'static str, &str, Value) -> Fut,
     Fut: std::future::Future<Output = Result<Value, FetchError>>,
 {
     // An unnamed connection can appear under a function's first segment
@@ -28,6 +28,7 @@ where
     let owner = || async {
         let info = call(
             "engine::workers::info",
+            "default",
             json!({"name":name, "namespace":namespace}),
         )
         .await
@@ -35,7 +36,7 @@ where
         owner_id(&info, name, namespace).ok_or(FetchError::Missing)
     };
     let before = owner().await?;
-    let reply = call(LIST_FN, json!({})).await;
+    let reply = call(LIST_FN, namespace, json!({})).await;
     if owner().await? != before {
         return Err(FetchError::Missing);
     }
@@ -48,14 +49,14 @@ fn engine_fetch(iii: Arc<IIIClient>, name: String) -> Fetch {
         let name = name.clone();
         Box::pin(async move {
             let namespace = iii.namespace().unwrap_or_else(|| "default".into());
-            fetch_with(&name, &namespace, |id, payload| {
+            fetch_with(&name, &namespace, |id, target, payload| {
                 let request = CallRequest {
                     function_id: id.to_owned(),
                     payload,
                     action: None,
                     timeout_ms: Some(LIST_TIMEOUT_MS),
                 }
-                .namespace(namespace.clone());
+                .namespace(target);
                 let iii = iii.clone();
                 async move {
                     iii.call(request).await.map_err(|err| match err {
@@ -146,15 +147,17 @@ mod tests {
             (info("words", "1"), info("words", "2"), false, 3),
             (info("words", "1"), info("words", "1"), true, 3),
         ] {
-            let mut steps = vec![
-                (LIST_FN, json!([{"word":"example"}])),
-                ("engine::workers::info", before),
-            ];
-            steps.insert(0, ("engine::workers::info", after));
-            let steps = Mutex::new(steps);
-            let result = fetch_with("words", "demo", |id, _| {
-                let (want, value) = steps.lock().unwrap().pop().unwrap();
-                assert_eq!(id, want);
+            let steps = Mutex::new(vec![
+                ("engine::workers::info", "default", after),
+                (LIST_FN, "demo", json!([{"word":"example"}])),
+                ("engine::workers::info", "default", before),
+            ]);
+            let result = fetch_with("words", "demo", |id, target, payload| {
+                let (want, namespace, value) = steps.lock().unwrap().pop().unwrap();
+                assert_eq!((id, target), (want, namespace));
+                if id != LIST_FN {
+                    assert_eq!(payload, json!({"name":"words","namespace":"demo"}));
+                }
                 std::future::ready(Ok(value))
             })
             .await;
