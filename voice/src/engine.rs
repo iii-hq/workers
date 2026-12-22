@@ -286,6 +286,28 @@ impl FinalLoaded {
     }
 }
 
+fn online_config(spec: &ModelSpec, dir: &Path, key: &LoadKey) -> OnlineRecognizerConfig {
+    OnlineRecognizerConfig {
+        model_config: OnlineModelConfig {
+            transducer: OnlineTransducerModelConfig {
+                encoder: Some(dir.join(spec.encoder).to_string_lossy().into_owned()),
+                decoder: Some(dir.join(spec.decoder).to_string_lossy().into_owned()),
+                joiner: Some(dir.join(spec.joiner).to_string_lossy().into_owned()),
+            },
+            tokens: Some(dir.join(spec.tokens).to_string_lossy().into_owned()),
+            num_threads: key.num_threads as i32,
+            provider: Some("cpu".to_string()),
+            ..Default::default()
+        },
+        decoding_method: Some("greedy_search".to_string()),
+        enable_endpoint: true,
+        rule1_min_trailing_silence: key.rule1,
+        rule2_min_trailing_silence: key.rule2,
+        rule3_min_utterance_length: NO_LIMIT_SECS,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn final_config(
     spec: &ModelSpec,
     dir: &Path,
@@ -707,25 +729,7 @@ impl Engine {
         let load_dir = model_dir.clone();
         let (recognizer, load_ms) = tokio::task::spawn_blocking(move || {
             let started = Instant::now();
-            let config = OnlineRecognizerConfig {
-                model_config: OnlineModelConfig {
-                    transducer: OnlineTransducerModelConfig {
-                        encoder: Some(load_dir.join(spec.encoder).to_string_lossy().into_owned()),
-                        decoder: Some(load_dir.join(spec.decoder).to_string_lossy().into_owned()),
-                        joiner: Some(load_dir.join(spec.joiner).to_string_lossy().into_owned()),
-                    },
-                    tokens: Some(load_dir.join(spec.tokens).to_string_lossy().into_owned()),
-                    num_threads: load_key.num_threads as i32,
-                    provider: Some("cpu".to_string()),
-                    ..Default::default()
-                },
-                decoding_method: Some("greedy_search".to_string()),
-                enable_endpoint: true,
-                rule1_min_trailing_silence: load_key.rule1,
-                rule2_min_trailing_silence: load_key.rule2,
-                rule3_min_utterance_length: NO_LIMIT_SECS,
-                ..Default::default()
-            };
+            let config = online_config(spec, &load_dir, &load_key);
             let recognizer = OnlineRecognizer::create(&config).ok_or_else(|| {
                 format!("the recognizer refused the model in {}", load_dir.display())
             })?;
@@ -1085,6 +1089,21 @@ mod tests {
         // The next one, after another silence.
         assert!(!length.reached(at(80.0), false));
         assert!(!length.reached(at(80.1), true));
+    }
+
+    #[test]
+    fn the_recognizer_leaves_the_limit_to_length() {
+        let cfg = WorkerConfig::default();
+        let spec = models::find(&cfg.stt.model).unwrap();
+        let config = online_config(spec, Path::new("/models"), &LoadKey::from_config(&cfg));
+        // Its own rule counts the silence before a sentence too, and would cut
+        // the first word after a silence this long. Days are no such silence.
+        assert!(config.rule3_min_utterance_length >= 100.0 * 3_600.0);
+        assert!(config.enable_endpoint);
+        assert_eq!(
+            config.rule2_min_trailing_silence,
+            cfg.stt.silence_after_speech_secs as f32
+        );
     }
 
     #[test]
