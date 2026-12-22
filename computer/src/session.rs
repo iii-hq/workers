@@ -519,6 +519,7 @@ impl Session {
                 height: frame.height,
                 mime: None,
                 bytes: None,
+                fingerprint: None,
                 timestamp: now_ms(),
             });
         }

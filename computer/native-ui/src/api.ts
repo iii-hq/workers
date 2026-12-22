@@ -102,6 +102,11 @@ export interface FrameChange {
   session_id: string
   frame_seq: number
   change: 'updated' | 'cleared'
+  /** The desktop's size: it takes the shape of the phone of who controls it. */
+  width: number
+  height: number
+  /** The same value is the same picture. */
+  fingerprint?: string
 }
 
 export interface ActDone {

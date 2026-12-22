@@ -50,7 +50,7 @@ pub const ON_FRAME_CHANGED_FN: &str = "computer::on-frame-changed";
 pub const ON_FRAME_CHANGED_DESC: &str = "The newest screencast frame of one session changed (a new frame was stored, or the frame was \
      cleared because the screencast or session stopped). Args: { session_id } (required). \
      Each observer's target receives { session_id, epoch, frame_seq, change, width, height, mime?, \
-     bytes?, timestamp }; no image: read it with computer::frame. With include_image: true the \
+     bytes?, fingerprint?, timestamp }; no image: read it with computer::frame. With include_image: true the \
      observer gets `frame` (base64) in the payload, and no `cleared`. Latest state only: intermediate \
      notifications are coalesced for slow consumers, nothing is stored or replayed. The caller \
      gets { offered }, the number of observers the change was offered to.";
@@ -115,6 +115,11 @@ pub struct FrameChange {
     /// Encoded image size in bytes (`updated` only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// Two notifications of a session with the same value carry the same
+    /// picture (`updated` only): a caret that blinks goes back and forth
+    /// between two of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
     pub timestamp: i64,
 }
 
@@ -184,6 +189,7 @@ fn updated(session_id: &str, epoch: i64, frame: &LatestFrame) -> FrameChange {
         height: frame.height,
         mime: Some(frame.mime.clone()),
         bytes: Some(frame.bytes),
+        fingerprint: Some(format!("{:016x}", frame.digest)),
         timestamp: frame.timestamp,
     }
 }
@@ -661,6 +667,7 @@ mod tests {
             height: 800,
             mime: Some("image/jpeg".to_string()),
             bytes: Some(100_000),
+            fingerprint: Some(format!("{seq:016x}")),
             timestamp: 0,
         }
     }

@@ -293,7 +293,7 @@ nobody observes costs nothing: the event is never built.
 | `computer::on-session-stopped` | none; filter on `input.session_id` | iii's default | `{ session_id, reason: "stopped" \| "idle", timestamp }` when a session ended |
 | `computer::on-activity` | none; filter on `input.session_id` | iii's default | `{ session_id, function, timestamp }` when a `computer::act` call reached a session, or a `computer::run` started on it |
 | `computer::on-control-changed` | none; filter on `input.session_id` | iii's default | `{ session_id, controlled, timestamp }` when a person took control, released it, or their lease lapsed |
-| `computer::on-frame-changed` | `{ session_id, include_image? }` (`session_id` required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp, frame? }` |
+| `computer::on-frame-changed` | `{ session_id, include_image? }` (`session_id` required) | the worker's own, below | `{ session_id, epoch, frame_seq, change, width, height, mime?, bytes?, fingerprint?, timestamp, frame? }` |
 
 ```ts
 // each target receives the Observed envelope; the event is its `output`

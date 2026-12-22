@@ -99,6 +99,51 @@ describe('what an agent did', () => {
     expect(words(host)).toContain('The screen changed')
   })
 
+  it('a caret that blinks is not a change of the screen', async () => {
+    const { host, acted, changed } = await start()
+    const blink = async (...prints: string[]) => {
+      for (const print of prints) {
+        await changed('c2', print)
+        await host.tick(600)
+      }
+    }
+    await blink('off', 'on', 'off', 'on')
+    for (let i = 0; i < 3; i++) {
+      await acted(CLICK)
+      await blink('off', 'on', 'off')
+    }
+    expect(shown(host, 'stuck')).toBe(true)
+    // A menu opens and closes: the first picture again, and still an effect both times.
+    await acted(CLICK)
+    await blink('menu')
+    expect(shown(host, 'stuck')).toBe(false)
+    await host.tick(1200)
+    await acted('press escape')
+    await blink('off', 'on', 'off')
+    expect(words(host).match(/The screen changed/g)).toHaveLength(2)
+  })
+
+  it('says where a click went on a desktop that took the shape of a phone', async () => {
+    const { host, acted, changed } = await start()
+    await acted('left click at (392, 593)')
+    expect(words(host)).toContain('Clicked at the bottom left')
+    await changed('c2', 'tall', [784, 1186])
+    await acted('left click at (392, 593)')
+    expect(words(host)).toContain('Clicked in the middle')
+  })
+
+  it('a picture that overtakes its action is still its effect', async () => {
+    const { host, acted, changed } = await start()
+    for (let i = 0; i < 3; i++) {
+      await changed()
+      await host.tick(100)
+      await acted(CLICK)
+      await host.tick(1600)
+    }
+    expect(shown(host, 'stuck')).toBe(false)
+    expect(words(host)).not.toContain('Nothing changed')
+  })
+
   it('says nothing about what changed when no picture comes', async () => {
     const fake = new FakeComputer([SANDBOX])
     fake.overrides.frame = () => {

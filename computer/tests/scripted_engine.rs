@@ -165,6 +165,7 @@ fn change(session_id: &str, frame_seq: u64, kind: FrameChangeKind) -> FrameChang
         height: 800,
         mime: (kind == FrameChangeKind::Updated).then(|| "image/jpeg".to_string()),
         bytes: (kind == FrameChangeKind::Updated).then_some(100_000),
+        fingerprint: (kind == FrameChangeKind::Updated).then(|| format!("{frame_seq:016x}")),
         timestamp: 0,
     }
 }

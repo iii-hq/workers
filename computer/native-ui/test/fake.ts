@@ -131,7 +131,8 @@ export interface Started {
   /** The agent did `detail` on a desktop, as `computer::act` answers it. */
   acted(detail: string, session?: string): Promise<void>
   /** The screen of a desktop became another. */
-  changed(session?: string): Promise<void>
+  /** `print`: the picture's fingerprint; a new one each time when left out. */
+  changed(session?: string, print?: string, size?: [number, number]): Promise<void>
 }
 
 export async function start(
@@ -162,10 +163,17 @@ export async function start(
     host,
     fake,
     acted: (detail, session = 'c2') => only('computer::act', session, { ok: true, detail }),
-    changed: async (session = 'c2') => {
+    changed: async (session = 'c2', print, [width, height] = [1280, 800]) => {
       const seq = (fake.seq[session] ?? 1) + 1
       fake.seq[session] = seq
-      await only('computer::on-frame-changed', session, { session_id: session, frame_seq: seq, change: 'updated' })
+      await only('computer::on-frame-changed', session, {
+        session_id: session,
+        frame_seq: seq,
+        change: 'updated',
+        width,
+        height,
+        fingerprint: print ?? `print-${seq}`,
+      })
     },
   }
 }

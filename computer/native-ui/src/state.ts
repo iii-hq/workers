@@ -88,6 +88,10 @@ const LATE_MS = 6000
 const MAX_ACTIONS = 80
 /** Pictures are heavy: only the newest actions keep theirs. */
 const MAX_PICTURED = 24
+/** A new picture this shortly before an action was heard of is that action's effect: the two race each other here. */
+const RACE_MS = 400
+/** Pictures remembered between two effects; a video would fill the memory. */
+const MAX_SEEN = 64
 /** This many actions in a row that changed nothing: the agent is likely stuck. */
 export const STUCK_AT = 3
 
@@ -103,6 +107,12 @@ export class Feed {
   private lastRead = 0
   private readTimer: ReturnType<typeof setTimeout> | null = null
   private busy = false
+  /** The desktop's size in the newest picture; the list has the one it was opened with. */
+  private size: { width: number; height: number } | null = null
+  /** The pictures shown since the last effect: one that comes back (a caret that blinks) is not news. */
+  private seen = new Set<string>()
+  /** When a new picture came that no action was waiting for. */
+  private newAt = 0
 
   constructor(readonly id: string) {
     ;[this.picture, this.setPicture] = createSignal<Picture | null>(null)
@@ -113,8 +123,8 @@ export class Feed {
   /** `computer::act` answered: an action was done. */
   acted(done: ActDone): void {
     if (typeof done.detail !== 'string') return
-    const d = desktopOf(this.id)
-    const what = doneOf(done.detail, d?.width ?? 0, d?.height ?? 0)
+    const { width, height } = this.size ?? desktopOf(this.id) ?? { width: 0, height: 0 }
+    const what = doneOf(done.detail, width, height)
     // A pointer on its way or a finger that has not scrolled yet is not worth a line.
     if (what.title === 'Moved the pointer' || /^scroll \(0, 0\)/.test(done.detail)) return
     const key = `${this.id}-${this.next++}`
@@ -125,11 +135,11 @@ export class Feed {
       at: Date.now(),
       title: what.title,
       point: what.at,
-      width: d?.width ?? 0,
-      height: d?.height ?? 0,
+      width,
+      height,
       mine: control()?.session === this.id,
       expectsChange: what.expectsChange,
-      outcome: this.live() && before ? 'waiting' : 'unknown',
+      outcome: !this.live() || !before ? 'unknown' : Date.now() - this.newAt < RACE_MS ? 'changed' : 'waiting',
       before,
       after: null,
     }
@@ -155,15 +165,29 @@ export class Feed {
   /** `computer::on-frame-changed`: the screen is not what it was. */
   changed(change: FrameChange, everyMs: number): void {
     if (change.change !== 'updated') return
+    if (change.width > 0 && change.height > 0) this.size = { width: change.width, height: change.height }
     const [last] = this.actions()
     const now = Date.now()
-    batch(() => {
-      for (const a of this.actions()) if (a.outcome === 'waiting') this.patch(a.key, { outcome: 'changed' })
-      if (last && (last.outcome === 'nothing' || last.outcome === 'quiet') && now - last.at < LATE_MS) {
-        this.patch(last.key, { outcome: 'changed', after: null })
-      }
-    })
+    if (this.isNew(change)) {
+      const late = last && (last.outcome === 'nothing' || last.outcome === 'quiet') && now - last.at < LATE_MS
+      const waiting = this.actions().filter((a) => a.outcome === 'waiting')
+      this.newAt = late || waiting.length ? 0 : now
+      if (late || waiting.length) this.seen = new Set(change.fingerprint ? [change.fingerprint] : [])
+      batch(() => {
+        for (const a of waiting) this.patch(a.key, { outcome: 'changed' })
+        if (late) this.patch(last.key, { outcome: 'changed', after: null })
+      })
+    }
     this.readSoon(last && now - last.at < LATE_MS ? Math.min(everyMs, 400) : everyMs)
+  }
+
+  private isNew(change: FrameChange): boolean {
+    const print = change.fingerprint
+    if (!print) return true
+    if (this.seen.has(print)) return false
+    if (this.seen.size >= MAX_SEEN) this.seen.clear()
+    this.seen.add(print)
+    return true
   }
 
   /** Reads the newest picture, at most once per `everyMs`. */
@@ -203,6 +227,8 @@ export class Feed {
   stop(): void {
     if (this.readTimer !== null) clearTimeout(this.readTimer)
     this.readTimer = null
+    this.seen.clear()
+    this.newAt = 0
     this.setLive(false)
     // Nobody is watching: what the last ones did stays unknown.
     this.setActions((all) => all.map((a) => (a.outcome === 'waiting' ? { ...a, outcome: 'unknown' as const } : a)))

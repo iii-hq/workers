@@ -20,7 +20,7 @@
     "title": "FrameArgs",
     "type": "object"
   },
-  "description": "The newest screencast frame of one session changed (a new frame was stored, or the frame was cleared because the screencast or session stopped). Args: { session_id } (required). Each observer's target receives { session_id, epoch, frame_seq, change, width, height, mime?, bytes?, timestamp }; no image: read it with computer::frame. With include_image: true the observer gets `frame` (base64) in the payload, and no `cleared`. Latest state only: intermediate notifications are coalesced for slow consumers, nothing is stored or replayed. The caller gets { offered }, the number of observers the change was offered to.",
+  "description": "The newest screencast frame of one session changed (a new frame was stored, or the frame was cleared because the screencast or session stopped). Args: { session_id } (required). Each observer's target receives { session_id, epoch, frame_seq, change, width, height, mime?, bytes?, fingerprint?, timestamp }; no image: read it with computer::frame. With include_image: true the observer gets `frame` (base64) in the payload, and no `cleared`. Latest state only: intermediate notifications are coalesced for slow consumers, nothing is stored or replayed. The caller gets { offered }, the number of observers the change was offered to.",
   "event_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
@@ -61,6 +61,13 @@
         "description": "Identifies this incarnation of the session in this worker process (ms when it was created or restored). `frame_seq` restarts at 1 when `epoch` changes; compare `(epoch, frame_seq)` to order frames.",
         "format": "int64",
         "type": "integer"
+      },
+      "fingerprint": {
+        "description": "Two notifications of a session with the same value carry the same picture (`updated` only): a caret that blinks goes back and forth between two of them.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "frame_seq": {
         "description": "Sequence of the newest stored frame (monotonic within an epoch). For `cleared`, the sequence of the last frame that was stored.",
