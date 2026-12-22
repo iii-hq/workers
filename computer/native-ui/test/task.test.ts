@@ -1,0 +1,143 @@
+/** A task on the computer of the engine (D16): the sentence, the steps, the question. */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ASKING, MAC, NOW, SANDBOX, TASK } from './data'
+import { acme, app, called, changes, read, visible, type World } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+
+async function task(world: World = acme(), session = 'c1'): Promise<World> {
+  host = await app(world)
+  await host.mount('task', { session })
+  await host.tick(10)
+  return world
+}
+const items = () =>
+  (host.prop('steps', 'items') as { title: string; state: string; end?: string }[]).map((s) => [
+    s.title,
+    s.state,
+    s.end,
+  ])
+const runs = () => called(host, 'computer::run')
+
+describe('a task that asks', () => {
+  it('is a sentence, its steps, and the field it stopped at', async () => {
+    await task()
+    expect(read(host).slice(0, 2)).toEqual(['This Mac', 'Your task waits for you'])
+    const parts = host.prop('sentence', 'parts') as (string | { text: string })[]
+    expect(parts.map((p) => (typeof p === 'string' ? p : p.text)).join(' ')).toBe(
+      'In Tally , until delivery 4418 is on the stock sheet',
+    )
+    expect(items()).toEqual([
+      ['Pressed “Add a line”', 'done', '5 s'],
+      ['Typed into “Delivery”', 'done', '4 s'],
+      ['Typed into “Count”', 'done', '8 s'],
+      ['Type into “Shelf”', 'pending', 'waits'],
+    ])
+    expect(host.prop('asks', 'text')).toBe('What goes in “Shelf”?')
+    expect(read(host, 'question')).toContain('You gave it Delivery and Count, not this one.')
+  })
+
+  it('answers with that text alone, and the worker adds what it had', async () => {
+    await task()
+    await host.type('answer-text', 'C-14')
+    await host.press('go-on')
+    await host.tick(100)
+    expect(runs()).toEqual([
+      {
+        session_id: 'c1',
+        goal: 'delivery 4418 is on the stock sheet',
+        app_name: 'Tally',
+        inputs: { Shelf: 'C-14' },
+        answers: 'run-1',
+        background: true,
+      },
+    ])
+    expect(visible(host, 'question')).toBe(false)
+    expect(read(host)[1]).toBe('Your task is on')
+  })
+
+  it('a field for a password hides what is written', async () => {
+    await task(acme({ tasks: { c1: { ...TASK, asks: 'Password' } } }))
+    expect(host.prop('answer-text', 'keyboard')).toBe('password')
+  })
+
+  it('one that waited too long says so, and can only be ended', async () => {
+    await task(acme({ tasks: { c1: { ...TASK, answerable: false } } }))
+    expect(host.prop('too-late', 'text')).toMatch(/^It waited too long/)
+    expect(visible(host, 'answer-text')).toBe(false)
+    expect(host.prop('go-on', 'enabled')).toBe(false)
+    await host.press('end')
+    await host.tick(100)
+    expect(called(host, 'computer::run::stop')).toEqual([{ session_id: 'c1' }])
+    expect(items().at(-1)?.slice(0, 2)).toEqual(['Interrupted', 'failed'])
+  })
+
+  it('ending one that had ended says that, not that it was ended now', async () => {
+    const world = await task()
+    host.dispose()
+    host = await app(world, { calls: { 'computer::run::stop': () => ({ ok: true, was_running: false }) } })
+    await host.mount('task', { session: 'c1' })
+    await host.tick(10)
+    await host.press('end')
+    expect(host.toasts.at(-1)?.text).toBe('It had ended already')
+  })
+})
+
+describe('how it ended', () => {
+  const ended = (status: string, reason?: string) =>
+    acme({
+      sessions: [{ ...MAC, run: { ...ASKING, stage: 'ended' } }],
+      tasks: { c1: { ...TASK, stage: 'ended', status, reason } },
+    })
+
+  it.each([
+    ['done', 'It says the task is done', 'done'],
+    ['max_steps', 'It used all its steps', 'failed'],
+    ['judge_unavailable', 'There is no model to choose its steps', 'failed'],
+    ['something_newer', 'It ended', 'skipped'],
+  ])('%s', async (status, title, state) => {
+    await task(ended(status, 'why'))
+    expect(items().at(-1)?.slice(0, 2)).toEqual([title, state])
+  })
+})
+
+describe('a new one', () => {
+  it('says what it may type, hides a secret, and runs in the background', async () => {
+    const world = await task(acme({ sessions: [MAC], tasks: {} }))
+    expect(host.prop('start', 'enabled')).toBe(false)
+    await host.type('app', 'Tally')
+    await host.submit('app')
+    await host.type('goal', 'I am signed in')
+    await host.type('field', 'Password')
+    expect(host.prop('text', 'keyboard')).toBe('password')
+    await host.type('text', 'open sesame')
+    await host.press('add-pair')
+    expect(read(host).join()).toContain('Hidden')
+    expect(read(host).join()).not.toContain('open sesame')
+    await host.press('start')
+    await host.tick(100)
+    expect(runs()).toEqual([
+      expect.objectContaining({
+        session_id: 'c1',
+        app_name: 'Tally',
+        goal: 'I am signed in',
+        inputs: { Password: 'open sesame' },
+        background: true,
+      }),
+    ])
+    expect(read(host)[1]).toBe('Your task is on')
+    await changes(host, world, 'c1', { run: { ...ASKING, run: 'run-2', stage: 'ended', ended_ms: NOW } }, 'run')
+    expect(visible(host, 'steps')).toBe(true)
+  })
+
+  it('a computer whose apps can’t be read says what to do instead', async () => {
+    await task(acme({ sessions: [SANDBOX] }), 'c2')
+    expect(read(host, 'cannot')[0]).toBe('No tasks on this computer')
+  })
+})

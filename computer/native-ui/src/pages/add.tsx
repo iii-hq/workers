@@ -71,7 +71,8 @@ async function readOs(): Promise<void> {
 function Form(props: { onOpen: (session: string) => void }) {
   onMount(() => void readOs())
   const native = createMemo((): Session | undefined => sessions()?.find(isNative))
-  const picked = (): Kind => kind() ?? (native() ? 'sandbox' : 'native')
+  // A sandbox is the one a hurried press does no harm with.
+  const picked = (): Kind => kind() ?? 'sandbox'
   const here = () => (native() ? nameOf(native()) : nativeName(os()))
   const [touched, setTouched] = createSignal(false)
   const wrong = () =>

@@ -22,7 +22,7 @@ const deck = () => host.deck.map((c) => [c.name, c.params])
 describe('one computer, live', () => {
   it('only looks: the picture near where it was last pressed, or all of it', async () => {
     await live('c2')
-    expect(read(host).slice(0, 2)).toEqual(['Sandbox', 'Clicked 8 s ago'])
+    expect(read(host).slice(0, 2)).toEqual(['Sandbox', 'An agent clicked 8 s ago'])
     const screen = host.find('live').props as { mode: string; region: number[]; zoom: boolean }
     expect([screen.mode, screen.zoom]).toEqual(['view', true])
     expect(screen.region[2]).toBeLessThan(1)

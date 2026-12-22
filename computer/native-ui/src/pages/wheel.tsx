@@ -31,7 +31,7 @@ export function WheelPage(props: { params: JsonObject }) {
       }
     >
       <Show when={of()} fallback={<Gone />}>
-        {(s: () => Session) => <AtTheWheel of={s()} />}
+        {(s: () => Session) => <AtTheWheel of={s()} over={Number(props.params.over ?? 0)} />}
       </Show>
     </Show>
   )
@@ -40,9 +40,13 @@ export function WheelPage(props: { params: JsonObject }) {
 /** What is over and under the screen: the bar, the keys, the field and the button. */
 const UNDER = 380
 
-function AtTheWheel(props: { of: Session }) {
+function AtTheWheel(props: { of: Session; over: number }) {
   const page: PageRef = usePage()
-  const wheel = useWheel(() => props.of)
+  const wheel = useWheel(
+    () => props.of,
+    () => true,
+    props.over,
+  )
   const view = useView(() => props.of, true, { shape: () => iii.env.width / Math.max(200, iii.env.height - UNDER) })
   const [busy, once] = useBusy()
   return (

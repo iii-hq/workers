@@ -20,7 +20,20 @@ import { groups } from '../model/acts'
 import type { Session } from '../model/api'
 import { verb } from '../model/words'
 import { actsOf, machineOf, nameOf, session, sessions, stuck } from '../store'
-import { ActRow, LiveScreen, More, Quiet, Section, Since, stateOf, Touched, useBusy, useView, Waiting } from '../ui'
+import {
+  ActRow,
+  LiveScreen,
+  More,
+  Quiet,
+  Section,
+  SIDE,
+  Since,
+  stateOf,
+  Touched,
+  useBusy,
+  useView,
+  Waiting,
+} from '../ui'
 import { Gone } from './gone'
 import { go } from './wall'
 
@@ -101,30 +114,34 @@ function Live(props: { of: Session }) {
           </Button>
         </Row>
         <Scroll weight={1}>
-          <Column gap={16} padding={16}>
+          <Column gap={16} padding={[16, 0]}>
             <Show when={stuck(props.of)}>
               {(st) => (
-                <Card
-                  tone="attention"
-                  testTag="stuck"
-                  onPress={() => go.did({ computer: props.of.computer, act: st().act.id })}
-                >
-                  <Row gap={12} align="center">
-                    <Touched act={st().act} width={104} height={64} />
-                    <Column weight={1} gap={2}>
-                      <Text role="strong" testTag="stuck-text">
-                        {st().clicks ? `${verb(st().act)} here ${st().count} times` : `The last ${st().count} actions`}
-                      </Text>
-                      <Row gap={4}>
-                        <Text role="small" tone="attention">
-                          Nothing changed, at
+                <Column padding={[0, SIDE]}>
+                  <Card
+                    tone="attention"
+                    testTag="stuck"
+                    onPress={() => go.did({ computer: props.of.computer, act: st().act.id })}
+                  >
+                    <Row gap={12} align="center">
+                      <Touched act={st().act} width={104} height={64} />
+                      <Column weight={1} gap={2}>
+                        <Text role="strong" testTag="stuck-text">
+                          {st().clicks
+                            ? `${verb(st().act)} here ${st().count} times`
+                            : `The last ${st().count} actions`}
                         </Text>
-                        <Timestamp at={st().act.at} style="time" role="small" tone="attention" />
-                      </Row>
-                    </Column>
-                    <Icon name="chevron-right" tone="muted" size={16} />
-                  </Row>
-                </Card>
+                        <Row gap={4}>
+                          <Text role="small" tone="attention">
+                            Nothing changed, at
+                          </Text>
+                          <Timestamp at={st().act.at} style="time" role="small" tone="attention" />
+                        </Row>
+                      </Column>
+                      <Icon name="chevron-right" tone="muted" size={16} />
+                    </Row>
+                  </Card>
+                </Column>
               )}
             </Show>
             <Section

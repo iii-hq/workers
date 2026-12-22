@@ -24,13 +24,13 @@ describe('the wall at 14:26:08', () => {
     await wall()
     expect(read(host).slice(0, 3)).toEqual(['Computer', '3 open, 1 in use', '2 computers need you'])
     expect(host.prop('main-name', 'text')).toBe('Sandbox')
-    expect(host.prop('main-state', 'text')).toBe('Clicked 8 s ago')
+    expect(host.prop('main-state', 'text')).toBe('An agent clicked 8 s ago')
     const live = host.find('live')
     expect(live.props).toMatchObject({ session: 'c2', point: { x: 127 / 1280, y: 410 / 800, tone: 'attention' } })
     expect(host.prop('live', 'mode')).toBe('view')
     // It keeps the time by itself.
     await host.tick(4000)
-    expect(host.prop('main-state', 'text')).toBe('Clicked 12 s ago')
+    expect(host.prop('main-state', 'text')).toBe('An agent clicked 12 s ago')
   })
 
   it('says how many need the person, and opens them', async () => {
@@ -95,7 +95,7 @@ describe('what happens while it is open', () => {
     await changes(host, world, 'c2', { hold: { since_ms: NOW, until_ms: NOW + 30_000, holder: 'another phone' } })
     expect(host.prop('main-state', 'text')).toBe('Somebody else has the wheel')
     await changes(host, world, 'c2', { hold: undefined })
-    expect(host.prop('main-state', 'text')).toMatch(/^Clicked/)
+    expect(host.prop('main-state', 'text')).toMatch(/^An agent clicked/)
   })
 
   it('a computer that opens or stops is there or gone', async () => {
@@ -152,8 +152,8 @@ describe('when there is nothing to show', () => {
     )
     await host.press('open')
     await host.tick(100)
-    expect(called(host, 'computer::sessions::start')).toEqual([{ native: true }])
-    expect(host.prop('main-name', 'text')).toBe('This Mac')
+    expect(called(host, 'computer::sessions::start')).toEqual([{ image: 'desktop' }])
+    expect(host.prop('main-name', 'text')).toBe('Sandbox')
   })
 
   it('nothing done yet, a screen that can’t be shown, and a worker that doesn’t answer', async () => {

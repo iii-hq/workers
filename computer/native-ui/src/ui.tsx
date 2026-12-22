@@ -66,11 +66,20 @@ export const isWide = (): boolean => iii.env.windowClass === 'wide'
 /** Room for a third column beside the screen. */
 export const isRoomy = (): boolean => isWide() && iii.env.width >= 1080
 
-/** A small heading over a part of a page, with a few words at its end. */
-export function Section(props: { title: string; aside?: JSX.Element; testTag?: string; children?: JSX.Element }) {
+/** How far from the edge a page's own pieces start; a row brings it along. */
+export const SIDE = 16
+
+/** A small heading over a part of a page, with a few words at its end. What is under it reaches the edges, as rows do. */
+export function Section(props: {
+  title: string
+  aside?: JSX.Element
+  testTag?: string
+  side?: number
+  children?: JSX.Element
+}) {
   return (
     <Column gap={8} testTag={props.testTag}>
-      <Row gap={12} align="center">
+      <Row gap={12} align="center" padding={[0, props.side ?? SIDE]}>
         <Text role="micro" tone="muted" maxLines={1} weight={1} testTag={props.testTag && `${props.testTag}-title`}>
           {props.title}
         </Text>
@@ -126,15 +135,18 @@ export function stateOf(s: Session): State {
   if (iHold(s)) return { text: 'You have the wheel', tone: 'default', live: true }
   if (holds(s)) return { text: 'Somebody else has the wheel', tone: 'default', live: true }
   if (works(s) && !last) return { text: `A task is on ${s.run?.app || 'it'}`, tone: 'muted', live: true }
-  if (last && inUse(s)) return { text: `${verb(last)} ${ago(last.at, now())}`, tone: 'muted', live: true }
+  if (last && inUse(s)) return { text: `${did(last)} ${ago(last.at, now())}`, tone: 'muted', live: true }
   if (last) return { text: `Quiet for ${ago(last.at, now()).replace(' ago', '')}`, tone: 'muted', live: false }
   return { text: `Open for ${ago(s.openedAt, now()).replace(' ago', '')}`, tone: 'muted', live: false }
 }
 
-export const StateLine = (props: { of: Session; testTag?: string }) => (
+/** `An agent clicked`; `Clicked`, when nobody says who. */
+const did = (act: Act): string => (act.conversation ? `An agent ${verb(act).toLowerCase()}` : verb(act))
+
+export const StateLine = (props: { of: Session; testTag?: string; lines?: number }) => (
   <Row gap={8} align="center">
     <StatusDot tone="ok" visible={stateOf(props.of).live} />
-    <Text role="small" tone={stateOf(props.of).tone} maxLines={1} weight={1} testTag={props.testTag}>
+    <Text role="small" tone={stateOf(props.of).tone} maxLines={props.lines ?? 1} weight={1} testTag={props.testTag}>
       {stateOf(props.of).text}
     </Text>
   </Row>
@@ -313,22 +325,24 @@ export const LiveScreen = (props: {
       </Column>
     }
   >
-    <RemoteScreen
-      testTag={props.testTag ?? 'live'}
-      a11yLabel={`The screen of ${nameOf(props.of)}, live`}
-      session={props.of.session}
-      wire={WIRE}
-      mode="view"
-      mobile={false}
-      width={-1}
-      height={props.height}
-      weight={props.weight}
-      zoom={!!props.view}
-      region={props.view?.region() ?? null}
-      point={pointOf(lastAct(props.of))}
-      placeholder="Waiting for its screen"
-      onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
-    />
+    {/* The column has the height: a computer's app gives a live screen none of its own. */}
+    <Column height={props.height} weight={props.weight}>
+      <RemoteScreen
+        testTag={props.testTag ?? 'live'}
+        a11yLabel={`The screen of ${nameOf(props.of)}, live`}
+        session={props.of.session}
+        wire={WIRE}
+        mode="view"
+        mobile={false}
+        width={-1}
+        weight={1}
+        zoom={!!props.view}
+        region={props.view?.region() ?? null}
+        point={pointOf(lastAct(props.of))}
+        placeholder="Waiting for its screen"
+        onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
+      />
+    </Column>
   </Show>
 )
 
@@ -374,7 +388,7 @@ export const ActRow = (props: {
 
 /** Where a list of what was done has nothing: nothing was, or nobody writes it down. */
 export const Quiet = (props: { children: string }) => (
-  <Text tone="muted" testTag="quiet">
+  <Text tone="muted" testTag="quiet" padding={[0, SIDE]}>
     {keeps().enabled ? props.children : 'What is done on them is not remembered here. Turn it on in What they did.'}
   </Text>
 )

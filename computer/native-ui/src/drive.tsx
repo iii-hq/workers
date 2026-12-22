@@ -39,27 +39,36 @@ export const inWords = (s: Session): string =>
 
 export interface Wheel {
   mine: Accessor<boolean>
-  /** Somebody took it from this person, or it ended. */
+  /** Somebody else has it: they took it, or had it first. Nothing is taken from them until the person says so. */
   lost: Accessor<boolean>
-  take: () => Promise<void>
+  /** From whoever has it. */
+  take: () => void
   /** `0:42. No agent can click` */
   said: Accessor<string>
   time: Accessor<string>
   back: () => Promise<void>
 }
 
-/** Takes the wheel when `wanted` says so, keeps it while the page is on screen, and gives it back when it goes. */
-export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boolean> = () => true): Wheel {
+/**
+ * Takes the wheel when `wanted` says so and keeps it while the page is on
+ * screen. `over`: since when somebody else has it whom the person said to
+ * take it from.
+ */
+export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boolean> = () => true, over = 0): Wheel {
   const place = useContext(OnScreen)
-  const [lost, setLost] = createSignal(false)
+  const theirs = () => {
+    const s = of()
+    return !!s && holds(s) && !iHold(s) && s.hold?.since !== over
+  }
+  const [lost, setLost] = createSignal(untrack(theirs))
   const mine = createMemo(() => {
     const s = of()
     return !!s && iHold(s)
   })
   const id = createMemo(() => of()?.session ?? '')
-  const take = async () => {
+  const ask = () => {
     const s = untrack(of)
-    if (s && (await takeWheel(s))) setLost(false)
+    if (s) void takeWheel(s)
   }
   // Somebody else has it now: this page stops asking, or the two would take it from each other for ever.
   createEffect((had: boolean) => {
@@ -70,15 +79,15 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
   }, false)
   createEffect(() => {
     if (!id() || !wanted() || lost() || !iii.env.visible || !iii.env.online || !place()) return
-    void take()
-    const timer = setInterval(() => void take(), RENEW_MS)
+    ask()
+    const timer = setInterval(ask, RENEW_MS)
     onCleanup(() => clearInterval(timer))
   })
   const time = () => running(now() - (of()?.hold?.since ?? now()))
   return {
     mine,
     lost,
-    take,
+    take: () => setLost(false),
     time,
     said: () => `${time()}. No agent can click`,
     back: async () => {
@@ -214,10 +223,11 @@ export const ChordRow = (props: { of: Session; enabled: boolean; padding?: numbe
   </Scroll>
 )
 
-/** What is written here is typed there. It can be hidden while it is written, and it is kept nowhere. */
+/** What is written here is typed there. It is hidden until the person shows it, and it is kept nowhere. */
 export function TypeField(props: { of: Session; enabled: boolean; placeholder?: string }) {
   const [text, setText] = createSignal('')
-  const [hidden, setHidden] = createSignal(false)
+  // A password is the likely thing: nobody beside the person reads it before they say so.
+  const [hidden, setHidden] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
   const send = async () => {
     const said = text()
@@ -265,11 +275,11 @@ export function TypeField(props: { of: Session; enabled: boolean; placeholder?: 
 export const NotYours = (props: { of: Session; wheel: Wheel }) => (
   <Show when={props.wheel.lost()}>
     <Row gap={12} align="center" testTag="lost">
-      <Text weight={1} tone="attention">
-        Somebody else took the wheel
+      <Text weight={1} tone="attention" testTag="lost-text">
+        {holds(props.of) ? 'Somebody else has the wheel' : 'Nobody has the wheel now'}
       </Text>
-      <Button testTag="take-again" small onPress={() => void props.wheel.take()}>
-        Take it back
+      <Button testTag="take-again" small onPress={() => props.wheel.take()}>
+        {holds(props.of) ? 'Take it from them' : 'Take it'}
       </Button>
     </Row>
   </Show>

@@ -19,6 +19,7 @@ import {
   Show,
   Text,
 } from '@iii-dev/native-ui'
+import { mayTake } from '../actions'
 import { triedText } from '../model/acts'
 import type { Session } from '../model/api'
 import { asks, MINUTE } from '../model/words'
@@ -43,6 +44,7 @@ import {
   Notice,
   Quiet,
   Section,
+  SIDE,
   Since,
   StateLine,
   stateOf,
@@ -64,7 +66,10 @@ export const openText = (): string => {
 
 export const go = {
   live: (s: Session) => void iii.nav.push('live', { session: s.session }),
-  wheel: (s: Session) => void iii.nav.push('wheel', { session: s.session }),
+  wheel: (s: Session) =>
+    void mayTake(s).then(
+      (may) => may && iii.nav.push('wheel', { session: s.session, ...(s.hold ? { over: s.hold.since } : {}) }),
+    ),
   task: (s: Session) => void iii.nav.push('task', { session: s.session }),
   did: (params: { computer?: string; act?: string } = {}) => void iii.nav.push('did', params),
 }
@@ -98,11 +103,13 @@ export function WallPage() {
             const main = () => wall().find((s) => s.session === top) ?? wall()[0]
             return (
               <Scroll weight={1} onRefresh={() => void load()} testTag="wall">
-                <Column gap={16} padding={16}>
-                  <Show when={notice()?.text}>
-                    <Notice testTag="notice" text={notice()?.text ?? ''} onPress={() => notice()?.go()} />
-                  </Show>
-                  <Main of={main()} />
+                <Column gap={16} padding={[16, 0]}>
+                  <Column gap={16} padding={[0, SIDE]}>
+                    <Show when={notice()?.text}>
+                      <Notice testTag="notice" text={notice()?.text ?? ''} onPress={() => notice()?.go()} />
+                    </Show>
+                    <Main of={main()} />
+                  </Column>
                   <Show when={wall().length > 1}>
                     <Others />
                   </Show>
@@ -144,7 +151,7 @@ function Main(props: { of: Session }) {
           <Text role="heading" maxLines={1} testTag="main-name">
             {nameOf(props.of)}
           </Text>
-          <StateLine of={props.of} testTag="main-state" />
+          <StateLine of={props.of} testTag="main-state" lines={2} />
         </Column>
         <Show
           when={asks(props.of)}

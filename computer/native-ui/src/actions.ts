@@ -1,8 +1,8 @@
 /** What a person does to a computer: each says what happened, or why not. */
 import { iii, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
 import { type Act, FN, type Picture, type Session, why } from './model/api'
-import { asks, factsOf, isSandbox, works } from './model/words'
-import { call, holder, iHold, load, loadSessions, nameOf } from './store'
+import { asks, factsOf, isSandbox, span, works } from './model/words'
+import { call, holder, holds, iHold, load, loadSessions, nameOf, now } from './store'
 
 const fail = (e: unknown) => iii.ui.toast(why(e), 'error')
 
@@ -118,6 +118,19 @@ export async function openChat(act: Act): Promise<void> {
 }
 
 // ── The wheel ───────────────────────────────────────────────────────────────
+
+/**
+ * Whether the person means it, when somebody else has the wheel: it goes from
+ * them. The worker lets no agent hold it, so that somebody is a person.
+ */
+export async function mayTake(s: Session): Promise<boolean> {
+  if (!holds(s) || iHold(s)) return true
+  return iii.ui.confirm({
+    title: `Take the wheel of ${nameOf(s)} from somebody else?`,
+    message: `They have had it for ${span(now() - (s.hold?.since ?? now()))}. Their clicks stop reaching it, and their page says that it was taken.`,
+    confirm: 'Take the wheel',
+  })
+}
 
 /** Asked for this long, and again before it ends: whoever goes away leaves it. */
 const HOLD_S = 30

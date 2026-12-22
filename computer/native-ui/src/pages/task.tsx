@@ -396,7 +396,7 @@ function Form(props: { of: Session; from: Task | null }) {
               onSubmit={() => setSlot('goal')}
             />
           </Show>
-          <Section title="WHAT IT MAY TYPE" testTag="inputs">
+          <Section title="WHAT IT MAY TYPE" testTag="inputs" side={0}>
             <Column>
               <For each={pairs()}>
                 {(p) => (
