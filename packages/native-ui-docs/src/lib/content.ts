@@ -161,7 +161,7 @@ api-nav
 
 ## Toasts, menus and dialogs
 
-- \`iii.ui.toast(text, kind?)\`: a notice; \`kind\` is \`info\`, \`success\` or \`error\`.
+- \`iii.ui.toast(text, kind?)\`: a notice; \`kind\` is \`info\`, \`success\` or \`error\`. It sits above the [Page](/page)'s \`bottom\` (or a Sheet's fixed end) and above the keyboard, never on them.
 - \`iii.ui.toast(text, { kind?, action })\` (catalogue 3): a toast with a button, which is a question: it resolves \`true\` when the person taps the action (Undo), \`false\` when the toast goes away.
 - \`iii.ui.actionMenu(anchor, { title?, subtitle?, actions })\`: an action sheet on a phone, a menu at the \`anchor\` node (a \`ref\`) on a desktop; each action has a \`label\` and optionally an \`icon\`, \`hint\`, \`checked\` or \`destructive\`. Resolves with the index tapped, or -1.
 - \`iii.ui.confirm({ title, message?, confirm, destructive? })\` resolves \`true\` or \`false\`; \`iii.ui.prompt({ title, message?, initial?, placeholder?, confirm, keyboard?, mono? })\` with the text, or \`null\`.

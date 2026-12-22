@@ -152,7 +152,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - A Page is a page as a card's root (or a ListDetail's detail): the top bar has the chevron on a pushed page, an X on a modal one, nothing at the root.
 - \`top\` and \`bottom\` stay put while the body scrolls: a search field, a composer.
 - Elsewhere a Page draws only its body.
-- \`shortcuts\` (catalogue 6) are keys for whoever has a keyboard: \`[{ id, keys, label }]\`, \`keys\` as \`j\`, \`shift+j\`, \`mod+enter\` (\`mod\` is Cmd on Apple's systems, Ctrl elsewhere), and \`onShortcut(id)\`. A key is the character it writes in the person's layout, and one without \`mod\` or \`alt\` does nothing while a field has the focus. With a [ListDetail](/list-detail) side by side, those of the Page around it and of the detail's Page both work, the detail's first. A phone shows nothing of them: never the only way to do something.
+- \`shortcuts\` (catalogue 6) are keys for whoever has a keyboard: \`[{ id, keys, label }]\`, \`keys\` as \`j\`, \`shift+j\`, \`mod+enter\` (\`mod\` is Cmd on Apple's systems, Ctrl elsewhere), and \`onShortcut(id)\`. A key is the character it writes in the person's layout, and one without \`mod\` or \`alt\` does nothing while a field has the focus. A press counts once: a key held down doesn't repeat it, but for the bare arrows (\`arrowdown\`), which move. With a [ListDetail](/list-detail) side by side, those of the Page around it and of the detail's Page both work, the detail's first. A phone shows nothing of them: never the only way to do something.
 `,
   ListDetail: `
 - **Wide**: the list (360 wide) beside the detail, or \`emptyDetail\` while nothing is open. With \`listFill\` the list takes the whole width until a detail opens.
@@ -209,6 +209,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - Configured only from the script: frames and gestures go between the worker and the native view, never through the VM. \`wire\` names the functions (\`frames\` is the one the host observes); each must be in the app's namespace.
 - \`region\`, \`point\` and \`zoom\` (catalogue 6) are the [Image](/image)'s, on the device only: the remote notices nothing. A tap still goes to the place it touches.
 - With \`mode="view"\` and no \`zoom\`, in an app of catalogue 6 on, it takes no touch unless it has \`onLongPress\`: a drag scrolls the page and a tap is its Card's press.
+- When the worker refuses a gesture, the app shows its words: the same ones at most once in 5 s, other ones at once, in the place of the last.
 - **The web previews here don't stream a remote browser**: they draw a placeholder frame where the screen would be.
 `,
   Slider: `
