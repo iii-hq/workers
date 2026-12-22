@@ -31,7 +31,7 @@ export const WORKFLOW_FUNCTION_IDS = [
   // default JSON pane (no bespoke view): they rarely surface in chat.
   'workflow::tick',
   'workflow::sweep',
-  'workflow::wake',
+  'workflow::advance',
 ] as const
 
 export type WorkflowFunctionId = (typeof WORKFLOW_FUNCTION_IDS)[number]

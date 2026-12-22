@@ -607,7 +607,7 @@ async fn expiry_block_is_claimed_once_and_still_accepts_a_late_answer() {
 }
 
 #[tokio::test]
-async fn timer_rearmed_at_boot_applies_the_validated_default() {
+async fn timer_armed_again_at_boot_applies_the_validated_default() {
     let (deps, db, server) = fixture().await;
     let req = request(
         json!({"expires_in_min":1,"about":{"class":"routine"},"on_expiry":{"answer":"Isolate"}}),
@@ -974,7 +974,7 @@ async fn a_transient_delivery_error_retries_without_a_reboot_or_worker_event() {
 }
 
 #[tokio::test]
-async fn delivery_keeps_rearming_after_more_than_five_failures() {
+async fn delivery_keeps_retrying_after_more_than_five_failures() {
     let (deps, db, server) = fixture().await;
     accept(&deps, "s", "t", "q", &request(json!({})))
         .await
@@ -983,7 +983,7 @@ async fn delivery_keeps_rearming_after_more_than_five_failures() {
     let reserved = reserve(&before, response("s", "q")).unwrap();
     assert!(cas(&deps, Some(&before), &reserved).await.unwrap());
     db.lock().unwrap().fail_sends = 7;
-    // Zero delay exercises successive re-armings without waiting out the backoff.
+    // Zero delay exercises successive retries without waiting out the backoff.
     retry(&deps, &reserved, 0);
     tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
@@ -3471,7 +3471,7 @@ async fn the_boot_heal_settles_cards_a_later_message_answered() {
             "noticed",
             vec![
                 user_row(
-                    "e_wake",
+                    "e_notice",
                     "Builds: Isolate",
                     later("noticed"),
                     Some(json!({"notification": true})),

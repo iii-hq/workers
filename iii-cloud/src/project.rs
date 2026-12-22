@@ -486,6 +486,22 @@ struct Candidate {
     envs: Vec<EnvironmentInfo>,
 }
 
+/// The teams in the answer of `/me`.
+pub fn teams_of(me: &Value) -> Vec<TeamRef> {
+    me.get("teams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some(TeamRef {
+                id: str_of(t, "id")?,
+                name: str_of(t, "name")?,
+                slug: str_of(t, "slug")?,
+            })
+        })
+        .collect()
+}
+
 /// Every cloud project that uses `repository` (lowercase `owner/name`), across
 /// the teams, each with its environments as the cloud has them now.
 async fn read_cloud_projects(
@@ -580,19 +596,7 @@ pub async fn refresh_cloud_projects(ctx: &Ctx) {
     let Ok(me) = ctx.call(&Req::get("/me")).await else {
         return;
     };
-    let teams: Vec<TeamRef> = me
-        .get("teams")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|t| {
-            Some(TeamRef {
-                id: str_of(t, "id")?,
-                name: str_of(t, "name")?,
-                slug: str_of(t, "slug")?,
-            })
-        })
-        .collect();
+    let teams = teams_of(&me);
     let Ok((found, others)) =
         read_cloud_projects(ctx, &teams, &project.repository.to_lowercase()).await
     else {
@@ -652,18 +656,8 @@ async fn resolve_cloud(
     environment_id: Option<&str>,
 ) -> Res<()> {
     let me = ctx.call(&Req::get("/me")).await?;
-    let teams: Vec<TeamRef> = me
-        .get("teams")
-        .and_then(Value::as_array)
+    let teams: Vec<TeamRef> = teams_of(&me)
         .into_iter()
-        .flatten()
-        .filter_map(|t| {
-            Some(TeamRef {
-                id: str_of(t, "id")?,
-                name: str_of(t, "name")?,
-                slug: str_of(t, "slug")?,
-            })
-        })
         .filter(|t| only_team.is_none_or(|id| id == t.id))
         .collect();
     let want = project.repository.to_lowercase();
@@ -1126,7 +1120,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
 /// A check the person starts on the page is of what they committed: when the folder's HEAD (or the branch the copy
 /// took, `source`) is not what the copy took last, the copy takes it now (`use {from: checkout}`). Never for
 /// production (a pull request), the folder itself (`checkout` mode), or a copy an agent is in a turn in (one that
-/// waits gets the commits with the check that wakes it).
+/// waits gets the commits with the check that notifies it).
 pub async fn follow_checkout(ctx: &Arc<Ctx>, expected_environment_id: Option<&str>) -> Res<()> {
     let (environment_id, follow) = ctx.store.read(|s| {
         let Some(p) = s.project.as_ref() else {
@@ -2273,7 +2267,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.handoffs
             .iter()
             .filter(|h| envs.contains(&h.environment_id) && h.agent.session_id.is_some())
-            // Still running or about to (a wake it armed): one waiting for the person has nothing to stop.
+            // Still running or about to (it is observing): one waiting for the person has nothing to stop.
             .filter(|h| {
                 !matches!(
                     h.agent.state,

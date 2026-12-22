@@ -495,6 +495,13 @@ async fn share(ctx: &Arc<Ctx>, get: &Value, history_sync: bool) -> Result<(), Fa
         .as_object_mut()
         .and_then(|v| v.remove("names"))
         .filter(|names| names.as_array().is_some_and(|n| !n.is_empty()));
+    // The control plane does not run `iii --version`; this worker does.
+    if view["machine"]["iii_version"].is_null()
+        && let Some(machine) = view.get_mut("machine").and_then(Value::as_object_mut)
+        && let Some(version) = crate::linked::iii_version(ctx).await
+    {
+        machine.insert("iii_version".into(), json!(version));
+    }
     let linked = ctx.fleet.inner().linked;
     let id = match ctx.store.read(|s| s.fleet.machine_id.clone()) {
         Some(id) if linked => id,

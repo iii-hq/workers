@@ -4,7 +4,7 @@
 //! [`crate::functions::delete_session_tree::guard_owner`] walks the lineage
 //! with one guard read and one metadata read per level, and regular session
 //! work asks it on every step, every dispatched call, and every send, spawn
-//! and wake. Tombstones are written only by this process's deletion paths —
+//! and notification. Tombstones are written only by this process's deletion paths —
 //! the single-process ownership `architecture/session-tree-deletion.md`
 //! already assumes — and each guard CAS calls [`LivenessMemo::invalidate`] as
 //! soon as it returns. An entry is honoured only while the epoch it was

@@ -1,11 +1,11 @@
 {
   "commit": "d9ac5f2d183a6fbf79b3bac445a97a9c3e761118",
   "files": {
-    "agents/ade-worker-builder.md": "d14007ed341b34d853b0b3d3207725b1fd0887d97cae4b3eeb8cf79962533150",
-    "agents/agent-profile-creator.md": "a34453621e8d68acdce88f07b063a6ea6149fa2ca416e4abbf76a009068879af",
-    "agents/backend-engineer.md": "06cd0dae171c80ad8c4110f6b10d25b9e123e542092c88606d5fd61ced707bb7",
-    "agents/frontend-engineer.md": "40680ef24f6e4928b1172885331dbbc68d612d57aa36417278350364d9c42408",
-    "agents/tech-lead.md": "dbf888ef257ee2207fca1c2168465bf24905cf79f6c24e6896856bc218dccb1c",
+    "agents/ade-worker-builder.md": "84cd23a154bc6365e109f8029764714f67d8c55d15bd5d4932f56d7adec3de2d",
+    "agents/agent-profile-creator.md": "d4f828f59ee3d13bc6154a6f4b82a83004aae76953b27bcb945eb0500ea784a2",
+    "agents/backend-engineer.md": "ef6072878e5a4be7b2ab248f9a736ce48c7a6bef319042aabf2ee8c418d260e6",
+    "agents/frontend-engineer.md": "f892afc7a75686c0f6e8d5d0e2a63ff0555419e583eccd4b3d921382f988d85c",
+    "agents/tech-lead.md": "bb4d16ae943f04d426506b03340d89ad497582dfc1b99b284c1e4be9196e7927",
     "skills/harness/ade-worker-design/console-design.md": "5086359ef9845c648812e607ee2642b2e05579163d7e770c3973777ca119aa5c",
     "skills/harness/ade-worker-design/console-injectable-ui.md": "75a84efd6c5062443635c8a813cd0058fe27f02a9c4078334b0e81bc13a72d16",
     "skills/harness/ade-worker-design/index.md": "5bf7d3aa6ca8cc927fb62fef2c9e38938aa6f9702f0d8a77e56ded094bb376f7",
@@ -20,9 +20,9 @@
     "skills/harness/frontend/web-accessibility.md": "3d2f8dbbe09069bd317fcd785e18117051371831fe72f2e079ee1ba441c61df3",
     "skills/harness/frontend/web-performance.md": "90f2fef8197ae22a4800b0bef24bd12790cbdc7c8801397cbd449e8dfb8c46be",
     "skills/harness/iii-node/configuration.md": "21be3a299382757994cd1f9bf34df9c9d4930fe27818e44b7ff7ce99412ff6c3",
-    "skills/harness/iii-node/index.md": "29bb2c9b3464b912868cf4ac30ce57c3ce823f3e81bb6804fbe2e5b414e913db",
-    "skills/harness/orchestration/index.md": "9176a7021d21604178ce91407a8794e5e5f0ece29d4d2a5a5804f651a3a9f492",
-    "skills/harness/orchestration/report.md": "3814911aa2b2711903ad4afadd9cd01a949b4f928178689f57e8016a4a1e6a4b"
+    "skills/harness/iii-node/index.md": "02c889f517124c46c487fbae3a47c1577a3af4b5ef33bb92f91d3f5876c5184c",
+    "skills/harness/orchestration/index.md": "500f969b0c7d96a41d882aa94ed48b6b21085dbddbf65c5e4ad9f828d438bb25",
+    "skills/harness/orchestration/report.md": "d3c6615f8a6840b1ec9789662778d788d7973add43bbd0b060e41cd1c745365a"
   },
   "ref": "d9ac5f2d183a6fbf79b3bac445a97a9c3e761118",
   "repository": "https://github.com/iii-hq/templates.git",

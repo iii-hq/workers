@@ -98,7 +98,7 @@
         },
         "type": "object"
       },
-      "WakeEventV1": {
+      "TurnCompletedEventV1": {
         "description": "The `harness::on-turn-completed` event; extra fields are tolerated.",
         "properties": {
           "parent": {
@@ -184,7 +184,7 @@
       "output": {
         "anyOf": [
           {
-            "$ref": "#/definitions/WakeEventV1"
+            "$ref": "#/definitions/TurnCompletedEventV1"
           },
           {
             "type": "null"
@@ -209,14 +209,14 @@
       "started_at_ms",
       "status"
     ],
-    "title": "Observed_for_AnyValue_and_WakeEventV1",
+    "title": "Observed_for_AnyValue_and_TurnCompletedEventV1",
     "type": "object"
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "additionalProperties": false,
     "definitions": {
-      "WakeOutcomeV1": {
+      "TurnCompletedOutcomeV1": {
         "enum": [
           "ignored",
           "progress",
@@ -241,13 +241,13 @@
         ]
       },
       "outcome": {
-        "$ref": "#/definitions/WakeOutcomeV1"
+        "$ref": "#/definitions/TurnCompletedOutcomeV1"
       }
     },
     "required": [
       "outcome"
     ],
-    "title": "WakeResponseV1",
+    "title": "TurnCompletedResponseV1",
     "type": "object"
   }
 }

@@ -57,7 +57,7 @@ function tryRenderPreview(
   return null
 }
 
-export const RouterToolView = {
+export const RouterFunctionView = {
   isRouterFunction,
   tryRender,
   /** Alias kept for FCM symmetry; running state lives inside `tryRender`. */

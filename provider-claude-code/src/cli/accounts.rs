@@ -581,6 +581,21 @@ pub fn running_again(label: &str, moved: bool) -> String {
     }
 }
 
+/// [`running_again`] for a turn Claude Code started by itself (a task's
+/// end woke it): the restart types `continue`, which the Chat does not
+/// show (D396).
+pub fn going_on_again(label: &str, moved: bool) -> String {
+    if moved {
+        format!(
+            "The Claude Code account {label}'s sign-in is in another folder now: Claude Code restarts there, and is asked to continue what it was doing."
+        )
+    } else {
+        format!(
+            "Claude Code's sign-in for the Claude Code account {label} was refused: Claude Code restarts to read it again, and is asked to continue what it was doing."
+        )
+    }
+}
+
 /// What a turn that ended on a Claude Code sign-in error does next.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SignInEnd {
@@ -915,16 +930,21 @@ impl Worker {
     /// of its own, which may hold any sign-in although the conversations on
     /// the global account run there. Never a guess.
     pub async fn folder_account(&self, dir: &Path) -> Option<String> {
+        self.folder_account_known(dir).await.ok().flatten()
+    }
+
+    /// [`Self::folder_account`], with tmux that cannot say told apart from
+    /// a folder no account owns: `Err` with why.
+    pub async fn folder_account_known(&self, dir: &Path) -> Result<Option<String>, String> {
         let slot = crate::cli::folder::is_slot(dir)
             || (self.config.config_dir_env.is_none() && same_folder(dir, &self.config.config_dir));
         self.accounts
             .account_in((!slot).then_some(dir))
             .await
+            .map_err(|error| error.message())
             .inspect_err(|error| {
                 tracing::debug!(folder = %dir.display(), %error, "the account of a Claude Code folder could not be named")
             })
-            .ok()
-            .flatten()
     }
 
     /// `failure` as the end of the conversation `id`'s turn reports it: a
@@ -962,6 +982,8 @@ mod tests {
     use crate::cli::turns::{RETRY_PROMPT, SIGN_IN_IDLE_MS};
     use crate::cli::worker::tests_support::{calls, record_calls};
     use hyper::header::HeaderValue;
+
+    mod moves;
 
     #[test]
     fn a_turn_names_its_account_and_whether_it_is_the_global_one() {
@@ -1860,7 +1882,9 @@ mod tests {
     /// `slow` makes every listing take 30 seconds; `unlisted` lists no
     /// session. A session stopped (`stopped`) is not listed until the next
     /// one starts (with `ended_listed`, `--all` lists it ended). `hold_stop` holds the next `claude stop` (it writes
-    /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail. What `draw` holds is drawn in the
+    /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail; with `stop_keeps` it answers done and the session runs on. `hold_start` holds the next
+    /// start (it writes `starting`) until `go_start` exists. With `no_attach`, the listing
+    /// leaves `claude` unable to run (nothing attaches after it) until the test lets it. What `draw` holds is drawn in the
     /// attached terminal (then removed).
     fn fake_claude(root: &Path) {
         use std::os::unix::fs::PermissionsExt;
@@ -1872,13 +1896,17 @@ OUT='{}'
 case "$1" in
   --bg)
     printf '%s\n' "$*" >> "$OUT/starts"
-    rm -f "$OUT/stopped"
+    if [ -e "$OUT/hold_start" ]; then
+      rm -f "$OUT/hold_start"; : > "$OUT/starting"
+      while [ ! -e "$OUT/go_start" ]; do sleep 0.05; done
+    fi
     left=$(cat "$OUT/fail_start" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then
       echo $((left - 1)) > "$OUT/fail_start"
       echo 'Not logged in · Please run /login'
       exit 1
     fi
+    rm -f "$OUT/stopped"
     echo 'backgrounded · fake1234' ;;
   agents)
     [ -e "$OUT/slow" ] && exec sleep 30
@@ -1910,6 +1938,7 @@ case "$1" in
       [ -e "$OUT/then3_$next" ] && mv "$OUT/then3_$next" "$OUT/then2_$next"
       [ -e "$OUT/then4_$next" ] && mv "$OUT/then4_$next" "$OUT/then3_$next"
     done
+    [ -e "$OUT/no_attach" ] && rm -f "$OUT/no_attach" && chmod -x "${{0%.sh}}"
     exit 0 ;;
   stop)
     if [ -e "$OUT/fail_stop" ]; then
@@ -1920,6 +1949,7 @@ case "$1" in
       rm -f "$OUT/hold_stop"; : > "$OUT/stopping"
       while [ ! -e "$OUT/go_stop" ]; do sleep 0.05; done
     fi
+    [ -e "$OUT/stop_keeps" ] && exit 0
     : > "$OUT/stopped"
     [ -e "$OUT/slow_after_stop" ] && : > "$OUT/slow"
     exit 0 ;;

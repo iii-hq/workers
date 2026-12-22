@@ -1,4 +1,4 @@
-import { Ellipsis } from '@iii-workers/icons'
+import { Ellipsis, LogIn } from '@iii-workers/icons'
 import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
@@ -304,6 +304,7 @@ export function AccountCard({
           </span>
           {onSignIn ? (
             <Button size="sm" variant="secondary" onClick={onSignIn}>
+              <LogIn aria-hidden />
               {SIGN_IN}
             </Button>
           ) : null}
@@ -315,6 +316,7 @@ export function AccountCard({
           </span>
           {a.tokenExpired && onSignIn ? (
             <Button size="sm" variant="secondary" onClick={onSignIn}>
+              <LogIn aria-hidden />
               {signInLabel(a)}
             </Button>
           ) : null}

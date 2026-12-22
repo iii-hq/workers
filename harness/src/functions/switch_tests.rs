@@ -77,7 +77,7 @@ async fn finished_turn(stack: &Stack) -> String {
     .unwrap();
     turn
 }
-fn wake(label: &str, created_at: i64) -> Binding {
+fn observer(label: &str, created_at: i64) -> Binding {
     Binding {
         id: format!("sub_{created_at}"),
         observer_id: Some(format!("sub_{created_at}")),
@@ -100,7 +100,7 @@ fn wake(label: &str, created_at: i64) -> Binding {
         created_at,
     }
 }
-async fn arm(stack: &Stack, binding: &Binding) {
+async fn store_observer(stack: &Stack, binding: &Binding) {
     crate::state::cas_binding(&stack.deps.iii, None, binding, 1000)
         .await
         .unwrap();
@@ -367,21 +367,21 @@ async fn an_open_card_refuses_the_switch() {
     untouched(&stack);
 }
 
-// Prevents: a wake armed for the old agent firing into the new one unnoticed.
+// Prevents: an observer created for the old agent firing into the new one unnoticed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn armed_wakes_refuse_and_the_first_three_are_named() {
+async fn observers_refuse_and_the_first_three_are_named() {
     let stack = switch_stack().await;
     for (n, label) in ["deploy finished", "ci green", "child reviewer", "nightly"]
         .into_iter()
         .enumerate()
     {
-        arm(&stack, &wake(label, n as i64 + 1)).await;
+        store_observer(&stack, &observer(label, n as i64 + 1)).await;
     }
     assert_eq!(
         refusal(&stack, "acp-two").await,
         refused(
-            "armed_wake",
-            "This chat has observers that would wake it: deploy finished, ci green, child reviewer and 1 more. Remove them in the chat's observers panel, then switch."
+            "observing",
+            "This chat has observers that would notify it: deploy finished, ci green, child reviewer and 1 more. Remove them in the chat's observers panel, then switch."
         )
     );
     untouched(&stack);
@@ -389,28 +389,28 @@ async fn armed_wakes_refuse_and_the_first_three_are_named() {
 
 // Prevents: a chat that can never move because of a half-registered or expired observer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn placeholders_and_expired_wakes_do_not_block() {
+async fn placeholders_and_expired_observers_do_not_block() {
     let stack = switch_stack().await;
-    let mut placeholder = wake("registering", 1);
+    let mut placeholder = observer("registering", 1);
     placeholder.observer_id = None;
-    let mut expired = wake("old", 2);
+    let mut expired = observer("old", 2);
     expired.lifecycle.expires_at = Some(1);
     for binding in [placeholder, expired] {
-        arm(&stack, &binding).await;
+        store_observer(&stack, &binding).await;
     }
     handle(&stack.deps, req("acp-two")).await.unwrap();
 }
 
-// Prevents: a wake claimed before its deadline, whose delivery waits on the
+// Prevents: an observer claimed before its deadline, whose delivery waits on the
 // lock, landing in the new agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expired_wake_whose_delivery_is_in_flight_blocks() {
+async fn an_expired_observer_whose_delivery_is_in_flight_blocks() {
     let stack = switch_stack().await;
-    let mut expired = wake("old", 2);
+    let mut expired = observer("old", 2);
     expired.lifecycle.expires_at = Some(1);
-    arm(&stack, &expired).await;
+    store_observer(&stack, &expired).await;
     let in_flight = stack.deps.deliveries.enter(&expired.id);
-    assert_eq!(refusal(&stack, "acp-two").await["reason"], "armed_wake");
+    assert_eq!(refusal(&stack, "acp-two").await["reason"], "observing");
     untouched(&stack);
     drop(in_flight);
     handle(&stack.deps, req("acp-two")).await.unwrap();
@@ -437,16 +437,16 @@ async fn the_switch_waits_for_the_session_lock() {
     handle(&stack.deps, req("acp-two")).await.unwrap();
 }
 
-// Prevents: a claimed wake whose delivery waits on the lock, or a recurring
+// Prevents: a claimed observer whose delivery waits on the lock, or a recurring
 // observer, landing in the new agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_spent_but_stored_wake_and_a_recurring_observer_block() {
+async fn a_spent_but_stored_observer_and_a_recurring_observer_block() {
     for (once, fires) in [(true, 1), (false, 0)] {
         let stack = switch_stack().await;
-        let mut binding = wake("nightly", 1);
+        let mut binding = observer("nightly", 1);
         (binding.lifecycle.once, binding.fires) = (once, fires);
-        arm(&stack, &binding).await;
-        assert_eq!(refusal(&stack, "acp-two").await["reason"], "armed_wake");
+        store_observer(&stack, &binding).await;
+        assert_eq!(refusal(&stack, "acp-two").await["reason"], "observing");
         untouched(&stack);
     }
 }
@@ -500,7 +500,7 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(
         stack.calls("session::set-harness"),
         vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed"]})]
+        "unset":["model","thinking_level","speed","account_in_use"]})]
     );
     let entry = stack
         .appended("s1")

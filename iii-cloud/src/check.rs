@@ -653,18 +653,21 @@ pub async fn commits_between(ws: &std::path::Path, base: &str, commit: &str) -> 
     let range = format!("{base}..{commit}");
     git(ws, &["log", "--format=%H%x1f%s", "-n", "50", &range])
         .await
-        .map(|out| {
-            out.lines()
-                .filter_map(|l| {
-                    let (sha, message) = l.split_once('\x1f')?;
-                    Some(CommitLine {
-                        sha: sha.to_string(),
-                        message: message.to_string(),
-                    })
-                })
-                .collect()
-        })
+        .map(|out| commit_lines(&out))
         .unwrap_or_default()
+}
+
+/// The commits of a `git log --format=%H%x1f%s`.
+pub fn commit_lines(log: &str) -> Vec<CommitLine> {
+    log.lines()
+        .filter_map(|l| {
+            let (sha, message) = l.split_once('\x1f')?;
+            Some(CommitLine {
+                sha: sha.to_string(),
+                message: message.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// `iii-cloud::check::get`: a kept check as it was recorded; nothing runs again.
@@ -974,7 +977,7 @@ pub fn selected(ctx: &Ctx) -> Res<Selected> {
     })
 }
 
-/// The environment, worktree and team an agent tool acts on: the hand-off the
+/// The environment, worktree and team an agent's call acts on: the hand-off the
 /// caller names (its own, whatever the page has selected now), else the global
 /// selection. A hand-off whose worktree is on another branch is `WRONG_WORKTREE`.
 pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> {
@@ -1942,7 +1945,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 Ok(run) => run,
                 Err(e) => {
                     // A gate's refusal (a value is missing) still ended the check:
-                    // an agent that waits on a wake hears of what it found.
+                    // an agent that is observing hears of what it found.
                     if request.from_page && request.handoff_id.is_none() {
                         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
                     }
@@ -2056,7 +2059,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             check = c;
         }
     }
-    // A check the person started on a hand-off's worktree: an agent that waits on a wake hears of it.
+    // A check the person started on a hand-off's worktree: an agent that is observing hears of it.
     if request.from_page && request.handoff_id.is_none() {
         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
     }

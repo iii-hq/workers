@@ -167,7 +167,7 @@ iii call cron::schedules::create --json '{
 | `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id?, folder? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. Each run sends `folder` as the agent's working folder (`options.metadata.fs_scope.root`); a chat of the schedule's own is in the project of the call that made the schedule. |
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
-| `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. |
+| `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
 | `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on. A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
 | `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
 
@@ -439,7 +439,7 @@ runs the first time.
 An agent can save a schedule only through a harness that checks it, as told in
 [Saved schedules](#saved-schedules), and no released harness does yet. Until then an
 agent reads the schedules, and to do something at a time it observes
-`cron::on-tick` with `harness::observe`: its own chat is woken at each one.
+`cron::on-tick` with `harness::observe`: its own chat is notified at each one.
 
 `iii-permissions.yaml` allows the functions that read: `cron::schedules::list`,
 `get`, `fires`, `preview` and `cron::runs::list`. It has no rule for the ones

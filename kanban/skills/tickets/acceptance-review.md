@@ -96,9 +96,9 @@ Never delete a ticket, and never move a ticket you did not review.
 
 If the criteria were ambiguous, wrong, or the work legitimately revealed new scope, **do not silently rewrite them to match what was built, and do not fail the engineer for building to a moving target.** Comment that the criteria changed, and take it back to the user as a planning decision — then edit the description with `kanban::ticket::update` and re-review. A criterion rewritten after the fact makes every future acceptance claim worthless.
 
-## Keeping the loop armed
+## Keeping the loop open
 
-### Per-ticket wake
+### Per-ticket observer
 
 ```json
 harness::observe {
@@ -112,15 +112,15 @@ harness::observe {
 
 **Guard against your own move, and reap on the landing.** `kanban::on-change` selects by ticket and event name only — there is no actor arg, so your own moves fire this observer. The handler's first act is `kanban::ticket::get`:
 
-- `status` is `done` → **dispose of this ticket's observers and stop**. Your own accept move fires it, and a review observer left armed on a closed ticket wakes you with nothing to do. `harness::observers::list {}` for the `observer_id`s, then `harness::unobserve { "id": "..." }` for each — this observer **last**, so it stays alive while you reap — then list again to confirm none of your `KAN-7-*` labels remain.
+- `status` is `done` → **dispose of this ticket's observers and stop**. Your own accept move fires it, and a review observer left active on a closed ticket notifies you with nothing to do. `harness::observers::list {}` for the `observer_id`s, then `harness::unobserve { "id": "..." }` for each — this observer **last**, so it stays alive while you reap — then list again to confirm none of your `KAN-7-*` labels remain.
 - `status` is `in_review` → review it.
 - anything else → do nothing and stop. Without that check you re-review your own rejection forever.
 
-Nobody can reap for you, here or anywhere: `harness::unobserve` removes only observers the calling session armed. Label every observer `<KEY>-review` / `<KEY>-sweep` so the reap is mechanical.
+Nobody can reap for you, here or anywhere: `harness::unobserve` removes only observers the calling session created. Label every observer `<KEY>-review` / `<KEY>-sweep` so the reap is mechanical.
 
 ### Cron sweep — the backstop that cannot fall silent
 
-A wake is delivered at most once, fire-and-forget: a dropped delivery, an observer that expired, or one left pending in the wrong namespace reports nothing at all. Pair it with a check-in that reads the board file directly:
+A notification is delivered at most once, fire-and-forget: a dropped delivery, an observer that expired, or one left pending in the wrong namespace reports nothing at all. Pair it with a check-in that reads the board file directly:
 
 ```json
 harness::observe {
@@ -133,18 +133,18 @@ harness::observe {
 
 Each fire: `kanban::ticket::list { "status": "in_review" }` and review anything whose last move actor is not you. This is also what catches the ticket that was moved while your session was offline.
 
-Teardown when the ticket lands: `harness::observers::list {}` to find the `observer_id`, then `harness::unobserve { "id": "..." }`. Dispose of the review observer when its ticket reaches `done`, and retire the sweep itself once nothing you were watching is left in `in_review` — a sweep with an empty watch is a session woken to read an empty list. Never leave a review observer armed on a `done` ticket.
+Teardown when the ticket lands: `harness::observers::list {}` to find the `observer_id`, then `harness::unobserve { "id": "..." }`. Dispose of the review observer when its ticket reaches `done`, and retire the sweep itself once nothing you were watching is left in `in_review` — a sweep with an empty watch is a session notified to read an empty list. Never leave a review observer active on a `done` ticket.
 
 ## Traps
 
 - **You accepted on a summary.** Symptom: the ticket is `done` and the bug it described is still reproducible. Cause: the engineer's comment was read as evidence. Fix: one verdict per criterion, evidence per criterion.
 - **You rejected your own rejection.** Symptom: the same review comment appears on the ticket repeatedly. Cause: the `kanban::on-change` observer fired on your own move back to `in_progress`. Fix: re-read the ticket and no-op unless the status is `in_review`.
-- **A closed ticket keeps waking you.** Symptom: a wake for a ticket that is `done` and reviewed, with nothing to do. Cause: the handler read the status and returned without tearing the observers down. Fix: on `done`, dispose of `<KEY>-*` before you stop.
+- **A closed ticket keeps notifying you.** Symptom: a notification for a ticket that is `done` and reviewed, with nothing to do. Cause: the handler read the status and returned without tearing the observers down. Fix: on `done`, dispose of `<KEY>-*` before you stop.
 - **A parent accepted with open children.** Symptom: the console flags the feature ticket in the done column, with subtasks still open. Cause: only the parent's own criteria were checked. Fix: read `progress`; accept only at `progress.done == progress.total` or with every open child cut by comment.
 - **`done` with a caveat.** Symptom: the ticket is closed and the caveat lives only in a comment. Cause: "met, but…". Fix: a caveat is a not-met — comment and move to `in_progress`.
 - **The criteria moved after the work.** Symptom: the ticket passes against a description nobody built to. Cause: the description was edited during review. Fix: criteria changes go through the user as planning, in a separate turn.
 - **Reviewed stale work.** Symptom: you approve a commit that was superseded. Cause: you checked the artefact before the last activity row. Fix: read the activity timeline, then review the newest state.
-- **The wake stays silent and the ticket sits forever.** Symptom: a ticket in `in_review` for days, no review comment. Cause: the review observer expired, or its delivery was dropped. Fix: the cron sweep.
+- **The observer stays silent and the ticket sits forever.** Symptom: a ticket in `in_review` for days, no review comment. Cause: the review observer expired, or its delivery was dropped. Fix: the cron sweep.
 
 ## Checklist
 
@@ -156,7 +156,7 @@ Teardown when the ticket lands: `harness::observers::list {}` to find the `obser
 - [ ] Any accept → comment, then move to `done`.
 - [ ] A parent is accepted only when `progress.done == progress.total`, or every open child is explicitly cut with a comment and detached.
 - [ ] `author` and `actor` are `product-manager` on every write.
-- [ ] On `done`: the ticket's review observer disposed of (this observer last), and `harness::observers::list` re-read to confirm nothing of yours is left armed for it.
+- [ ] On `done`: the ticket's review observer disposed of (this observer last), and `harness::observers::list` re-read to confirm nothing of yours is left active for it.
 - [ ] The sweep retired once nothing you were watching is still in `in_review`.
 - [ ] Observers labelled `<KEY>-review` / `<KEY>-sweep` so the reap is mechanical.
 - [ ] No ticket deleted, no criterion rewritten to fit the implementation.

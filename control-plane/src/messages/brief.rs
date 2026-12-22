@@ -669,6 +669,14 @@ pub async fn start_draft(ctx: &Arc<Ctx>, thread: &Thread, mode: &str, by: &Autho
 
 // --- after a restart --------------------------------------------------------------------------------------
 
+/// Whether a status says the session is observing, so its turn is not over: a
+/// harness built before the rename says it as `expects_wake`.
+fn observing(status: &Value) -> bool {
+    ["observing", "expects_wake"]
+        .iter()
+        .any(|key| status[key] == json!(true))
+}
+
 /// Reads the turn of a thread's session from the harness and applies what it says.
 async fn look(ctx: &Arc<Ctx>, thread: &Thread) {
     let Some(session) = &thread.brief_session else {
@@ -684,8 +692,7 @@ async fn look(ctx: &Arc<Ctx>, thread: &Thread) {
         return;
     };
     let state = status["status"].as_str().unwrap_or_default();
-    let ended = matches!(state, "completed" | "failed" | "cancelled")
-        && !status["expects_wake"].as_bool().unwrap_or(false);
+    let ended = matches!(state, "completed" | "failed" | "cancelled") && !observing(&status);
     let turn = status["turn_id"].as_str().unwrap_or_default();
     for (waiting, mine) in [
         (&thread.brief_state, &thread.brief_turn),
@@ -949,6 +956,21 @@ mod tests {
         for forbidden in ["send", "respond", "execute", "start", "create", "update"] {
             assert!(READS.iter().all(|f| !f.contains(forbidden)), "{forbidden}");
         }
+    }
+
+    #[test]
+    fn a_turn_that_observes_is_not_over_whatever_the_harness_calls_it() {
+        for status in [
+            json!({ "observing": true, "expects_wake": true }),
+            json!({ "observing": true }),
+            json!({ "expects_wake": true }),
+        ] {
+            assert!(observing(&status), "{status}");
+        }
+        assert!(!observing(
+            &json!({ "observing": false, "expects_wake": false })
+        ));
+        assert!(!observing(&json!({ "status": "completed" })));
     }
 
     #[test]

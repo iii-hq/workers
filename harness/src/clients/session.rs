@@ -21,7 +21,7 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
-    /// The writer-supplied origin: absent on a person's message, `notification: true` on a wake or child report, `{turn_id}` on an agent worker's own writes.
+    /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
 }

@@ -263,7 +263,7 @@ describe('resolveRegistrations', () => {
     expect(out.get('m3')?.summary).toBe('from observe call')
   })
 
-  it('correlates when the notification precedes its fire record (idle wake)', () => {
+  it('correlates when the notification precedes its fire record (idle session notified)', () => {
     const messages: Message[] = [
       observeCall('m1', observeInput, observeOutput),
       notifMsg('m2', '[notification] rx-done: {"op":"insert"}'),

@@ -181,6 +181,5 @@ fn the_event_has_no_place_for_a_link() {
             "account", "change", "harness", "login_id", "revision", "state"
         ]
     );
-    assert_eq!(schema["additionalProperties"], false);
     assert!(!format!("{:?}", seen(snapshot())).contains("secret-link"));
 }

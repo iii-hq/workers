@@ -39,8 +39,8 @@ pub const ON_TIMER_FN: &str = "harness::on-timer";
 pub const ON_TIMER_DESC: &str = "One-shot deadline: called once at `at` (epoch ms) with \
     { scheduled_at, actual_at }. Observe it with args { at }; an observer receives the call for \
     its own `at` only. An `at` more than 7 days out is refused (CONFIG_ERROR); an `at` already \
-    past is called once as soon as its observers are active. The natural second leg of any armed \
-    wake or fan-in gate: 'wake me when X happens, or tell me at T that it did not'. For \
+    past is called once as soon as its observers are active. The natural second leg of any \
+    observer or fan-in gate: 'notify me when X happens, or tell me at T that it did not'. For \
     recurrence observe cron::on-tick.";
 
 /// How long a late call waits for one observer of its instant to become
@@ -125,8 +125,8 @@ where
 ///
 /// The harness's one timer facility — the `harness::on-timer` provider below
 /// and the binding-expiry deadlines (`bindings::expiry`) both arm through it, so
-/// nothing in the worker needs a periodic "is anything due?" scan. Re-arming
-/// an id replaces (aborts) its pending task; [`OneShots::cancel`] aborts it.
+/// nothing in the worker needs a periodic "is anything due?" scan. Arming
+/// an id again replaces (aborts) its pending task; [`OneShots::cancel`] aborts it.
 /// A task that reaches its deadline DETACHES itself before running its work,
 /// so a cancel issued by that work (expiry deletes the binding, which cancels
 /// the binding's timer) never aborts the work mid-flight.
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(bus.armed_count(), 1);
         bus.timers.cancel(&at.to_string());
         assert_eq!(bus.armed_count(), 0);
-        // Re-arming the same instant replaces rather than duplicating.
+        // Arming the same instant again replaces rather than duplicating.
         bus.arm(at);
         bus.arm(at);
         assert_eq!(bus.armed_count(), 1);
@@ -562,7 +562,7 @@ mod tests {
         assert_eq!(
             timers.len(),
             1,
-            "re-arming replaces rather than duplicating"
+            "arming again replaces rather than duplicating"
         );
         tokio::time::advance(std::time::Duration::from_millis(60_001)).await;
         assert_eq!(rx.recv().await, Some("second"));

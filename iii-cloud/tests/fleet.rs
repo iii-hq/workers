@@ -385,7 +385,7 @@ async fn the_view_goes_by_revision_and_every_keepalive() {
 }
 
 #[tokio::test]
-async fn the_task_reconciles_when_woken() {
+async fn the_task_reconciles_when_notified() {
     let server = MockServer::start().await;
     let (h, cp) = setup(&server);
     enroll_ok(&server, 0).await;
@@ -1412,4 +1412,30 @@ async fn the_status_carries_the_address_without_a_trailing_slash_in_every_state(
     cfg.cloud_url = format!("{want}/");
     *cell.write().await = Arc::new(cfg);
     assert_eq!(fleet::status(&h.ctx).url, want);
+}
+
+/// The control plane leaves the version empty: it goes to iii cloud with this machine's own, when
+/// it enrolls and in the view. One it does say is not changed.
+#[tokio::test]
+async fn the_machine_says_the_version_of_its_iii() {
+    for (said, sent) in [(Value::Null, "0.27.0"), (json!("0.30.1"), "0.30.1")] {
+        let server = MockServer::start().await;
+        enroll_ok(&server, 0).await;
+        view_ok(&server).await;
+        quiet_stream(&server).await;
+        let (h, cp) = setup(&server);
+        cp.lock().unwrap().sharing = true;
+        h.fake.on("control-plane::federation::view", move |_| {
+            Ok(json!({
+                "contract": 1, "revision": 1, "generated_at": 1, "projects": [], "activities": [],
+                "machine": {"local_id": LOCAL, "name": "Work laptop", "iii_version": said},
+                "attention": []
+            }))
+        });
+        fleet::reconcile(&h.ctx).await;
+        let enrolled = body_of(&server, "POST", "/api/v1/me/machines").await;
+        assert_eq!(enrolled[0]["iii_version"], sent);
+        let views = body_of(&server, "PUT", &format!("{MACHINE}/view")).await;
+        assert_eq!(views[0]["view"]["machine"]["iii_version"], sent);
+    }
 }

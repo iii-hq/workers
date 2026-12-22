@@ -107,7 +107,7 @@ loading, empty, error, success, overflow>
 ## Hand-off
 
 One Tech Lead per spec, once the user has confirmed it. Exactly the
-`orchestration` skill: arm the wake, spawn, stop.
+`orchestration` skill: observe the result, spawn, stop.
 
 - `agent: "tech-lead"`, a fresh `session_id` (`<worker-name>-lead-<suffix>`),
   and `options: { "orchestrator": true }`, because the Tech Lead spawns the
@@ -118,7 +118,7 @@ One Tech Lead per spec, once the user has confirmed it. Exactly the
 
 ## Acceptance
 
-The Tech Lead's result wakes you. It is a claim. Verify every criterion in
+The Tech Lead's result notifies you. It is a claim. Verify every criterion in
 the running console yourself:
 
 1. `ade::ui-manifest`: the worker's assets are listed with a fresh hash
@@ -153,5 +153,5 @@ then re-verify against the revised contract.
 
 The spec file reads as the plan the user agreed to; every criterion carries a
 verdict backed by something you saw in the console; the Tech Lead's session
-has stopped (`harness::status`); and no wake of yours is left armed on a
+has stopped (`harness::status`); and no observer of yours is left active on a
 finished result. Nothing else counts as finished.

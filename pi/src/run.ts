@@ -519,7 +519,7 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
       // Fire-and-forget, and REACTIVE: the caller is not held open for the
       // length of an agent run. When the task settles, its outcome is written
       // to state under `agent_tasks/<session id>`, which is what an
-      // orchestrator observes (`state::on-changed`) and gets woken by — the same
+      // orchestrator observes (`state::on-changed`) and is notified by — the same
       // shape a harness sub-agent uses, with no polling and no blocking call.
       // The turn is persisted as well as published. `pi::on-agent-event` is a
       // live tape — a console window opened after the run has nothing to replay
@@ -564,7 +564,7 @@ export function register(iii: IIIClient, getCfg: () => Config, emit: Emit, emitR
     },
     {
       description:
-        'Delegate one task to Pi and return its session id immediately — the sub-agent shape: it never parks the caller. The outcome is written to state under scope `agent_tasks`, key the child session id, so observe state::on-changed with filters on input.scope and input.key BEFORE calling and be woken by it; progress arrives on pi::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.',
+        'Delegate one task to Pi and return its session id immediately — the sub-agent shape: it never parks the caller. The outcome is written to state under scope `agent_tasks`, key the child session id, so observe state::on-changed with filters on input.scope and input.key BEFORE calling and be notified by it; progress arrives on pi::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.',
       request_format: TASK_REQUEST_FORMAT,
       response_format: START_RESPONSE_FORMAT,
     },

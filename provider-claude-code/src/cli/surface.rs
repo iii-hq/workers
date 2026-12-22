@@ -118,6 +118,88 @@ pub const PERMISSIONS_RETRY_RELAY_DESC: &str = "Internal: gives a permission car
      state: applied | failed }; the card's relay state follows through harness::ask::relay. \
      Error not_found when no answer to that card waits to be given.";
 
+pub const SWITCH_NOW_ID: &str = "claude-code::accounts::switch-now";
+pub const SWITCH_NOW_DESC: &str = "Internal: \"Switch now\" for one claude-code conversation \
+     (harness-hub D393), which the harness calls: moves its Claude Code to the chosen account \
+     at once instead of with the next message that finds it idle. The target account (account, \
+     as a turn names it; default: the last turn's) is checked first: tmux lists it \
+     (unknown_target), signed in (not_signed_in), with no switch of the global account or \
+     sign-in of it under way (busy). Only then does it stop the answer under way (ended as \
+     the person's Stop ends it), its sub-agents (Claude Code's own stop of background agents) \
+     and the background commands and monitors that end with Claude Code, and starts Claude \
+     Code on that account, idle: the conversation goes on with the person's next message, and \
+     its metadata.account_in_use says the account. Answers { state: moved | unchanged, \
+     account (an account id, or global for the default account's place), stopped: { answer, \
+     sub_agents, commands } }; unchanged when it already runs there. Errors are one JSON \
+     object { code, message, retry? }: those above, and failed (nothing moved; or Claude Code \
+     stopped and did not start on the account: the message says so, and the person's next \
+     message starts it there). Two at once make one move; the second gets the first's answer.";
+
+pub const STOP_HOLDERS_ID: &str = "claude-code::accounts::stop-holders";
+pub const STOP_HOLDERS_DESC: &str = "Internal: for a switch of the global account that waits \
+     (harness-hub D394), which the harness calls with set_default's now: in this worker's \
+     conversations named in conversations (the ones the person was shown) whose Claude Code \
+     runs in the account's folder, stops what holds the switch (the answer under way, as the \
+     person's Stop ends it, and sub-agents); their Claude Code \
+     and its background commands go on, and each moves with its next message. Never anything \
+     this worker does not run. Answers { conversations: [{ session_id, stopped: { answer, \
+     sub_agents, commands: 0 } }] } for the conversations it stopped something in.";
+
+/// What "Switch now" stopped (D393).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Stopped {
+    /// The answer under way was stopped.
+    pub answer: bool,
+    /// Sub-agents stopped.
+    pub sub_agents: u32,
+    /// Background commands and monitors that ended with Claude Code.
+    pub commands: u32,
+}
+
+/// `claude-code::accounts::switch-now`'s request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SwitchNowRequest {
+    /// The conversation's iii session.
+    pub session_id: String,
+    /// The account it is to run on, as a turn names it (`{ id, source }`);
+    /// default: the one its last turn named.
+    #[serde(default)]
+    pub account: Option<SessAccount>,
+}
+
+/// `claude-code::accounts::switch-now`'s answer.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchNowAnswer {
+    /// moved | unchanged
+    pub state: String,
+    /// The account in use now: an account id, or `global`.
+    pub account: Option<String>,
+    pub stopped: Stopped,
+}
+
+/// `claude-code::accounts::stop-holders`' request.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StopHoldersRequest {
+    /// The account becoming global: its folder's conversations.
+    pub account: String,
+    /// The conversations (session ids) the person was shown as holding the
+    /// switch: only these are stopped.
+    pub conversations: Vec<String>,
+}
+
+/// One conversation `stop-holders` stopped something in.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedIn {
+    pub session_id: String,
+    pub stopped: Stopped,
+}
+
+/// `claude-code::accounts::stop-holders`' answer.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StopHoldersAnswer {
+    pub conversations: Vec<StoppedIn>,
+}
+
 /// `claude-code::permissions::list`'s request.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PermissionsListRequest {
@@ -412,6 +494,12 @@ pub struct SessionRow {
     /// `env CLAUDE_CONFIG_DIR=<folder>` when it runs in a Claude Code
     /// account's folder (or the harness's `config_dir`).
     pub attach: Option<String>,
+    /// Its sub-agents that run now (harness-hub D395: what "Switch now"
+    /// would stop).
+    pub sub_agents: u32,
+    /// Its background shells and monitors that run now (D395: they end
+    /// with a move).
+    pub commands: u32,
 }
 
 /// `claude-code::background::list`'s request.
@@ -707,6 +795,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             PERMISSIONS_RETRY_RELAY_ID,
             PERMISSIONS_RETRY_RELAY_DESC,
         ),
+        spec::<SwitchNowRequest, SwitchNowAnswer>(SWITCH_NOW_ID, SWITCH_NOW_DESC),
+        spec::<StopHoldersRequest, StopHoldersAnswer>(STOP_HOLDERS_ID, STOP_HOLDERS_DESC),
     ]
 }
 

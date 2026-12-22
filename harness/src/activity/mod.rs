@@ -345,7 +345,7 @@ async fn waiting_of(deps: &Deps, session_id: &str) -> Waiting {
         })
         .items;
     let wake = match deps.bindings().await.list_for_owner(session_id).await {
-        Ok(bindings) => crate::functions::observers_list::wakes(&bindings, session_id),
+        Ok(bindings) => crate::functions::observers_list::notifies(&bindings, session_id),
         Err(_) => false,
     };
     Waiting {
@@ -558,15 +558,15 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
             found.insert(item.session_id.clone(), summary);
         }
     }
-    // A session a live observer will wake is not finished either (`awaiting_event`).
-    let woken = crate::functions::observers_list::waiting(
+    // A session a live observer will notify is not finished either (`awaiting_event`).
+    let observing = crate::functions::observers_list::waiting(
         deps,
         crate::functions::observers_list::ObserversWaitingRequest::default(),
     )
     .await
     .map(|response| response.sessions)
     .unwrap_or_default();
-    for waiting in woken {
+    for waiting in observing {
         if !found.contains_key(&waiting.session_id)
             && let Some(summary) = session.summary(&waiting.session_id).await?
         {

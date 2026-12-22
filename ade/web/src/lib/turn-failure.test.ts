@@ -575,3 +575,23 @@ describe('usage limits by provider (D147)', () => {
     )
   })
 })
+
+describe('provider unavailable after retries', () => {
+  it('says the chat stayed on its provider and offers another model', () => {
+    const presentation = classifyTurnFailure(
+      {
+        content: 'provider openai-codex unavailable',
+        technicalDetails: {
+          code: 'router/provider_unavailable',
+          provider: 'openai-codex',
+        },
+      },
+      { providerName: 'Codex' },
+    )
+    expect(presentation.title).toBe('Codex is down right now')
+    expect(presentation.ownership).toContain(
+      'nothing was sent to another provider',
+    )
+    expect(presentation.actions.join(' ')).toContain('pick another model')
+  })
+})

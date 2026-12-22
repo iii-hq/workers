@@ -150,7 +150,7 @@ function `browser::activities::on-changed`, and `browser::activities::command`
 - `parent_id`, `root_id` and `context` come from the Execution Context of the
   call that opened the tab (`browser::sessions::start`, `browser::sessions::attach`),
   stored with the tab in `tabs.json` (`activity_context`) so a tab that sleeps
-  and wakes, or survives a restart, keeps its origin.
+  and opens again, or survives a restart, keeps its origin.
 - One action: `close` (`browser::sessions::stop`). Scraping sessions
   (`browser::session-*`) are not activities.
 

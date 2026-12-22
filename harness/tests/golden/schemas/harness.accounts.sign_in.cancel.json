@@ -42,7 +42,7 @@
             "$ref": "#/definitions/SignInState"
           }
         ],
-        "description": "How the sign-in ended. `checking`: that is not known yet, as its code was being checked; `status` and the event tell."
+        "description": "How the sign-in ended."
       }
     },
     "required": [

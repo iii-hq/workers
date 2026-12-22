@@ -235,6 +235,7 @@ mod tests {
             checksum_sha256: None,
             checksum_type: None,
             content_type: "text/plain".into(),
+            cache_control: None,
             etag: etag.into(),
             last_modified: Utc::now(),
             size: 3,
@@ -253,8 +254,12 @@ mod tests {
                 last_modified: Utc::now(),
                 size: 3,
                 offset: 0,
+                headers: None,
             }));
-            responses.head = Some(Ok(head("\"v1\"")));
+            responses.head = Some(Ok(HeadResp {
+                cache_control: Some("no-store".into()),
+                ..head("\"v1\"")
+            }));
         }
         let moved = handle(
             &state,
@@ -276,6 +281,7 @@ mod tests {
             .expect("a write");
         assert_eq!(put.key, "b.txt");
         assert_eq!(put.body, b"abc");
+        assert_eq!(put.cache_control.as_deref(), Some("no-store"));
         assert!(!put.if_none_match);
         assert!(matches!(calls.last(), Some(MockCall::Delete(d)) if d.key == "a.txt"));
     }
@@ -292,6 +298,7 @@ mod tests {
                 last_modified: Utc::now(),
                 size: 3,
                 offset: 0,
+                headers: None,
             }));
             // Its metadata read finds another object already.
             responses.head = Some(Ok(head("\"v2\"")));
@@ -355,6 +362,7 @@ mod tests {
                 last_modified: Utc::now(),
                 size: 3,
                 offset: 0,
+                headers: None,
             }));
             responses.head = Some(Ok(head("\"v1\"")));
             responses.delete = Some(Err(BackendError::AuthFailed("no delete".into())));

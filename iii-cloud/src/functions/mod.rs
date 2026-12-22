@@ -21,6 +21,7 @@ pub const CONNECT_ID: &str = "iii-cloud::connect";
 pub const STATUS_ID: &str = "iii-cloud::status";
 pub const FOLDERS_ID: &str = "iii-cloud::folders";
 pub const RESOLVE_ID: &str = "iii-cloud::project::resolve";
+pub const PROJECT_STATUS_ID: &str = "iii-cloud::project::status";
 pub const USE_ID: &str = "iii-cloud::project::use";
 pub const FORGET_ID: &str = "iii-cloud::project::forget";
 pub const CREATE_PROJECT_ID: &str = "iii-cloud::project::create";
@@ -69,6 +70,7 @@ pub const SITE_PREVIEW_ID: &str = "iii-cloud::site::preview";
 pub const CONNECT_DESC: &str = "Sign in. Call it with {method: \"browser\"} and give the person device.user_code to type at the cloud's device page; then wait for iii-cloud::on-change kind connection. Or {method: \"api_key\", secret} with an API key already saved in the vault: the secret's name alone is enough.";
 pub const STATUS_DESC: &str = "The stored state: connection, project, latest check, run, secrets, pull request and deploy. refresh re-reads the checkout, the pull request, the variables and the deployments.";
 pub const RESOLVE_DESC: &str = "Read the local folder and find its project and environment in iii cloud. While a project with a workspace is selected, the folder is kept as status.candidate, not selected: project::use selects it.";
+pub const PROJECT_STATUS_DESC: &str = "What iii cloud runs of the code in some folders of this machine: for each folder its repository, branch and unpushed work, every iii cloud project it belongs to with its environments (what is live, what is on its way, the health, what waits for a person, the commits that are not live yet), and the commits made here. It only reads: the project selected on the page stays the same.";
 pub const FOLDERS_DESC: &str = "The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from.";
 pub const USE_DESC: &str = "Select the environment and prepare a worktree for you to work in. `path` and `mode` (`worktree`, recommended, or `checkout`) are required.";
 pub const FORGET_DESC: &str = "The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.";
@@ -88,7 +90,7 @@ pub const AUTO_DEPLOY_DESC: &str = "Deploy the automatic hand-off's newest ready
 pub const AUTO_FILL_DESC: &str = "Test mode of an automatic hand-off, non-production only: the worker itself writes a generated value (`generate`) or a marked placeholder (`placeholder`), as a secret, for names the compose file reads and iii cloud lacks. You never supply or receive a value: the answer is names and how. Refuses the whole call (nothing written) for a name that is not read by the file, is iii's own, a database URL, bound by iii cloud, or already set (ALREADY_SET: the person's value is never overwritten).";
 pub const PROMOTE_DESC: &str = "The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.";
 pub const PROPOSE_DESC: &str = "Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.";
-pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be woken when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
+pub const WATCH_DESC: &str = "Follow a deploy to Ready and bring back the evidence when it fails. It returns the deployment as it is now and keeps following it: to be notified when it ends, observe iii-cloud::on-change with kind deploy (a failure carries the evidence). An environment with no deployment answers NO_DEPLOYMENT.";
 pub const HANDOFF_DESC: &str = "The page's own: hand work to the agent. Returns a marker for the top of the prompt; the worker follows the agent's session (the one bound with handoff::bind, else the one whose first message carries the marker) and publishes what the agent is doing as status.agent. kind ask is a question (intent ask or investigate): its turns run under a read-only function policy, and a first one gets its chat from the worker. Agents never call it.";
 pub const HANDOFF_BIND_DESC: &str = "The page's own: the chat it opened for a hand-off, by the id the console gave it before its first send. The worker follows that chat and looks for no marker. ALREADY_BOUND when the hand-off has another chat. Agents never call it.";
 pub const HANDOFF_STOP_DESC: &str = "The page's own: stop the agent's running turn for a hand-off, with the harness's own stop. Agents never call it.";
@@ -152,6 +154,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<StatusRequest, Status>(STATUS_ID, STATUS_DESC),
         spec::<FoldersRequest, Folders>(FOLDERS_ID, FOLDERS_DESC),
         spec::<ResolveRequest, Project>(RESOLVE_ID, RESOLVE_DESC),
+        spec::<ProjectStatusRequest, ProjectStatus>(PROJECT_STATUS_ID, PROJECT_STATUS_DESC),
         spec::<UseRequest, Project>(USE_ID, USE_DESC),
         spec::<ProjectForget, ProjectForgotten>(FORGET_ID, FORGET_DESC),
         spec::<ProjectCreateRequest, CreateResponse>(CREATE_PROJECT_ID, CREATE_PROJECT_DESC),
@@ -357,6 +360,14 @@ pub fn register_all(iii: &IIIClient, ctx: &Arc<Ctx>) {
         RESOLVE_DESC,
         false,
         |c, r: ResolveRequest| async move { crate::project::resolve(&c, r).await },
+    );
+    register(
+        iii,
+        ctx,
+        PROJECT_STATUS_ID,
+        PROJECT_STATUS_DESC,
+        false,
+        |c, r: ProjectStatusRequest| async move { crate::linked::status(&c, r).await },
     );
     register(
         iii,

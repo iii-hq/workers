@@ -116,7 +116,7 @@ pub struct Waiting {
     pub approval: bool,
     /// Some other card (a question, permission, trust, terminal) waits.
     pub other: bool,
-    /// A live observer will wake the session (`harness::observers::waiting`):
+    /// A live observer will notify the session (`harness::observers::waiting`):
     /// its turn ended waiting on an event it asked for, such as its job's end.
     pub wake: bool,
 }
@@ -129,7 +129,7 @@ impl Waiting {
 
 /// The observed state of a session and the short code that says why
 /// (§3.5): `running` with a turn, `waiting` with a question or an approval
-/// open, or after a turn that armed a wake (`awaiting_event`: what it
+/// open, or after a turn that ended observing (`awaiting_event`: what it
 /// started is still its own), `completed` when idle after a turn, `failed`
 /// when the last turn failed, `stopped` when it was cancelled.
 pub fn observed(

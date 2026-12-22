@@ -197,6 +197,8 @@ pub struct Ctx {
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
     /// This machine's link to iii cloud: what the control plane shares and what comes back.
     pub fleet: crate::fleet::Fleet,
+    /// What iii cloud last said of the account's projects (`linked.rs`).
+    pub linked: crate::linked::Cache,
     /// When the session was last asked whether it still holds (`Ctx::verify`).
     pub verified_at: Mutex<Option<std::time::Instant>>,
 }
@@ -243,6 +245,7 @@ impl Ctx {
             follows: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
             verified_at: Mutex::new(None),
+            linked: crate::linked::Cache::default(),
             fleet: crate::fleet::Fleet::new(
                 tick.map_or(Duration::from_secs(crate::fleet::KEEPALIVE_S), |t| {
                     t * crate::fleet::KEEPALIVE_S as u32
@@ -358,6 +361,12 @@ impl Ctx {
         summary: String,
         record: &T,
     ) {
+        if matches!(
+            kind,
+            EventKind::Connection | EventKind::Project | EventKind::Deploy | EventKind::Alerts
+        ) {
+            self.linked.forget();
+        }
         self.plat.emit(ChangeEvent {
             kind,
             id: id.to_string(),

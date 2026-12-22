@@ -43,7 +43,7 @@ export interface ErrorCardProps {
   className?: string
 }
 
-/** Shared, user-facing error surface for tool and invocation failures. */
+/** Shared, user-facing error surface for failed function calls and invocations. */
 export function ErrorCard({
   badge,
   title,

@@ -1,21 +1,27 @@
 //! `harness::accounts::on-changed` (harness-hub D106, P48): a hint to read
 //! `list` again.
 //!
-//! Its sources are the facade's own writes, the projects' pins, and tmux's
-//! feed, which is observed only while this event is: tmux polls every
-//! second while someone observes it. Changes of one family within
-//! [`Timings::coalesce`](super::Timings) go out as one event.
+//! Its sources are the facade's own writes, the projects' pins, tmux's feed
+//! and the owners' events ([`super::owners`]). The last two are observed only
+//! while this event is: tmux polls every second while someone observes it.
+//! Changes of one family within [`Timings::coalesce`](super::Timings) go out
+//! as one event.
+//!
+//! Events can arrive out of order (P81), so an owner's says what to look at
+//! and never how it stands: a sign-in's state is read when it is told.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use iii_sdk::protocol::Capture;
 use iii_sdk::{IIIClient, Observer, Source};
 use serde_json::{Value, json};
 
+use super::owners::{self, Owned};
 use super::tmux::{self, Snapshot, UsageSnapshot, WindowPin};
-use super::wire::{Ack, ChangeKind, ChangedEvent, SignInState, TmuxOverview};
-use super::{ON_CHANGED_ID, ON_TMUX_CHANGED_ID, now_ms};
+use super::wire::{Ack, ChangeKind, ChangedEvent, OwnerEvent, SignInState, TmuxOverview};
+use super::{ON_CHANGED_ID, ON_OWNER_CHANGED_ID, ON_TMUX_CHANGED_ID, now_ms};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::observed::{Delivered, delivered_event};
@@ -107,8 +113,14 @@ struct State {
     /// The newest overview's time: iii may deliver two of them the other
     /// way round.
     newest_ms: u64,
-    projects: Option<BTreeMap<String, ProjectPin>>,
+    projects: Option<ProjectPins>,
+    /// Who held which family when the observers were last told of it: as the
+    /// last `list` saw it, or the first look.
+    owned: Option<Arc<Vec<Owned>>>,
 }
+
+/// The projects' pins, by family and project.
+type ProjectPins = BTreeMap<(String, String), ProjectPin>;
 
 /// A project's pin, as `pins` shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -124,7 +136,20 @@ pub(super) struct Feed {
     /// Held while an overview is taken in: one delivered beside a newer one
     /// never comes after it.
     in_order: Mutex<()>,
-    tmux: tokio::sync::Mutex<Option<Kept>>,
+    /// An owner said that something changed: [`look_around`] looks again.
+    /// However many say so while it looks, it looks once more.
+    told: tokio::sync::Notify,
+    following: tokio::sync::Mutex<Option<Following>>,
+}
+
+/// What is observed while the facade's event is.
+struct Following {
+    tmux: Kept,
+    /// The event of every worker with accounts, by prefix: also of one that
+    /// holds none now, which may say that it does.
+    owners: BTreeMap<String, Kept>,
+    /// Looks who holds what as workers come and go ([`look_around`]).
+    looking: tokio::task::JoinHandle<()>,
 }
 
 impl Feed {
@@ -197,11 +222,18 @@ pub(super) fn changed(deps: &Deps, family: &str, kind: ChangeKind, subject: Subj
 }
 
 async fn tell(deps: &Deps, family: &str) {
+    let pending = deps.accounts_facade.feed().state().pending.remove(family);
+    let Some((change, mut subject)) = pending.as_ref().and_then(merged) else {
+        return;
+    };
+    if family != tmux::CLAUDE_CODE
+        && change == ChangeKind::SignIn
+        && let Some(login_id) = &subject.login_id
+    {
+        subject.state = sign_in_state(deps, family, login_id).await;
+    }
     let event = {
         let mut state = deps.accounts_facade.feed().state();
-        let Some((change, subject)) = state.pending.remove(family).as_ref().and_then(merged) else {
-            return;
-        };
         let revision = state.revisions.entry(family.to_string()).or_default();
         revision.value += 1;
         revision.announced = true;
@@ -218,7 +250,23 @@ async fn tell(deps: &Deps, family: &str) {
     crate::events::emit_void(&deps.iii, ON_CHANGED_ID, payload).await;
 }
 
-// ── tmux's feed ──
+/// How a sign-in of `family` stands now, as its owner lists it.
+async fn sign_in_state(deps: &Deps, family: &str, login_id: &str) -> Option<SignInState> {
+    let since = Instant::now();
+    let owned = owners::find(deps, family).await?;
+    let listed = match owners::read(deps, &owned, since).await {
+        Ok(family) => family.sign_ins,
+        Err(error) => {
+            tracing::debug!(%error, "a sign-in's state could not be read; told without it");
+            return None;
+        }
+    };
+    let mut listed = listed.into_iter();
+    let sign_in = listed.find(|sign_in| sign_in.login_id == login_id)?;
+    Some(sign_in.state)
+}
+
+// ── what it follows ──
 
 /// Set the event's hooks and register it. The hooks go first: an observer
 /// waiting for the function is added as it registers.
@@ -250,35 +298,145 @@ pub(super) fn register(iii: &IIIClient, deps: &Arc<Deps>) {
     );
 }
 
-/// Observe tmux's feed while the facade's event is observed, and only then
-/// (P48). Called on every observer that comes or goes.
+/// Observe tmux's feed and the owners' events while the facade's event is
+/// observed, and only then (P48). Called on every observer that comes or
+/// goes.
 async fn follow(deps: &Deps) {
     let feed = deps.accounts_facade.feed();
-    let mut kept = feed.tmux.lock().await;
+    let mut following = feed.following.lock().await;
     let wanted = deps.iii.is_observed(ON_CHANGED_ID);
-    if wanted && kept.is_none() {
+    if wanted && following.is_none() {
         let projects = project_pins(deps).await;
         {
             let mut state = feed.state();
             state.seen = None;
             state.newest_ms = 0;
             state.projects = projects;
+            state.owned = deps.accounts_facade.owners().known();
         }
-        let iii = deps.iii.clone();
-        *kept = Some(crate::observers::keep(move || {
-            iii.observe(
-                Source::function(tmux::ON_CHANGED_ID).capture([Capture::Output]),
-                ON_TMUX_CHANGED_ID,
-            )
-        }));
-        tracing::debug!("harness::accounts::on-changed is observed: following tmux's feed");
-    } else if !wanted && let Some(kept) = kept.take() {
-        if let Err(error) = kept.dispose().await {
-            tracing::debug!(%error, "tmux's feed could not be left");
+        *following = Some(Following {
+            tmux: listen(deps, tmux::ON_CHANGED_ID.into(), ON_TMUX_CHANGED_ID),
+            owners: BTreeMap::new(),
+            looking: tokio::spawn(look_around(deps.clone())),
+        });
+        tracing::debug!("harness::accounts::on-changed is observed: following its sources");
+    } else if !wanted && let Some(followed) = following.take() {
+        followed.looking.abort();
+        for kept in std::iter::once(followed.tmux).chain(followed.owners.into_values()) {
+            leave(kept).await;
         }
-        tracing::debug!("nothing observes harness::accounts::on-changed: tmux's feed left");
+        tracing::debug!("nothing observes harness::accounts::on-changed: its sources left");
     }
 }
+
+/// Have the event `source` call `target`.
+fn listen(deps: &Deps, source: String, target: &'static str) -> Kept {
+    let iii = deps.iii.clone();
+    crate::observers::keep(move || {
+        let source = Source::function(source.clone()).capture([Capture::Output]);
+        iii.observe(source, target)
+    })
+}
+
+async fn leave(kept: Kept) {
+    if let Err(error) = kept.dispose().await {
+        tracing::debug!(%error, "an event the accounts facade followed could not be left");
+    }
+}
+
+// ── the owners' events ──
+
+/// Look who holds what each time the registry changes or an owner says that
+/// something did, and again while a worker doesn't answer: one look at a time.
+async fn look_around(deps: Deps) {
+    let mut registry = crate::discovery::subscribe_changes();
+    loop {
+        look(&deps).await;
+        let due = deps.accounts_facade.owners().due();
+        let later = async {
+            match due {
+                Some(due) => tokio::time::sleep_until(due.into()).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            changed = registry.changed() => if changed.is_err() { return },
+            () = deps.accounts_facade.feed().told.notified() => {}
+            () = later => {}
+        }
+    }
+}
+
+/// Listen to every worker with accounts, and tell the families that came,
+/// went, or changed hands since this was last told.
+async fn look(deps: &Deps) {
+    let feed = deps.accounts_facade.feed();
+    let prefixes = owners::prefixes(&*deps.functions().await);
+    let gone: Vec<Kept> = {
+        let mut following = feed.following.lock().await;
+        let Some(following) = following.as_mut() else {
+            return;
+        };
+        for prefix in &prefixes {
+            following.owners.entry(prefix.clone()).or_insert_with(|| {
+                let source = format!("{prefix}::accounts::on-changed");
+                listen(deps, source, ON_OWNER_CHANGED_ID)
+            });
+        }
+        let known: Vec<String> = following.owners.keys().cloned().collect();
+        let gone = known.iter().filter(|prefix| !prefixes.contains(*prefix));
+        gone.filter_map(|prefix| following.owners.remove(prefix))
+            .collect()
+    };
+    for kept in gone {
+        leave(kept).await;
+    }
+    // After the events are listened to: what changes from here on is told.
+    let now = owners::owned(deps).await;
+    let before = feed.state().owned.replace(now.clone());
+    for family in before.map_or_else(Vec::new, |before| changed_hands(&before, &now)) {
+        changed(deps, &family, ChangeKind::Accounts, Subject::default());
+    }
+}
+
+/// The families whose entry in `list` differs between two looks.
+fn changed_hands(before: &[Owned], now: &[Owned]) -> Vec<String> {
+    let by_id = |owned: &[Owned]| -> BTreeMap<String, Owned> {
+        let owned = owned.iter();
+        owned.map(|of| (of.info.id.clone(), of.clone())).collect()
+    };
+    differing(&by_id(before), &by_id(now))
+}
+
+/// An owner's event: what it says to look at, passed on. One about a family
+/// its worker doesn't hold isn't: it may hold it from now on, which looking
+/// again tells.
+pub(super) async fn on_owner_changed(
+    deps: &Deps,
+    delivered: Delivered<OwnerEvent>,
+) -> Result<Ack, HarnessError> {
+    let source = delivered.function_id.clone();
+    let prefix = source.strip_suffix("::accounts::on-changed");
+    let (Some(prefix), Some(event)) = (prefix, delivered_event(delivered)) else {
+        return Ok(Ack { ok: true });
+    };
+    let owners = deps.accounts_facade.owners();
+    let holds = |owned: &Owned| owned.prefix == prefix && owned.info.id == event.family;
+    let held = owners.known().is_some_and(|known| known.iter().any(holds));
+    owners.doubt(prefix);
+    if held {
+        let subject = Subject {
+            account: event.account,
+            login_id: event.login_id,
+            state: None,
+        };
+        changed(deps, &event.family, event.change, subject);
+    }
+    deps.accounts_facade.feed().told.notify_one();
+    Ok(Ack { ok: true })
+}
+
+// ── tmux's feed ──
 
 /// tmux's overview: tell what changed since the one before.
 pub(super) async fn on_tmux_changed(
@@ -338,8 +496,13 @@ pub(super) async fn on_tmux_changed(
             }
         });
     }
+    let owned = deps.accounts_facade.owners().known().unwrap_or_default();
+    // Codex's is what tmux reads only while no worker holds it.
+    let elsewhere = |family: &str| owned.iter().any(|owned| owned.info.id == family);
     for (family, kind, subject) in changes {
-        changed(deps, family, kind, subject);
+        if !elsewhere(family) {
+            changed(deps, family, kind, subject);
+        }
     }
     drop(in_order);
     Ok(Ack { ok: true })
@@ -435,8 +598,11 @@ impl Seen {
     }
 }
 
-fn differing<V: PartialEq>(before: &BTreeMap<String, V>, now: &BTreeMap<String, V>) -> Vec<String> {
-    let ids: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
+fn differing<K: Ord + Clone, V: PartialEq>(
+    before: &BTreeMap<K, V>,
+    now: &BTreeMap<K, V>,
+) -> Vec<K> {
+    let ids: BTreeSet<&K> = before.keys().chain(now.keys()).collect();
     ids.into_iter()
         .filter(|id| before.get(*id) != now.get(*id))
         .cloned()
@@ -445,24 +611,26 @@ fn differing<V: PartialEq>(before: &BTreeMap<String, V>, now: &BTreeMap<String, 
 
 // ── the projects' pins ──
 
-async fn project_pins(deps: &Deps) -> Option<BTreeMap<String, ProjectPin>> {
+async fn project_pins(deps: &Deps) -> Option<ProjectPins> {
     let path = deps.cfg().await.projects_file_path.clone();
     let document = deps.projects.list(&path).await.ok()?;
-    Some(
-        document
-            .projects
-            .iter()
-            .filter_map(|project| {
-                let account = crate::accounts::pinned_account(&project.account)?;
-                let pin = ProjectPin {
-                    account: account.to_string(),
-                    name: project.name.clone(),
-                    folder: project.folders.first().cloned(),
-                };
-                Some((project.id.clone(), pin))
-            })
-            .collect(),
-    )
+    let mut pins = ProjectPins::new();
+    for project in &document.projects {
+        let others = project.accounts.as_object().into_iter().flatten();
+        let others = others.map(|(family, _)| family.as_str());
+        for family in std::iter::once(tmux::CLAUDE_CODE).chain(others) {
+            let Some(account) = crate::accounts::pinned_in(project, family) else {
+                continue;
+            };
+            let pin = ProjectPin {
+                account: account.to_string(),
+                name: project.name.clone(),
+                folder: project.folders.first().cloned(),
+            };
+            pins.insert((family.to_string(), project.id.clone()), pin);
+        }
+    }
+    Some(pins)
 }
 
 /// The projects changed, whoever wrote them: tell when a pin did.
@@ -482,11 +650,11 @@ pub async fn projects_changed(deps: &Deps) {
     let Some(before) = before else {
         return;
     };
-    for id in differing(&before, &now) {
-        let pin = now.get(&id);
+    for of in differing(&before, &now) {
+        let pin = now.get(&of);
         changed(
             deps,
-            tmux::CLAUDE_CODE,
+            &of.0,
             ChangeKind::Pins,
             pin.map(|pin| Subject::account(&pin.account))
                 .unwrap_or_default(),

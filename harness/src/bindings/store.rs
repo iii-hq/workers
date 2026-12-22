@@ -54,7 +54,7 @@ pub struct BindingStore {
     timeout_ms: u64,
     events: crate::events::TurnEvents,
     /// The process's binding deadline timers: a deleted record never keeps
-    /// its expiry timer armed (see `super::expiry`).
+    /// its expiry timer set (see `super::expiry`).
     expiry: crate::timer::OneShots,
 }
 
@@ -214,7 +214,7 @@ impl BindingStore {
     /// treats a different existing id as a double-registration bug — on
     /// replay the recorded marker is from before the restart, so it is
     /// replaced, not defended.
-    pub async fn rearm_observer_id(
+    pub async fn reattach_observer_id(
         &self,
         binding: &Binding,
         observer_id: &str,
@@ -238,7 +238,7 @@ impl BindingStore {
                 Some(current) => {
                     expected = serde_json::from_value(current).map_err(|e| {
                         HarnessError::State(format!(
-                            "binding {} is unreadable while re-arming its observer id: {e}",
+                            "binding {} is unreadable while reattaching its observer id: {e}",
                             binding.id
                         ))
                     })?;
@@ -246,7 +246,7 @@ impl BindingStore {
             }
         }
         Err(HarnessError::State(format!(
-            "binding {} moved during {ATTEMPTS} observer-id re-arm attempts",
+            "binding {} moved during {ATTEMPTS} observer-id reattach attempts",
             binding.id
         )))
     }

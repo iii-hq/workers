@@ -325,6 +325,8 @@ struct HeadReply {
     size: u64,
     #[serde(default)]
     metadata: Option<HashMap<String, String>>,
+    #[serde(default)]
+    cache_control: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -481,6 +483,7 @@ impl Backend for WorkerBackend {
             last_modified: reply.last_modified,
             size: reply.size,
             offset,
+            headers: None,
         })
     }
 
@@ -497,6 +500,7 @@ impl Backend for WorkerBackend {
             checksum_sha256: None,
             checksum_type: None,
             content_type: reply.content_type,
+            cache_control: reply.cache_control,
             etag: reply.etag,
             last_modified: reply.last_modified,
             size: reply.size,
