@@ -37,17 +37,21 @@ function watched(host: TestHost): () => number {
   }
 }
 
+const WIDE = { env: { width: 1440, height: 900, windowClass: 'wide' as const } }
 it.each([
-  ['root', {}],
-  ['live', { session: 'c2' }],
-  ['did', {}],
-  ['wheel', { session: 'c2' }],
-])('300 different acts fit in a step of %s', async (name, params) => {
+  ['root', {}, {}],
+  ['live', { session: 'c2' }, {}],
+  ['did', {}, {}],
+  ['wheel', { session: 'c2' }, {}],
+  ['now', {}, {}],
+  ['root', {}, WIDE],
+  ['did', {}, WIDE],
+])('300 different acts fit in a step of %s (%o, %o)', async (name, params, options) => {
   // The best of three: what else the machine does is not the script's time.
   let [shown, next] = [Infinity, Infinity]
   for (let i = 0; i < 3; i++) {
     const world = acme({ acts: many })
-    const host = await app(world)
+    const host = await app(world, options)
     const longest = watched(host)
     await host.mount(name, params)
     await host.tick(10)
@@ -60,7 +64,9 @@ it.each([
     expect([exceptions, violations]).toEqual([[], []])
   }
   if (process.env.III_TIMES)
-    process.stderr.write(`${name}: ${shown.toFixed(0)} ms, an act more ${next.toFixed(0)} ms\n`)
+    process.stderr.write(
+      `${name}${'env' in options ? ' wide' : ''}: ${shown.toFixed(0)} ms, an act more ${next.toFixed(0)} ms\n`,
+    )
   expect(shown * PHONE).toBeLessThan(250 * SCALE)
   expect(next * PHONE).toBeLessThan(250 * SCALE)
 })

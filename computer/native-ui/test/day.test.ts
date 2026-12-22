@@ -69,6 +69,18 @@ describe('the last 24 hours', () => {
     expect(host.prop('title', 'text')).toBe('Clicked on the left')
   })
 
+  it('a long piece shows the rows around the act that is looked at, and says which', async () => {
+    const long = Array.from({ length: 60 }, (_, i) =>
+      act(SANDBOX, NOW - i * 5000, { action: 'click', x: 10 + i, y: 10, conversation: MORNING, changed: true }),
+    )
+    await day({}, acme({ acts: long }))
+    expect(host.prop('which', 'text')).toBe('49 to 60 of 60. The arrows go through all of them.')
+    expect(rows()).toHaveLength(12)
+    for (let i = 0; i < 12; i++) await host.press('previous')
+    expect(host.prop('which', 'text')).toMatch(/^25 to 48 of 60/)
+    expect(rows().at(-1)?.[2]).toBe(true)
+  })
+
   it('shares the picture that is on screen', async () => {
     await day()
     await host.press('share')

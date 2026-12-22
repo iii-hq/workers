@@ -41,6 +41,8 @@ const LABELS = 140
 /** Every lane and the hours over them; more lanes than these scroll. */
 const LANE = 57
 const LANES = 4
+/** Rows of a long piece at a time: those around the act that is looked at. */
+const ROWS = 24
 
 export function DayPage(props: { params: JsonObject }) {
   const asked = typeof props.params.act === 'string' ? props.params.act : null
@@ -288,6 +290,13 @@ function Work(props: {
     if (w.run) return `A task${w.acts[0].app ? ` in ${w.acts[0].app}` : ''}`
     return w.conversation?.name ?? nameOf(w)
   }
+  /** Oldest first, as the rows are. */
+  const inOrder = createMemo(() => [...props.of.acts].reverse())
+  const first = createMemo(() => {
+    const at = inOrder().findIndex((a) => a.id === props.on)
+    return Math.floor(Math.max(0, at) / ROWS) * ROWS
+  })
+  const rows = createMemo(() => inOrder().slice(first(), first() + ROWS))
   return (
     <Column gap={12} padding={[16, 0, 24, 0]}>
       <Column gap={2} padding={[0, SIDE]}>
@@ -303,8 +312,15 @@ function Work(props: {
         </Row>
       </Column>
       <Asked act={props.of.acts[0]} padding={[0, 8]} />
+      <Text
+        role="small"
+        tone="muted"
+        padding={[0, SIDE]}
+        visible={props.of.acts.length > ROWS}
+        testTag="which"
+      >{`${first() + 1} to ${first() + rows().length} of ${props.of.acts.length}. The arrows go through all of them.`}</Text>
       <Column>
-        <For each={[...props.of.acts].slice(0, 80).reverse()}>
+        <For each={rows()}>
           {(act) => (
             <ActRow
               group={{ act, count: 1 }}
@@ -315,9 +331,6 @@ function Work(props: {
           )}
         </For>
       </Column>
-      <Text role="small" tone="muted" padding={[0, SIDE]} visible={props.of.acts.length > 80}>
-        {`The last 80 of ${props.of.acts.length}. The arrows go through all of them.`}
-      </Text>
       <Row padding={[0, 8]} visible={props.partial}>
         <Button testTag="older" kind="ghost" small enabled={iii.env.online} onPress={() => void loadOlder()}>
           Show what was done before
