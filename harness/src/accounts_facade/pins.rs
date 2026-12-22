@@ -310,16 +310,22 @@ async fn pin_window(
     let pinned = account
         .as_deref()
         .is_some_and(|account| account != tmux::GLOBAL);
+    // Who pins it, as tmux says from W2 on; an older one doesn't.
+    let source = match answer["pinned_by"].as_str() {
+        Some("project") => EffectiveSource::Project,
+        Some("window") => EffectiveSource::Window,
+        _ if pinned => EffectiveSource::Window,
+        _ => EffectiveSource::Default,
+    };
+    let project_id = (source == EffectiveSource::Project)
+        .then(|| answer["project_id"].as_str().map(str::to_string))
+        .flatten();
     Ok(PinResponse {
         target,
         effective: Effective {
             account: runs_on.to_string(),
-            source: if pinned {
-                EffectiveSource::Window
-            } else {
-                EffectiveSource::Default
-            },
-            project_id: None,
+            source,
+            project_id,
         },
         account,
         state: Some(state),

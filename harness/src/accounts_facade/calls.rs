@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Why an owner did not answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +21,25 @@ pub enum CallError {
     Sentence(String),
     /// The bus failed (not connected, a dropped socket).
     Bus(String),
+}
+
+/// The engine's description of a function.
+const FUNCTION_INFO_ID: &str = "engine::functions::info";
+/// How long the engine gets to describe one.
+const INFO_MS: u64 = 2_000;
+
+/// Whether `function_id`, as its worker registered it now, takes `field`:
+/// what a newer worker reads and an older one doesn't. `false` when the
+/// engine doesn't say.
+pub async fn takes(iii: &IIIClient, function_id: &str, field: &str) -> bool {
+    let payload = json!({ "function_id": function_id });
+    match call(iii, FUNCTION_INFO_ID, payload, INFO_MS).await {
+        Ok(info) => info["request_schema"]["properties"].get(field).is_some(),
+        Err(error) => {
+            tracing::debug!(?error, %function_id, "its schema could not be read");
+            false
+        }
+    }
 }
 
 /// One call to an owner, bounded by `timeout_ms` (its own timeout, then a

@@ -799,6 +799,7 @@ pub(super) fn follow_tmux(deps: &Deps, snapshot: &Snapshot, asked: Option<Instan
     let mut told = Vec::new();
     let mut ended = Vec::new();
     let mut done = Vec::new();
+    let mut somewhere = Vec::new();
     let mut taken_up = Vec::new();
     {
         let mut book = deps.accounts_facade.book();
@@ -831,6 +832,13 @@ pub(super) fn follow_tmux(deps: &Deps, snapshot: &Snapshot, asked: Option<Instan
             let cancelling = marks.contains_key(&Mark::Cancelling(login_id));
             let replaced = marks.contains_key(&Mark::Starting(tracked.shown.account.clone()));
             let (state, why) = match snapshot.login(&tracked.shown.login_id) {
+                // Its code's answer says so.
+                Some(login) if login.unplaced() && checking => continue,
+                Some(login) if login.unplaced() => {
+                    tracked.take_on(cancelling);
+                    somewhere.push(tracked.shown.login_id.clone());
+                    continue;
+                }
                 Some(login) => told_by(login),
                 // Its code's answer, or its cancel, says how it ended.
                 None if checking || cancelling || replaced || tracked.given_up => continue,
@@ -877,6 +885,9 @@ pub(super) fn follow_tmux(deps: &Deps, snapshot: &Snapshot, asked: Option<Instan
     for account in ended {
         ended_without_account(deps, &account);
     }
+    for login_id in somewhere {
+        signed_in_somewhere(deps, &login_id);
+    }
     for login_id in done {
         let deps = deps.clone();
         let deadline = Instant::now() + SWITCH_IN_SIGN_IN;
@@ -903,8 +914,9 @@ fn told_by(login: &TmuxLogin) -> (SignInState, Option<Problem>) {
 fn adopted(snapshot: &Snapshot, login: &TmuxLogin, new: bool) -> Tracked {
     let (state, why) = told_by(login);
     let over = state.ended();
-    // `done` is told once its account is read ([`finish`]).
-    let state = if state == SignInState::Done {
+    // `done` is told once its account is read ([`finish`]), and one tmux
+    // can't place at the next look ([`follow_tmux`]).
+    let state = if state == SignInState::Done || login.unplaced() {
         SignInState::Checking
     } else {
         state
@@ -930,7 +942,7 @@ fn adopted(snapshot: &Snapshot, login: &TmuxLogin, new: bool) -> Tracked {
         email: login.email.clone(),
         choices: None,
         terminal: None,
-        problem: why,
+        problem: why.filter(|_| !login.unplaced()),
         result: None,
     };
     let before = if over {
@@ -1037,7 +1049,13 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
         let holder = tracked.before.holder(&account, snapshot.as_ref());
         (tracked.before.default == account, holder)
     };
-    let Some(id) = landed.as_ref().map(|landed| landed.id.clone()).or(holder) else {
+    // Where tmux placed it (W2 on), before what the switches since tell.
+    let listed = snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.login(login_id))
+        .and_then(|login| login.landed_on.clone());
+    let landed_id = landed.as_ref().map(|landed| landed.id.clone());
+    let Some(id) = landed_id.or(listed).or(holder) else {
         return signed_in_somewhere(deps, login_id);
     };
     let created = {
@@ -1097,16 +1115,16 @@ async fn complete(deps: &Deps, login_id: &str, landed: Option<TmuxAccount>, dead
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
 }
 
-/// A sign-in on ~/.claude is done, and nothing tells any more which account
-/// has it: `done` with no `result`, and no account made the default.
+/// A sign-in is done, and nothing tells any more which account has it:
+/// `done` with no `result`, and no account made the default (D321).
 fn signed_in_somewhere(deps: &Deps, login_id: &str) {
     let subject = {
         let mut book = deps.accounts_facade.book();
         let Some(tracked) = book.sign_ins.get_mut(login_id) else {
             return;
         };
-        let message = "Signed in, but the default account changed meanwhile, and which account \
-                       has the sign-in can't be told: look for it in the list.";
+        let message = "Signed in, but which account has the sign-in can't be told (the accounts \
+                       changed meanwhile): look for it in the list.";
         let why = Problem {
             retry: RetryHint::None,
             ..problem("unreadable", message)
@@ -1261,11 +1279,17 @@ async fn remove_provisional(deps: &Deps, account: &str, turn: u64) -> Removal {
             return Removal::Settled;
         }
     }
-    match handlers::remove_with_files(deps, account, reserved).await {
+    match handlers::remove_with_files(deps, account, reserved, true).await {
         Ok(_) => {
             forget_made(deps, account);
             Removal::Settled
         }
+        // It holds a sign-in after all: the person's now.
+        Err(CallError::Refused(object)) if object["code"] == "signed_in" => {
+            forget_made(deps, account);
+            Removal::Settled
+        }
+        // `signing_in`, `unreadable`, and tmux's other refusals: again.
         Err(error) => {
             tracing::debug!(%account, ?error, "the account of a sign-in that ended is not removed yet");
             Removal::Again
@@ -1420,14 +1444,33 @@ pub(super) async fn input(
     };
     changed(deps, tmux::CLAUDE_CODE, ChangeKind::SignIn, subject);
     let began = Instant::now();
-    let payload = json!({ "login_id": login_id, "code": request.secret_value });
+    // `secret_code`, which iii masks in its traces, where tmux takes it.
+    let field = match calls::takes(&deps.iii, tmux::LOGIN_CODE_ID, "secret_code").await {
+        true => "secret_code",
+        false => "code",
+    };
+    let mut payload = json!({ "login_id": login_id });
+    payload[field] = json!(request.secret_value);
     let checked = calls::call(&deps.iii, tmux::LOGIN_CODE_ID, payload, INPUT_MS).await;
-    let claimed = checked.is_ok() && claim(deps, login_id);
-    if let Err(CallError::Refused(object)) = &checked {
+    let unplaced = match &checked {
+        Err(CallError::Refused(object)) if object["code"] == "failed" => {
+            unplaced_in_tmux(deps, login_id).await
+        }
+        _ => false,
+    };
+    let claimed = (checked.is_ok() || unplaced) && claim(deps, login_id);
+    if unplaced {
+        if claimed {
+            signed_in_somewhere(deps, login_id);
+        }
+    } else if let Err(CallError::Refused(object)) = &checked {
         value_refused(deps, login_id, &refusal_of(object));
     }
     drop(checking);
     match checked {
+        Err(_) if unplaced => shown(deps, login_id)
+            .ok_or_else(no_such_sign_in)
+            .and_then(|(sign_in, _)| answer(&sign_in)),
         Ok(value) => {
             let deadline = (began + Duration::from_millis(INPUT_MS))
                 .max(Instant::now() + Duration::from_secs(2));
@@ -1454,6 +1497,13 @@ pub(super) async fn input(
             Err(error)
         }
     }
+}
+
+/// Whether tmux lists `login_id` as signed in on an account nobody can
+/// tell (W2 on).
+async fn unplaced_in_tmux(deps: &Deps, login_id: &str) -> bool {
+    let snapshot = tmux_list(deps).await;
+    snapshot.is_ok_and(|snapshot| snapshot.login(login_id).is_some_and(TmuxLogin::unplaced))
 }
 
 fn refusal_of(object: &Value) -> Problem {

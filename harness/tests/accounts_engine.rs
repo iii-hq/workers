@@ -68,6 +68,15 @@ fn fixture(name: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// tmux's golden schema of `function_id`, when it has one.
+fn golden(function_id: &str) -> Option<Value> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tmux/tests/golden/schemas")
+        .join(format!("{}.json", function_id.replace("::", ".")));
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
 /// `value` is what tmux's golden schema says it takes or answers.
 fn check(function_id: &str, side: &str, value: &Value) -> Result<(), String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -121,6 +130,14 @@ struct World {
     landed: Option<Value>,
     /// A code being checked is not answered with the cancel.
     outlives: bool,
+    /// The next code accepted signs somebody in on an account tmux can't
+    /// tell (`failed` with `unreadable`).
+    unplaced: bool,
+    /// What tmux answers, one after the other, to removals that ask it to
+    /// keep an account that may hold a sign-in.
+    keeps: Vec<&'static str>,
+    /// The project a window's folder is in, and its account.
+    project: Option<(&'static str, &'static str)>,
     /// The next code accepted is another account's.
     lands_on: Option<&'static str>,
     /// The state worker's store, by scope and key.
@@ -149,7 +166,8 @@ fn coded(code: &str, message: &str) -> String {
 }
 
 impl Tmux {
-    /// tmux without `missing`, as a version before it was.
+    /// tmux without `missing`, as a version before it was: a function, or
+    /// a field of one (`<function>.<field>`).
     async fn start(engine: &Engine, missing: &str) -> Self {
         let mut claude = fixture("tmux.accounts.list.json");
         claude["logins"] = json!([]);
@@ -174,6 +192,9 @@ impl Tmux {
             lands_as_cancelled: false,
             landed: None,
             outlives: false,
+            unplaced: false,
+            keeps: Vec::new(),
+            project: None,
             lands_on: None,
             state: BTreeMap::new(),
             state_fails: false,
@@ -196,13 +217,21 @@ impl Tmux {
                 continue;
             }
             let fake = tmux.clone();
-            tmux.iii.register_function(
-                id,
-                RegisterFunction::new_async(move |payload: Value| {
-                    let fake = fake.clone();
-                    async move { fake.serve(id, payload).await }
-                }),
-            );
+            let mut registration = RegisterFunction::new_async(move |payload: Value| {
+                let fake = fake.clone();
+                async move { fake.serve(id, payload).await }
+            });
+            // What it takes, as the engine describes it to the harness.
+            if let Some(mut schema) = golden(id).map(|golden| golden["request_schema"].clone()) {
+                let field = missing
+                    .strip_prefix(id)
+                    .and_then(|rest| rest.strip_prefix('.'));
+                if let Some(field) = field {
+                    schema["properties"].as_object_mut().unwrap().remove(field);
+                }
+                registration = registration.request_format(schema);
+            }
+            tmux.iii.register_function(id, registration);
         }
         for id in ["session::get", "session::patch-meta"] {
             let fake = tmux.clone();
@@ -590,8 +619,12 @@ impl World {
             "tmux::accounts::remove" => {
                 if self.claude["global"] == account {
                     return Err(
-                        "It is the global account: make another account global first.".into(),
+                        "It is the default account: make another account the default first.".into(),
                     );
+                }
+                if payload["only_if_signed_out"] == true && !self.keeps.is_empty() {
+                    let code = self.keeps.remove(0);
+                    return Err(coded(code, "It may hold a sign-in, so it was not removed."));
                 }
                 if payload["delete_files"] == true && self.held > 0 {
                     self.held -= 1;
@@ -662,7 +695,10 @@ impl World {
                     let account = &self.claude["accounts"][index];
                     return Ok(json!({ "state": "done", "account": account }));
                 }
-                let code = payload["code"].as_str().unwrap();
+                let code = match (payload["secret_code"].as_str(), payload["code"].as_str()) {
+                    (Some(code), None) | (None, Some(code)) => code,
+                    _ => return Err(coded("invalid_code", "One of secret_code and code.")),
+                };
                 let gone = || coded("gone", "This sign-in is over: get a new link.");
                 let account = self.login(&login_id).ok_or_else(gone)?["account"]
                     .as_str()
@@ -677,8 +713,16 @@ impl World {
                     self.end(&login_id, "failed", error.clone());
                     return Err(error.to_string());
                 }
+                if std::mem::take(&mut self.unplaced) {
+                    let error = json!({ "code": "failed",
+                        "message": "Signed in on ~/.claude, but the worker could not take that sign-in in yet." });
+                    self.end(&login_id, "failed", error.clone());
+                    self.login(&login_id).unwrap()["unreadable"] = json!(true);
+                    return Err(error.to_string());
+                }
                 self.end(&login_id, "done", Value::Null);
                 let account = self.lands_on.take().unwrap_or(&account).to_string();
+                self.login(&login_id).unwrap()["landed_on"] = json!(account);
                 self.signs_in(&account);
                 let index = self.index(&account).unwrap();
                 Ok(json!({ "state": "done", "account": self.claude["accounts"][index] }))
@@ -693,7 +737,13 @@ impl World {
                 Ok(json!({}))
             }
             "tmux::panes::account" => Ok(if account == "global" {
-                json!({ "state": "following", "account": self.claude["global"] })
+                match self.project {
+                    Some((project, pinned)) if payload["over_project"] == false => {
+                        json!({ "state": "moved", "account": pinned, "pinned_by": "project",
+                            "project_id": project })
+                    }
+                    _ => json!({ "state": "following", "account": self.claude["global"] }),
+                }
             } else {
                 json!({ "state": "moved", "account": account })
             }),
@@ -1215,7 +1265,8 @@ async fn a_refused_code_ends_the_sign_in_and_the_account_made_for_it() {
         .await;
     let mut removals = stack.tmux.calls("tmux::accounts::remove");
     removals.retain(|payload| payload["account"] == "account-4");
-    let removal = json!({ "account": "account-4", "delete_files": true });
+    let removal =
+        json!({ "account": "account-4", "delete_files": true, "only_if_signed_out": true });
     assert_eq!(removals, [removal.clone(), removal]);
     stack.finish();
 }
@@ -1542,7 +1593,8 @@ async fn a_sign_in_is_where_tmux_placed_it() {
             "restarted": [], "after_turn": [], "at_ms": at_ms })
     };
     let start = "tmux::accounts::login_start";
-    for hidden in [false, true] {
+    // `told`: tmux names where it landed (W2 on), whatever was switched since.
+    for (hidden, told) in [(false, false), (true, false), (true, true)] {
         let Some(stack) = stack().await else { return };
         let switched = |from: &str, to: &str, reason: &str| {
             let mut world = stack.tmux.world();
@@ -1569,16 +1621,130 @@ async fn a_sign_in_is_where_tmux_placed_it() {
         }
         {
             let mut world = stack.tmux.world();
-            world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+            let login_id = login["login_id"].as_str().unwrap();
+            world.end(login_id, "done", Value::Null);
+            if told {
+                world.login(login_id).unwrap()["landed_on"] = json!("client");
+            }
         }
         let done = stack.ended(&login).await;
         assert_eq!(done["state"], "done");
-        if hidden {
+        if hidden && !told {
             assert_eq!(done["result"], Value::Null);
             assert_eq!(done["problem"]["code"], "unreadable");
         } else {
             assert_eq!(done["result"]["account"], "client", "{done}");
         }
+        stack.finish();
+    }
+}
+
+// Prevents: the code in the clear in iii's traces where tmux takes it as
+// `secret_code`, or a code an older tmux can't read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_goes_masked_where_tmux_takes_it() {
+    for (missing, field) in [
+        ("", "secret_code"),
+        ("tmux::accounts::login_code.secret_code", "code"),
+    ] {
+        let Some(stack) = stack_with(missing, quick()).await else {
+            return;
+        };
+        let login = stack.start("phone-1").await;
+        let done = stack.input(&login, "demo-ok#x").await.unwrap();
+        assert_eq!(done["state"], "done", "{done}");
+        let calls = stack.tmux.calls("tmux::accounts::login_code");
+        let mut fields: Vec<&str> = calls[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort();
+        let mut expected = ["login_id", field];
+        expected.sort();
+        assert_eq!(fields, expected);
+        stack.finish();
+    }
+}
+
+// Prevents: a sign-in tmux can't place told as failed, and its account
+// removed, or told as the account it was started for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_tmux_cannot_place_is_done_with_nobodys_account() {
+    let Some(stack) = stack().await else { return };
+    let start = json!({ "harness": "claude-code", "account": "default" });
+    // Its code's answer.
+    let login = stack.ok(facade::SIGN_IN_START_ID, start.clone()).await;
+    stack.tmux.world().unplaced = true;
+    let done = stack.input(&login, "demo-ok#x").await.unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done.get("result"), None);
+    assert_eq!(done["problem"]["code"], "unreadable");
+    // tmux's list, for one finished in the browser.
+    let login = stack.ok(facade::SIGN_IN_START_ID, start).await;
+    {
+        let mut world = stack.tmux.world();
+        let login_id = login["login_id"].as_str().unwrap();
+        let error = json!({ "code": "failed", "message": "Signed in on ~/.claude." });
+        world.end(login_id, "failed", error);
+        world.login(login_id).unwrap()["unreadable"] = json!(true);
+    }
+    let done = stack.ended(&login).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["problem"]["code"], "unreadable");
+    assert!(stack.tmux.calls("tmux::accounts::global").is_empty());
+    // One started by a client that calls tmux itself, seen only once over.
+    let login = stack
+        .ok(
+            "tmux::accounts::login_start",
+            json!({ "account": "default", "browser": "none" }),
+        )
+        .await;
+    {
+        let mut world = stack.tmux.world();
+        let login_id = login["login_id"].as_str().unwrap();
+        let error = json!({ "code": "failed", "message": "Signed in on ~/.claude." });
+        world.end(login_id, "failed", error);
+        world.login(login_id).unwrap()["unreadable"] = json!(true);
+    }
+    let done = stack.ended(&login).await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["problem"]["code"], "unreadable");
+    // An account made for a sign-in tmux can't place is never removed.
+    let login = stack.start("phone-2").await;
+    let made = login["account"].as_str().unwrap().to_string();
+    stack.tmux.world().unplaced = true;
+    stack.input(&login, "demo-ok#x").await.unwrap();
+    stack.outlast_a_removal().await;
+    assert!(stack.tmux.has(&made));
+    assert_eq!(stack.tmux.removals_of(&made), 0);
+    stack.finish();
+}
+
+// Prevents: an account made for a sign-in removed by tmux while it may hold
+// one, or tried again once tmux said it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn tmux_keeps_an_account_that_may_hold_a_sign_in() {
+    for (keeps, removed) in [
+        (vec!["unreadable", "signing_in"], true),
+        (vec!["signed_in"], false),
+    ] {
+        let Some(stack) = stack().await else { return };
+        stack.tmux.world().keeps = keeps.clone();
+        let login = stack.start("phone-1").await;
+        let made = login["account"].as_str().unwrap().to_string();
+        stack.input(&login, "bad#x").await.unwrap_err();
+        let tries = keeps.len() + usize::from(removed);
+        stack
+            .tmux
+            .wait("the removals", |tmux| tmux.removals_of(&made) >= tries)
+            .await;
+        // Longer than any wait between two tries (a removal gives the
+        // account's id back: a control sign-in would take it).
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(stack.tmux.removals_of(&made), tries, "{keeps:?}");
+        assert_eq!(stack.tmux.has(&made), !removed, "{keeps:?}");
         stack.finish();
     }
 }
@@ -1859,6 +2025,25 @@ async fn conversations_projects_and_windows_are_pinned_where_they_keep_it() {
     assert_eq!(follows["effective"]["account"], "default");
     let calls = stack.tmux.calls("tmux::panes::account");
     assert_eq!(calls[1]["over_project"], true);
+    // Given back to its folder's project (P141), which `pins` lists, not
+    // the window.
+    stack.tmux.world().project = Some(("prj_acme", "client"));
+    let back = stack
+        .ok(facade::PIN_ID, pin(window.clone(), Value::Null))
+        .await;
+    assert_eq!(
+        stack.tmux.calls("tmux::panes::account")[2]["over_project"],
+        false
+    );
+    assert_eq!(
+        back["effective"],
+        json!({ "account": "client", "source": "project", "project_id": "prj_acme" })
+    );
+    stack.tmux.world().sessions = json!([session_with_pane("%5", "client")]);
+    stack.tmux.world().sessions[0]["windows"][0]["panes"][0]["claude"]["pinned_by"] =
+        json!("project");
+    let pins = stack.ok(facade::PINS_ID, json!({})).await;
+    assert_eq!(pins["pins"].as_array().unwrap().len(), 1, "{pins}");
 
     let back = stack.ok(facade::PIN_ID, pin(target, Value::Null)).await;
     assert_eq!(back["effective"]["source"], "default");
@@ -1936,7 +2121,7 @@ async fn accounts_are_changed_and_removed_through_tmux() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("global account")
+            .contains("default account")
     );
 
     let rules = json!({ "harness": "claude-code", "mode": "switch", "at": "limit" });

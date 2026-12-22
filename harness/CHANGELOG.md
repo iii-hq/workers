@@ -19,6 +19,19 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
+  `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, where tmux's schema
+  takes it (`code` to an older tmux). A sign-in is told on the account tmux says it landed on
+  (`landed_on`) before what the switches since tell, and one tmux signed in but can't place
+  (`failed` with `unreadable`) is `done` with no `result` and the problem `unreadable`: never
+  failed, its account never removed.
+- An account made for a sign-in is removed with `only_if_signed_out`: one tmux says is signed in
+  stays, the person's; one it can't tell yet (`signing_in`, `unreadable`) is tried again later.
+- `pin` of a window to `null` sends `over_project: false`: the window goes back to its folder's
+  project's account (an older tmux moves it to the default one), and the answer says
+  `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
+  only their project pins.
+
 ### Added
 
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,
