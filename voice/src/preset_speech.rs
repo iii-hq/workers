@@ -118,7 +118,7 @@ where
                 });
             }
             Err(e) => {
-                failures.push(format!("chain entry {index}: {e}"));
+                failures.push(format!("chain entry {}: {e}", index + 1));
                 if preset.fallback == Fallback::Fail {
                     return Err(format!(
                         "preset failed and does not fall back: {}",
@@ -492,7 +492,7 @@ mod tests {
         let (result, tried) = run("english", &["a", "b", "c"]).await;
         let err = result.unwrap_err();
         assert!(
-            err.contains("chain entry 0: down") && err.contains("chain entry 3: down"),
+            err.contains("chain entry 1: down") && err.contains("chain entry 4: down"),
             "{err}"
         );
         assert_eq!(tried, ["a", "b", "c"]);

@@ -366,7 +366,7 @@ impl SpeechSettings {
             }
             for (i, entry) in preset.chain.iter().enumerate() {
                 if blank(&entry.model) {
-                    return Err(format!("preset chain entry {i} has no model"));
+                    return Err(format!("preset chain entry {} has no model", i + 1));
                 }
             }
             if let Some(tags) = &preset.tags
@@ -582,7 +582,11 @@ mod tests {
 
         let mut s = sample();
         s.presets.get_mut("english").unwrap().chain[0].model = " ".into();
-        assert!(s.validate().unwrap_err().contains("no model"));
+        assert!(
+            s.validate()
+                .unwrap_err()
+                .contains("chain entry 1 has no model")
+        );
 
         let mut s = sample();
         s.speed = 9.0;

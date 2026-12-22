@@ -137,9 +137,10 @@ fn refusal(path: &str, error: &str) -> String {
     if error.starts_with("missing field `") {
         return error.to_string();
     }
-    // A settings path can contain caller-supplied map keys.
+    // A settings or preset path can contain a map key or an unknown field.
     let subject = match path {
         path if path.starts_with("settings.") => "`settings`".to_string(),
+        path if path.starts_with("preset.") => "`preset`".to_string(),
         "." => "the request".to_string(),
         path => format!("`{}`", field(path)),
     };

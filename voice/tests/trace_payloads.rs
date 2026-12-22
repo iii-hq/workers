@@ -318,9 +318,18 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         (
             "voice::speak",
             json!({ "text": "Hi", "preset": WORDS }),
-            "preset",
+            "unknown preset",
         ),
-        ("voice::presets::get", json!({ "id": WORDS }), "id"),
+        (
+            "voice::presets::get",
+            json!({ "id": WORDS }),
+            "no preset with this id",
+        ),
+        (
+            "voice::presets::set",
+            json!({ "id": "a", "preset": { "chain": [], (WORDS): 1 } }),
+            "`preset` is not valid",
+        ),
         (
             "voice::presets::set",
             json!({ "id": WORDS, "preset": { "chain": [{"model": "sample"}] } }),
@@ -334,7 +343,7 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         (
             "voice::settings::set",
             json!({ "settings": { "presets": { (WORDS): { "chain": false } } } }),
-            "settings",
+            "`settings` is not valid",
         ),
         // The service refuses this voice, and repeats the text as it does.
         (

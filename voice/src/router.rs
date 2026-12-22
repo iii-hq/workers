@@ -86,6 +86,38 @@ struct WireModels {
     models: Vec<RouterSpeechModel>,
 }
 
+/// The SDK wraps handler errors in `invocation_failed`. As in the router's
+/// voice listing, recover a leading code only. Providers may follow it with
+/// an HTTP status and then a response body that quotes the request.
+fn speech_failure(code: &str, message: &str) -> String {
+    let mut reason = code;
+    let mut detail = message;
+    if code.eq_ignore_ascii_case("invocation_failed")
+        && let Some((prefix, rest)) = message
+            .strip_prefix("handler error: ")
+            .unwrap_or(message)
+            .split_once(':')
+        && let Some(name) = prefix
+            .strip_prefix("provider/")
+            .or_else(|| prefix.strip_prefix("router/"))
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        reason = prefix;
+        detail = rest.trim_start();
+    }
+    if let Some(status) = detail.strip_prefix("HTTP ")
+        && let Some(status) = status.split(':').next()
+        && matches!(status.as_bytes(), [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9'])
+    {
+        return format!("{reason}: HTTP {status}");
+    }
+    reason.to_string()
+}
+
 fn describe(err: &Error, function_id: &str) -> String {
     match err {
         Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
@@ -94,8 +126,9 @@ fn describe(err: &Error, function_id: &str) -> String {
         Error::Remote { code, message, .. } if function_id == "router::models::list" => {
             format!("{function_id}: {code}: {message}")
         }
-        // A provider's message can repeat the text of a failed attempt.
-        Error::Remote { code, .. } => format!("{function_id}: {code}"),
+        Error::Remote { code, message, .. } => {
+            format!("{function_id}: {}", speech_failure(code, message))
+        }
         other => format!("{function_id}: {other}"),
     }
 }
@@ -353,6 +386,47 @@ mod tests {
         }
         let invalid = parse_speech(json!({"provider": ["private words"]})).unwrap_err();
         assert_eq!(invalid, "router::speak answered an unexpected shape");
+    }
+
+    #[test]
+    fn handler_refusals_keep_only_a_leading_reason_and_status() {
+        for (message, expected) in [
+            (
+                "handler error: provider/auth_expired: HTTP 401: private words",
+                "provider/auth_expired: HTTP 401",
+            ),
+            (
+                "provider/not_configured: private words",
+                "provider/not_configured",
+            ),
+            (
+                "handler error: router/no_speech_provider: private words",
+                "router/no_speech_provider",
+            ),
+            (
+                "provider/upstream: HTTP 5000: private words",
+                "provider/upstream",
+            ),
+            ("provider/private words: HTTP 401", "invocation_failed"),
+            (
+                "private words: provider/auth_expired: HTTP 401",
+                "invocation_failed",
+            ),
+        ] {
+            let error = Error::Remote {
+                code: "invocation_failed".into(),
+                message: message.into(),
+                stacktrace: Some("private words".into()),
+            };
+            assert_eq!(
+                describe(&error, "router::speak"),
+                format!("router::speak: {expected}")
+            );
+        }
+        assert_eq!(
+            speech_failure("provider/rate_limited", "HTTP 429: private words"),
+            "provider/rate_limited: HTTP 429"
+        );
     }
 
     #[test]
