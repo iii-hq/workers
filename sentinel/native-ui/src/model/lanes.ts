@@ -134,6 +134,7 @@ export function lanesOf(o: {
         : `${state} · ${n ? count(n, 'error') : 'none here'}`,
       // Red is for one that goes on.
       hue: c.going ? 'rose' : o.hueOf(p.worker),
+      muted: silent,
       marks: c.going ? marks.map((m) => ({ ...m, state: 'failed' as const })) : marks,
       note: marks.length ? undefined : noteOf(p.last, clock, now),
     }

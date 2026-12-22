@@ -33,7 +33,7 @@ import { near, type Card as ProblemCard, quietSince } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
 import { dayName, silentLine, sinceText } from '../model/words'
 import { cards, clock, health, hueOf, load, month, now, reading, view } from '../store'
-import { Section, silentCount, Waiting, zoneLine } from '../ui'
+import { digits, Section, silentCount, Waiting, zoneLine } from '../ui'
 
 /** `What it watches` and what is silenced, as a page of its own. */
 export function QuietPage(props: { params: JsonObject }) {
@@ -77,7 +77,7 @@ export function Quiet(props: { bare?: boolean }) {
                   {`since ${sinceText(clock(), c().problem.last, now())}`}
                 </Text>
               </Row>
-              <Timestamp testTag="elapsed" at={c().problem.last} style="elapsed" role="display" />
+              <Timestamp testTag="elapsed" at={c().problem.last} style="elapsed" role="display" size={digits()} />
               <Text role="large">Nothing needs you</Text>
               <Text tone="secondary">{`The last error was “${c().problem.title}” in ${c().problem.worker}.`}</Text>
             </>

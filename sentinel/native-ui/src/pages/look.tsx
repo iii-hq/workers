@@ -24,7 +24,7 @@ import type { Card as ProblemCard } from '../model/problems'
 import { clockTime, count, HOUR, MINUTE } from '../model/time'
 import { sinceText, tookLine } from '../model/words'
 import { clock, FN, looks, now, useOf } from '../store'
-import { Section } from '../ui'
+import { digits, Section } from '../ui'
 import type { Subject } from './problem'
 
 /** `git:7f3c2e1…` as `7f3c2e1`. */
@@ -85,7 +85,7 @@ export function Look(props: { subject: Subject }) {
             {look() ? `since ${sinceText(clock(), (look() as LookOf).startedAt, now())}` : ''}
           </Text>
         </Row>
-        <Timestamp testTag="look-clock" at={look()?.startedAt} style="elapsed" role="display" />
+        <Timestamp testTag="look-clock" at={look()?.startedAt} style="elapsed" role="display" size={digits()} />
         <Text tone="secondary">{[took(), 'You can leave this page.'].filter(Boolean).join(' ')}</Text>
         <Text tone="secondary" visible={!!c().problem.brief}>
           What it knew before stays here until it is done.

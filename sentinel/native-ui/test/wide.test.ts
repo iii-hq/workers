@@ -95,7 +95,7 @@ describe('the day in lanes', () => {
     await host.select('range', 1)
     return host
   }
-  type Track = { id: string; label: string; detail: string; marks: { at: number }[] }
+  type Track = { id: string; label: string; detail: string; muted?: boolean; marks: { at: number }[] }
 
   it('says which began together, and draws an error where it happened', async () => {
     const host = await lanes()
@@ -113,6 +113,12 @@ describe('the day in lanes', () => {
   it('leaves the silenced ones out when asked', async () => {
     const host = await lanes()
     const many = (host.prop('lanes', 'tracks') as Track[]).length
+    // Muted: they are not what the day is about.
+    expect((host.prop('lanes', 'tracks') as Track[]).filter((t) => t.muted).map((t) => t.id)).toEqual([
+      'grp_addr',
+      'grp_card',
+      'grp_coupon',
+    ])
     await host.toggle('silenced-too', false)
     expect((host.prop('lanes', 'tracks') as Track[]).length).toBe(many - 3)
     await host.toggle('silenced-too', true)

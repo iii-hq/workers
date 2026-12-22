@@ -123,6 +123,9 @@ export function Waiting(props: { what: string; error?: string; retry?: () => voi
   )
 }
 
+/** The digits of the clock a page opens with; an app that does not know the size draws them as its main sentence. */
+export const digits = (): number => (isWide() ? 96 : 70)
+
 /** What is wrong with what is on screen, over a page that still works. */
 export function Notice() {
   const said = () => {

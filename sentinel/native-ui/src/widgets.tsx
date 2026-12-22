@@ -131,7 +131,12 @@ function QuietFor(props: { small?: boolean }) {
             <Text role="small" tone="muted">
               Quiet for
             </Text>
-            <Timestamp at={c().problem.last} style="elapsed" role={props.small ? 'title' : 'display'} />
+            <Timestamp
+              at={c().problem.last}
+              style="elapsed"
+              role={props.small ? 'title' : 'display'}
+              size={props.small ? 32 : 44}
+            />
           </Column>
         )}
       </Show>
@@ -477,7 +482,7 @@ function LookingView() {
         >
           <Column weight={1}>
             <Column weight={1}>
-              <Timestamp testTag="look-for" at={it()?.look?.startedAt} style="elapsed" role="display" />
+              <Timestamp testTag="look-for" at={it()?.look?.startedAt} style="elapsed" role="display" size={40} />
             </Column>
             <Text role="small" maxLines={2}>
               {it()?.problem.title ?? ''}
@@ -799,7 +804,9 @@ function TodayView() {
     const all = lanes().tracks
     const heard = all.filter((t) => !quiet.has(t.id))
     const marks = all.filter((t) => quiet.has(t.id)).flatMap((t) => t.marks)
-    const last = marks.length ? [{ id: 'silenced', label: 'Silenced', marks: marks.sort((a, b) => a.at - b.at) }] : []
+    const last = marks.length
+      ? [{ id: 'silenced', label: 'Silenced', muted: true, marks: marks.sort((a, b) => a.at - b.at) }]
+      : []
     return [...heard.slice(0, room() - last.length), ...last]
   })
   const room = () => Math.max(1, Math.floor((w.box().h - (w.size() === 'M' ? 0 : WORDS)) / LANE))
