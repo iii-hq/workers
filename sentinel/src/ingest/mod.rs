@@ -254,6 +254,18 @@ pub trait CheckoutVersions: Send + Sync {
     /// The commit a mapped repository is on, when the worker's own version is
     /// too indistinct to detect a regression.
     async fn version_for(&self, worker: &str) -> Option<String>;
+
+    /// The commit of the code that failed at `at_ms`: the one the checkout was
+    /// on when the worker connected. What is committed later runs once it
+    /// starts again.
+    async fn running_version(
+        &self,
+        worker: &str,
+        _connected_ms: Option<i64>,
+        _at_ms: i64,
+    ) -> Option<String> {
+        self.version_for(worker).await
+    }
 }
 
 /// The pipeline.
@@ -381,6 +393,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
                 *kept = at;
             }
         }
+        let mut to_settle = false;
         for (at, (leaf, event, identity)) in failures.iter().enumerate() {
             let mut bundle = None;
             if last[&identity.fingerprint] == at {
@@ -403,14 +416,15 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
                 kept.fit_within(config.evidence.max_bytes as usize);
                 bundle = Some(kept);
             }
-            let outcome = self
+            let (outcome, kept) = self
                 .record(event, identity, bundle.as_ref(), None, config)
                 .await?;
+            to_settle |= kept;
             self.tally(&mut report, outcome);
         }
         self.counters.add_redactions(redactions);
 
-        if !report.events.is_empty() || report.recorded > 0 {
+        if to_settle {
             report.follow_up.push(IngestJob::Settle {
                 trace_id: trace_id.to_string(),
             });
@@ -579,7 +593,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
 
         let normalizer = Normalizer::new(&config.fingerprint.identity_numbers);
         let identity = Identity::of(&event, &normalizer);
-        let outcome = self
+        let (outcome, _) = self
             .record(
                 &event,
                 &identity,
@@ -600,7 +614,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         config: &WorkerConfig,
     ) -> Result<IngestReport, SentinelError> {
         let report = IngestReport::default();
-        let Some((occurrence_id, _, previous)) = self.store.trace_occurrence(trace_id).await?
+        let Some((occurrence_id, span_id, previous)) = self.store.trace_evidence(trace_id).await?
         else {
             return Ok(report);
         };
@@ -617,7 +631,10 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         let context = self.context(trace_id, &summary.trace_tags, config);
         let logs = self.telemetry.logs(trace_id).await.unwrap_or_default();
         let redactor = Redactor::new(&config.redaction.patterns).unwrap_or_default();
-        let Some(leaf) = trace_adapter::leaf_errors(&spans).into_iter().next() else {
+        let Some(leaf) = trace_adapter::leaf_errors(&spans)
+            .into_iter()
+            .find(|leaf| span_id.as_ref().is_none_or(|id| *id == leaf.span_id))
+        else {
             return Ok(report);
         };
         let mut redactions = 0;
@@ -635,21 +652,35 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         // emitted it rather than the worker that owns the failing function.
         // Carrying the attribution over keeps the settle pass from quietly
         // re-filing the evidence under the wrong worker.
-        if let Some(worker) = previous
-            .as_deref()
-            .and_then(|json| serde_json::from_str::<EvidenceBundleV1>(json).ok())
-            .map(|previous| previous.worker)
-        {
-            bundle.worker = worker;
+        if let Ok(previous) = serde_json::from_str::<EvidenceBundleV1>(&previous) {
+            bundle.worker = previous.worker;
         }
         bundle.fit_within(config.evidence.max_bytes as usize);
         self.counters.add_redactions(redactions);
-        if let Ok(json) = serde_json::to_string(&bundle) {
-            self.store
-                .replace_evidence(&occurrence_id, &json, true)
-                .await?;
-        }
+        self.refresh_evidence(&occurrence_id, &previous, &bundle)
+            .await?;
         Ok(report)
+    }
+
+    /// Write more of an occurrence's evidence over what is there. The day pays
+    /// for what it grew by.
+    async fn refresh_evidence(
+        &self,
+        occurrence_id: &str,
+        before: &str,
+        bundle: &EvidenceBundleV1,
+    ) -> Result<(), SentinelError> {
+        let Ok(json) = serde_json::to_string(bundle) else {
+            return Ok(());
+        };
+        if self
+            .store
+            .replace_evidence(occurrence_id, &json, bundle.settled)
+            .await?
+        {
+            self.tidy.grew(json.len().saturating_sub(before.len()));
+        }
+        Ok(())
     }
 
     /// Append a late log to the evidence of the failure it belongs to.
@@ -661,10 +692,10 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         config: &WorkerConfig,
         redactor: &Redactor,
     ) -> Result<(), SentinelError> {
-        let Some(mut bundle) = evidence
-            .as_deref()
-            .and_then(|json| serde_json::from_str::<EvidenceBundleV1>(json).ok())
-        else {
+        let Some(before) = evidence else {
+            return Ok(());
+        };
+        let Ok(mut bundle) = serde_json::from_str::<EvidenceBundleV1>(&before) else {
             return Ok(());
         };
         let mut redactions = 0;
@@ -684,11 +715,8 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         {
             bundle.logs.push(entry);
             bundle.fit_within(config.evidence.max_bytes as usize);
-            if let Ok(json) = serde_json::to_string(&bundle) {
-                self.store
-                    .replace_evidence(occurrence_id, &json, bundle.settled)
-                    .await?;
-            }
+            self.refresh_evidence(occurrence_id, &before, &bundle)
+                .await?;
         }
         Ok(())
     }
@@ -710,7 +738,15 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             // A development build reports the same string for weeks, and a
             // worker that says no version shows its SDK's, so the commit of
             // the mapped checkout is what makes a regression detectable at all.
-            version = self.checkouts.version_for(&owner.worker).await.or(version);
+            let connected = self
+                .registry
+                .connected_since(&owner.namespace, &owner.worker)
+                .await;
+            version = self
+                .checkouts
+                .running_version(&owner.worker, connected, event.at_ms)
+                .await
+                .or(version);
         }
 
         event.never_versioned = owner.unversioned && version.is_none();
@@ -744,6 +780,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             .add_cut_from_traces(missing.saturating_sub(before));
     }
 
+    /// Writes one failure, and says whether its evidence was kept with it.
     async fn record(
         &self,
         event: &ErrorEvent,
@@ -751,7 +788,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         bundle: Option<&EvidenceBundleV1>,
         pending_occurrence_id: Option<&str>,
         config: &WorkerConfig,
-    ) -> Result<RecordOutcome, SentinelError> {
+    ) -> Result<(RecordOutcome, bool), SentinelError> {
         let mut evidence = bundle.and_then(|bundle| serde_json::to_string(bundle).ok());
         if evidence.is_some()
             && !self
@@ -805,7 +842,11 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
             // The error is on record; the next one of the group tries again.
             tracing::warn!(%error, group_id, "could not prune a group");
         }
-        Ok(outcome)
+        if matches!(outcome, RecordOutcome::Created { .. }) {
+            self.tidy.grew(evidence_bytes);
+        }
+        let kept = evidence_bytes > 0 && !matches!(outcome, RecordOutcome::Deduped { .. });
+        Ok((outcome, kept))
     }
 
     fn tally(&self, report: &mut IngestReport, outcome: RecordOutcome) {

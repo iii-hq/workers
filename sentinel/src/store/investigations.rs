@@ -122,6 +122,35 @@ impl<D: Db> Store<D> {
         Ok((count("running"), count("lately")))
     }
 
+    /// The occurrences of a group whose evidence is somebody's to read: the
+    /// one its running investigation is about, and those of the last ones that
+    /// ended, whose answer quotes them. Two investigations at most.
+    pub async fn evidence_in_use(&self, group_id: &str) -> Result<Vec<String>, SentinelError> {
+        let rows = self
+            .db()
+            .query(
+                // One of several groups names no occurrence of its own: each
+                // group's is in what the agent got about it.
+                "SELECT i.occurrence_id, m.evidence FROM sentinel_investigations i \
+                 LEFT JOIN sentinel_investigation_members m \
+                     ON m.investigation_id = i.id AND m.group_id = ? \
+                 WHERE i.group_id = ? OR m.group_id IS NOT NULL \
+                 ORDER BY CASE WHEN i.status = 'running' THEN 0 ELSE 1 END, \
+                     i.created_ms DESC, i.id DESC LIMIT 2",
+                vec![json!(group_id), json!(group_id)],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                text(row, "occurrence_id").or_else(|| {
+                    let got: Value = serde_json::from_str(&text(row, "evidence")?).ok()?;
+                    got["occurrence_id"].as_str().map(str::to_string)
+                })
+            })
+            .collect())
+    }
+
     /// Groups that say an investigation runs when none does.
     pub async fn groups_left_investigating(
         &self,

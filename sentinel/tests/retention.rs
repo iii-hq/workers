@@ -383,3 +383,145 @@ async fn a_quiet_group_nobody_acted_on_leaves_the_store_and_comes_back_when_it_f
         );
     }
 }
+
+/// An investigation of `group_id`: of one group it names the occurrence, of
+/// several it is in what the agent got about each.
+async fn looked(
+    store: &Store<TestDb>,
+    (id, group_id, occurrence_id): (&str, &str, &str),
+    joint_first: Option<&str>,
+    running: bool,
+    created_ms: i64,
+) {
+    let named = if joint_first.is_some() {
+        ""
+    } else {
+        occurrence_id
+    };
+    let status = if running { "running" } else { "completed" };
+    let got = json!({ "group_id": group_id, "occurrence_id": occurrence_id }).to_string();
+    let packet = joint_first.map_or(String::new(), |_| got);
+    store
+        .db()
+        .execute(
+            "INSERT INTO sentinel_investigations \
+             (id, group_id, occurrence_id, session_id, mode, model, status, created_ms) \
+             VALUES (?, ?, ?, ?, 'assisted', 'm', ?, ?)",
+            vec![
+                json!(id),
+                json!(joint_first.unwrap_or(group_id)),
+                json!(named),
+                json!(format!("s_{id}")),
+                json!(status),
+                json!(created_ms),
+            ],
+        )
+        .await
+        .expect("an investigation");
+    store
+        .db()
+        .execute(
+            "INSERT INTO sentinel_investigation_members (investigation_id, group_id, evidence, active) \
+             VALUES (?, ?, ?, ?)",
+            vec![json!(id), json!(group_id), json!(packet), json!(i64::from(running))],
+        )
+        .await
+        .expect("its group");
+}
+
+/// The occurrences of a group, oldest first, and whether each has its evidence.
+async fn rows(store: &Store<TestDb>, group_id: &str) -> Vec<(String, bool)> {
+    store
+        .db()
+        .query(
+            "SELECT id, CASE WHEN evidence IS NULL THEN 0 ELSE 1 END AS there \
+             FROM sentinel_occurrences WHERE group_id = ? ORDER BY at_ms ASC",
+            vec![json!(group_id)],
+        )
+        .await
+        .expect("read")
+        .iter()
+        .map(|row| {
+            let there = row.get("there").and_then(sentinel::store::integer);
+            (row["id"].as_str().unwrap().to_string(), there == Some(1))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn what_an_agent_reads_stays_whatever_its_place() {
+    let mut config = WorkerConfig::default();
+    config.retention.evidence_per_group = 1;
+    config.retention.occurrences_per_group = 2;
+    for joint in [false, true] {
+        let store = store().await;
+        let group_id = seed(&store).await;
+        let mut other = write("trace:other:s1", NOW, "0.24.0");
+        other.fingerprint = "fp-two".into();
+        let RecordOutcome::Created { group_id: another } =
+            store.record_occurrence(&other).await.expect("record")
+        else {
+            panic!("expected a group of its own");
+        };
+        let ids: Vec<String> = rows(&store, &group_id)
+            .await
+            .into_iter()
+            .map(|row| row.0)
+            .collect();
+        let first = joint.then_some(another.as_str());
+        looked(&store, ("i1", &group_id, &ids[5]), first, false, 1).await;
+        looked(&store, ("i2", &group_id, &ids[6]), first, false, 2).await;
+        looked(&store, ("i3", &group_id, &ids[7]), first, true, 3).await;
+
+        sentinel::retention::prune_group(&store, &config, &group_id)
+            .await
+            .expect("prune");
+
+        let left = rows(&store, &group_id).await;
+        let expected = [
+            (0, "how it began"),
+            (6, "the last look that ended"),
+            (7, "the one an agent reads"),
+            (10, ""),
+            (11, "how it is now"),
+        ];
+        assert_eq!(
+            left.iter().map(|row| &row.0).collect::<Vec<_>>(),
+            expected.map(|(at, _)| &ids[at]),
+            "joint: {joint}"
+        );
+        for (at, why) in expected {
+            let there = left.iter().find(|row| row.0 == ids[at]).unwrap().1;
+            assert_eq!(there, !why.is_empty(), "{at}: {why}, joint: {joint}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_group_an_agent_reads_keeps_its_evidence_until_it_is_done() {
+    let store = store().await;
+    let group_id = seed(&store).await;
+    let ids = rows(&store, &group_id).await;
+    looked(&store, ("i1", &group_id, &ids[3].0), None, true, 1).await;
+    let config = WorkerConfig::default();
+    let much_later = NOW + 200 * DAY;
+
+    let outcome = sentinel::retention::prune_at(&store, &config, much_later)
+        .await
+        .expect("prune");
+    assert_eq!(outcome.groups_archived, 1);
+    assert!(rows(&store, &group_id).await[3].1, "it reads this one");
+
+    store
+        .db()
+        .execute(
+            "UPDATE sentinel_investigation_members SET active = 0",
+            vec![],
+        )
+        .await
+        .expect("it is done");
+    sentinel::retention::prune_at(&store, &config, much_later + DAY)
+        .await
+        .expect("prune");
+    assert!(rows(&store, &group_id).await.iter().all(|row| !row.1));
+}

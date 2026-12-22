@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::store::{Db, Held, Statement, Store, integer, number};
+use crate::store::{Actor, Db, Held, Statement, Store, integer, number};
 use crate::triage;
 use crate::{
     DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisBriefV1, DiagnosisV1, ErrorSourceV1,
@@ -94,11 +94,26 @@ fn is_web_address(url: &str) -> bool {
 pub struct Service<D: Db> {
     store: Arc<Store<D>>,
     traces: Arc<dyn TraceAvailability>,
+    /// Who the history says decided.
+    by: Actor,
 }
 
 impl<D: Db> Service<D> {
     pub fn new(store: Arc<Store<D>>, traces: Arc<dyn TraceAvailability>) -> Self {
-        Self { store, traces }
+        Self {
+            store,
+            traces,
+            by: Actor::Console,
+        }
+    }
+
+    /// The same service, deciding for somebody else than a person.
+    pub fn deciding_as(&self, by: Actor) -> Self {
+        Self {
+            store: self.store.clone(),
+            traces: self.traces.clone(),
+            by,
+        }
     }
 
     pub(crate) fn store(&self) -> &Store<D> {
@@ -446,6 +461,9 @@ impl<D: Db> Service<D> {
         request: ResolveRequestV1,
     ) -> Result<GroupStateResponseV1, SentinelError> {
         let until = request.until_version_change;
+        if until {
+            self.has_a_version(&request.group_id).await?;
+        }
         let decide = |state: &GroupState| lifecycle::resolve(state, until);
         self.mutate(&request.group_id, decide, |row, transition, now| {
             let version = text(row, "last_version");
@@ -471,6 +489,9 @@ impl<D: Db> Service<D> {
         &self,
         request: IgnoreRequestV1,
     ) -> Result<GroupStateResponseV1, SentinelError> {
+        if request.rule == IgnoreRuleV1::VersionChange {
+            self.has_a_version(&request.group_id).await?;
+        }
         let decide = |state: &GroupState| lifecycle::ignore(state, &request.rule);
         self.mutate(&request.group_id, decide, |row, transition, _now| {
             // The baseline is captured now: "50 more occurrences" counts from
@@ -490,6 +511,21 @@ impl<D: Db> Service<D> {
             )
         })
         .await
+    }
+
+    /// "Until another version runs" needs one to tell from the next. Said
+    /// where there is none, the next error would end it without a word.
+    async fn has_a_version(&self, group_id: &str) -> Result<(), SentinelError> {
+        let group = self.group_row(group_id).await?;
+        if text(&group, "last_version").is_some() {
+            return Ok(());
+        }
+        let worker = text(&group, "service_name").unwrap_or_default();
+        Err(SentinelError::invalid(format!(
+            "`{worker}` says no version of its own and no project with its code is set for it, so \
+             nothing would tell when a new version runs. Nothing was changed: decide without \
+             waiting for a version, or set its project in Sentinel's settings"
+        )))
     }
 
     pub async fn unignore(
@@ -667,7 +703,7 @@ impl<D: Db> Service<D> {
                 reason: decision.reason,
                 clear_ignore: false,
             },
-            crate::store::Actor::Console,
+            self.by.clone(),
             now,
         );
         let transition_id = moved.params[0].clone();
@@ -1137,6 +1173,8 @@ fn cut(text: &str, chars: usize) -> String {
 }
 
 fn transition(row: &NamedRow) -> crate::GroupTransitionV1 {
+    let stored = text(row, "actor").unwrap_or_else(|| "unknown".into());
+    let (actor, asked) = Actor::read(&stored);
     crate::GroupTransitionV1 {
         id: text(row, "id").unwrap_or_default(),
         from_status: text(row, "from_status")
@@ -1144,7 +1182,11 @@ fn transition(row: &NamedRow) -> crate::GroupTransitionV1 {
             .map(|value| status_of(Some(value))),
         to_status: status_of(text(row, "to_status").as_deref()),
         reason: text(row, "reason").and_then(|value| serde_json::from_value(json!(value)).ok()),
-        actor: text(row, "actor").unwrap_or_else(|| "unknown".into()),
+        actor: actor.to_string(),
+        asked_in: asked
+            .map(|(session_id, _)| session_id.to_string())
+            .filter(|session_id| !session_id.is_empty()),
+        approved_by_person: asked.is_some_and(|(_, by_person)| by_person),
         at_ms: number(row, "at_ms").unwrap_or_default(),
     }
 }

@@ -213,6 +213,15 @@ describe('a worker that reads nothing', () => {
     expect(text(host, 'today')).not.toMatch(/quiet since|stopped at/)
   })
 
+  it('is far behind: what it has still to read may not be quiet', async () => {
+    const host = await on('root', {}, status(calm(), {}, { queued: 25 }))
+    expect(shown(host, 'elapsed')).toBe(false)
+    const widget = await home('need', 'S', {}, status(calm(), {}, { queued: 25 }))
+    expect(read(widget, 'widget-quiet')).toEqual(['Nothing needs you', 'Watching, 25 still to read'])
+    const near = await on('root', {}, status(calm(), {}, { queued: 24 }))
+    expect(shown(near, 'elapsed')).toBe(true)
+  })
+
   it('takes a breath: what comes meanwhile is not read yet', async () => {
     const w = status(calm(), {}, { paused_until: NOW + MINUTE })
     const host = await on('root', {}, w)

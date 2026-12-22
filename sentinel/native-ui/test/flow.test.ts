@@ -166,6 +166,7 @@ describe('a worker that stops to answer', () => {
     const host = await on('root', {}, w)
     w.broken['sentinel::status'] = new HostError('timeout', 'no answer')
     await host.tick(MINUTE + SECOND)
+    expect(shown(host, 'notice'), 'before it is asked again').toBe(false)
     w.broken = {}
     await host.tick(MINUTE)
     expect(shown(host, 'notice')).toBe(false)

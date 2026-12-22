@@ -113,7 +113,7 @@
           },
           "dropped_unqueued": {
             "default": 0,
-            "description": "Jobs given up, oldest first, because the queue stayed away for longer than this worker can hold them.",
+            "description": "Jobs given up, oldest first, because the queue stayed away for longer than this worker can hold them. A job is a trace, whatever its errors, or an error log: at least this many errors, then.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"

@@ -119,8 +119,9 @@ A few fields carry most of the diagnostic weight:
   engine's ring before it was read (`lost_before_capture`: raise the engine's
   `memory_max_spans`), what a too long backlog dropped
   (`tick_backlog_dropped`), jobs that failed for good (`dropped_failed`), jobs
-  the queue stayed away too long for (`dropped_unqueued`), and errors beyond
-  the 200 read of one trace (`cut_from_traces`). At zero, every error since
+  the queue stayed away too long for (`dropped_unqueued`; a trace is one,
+  whatever its errors), and errors beyond the 200 read of one trace
+  (`cut_from_traces`). At zero, every error since
   `reading_since_ms` is on record or still waiting.
 - `ingest.queued` and `ingest.tick_backlog` are what still waits. The queue is
   asked once a minute. While it takes nothing, `queue_down_since_ms` says since
@@ -204,9 +205,10 @@ further occurrences, or until the worker version changes — and the counters
 keep running either way, so an ignored group still tells you how often it
 happened. The version is the one the worker registers with. A worker that sets
 none registers with its SDK's, which says nothing about its own code: the
-commit of its mapped checkout stands in for it, and with neither there is no
-version to wait for, `last_version` is absent, and what waits for another one
-ends with the next error.
+commit its mapped checkout was on when it connected stands in for it. A commit
+alone is no new version, then; the worker has to start again with it. With
+neither there is no version to wait for: `last_version` is absent, and
+`sentinel::groups::resolve` and `::ignore` refuse to wait for another one.
 
 An error is a comeback only when it happened after the group was closed: one
 that failed before and was read after is counted and reopens nothing.
@@ -225,8 +227,10 @@ have limits a person's calls don't:
   [`approval-gate`](../approval-gate/) runs, and either asked them about the
   call or knows that they allow it without being asked.
 
-An agent that calls through the `iii` command line in a shell carries no mark
-and counts as a person.
+The group's history says who decided: `asked_in` is the agent's chat, and
+`approved_by_person` is there when a person approved that very call. An agent
+that calls through the `iii` command line in a shell carries no mark and counts
+as a person.
 
 What was decided can be taken back:
 `sentinel::groups::undo` puts a group as it was before its last resolve,
@@ -345,7 +349,7 @@ evidence:
   max_bytes: 1048576                    # ceiling for one frozen bundle
   settle_delay_ms: 5000                 # re-read the trace once, to catch ancestors still open at capture
 retention:
-  evidence_per_group: 5                 # bundles kept per group, plus the first and one per worker version
+  evidence_per_group: 5                 # bundles kept per group, plus the first, one per worker version, and what an agent reads
   occurrences_per_group: 1000
   evidence_mb_per_day: 256              # past it an error keeps its message and its count, not its evidence; 0 is no limit
   resolved_ttl_days: 90                 # quiet for this long, a resolved, ignored or never handled group leaves the lists

@@ -177,6 +177,10 @@ export interface GroupTransition {
   reason?: string
   /** A role: `ingest`, `agent`, `investigation` or `console`. */
   actor: string
+  /** The chat of the agent that asked for this decision. */
+  asked_in?: string
+  /** A person approved that very call of the agent's. */
+  approved_by_person?: boolean
   at_ms: number
 }
 

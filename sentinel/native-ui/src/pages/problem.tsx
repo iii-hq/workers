@@ -694,7 +694,7 @@ export function usePast(subject: Subject): Accessor<{ steps: StepItem[]; whole: 
         const said =
           m === told && !c.found
             ? 'An agent looked, and could not tell why'
-            : `${moveText(m, m.actor === 'console')}${m === closed && p.closedOn ? `, on ${p.closedOn}` : ''}`
+            : `${moveText(m)}${m === closed && p.closedOn ? `, on ${p.closedOn}` : ''}`
         return { title: said, detail: when(m.at), state: 'done' }
       }),
       ...(whole

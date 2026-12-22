@@ -49,6 +49,8 @@ pub struct WorkerEntry {
     /// `node`, `python`, `rust`, and `engine` for what runs inside it.
     pub runtime: Option<String>,
     pub os: Option<String>,
+    /// Since when it is connected, epoch ms.
+    pub connected_at_ms: Option<i64>,
 }
 
 /// The two registry reads this needs.
@@ -80,6 +82,9 @@ struct Snapshot {
     namespaces: HashMap<String, BTreeSet<String>>,
     /// `(namespace, worker)` → the version it gives itself, if it gives one.
     versions: HashMap<(String, String), Option<String>>,
+    /// `(namespace, worker)` → since when it is connected. Of several that
+    /// share the name the first: as long as it is there, so is its code.
+    connected: HashMap<(String, String), i64>,
     /// Worker name → the namespaces it runs in.
     worker_namespaces: HashMap<String, BTreeSet<String>>,
     fetched_at: Option<Instant>,
@@ -129,6 +134,19 @@ impl<E: EngineRegistry> Registry<E> {
         }
     }
 
+    /// Since when a worker is connected, epoch ms: its code is no newer than
+    /// that. Read again unless it was a moment ago, since a worker that just
+    /// restarted fails with other code than the one the snapshot knows.
+    pub async fn connected_since(&self, namespace: &str, worker: &str) -> Option<i64> {
+        let known = self.snapshot.read().await.fetched_at;
+        if known.is_none_or(|fetched| fetched.elapsed() >= MIN_REFRESH_INTERVAL) {
+            self.refresh().await;
+        }
+        let snapshot = self.snapshot.read().await;
+        let key = (namespace.to_string(), worker.to_string());
+        snapshot.connected.get(&key).copied()
+    }
+
     /// Force the next resolve to re-read the registry.
     pub async fn invalidate(&self) {
         self.snapshot.write().await.fetched_at = None;
@@ -152,10 +170,12 @@ impl<E: EngineRegistry> Registry<E> {
                 Some(_) => false,
             }
         };
-        if !needs {
-            return;
+        if needs {
+            self.refresh().await;
         }
+    }
 
+    async fn refresh(&self) {
         let functions = self.engine.list_functions().await;
         let workers = self.engine.list_workers().await;
         let (Ok(functions), Ok(workers)) = (functions, workers) else {
@@ -196,9 +216,12 @@ fn build(functions: Vec<FunctionEntry>, workers: Vec<WorkerEntry>) -> Snapshot {
             .entry(worker.name.clone())
             .or_default()
             .insert(worker.namespace.clone());
-        snapshot
-            .versions
-            .insert((worker.namespace, worker.name), version);
+        let key = (worker.namespace, worker.name);
+        if let Some(at) = worker.connected_at_ms {
+            let since = snapshot.connected.entry(key.clone()).or_insert(at);
+            *since = at.min(*since);
+        }
+        snapshot.versions.insert(key, version);
     }
     snapshot
 }
@@ -441,6 +464,7 @@ mod tests {
             version: version.map(str::to_string),
             runtime: Some("rust".into()),
             os: Some("linux".into()),
+            connected_at_ms: None,
         }
     }
 
@@ -553,6 +577,35 @@ mod tests {
         assert_eq!(resolved.namespace, DEFAULT_NAMESPACE);
         assert_eq!(resolved.worker, "brand-new");
         assert!(!resolved.ambiguous);
+    }
+
+    #[tokio::test]
+    async fn how_long_a_worker_is_there_is_read_again_after_a_moment() {
+        let since = |namespace, at| WorkerEntry {
+            connected_at_ms: Some(at),
+            ..worker("state", namespace, None)
+        };
+        let registry = registry(FakeEngine::new(
+            vec![],
+            vec![
+                since("default", 70),
+                since("default", 20),
+                since("default", 50),
+                since("staging", 10),
+                worker("queue", "default", None),
+            ],
+        ));
+        let first = registry.connected_since("default", "state").await;
+        assert_eq!(first, Some(20), "the first of those that share the name");
+        assert_eq!(registry.connected_since("staging", "state").await, Some(10));
+        assert_eq!(registry.connected_since("default", "queue").await, None);
+        let reads = || registry.engine.reads.load(Ordering::SeqCst);
+        assert_eq!(reads(), 1, "a storm of failures reads it once");
+
+        let a_moment_ago = Instant::now().checked_sub(MIN_REFRESH_INTERVAL).unwrap();
+        registry.snapshot.write().await.fetched_at = Some(a_moment_ago);
+        registry.connected_since("default", "state").await;
+        assert_eq!(reads(), 2, "long before the snapshot is stale");
     }
 
     #[tokio::test]

@@ -259,18 +259,18 @@ export function GroupDetailView({
             hint="reopens on any new occurrence"
             onSelect={() => act(() => api.resolve(group.id, false), 'Resolved. A new occurrence reopens it as a regression.')}
           />
-          <MenuItem
-            label="Resolve until version change"
-            hint={[group.service_name, group.last_version].filter(Boolean).join(' ')}
-            onSelect={() =>
-              act(
-                () => api.resolve(group.id, true),
-                group.last_version
-                  ? `Resolved on ${group.last_version}. Occurrences on this version keep counting without reopening.`
-                  : 'Resolved until the version changes.',
-              )
-            }
-          />
+          {group.last_version ? (
+            <MenuItem
+              label="Resolve until version change"
+              hint={`${group.service_name} ${group.last_version}`}
+              onSelect={() =>
+                act(
+                  () => api.resolve(group.id, true),
+                  `Resolved on ${group.last_version}. Occurrences on this version keep counting without reopening.`,
+                )
+              }
+            />
+          ) : null}
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -293,13 +293,15 @@ export function GroupDetailView({
               act(() => api.ignore(group.id, { kind: 'occurrences', count: 50 }), 'Ignored until 50 more occurrences.')
             }
           />
-          <MenuItem
-            label={`${group.service_name} version changes`}
-            hint={group.last_version}
-            onSelect={() =>
-              act(() => api.ignore(group.id, { kind: 'version_change' }), `Ignored until ${group.service_name} changes version.`)
-            }
-          />
+          {group.last_version ? (
+            <MenuItem
+              label={`${group.service_name} version changes`}
+              hint={group.last_version}
+              onSelect={() =>
+                act(() => api.ignore(group.id, { kind: 'version_change' }), `Ignored until ${group.service_name} changes version.`)
+              }
+            />
+          ) : null}
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>

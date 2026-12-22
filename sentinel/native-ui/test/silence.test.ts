@@ -57,6 +57,21 @@ describe('a silence', () => {
     expect(shown(host, 'save')).toBe(true)
   })
 
+  it('that the worker does not take back stands, and is not said to be heard again', async () => {
+    const w = world()
+    const host = await on('silence', { id: 'grp_reset' }, w)
+    await host.press('save')
+    await changed(host, 'reset')
+    // Something else happened to it since.
+    w.before = {}
+    await host.press('saved-undo')
+    expect(host.toasts.at(-1)).toMatchObject({ kind: 'error' })
+    await changed(host, 'reset')
+    expect(w.groups.reset.row.status).toBe('ignored')
+    expect(read(host, 'saved')[0]).toBe('Silenced')
+    expect(shown(host, 'save')).toBe(false)
+  })
+
   it('that stands is changed, and only to another', async () => {
     const host = await on('silence', { id: 'grp_addr' })
     expect(sentence(host.prop('sentence', 'parts'))).toContain('[50 more times]')

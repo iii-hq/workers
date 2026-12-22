@@ -1314,6 +1314,13 @@ fn failing(telemetry: &mut FakeEngineTelemetry, n: usize) -> IngestJob {
     }
 }
 
+async fn settle(ingest: &Ingest<TestDb, impl EngineRegistry>, trace: &str, config: &WorkerConfig) {
+    let job = IngestJob::Settle {
+        trace_id: trace.into(),
+    };
+    ingest.handle(job, config).await.expect("settle");
+}
+
 #[tokio::test]
 async fn a_problem_that_fails_without_end_is_pruned_as_it_comes_in() {
     let mut telemetry = FakeEngineTelemetry::default();
@@ -1326,6 +1333,13 @@ async fn a_problem_that_fails_without_end_is_pruned_as_it_comes_in() {
     let bundles = "SELECT COUNT(*) FROM sentinel_occurrences WHERE evidence IS NOT NULL";
     let kept = count(&harness.store, bundles).await;
     assert!(kept <= 30, "{kept} of 120, long before the daily pass");
+    // The re-read of each trace comes seconds later.
+    for n in 0..120 {
+        settle(&harness.ingest, &format!("t{n}"), &harness.config).await;
+    }
+    assert_eq!(count(&harness.store, bundles).await, kept, "gone is gone");
+    let settled = "SELECT COUNT(*) FROM sentinel_occurrences WHERE settled = 1";
+    assert_eq!(count(&harness.store, settled).await, kept);
     assert_eq!(
         count(
             &harness.store,
@@ -1377,7 +1391,11 @@ async fn a_full_day_keeps_counting_and_keeps_the_evidence_of_what_is_new() {
         harness.ring.clone(),
     );
     for job in &jobs[1..] {
-        ingest.handle(job.clone(), &harness.config).await.unwrap();
+        let report = ingest.handle(job.clone(), &harness.config).await.unwrap();
+        assert_eq!(report.follow_up, [], "nothing is there to read again");
+    }
+    for n in 1..30 {
+        settle(&ingest, &format!("t{n}"), &harness.config).await;
     }
     let bundles = "SELECT COUNT(*) FROM sentinel_occurrences WHERE evidence IS NOT NULL";
     assert_eq!(count(&harness.store, bundles).await, 1);
@@ -1404,6 +1422,80 @@ async fn a_full_day_keeps_counting_and_keeps_the_evidence_of_what_is_new() {
         2,
         "a new one is worth it"
     );
+}
+
+/// What a re-read adds to the evidence is the day's too.
+#[tokio::test]
+async fn evidence_that_grows_takes_room_from_the_day() {
+    let mut telemetry = FakeEngineTelemetry::default();
+    let jobs = [0, 1, 2].map(|n| failing(&mut telemetry, n));
+    let said = "x".repeat(4_000);
+    for trace in ["t0", "t1"] {
+        let logs = (0..200).map(|n| {
+            json!({
+                "timestamp_unix_nano": NOW_NANOS + n,
+                "severity_text": "WARN",
+                "body": said,
+                "attributes": {},
+                "trace_id": trace,
+                "span_id": "leaf",
+                "service_name": "harness",
+            })
+        });
+        telemetry.logs.insert(trace.into(), logs.collect());
+    }
+    let mut harness = harness(telemetry).await;
+    harness.config.retention.evidence_mb_per_day = 1;
+    let mut small = harness.config.clone();
+    small.evidence.max_bytes = 16 * 1024;
+    for job in &jobs[..2] {
+        harness.ingest.handle(job.clone(), &small).await.unwrap();
+    }
+    let today = "UPDATE sentinel_occurrences SET at_ms = ?";
+    let now = vec![json!(sentinel::ids::now_ms())];
+    harness.store.db().execute(today, now).await.unwrap();
+
+    for trace in ["t0", "t1"] {
+        settle(&harness.ingest, trace, &harness.config).await;
+    }
+    let bytes = "SELECT CAST(SUM(evidence_bytes) AS BIGINT) FROM sentinel_occurrences";
+    assert!(count(&harness.store, bytes).await > 1024 * 1024);
+    let last = harness.ingest.handle(jobs[2].clone(), &harness.config);
+    assert_eq!(last.await.unwrap().follow_up, []);
+    assert_eq!(harness.counters.ingest_snapshot(0).evidence_left_out, 1);
+}
+
+/// Two failures of one trace: the re-read is of the one whose evidence it is.
+#[tokio::test]
+async fn a_re_read_stays_with_its_own_failure() {
+    let (summary, mut tree) = cas_trace();
+    let mut other = tree[0]["children"][0]["children"][0].clone();
+    other["span_id"] = json!("later");
+    other["events"][0]["timestamp_unix_nano"] = json!(NOW_NANOS + 1_000_000_000);
+    other["events"][0]["attributes"] = json!([
+        ["exception.type", "Timeout"],
+        ["exception.message", "no answer in time"],
+    ]);
+    tree[0]["children"][0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    let mut telemetry = FakeEngineTelemetry::default();
+    telemetry.summaries.insert("t1".into(), summary);
+    telemetry.trees.insert("t1".into(), tree);
+    let harness = harness(telemetry).await;
+    let job = IngestJob::Trace {
+        trace_id: "t1".into(),
+    };
+    harness.ingest.handle(job, &harness.config).await.unwrap();
+    settle(&harness.ingest, "t1", &harness.config).await;
+
+    let settled = "SELECT span_id FROM sentinel_occurrences WHERE settled = 1";
+    assert_eq!(one(&harness.store, settled).await, json!("later"));
+    let evidence = "SELECT evidence FROM sentinel_occurrences WHERE settled = 1";
+    let evidence = one(&harness.store, evidence).await;
+    let evidence: Value = serde_json::from_str(evidence.as_str().unwrap()).unwrap();
+    assert_eq!(evidence["origin_span_id"], "later");
 }
 
 /// Of a trace too big to read whole the engine hands over its first errors.

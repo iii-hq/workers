@@ -124,6 +124,8 @@ export interface Move {
   to: Status
   reason: string | null
   actor: string
+  /** An agent asked for it, and a person approved that. */
+  approved: boolean
   at: number
 }
 
@@ -404,7 +406,15 @@ export function readMoves(v: unknown): { moves: Move[]; total: number } {
     const to = among(m.to_status, STATUSES)
     const at = num(m.at_ms)
     if (!id || !to || at === null) return null
-    return { id, from: among(m.from_status, STATUSES), to, reason: str(m.reason), actor: str(m.actor) ?? '', at }
+    return {
+      id,
+      from: among(m.from_status, STATUSES),
+      to,
+      reason: str(m.reason),
+      actor: str(m.actor) ?? '',
+      approved: m.approved_by_person === true,
+      at,
+    }
   })
   return { moves, total: num(o?.total) ?? moves.length }
 }

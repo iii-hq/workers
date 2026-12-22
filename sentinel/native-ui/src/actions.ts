@@ -154,7 +154,9 @@ export const close = async (p: Problem, untilVersion: boolean, others: readonly 
 
 async function shutAll(p: Problem, untilVersion: boolean, others: readonly Problem[]): Promise<boolean> {
   const shut = async (o: Problem, what: string): Promise<'closed' | 'was' | null> => {
-    const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: untilVersion })
+    // One of another worker may say no version: there is none to wait for.
+    const until = untilVersion && o.version !== null
+    const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: until })
     return answer && (wasSo(answer) ? 'was' : 'closed')
   }
   const left = others.filter(stillFails)

@@ -119,7 +119,7 @@ pub trait Db: Send + Sync {
 /// would read as an identity without being one. What a reader actually wants
 /// to know is whether a state came from the pipeline, from the agent, or from
 /// somebody clicking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Actor {
     /// A new occurrence moved it: a regression, or an ignore running out.
     Ingest,
@@ -129,15 +129,42 @@ pub enum Actor {
     Investigation,
     /// A person decided.
     Console,
+    /// An agent asked for it, from its own chat, and whether a person approved
+    /// that very call. They need not be asked: they may have said so before.
+    Asked { session_id: String, by_person: bool },
 }
 
+/// Behind the chat of an [`Actor::Asked`] a person approved.
+const BY_PERSON: &str = "+person";
+
 impl Actor {
-    pub fn as_str(self) -> &'static str {
+    /// As the history keeps it.
+    fn stored(&self) -> String {
         match self {
-            Self::Ingest => "ingest",
-            Self::Agent => "agent",
-            Self::Investigation => "investigation",
-            Self::Console => "console",
+            Self::Ingest => "ingest".into(),
+            Self::Agent => "agent".into(),
+            Self::Investigation => "investigation".into(),
+            Self::Console => "console".into(),
+            Self::Asked {
+                session_id,
+                by_person,
+            } => {
+                let approved = if *by_person { BY_PERSON } else { "" };
+                format!("{}{session_id}{approved}", crate::asker::AGENT_MARK)
+            }
+        }
+    }
+
+    /// The role of a stored one, and of an agent's decision its chat and
+    /// whether a person approved it.
+    pub(crate) fn read(stored: &str) -> (&str, Option<(&str, bool)>) {
+        match stored.strip_prefix(crate::asker::AGENT_MARK) {
+            Some(asked) => {
+                let session_id = asked.strip_suffix(BY_PERSON);
+                let by_person = session_id.is_some();
+                ("agent", Some((session_id.unwrap_or(asked), by_person)))
+            }
+            None => (stored, None),
         }
     }
 }
@@ -169,7 +196,7 @@ pub fn transition_statement(
                     .and_then(|reason| serde_json::to_value(reason).ok())
                     .and_then(|value| value.as_str().map(str::to_string))
             ),
-            json!(actor.as_str()),
+            json!(actor.stored()),
             json!(at_ms),
         ],
     )
@@ -285,7 +312,7 @@ impl Held<'_> {
             json!(from.as_str()),
             json!(to.status.as_str()),
             json!(to.reason),
-            json!(actor.as_str()),
+            json!(actor.stored()),
             json!(at_ms),
         ];
         params.extend(self.params());
@@ -895,18 +922,46 @@ impl<D: Db> Store<D> {
         }))
     }
 
+    /// The last failure of a trace that still has its evidence: which one, its
+    /// span, and what is kept.
+    pub async fn trace_evidence(
+        &self,
+        trace_id: &str,
+    ) -> Result<Option<(String, Option<String>, String)>, SentinelError> {
+        let rows = self
+            .db
+            .query(
+                "SELECT id, span_id, evidence FROM sentinel_occurrences \
+                 WHERE trace_id = ? AND source = 'trace' AND pending_join = 0 \
+                 AND evidence IS NOT NULL ORDER BY at_ms DESC, id DESC LIMIT 1",
+                vec![json!(trace_id)],
+            )
+            .await?;
+        Ok(rows.first().and_then(|row| {
+            Some((
+                text(row, "id")?,
+                text(row, "span_id"),
+                text(row, "evidence")?,
+            ))
+        }))
+    }
+
     /// Replace one occurrence's frozen evidence — the settle pass, and a log
-    /// folding into the span that explains it.
+    /// folding into the span that explains it. Never where there is none: it
+    /// was pruned, or the day had no room for it. False when nothing was
+    /// written.
     pub async fn replace_evidence(
         &self,
         occurrence_id: &str,
         evidence: &str,
         settled: bool,
-    ) -> Result<(), SentinelError> {
-        self.db
+    ) -> Result<bool, SentinelError> {
+        let written = self
+            .db
             .execute(
                 "UPDATE sentinel_occurrences SET evidence = ?, evidence_bytes = ?, \
-                 settled = CASE WHEN ? = 1 THEN 1 ELSE settled END WHERE id = ?",
+                 settled = CASE WHEN ? = 1 THEN 1 ELSE settled END \
+                 WHERE id = ? AND evidence IS NOT NULL",
                 vec![
                     json!(evidence),
                     json!(evidence.len()),
@@ -915,7 +970,7 @@ impl<D: Db> Store<D> {
                 ],
             )
             .await?;
-        Ok(())
+        Ok(written > 0)
     }
 
     /// Groups first seen before `seen_before_ms` that nobody has triaged

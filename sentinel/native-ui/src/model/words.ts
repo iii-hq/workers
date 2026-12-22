@@ -335,20 +335,24 @@ export function lookedText(c: Card): string {
 export const SURE = { high: 'sure', medium: 'fairly sure', low: 'not sure' } as const
 
 /** What a problem's history says happened. */
-export function moveText(
-  move: { from: string | null; to: string; reason: string | null; actor: string },
-  you: boolean,
-): string {
-  const who = you ? 'You' : 'Somebody'
+export function moveText(move: {
+  from: string | null
+  to: string
+  reason: string | null
+  actor: string
+  approved?: boolean
+}): string {
+  const who = move.actor === 'console' ? 'You' : move.actor === 'agent' ? 'An agent' : 'Somebody'
+  const ok = move.approved ? ' with your approval' : ''
   switch (move.reason) {
     case 'regression':
       return 'Came back'
     case 'ignore_expired':
       return 'Its silence ended'
     case 'resolved':
-      return `${who} closed it`
+      return `${who} closed it${ok}`
     case 'ignored':
-      return move.from === 'ignored' ? `${who} changed its silence` : `${who} silenced it`
+      return `${who} ${move.from === 'ignored' ? 'changed its silence' : 'silenced it'}${ok}`
     case 'diagnosed':
       return 'An agent found the cause'
     case 'reopened':
@@ -356,7 +360,7 @@ export function moveText(
     case 'investigating':
       return 'An agent began to look'
     case 'undone':
-      return `${who} took it back`
+      return `${who} took it back${ok}`
     default:
       return move.from === 'investigating' ? 'The agent stopped' : `It is ${move.to} now`
   }

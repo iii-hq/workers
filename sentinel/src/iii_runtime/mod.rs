@@ -10,7 +10,8 @@
 pub mod harness;
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -620,6 +621,7 @@ impl EngineRegistry for IiiRegistry {
                             version: word(entry, "version"),
                             runtime: word(entry, "runtime"),
                             os: word(entry, "os"),
+                            connected_at_ms: entry.get("connected_at_ms").and_then(Value::as_i64),
                         })
                     })
                     .collect()
@@ -778,30 +780,97 @@ impl Gate for IiiGate {
 /// version is too indistinct to detect a regression.
 pub struct Checkouts {
     config: crate::ConfigCell,
+    /// `(path, worker)` → when it connected, and the commit its checkout was
+    /// on then.
+    started: Mutex<HashMap<(String, String), BTreeMap<i64, String>>>,
 }
+
+/// Starts of one worker kept: a failure is read soon after it happened.
+const KEPT_STARTS: usize = 16;
 
 impl Checkouts {
     pub fn new(config: crate::ConfigCell) -> Self {
-        Self { config }
+        Self {
+            config,
+            started: Mutex::default(),
+        }
+    }
+
+    async fn path_of(&self, worker: &str) -> Option<String> {
+        let config = self.config.read().await.clone();
+        Some(config.repository_for_worker(worker)?.path.clone())
+    }
+
+    fn started(&self) -> MutexGuard<'_, HashMap<(String, String), BTreeMap<i64, String>>> {
+        self.started
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
 #[async_trait]
 impl CheckoutVersions for Checkouts {
     async fn version_for(&self, worker: &str) -> Option<String> {
-        let config = self.config.read().await.clone();
-        let repository = config.repository_for_worker(worker)?;
-        head_commit(&repository.path).await
+        head_commit(&self.path_of(worker).await?).await
+    }
+
+    async fn running_version(
+        &self,
+        worker: &str,
+        connected_ms: Option<i64>,
+        at_ms: i64,
+    ) -> Option<String> {
+        let path = self.path_of(worker).await?;
+        let key = (path.clone(), worker.to_string());
+        if let Some(since) = connected_ms
+            && !self
+                .started()
+                .get(&key)
+                .is_some_and(|starts| starts.contains_key(&since))
+        {
+            // Without a reflog the commit of its first failure is the closest.
+            let commit = match commit_at(&path, since).await {
+                Some(commit) => commit,
+                None => head_commit(&path).await?,
+            };
+            let mut started = self.started();
+            let starts = started.entry(key.clone()).or_default();
+            starts.insert(since, commit);
+            if starts.len() > KEPT_STARTS {
+                starts.pop_first();
+            }
+        }
+        // It may have failed before the worker started again, or be gone.
+        let known = self.started().get(&key).and_then(|starts| {
+            let of_then = starts.range(..=at_ms).next_back();
+            of_then
+                .or_else(|| starts.first_key_value())
+                .map(|(_, commit)| commit.clone())
+        });
+        match known {
+            Some(commit) => Some(commit),
+            None => head_commit(&path).await,
+        }
     }
 }
 
-/// `git rev-parse --short HEAD`, or nothing. A missing or non-git path is
-/// normal — it just means this worker has no version to compare against.
+/// The commit a checkout is on. A missing or non-git path is normal — it just
+/// means this worker has no version to compare against.
 pub async fn head_commit(path: &str) -> Option<String> {
+    commit_of(path, "HEAD").await
+}
+
+/// The commit a checkout was on at `at_ms`, from its reflog.
+async fn commit_at(path: &str, at_ms: i64) -> Option<String> {
+    commit_of(path, &format!("HEAD@{{{}}}", at_ms.div_euclid(1000))).await
+}
+
+/// `git rev-parse --short <revision>`, or nothing.
+async fn commit_of(path: &str, revision: &str) -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::process::Command::new("git")
-            .args(["-C", path, "rev-parse", "--short", "HEAD"])
+            .args(["-C", path, "rev-parse", "--short", revision])
             .output(),
     )
     .await

@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::SentinelError;
+use crate::store::Actor;
 
 /// What the harness writes in the metadata of a call it makes for an agent's chat.
 pub const SESSION_STAMP: &str = "__harness_session";
@@ -42,6 +43,14 @@ impl Agent {
         Self::of(metadata.as_ref())
     }
 
+    /// Its decision, as the history has it.
+    pub fn decides(&self, by_person: bool) -> Actor {
+        Actor::Asked {
+            session_id: self.session_id.clone(),
+            by_person,
+        }
+    }
+
     /// What an investigation it opened says in `requested_by`.
     pub fn mark(&self) -> String {
         format!("{AGENT_MARK}{}", self.session_id)
@@ -72,24 +81,27 @@ pub trait Gate: Send + Sync {
     ) -> Result<Option<Verdict>, SentinelError>;
 }
 
-/// Whether `asker` may take a decision that is a person's. A person may. An
-/// agent may once the person had the say: approval-gate holds its call until
-/// they answer, so a call that gets here was approved, or is one they said
-/// they need not be asked about. Without the gate nobody was asked.
+/// Whether `asker` may take a decision that is a person's, and as whom the
+/// history has it. A person may. An agent may once the person had the say:
+/// approval-gate holds its call until they answer, so a call that gets here
+/// was approved, or is one they said they need not be asked about. Without the
+/// gate nobody was asked.
 pub async fn may_decide(
     gate: &dyn Gate,
     asker: Option<&Agent>,
     function_id: &str,
     arguments: &Value,
-) -> Result<(), SentinelError> {
+) -> Result<Actor, SentinelError> {
     let Some(agent) = asker else {
-        return Ok(());
+        return Ok(Actor::Console);
     };
     match gate
         .verdict(&agent.session_id, function_id, arguments)
         .await
     {
-        Ok(Some(Verdict::Allow | Verdict::Asks)) => Ok(()),
+        Ok(Some(verdict @ (Verdict::Allow | Verdict::Asks))) => {
+            Ok(agent.decides(verdict == Verdict::Asks))
+        }
         Ok(Some(Verdict::Deny)) => Err(refused("this engine's rules keep it from agents")),
         Ok(None) => Err(refused(
             "no approval-gate runs on this engine, so nobody could be asked",
@@ -149,7 +161,7 @@ mod tests {
     async fn decides(
         asker: Option<Agent>,
         gate: Result<Option<Verdict>, ()>,
-    ) -> Result<(), String> {
+    ) -> Result<Actor, String> {
         may_decide(
             &FakeGate(gate),
             asker.as_ref(),
@@ -177,7 +189,7 @@ mod tests {
     #[tokio::test]
     async fn a_person_is_not_asked_whether_a_person_agrees() {
         for gate in [Ok(None), Ok(Some(Verdict::Deny)), Err(())] {
-            assert_eq!(decides(None, gate).await, Ok(()));
+            assert_eq!(decides(None, gate).await, Ok(Actor::Console));
         }
     }
 
@@ -188,8 +200,12 @@ mod tests {
             assert!(refusal.contains("a person's decision"), "{refusal}");
             assert!(refusal.contains("Nothing was changed"), "{refusal}");
         }
-        for gate in [Verdict::Asks, Verdict::Allow] {
-            assert_eq!(decides(agent(), Ok(Some(gate))).await, Ok(()));
+        for (gate, by_person) in [(Verdict::Asks, true), (Verdict::Allow, false)] {
+            let by = Actor::Asked {
+                session_id: "s_1".into(),
+                by_person,
+            };
+            assert_eq!(decides(agent(), Ok(Some(gate))).await, Ok(by));
         }
     }
 

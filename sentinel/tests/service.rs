@@ -13,9 +13,10 @@ use db::TestDb;
 use sentinel::service::TraceAvailability;
 use sentinel::store::Db;
 use sentinel::{
-    ErrorSourceV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1,
-    GroupLinkRequestV1, GroupStatusV1, GroupsListRequestV1, IgnoreRequestV1, IgnoreRuleV1,
-    OccurrenceWrite, OccurrencesListRequestV1, RecordOutcome, ResolveRequestV1, Service, Store,
+    Actor, ErrorSourceV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1,
+    GroupHistoryRequestV1, GroupLinkRequestV1, GroupStatusV1, GroupsListRequestV1, IgnoreRequestV1,
+    IgnoreRuleV1, OccurrenceWrite, OccurrencesListRequestV1, RecordOutcome, ResolveRequestV1,
+    SentinelError, Service, Store,
 };
 use serde_json::{Value, json};
 
@@ -869,4 +870,98 @@ async fn a_decision_on_a_group_that_moved_meanwhile_does_not_write_over_the_move
         .expect("undone");
     let group = store.group_by_id(&group_id).await.unwrap().unwrap();
     assert_eq!(group.state.status, GroupStatusV1::Diagnosed);
+}
+
+/// Taken, it would end with the next error and nobody would have been told.
+#[tokio::test]
+async fn waiting_for_a_version_is_refused_where_there_is_none_to_wait_for() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let mut unversioned = write("fp", "a", "shop", NOW);
+    unversioned.worker_version = None;
+    unversioned.never_versioned = true;
+    let group = create(&store, &unversioned).await;
+    let resolve = |until_version_change| ResolveRequestV1 {
+        group_id: group.clone(),
+        until_version_change,
+        ..Default::default()
+    };
+    let refusals = [
+        service.resolve(resolve(true)).await.unwrap_err(),
+        service
+            .ignore(ignore(&group, IgnoreRuleV1::VersionChange))
+            .await
+            .unwrap_err(),
+    ];
+    for refusal in refusals {
+        assert!(
+            matches!(refusal, SentinelError::InvalidRequest(_)),
+            "{refusal:?}"
+        );
+        let said = refusal.to_string();
+        assert!(said.contains("`shop` says no version"), "{said}");
+        assert!(said.contains("Nothing was changed"), "{said}");
+    }
+    assert_eq!(decision(&store, &group).await["status"], "new");
+    let closed = service.resolve(resolve(false)).await.expect("resolve");
+    assert_eq!(closed.status, GroupStatusV1::Resolved);
+}
+
+#[tokio::test]
+async fn the_history_says_which_agent_asked_and_whether_a_person_approved() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    let asked = |session_id: &str, by_person| Actor::Asked {
+        session_id: session_id.into(),
+        by_person,
+    };
+    let action = || GroupActionRequestV1 {
+        group_id: group.clone(),
+        _caller_worker_id: None,
+    };
+    let forever = || ignore(&group, IgnoreRuleV1::Forever);
+    let close = ResolveRequestV1 {
+        group_id: group.clone(),
+        ..Default::default()
+    };
+    let approved = service.deciding_as(asked("s_1", true));
+    approved.resolve(close).await.expect("resolve");
+    approved.undo(action()).await.expect("undo");
+    let allowed = service.deciding_as(asked("s_2", false));
+    allowed.ignore(forever()).await.expect("ignore");
+    allowed.unignore(action()).await.expect("unignore");
+    let nameless = service.deciding_as(asked("", true));
+    nameless.ignore(forever()).await.expect("ignore");
+    service.unignore(action()).await.expect("unignore");
+
+    let history = service
+        .history(GroupHistoryRequestV1 {
+            group_id: group.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("history");
+    let who: Vec<_> = history
+        .transitions
+        .iter()
+        .rev()
+        .map(|row| {
+            (
+                row.actor.as_str(),
+                row.asked_in.as_deref(),
+                row.approved_by_person,
+            )
+        })
+        .collect();
+    assert_eq!(
+        who,
+        [
+            ("ingest", None, false),
+            ("agent", Some("s_1"), true),
+            ("agent", Some("s_1"), true),
+            ("agent", Some("s_2"), false),
+            ("agent", Some("s_2"), false),
+            ("agent", None, true),
+            ("console", None, false),
+        ]
+    );
 }

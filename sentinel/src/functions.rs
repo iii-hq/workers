@@ -24,7 +24,7 @@ use crate::investigation::record::Caller;
 use crate::investigation::{Announcement, Investigations};
 use crate::registry::EngineRegistry;
 use crate::service::Service;
-use crate::store::Store;
+use crate::store::{Actor, Store};
 use crate::{
     ActivityRequestV1, ActivityResponseV1, Counters, DiagnosesListRequestV1,
     DiagnosesListResponseV1, DiagnosisNoteRequestV1, DiagnosisNoteResponseV1,
@@ -286,8 +286,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
                     "group_id": request.group_id,
                     "until_version_change": request.until_version_change,
                 });
-                decides(&deps, GROUPS_RESOLVE_ID, arguments).await?;
-                let response = deps.service.resolve(request).await?;
+                let by = decides(&deps, GROUPS_RESOLVE_ID, arguments).await?;
+                let response = deps.service.deciding_as(by).resolve(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -302,8 +302,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             let deps = current.clone();
             async move {
                 let arguments = json!({ "group_id": request.group_id, "rule": request.rule });
-                decides(&deps, GROUPS_IGNORE_ID, arguments).await?;
-                let response = deps.service.ignore(request).await?;
+                let by = decides(&deps, GROUPS_IGNORE_ID, arguments).await?;
+                let response = deps.service.deciding_as(by).ignore(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -317,7 +317,9 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
-                let response = deps.service.unignore(request).await?;
+                // Nobody is asked: it silences nothing.
+                let by = Agent::calling().map_or(Actor::Console, |agent| agent.decides(false));
+                let response = deps.service.deciding_as(by).unignore(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -331,7 +333,9 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         RegisterFunction::new_async(move |request: GroupActionRequestV1| {
             let deps = current.clone();
             async move {
-                let response = deps.service.reopen(request).await?;
+                // Nobody is asked: it silences nothing.
+                let by = Agent::calling().map_or(Actor::Console, |agent| agent.decides(false));
+                let response = deps.service.deciding_as(by).reopen(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -347,8 +351,8 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             async move {
                 // It may close again what a person reopened.
                 let arguments = json!({ "group_id": request.group_id });
-                decides(&deps, GROUPS_UNDO_ID, arguments).await?;
-                let response = deps.service.undo(request).await?;
+                let by = decides(&deps, GROUPS_UNDO_ID, arguments).await?;
+                let response = deps.service.deciding_as(by).undo(request).await?;
                 announce(&deps, &response).await;
                 Ok::<_, iii_sdk::errors::Error>(response)
             }
@@ -669,7 +673,7 @@ async fn decides<E: EngineRegistry>(
     deps: &Deps<E>,
     function_id: &str,
     arguments: Value,
-) -> Result<(), crate::SentinelError> {
+) -> Result<Actor, crate::SentinelError> {
     let agent = Agent::calling();
     asker::may_decide(deps.gate.as_ref(), agent.as_ref(), function_id, &arguments).await
 }

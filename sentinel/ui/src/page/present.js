@@ -408,7 +408,7 @@ export function patchHint(mode, running) {
 
 /**
  * One row of the history: the state it moved to, in a word, and why.
- * @param {{ from_status?: GroupStatus, to_status: GroupStatus, reason?: string, actor: string }} row
+ * @param {{ from_status?: GroupStatus, to_status: GroupStatus, reason?: string, actor: string, approved_by_person?: boolean }} row
  */
 export function transitionLook(row) {
   if (!row.from_status) return { what: 'First seen', note: '', dot: 'ghost' }
@@ -417,7 +417,9 @@ export function transitionLook(row) {
       ? 'Reopened'
       : { new: 'Back to new', investigating: 'Investigating', diagnosed: 'Diagnosed', resolved: 'Resolved', regressed: 'Regressed', ignored: 'Ignored' }[row.to_status] ?? row.to_status
   const why = transitionSentence(row)
-  const who = { console: 'by a person', agent: 'by the agent', investigation: 'by the investigation' }[row.actor]
+  const who = row.approved_by_person
+    ? 'by an agent, approved by a person'
+    : { console: 'by a person', agent: 'by the agent', investigation: 'by the investigation' }[row.actor]
   // The sentence for a plain pair of states repeats the word on the left.
   const note = [why.includes('→') ? null : why, who].filter(Boolean).join(' · ')
   return { what, note, dot: statusLook(row.to_status).dot }

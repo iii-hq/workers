@@ -1,6 +1,7 @@
 /** A problem (N13), one with no cause (N15), and an agent looking into one (N14). */
 import { HostError } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
+import { DAY } from '../src/model/time'
 import { look, NOW } from './data'
 import { called, changed, read, type World, world } from './fake'
 import { isOpen, on, shown, steps } from './kit'
@@ -140,6 +141,44 @@ describe('a problem with its cause', () => {
     await host.press('solved-later')
     await host.press('solved-act')
     expect(called(host, 'sentinel::groups::resolve')).toEqual([{ group_id: 'grp_wh', until_version_change: true }])
+  })
+
+  it('closes until a new version only what says its version', async () => {
+    const w = world()
+    expect([w.groups.stock.row.last_version, w.groups.gave.row.last_version]).toEqual(['4.2.0', undefined])
+    const host = await on('problem', wh, w)
+    await host.press('solved')
+    expect(shown(host, 'solved-later')).toBe(true)
+    await host.press('solved-later')
+    await host.press('solved-act')
+    const asked = called(host, 'sentinel::groups::resolve').map((c) => [c.group_id, c.until_version_change])
+    expect(asked).toEqual([
+      ['grp_wh', true],
+      ['grp_stock', true],
+      ['grp_gave', false],
+    ])
+    expect(w.groups.gave.row.status).toBe('resolved')
+  })
+
+  it('without a version is solved now or not at all', async () => {
+    const w = world()
+    w.groups.wh.row.last_version = undefined
+    const host = await on('problem', wh, w)
+    await host.press('solved')
+    expect(shown(host, 'solved-now')).toBe(true)
+    expect(shown(host, 'solved-later')).toBe(false)
+    await host.press('solved-act')
+    expect(called(host, 'sentinel::groups::resolve')[0]).toEqual({ group_id: 'grp_wh', until_version_change: false })
+  })
+
+  it('says that an agent closed it, and who approved that', async () => {
+    const w = world()
+    const by = (more: object) => ({ ...w.moves.wh.at(-1), actor: 'agent', asked_in: 's_7f', ...more })
+    w.moves.wh.splice(-1, 1, by({ approved_by_person: true }), by({ id: 'tr_0', at_ms: NOW - 5 * DAY }))
+    const host = await on('problem', wh, w)
+    const said = steps(host, 'past')
+    expect(said).toContain('An agent closed it with your approval, on 2.3.0')
+    expect(said).toContain('An agent closed it')
   })
 })
 

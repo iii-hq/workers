@@ -10,7 +10,7 @@
       },
       "until_version_change": {
         "default": false,
-        "description": "Occurrences on the version that was resolved keep counting without reopening the group — the fix is not deployed here yet.",
+        "description": "Occurrences on the version that was resolved keep counting without reopening the group — the fix is not deployed here yet. Refused (`invalid_request`) for a group without a `last_version`.",
         "type": "boolean"
       }
     },

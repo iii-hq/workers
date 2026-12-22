@@ -134,6 +134,12 @@ export interface Wall {
 const refused = (from: unknown, to: string) =>
   new HostError('invocation_failed', `handler error: sentinel/invalid_transition: cannot go from ${from} to ${to}`)
 
+/** Without a version there is none to wait for, and the worker says so. */
+const versioned = (g: Group) => {
+  if (!g.row.last_version)
+    throw new HostError('invocation_failed', `handler error: sentinel/invalid_request: it says no version of its own`)
+}
+
 /** What a person may decide on: an agent at work is stopped first. */
 const DECIDABLE = ['new', 'diagnosed', 'regressed']
 const MAX_LIMIT = 200
@@ -322,6 +328,7 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
       const [, g] = find(group_id)
       const silent = g.row.status === 'ignored'
       if (!silent && !DECIDABLE.includes(String(g.row.status))) throw refused(g.row.status, 'ignored')
+      if ((rule as Json).kind === 'version_change') versioned(g)
       const baseline = { occurrence_count: g.row.occurrence_count, worker_version: g.row.last_version }
       return decide(
         group_id,
@@ -341,6 +348,7 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
       const [, g] = find(group_id)
       const shut = g.row.status === 'resolved'
       if (!shut && !DECIDABLE.includes(String(g.row.status))) throw refused(g.row.status, 'resolved')
+      if (until_version_change === true) versioned(g)
       return decide(
         group_id,
         host,

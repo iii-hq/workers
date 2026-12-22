@@ -547,7 +547,8 @@ pub struct EvidenceGetResponseV1 {
 pub struct ResolveRequestV1 {
     pub group_id: String,
     /// Occurrences on the version that was resolved keep counting without
-    /// reopening the group — the fix is not deployed here yet.
+    /// reopening the group — the fix is not deployed here yet. Refused
+    /// (`invalid_request`) for a group without a `last_version`.
     #[serde(default)]
     pub until_version_change: bool,
     /// Injected by the iii engine. Accepted on the wire, absent from the
@@ -722,7 +723,8 @@ pub struct IngestStatusV1 {
     /// Jobs that exhausted their retries since this run began.
     pub dropped_failed: u64,
     /// Jobs given up, oldest first, because the queue stayed away for longer
-    /// than this worker can hold them.
+    /// than this worker can hold them. A job is a trace, whatever its errors,
+    /// or an error log: at least this many errors, then.
     #[serde(default)]
     pub dropped_unqueued: u64,
     /// Errors of a trace too big to read whole that were left out: of one
@@ -1204,8 +1206,16 @@ pub struct GroupTransitionV1 {
     pub reason: Option<GroupChangeReasonV1>,
     /// A role rather than a person: `ingest`, `agent`, `investigation` or
     /// `console`. The console hands this worker no user identity, and a
-    /// worker uuid here would read as one.
+    /// worker uuid here would read as one. `agent` is who recorded a
+    /// diagnosis, and who asked for a decision.
     pub actor: String,
+    /// The chat of the agent that asked for this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in: Option<String>,
+    /// A person approved that very call of the agent's. Without it they had
+    /// said they need not be asked, or it was not theirs to approve.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approved_by_person: bool,
     pub at_ms: i64,
 }
 

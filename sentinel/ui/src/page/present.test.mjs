@@ -231,6 +231,12 @@ test('a history row names the state and who moved it', () => {
   const resolved = transitionLook({ from_status: 'new', to_status: 'resolved', reason: 'resolved', actor: 'console' })
   assert.equal(resolved.what, 'Resolved')
   assert.equal(resolved.note, 'marked resolved · by a person')
+  const asked = { from_status: 'new', to_status: 'resolved', reason: 'resolved', actor: 'agent' }
+  assert.equal(transitionLook(asked).note, 'marked resolved · by the agent')
+  assert.equal(
+    transitionLook({ ...asked, approved_by_person: true }).note,
+    'marked resolved · by an agent, approved by a person',
+  )
 })
 
 test('a triage says what the group is and who said so', () => {

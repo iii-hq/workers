@@ -5,7 +5,8 @@
 //! answer the question somebody will ask months later: the first occurrence,
 //! the most recent ones, and **one per distinct worker version**, because
 //! comparing the failure before and after a release is the whole point of
-//! having kept anything at all.
+//! having kept anything at all. What an agent reads stays too, whatever its
+//! place among them.
 
 use serde_json::{Value, json};
 
@@ -64,22 +65,23 @@ pub async fn prune_at<D: Db>(
         )
         .await?;
 
+    // Also of those archived before: one an agent was reading then is due once
+    // it is done.
+    let evidence_pruned = store
+        .db()
+        .execute(
+            "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 \
+             WHERE evidence IS NOT NULL AND group_id IN \
+             (SELECT id FROM sentinel_groups WHERE archived = 1) AND group_id NOT IN \
+             (SELECT group_id FROM sentinel_investigation_members WHERE active = 1)",
+            vec![],
+        )
+        .await?;
     let mut outcome = PruneOutcome {
         buckets_removed,
         groups_archived,
-        evidence_pruned: 0,
+        evidence_pruned,
     };
-    if outcome.groups_archived > 0 {
-        outcome.evidence_pruned += store
-            .db()
-            .execute(
-                "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 \
-                 WHERE evidence IS NOT NULL AND group_id IN \
-                 (SELECT id FROM sentinel_groups WHERE archived = 1)",
-                vec![],
-            )
-            .await?;
-    }
 
     for group_id in groups_over_budget(store, config).await? {
         outcome.evidence_pruned += prune_group(store, config, &group_id).await?;
@@ -121,10 +123,21 @@ pub async fn prune_group<D: Db>(
         config.retention.evidence_per_group as i64
     };
 
+    let in_use = store.evidence_in_use(group_id).await?;
+    let but_in_use = match in_use.len() {
+        0 => String::new(),
+        some => format!(" AND id NOT IN ({})", vec!["?"; some].join(", ")),
+    };
+    let with_in_use = |params: Vec<Value>| -> Vec<Value> {
+        let ids = in_use.iter().map(|id| json!(id));
+        params.into_iter().chain(ids).collect()
+    };
+
     let dropped = store
         .db()
         .execute(
-            "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 \
+            &format!(
+                "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 \
              WHERE group_id = ? AND evidence IS NOT NULL AND id NOT IN ( \
                SELECT id FROM sentinel_occurrences WHERE group_id = ? \
                ORDER BY at_ms ASC LIMIT 1 \
@@ -134,14 +147,15 @@ pub async fn prune_group<D: Db>(
              ) AND id NOT IN ( \
                SELECT MIN(id) FROM sentinel_occurrences WHERE group_id = ? \
                  AND worker_version IS NOT NULL GROUP BY worker_version \
-             )",
-            vec![
+             ){but_in_use}"
+            ),
+            with_in_use(vec![
                 json!(group_id),
                 json!(group_id),
                 json!(group_id),
                 json!(keep_recent),
                 json!(group_id),
-            ],
+            ]),
         )
         .await?;
 
@@ -150,19 +164,21 @@ pub async fn prune_group<D: Db>(
     store
         .db()
         .execute(
-            "DELETE FROM sentinel_occurrences WHERE group_id = ? AND id NOT IN ( \
+            &format!(
+                "DELETE FROM sentinel_occurrences WHERE group_id = ? AND id NOT IN ( \
                SELECT id FROM sentinel_occurrences WHERE group_id = ? \
                ORDER BY at_ms ASC LIMIT 1 \
              ) AND id NOT IN ( \
                SELECT id FROM sentinel_occurrences WHERE group_id = ? \
                ORDER BY at_ms DESC LIMIT ? \
-             )",
-            vec![
+             ){but_in_use}"
+            ),
+            with_in_use(vec![
                 json!(group_id),
                 json!(group_id),
                 json!(group_id),
                 json!(config.retention.occurrences_per_group as i64),
-            ],
+            ]),
         )
         .await?;
     Ok(dropped)
@@ -261,6 +277,13 @@ impl Tidy {
             prune_group(store, config, group_id).await?;
         }
         Ok(())
+    }
+
+    /// Evidence that was there takes this many bytes more.
+    pub fn grew(&self, bytes: usize) {
+        if let Some(today) = &mut self.state().today {
+            *today += bytes as u64;
+        }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, TidyState> {
