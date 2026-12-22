@@ -196,6 +196,35 @@ pub async fn providers(
     })
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct LocalOnlyRequest {
+    /// True: the memory's text goes only to providers that run on this
+    /// machine. False: any provider may get it, the ones the configuration
+    /// names or, with none named, the first that can.
+    pub on: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LocalOnlyResponse {
+    /// The mode in force once this answers.
+    pub local_only: bool,
+}
+
+/// Local-only mode by itself, for a page that shows where the text goes: every
+/// other field stays as it is stored.
+pub async fn set_local_only(
+    deps: &Deps,
+    req: LocalOnlyRequest,
+) -> Result<LocalOnlyResponse, MemoryError> {
+    crate::scope::human_only(super::LOCAL_ONLY_ID)?;
+    crate::configuration::set_local_only(&deps.iii, &deps.config, &deps.store, req.on)
+        .await
+        .map_err(MemoryError::SiblingUnavailable)?;
+    Ok(LocalOnlyResponse {
+        local_only: deps.config().await.local_only,
+    })
+}
+
 /// `None` when extraction is off.
 fn extraction_status(
     pick: Option<Result<ModelPick, NoModel>>,

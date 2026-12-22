@@ -94,6 +94,8 @@ mod tests {
             functions::correct::CORRECT_ID,
             functions::MOVE_ID,
             functions::RESTORE_ID,
+            functions::LOCAL_ONLY_ID,
+            crate::configuration::CONFIG_FN_ID,
             ON_ITEM_CHANGED_FN,
             ON_BANK_CHANGED_FN,
         ]);

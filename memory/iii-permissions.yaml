@@ -45,6 +45,8 @@ rules:
   - '!memory::move'
   - '!memory::restore'
   - '!memory::journal'
+  # Whether the memory's text may leave the machine is the person's to say.
+  - '!memory::local-only'
   # The iii app's plumbing: the native app's bundle.
   - '!memory::native-ui'
   # memory::conversations stays allowed, as memory::recall is: its gate is the bank filter, the in-turn own-bank rule and redaction; an operator who wants it gated adds '!memory::conversations'.

@@ -159,6 +159,11 @@ pub const PROVIDERS_DESC: &str = "Where extraction and embeddings send data: for
      latest failure, plus the providers `embedding_provider` can name. Reads the live \
      configuration, or a draft of it given as fields. Calls no provider.";
 
+pub const LOCAL_ONLY_ID: &str = "memory::local-only";
+pub const LOCAL_ONLY_DESC: &str = "Internal: turn local-only mode on or off and leave the rest of the configuration as it \
+     is stored; in force once this answers. `memory::providers` says of a draft where the text \
+     would go. A person's choice, refused from inside a turn.";
+
 pub const RELOAD_ID: &str = "memory::reload";
 pub const RELOAD_DESC: &str = "Drop all in-RAM state and reload every bank from disk — the recovery hatch after editing \
      bank files by hand.";
@@ -339,7 +344,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         true,
         |d, r| async move { correct::correct(&d, r).await },
     );
-    // A person's pages: what changed, a new place, and undo. As above.
+    // A person's pages: what changed, a new place, undo, and where the text
+    // may go. As above.
     register(
         iii,
         deps,
@@ -359,6 +365,14 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(iii, deps, MOVE_ID, MOVE_DESC, true, |d, r| async move {
         items::move_to(&d, r).await
     });
+    register(
+        iii,
+        deps,
+        LOCAL_ONLY_ID,
+        LOCAL_ONLY_DESC,
+        true,
+        |d, r| async move { providers::set_local_only(&d, r).await },
+    );
 
     tracing::info!("all memory::* functions registered");
 }
@@ -630,13 +644,15 @@ mod tests {
         refused(RESTORE_ID, items::restore(&deps, restore())).await;
         refused(MOVE_ID, items::move_to(&deps, go())).await;
         refused(journal::JOURNAL_ID, journal::journal(&deps, read())).await;
+        let off = providers::LocalOnlyRequest { on: false };
+        refused(LOCAL_ONLY_ID, providers::set_local_only(&deps, off)).await;
         let bank = deps.store().await.bank("blog").await.unwrap();
         assert_eq!(bank.get(&memory.id).await, Some(memory));
         assert!(deps.store().await.bank("main").await.is_err());
         // Outside one each runs, and none is on the public surface.
         assert_eq!(journal::journal(&deps, read()).await.unwrap().total, 1);
         assert!(items::move_to(&deps, go()).await.unwrap().moved);
-        for id in [RESTORE_ID, MOVE_ID, journal::JOURNAL_ID] {
+        for id in [RESTORE_ID, MOVE_ID, journal::JOURNAL_ID, LOCAL_ONLY_ID] {
             assert!(catalog().iter().all(|spec| spec.function_id != id));
             assert!(call_json(&deps, id, json!({})).await.is_none());
         }

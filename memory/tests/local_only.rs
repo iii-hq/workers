@@ -88,6 +88,13 @@ struct Engine {
     cursor: Value,
     /// The provider behind each model call.
     reached: Vec<&'static str>,
+    /// Memory's stored entry, as it is written there.
+    entry: Value,
+}
+
+/// The entry with its one template expanded, as a plain read gives it.
+fn expanded(entry: &Value) -> Value {
+    serde_json::from_str(&entry.to_string().replace("${MEMORY_BANK}", BANK)).unwrap()
 }
 
 impl Engine {
@@ -206,6 +213,12 @@ impl Engine {
             }
             "engine::queue::enqueue" => Ok(json!({ "ok": true })),
             "configuration::ensure" => Ok(json!({ "ok": true, "created": true })),
+            "configuration::get" if data["raw"] == true => Ok(json!({ "value": self.entry })),
+            "configuration::get" => Ok(json!({ "value": expanded(&self.entry) })),
+            "configuration::set" => {
+                self.entry = data["value"].clone();
+                Ok(json!({ "new_value": expanded(&self.entry) }))
+            }
             _ => Err(("function_not_found", format!("{function} is not here"))),
         }
     }
@@ -731,6 +744,59 @@ async fn a_failed_backfill_is_told_and_another_providers_model_is_not() {
     let waiting = embeddings["backfill_error"].as_str().unwrap();
     assert!(waiting.starts_with("bank private: "), "{waiting}");
     assert!(waiting.contains("429"), "{waiting}");
+}
+
+async fn switch(stack: &Stack, on: bool) -> Result<Value, String> {
+    let req = serde_json::from_value(json!({ "on": on })).unwrap();
+    let answer = memory::functions::providers::set_local_only(&stack.deps, req).await;
+    answer
+        .map(|a| serde_json::to_value(a).unwrap())
+        .map_err(|e| e.to_string())
+}
+
+#[tokio::test]
+async fn the_switch_is_in_force_once_it_answers_and_writes_nothing_else() {
+    let _alone = ALONE.lock().await;
+    let cfg = WorkerConfig {
+        extraction_enabled: false,
+        ..local_only()
+    };
+    let mut fixture = engine(&[OPENAI]);
+    fixture.entry = cfg.to_json();
+    fixture.entry["default_bank"] = json!("${MEMORY_BANK}");
+    let written = fixture.entry.clone();
+    let stack = Stack::new(fixture, cfg).await;
+    assert_eq!(stack.recall().await["retrieval"], LEXICAL);
+    let draft = json!({ "local_only": false });
+    let draft = stack.call("memory::providers", draft).await;
+    assert_eq!(draft["embeddings"]["provider"], "openai", "{draft}");
+    assert_eq!(stack.reached(), [""; 0], "told before it is sent");
+
+    assert_eq!(
+        switch(&stack, false).await,
+        Ok(json!({ "local_only": false }))
+    );
+    let mut off = written.clone();
+    off["local_only"] = json!(false);
+    assert_eq!(stack.engine.lock().unwrap().entry, off, "the template too");
+    assert_eq!(stack.recall().await["retrieval"], HYBRID);
+    assert_eq!(stack.reached(), ["openai"]);
+
+    assert_eq!(
+        switch(&stack, true).await,
+        Ok(json!({ "local_only": true }))
+    );
+    assert_eq!(stack.engine.lock().unwrap().entry, written);
+    let sent = stack.engine.lock().unwrap().reached.len();
+    assert_eq!(stack.recall().await["retrieval"], LEXICAL);
+    assert_eq!(stack.engine.lock().unwrap().reached.len(), sent);
+
+    // An entry it can't read is not written over.
+    stack.engine.lock().unwrap().entry = json!("lost");
+    let error = switch(&stack, false).await.unwrap_err();
+    assert!(error.contains("not an object"), "{error}");
+    assert_eq!(stack.engine.lock().unwrap().entry, "lost");
+    assert!(stack.deps.config().await.local_only);
 }
 
 #[tokio::test]
