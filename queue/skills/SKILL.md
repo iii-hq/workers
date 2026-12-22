@@ -65,9 +65,11 @@ because both serve the same queues.
   runs), and `can`, what the running adapter is able to tell and do. Read this
   first.
 - `queue::dead`: messages that gave up in one `topic` or `queue`, with the
-  error of each try, `sent_at` and `failed_at` (`offset`, `limit`, or
-  `message_ids`). Ask with `payloads: false` first: errors and times are often
+  error of each try, `sent_at` and `failed_at` (`offset`, `limit`). Ask with `payloads: false` first: errors and times are often
   enough, and what a call answers stays in the engine's traces.
+- `queue::find`: the same of the ones in `message_ids`, wherever they are in the
+  list. One in `gone` is not there; one in `not_found_yet` (RabbitMQ, with very
+  many) may be: ask again with a larger `max_ms`.
 - `queue::waiting`: messages in line or between tries in one `queue`
   (`message_ids` to look for some). Payloads only with `payloads: true`.
 - `queue::redrive-message`: put one message back by `message_id`. Use it before

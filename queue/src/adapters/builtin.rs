@@ -83,7 +83,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::adapter::{
-    FixData, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
+    FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
 };
 use crate::store::{Job, Look, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
@@ -514,7 +514,8 @@ impl QueueAdapter for BuiltinAdapter {
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
         let mut found = Vec::new();
         for queue_name in self.store_queues(topic).await {
             found.extend(
@@ -523,14 +524,15 @@ impl QueueAdapter for BuiltinAdapter {
                     .await?,
             );
         }
-        Ok(found)
+        Ok(found.into())
     }
 
     async fn discard_dlq_messages(
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
         let mut found = Vec::new();
         for queue_name in self.store_queues(topic).await {
             found.extend(
@@ -539,10 +541,15 @@ impl QueueAdapter for BuiltinAdapter {
                     .await?,
             );
         }
-        Ok(found)
+        Ok(found.into())
     }
 
-    async fn dlq_find(&self, topic: &str, message_ids: &[String]) -> anyhow::Result<Vec<Value>> {
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
         let mut found = Vec::new();
         for queue_name in self.store_queues(topic).await {
             let jobs = self.store.find_dlq_messages(&queue_name, message_ids).await;
@@ -550,7 +557,7 @@ impl QueueAdapter for BuiltinAdapter {
                 found.push(serde_json::to_value(job)?);
             }
         }
-        Ok(found)
+        Ok(found.into())
     }
 
     async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {

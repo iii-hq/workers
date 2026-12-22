@@ -16,9 +16,9 @@ rules:
   - queue::overview
   - queue::topics
   - queue::stats
-  # `queue::dead` and `queue::waiting` have no rule, so they ask: a message
-  # holds what its sender put in it (a customer's address, say), and an error
-  # may repeat it.
+  # `queue::dead`, `queue::find` and `queue::waiting` have no rule, so they
+  # ask: a message holds what its sender put in it (a customer's address, say),
+  # and an error may repeat it.
   # What changes a queue asks too: `queue::redrive`, `queue::redrive-message`,
   # `queue::redrive-messages`, `queue::replace`, `queue::discard` and
   # `queue::discard-messages` (both for good), and `queue::define`.

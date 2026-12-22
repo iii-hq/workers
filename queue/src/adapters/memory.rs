@@ -23,7 +23,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::adapter::{
-    Abilities, FixData, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
+    Abilities, FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage,
+    TopicInfo,
 };
 use crate::store::{InMemoryStore, Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
@@ -106,20 +107,31 @@ impl QueueAdapter for MemoryAdapter {
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
-        self.inner.redrive_dlq_messages(topic, message_ids).await
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.inner
+            .redrive_dlq_messages(topic, message_ids, within)
+            .await
     }
 
     async fn discard_dlq_messages(
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
-        self.inner.discard_dlq_messages(topic, message_ids).await
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        self.inner
+            .discard_dlq_messages(topic, message_ids, within)
+            .await
     }
 
-    async fn dlq_find(&self, topic: &str, message_ids: &[String]) -> anyhow::Result<Vec<Value>> {
-        self.inner.dlq_find(topic, message_ids).await
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        self.inner.dlq_find(topic, message_ids, within).await
     }
 
     async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {

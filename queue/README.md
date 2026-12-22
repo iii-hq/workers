@@ -155,14 +155,15 @@ tell. New ids are kebab-case.
 | `queue::overview` | `{ "time_zone"? }` | every queue at once: `{ adapter, can, clock, queues }` (below) |
 | `queue::topics` | `{}` | as `engine::queue::list_topics` |
 | `queue::stats` | `{ "topic" \| "queue" }` | as `engine::queue::topic_stats` |
-| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"?, "message_ids"?, "max_bytes"?, "payloads"?, "shorten"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries?, cut? }]`, oldest first (below) |
+| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"?, "max_bytes"?, "payloads"?, "shorten"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries?, cut? }]`, oldest first (below) |
+| `queue::find` | `{ "topic" \| "queue", "message_ids", "max_ms"?, "max_bytes"?, "payloads"?, "shorten"? }` (1 to 300) | `{ messages, gone, not_found_yet? }`: the dead letters with these ids, wherever they are in the list, as `queue::dead` gives them (below) |
 | `queue::waiting` | `{ "topic" \| "queue", "limit"?, "message_ids"?, "payloads"?, "shorten"? }` (50, at most 200) | `{ queue, running, waiting, retrying, messages: [{ id, sent_at, tries, next_at, payload?, cut? }] }`; the payloads only with `payloads: true`. With `message_ids` (at most 300) `running` and `messages` have only those, wherever they are in the line |
 | `queue::redrive` | `{ "topic" \| "queue" }` | `{ queue, redriven }` |
 | `queue::redrive-message` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`: 1, or 0 when it was not there |
-| `queue::redrive-messages` | `{ "topic" \| "queue", "message_ids" }` (1 to 300) | `{ queue, redriven, gone }`: the ids that went back, in the order they went, and the ones that were not there |
+| `queue::redrive-messages` | `{ "topic" \| "queue", "message_ids", "max_ms"? }` (1 to 300) | `{ queue, redriven, gone, not_found_yet? }`: the ids that went back, in the order they went, and the ones that were not there |
 | `queue::replace` | `{ "topic" \| "queue", "message_id", "changes": [{ "path", "value" }] }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with these values in its data, in one step: the same id, its tries counted again, no old copy left. `path` is the fields and positions that lead to the value (`["to"]`, `["items", 0, "sku"]`); what no change names stays as it is stored |
 | `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good, 0 when it was not there |
-| `queue::discard-messages` | `{ "topic" \| "queue", "message_ids" }` (1 to 300) | `{ queue, discarded, gone }`; for good |
+| `queue::discard-messages` | `{ "topic" \| "queue", "message_ids", "max_ms"? }` (1 to 300) | `{ queue, discarded, gone, not_found_yet? }`; for good |
 | `queue::publish` | `{ "topic", "data" }` | `null` |
 | `queue::enqueue` | `{ "queue", "function_id", "data", "messageReceiptId" }` | `{ messageReceiptId }` |
 
@@ -189,11 +190,19 @@ a listener that is gone, while others still listen, is in `left_behind`
 waits until a listener is back. The functions with a `queue::` name that take
 a message by its id reach these; the older ids keep to who listens now.
 
-**`queue::dead`.** `message_ids` (at most 300) asks for these ones only, and
-`offset` and `limit` don't count then. `max_bytes` ends the answer before it
-is larger, after one message at least, and the next page begins at `offset`
-plus as many as came. `payloads: false` leaves out what each one holds; of a
-named queue's message `function_id` is there instead.
+**`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
+message at least, and the next page begins at `offset` plus as many as came.
+`payloads: false` leaves out what each one holds; of a named queue's message
+`function_id` is there instead.
+
+**By their ids.** `queue::find`, `queue::redrive-messages` and
+`queue::discard-messages` look for the messages, which only on RabbitMQ takes
+any time. After `max_ms` (10,000 unless the call says more, at most 100,000)
+they stop looking. Then `not_found_yet` is `{ message_ids, looked_at, of }`:
+which ones were not found, how many were looked at from the first on, and
+about how many there are. They may still be there, so none is in `gone`, and
+the same call with a larger `max_ms` looks further. The functions that take one
+id answer an error that says the same.
 
 **Large messages.** With `shorten: true` a payload comes as its start: at most
 2,000 values and 64 KiB of it, and 200 items of a list that doesn't fit.
@@ -230,9 +239,12 @@ environment keeps both out of the traces for all of its functions.
 
 RabbitMQ gives a queue's messages from its head only. To read or take one by
 its id the worker takes the ones before it, holds them, and hands them back
-together, in their places. (A quorum queue, if that is the broker's default,
-puts what was looked at behind the rest instead: they answer in the order they
-gave up in, but which are the first of many can change.)
+together. A classic queue puts them back in their places. A quorum queue, if
+that is the broker's default, doesn't: what was looked at comes back in another
+order, and on RabbitMQ 3 behind some that were not. An answer is in the order they gave up in all the same,
+but two pages of `queue::dead` can have the same message and miss another: ask
+for the list in one call, without payloads if it is long, and for what they
+hold by their ids.
 
 Within one worker the passes over a queue's dead letters take turns, and a turn
 ends when the broker has everything back. Whoever asks for a count meanwhile
@@ -511,19 +523,23 @@ it needs a newer one.
 
 With an adapter that cannot tell something, the app leaves it out and says
 so. It reads while it is on screen: there is no event to follow. Of one queue
-it reads the first 300 that gave up, or about 2.5 MB of them, shared by the
+it reads the first 300 that gave up, or about 2 MB of them, shared by the
 queues on the screen, and says when there are more; putting all of them back
 takes these others too. What they hold is read only where it shows, and only
 the new ones after that. A message too long to arrange (see `shorten`) shows as
 the start of its JSON, with how much there is: it can be put back or thrown
-away, and only its fields that are whole can be changed.
+away, and only its fields that are whole can be changed. With very many of them
+on RabbitMQ a search for one can end before it has seen all (see `queue::find`):
+the app then says how far it looked and offers to look further, and never that
+the message is gone.
 
 The lists change while someone reads them. A button acts, by id, on the
 messages that have been on the screen for a second, and its words count the
 same ones; a question or a sheet is about the ones it opened with. One that
 gives up after that is left where it is, and the app says so. Where a view
 changes by itself, to another queue or to other buttons, it waits for that
-second, but for the page a person has just opened. A filter and a pick stay
+second. Only what a page shows first, when the person opens it, can be acted on
+at once, until something on it changes. A filter and a pick stay
 until the person clears them, also when nothing is left in them. Putting back
 more than it reads is the exception: it asks first, then takes everything there
 is. A widget can't ask: there a tap only puts back what it shows, with an Undo,

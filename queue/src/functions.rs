@@ -1,14 +1,16 @@
 //! Queue and DLQ service function registration.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::Instant;
 
-use crate::adapter::{FunctionQueueConfig, QueueAdapter, SwappableAdapter};
+use crate::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, SwappableAdapter};
 use crate::adapters::builtin::is_envelope;
 use crate::cut::{Cut, shorten};
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
@@ -32,6 +34,7 @@ pub const ENQUEUE_FUNCTION_FN_ID: &str = "engine::queue::enqueue";
 pub const QUEUE_TOPICS_FN_ID: &str = "queue::topics";
 pub const QUEUE_STATS_FN_ID: &str = "queue::stats";
 pub const QUEUE_DEAD_FN_ID: &str = "queue::dead";
+pub const QUEUE_FIND_FN_ID: &str = "queue::find";
 pub const QUEUE_REDRIVE_FN_ID: &str = "queue::redrive";
 pub const QUEUE_REDRIVE_MESSAGE_FN_ID: &str = "queue::redrive-message";
 pub const QUEUE_REDRIVE_MESSAGES_FN_ID: &str = "queue::redrive-messages";
@@ -86,6 +89,21 @@ pub struct MessagesInput {
     /// The dead letters' ids, as `queue::dead` gives them: 1 to 300, in the
     /// order to do it.
     pub message_ids: Vec<String>,
+    /// How long it may look for them, in ms: 10,000 when absent, at most
+    /// 100,000. Only RabbitMQ takes any time, with many dead letters.
+    #[serde(default)]
+    pub max_ms: Option<u64>,
+}
+
+/// The time was over before the end of the dead letters was reached.
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct NotFoundYet {
+    /// The ones that may still be there.
+    pub message_ids: Vec<String>,
+    /// So many were looked at, from the first.
+    pub looked_at: u64,
+    /// About how many there are.
+    pub of: u64,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -96,6 +114,11 @@ pub struct RedriveMessagesResult {
     /// The ones that were not among the dead letters any more: nothing was
     /// done to them.
     pub gone: Vec<String>,
+    /// The ones that were not found in time; absent when all were looked for
+    /// to the end. Nothing was done to them. The same call with a larger
+    /// `max_ms` looks further.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_found_yet: Option<NotFoundYet>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
@@ -106,6 +129,11 @@ pub struct DiscardMessagesResult {
     /// The ones that were not among the dead letters any more: nothing was
     /// done to them.
     pub gone: Vec<String>,
+    /// The ones that were not found in time; absent when all were looked for
+    /// to the end. Nothing was done to them. The same call with a larger
+    /// `max_ms` looks further.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_found_yet: Option<NotFoundYet>,
 }
 
 /// Acknowledgement type for `iii::durable::publish`. The function always
@@ -181,11 +209,6 @@ pub struct DeadInput {
     pub offset: u64,
     #[serde(default = "default_dlq_limit")]
     pub limit: u64,
-    /// Only the ones with these ids (at most 300), wherever they are in the
-    /// list: `offset` and `limit` don't count then. One that is not answered
-    /// is not among the dead letters.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub message_ids: Vec<String>,
     /// Stops before the answer is larger than this many bytes, but never
     /// before the first message: fewer than `limit` doesn't mean they ended.
     #[serde(default)]
@@ -198,6 +221,36 @@ pub struct DeadInput {
     /// of what. Enough to show it, not to send it on.
     #[serde(default)]
     pub shorten: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct FindInput {
+    #[serde(alias = "queue")]
+    pub topic: String,
+    /// The dead letters' ids, as `queue::dead` gives them: 1 to 300.
+    pub message_ids: Vec<String>,
+    /// As in `queue::redrive-messages`.
+    #[serde(default)]
+    pub max_ms: Option<u64>,
+    /// These three as in `queue::dead`.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default = "yes")]
+    pub payloads: bool,
+    #[serde(default)]
+    pub shorten: bool,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
+pub struct FindResult {
+    /// The ones that are there, the oldest first. With `max_bytes` not always
+    /// all of them.
+    pub messages: Vec<DeadMessage>,
+    /// The ones that are not there any more.
+    pub gone: Vec<String>,
+    /// As in `queue::redrive-messages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_found_yet: Option<NotFoundYet>,
 }
 
 fn yes() -> bool {
@@ -633,6 +686,19 @@ pub fn register_all(
         ),
     );
 
+    let find_adapter = adapter.clone();
+    project_iii.register_function(
+        QUEUE_FIND_FN_ID,
+        RegisterFunction::new_async(move |input: FindInput| {
+            let adapter = find_adapter.clone();
+            async move { find(adapter, input).await }
+        })
+        .description(
+            "The messages with these ids among the ones that gave up, wherever they are in the \
+             list. Read-only, and it can hold customers' data",
+        ),
+    );
+
     project_iii.register_function(
         QUEUE_WAITING_FN_ID,
         RegisterFunction::new_async(move |input: WaitingInput| {
@@ -760,23 +826,22 @@ pub async fn redrive_messages(
     adapter: Arc<SwappableAdapter>,
     input: MessagesInput,
 ) -> Result<RedriveMessagesResult, Error> {
-    let mut left = message_ids(&input)?;
+    let mut search = Search::new(message_ids(&input.queue, &input.message_ids)?, input.max_ms);
     let mut redriven = Vec::new();
     for place in places(&adapter, Scope::All, &input.queue).await? {
-        if left.is_empty() {
+        if search.left.is_empty() {
             break;
         }
-        let found = adapter
-            .redrive_dlq_messages(&place, &left)
-            .await
-            .map_err(handler_error)?;
-        left.retain(|id| !found.contains(id));
-        redriven.extend(found);
+        let went = adapter.redrive_dlq_messages(&place, &search.left, search.time_left());
+        let went = went.await.map_err(handler_error)?;
+        redriven.extend(search.found(went, |id| id));
     }
+    let (gone, not_found_yet) = search.end();
     Ok(RedriveMessagesResult {
         queue: input.queue,
         redriven,
-        gone: left,
+        gone,
+        not_found_yet,
     })
 }
 
@@ -785,38 +850,94 @@ pub async fn discard_messages(
     adapter: Arc<SwappableAdapter>,
     input: MessagesInput,
 ) -> Result<DiscardMessagesResult, Error> {
-    let mut left = message_ids(&input)?;
+    let mut search = Search::new(message_ids(&input.queue, &input.message_ids)?, input.max_ms);
     let mut discarded = Vec::new();
     for place in places(&adapter, Scope::All, &input.queue).await? {
-        if left.is_empty() {
+        if search.left.is_empty() {
             break;
         }
-        let found = adapter
-            .discard_dlq_messages(&place, &left)
-            .await
-            .map_err(handler_error)?;
-        left.retain(|id| !found.contains(id));
-        discarded.extend(found);
+        let went = adapter.discard_dlq_messages(&place, &search.left, search.time_left());
+        let went = went.await.map_err(handler_error)?;
+        discarded.extend(search.found(went, |id| id));
     }
+    let (gone, not_found_yet) = search.end();
     Ok(DiscardMessagesResult {
         queue: input.queue,
         discarded,
-        gone: left,
+        gone,
+        not_found_yet,
     })
 }
 
+/// The most a search by id may take: an app waits two minutes for its answer.
+const LONGEST_LOOK: Duration = Duration::from_secs(100);
+
+/// A search by id through all the places a queue's dead letters are in.
+struct Search {
+    /// The ones that were not found.
+    left: Vec<String>,
+    until: Instant,
+    /// How far it came in the places it did not get through.
+    short: Option<LookedAt>,
+}
+
+impl Search {
+    fn new(left: Vec<String>, max_ms: Option<u64>) -> Self {
+        let within = max_ms.map_or(LOOK, Duration::from_millis);
+        Self {
+            left,
+            until: Instant::now() + within.min(LONGEST_LOOK),
+            short: None,
+        }
+    }
+
+    fn time_left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    /// Notes what one place had.
+    fn found<T>(&mut self, there: Found<T>, id: impl Fn(&T) -> &str) -> Vec<T> {
+        self.left
+            .retain(|left| !there.found.iter().any(|found| id(found) == left));
+        if let Some(LookedAt { looked_at, of }) = there.short {
+            let short = self.short.get_or_insert(LookedAt {
+                looked_at: 0,
+                of: 0,
+            });
+            short.looked_at += looked_at;
+            short.of += of;
+        }
+        there.found
+    }
+
+    /// The ones that are gone, or the ones that may still be there.
+    fn end(self) -> (Vec<String>, Option<NotFoundYet>) {
+        match self.short {
+            Some(LookedAt { looked_at, of }) if !self.left.is_empty() => {
+                let not_found_yet = NotFoundYet {
+                    message_ids: self.left,
+                    looked_at,
+                    of,
+                };
+                (Vec::new(), Some(not_found_yet))
+            }
+            _ => (self.left, None),
+        }
+    }
+}
+
 /// The ids asked for, once each.
-fn message_ids(input: &MessagesInput) -> Result<Vec<String>, Error> {
-    if input.queue.is_empty() {
+fn message_ids(queue: &str, asked: &[String]) -> Result<Vec<String>, Error> {
+    if queue.is_empty() {
         return Err(Error::Handler("Queue name is required".to_string()));
     }
-    if input.message_ids.is_empty() || input.message_ids.len() > MAX_MESSAGE_IDS {
+    if asked.is_empty() || asked.len() > MAX_MESSAGE_IDS {
         return Err(Error::Handler(format!(
             "message_ids takes 1 to {MAX_MESSAGE_IDS} ids"
         )));
     }
-    let mut ids: Vec<String> = Vec::with_capacity(input.message_ids.len());
-    for id in &input.message_ids {
+    let mut ids: Vec<String> = Vec::with_capacity(asked.len());
+    for id in asked {
         if id.is_empty() {
             return Err(Error::Handler("Message ID is required".to_string()));
         }
@@ -1081,44 +1202,75 @@ pub async fn dead(
     if input.topic.is_empty() {
         return Err(Error::Handler("topic is required".to_string()));
     }
-    if input.message_ids.len() > MAX_MESSAGE_IDS {
-        return Err(Error::Handler(format!(
-            "message_ids takes at most {MAX_MESSAGE_IDS} ids"
-        )));
-    }
-    let by_id = !input.message_ids.is_empty();
     let count = input.offset.saturating_add(input.limit) as usize;
     let mut values = Vec::new();
     for place in places(&adapter, Scope::All, &input.topic).await? {
-        if by_id {
-            let found = adapter.dlq_find(&place, &input.message_ids).await;
-            values.extend(found.map_err(handler_error)?);
-        } else if values.len() < count {
+        if values.len() < count {
             let more = adapter.dlq_messages(&place, count - values.len()).await;
             values.extend(more.map_err(handler_error)?);
         }
     }
-    let (skip, take) = match by_id {
-        true => (0, usize::MAX),
-        false => (input.offset as usize, input.limit as usize),
+    let page = values
+        .into_iter()
+        .skip(input.offset as usize)
+        .take(input.limit as usize);
+    let show = Show {
+        max_bytes: input.max_bytes,
+        payloads: input.payloads,
+        shorten: input.shorten,
     };
-    let mut room = input.max_bytes.unwrap_or(u64::MAX);
-    let mut messages: Vec<DeadMessage> = Vec::new();
-    for value in values.into_iter().skip(skip).take(take) {
-        let Some(message) = dlq_message(value) else {
-            continue;
-        };
-        let message = DeadMessage::new(message, input.payloads, input.shorten);
-        if input.max_bytes.is_some() {
-            let bytes = serde_json::to_vec(&message).map_or(0, |bytes| bytes.len() as u64);
-            if bytes > room && !messages.is_empty() {
-                break;
-            }
-            room = room.saturating_sub(bytes);
+    Ok(show.these(page))
+}
+
+/// The dead letters with these ids, wherever they are.
+pub async fn find(adapter: Arc<SwappableAdapter>, input: FindInput) -> Result<FindResult, Error> {
+    let mut search = Search::new(message_ids(&input.topic, &input.message_ids)?, input.max_ms);
+    let mut values = Vec::new();
+    for place in places(&adapter, Scope::All, &input.topic).await? {
+        if search.left.is_empty() {
+            break;
         }
-        messages.push(message);
+        let there = adapter.dlq_find(&place, &search.left, search.time_left());
+        let there = there.await.map_err(handler_error)?;
+        values.extend(search.found(there, |value| value["id"].as_str().unwrap_or_default()));
     }
-    Ok(messages)
+    let (gone, not_found_yet) = search.end();
+    let show = Show {
+        max_bytes: input.max_bytes,
+        payloads: input.payloads,
+        shorten: input.shorten,
+    };
+    Ok(FindResult {
+        messages: show.these(values),
+        gone,
+        not_found_yet,
+    })
+}
+
+/// How much of each dead letter an answer has.
+struct Show {
+    max_bytes: Option<u64>,
+    payloads: bool,
+    shorten: bool,
+}
+
+impl Show {
+    fn these(&self, values: impl IntoIterator<Item = Value>) -> Vec<DeadMessage> {
+        let mut room = self.max_bytes.unwrap_or(u64::MAX);
+        let mut messages: Vec<DeadMessage> = Vec::new();
+        for message in values.into_iter().filter_map(dlq_message) {
+            let message = DeadMessage::new(message, self.payloads, self.shorten);
+            if self.max_bytes.is_some() {
+                let bytes = serde_json::to_vec(&message).map_or(0, |bytes| bytes.len() as u64);
+                if bytes > room && !messages.is_empty() {
+                    break;
+                }
+                room = room.saturating_sub(bytes);
+            }
+            messages.push(message);
+        }
+        messages
+    }
 }
 
 fn dlq_message(value: Value) -> Option<DlqMessage> {
@@ -1780,6 +1932,7 @@ mod tests {
                 ids[0].clone(),
                 ids[2].clone(),
             ],
+            max_ms: None,
         };
         let went = redrive_messages(adapter.clone(), input.clone())
             .await
@@ -1812,6 +1965,7 @@ mod tests {
             let input = MessagesInput {
                 queue: "orders".to_string(),
                 message_ids,
+                max_ms: None,
             };
             assert!(
                 redrive_messages(adapter.clone(), input.clone())
@@ -1825,10 +1979,13 @@ mod tests {
     #[tokio::test]
     async fn dead_letters_are_found_by_id_and_cut_by_size() {
         let (_, adapter, ids) = orders().await;
-        let input = json!({"topic": "orders", "message_ids": [ids[2], "nope"], "limit": 0});
-        let found = dead(adapter.clone(), dead_input(input)).await.unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].id, ids[2]);
+        let input = json!({"queue": "orders", "message_ids": [ids[2], "nope"]});
+        let input = serde_json::from_value(input).unwrap();
+        let found = find(adapter.clone(), input).await.unwrap();
+        assert_eq!(found.messages.len(), 1);
+        assert_eq!(found.messages[0].id, ids[2]);
+        assert_eq!(found.gone, ["nope"]);
+        assert_eq!(found.not_found_yet, None);
 
         let of = |max_bytes: u64, offset: u64| {
             let input = json!({"topic": "orders", "max_bytes": max_bytes, "offset": offset});
@@ -1841,6 +1998,32 @@ mod tests {
         let one = serde_json::to_vec(&of(1, 0).await[0]).unwrap().len() as u64;
         assert_eq!(of(2 * one + 1, 0).await.len(), 2);
         assert_eq!(of(u64::MAX, 0).await.len(), 3);
+    }
+
+    /// One place was gone through and the next was not: what was not found may
+    /// be in the rest of that one, so nothing is said to be gone.
+    #[test]
+    fn nothing_is_gone_when_the_search_did_not_come_to_the_end() {
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let of = |found: &[&str], short: Option<(u64, u64)>| Found {
+            found: ids(found),
+            short: short.map(|(looked_at, of)| LookedAt { looked_at, of }),
+        };
+        let mut search = Search::new(ids(&["a", "b", "c"]), None);
+        assert!(search.time_left() > Duration::from_secs(9));
+        search.found(of(&["a"], None), |id| id);
+        search.found(of(&["b"], Some((2_400, 6_000))), |id| id);
+        search.found(of(&[], Some((0, 40))), |id| id);
+        let (gone, not_yet) = search.end();
+        assert!(gone.is_empty());
+        let not_yet = not_yet.unwrap();
+        assert_eq!(not_yet.message_ids, ["c"]);
+        assert_eq!((not_yet.looked_at, not_yet.of), (2_400, 6_040));
+
+        let mut search = Search::new(ids(&["a"]), Some(u64::MAX));
+        assert!(search.time_left() <= LONGEST_LOOK);
+        search.found(of(&["a"], Some((3, 6_000))), |id| id);
+        assert_eq!(search.end(), (vec![], None));
     }
 
     /// What a page asks again and again must not carry what the messages hold:

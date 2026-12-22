@@ -206,6 +206,32 @@ pub struct LeftBehind {
     pub queue: String,
 }
 
+/// How long a search by id looks when nobody says.
+pub const LOOK: Duration = Duration::from_secs(10);
+
+/// How far a search came that ended before the list did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookedAt {
+    pub looked_at: u64,
+    /// About how many there are.
+    pub of: u64,
+}
+
+/// What a search by id found. A transport that gives its messages from their
+/// head only can run out of time: then `short` says how far it came, and the
+/// ones that are not in `found` may still be there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found<T> {
+    pub found: Vec<T>,
+    pub short: Option<LookedAt>,
+}
+
+impl<T> From<Vec<T>> for Found<T> {
+    fn from(found: Vec<T>) -> Self {
+        Self { found, short: None }
+    }
+}
+
 /// Makes a dead letter's new data of the one it has: what the function gets,
 /// without the envelope of a named queue. An error refuses, and nothing
 /// changes.
@@ -265,20 +291,22 @@ pub trait QueueAdapter: Send + Sync + 'static {
     /// message was found and discarded.
     async fn discard_dlq_message(&self, topic: &str, message_id: &str) -> anyhow::Result<bool>;
 
-    /// Redrive the dead-lettered messages with these ids, in this order.
-    /// Answers the ones that were there.
+    /// Redrive the dead-lettered messages with these ids, in this order, once
+    /// found: a search that takes time ends `within` this. Answers the ones
+    /// that were there.
     async fn redrive_dlq_messages(
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
         let mut found = Vec::new();
         for message_id in message_ids {
             if self.redrive_dlq_message(topic, message_id).await? {
                 found.push(message_id.clone());
             }
         }
-        Ok(found)
+        Ok(found.into())
     }
 
     /// As [`Self::redrive_dlq_messages`], discarding them.
@@ -286,27 +314,32 @@ pub trait QueueAdapter: Send + Sync + 'static {
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
         let mut found = Vec::new();
         for message_id in message_ids {
             if self.discard_dlq_message(topic, message_id).await? {
                 found.push(message_id.clone());
             }
         }
-        Ok(found)
+        Ok(found.into())
     }
 
     /// The dead letters with these ids that are there, wherever they are in
-    /// the list, as [`Self::dlq_peek`] shows them.
-    async fn dlq_find(&self, topic: &str, message_ids: &[String]) -> anyhow::Result<Vec<Value>> {
+    /// the list, as [`Self::dlq_peek`] shows them. `within` as in
+    /// [`Self::redrive_dlq_messages`].
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
         let all = self.dlq_peek(topic, 0, u64::MAX).await?;
-        Ok(all
-            .into_iter()
-            .filter(|message| {
-                let id = message.get("id").and_then(Value::as_str);
-                id.is_some_and(|id| message_ids.iter().any(|asked| asked == id))
-            })
-            .collect())
+        let asked = |message: &Value| {
+            let id = message.get("id").and_then(Value::as_str);
+            id.is_some_and(|id| message_ids.iter().any(|asked| asked == id))
+        };
+        Ok(all.into_iter().filter(asked).collect::<Vec<_>>().into())
     }
 
     /// What the store still holds that [`Self::list_topics`] and the calls by
@@ -583,10 +616,11 @@ impl QueueAdapter for SwappableAdapter {
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
         self.current()
             .await
-            .redrive_dlq_messages(topic, message_ids)
+            .redrive_dlq_messages(topic, message_ids, within)
             .await
     }
 
@@ -594,15 +628,24 @@ impl QueueAdapter for SwappableAdapter {
         &self,
         topic: &str,
         message_ids: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+        within: Duration,
+    ) -> anyhow::Result<Found<String>> {
         self.current()
             .await
-            .discard_dlq_messages(topic, message_ids)
+            .discard_dlq_messages(topic, message_ids, within)
             .await
     }
 
-    async fn dlq_find(&self, topic: &str, message_ids: &[String]) -> anyhow::Result<Vec<Value>> {
-        self.current().await.dlq_find(topic, message_ids).await
+    async fn dlq_find(
+        &self,
+        topic: &str,
+        message_ids: &[String],
+        within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        self.current()
+            .await
+            .dlq_find(topic, message_ids, within)
+            .await
     }
 
     async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
