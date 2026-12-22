@@ -23,11 +23,16 @@ type fakeLink struct {
 	applied  bool
 	reason   string
 	notified chan struct{}
+	// err is what a control plane that is away answers.
+	err error
 }
 
 func (l *fakeLink) Pair(_ context.Context, request attentionPairRequest) (attentionPairResponse, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.err != nil {
+		return attentionPairResponse{}, l.err
+	}
 	l.pairs = append(l.pairs, request)
 	l.signal()
 	return attentionPairResponse{Paired: l.paired, MachineName: "Work laptop"}, nil
@@ -35,6 +40,9 @@ func (l *fakeLink) Pair(_ context.Context, request attentionPairRequest) (attent
 func (l *fakeLink) Reply(_ context.Context, request attentionReplyRequest) (attentionReplyResponse, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.err != nil {
+		return attentionReplyResponse{}, l.err
+	}
 	l.replies = append(l.replies, request)
 	l.signal()
 	if l.applied {

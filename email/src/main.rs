@@ -102,12 +102,11 @@ async fn main() -> Result<()> {
     let _ = state.attention.set(attention.clone());
     dispatcher.attach_inbound(email::inbound::register(&iii, &state.cell));
     tokio::spawn(async move {
-        // The control plane may start after this worker: try again for a while.
-        for _ in 0..20 {
-            if attention.announce().await {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        // The control plane may start long after this worker, or be installed later.
+        let mut wait = std::time::Duration::from_secs(3);
+        while !attention.announce().await {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(std::time::Duration::from_secs(60));
         }
     });
 

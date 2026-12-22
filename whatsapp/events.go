@@ -405,20 +405,12 @@ func (m *Manager) handleNativeEvent(s *Session, client *whatsmeow.Client, captur
 			return true
 		}
 		err = capture.Record([]MessageView{view})
-		if err == nil && m.attention != nil && !view.FromMe {
-			go func(session, text, quoted string, chat, sender types.JID) {
-				attentionCtx, cancel := attentionContext()
-				defer cancel()
-				m.attention.onNative(attentionCtx, session, chat, sender, false, text, quoted)
-			}(s.meta.SessionID, view.Text, view.Context.GetStanzaID(), e.Info.Chat, e.Info.Sender)
-		}
-		if err == nil && m.inbound != nil {
-			go func(in nativeInbound) {
-				inboundCtx, cancel := attentionContext()
-				defer cancel()
-				// After attention, which may pick the chat items go to.
-				m.inbound.onNative(inboundCtx, in)
-			}(nativeInboundOf(s.meta.SessionID, e, view, client.Store.GetJID(), client.Store.GetLID()))
+		if err == nil && m.arrivals != nil {
+			err = m.arrivals.add(&nativeArrival{
+				Session: s.meta.SessionID, Chat: e.Info.Chat, Sender: e.Info.Sender, FromMe: view.FromMe,
+				Text: view.Text, QuotedID: view.Context.GetStanzaID(),
+				Report: nativeInboundOf(s.meta.SessionID, e, view, client.Store.GetJID(), client.Store.GetLID()),
+			})
 		}
 		if err == nil {
 			err = m.emit(s, "message.received", nativeMessageEvent(e, view, client.Store.GetJID(), client.Store.GetLID()))

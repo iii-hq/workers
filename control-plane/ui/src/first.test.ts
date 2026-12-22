@@ -172,6 +172,8 @@ describe('a row of Needs you', () => {
     expect(nameOfWork(ask({}), activity({ name: 'New checkout' }))).toBe('New checkout')
     expect(nameOfWork(ask({ activity_kind: 'ticket' }), activity({ kind: 'ticket', name: 'KAN-9 · New checkout' }))).toBe('New checkout')
     expect(nameOfWork(ask({ activity_kind: null, activity_label: null }), null)).toBe('This work')
+    // An item about the machine, or a channel, is no work: it says which one.
+    expect(nameOfWork(ask({ activity_kind: null, activity_label: null, subject: { type: 'machine', value: 'Work laptop' } }), null)).toBe('Work laptop')
   })
 
   it('offers the first two choices of a question and the way to write one', () => {

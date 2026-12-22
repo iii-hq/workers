@@ -185,6 +185,10 @@ pub struct Attention {
     cell: ConfigCell,
     transport: Arc<dyn Transport>,
     state: Mutex<State>,
+    /// Whether the control plane took where the channel sends.
+    linked: tokio::sync::watch::Sender<bool>,
+    /// Account -> since when none of its mail is missing.
+    read: Mutex<HashMap<String, i64>>,
 }
 
 /// Registers the channel with the engine (`email::attention::deliver` and
@@ -228,7 +232,32 @@ impl Attention {
                 deliveries: Ledger::new(),
                 resolved: Ledger::new(),
             }),
+            linked: tokio::sync::watch::Sender::new(false),
+            read: Mutex::default(),
         }
+    }
+
+    pub fn inbox_read(&self, account: &str, since: Option<i64>) {
+        let mut read = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        match since {
+            Some(since) => read.insert(account.to_owned(), since),
+            None => read.remove(account),
+        };
+    }
+
+    /// Since when no mail of any account is missing; `None` while one is behind.
+    fn read_since(&self, cfg: &WorkerConfig) -> Option<i64> {
+        let read = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        let mut accounts = cfg
+            .accounts
+            .iter()
+            .filter(|(name, account)| mail_account(name, account).is_some());
+        accounts.try_fold(0, |latest, (name, _)| Some(latest.max(*read.get(name)?)))
+    }
+
+    /// Ends when the control plane took where the channel sends.
+    pub async fn linked(&self) {
+        let _ = self.linked.subscribe().wait_for(|linked| *linked).await;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -244,6 +273,7 @@ impl Attention {
             person: account.as_ref().and_then(|a| a.display_name.clone()),
             account: account.map(|a| a.address),
             window: None,
+            read_since: self.read_since(&cfg),
         })
     }
 
@@ -301,13 +331,14 @@ impl Attention {
     }
 
     /// Called for every message the account's inbox receives.
-    pub async fn on_mail(&self, event: &Event) {
+    /// `Err` when the control plane is not there: the answer is still to be given.
+    pub async fn on_mail(&self, event: &Event) -> Result<(), Error> {
         let cfg = self.cell.read().await.clone();
         let Some(account) = channel_account(&cfg) else {
-            return;
+            return Ok(());
         };
         if event.account != account.name {
-            return;
+            return Ok(());
         }
         // What lands in the sent folder is the person's own mail: the inbound
         // report reads it, not the answers to deliveries.
@@ -316,13 +347,13 @@ impl Attention {
             .as_ref()
             .and_then(|imap| imap.sent_folder.as_deref());
         if sent == Some(event.folder.as_str()) {
-            return;
+            return Ok(());
         }
         let Some(from) = event.from.as_deref().map(|f| f.trim().to_ascii_lowercase()) else {
-            return;
+            return Ok(());
         };
         if !is_address(&from) {
-            return;
+            return Ok(());
         }
         let proven = event.authentication.is_aligned_pass();
         if let Some(item_ref) = event
@@ -330,8 +361,10 @@ impl Attention {
             .iter()
             .find_map(|id| delivery_item_ref(id, &account.domain))
         {
-            self.answer(&account, event, &from, &item_ref, proven).await;
+            self.answer(&account, event, &from, &item_ref, proven)
+                .await?;
         }
+        Ok(())
     }
 
     /// Says where the channel sends: the configured account's address. Called
@@ -350,7 +383,10 @@ impl Attention {
             },
         };
         match self.transport.pair(request).await {
-            Ok(_) => true,
+            Ok(answer) => {
+                self.linked.send_replace(answer.paired);
+                true
+            }
             Err(error) => {
                 tracing::warn!(error = %error, "channels::pair failed");
                 false
@@ -365,7 +401,7 @@ impl Attention {
         from: &str,
         item_ref: &str,
         proven: bool,
-    ) {
+    ) -> Result<(), Error> {
         let (resolved, delivery) = {
             let state = self.state();
             (
@@ -381,13 +417,13 @@ impl Attention {
                 format!("This was already resolved in {}.", place_name(&place))
             };
             self.tell(account, event, from, &text).await;
-            return;
+            return Ok(());
         }
         let line = first_line(&event.body_head);
         let Some((action_id, input)) = parse_answer(&line, delivery.as_ref()) else {
             let text = "Write approve or deny, or your answer, on the first line of the reply.";
             self.tell(account, event, from, text).await;
-            return;
+            return Ok(());
         };
         let reply = ChannelReply {
             channel: CHANNEL.into(),
@@ -409,15 +445,17 @@ impl Attention {
                     tracing::debug!(
                         "channels::reply: the item is another machine's; staying silent"
                     );
-                    return;
+                    return Ok(());
                 }
             },
+            Err(error) if channel::unreachable(&error) => return Err(error),
             Err(error) => {
                 tracing::warn!(error = %error, "channels::reply failed");
                 "That could not be applied. Try again."
             }
         };
         self.tell(account, event, from, text).await;
+        Ok(())
     }
 
     /// A short answer to whoever replied.
@@ -877,7 +915,7 @@ mod tests {
             "approve\n",
             Authentication::default(),
         );
-        attention.on_mail(&event).await;
+        attention.on_mail(&event).await.unwrap();
         let replies = fake.replies.lock().unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].action_id, "approve");
@@ -905,11 +943,11 @@ mod tests {
                 "approve",
                 pass("example.org"),
             );
-            attention.on_mail(&event).await;
+            attention.on_mail(&event).await.unwrap();
         }
         let mut event = reply_mail(DELIVERY, "ana@example.org", "approve", pass("example.org"));
         event.in_reply_to.clear();
-        attention.on_mail(&event).await;
+        attention.on_mail(&event).await.unwrap();
         assert!(fake.replies.lock().unwrap().is_empty());
         assert!(fake.sent.lock().unwrap().is_empty());
     }
@@ -923,7 +961,7 @@ mod tests {
             "> quoted\n\nApprove.\nthanks",
             pass("example.org"),
         );
-        attention.on_mail(&event).await;
+        attention.on_mail(&event).await.unwrap();
         let replies = fake.replies.lock().unwrap();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].channel, "email");
@@ -954,7 +992,7 @@ mod tests {
             let (attention, fake) = setup(false, true);
             *fake.reason.lock().unwrap() = Some(reason.into());
             let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
-            attention.on_mail(&event).await;
+            attention.on_mail(&event).await.unwrap();
             let sent = fake.sent.lock().unwrap();
             assert_eq!(sent[0].1.text, text);
             assert!(!sent[0].1.text.contains("r_abc123"));
@@ -998,7 +1036,8 @@ mod tests {
                     body,
                     pass("example.org"),
                 ))
-                .await;
+                .await
+                .unwrap();
         }
         let replies = fake.replies.lock().unwrap();
         assert_eq!(replies.len(), 4);
@@ -1069,7 +1108,8 @@ mod tests {
                     body,
                     Authentication::default(),
                 ))
-                .await;
+                .await
+                .unwrap();
         }
         let replies = fake.replies.lock().unwrap();
         assert_eq!(replies.len(), 3);
@@ -1138,7 +1178,7 @@ mod tests {
         let (attention, fake) = setup(false, true);
         *fake.reason.lock().unwrap() = Some("unknown_item".into());
         let event = reply_mail(DELIVERY, "ana@example.org", "deny", pass("example.org"));
-        attention.on_mail(&event).await;
+        attention.on_mail(&event).await.unwrap();
         assert!(fake.sent.lock().unwrap().is_empty());
     }
 
@@ -1160,7 +1200,8 @@ mod tests {
                 "approve",
                 pass("example.org"),
             ))
-            .await;
+            .await
+            .unwrap();
         let sent = fake.sent.lock().unwrap();
         assert_eq!(sent[0].1.text, "This was already closed.");
     }
@@ -1183,7 +1224,8 @@ mod tests {
                 "approve",
                 pass("example.org"),
             ))
-            .await;
+            .await
+            .unwrap();
         assert!(fake.replies.lock().unwrap().is_empty());
         let sent = fake.sent.lock().unwrap();
         assert_eq!(sent.len(), 1);
@@ -1211,10 +1253,10 @@ mod tests {
         let (attention, fake) = setup(true, true);
         let mut other = reply_mail(DELIVERY, "ana@example.org", "approve", pass("example.org"));
         other.account = "support".into();
-        attention.on_mail(&other).await;
+        attention.on_mail(&other).await.unwrap();
         let mut plain = reply_mail(DELIVERY, "ana@example.org", "approve", pass("example.org"));
         plain.in_reply_to.clear();
-        attention.on_mail(&plain).await;
+        attention.on_mail(&plain).await.unwrap();
         let empty = Attention::new(
             Arc::new(RwLock::new(Arc::new(WorkerConfig::default()))),
             fake.clone(),

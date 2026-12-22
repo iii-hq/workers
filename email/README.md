@@ -309,6 +309,18 @@ The worker sends a short answer to whoever replied: applied, already resolved,
 "That answer does not fit this item. Nothing was changed." or "That could not
 be applied. Try again." A refusal never names the item.
 
+## What arrives while the machine is off
+
+Once the control plane takes this account as a place it sends to, the state
+(scope `email`, key `inbound:read:<account>:<folder>`) keeps the last mail handed
+over in each watched folder. At each connection the worker hands over what came
+since, oldest first: reports and answers alike. A mail nobody took is offered
+again every 1 to 60 seconds and holds the ones after it, so nothing is lost,
+goes out of order or goes twice. A folder the server numbered again
+(`UIDVALIDITY` changed) starts from its newest mail. Without a control plane there
+is no mark and nothing older is read, and `email::on-new-mail` keeps telling its
+observers only what arrives while the worker is connected.
+
 ## Mail addressed to the person
 
 The same account that serves the attention channel (and any other account with

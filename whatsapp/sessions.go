@@ -77,6 +77,9 @@ type Manager struct {
 	attention *attentionService
 	// inbound reports the messages addressed to the person; nil in interface collection.
 	inbound *inboundService
+	// arrivals are the native messages on their way to the two above.
+	arrivals     *arrivals
+	stopArrivals context.CancelFunc
 }
 
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -848,6 +851,9 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	if m.shutdownDone == nil {
 		m.closed = true
+		if m.stopArrivals != nil {
+			m.stopArrivals()
+		}
 		m.shutdownDone = make(chan struct{})
 		go m.finishShutdown()
 	}

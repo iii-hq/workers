@@ -193,19 +193,37 @@ func receiveCloudWebhook(parent context.Context, manager *Manager, client *iii.C
 	}
 	// The signature is verified and the delivery stored: only now may a
 	// message act as an answer, once, however often Meta retries before this.
-	if manager.attention != nil {
-		go func(config CloudConfig) {
+	if manager.attention == nil {
+		return cloudHTTPText(200, "Accepted")
+	}
+	if !manager.arrivals.linked() {
+		// No control plane ever answered this worker: nobody waits for this.
+		go func() {
 			attentionCtx, cancel := attentionContext()
 			defer cancel()
-			manager.attention.onCloudDelivery(attentionCtx, config, raw)
-			// After attention: the first message may pick the chat items go to,
-			// and that chat is not reported.
-			if manager.inbound != nil {
-				manager.inbound.onCloudDelivery(attentionCtx, config, raw)
-			}
-		}(config.Cloud)
+			_ = manager.takeCloudDelivery(attentionCtx, config.Cloud, raw)
+		}()
+		return cloudHTTPText(200, "Accepted")
+	}
+	// Meta sends again, for days, what is not confirmed: the delivery is
+	// confirmed once the control plane took it (D-83).
+	if manager.takeCloudDelivery(ctx, config.Cloud, raw) != nil {
+		return cloudHTTPText(503, "The control plane is away; retry later")
 	}
 	return cloudHTTPText(200, "Accepted")
+}
+
+// takeCloudDelivery hands a verified delivery over: first the answers to items,
+// then what was written to the person. The first message may pick the chat items
+// go to, and that chat is not reported.
+func (m *Manager) takeCloudDelivery(ctx context.Context, config CloudConfig, raw []byte) error {
+	if err := m.attention.onCloudDelivery(ctx, config, raw); err != nil {
+		return err
+	}
+	if m.inbound == nil {
+		return nil
+	}
+	return m.inbound.onCloudDelivery(ctx, config, raw)
 }
 
 type cloudDeliveryBatch struct {

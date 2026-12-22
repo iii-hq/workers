@@ -267,8 +267,9 @@ export function asOf(at: number, now = Date.now()): string {
 
 // --- a row of Needs you -------------------------------------------------------------------------------
 
-/** The name of what asks: never its kind. */
-export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity_label'>, activity: ActivitySummary | null): string {
+/** The name of what asks: never its kind. What is about the machine or a channel, and no work, says which one. */
+export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity_label' | 'subject'>, activity: ActivitySummary | null): string {
+  if (!activity && (item.subject?.type === 'machine' || item.subject?.type === 'channel')) return item.subject.value
   if (!activity) return activityWord(item, null) ?? 'This work'
   if (isTerminalAgent(activity.kind)) return terminalAgentWord(activity)
   return rowTitle(activity, rowKindOf(activity, null)).name

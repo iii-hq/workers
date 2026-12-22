@@ -16,13 +16,15 @@ use std::sync::Arc;
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
     DeliverResponse, InboundManifest, LinkRequest, LinkResponse, PairRequest, PairSender,
-    ReplyInput, ReplySender, SendsAs, StatusResponse, WithdrawRequest, WithdrawResponse,
+    ReplyInput, ReplyResponse, ReplySender, SendsAs, StatusResponse, WithdrawRequest,
+    WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::catch_up;
 use crate::clients::{slack, state};
 use crate::deps::{Deps, STATE_SCOPE};
 use crate::types::InteractionPayload;
@@ -115,6 +117,7 @@ pub async fn status(deps: &Deps) -> StatusResponse {
         account,
         window: None,
         person: crate::inbound::person_name(deps).await,
+        read_since: catch_up::read_since(deps),
     }
 }
 
@@ -580,6 +583,7 @@ pub async fn announce(deps: &Deps, force: bool) -> Announced {
                 timeout,
             )
             .await;
+            catch_up::begin(deps).await;
             if changed {
                 let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
                 say(
@@ -648,6 +652,7 @@ pub async fn link_first_dm(deps: &Deps, user: &str, dm: &str) {
                 timeout,
             )
             .await;
+            catch_up::begin(deps).await;
             let machine = answer.machine_name.unwrap_or_else(|| "your machine".into());
             say(
                 deps,
@@ -673,12 +678,12 @@ pub async fn on_thread_reply(
     text: &str,
     ts: &str,
     thread_ts: Option<&str>,
-) -> bool {
+) -> Result<bool, Error> {
     let (Some(user), Some(team)) = (user, team) else {
-        return false;
+        return Ok(false);
     };
     let Some(thread) = thread_ts.filter(|thread| *thread != ts) else {
-        return false;
+        return Ok(false);
     };
     let timeout = deps.cfg().await.timeout_ms;
     let Some(item_ref) = state::get_string(
@@ -689,7 +694,7 @@ pub async fn on_thread_reply(
     )
     .await
     else {
-        return false;
+        return Ok(false);
     };
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
@@ -706,16 +711,22 @@ pub async fn on_thread_reply(
             label: Some(label_of(deps, user).await),
         },
     };
-    if let Answered::Say(text) = refusal(deps, &reply).await {
-        say(deps, channel, Some(thread), &text).await;
+    match channel::reply(&deps.iii, &reply).await {
+        // The answer is given when the control plane is back.
+        Err(error) if channel::unreachable(&error) => return Err(error),
+        answer => {
+            if let Answered::Say(text) = answered(answer) {
+                say(deps, channel, Some(thread), &text).await;
+            }
+        }
     }
-    true
+    Ok(true)
 }
 
-/// Calls `channels::reply`. `None` when the control plane applied the answer,
-/// else what to tell the person: it never names the item.
-async fn refusal(deps: &Deps, reply: &ChannelReply) -> Answered {
-    match channel::reply(&deps.iii, reply).await {
+/// What to tell the person about what `channels::reply` answered: it never
+/// names the item.
+fn answered(answer: Result<ReplyResponse, Error>) -> Answered {
+    match answer {
         Ok(answer) if answer.result == "applied" => Answered::Applied,
         Ok(answer) => refusal_of(answer.reason.as_deref()),
         Err(error) => {
@@ -766,7 +777,7 @@ pub async fn on_click(deps: &Deps, payload: &InteractionPayload, action_id: &str
     let Some(reply) = click_reply(payload, action_id, item_ref, label) else {
         return;
     };
-    if let Answered::Say(text) = refusal(deps, &reply).await {
+    if let Answered::Say(text) = answered(channel::reply(&deps.iii, &reply).await) {
         ephemeral(deps, payload, &text).await;
     }
 }

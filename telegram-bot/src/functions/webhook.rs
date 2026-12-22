@@ -115,7 +115,7 @@ async fn handle_message(
     // A reply to an item that needs the person belongs to the attention
     // channel, not to the harness; a `/start` or the first message also says
     // where the channel sends.
-    if crate::channel::on_message(deps, &message).await {
+    if crate::channel::on_message(deps, &message).await? {
         return Ok(());
     }
 
@@ -132,7 +132,7 @@ async fn handle_message(
 
     // Another chat writing to the bot is a message for the person, not work for
     // the agent.
-    if crate::inbound::route(deps, &message).await == crate::inbound::Verdict::Taken {
+    if crate::inbound::route(deps, &message).await? == crate::inbound::Verdict::Taken {
         return Ok(());
     }
 
@@ -172,6 +172,9 @@ async fn handle_message(
                 return Ok(());
             }
             Ok(false) => {}
+            Err(e) if iii_activity::channel::unreachable(&e) => {
+                return Err(crate::channel::not_taken(e));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, session_id = %sid, "harness::status failed; queueing message");
                 deps.runtime
@@ -193,8 +196,12 @@ async fn handle_message(
         &cfg,
         &model,
     )
-    .await?;
-    Ok(())
+    .await
+    // The update's id is the idempotency key: sent again, it is one turn.
+    .map_err(|e| match iii_activity::channel::unreachable(&e) {
+        true => crate::channel::not_taken(e),
+        false => e,
+    })
 }
 
 fn extract_user_content(message: &crate::types::TelegramMessage) -> String {
@@ -497,8 +504,7 @@ async fn handle_callback(
             data: Some(data),
             ..cb
         };
-        crate::channel::on_callback(deps, &cb).await;
-        return Ok(());
+        return crate::channel::on_callback(deps, &cb).await;
     }
 
     let decided = match data.split_at_checked(2) {

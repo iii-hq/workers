@@ -200,6 +200,16 @@ while the functions keep this worker's `telegram-bot::` prefix.
   `iii.started_from=telegram` and `iii.started_from.ref`, the first 16 bytes of
   the SHA-256 of `chat:{id}` as 32 hex characters.
 
+## What arrives while the machine is off
+
+Telegram keeps an update for a day, until the worker confirms it. With polling,
+the worker confirms an update only when somebody took it: the control plane or
+the harness. While neither answers, the update waits, with the later messages of
+its own chat, and is tried again every 1 to 5 seconds; other chats go on. What was
+already handled past it is remembered in the state (`poll:handled`), so nothing goes
+twice after a restart. When 100 updates wait, which is all Telegram gives at
+once, the oldest is given up. With no chat linked nothing waits for a control plane.
+
 ## Messages for the person
 
 A bot cannot read what other people send to the person, but it hears what they

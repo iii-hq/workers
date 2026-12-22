@@ -25,8 +25,9 @@ use iii_activity::channel::{
 use iii_sdk::{CallRequest, IIIClient, errors::Error};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::attention::{
     CHANNEL, ChannelAccount, EngineTransport, OutMail, Transport, delivery_item_ref, is_address,
@@ -37,7 +38,7 @@ use crate::configuration::ConfigCell;
 use crate::events::Event;
 
 /// The folder new mail is reported from.
-const INBOX: &str = "INBOX";
+pub(crate) const INBOX: &str = "INBOX";
 /// The `state` scope the conversations are kept in.
 const STATE_SCOPE: &str = "email";
 const STATE_TIMEOUT_MS: u64 = 5_000;
@@ -144,6 +145,8 @@ pub struct Inbound {
     mail: Arc<dyn Transport>,
     desk: Arc<dyn Desk>,
     threads: Arc<dyn Threads>,
+    /// The accounts whose inbox was all handed over ([`Self::inbox_read`]).
+    read: Mutex<HashSet<String>>,
 }
 
 /// Registers `email::inbound::reply` (only for the control plane) and returns
@@ -177,29 +180,43 @@ impl Inbound {
             mail,
             desk,
             threads,
+            read: Mutex::default(),
         }
     }
 
-    /// Called for every message a watched folder receives.
-    pub async fn on_mail(&self, event: &Event) {
+    /// Whether every mail of the account's inbox up to now was handed over.
+    pub fn inbox_read(&self, account: &str, read: bool) {
+        let mut accounts = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        if read {
+            accounts.insert(account.to_owned());
+        } else {
+            accounts.remove(account);
+        }
+    }
+
+    /// Called for every message a watched folder receives. `Err` when nobody
+    /// took the report: the mail is to be handed again.
+    pub async fn on_mail(&self, event: &Event) -> Result<(), Error> {
         let cfg = self.cell.read().await.clone();
         let Some(config) = cfg.accounts.get(&event.account) else {
-            return;
+            return Ok(());
         };
         let (Some(account), Some(imap)) = (mail_account(&event.account, config), &config.imap)
         else {
-            return;
+            return Ok(());
         };
         if is_sent_folder(imap, &event.folder) {
-            self.own_answer(&account, event).await;
+            self.own_answer(&account, imap, event).await
         } else if event.folder.eq_ignore_ascii_case(INBOX) {
-            self.mail_to_me(&account, event).await;
+            self.mail_to_me(&account, event).await
+        } else {
+            Ok(())
         }
     }
 
-    async fn mail_to_me(&self, account: &ChannelAccount, event: &Event) {
+    async fn mail_to_me(&self, account: &ChannelAccount, event: &Event) -> Result<(), Error> {
         let Some(from) = event.from.as_deref().map(|f| f.trim().to_ascii_lowercase()) else {
-            return;
+            return Ok(());
         };
         let envelope = &event.envelope;
         if !is_address(&from)
@@ -211,7 +228,7 @@ impl Inbound {
                 .iter()
                 .any(|id| delivery_item_ref(id, &account.domain).is_some())
         {
-            return;
+            return Ok(());
         }
         let message_id = message_id_of(event);
         let thread_ref = thread_ref_of(event, &message_id);
@@ -230,10 +247,11 @@ impl Inbound {
         );
         match self.desk.received(&message).await {
             Ok(answer) if answer.accepted => {}
-            Ok(_) => return,
+            Ok(_) => return Ok(()),
+            Err(error) if channel::report_again(&error) => return Err(error),
             Err(error) => {
-                tracing::warn!(error = %error, "messages::received failed; the mail is not reported");
-                return;
+                tracing::warn!(error = %error, "messages::received refused the mail; it is not reported");
+                return Ok(());
             }
         }
         let mut references = if envelope.references.is_empty() {
@@ -269,16 +287,28 @@ impl Inbound {
                 },
             )
             .await;
+        Ok(())
     }
 
-    async fn own_answer(&self, account: &ChannelAccount, event: &Event) {
+    async fn own_answer(
+        &self,
+        account: &ChannelAccount,
+        imap: &ImapConfig,
+        event: &Event,
+    ) -> Result<(), Error> {
         let message_id = message_id_of(event);
         let thread_ref = thread_ref_of(event, &message_id);
         let Some(mut thread) = self.threads.get(&thread_ref).await else {
-            return;
+            // What it answers may be in the inbox, still to be handed over.
+            let watched = |folder: &String| folder.eq_ignore_ascii_case(INBOX);
+            let read = self.read.lock().unwrap_or_else(|e| e.into_inner());
+            if imap.folders.iter().any(watched) && !read.contains(&account.name) {
+                return Err(Error::Handler("the inbox is still being read".into()));
+            }
+            return Ok(());
         };
         if thread.account != account.name || thread.own_ids.contains(&message_id) {
-            return;
+            return Ok(());
         }
         let name = event
             .envelope
@@ -299,15 +329,17 @@ impl Inbound {
         );
         match self.desk.received(&message).await {
             Ok(_) => {}
+            Err(error) if channel::report_again(&error) => return Err(error),
             Err(error) => {
-                tracing::warn!(error = %error, "messages::received failed; the answer is not reported");
-                return;
+                tracing::warn!(error = %error, "messages::received refused the answer; it is not reported");
+                return Ok(());
             }
         }
         thread.references.push(message_id.clone());
         thread.references = trim_references(thread.references);
         thread.last_message_id = message_id;
         self.threads.put(&thread_ref, &thread).await;
+        Ok(())
     }
 
     fn message(
@@ -570,6 +602,7 @@ mod tests {
             fake.clone(),
             fake.clone(),
         );
+        inbound.inbox_read("ada", true);
         (inbound, fake)
     }
 
@@ -597,7 +630,7 @@ mod tests {
 
     async fn reported(event: Event) -> Vec<InboundMessage> {
         let (inbound, fake) = setup(Fake::default());
-        inbound.on_mail(&event).await;
+        inbound.on_mail(&event).await.unwrap();
         fake.reported.lock().unwrap().clone()
     }
 
@@ -719,7 +752,7 @@ mod tests {
         mail.envelope.cc = vec!["dave@dave.test".into(), "ada@demo.test".into()];
         mail.envelope.references = vec!["root@x.test".into()];
         mail.in_reply_to = vec!["root@x.test".into()];
-        inbound.on_mail(&mail).await;
+        inbound.on_mail(&mail).await.unwrap();
 
         let answer = inbound
             .reply(InboundReplyRequest {
@@ -753,7 +786,7 @@ mod tests {
     #[tokio::test]
     async fn a_reply_without_in_reply_to_answers_the_latest_message() {
         let (inbound, fake) = setup(Fake::default());
-        inbound.on_mail(&event("INBOX")).await;
+        inbound.on_mail(&event("INBOX")).await.unwrap();
         inbound
             .reply(InboundReplyRequest {
                 thread_ref: "m1@bob.test".into(),
@@ -793,7 +826,7 @@ mod tests {
             fail_send: true,
             ..Fake::default()
         });
-        inbound.on_mail(&event("INBOX")).await;
+        inbound.on_mail(&event("INBOX")).await.unwrap();
         let down = inbound
             .reply(InboundReplyRequest {
                 thread_ref: "m1@bob.test".into(),
@@ -821,10 +854,11 @@ mod tests {
     #[tokio::test]
     async fn a_sent_mail_in_a_reported_thread_is_reported_as_the_persons_own() {
         let (inbound, fake) = setup(Fake::default());
-        inbound.on_mail(&event("INBOX")).await;
+        inbound.on_mail(&event("INBOX")).await.unwrap();
         inbound
             .on_mail(&sent_mail(&["m1@bob.test"], "ada-1@demo.test"))
-            .await;
+            .await
+            .unwrap();
         let reported = fake.reported.lock().unwrap().clone();
         assert_eq!(reported.len(), 2);
         let own = &reported[1];
@@ -842,14 +876,15 @@ mod tests {
         let (inbound, fake) = setup(Fake::default());
         inbound
             .on_mail(&sent_mail(&["other@x.test"], "ada-2@demo.test"))
-            .await;
+            .await
+            .unwrap();
         assert!(fake.reported.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn the_workers_own_reply_in_the_sent_folder_is_not_reported_twice() {
         let (inbound, fake) = setup(Fake::default());
-        inbound.on_mail(&event("INBOX")).await;
+        inbound.on_mail(&event("INBOX")).await.unwrap();
         let InboundReplyResponse::Sent { message_ref, .. } = inbound
             .reply(InboundReplyRequest {
                 thread_ref: "m1@bob.test".into(),
@@ -862,7 +897,8 @@ mod tests {
         };
         inbound
             .on_mail(&sent_mail(&["m1@bob.test"], &message_ref))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(fake.reported.lock().unwrap().len(), 1, "only Bob's mail");
     }
 

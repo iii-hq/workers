@@ -44,12 +44,18 @@ struct Bus {
     kv: HashMap<String, Value>,
     calls: Vec<Call>,
     pair_ok: bool,
+    /// Functions (or whole workers, `harness::`) that are not up yet.
+    missing: Vec<&'static str>,
+    /// The code `messages::received` refuses with.
+    refuse_received: Option<&'static str>,
 }
 
 struct Rig {
     deps: Arc<Deps>,
     telegram: StandIn,
     bus: Arc<Mutex<Bus>>,
+    /// The updates Telegram holds until `getUpdates` confirms them.
+    waiting: Arc<Mutex<Vec<Value>>>,
     _engine: fake_engine::FakeEngine,
 }
 
@@ -75,7 +81,19 @@ impl Rig {
 }
 
 async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
-    let telegram = standin::start(|r| match r.method() {
+    let sent: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let waiting = sent.clone();
+    let telegram = standin::start(move |r| match r.method() {
+        // Like Telegram: what the offset passed is gone, the rest comes again.
+        "getUpdates" => {
+            let offset = r.body["offset"].as_i64().unwrap_or(0);
+            let mut waiting = waiting.lock().unwrap();
+            waiting.retain(|u| u["update_id"].as_i64().unwrap() >= offset);
+            if waiting.is_empty() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            json!({ "ok": true, "result": waiting.clone() })
+        }
         "sendMessage" => json!({ "ok": true, "result": { "message_id": 500 } }),
         "getMe" => json!({ "ok": true, "result": { "username": "iii_bot" } }),
         "getChat" if r.body["chat_id"] == 123 => {
@@ -110,6 +128,9 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
         });
         let key = |data: &Value| data["key"].as_str().unwrap_or_default().to_string();
         let result = match function_id.as_str() {
+            missing if bus.missing.iter().any(|name| missing.starts_with(name)) => {
+                Err(missing.to_string())
+            }
             "state::get" => Ok(bus.kv.get(&key(&data)).cloned().unwrap_or(Value::Null)),
             "state::set" => {
                 bus.kv.insert(key(&data), data["value"].clone());
@@ -132,9 +153,10 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
-            "control-plane::messages::received" => {
-                Ok(json!({ "accepted": true, "thread_id": "th_1" }))
-            }
+            "control-plane::messages::received" => match bus.refuse_received {
+                Some(code) => Err(code.to_string()),
+                None => Ok(json!({ "accepted": true, "thread_id": "th_1" })),
+            },
             // The gate holds the call since 1800.
             "approval::resolve" => {
                 Ok(json!({ "resolved": data["pending_at"].as_i64().is_none_or(|at| at == 1_800) }))
@@ -148,6 +170,9 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
         });
         match result {
             Ok(value) => reply["result"] = value,
+            Err(code) if code == "invalid_request" => {
+                reply["error"] = json!({ "code": code, "message": "refused" })
+            }
             Err(function) => {
                 reply["error"] = json!({ "code": "function_not_found", "message": function })
             }
@@ -171,6 +196,7 @@ async fn rig(pair_ok: bool, updates: UpdatesAdapter) -> Rig {
         deps,
         telegram,
         bus,
+        waiting: sent,
         _engine: engine,
     }
 }
@@ -974,4 +1000,158 @@ fn a_configuration_naming_another_host_is_refused_and_ids_may_be_numbers() {
             .validate()
             .is_ok()
     );
+}
+
+// --- what arrives before the machine is up (D-83) ---------------------------
+
+fn sent(update_id: i64, chat: i64, text: &str) -> Value {
+    json!({ "update_id": update_id, "message": {
+        "message_id": update_id + 1000, "date": 1_700_000_000,
+        "chat": { "id": chat, "type": "private" },
+        "from": { "id": chat, "username": "bob", "first_name": "Bob" }, "text": text } })
+}
+
+/// Waits for `check`, at most 15 s.
+async fn until(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..300 {
+        if check() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what} did not happen in time");
+}
+
+impl Rig {
+    fn missing(&self, functions: &[&'static str]) {
+        self.bus.lock().unwrap().missing = functions.to_vec();
+    }
+
+    fn texts_of(&self, function_id: &str, key: &str) -> Vec<String> {
+        self.calls_of(function_id)
+            .iter()
+            .map(|c| c.data[key].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    async fn poll(&self) {
+        telegram_bot::ingress::start(&self.deps).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_confirmed_to_telegram_only_after_somebody_took_it() {
+    let rig = linked_rig(&[]).await;
+    rig.missing(&["control-plane::", "harness::"]);
+    *rig.waiting.lock().unwrap() = vec![
+        sent(10, 300, "is acme down?"),
+        sent(11, PAIRED, "fix the build"),
+    ];
+    rig.poll().await;
+    until("three tries", || {
+        rig.calls_of("control-plane::messages::received").len() >= 3
+    })
+    .await;
+    assert_eq!(
+        rig.waiting.lock().unwrap().len(),
+        2,
+        "nobody took them: Telegram must keep both"
+    );
+
+    // The machine finishes starting: both are delivered, and confirmed.
+    rig.bus.lock().unwrap().calls.clear();
+    rig.missing(&[]);
+    until("the confirmation", || {
+        rig.waiting.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        rig.texts_of("control-plane::messages::received", "text"),
+        ["is acme down?"]
+    );
+    assert_eq!(rig.calls_of("harness::send").len(), 1);
+    telegram_bot::ingress::shutdown(&rig.deps).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_holds_only_its_own_chat_and_nothing_goes_twice() {
+    let rig = linked_rig(&[]).await;
+    rig.missing(&["control-plane::"]);
+    *rig.waiting.lock().unwrap() = vec![
+        sent(20, 300, "first"),
+        sent(21, 300, "second"),
+        sent(22, PAIRED, "fix the build"),
+    ];
+    rig.poll().await;
+    until("the agent's turn", || {
+        !rig.calls_of("harness::send").is_empty()
+    })
+    .await;
+    // A restart in between: Telegram sends the three again.
+    telegram_bot::ingress::shutdown(&rig.deps).await;
+    rig.deps
+        .runtime
+        .poll_offset
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    rig.poll().await;
+    let before = rig.calls_of("control-plane::messages::received").len();
+    until("another try", || {
+        rig.calls_of("control-plane::messages::received").len() > before
+    })
+    .await;
+    assert!(
+        rig.texts_of("control-plane::messages::received", "text")
+            .iter()
+            .all(|text| text == "first"),
+        "the second waits for the first"
+    );
+    rig.bus
+        .lock()
+        .unwrap()
+        .calls
+        .retain(|c| c.function_id == "harness::send");
+    rig.missing(&[]);
+    until("the confirmation", || {
+        rig.waiting.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        rig.texts_of("control-plane::messages::received", "text"),
+        ["first", "second"]
+    );
+    assert_eq!(rig.calls_of("harness::send").len(), 1);
+    telegram_bot::ingress::shutdown(&rig.deps).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_who_writes_while_the_state_is_down_neither_links_nor_reaches_the_agent() {
+    let rig = linked_rig(&[]).await;
+    rig.missing(&["state::"]);
+    *rig.waiting.lock().unwrap() = vec![sent(30, 300, "hello")];
+    rig.poll().await;
+    until("two tries", || rig.calls_of("state::get").len() >= 2).await;
+    assert_eq!(rig.waiting.lock().unwrap().len(), 1);
+    rig.missing(&[]);
+    until("the confirmation", || {
+        rig.waiting.lock().unwrap().is_empty()
+    })
+    .await;
+    assert!(rig.calls_of("harness::send").is_empty());
+    assert!(rig.calls_of("control-plane::channels::pair").is_empty());
+    assert_eq!(rig.calls_of("control-plane::messages::received").len(), 1);
+    telegram_bot::ingress::shutdown(&rig.deps).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_the_control_plane_cannot_read_holds_nothing() {
+    let rig = linked_rig(&[]).await;
+    rig.bus.lock().unwrap().refuse_received = Some("invalid_request");
+    *rig.waiting.lock().unwrap() = vec![sent(40, 300, "hello")];
+    rig.poll().await;
+    until("the confirmation", || {
+        rig.waiting.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(rig.calls_of("control-plane::messages::received").len(), 1);
+    telegram_bot::ingress::shutdown(&rig.deps).await;
 }

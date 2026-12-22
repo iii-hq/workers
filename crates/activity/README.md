@@ -73,6 +73,13 @@ kind, severity, the kind's label, the function id of an approval, a question's t
 the platform's authenticated entry, and `channel::reply` with what the person answered and who they are, as the
 platform proved it.
 
+What arrives while the machine, or only its control plane, is off is not lost: a worker confirms a message to its
+platform (or moves its own mark) only when somebody took it. `channel::unreachable(&error)` says that a call never
+reached the control plane, and `channel::report_again(&error)` that a report is to be made again (a control plane that
+has just started answers `forbidden` for a few seconds). Reporting the same `message_ref` twice is safe. The worker's
+`status` says in `read_since` (Unix ms) since when nothing is missing; without it, or when it is later than the moment
+the machine went off, the control plane tells the person "Off from … to …" and names the channel.
+
 ## Admission
 
 `admission::request(iii, AdmissionRequest)` asks `control-plane::resources::request` (1000 ms default)

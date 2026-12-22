@@ -13,10 +13,10 @@ use iii_activity::channel::{
 };
 use iii_sdk::errors::Error;
 
-use crate::channel::{CHANNEL, destination_key, identity_proven, label_of};
-use crate::clients::{state, telegram};
+use crate::channel::{CHANNEL, destination, identity_proven, label_of, not_taken};
+use crate::clients::telegram;
 use crate::config::WorkerConfig;
-use crate::deps::{Deps, STATE_SCOPE};
+use crate::deps::Deps;
 use crate::types::TelegramMessage;
 
 /// What the webhook does with a message after this module looked at it.
@@ -52,7 +52,7 @@ fn cut_text(text: &str) -> String {
     text[..end].to_string()
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -86,23 +86,22 @@ fn attachments(message: &TelegramMessage) -> Vec<InboundAttachment> {
 }
 
 /// Reports a message from a chat that is not the linked one. Called with a
-/// message that is not a command, nor an answer to an item, nor empty.
-pub async fn route(deps: &Deps, message: &TelegramMessage) -> Verdict {
+/// message that is not a command, nor an answer to an item, nor empty. `Err`
+/// when nobody took the report: the update is to be handled again.
+pub async fn route(deps: &Deps, message: &TelegramMessage) -> Result<Verdict, Error> {
     let cfg = deps.cfg().await;
     // Who wrote only counts when the update proves it, and with no chat linked
     // there is no person to report to: the bot answers everybody, as before.
     if !identity_proven(&cfg) {
-        return Verdict::Bridge;
+        return Ok(Verdict::Bridge);
     }
-    let Some(linked) =
-        state::get_string(&deps.iii, STATE_SCOPE, destination_key(), cfg.timeout_ms).await
-    else {
-        return Verdict::Bridge;
+    let Some(linked) = destination(deps).await? else {
+        return Ok(Verdict::Bridge);
     };
     let chat_id = message.chat.id;
     let user_id = message.from.as_ref().map(|from| from.id);
     if linked == chat_id.to_string() || may_bridge(&cfg, chat_id, user_id) {
-        return Verdict::Bridge;
+        return Ok(Verdict::Bridge);
     }
     let private = message.chat.kind.as_deref() == Some("private");
     let from = message.from.as_ref();
@@ -143,9 +142,12 @@ pub async fn route(deps: &Deps, message: &TelegramMessage) -> Verdict {
         earlier: Vec::new(),
     };
     if let Err(error) = channel::received(&deps.iii, &report).await {
-        tracing::warn!(%error, "messages::received failed");
+        if channel::report_again(&error) {
+            return Err(not_taken(error));
+        }
+        tracing::warn!(%error, "messages::received refused a message");
     }
-    Verdict::Taken
+    Ok(Verdict::Taken)
 }
 
 fn refused(reason: InboundRefusalReason) -> Result<InboundReplyResponse, Error> {

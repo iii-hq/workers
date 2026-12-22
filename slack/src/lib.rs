@@ -1,3 +1,4 @@
+pub mod catch_up;
 pub mod channel;
 pub mod clients;
 pub mod config;

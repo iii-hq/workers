@@ -442,6 +442,7 @@ pub async fn maintenance(ctx: &Arc<Ctx>, hourly: bool) {
         ctx.request_resync(&namespace, &provider);
     }
     crate::messages::maintain(ctx).await;
+    crate::channels::off::look(ctx).await;
     if hourly {
         let policy = crate::config::current(&ctx.policy).retention;
         match ctx

@@ -326,7 +326,7 @@ pub struct ChannelWindow {
 }
 
 /// What `<c>::attention::status` answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StatusResponse {
     /// The worker can deliver now (configured and connected).
     pub ready: bool,
@@ -338,6 +338,12 @@ pub struct StatusResponse {
     /// The person's name as this channel shows them to others ("Ada").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
+    /// Since when nothing is missing (Unix ms): whatever arrived after it was
+    /// or will be reported, also what came while the worker was off. The
+    /// control plane names the channel in "Off from … to …" when this is not
+    /// known, or is later than when the machine went off (D-83).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_since: Option<i64>,
 }
 
 /// The input of `<c>::origin::link`: the `started_from_ref` the worker wrote.
@@ -668,12 +674,36 @@ pub async fn reply(iii: &IIIClient, request: &ChannelReply) -> Result<ReplyRespo
     call(iii, REPLY_FN, request).await
 }
 
-/// Calls `control-plane::messages::received`.
+/// Calls `control-plane::messages::received`. A message is delivered when this
+/// answers; after an error, [`report_again`] says whether to report it again.
 pub async fn received(
     iii: &IIIClient,
     message: &InboundMessage,
 ) -> Result<ReceivedResponse, Error> {
     call(iii, RECEIVED_FN, message).await
+}
+
+/// Whether nobody answered a call: its worker is not up (yet), or went away
+/// before it answered. The same call may work in a moment.
+pub fn unreachable(error: &Error) -> bool {
+    match error {
+        Error::NotConnected | Error::Timeout | Error::WebSocket(_) => true,
+        Error::Remote { code, .. } => matches!(
+            code.to_ascii_lowercase().as_str(),
+            "function_not_found" | "invocation_stopped" | "timeout"
+        ),
+        _ => false,
+    }
+}
+
+/// Whether a message `received` failed for is still to be delivered: the
+/// worker keeps it and reports it again. Anything but a message the control
+/// plane cannot read, `forbidden` included: that is what it answers in its
+/// first seconds, before it finds the channel (D-83). Reporting twice is safe,
+/// a `message_ref` enters its thread once.
+pub fn report_again(error: &Error) -> bool {
+    !matches!(error, Error::Remote { code, .. } if code == "invalid_request")
+        && !matches!(error, Error::Serde(_))
 }
 
 #[cfg(test)]
@@ -820,6 +850,26 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "thread_ref": "c:1", "text": "yes" }))
                 .unwrap();
         assert_eq!(request.in_reply_to, None);
+    }
+
+    #[test]
+    fn a_message_nobody_took_is_reported_again_and_one_that_cannot_be_read_is_not() {
+        let remote = |code: &str| Error::Remote {
+            code: code.into(),
+            message: String::new(),
+            stacktrace: None,
+        };
+        for error in [
+            Error::Timeout,
+            Error::NotConnected,
+            remote("function_not_found"),
+        ] {
+            assert!(unreachable(&error) && report_again(&error), "{error}");
+        }
+        // The control plane answered: it is up, and does not know the channel yet.
+        assert!(!unreachable(&remote("forbidden")) && report_again(&remote("forbidden")));
+        assert!(report_again(&remote("database_error")));
+        assert!(!report_again(&remote("invalid_request")));
     }
 
     #[test]

@@ -21,11 +21,16 @@ type fakeDesk struct {
 	mu       sync.Mutex
 	messages []inboundMessage
 	accepted bool
+	// err is what a control plane that is away, or has just started, answers.
+	err error
 }
 
 func (d *fakeDesk) Received(_ context.Context, message inboundMessage) (inboundReceived, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.err != nil {
+		return inboundReceived{}, d.err
+	}
 	d.messages = append(d.messages, message)
 	return inboundReceived{Accepted: d.accepted, ThreadID: "t1"}, nil
 }
@@ -121,7 +126,7 @@ func liveMessage(t *testing.T, chat, sender string, fromMe bool, text string, ci
 func (f *inboundFixture) native_(t *testing.T, e *events.Message) {
 	t.Helper()
 	view := nativeMessageView(e, "live")
-	f.service.onNative(context.Background(), nativeInboundOf("main", e, view, inboundJID(t, inboundOwnJID), types.EmptyJID))
+	_ = f.service.onNative(context.Background(), nativeInboundOf("main", e, view, inboundJID(t, inboundOwnJID), types.EmptyJID))
 }
 
 func TestNativeDirectMessageFromSomeoneElseIsADm(t *testing.T) {
@@ -187,17 +192,21 @@ func TestNativeMessageMentioningTheLinkedAccountByItsLID(t *testing.T) {
 
 func TestNativeOwnMessageIsTheirsOnlyInAReportedThread(t *testing.T) {
 	f := newInboundFixture()
+	// The worker does not know the thread yet: the control plane says it has none.
+	f.desk.accepted = false
 	f.native_(t, liveMessage(t, inboundBobJID, inboundOwnJID, true, "unprompted", nil))
-	if got := f.desk.reported(); len(got) != 0 {
-		t.Fatalf("an own message outside a reported thread was reported: %+v", got)
+	f.native_(t, liveMessage(t, inboundBobJID, inboundOwnJID, true, "again", nil))
+	if got := f.desk.reported(); len(got) != 1 {
+		t.Fatalf("the control plane was asked %d times about a thread it does not have", len(got))
 	}
+	f.desk.accepted = true
 	f.native_(t, liveMessage(t, inboundBobJID, inboundBobJID, false, "Lunch?", nil))
 	f.native_(t, liveMessage(t, inboundBobJID, inboundOwnJID, true, "Noon works", nil))
 	got := f.desk.reported()
-	if len(got) != 2 {
+	if len(got) != 3 {
 		t.Fatalf("reported %d messages", len(got))
 	}
-	own := got[1]
+	own := got[2]
 	if !own.From.Me || own.Why != "" || own.Text != "Noon works" || own.ThreadRef != "main:"+inboundBobJID {
 		t.Fatalf("unexpected own message: %+v", own)
 	}

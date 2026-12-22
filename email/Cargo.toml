@@ -54,6 +54,7 @@ mail-parser = "0.9"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 cucumber = "0.21"
+tokio-tungstenite = "0.28"
 uuid = { version = "1", features = ["v4"] }
 
 [[test]]

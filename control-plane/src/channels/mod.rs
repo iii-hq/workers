@@ -6,6 +6,7 @@
 //! is found on demand through `engine::functions::list`, as providers are.
 
 pub mod item;
+pub mod off;
 pub mod refs;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -336,35 +337,29 @@ enum Status {
 }
 
 async fn status_of(ctx: &Ctx, found: &Found) -> Status {
-    let Some(function) = &found.manifest.status else {
+    if found.manifest.status.is_none() {
         return Status::Unknown(None, None);
-    };
-    let answer = call_channel_within(ctx, found, function, &StatusRequest {}, 1_000)
-        .await
-        .and_then(|v| {
-            serde_json::from_value::<StatusResponse>(v).map_err(|e| Error::Remote {
-                code: "invalid_response".into(),
-                message: e.to_string(),
-                stacktrace: None,
-            })
-        });
-    match answer {
+    }
+    match status_answer(ctx, found, 1_000).await {
         Ok(status) if status.ready => Status::Ready(status.account, status.window),
         Ok(_) => Status::NotReady,
         Err(_) => Status::Failed,
     }
 }
 
+/// What the channel's `status` function answers.
+async fn status_answer(ctx: &Ctx, found: &Found, timeout_ms: u64) -> Result<StatusResponse, Error> {
+    let Some(function) = &found.manifest.status else {
+        return Err(remote("not_found", "The channel has no status function."));
+    };
+    let answer = call_channel_within(ctx, found, function, &StatusRequest {}, timeout_ms).await?;
+    serde_json::from_value(answer).map_err(|e| remote("invalid_response", e.to_string()))
+}
+
 /// The person's name as the channel shows them to others, when its `status`
 /// function says.
 pub(crate) async fn person_name(ctx: &Ctx, found: &Found) -> Option<String> {
-    let function = found.manifest.status.as_ref()?;
-    let answer = call_channel_within(ctx, found, function, &StatusRequest {}, 5_000)
-        .await
-        .ok()?;
-    let name = serde_json::from_value::<StatusResponse>(answer)
-        .ok()?
-        .person?;
+    let name = status_answer(ctx, found, 5_000).await.ok()?.person?;
     Some(name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
@@ -499,7 +494,8 @@ pub(crate) async fn the_channel(ctx: &Ctx, name: &str) -> Result<Found, Error> {
     Ok(found)
 }
 
-/// The channel's worker says where it sends; the newest one wins.
+/// The channel's worker says where it sends; the newest one wins. A worker says
+/// it again at each start, and that is still since when it sends there.
 async fn pair(ctx: &Ctx, request: PairRequest) -> Result<PairResponse, Error> {
     the_channel(ctx, &request.channel).await?;
     let sender = request.sender.id.trim();
@@ -513,7 +509,8 @@ async fn pair(ctx: &Ctx, request: PairRequest) -> Result<PairResponse, Error> {
         .with_conn(|c| {
             c.execute(
                 "INSERT INTO channel_bindings (channel, sender_id, label, paired_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (channel) DO UPDATE SET sender_id = ?2, label = ?3, paired_at = ?4",
+                 ON CONFLICT (channel) DO UPDATE SET label = ?3, sender_id = ?2,
+                    paired_at = CASE WHEN sender_id = ?2 THEN paired_at ELSE ?4 END",
                 params![request.channel, sender, request.sender.label, now_ms()],
             )
             .map(|_| ())

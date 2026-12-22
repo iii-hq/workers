@@ -270,14 +270,16 @@ async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_doc
             "deny",
             pass("example.org"),
         ))
-        .await;
+        .await
+        .unwrap();
     attention
         .on_mail(&mail(
             &["r_abc123.iii@mail.example.com"],
             "approve",
             Authentication::default(),
         ))
-        .await;
+        .await
+        .unwrap();
 
     let mut seen = seen.lock().unwrap().clone();
     for (_, input) in seen.iter_mut() {

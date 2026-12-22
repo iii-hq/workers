@@ -167,8 +167,8 @@ type inboundService struct {
 	now       func() time.Time
 
 	mu sync.Mutex
-	// threads are the thread_refs already reported: the person's own message in
-	// one of them is theirs, and a message from nowhere is not.
+	// threads says, of each thread_ref the control plane was told about, whether
+	// it has it: the person's own message there is their answer.
 	threads attentionLedger[bool]
 	// lastWrote is when each Cloud contact last wrote, for the 24-hour window.
 	lastWrote attentionLedger[time.Time]
@@ -176,7 +176,7 @@ type inboundService struct {
 
 func newInboundService(client *iii.Client, manager *Manager, attention *attentionService) *inboundService {
 	service := &inboundService{
-		desk:   engineLink{client},
+		desk:   engineLink{client, manager.arrivals.begin},
 		config: manager.ConfigContext,
 		isItemsChat: func(chat string) bool {
 			return attention != nil && attention.isDestination(chat)
@@ -230,15 +230,17 @@ func inboundClip(text string) string {
 	return text[:end]
 }
 
-func (s *inboundService) reported(threadRef string) bool {
+// reported says whether the control plane has this thread, and whether that is
+// known: a worker that just started has to ask.
+func (s *inboundService) reported(threadRef string) (has, known bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, known := s.threads.get(threadRef)
-	return known
+	return s.threads.get(threadRef)
 }
 
-// send reports a message and remembers its thread when the control plane took it.
-func (s *inboundService) send(ctx context.Context, message inboundMessage) {
+// send reports a message and remembers what the control plane said of its
+// thread. An error means that nobody took the report: it is to be made again.
+func (s *inboundService) send(ctx context.Context, message inboundMessage) error {
 	response, err := s.desk.Received(ctx, message)
 	if err != nil {
 		// The code says why (function_not_found, FORBIDDEN, ...) without the
@@ -249,13 +251,15 @@ func (s *inboundService) send(ctx context.Context, message inboundMessage) {
 			reason = remote.Code
 		}
 		log.Printf("WhatsApp inbound report failed: %s", reason)
-		return
+		if reportAgain(err) {
+			return err
+		}
+		return nil
 	}
-	if response.Accepted {
-		s.mu.Lock()
-		s.threads.put(message.ThreadRef, true)
-		s.mu.Unlock()
-	}
+	s.mu.Lock()
+	s.threads.put(message.ThreadRef, response.Accepted)
+	s.mu.Unlock()
+	return nil
 }
 
 // nativeAttachments names what a media message carries, by name only.
@@ -290,16 +294,16 @@ func nativeReportable(in nativeInbound) bool {
 }
 
 // onNative handles one message a native session received.
-func (s *inboundService) onNative(ctx context.Context, in nativeInbound) {
+func (s *inboundService) onNative(ctx context.Context, in nativeInbound) error {
 	if !nativeReportable(in) {
-		return
+		return nil
 	}
 	chat := in.Chat.ToNonAD()
 	if s.isItemsChat(chat.String()) {
-		return
+		return nil
 	}
 	threadRef := in.Session + ":" + chat.String()
-	known := s.reported(threadRef)
+	has, known := s.reported(threadRef)
 	label := in.PushName
 	if label == "" {
 		label = attentionLabel(in.Sender.ToNonAD().String())
@@ -318,9 +322,9 @@ func (s *inboundService) onNative(ctx context.Context, in nativeInbound) {
 	switch {
 	case in.FromMe:
 		// The person answering from their phone: it matters only where a
-		// message was already reported.
-		if !known {
-			return
+		// message was already reported, which the control plane knows.
+		if known && !has {
+			return nil
 		}
 		message.From.Me = true
 	case !in.IsGroup:
@@ -330,16 +334,16 @@ func (s *inboundService) onNative(ctx context.Context, in nativeInbound) {
 	case in.QuotedMe:
 		message.Why = "reply"
 	default:
-		return
+		return nil
 	}
 	message.Where = &inboundWhere{Kind: "dm"}
 	if in.IsGroup {
 		message.Where = &inboundWhere{Kind: "group", Label: attentionLine(s.groupName(ctx, in.Session, chat), 120)}
 	}
-	if !known && !in.FromMe {
+	if !has && !in.FromMe {
 		message.Earlier = s.earlier(ctx, in.Session, chat, in.MessageID)
 	}
-	s.send(ctx, message)
+	return s.send(ctx, message)
 }
 
 // cloudInbound is one message the number received.
@@ -463,13 +467,16 @@ func parseCloudInbound(config CloudConfig, raw []byte) []cloudInbound {
 
 // onCloudDelivery handles the messages of a webhook delivery whose HMAC and
 // business account were already checked.
-func (s *inboundService) onCloudDelivery(ctx context.Context, config CloudConfig, raw []byte) {
+func (s *inboundService) onCloudDelivery(ctx context.Context, config CloudConfig, raw []byte) error {
 	for _, in := range parseCloudInbound(config, raw) {
-		s.onCloud(ctx, in)
+		if err := s.onCloud(ctx, in); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func (s *inboundService) onCloud(ctx context.Context, in cloudInbound) {
+func (s *inboundService) onCloud(ctx context.Context, in cloudInbound) error {
 	wrote := in.At
 	if wrote.IsZero() {
 		wrote = s.now()
@@ -480,13 +487,13 @@ func (s *inboundService) onCloud(ctx context.Context, in cloudInbound) {
 	// The chat that receives items is where the person answers them, and a
 	// message quoting one is that answer.
 	if s.isItemsChat(in.Sender) || (in.QuotedID != "" && s.isDelivery(in.QuotedID)) {
-		return
+		return nil
 	}
 	label := in.Name
 	if label == "" {
 		label = attentionLabel(in.Sender)
 	}
-	s.send(ctx, inboundMessage{
+	return s.send(ctx, inboundMessage{
 		Contract:    inboundContract,
 		Channel:     inboundChannel,
 		Account:     "cloud",

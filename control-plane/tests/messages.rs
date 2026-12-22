@@ -155,8 +155,8 @@ async fn world() -> Option<World> {
             Ok::<_, Error>(StatusResponse {
                 ready: true,
                 account: Some("Acme".into()),
-                window: None,
                 person,
+                ..StatusResponse::default()
             })
         }
     });

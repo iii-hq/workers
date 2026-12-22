@@ -66,7 +66,7 @@ func TestControlCallsReachTheWorkersNamespace(t *testing.T) {
 	}
 	defer client.Close()
 
-	link := engineLink{client}
+	link := engineLink{client: client}
 	if _, err := link.Received(ctx, inboundMessage{}); err != nil {
 		t.Fatalf("messages::received: %v", err)
 	}

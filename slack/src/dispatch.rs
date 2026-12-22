@@ -1,6 +1,9 @@
 //! Route inbound Slack events and interactions: gate harness turns on explicit
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
+use iii_sdk::errors::Error;
+
+use crate::catch_up;
 use crate::clients::{approval, slack};
 use crate::deps::Deps;
 use crate::inbound::{self, Event, Verdict};
@@ -42,12 +45,8 @@ pub async fn process_event(deps: &Deps, cb: EventCallback) {
     }
     let team = cb.team_id.clone();
     match cb.event {
-        SlackEvent::AppMention(m) => {
-            handle_mention(deps, team.as_deref(), m).await;
-        }
-        SlackEvent::Message(m) => {
-            handle_message(deps, team.as_deref(), m).await;
-        }
+        SlackEvent::AppMention(m) => live(deps, team.as_deref(), Event::Mention, m).await,
+        SlackEvent::Message(m) => live(deps, team.as_deref(), Event::Message, m).await,
         SlackEvent::AssistantThreadStarted { assistant_thread } => {
             tracing::info!(
                 channel = %assistant_thread.channel_id,
@@ -58,6 +57,77 @@ pub async fn process_event(deps: &Deps, cb: EventCallback) {
     }
 }
 
+/// A message Slack just sent. When nobody took it, the history gives it again.
+async fn live(deps: &Deps, team: Option<&str>, event: Event, m: MessageEvent) {
+    let ts = m.ts.clone().unwrap_or_default();
+    match take(deps, team, event, m, false).await {
+        Ok(()) => catch_up::handled(deps, &ts).await,
+        Err(error) => {
+            tracing::warn!(%error, "nobody took this message; it will be read from the history");
+            catch_up::missed(deps, &ts).await;
+        }
+    }
+}
+
+/// Handles a message once, whichever brings it first: its event or the history
+/// (`replayed`). `Err` when nobody took it: it is to be handled again.
+pub(crate) async fn take(
+    deps: &Deps,
+    team: Option<&str>,
+    event: Event,
+    m: MessageEvent,
+    replayed: bool,
+) -> Result<(), Error> {
+    let key = format!(
+        "{event:?}:{}:{}",
+        m.channel.as_deref().unwrap_or_default(),
+        m.ts.as_deref().unwrap_or_default()
+    );
+    if !record_seen(&deps.runtime.seen_events, &key, std::time::Instant::now()) {
+        return Ok(());
+    }
+    let taken = match event {
+        Event::Mention => handle_mention(deps, team, m, replayed).await,
+        Event::Message => handle_message(deps, team, m, replayed).await,
+    };
+    if taken.is_err() {
+        deps.runtime.seen_events.remove(&key);
+    }
+    taken
+}
+
+/// Runs the agent's turn. `Err` only when the harness is not there: the
+/// message's id is the idempotency key, so it is one turn however often it is
+/// sent. The agent does not start on what the history gives a day late.
+async fn address(
+    deps: &Deps,
+    team: Option<&str>,
+    channel: &str,
+    thread_ts: &str,
+    m: &MessageEvent,
+    replayed: bool,
+) -> Result<(), Error> {
+    let ts = m.ts.as_deref().unwrap_or_default();
+    if replayed && catch_up::is_stale(ts) {
+        tracing::info!(
+            channel,
+            "a message for the agent is more than a day old; skipped"
+        );
+        catch_up::skipped(deps);
+        return Ok(());
+    }
+    let text = m.text.as_deref().unwrap_or_default();
+    let user = m.user.as_deref();
+    match turn::handle_addressed(deps, team, channel, thread_ts, user, text, ts).await {
+        Err(error) if iii_activity::channel::unreachable(&error) => Err(error),
+        Err(error) => {
+            tracing::warn!(%error, channel, "handle_addressed failed");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
 async fn is_self(deps: &Deps, user: Option<&str>) -> bool {
     match (user, deps.bot_user_id().await) {
         (Some(u), Some(bot)) => u == bot,
@@ -65,50 +135,47 @@ async fn is_self(deps: &Deps, user: Option<&str>) -> bool {
     }
 }
 
-async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
+async fn handle_mention(
+    deps: &Deps,
+    team: Option<&str>,
+    m: MessageEvent,
+    replayed: bool,
+) -> Result<(), Error> {
     if m.bot_id.is_some() || is_self(deps, m.user.as_deref()).await {
-        return;
+        return Ok(());
     }
-    if inbound::route(deps, team, &m, Event::Mention).await == Verdict::Taken {
-        return;
+    if inbound::route(deps, team, &m, Event::Mention).await? == Verdict::Taken {
+        return Ok(());
     }
     let (Some(channel), Some(ts)) = (m.channel.clone(), m.ts.clone()) else {
-        return;
+        return Ok(());
     };
-    let thread_ts = m.thread_ts.clone().unwrap_or(ts.clone());
-    let text = m.text.clone().unwrap_or_default();
-    if let Err(e) = turn::handle_addressed(
-        deps,
-        team,
-        &channel,
-        &thread_ts,
-        m.user.as_deref(),
-        &text,
-        &ts,
-    )
-    .await
-    {
-        tracing::warn!(error = %e, "handle_addressed (mention) failed");
-    }
+    let thread_ts = m.thread_ts.clone().unwrap_or(ts);
+    address(deps, team, &channel, &thread_ts, &m, replayed).await
 }
 
-async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
+async fn handle_message(
+    deps: &Deps,
+    team: Option<&str>,
+    m: MessageEvent,
+    replayed: bool,
+) -> Result<(), Error> {
     // Ignore bot/self messages and edits/joins/etc. (any subtype) ...
     let file_share = m.subtype.as_deref() == Some("file_share");
     if m.bot_id.is_some()
         || (m.subtype.is_some() && !file_share)
         || is_self(deps, m.user.as_deref()).await
     {
-        return;
+        return Ok(());
     }
     // ... except a message with a file, which is a message for the person like
     // any other. The agent never took it, and still does not.
     if file_share {
-        inbound::route(deps, team, &m, Event::Message).await;
-        return;
+        inbound::route(deps, team, &m, Event::Message).await?;
+        return Ok(());
     }
     let Some(channel) = m.channel.clone() else {
-        return;
+        return Ok(());
     };
     let ts = m.ts.clone().unwrap_or_default();
     let thread_ts = m.thread_ts.clone().unwrap_or_else(|| ts.clone());
@@ -125,15 +192,15 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         &ts,
         m.thread_ts.as_deref(),
     )
-    .await
+    .await?
     {
-        return;
+        return Ok(());
     }
 
     // What is for the person, and what others say to the bot, is reported to the
     // control plane; only what is for the agent goes on.
-    if inbound::route(deps, team, &m, Event::Message).await == Verdict::Taken {
-        return;
+    if inbound::route(deps, team, &m, Event::Message).await? == Verdict::Taken {
+        return Ok(());
     }
 
     // DMs are implicitly addressed to the bot → run a turn.
@@ -141,43 +208,22 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         if let Some(user) = m.user.as_deref() {
             crate::channel::link_first_dm(deps, user, &channel).await;
         }
-        if let Err(e) = turn::handle_addressed(
-            deps,
-            team,
-            &channel,
-            &thread_ts,
-            m.user.as_deref(),
-            &text,
-            &ts,
-        )
-        .await
-        {
-            tracing::warn!(error = %e, "handle_addressed (im) failed");
-        }
-        return;
+        return address(deps, team, &channel, &thread_ts, &m, replayed).await;
     }
 
     // Channel message. If it mentions the bot, the app_mention event will drive
     // the turn — don't double-handle here.
     if mentions_bot(deps, &text).await {
-        return;
+        return Ok(());
+    }
+    // What a channel said while the worker was off starts no turn by itself, and
+    // the next mention reads its thread.
+    if replayed {
+        return Ok(());
     }
     // With require_mention disabled, every channel message runs a turn.
     if !deps.cfg().await.require_mention {
-        if let Err(e) = turn::handle_addressed(
-            deps,
-            team,
-            &channel,
-            &thread_ts,
-            m.user.as_deref(),
-            &text,
-            &ts,
-        )
-        .await
-        {
-            tracing::warn!(error = %e, "handle_addressed (channel) failed");
-        }
-        return;
+        return address(deps, team, &channel, &thread_ts, &m, replayed).await;
     }
     // Otherwise capture it as context for the next mention.
     let _ = kv::push_pending(
@@ -192,6 +238,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         deps.cfg().await.backfill_max_messages,
     )
     .await;
+    Ok(())
 }
 
 async fn mentions_bot(deps: &Deps, text: &str) -> bool {

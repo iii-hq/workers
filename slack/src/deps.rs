@@ -54,6 +54,8 @@ pub struct RuntimeState {
     /// What the inbound messages path learned from Slack (who the person is,
     /// which DMs the bot is in, names).
     pub inbound: crate::inbound::Cache,
+    /// How far this worker read what Slack said.
+    pub catch_up: Arc<crate::catch_up::CatchUp>,
 }
 
 impl RuntimeState {

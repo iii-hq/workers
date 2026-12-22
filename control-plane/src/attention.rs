@@ -708,6 +708,18 @@ fn close(
     })
 }
 
+pub(crate) fn is_open(ctx: &Ctx, id: &str) -> bool {
+    ctx.store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM attention WHERE id = ?1 AND state = 'open')",
+                [id],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) async fn close_and_tell(ctx: &Ctx, id: &str, by: &Authority, state: &str) {
     if let Ok(Some(event)) = close(ctx, id, by, state) {
         ctx.send(vec![Emit {

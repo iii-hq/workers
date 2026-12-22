@@ -119,6 +119,9 @@ pub struct RuntimeState {
     pub fifo_queues: DashMap<i64, Vec<String>>,
     /// Next `getUpdates` offset (last_update_id + 1).
     pub poll_offset: AtomicI64,
+    /// Since when no update is missing (Unix ms): Telegram keeps for a day
+    /// what nobody confirmed, so the day before this worker started.
+    pub read_since: AtomicI64,
     /// Cancels the background poller on adapter switch or shutdown.
     pub poller_cancel: Mutex<Option<CancellationToken>>,
     /// Join handle for the background poller task.
@@ -158,6 +161,7 @@ impl RuntimeState {
             draft_disabled_chats: DashMap::new(),
             fifo_queues: DashMap::new(),
             poll_offset: AtomicI64::new(0),
+            read_since: AtomicI64::new(crate::inbound::now_ms() - 24 * 60 * 60 * 1000),
             poller_cancel: Mutex::new(None),
             poller_handle: Mutex::new(None),
             webhook_route: Mutex::new(None),

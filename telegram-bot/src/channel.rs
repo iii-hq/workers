@@ -17,6 +17,7 @@
 //! delivered, and no destination or answer is read (see [`identity_proven`]).
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use iii_activity::channel::{
     self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
@@ -135,6 +136,7 @@ pub async fn status(deps: &Deps) -> StatusResponse {
         account: username.map(|name| format!("@{name}")),
         window: None,
         person,
+        read_since: Some(deps.runtime.read_since.load(Ordering::Relaxed)),
     }
 }
 
@@ -205,12 +207,33 @@ pub(crate) fn destination_key() -> &'static str {
     "channel:sender"
 }
 
-/// Whether the worker already told the control plane where to send. `Err`
-/// when the state cannot be read: the caller then does not pair.
-async fn has_destination(deps: &Deps) -> Result<bool, Error> {
+/// The chat the channel sends to; `None` when none is linked. `Err` when the
+/// state does not answer, which says nothing about the link: a message then
+/// waits, for a stranger's must neither take the link nor reach the agent.
+pub(crate) async fn destination(deps: &Deps) -> Result<Option<String>, Error> {
     let timeout = deps.cfg().await.timeout_ms;
-    let value = state::get(&deps.iii, STATE_SCOPE, destination_key(), Some(timeout)).await?;
-    Ok(!value.is_null())
+    let value = state::get(&deps.iii, STATE_SCOPE, destination_key(), Some(timeout))
+        .await
+        .map_err(not_taken)?;
+    Ok(value.as_str().map(str::to_string))
+}
+
+/// The code of an update nobody took: what it needs is not up.
+const NOT_TAKEN: &str = "not_taken";
+
+/// Telegram keeps the update this is returned for, and it is handled again
+/// (D-83). Only for what works when tried again: anything else is logged and
+/// confirmed, or it would come back until Telegram drops it.
+pub(crate) fn not_taken(error: Error) -> Error {
+    Error::Remote {
+        code: NOT_TAKEN.into(),
+        message: error.to_string(),
+        stacktrace: None,
+    }
+}
+
+pub(crate) fn is_not_taken(error: &Error) -> bool {
+    matches!(error, Error::Remote { code, .. } if code == NOT_TAKEN)
 }
 
 async fn remember_destination(deps: &Deps, chat_id: i64) {
@@ -473,15 +496,18 @@ async fn say(deps: &Deps, chat_id: i64, text: &str) {
     let _ = telegram::send_message(deps, chat_id, text, None, None).await;
 }
 
-/// Calls `channels::reply`. `None` when the control plane applied the answer,
-/// else what to tell the person: it never names the item.
-async fn refusal(deps: &Deps, reply: &ChannelReply) -> Answered {
+/// Calls `channels::reply` and gives what to tell the person: it never names
+/// the item. `Err` while the control plane is not there: the answer waits.
+async fn refusal(deps: &Deps, reply: &ChannelReply) -> Result<Answered, Error> {
     match channel::reply(&deps.iii, reply).await {
-        Ok(answer) if answer.result == "applied" => Answered::Applied,
-        Ok(answer) => refusal_of(answer.reason.as_deref()),
+        Ok(answer) if answer.result == "applied" => Ok(Answered::Applied),
+        Ok(answer) => Ok(refusal_of(answer.reason.as_deref())),
+        Err(error) if channel::unreachable(&error) => Err(not_taken(error)),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            Answered::Say("That did not go through. Try again.".to_string())
+            Ok(Answered::Say(
+                "That did not go through. Try again.".to_string(),
+            ))
         }
     }
 }
@@ -525,7 +551,7 @@ fn chat_label(message: &TelegramMessage) -> String {
 /// reply to a delivered item. Anything else is for the harness as before; a
 /// `/start`, and the first message while the bot sends nowhere, also tell the
 /// control plane where to send.
-pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
+pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, Error> {
     let chat_id = message.chat.id;
     let private = message.chat.kind.as_deref() == Some("private");
     let text = message.text.as_deref();
@@ -533,29 +559,26 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
         let command = t.split_whitespace().next().unwrap_or_default();
         command == "/start" || command.starts_with("/start@")
     });
-    if starts || (private && matches!(has_destination(deps).await, Ok(false))) {
+    if starts || (private && destination(deps).await?.is_none()) {
         link_chat(deps, message).await;
     }
     let Some(text) = text else {
-        return false;
+        return Ok(false);
     };
     let (Some(replied), Some(from)) = (message.reply_to_message.as_ref(), message.from.as_ref())
     else {
-        return false;
+        return Ok(false);
     };
     if !identity_proven(&*deps.cfg().await) {
-        return false;
+        return Ok(false);
     }
     let timeout = deps.cfg().await.timeout_ms;
-    let Some(item_ref) = state::get_string(
-        &deps.iii,
-        STATE_SCOPE,
-        &format!("channel:msg:{chat_id}:{}", replied.message_id),
-        timeout,
-    )
-    .await
-    else {
-        return false;
+    let key = format!("channel:msg:{chat_id}:{}", replied.message_id);
+    let item = state::get(&deps.iii, STATE_SCOPE, &key, Some(timeout))
+        .await
+        .map_err(not_taken)?;
+    let Some(item_ref) = item.as_str().map(str::to_string) else {
+        return Ok(false);
     };
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),
@@ -572,10 +595,10 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> bool {
             label: Some(label_of(from)),
         },
     };
-    if let Answered::Say(text) = refusal(deps, &reply).await {
+    if let Answered::Say(text) = refusal(deps, &reply).await? {
         say(deps, chat_id, &text).await;
     }
-    true
+    Ok(true)
 }
 
 /// Tells the control plane this chat is where the channel sends, and confirms
@@ -615,9 +638,10 @@ pub fn is_channel_callback(data: &str) -> bool {
 }
 
 /// A press on an item's button. The identity is the callback's own `from.id`.
-pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
+pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) -> Result<(), Error> {
     let answer = |text: String| async move {
         let _ = telegram::answer_callback_query(deps, &cb.id, Some(&text)).await;
+        Ok(())
     };
     if !identity_proven(&*deps.cfg().await) {
         return answer("Not available: the bot's webhook has no secret.".to_string()).await;
@@ -662,12 +686,13 @@ pub async fn on_callback(deps: &Deps, cb: &TelegramCallbackQuery) {
             label: cb.from.as_ref().map(label_of),
         },
     };
-    match refusal(deps, &reply).await {
+    match refusal(deps, &reply).await? {
         Answered::Applied => answer("Sent".to_string()).await,
         Answered::Say(text) => answer(text).await,
         // Another machine's item: the spinner stops, with no word.
         Answered::Silent => {
             let _ = telegram::answer_callback_query(deps, &cb.id, None).await;
+            Ok(())
         }
     }
 }

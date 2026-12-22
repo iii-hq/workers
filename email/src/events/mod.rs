@@ -4,10 +4,13 @@
 pub mod auth;
 pub mod dispatcher;
 pub mod new_mail;
+pub mod reader;
 
 use chrono::{DateTime, Utc};
 use iii_activity::channel::InboundAttachment;
 use serde::Serialize;
+
+use crate::provider::imap::fetch::HeaderSummary;
 
 /// Normalized event handed from `provider::imap::idle` to the dispatcher.
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +32,25 @@ pub struct Event {
     /// What the inbound report reads. Stays in the worker.
     #[serde(skip)]
     pub envelope: Envelope,
+}
+
+impl Event {
+    pub fn of(account: &str, folder: &str, summary: HeaderSummary) -> Self {
+        Self {
+            account: account.to_owned(),
+            folder: folder.to_owned(),
+            uid: summary.uid,
+            message_id: summary.message_id,
+            from: summary.from,
+            subject: summary.subject,
+            snippet: summary.snippet,
+            ts: summary.ts,
+            authentication: summary.authentication,
+            in_reply_to: summary.in_reply_to,
+            body_head: summary.body_head,
+            envelope: summary.envelope,
+        }
+    }
 }
 
 /// The parts of a message the inbound report needs besides what observers get:

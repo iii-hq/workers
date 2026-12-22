@@ -345,6 +345,12 @@ channel may answer an item it was sent; the record names who answered. A termina
 Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
 off and chooses the kinds it receives; `channels::test` sends a test notice.
 
+**After a time off.** Every minute the control plane notes that the machine is on; more than 90 seconds without that
+is a time off (a restart, or a laptop that slept). Three minutes after it is back, each channel that was linked then
+is asked, in its `status`, since when nothing is missing (`read_since`). When one cannot say that it handed over what
+came meanwhile, or is not connected, one item goes to Needs you: "Work laptop was off from 15:16 to 15:21. Check Email
+and Slack for messages from then.", with "Got it". It closes by itself if the channel catches up later.
+
 **Sharing defaults.** Turning sharing on (`federation::set {sharing: true}`) also turns on, unless the same
 request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
 the chat from iii cloud, and every project. Each one is switched off in Sharing; the chat has its own switch,

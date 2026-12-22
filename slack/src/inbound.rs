@@ -47,6 +47,11 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// What a list of the bot's own conversations says, which spares asking for each.
+    pub(crate) fn bot_is_in(&self, channel: &str, member: bool) {
+        Self::remember(&self.bot_in, channel, member);
+    }
+
     fn remember<V: Clone>(map: &DashMap<String, V>, key: &str, value: V) {
         if map.len() > CACHE_CAP {
             map.clear();
@@ -95,7 +100,7 @@ fn thread_ref(team: Option<&str>, channel: &str, thread_ts: Option<&str>) -> Str
 }
 
 /// `(channel, thread_ts)` of a [`thread_ref`].
-fn parse_ref(thread_ref: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn parse_ref(thread_ref: &str) -> Option<(&str, Option<&str>)> {
     let mut parts = thread_ref.splitn(3, ':');
     let _team = parts.next()?;
     let channel = parts.next().filter(|c| !c.is_empty())?;
@@ -103,7 +108,7 @@ fn parse_ref(thread_ref: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// A Slack `ts` ("1712345678.000100") in Unix milliseconds.
-fn ts_ms(ts: &str) -> Option<i64> {
+pub(crate) fn ts_ms(ts: &str) -> Option<i64> {
     let (seconds, fraction) = ts.split_once('.').unwrap_or((ts, ""));
     let millis: String = format!("{fraction:0<3}").chars().take(3).collect();
     Some(seconds.parse::<i64>().ok()? * 1000 + millis.parse::<i64>().ok()?)
@@ -128,8 +133,11 @@ fn cut_text(text: &str) -> String {
     text[..end].to_string()
 }
 
+/// Before the ref of every thread that was reported, in the state.
+pub(crate) const THREAD_KEY: &str = "inbound:thread:";
+
 fn thread_state_key(thread_ref: &str) -> String {
-    format!("inbound:thread:{thread_ref}")
+    format!("{THREAD_KEY}{thread_ref}")
 }
 
 async fn is_reported(deps: &Deps, thread_ref: &str) -> bool {
@@ -333,15 +341,21 @@ struct Place {
 
 /// Decides what a message is and reports it. `m` is not from a bot, has no
 /// subtype and is not the bot's own. Every message that reaches the person's
-/// side is reported here and never reaches `turn::handle_addressed`.
-pub async fn route(deps: &Deps, team: Option<&str>, m: &MessageEvent, event: Event) -> Verdict {
+/// side is reported here and never reaches `turn::handle_addressed`. `Err` when
+/// nobody took the report: the message is to be handled again.
+pub async fn route(
+    deps: &Deps,
+    team: Option<&str>,
+    m: &MessageEvent,
+    event: Event,
+) -> Result<Verdict, Error> {
     let (Some(user), Some(channel), Some(ts)) =
         (m.user.as_deref(), m.channel.as_deref(), m.ts.as_deref())
     else {
-        return Verdict::Bridge;
+        return Ok(Verdict::Bridge);
     };
     let Some(person) = person(deps).await else {
-        return Verdict::Bridge;
+        return Ok(Verdict::Bridge);
     };
     let cfg = deps.cfg().await;
     let text = m.text.as_deref().unwrap_or_default();
@@ -371,19 +385,19 @@ pub async fn route(deps: &Deps, team: Option<&str>, m: &MessageEvent, event: Eve
         let key = thread_ref(team, channel, thread_ts);
         if bot_in(deps, channel).await {
             if me || may_bridge(&cfg, user) {
-                return Verdict::Bridge;
+                return Ok(Verdict::Bridge);
             }
             say.report(deps, &place, &key, Some(InboundWhy::Bot), thread_ts)
-                .await;
+                .await?;
         } else if me {
             if is_reported(deps, &key).await {
-                say.report(deps, &place, &key, None, thread_ts).await;
+                say.report(deps, &place, &key, None, thread_ts).await?;
             }
         } else {
             say.report(deps, &place, &key, Some(InboundWhy::Dm), thread_ts)
-                .await;
+                .await?;
         }
-        return Verdict::Taken;
+        return Ok(Verdict::Taken);
     }
 
     let place = Place {
@@ -396,39 +410,39 @@ pub async fn route(deps: &Deps, team: Option<&str>, m: &MessageEvent, event: Eve
     match event {
         Event::Mention => {
             if me {
-                return Verdict::Bridge;
+                return Ok(Verdict::Bridge);
             }
             let why = if mentions(text, &person) {
                 InboundWhy::Mention
             } else if may_bridge(&cfg, user) {
-                return Verdict::Bridge;
+                return Ok(Verdict::Bridge);
             } else {
                 InboundWhy::Bot
             };
-            say.report(deps, &place, &key, Some(why), thread_ts).await;
-            Verdict::Taken
+            say.report(deps, &place, &key, Some(why), thread_ts).await?;
+            Ok(Verdict::Taken)
         }
         Event::Message => {
             // `app_mention` carries a message that names the bot.
             if mentions_bot(deps, text).await {
-                return Verdict::Bridge;
+                return Ok(Verdict::Bridge);
             }
             if me {
                 if !is_reported(deps, &key).await {
-                    return Verdict::Bridge;
+                    return Ok(Verdict::Bridge);
                 }
-                say.report(deps, &place, &key, None, thread_ts).await;
-                return Verdict::Taken;
+                say.report(deps, &place, &key, None, thread_ts).await?;
+                return Ok(Verdict::Taken);
             }
             let why = if mentions(text, &person) {
                 InboundWhy::Mention
             } else if in_thread && is_reported(deps, &key).await {
                 InboundWhy::Reply
             } else {
-                return Verdict::Bridge;
+                return Ok(Verdict::Bridge);
             };
-            say.report(deps, &place, &key, Some(why), thread_ts).await;
-            Verdict::Taken
+            say.report(deps, &place, &key, Some(why), thread_ts).await?;
+            Ok(Verdict::Taken)
         }
     }
 }
@@ -476,13 +490,10 @@ impl Say<'_> {
         thread_ref: &str,
         why: Option<InboundWhy>,
         thread_ts: Option<&str>,
-    ) {
-        if !crate::dispatch::record_seen(
-            &deps.runtime.seen_events,
-            &seen_key(self.channel, self.ts),
-            Instant::now(),
-        ) {
-            return;
+    ) -> Result<(), Error> {
+        let seen = seen_key(self.channel, self.ts);
+        if !crate::dispatch::record_seen(&deps.runtime.seen_events, &seen, Instant::now()) {
+            return Ok(());
         }
         let first = !is_reported(deps, thread_ref).await;
         // The earlier messages of a thread only come with its first report.
@@ -535,8 +546,14 @@ impl Say<'_> {
                 .await;
             }
             Ok(_) => tracing::debug!("messages::received did not accept the message"),
-            Err(error) => tracing::warn!(%error, "messages::received failed"),
+            Err(error) if channel::report_again(&error) => {
+                deps.runtime.seen_events.remove(&seen);
+                return Err(error);
+            }
+            Err(error) => tracing::warn!(%error, "messages::received refused the message"),
         }
+        crate::catch_up::begin(deps).await;
+        Ok(())
     }
 
     /// Up to ten messages said in the thread before this one, oldest first.

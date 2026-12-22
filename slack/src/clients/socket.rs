@@ -14,6 +14,7 @@ use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
+use crate::catch_up;
 use crate::deps::Deps;
 use crate::dispatch;
 use crate::ingress::SocketIdentity;
@@ -108,7 +109,11 @@ async fn connect_once(
                 };
 
                 match frame.kind.as_deref() {
-                    Some("hello") => tracing::info!("socket mode hello"),
+                    Some("hello") => {
+                        tracing::info!("socket mode hello");
+                        // What was said while there was no connection is not sent again.
+                        catch_up::look(deps);
+                    }
                     Some("disconnect") => {
                         tracing::info!("socket mode disconnect frame; reconnecting");
                         return Ok(());

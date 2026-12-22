@@ -327,8 +327,28 @@ applies and the bridge works as before.
   subscribes to events on behalf of users: `message.im`, `message.mpim`,
   `message.channels` and `message.groups`, with the user scopes `im:history`,
   `mpim:history`, `channels:history`, `groups:history`, `chat:write` and
-  `users:read`. With only a bot token the app sees what the bot sees: mentions of
+  `users:read`. To read what was said while the machine was off, both tokens also
+  list their conversations: `im:read`, `mpim:read`, `channels:read` and
+  `groups:read`, and the bot reads them with its own `*:history` scopes. With only a bot token the app sees what the bot sees: mentions of
   the person in its channels, and what others write to the bot.
+
+## What arrives while the machine is off
+
+Slack does not send an event again. Once a control plane took something from the
+worker, the state keeps the last message handled (`inbound:read`), and on each
+Socket Mode connection (at start, with the HTTP bridge) the worker reads the
+history since then: the conversations the bot and the person are in, direct
+messages first, and the threads that were reported, belong to an open item or to
+a session of the agent (the last 30 days). Each message is handled as if it had
+just arrived, and once, whether its event or the history brings it first. The
+agent does not start on a request more than a day old, and what a channel said
+without naming anybody starts nothing. A report nobody took is made again when
+the control plane is back.
+
+Above 40 conversations the reading slows down to stay under Slack's limit for
+each method. A conversation the app may not list or read is left out, and the
+status then has no `read_since`: the control plane tells the person to check
+Slack. Without a control plane no history is read.
 
 ## Observers
 

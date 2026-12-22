@@ -74,9 +74,7 @@ async fn channel_worker(
                     "fail" => Err(Error::Handler("down".into())),
                     "not_ready" => Ok(StatusResponse {
                         ready: false,
-                        account: None,
-                        window: None,
-                        person: None,
+                        ..StatusResponse::default()
                     }),
                     _ => Ok(StatusResponse {
                         ready: true,
@@ -85,7 +83,7 @@ async fn channel_worker(
                             open: true,
                             until: Some(9),
                         }),
-                        person: None,
+                        ..StatusResponse::default()
                     }),
                 }
             }

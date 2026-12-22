@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -101,6 +102,8 @@ type attentionStatusResponse struct {
 	Window  *attentionWindow `json:"window,omitempty"`
 	// Person is the person's name as this channel shows them to others.
 	Person string `json:"person,omitempty"`
+	// ReadSince (Unix ms): nothing that arrived after it is missing.
+	ReadSince int64 `json:"read_since,omitempty"`
 }
 type attentionSender struct {
 	ID    string  `json:"id"`
@@ -243,7 +246,11 @@ type attentionLink interface {
 	Reply(ctx context.Context, request attentionReplyRequest) (attentionReplyResponse, error)
 }
 
-type engineLink struct{ client *iii.Client }
+type engineLink struct {
+	client *iii.Client
+	// answered is told of each call the control plane answered.
+	answered func()
+}
 
 func (l engineLink) call(ctx context.Context, function string, request any, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, attentionCallLimit)
@@ -251,6 +258,9 @@ func (l engineLink) call(ctx context.Context, function string, request any, out 
 	raw, err := controlCall(ctx, l.client, function, request)
 	if err != nil {
 		return err
+	}
+	if l.answered != nil {
+		l.answered()
 	}
 	return json.Unmarshal(raw, out)
 }
@@ -333,6 +343,8 @@ type attentionService struct {
 	nativeName func(session string) string
 	// now is the clock; tests move it.
 	now func() time.Time
+	// started is when this worker started.
+	started time.Time
 
 	mu sync.Mutex
 	// destination is the chat the channel sends to (a wa_id or a JID), once
@@ -342,12 +354,14 @@ type attentionService struct {
 	lastSeen    attentionLedger[time.Time]
 	deliveries  attentionLedger[attentionEntry]
 	resolved    attentionLedger[string]
+	// handled are the ids of the Cloud messages already handled.
+	handled attentionLedger[bool]
 }
 
 func newAttentionService(client *iii.Client, manager *Manager) *attentionService {
 	cloud := newCloudClient()
 	return &attentionService{
-		link:   engineLink{client},
+		link:   engineLink{client, manager.arrivals.begin},
 		config: manager.ConfigContext,
 		cloudSend: func(ctx context.Context, config Config, to string, message cloudOutbound) (string, error) {
 			body, err := cloudOutboundPayload(to, message)
@@ -388,7 +402,8 @@ func newAttentionService(client *iii.Client, manager *Manager) *attentionService
 			}
 			return native.Store.PushName
 		},
-		now: time.Now,
+		now:     time.Now,
+		started: time.Now(),
 	}
 }
 
@@ -416,6 +431,7 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 	gate := newControlPlaneGate(client)
 	var service *attentionService
 	if !manager.interfaceOnly {
+		manager.arrivals = newArrivals(filepath.Join(manager.Config().DataDir, ".arrivals"), manager.takeArrival)
 		service = newAttentionService(client, manager)
 		manager.attention = service
 	}
@@ -459,6 +475,9 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 	if service != nil {
 		inbound = newInboundService(client, manager, service)
 		manager.inbound = inbound
+		ctx, cancel := context.WithCancel(context.Background())
+		manager.stopArrivals = cancel
+		go manager.arrivals.run(ctx)
 	}
 	return registerInbound(client, gate, inbound)
 }
@@ -621,7 +640,7 @@ func (s *attentionService) status(ctx context.Context) attentionStatusResponse {
 		return attentionStatusResponse{}
 	}
 	if config.Cloud.Enabled {
-		response := attentionStatusResponse{Ready: config.Cloud.PhoneNumberID != "" && config.Cloud.AccessToken != "", Account: config.Cloud.PhoneNumberID, Window: &attentionWindow{}}
+		response := attentionStatusResponse{Ready: config.Cloud.PhoneNumberID != "" && config.Cloud.AccessToken != "", Account: config.Cloud.PhoneNumberID, Window: &attentionWindow{}, ReadSince: s.readSince(cloudResends)}
 		s.mu.Lock()
 		var latest time.Time
 		for _, seen := range s.lastSeen.items {
@@ -637,9 +656,30 @@ func (s *attentionService) status(ctx context.Context) attentionStatusResponse {
 		return response
 	}
 	if session := s.nativeSession(""); session != "" {
-		return attentionStatusResponse{Ready: true, Account: s.nativeAccount(session), Person: s.nativeName(session)}
+		response := attentionStatusResponse{Ready: true, Account: s.nativeAccount(session), Person: s.nativeName(session)}
+		if response.Account != "" {
+			// Connected: WhatsApp gives a linked device what it missed.
+			response.ReadSince = s.readSince(nativeResends)
+		}
+		return response
 	}
 	return attentionStatusResponse{}
+}
+
+// For how long WhatsApp keeps what a linked device that is off has not got, and
+// Meta sends again a delivery that was not confirmed.
+const (
+	nativeResends = 14 * 24 * time.Hour
+	cloudResends  = 7 * 24 * time.Hour
+)
+
+// readSince is since when nothing is missing: everything that was still kept
+// for this worker when it started reached it, and is handed over.
+func (s *attentionService) readSince(resends time.Duration) int64 {
+	if s.started.IsZero() {
+		return 0
+	}
+	return s.started.Add(-resends).UnixMilli()
 }
 
 // nativeSession picks the session that sends: the one that already talks to
@@ -796,6 +836,7 @@ func attentionCloudMessage(item attentionItem, text string, choices []attentionC
 // attentionInbound is one message the person sent, as the platform proved it.
 type attentionInbound struct {
 	Transport string // cloud or native
+	MessageID string // Cloud: the message's id
 	Sender    string // wa_id, or the sender's JID
 	Chat      types.JID
 	Session   string
@@ -878,8 +919,9 @@ func choiceAnswer(choice attentionChoice) (string, *attentionReplyInput, bool) {
 }
 
 // onInbound handles one message the person sent. Nothing here ever names an
-// item in a message sent back to someone.
-func (s *attentionService) onInbound(ctx context.Context, in attentionInbound) {
+// item in a message sent back to someone. An error means that the control plane
+// is away and nothing was done: the message is to be handled again.
+func (s *attentionService) onInbound(ctx context.Context, in attentionInbound) error {
 	if in.Transport == "cloud" {
 		// The 24-hour window opens with the person's message.
 		s.mu.Lock()
@@ -887,19 +929,17 @@ func (s *attentionService) onInbound(ctx context.Context, in attentionInbound) {
 		s.mu.Unlock()
 	}
 	if strings.HasPrefix(in.ButtonID, attentionButtonTag) {
-		s.onButton(ctx, in)
-		return
+		return s.onButton(ctx, in)
 	}
 	if in.QuotedID != "" {
 		s.mu.Lock()
 		entry, known := s.deliveries.get(in.QuotedID)
 		s.mu.Unlock()
 		if known {
-			s.onQuoted(ctx, in, entry)
-			return
+			return s.onQuoted(ctx, in, entry)
 		}
 	}
-	s.onFirstMessage(ctx, in)
+	return s.onFirstMessage(ctx, in)
 }
 
 func (s *attentionService) say(ctx context.Context, in attentionInbound, text string) {
@@ -932,7 +972,7 @@ func attentionRefusal(reason string) string {
 
 // onFirstMessage: while the channel has no destination, the chat of a message
 // that answers nothing becomes it. The worker says so to the control plane.
-func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbound) {
+func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbound) error {
 	chat := in.Sender
 	if in.Transport != "cloud" {
 		chat = in.Chat.String()
@@ -940,7 +980,7 @@ func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbou
 	s.mu.Lock()
 	if s.destination != "" || s.pairing || chat == "" {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	s.pairing = true
 	s.mu.Unlock()
@@ -953,6 +993,9 @@ func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbou
 	}
 	s.mu.Unlock()
 	switch {
+	case controlPlaneAway(err):
+		// With no control plane this channel has nothing to say to anybody.
+		return err
 	case err != nil || !response.Paired:
 		s.say(ctx, in, "This chat could not be linked. Write again to try again.")
 	case response.MachineName != "":
@@ -960,13 +1003,14 @@ func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbou
 	default:
 		s.say(ctx, in, "This chat now receives what needs you. Answer its messages here.")
 	}
+	return nil
 }
 
 // onButton: a Cloud button or list row, whose id carries the item and the action.
-func (s *attentionService) onButton(ctx context.Context, in attentionInbound) {
+func (s *attentionService) onButton(ctx context.Context, in attentionInbound) error {
 	parts := strings.SplitN(strings.TrimPrefix(in.ButtonID, attentionButtonTag), ":", 3)
 	if len(parts) < 2 || !isToken(parts[0]) {
-		return
+		return nil
 	}
 	itemRef, action := parts[0], parts[1]
 	s.mu.Lock()
@@ -974,7 +1018,7 @@ func (s *attentionService) onButton(ctx context.Context, in attentionInbound) {
 	s.mu.Unlock()
 	if resolved {
 		s.say(ctx, in, attentionResolvedLine(place))
-		return
+		return nil
 	}
 	request := attentionReplyRequest{Channel: attentionChannel, ItemRef: itemRef, Sender: attentionAnswerer(in)}
 	switch action {
@@ -982,40 +1026,42 @@ func (s *attentionService) onButton(ctx context.Context, in attentionInbound) {
 		request.ActionID = action
 	case "answer":
 		if len(parts) != 3 {
-			return
+			return nil
 		}
 		var n int
 		if _, err := fmt.Sscanf(parts[2], "%d", &n); err != nil || n < 0 || n > 1000 {
-			return
+			return nil
 		}
 		request.ActionID = "answer"
 		request.Input = &attentionReplyInput{OptionIndex: &n}
 	default:
-		return
+		return nil
 	}
-	s.finishReply(ctx, in, request)
+	return s.finishReply(ctx, in, request)
 }
 
 // onQuoted: a text that quotes one of our messages.
-func (s *attentionService) onQuoted(ctx context.Context, in attentionInbound, entry attentionEntry) {
+func (s *attentionService) onQuoted(ctx context.Context, in attentionInbound, entry attentionEntry) error {
 	s.mu.Lock()
 	place, resolved := s.resolved.get(entry.ItemRef)
 	s.mu.Unlock()
 	if resolved {
 		s.say(ctx, in, attentionResolvedLine(place))
-		return
+		return nil
 	}
 	action, input, ok := answerFromText(in.Text, entry)
 	if !ok {
 		s.say(ctx, in, "Reply with one of the numbers, or with your own answer when the message asks for one.")
-		return
+		return nil
 	}
-	s.finishReply(ctx, in, attentionReplyRequest{Channel: attentionChannel, ItemRef: entry.ItemRef, ActionID: action, Input: input, Sender: attentionAnswerer(in)})
+	return s.finishReply(ctx, in, attentionReplyRequest{Channel: attentionChannel, ItemRef: entry.ItemRef, ActionID: action, Input: input, Sender: attentionAnswerer(in)})
 }
 
-func (s *attentionService) finishReply(ctx context.Context, in attentionInbound, request attentionReplyRequest) {
+func (s *attentionService) finishReply(ctx context.Context, in attentionInbound, request attentionReplyRequest) error {
 	response, err := s.link.Reply(ctx, request)
 	switch {
+	case controlPlaneAway(err):
+		return err
 	case err == nil && response.Result == "applied":
 		s.say(ctx, in, attentionApplied)
 	case err == nil && response.Reason == "unknown_item":
@@ -1026,6 +1072,7 @@ func (s *attentionService) finishReply(ctx context.Context, in attentionInbound,
 	default:
 		s.say(ctx, in, attentionRefusal(""))
 	}
+	return nil
 }
 
 // attentionAnswerer is who answered, as the platform proved it (`verified`:
@@ -1038,10 +1085,25 @@ func attentionAnswerer(in attentionInbound) attentionReplySender {
 // onCloudDelivery reads the messages of a webhook delivery whose HMAC was
 // already verified and whose business account and number were already
 // matched, and hands each to onInbound.
-func (s *attentionService) onCloudDelivery(ctx context.Context, config CloudConfig, raw []byte) {
+//
+// Meta sends a delivery again until the worker confirms it: a message that was
+// already handled is not handled twice.
+func (s *attentionService) onCloudDelivery(ctx context.Context, config CloudConfig, raw []byte) error {
 	for _, in := range parseCloudAttention(config, raw) {
-		s.onInbound(ctx, in)
+		s.mu.Lock()
+		_, done := s.handled.get(in.MessageID)
+		s.mu.Unlock()
+		if done && in.MessageID != "" {
+			continue
+		}
+		if err := s.onInbound(ctx, in); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.handled.put(in.MessageID, true)
+		s.mu.Unlock()
 	}
+	return nil
 }
 
 // parseCloudAttention reads, from a verified delivery, who wrote what: the
@@ -1058,6 +1120,7 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 						PhoneNumberID string `json:"phone_number_id"`
 					} `json:"metadata"`
 					Messages []struct {
+						ID          string                `json:"id"`
 						From        string                `json:"from"`
 						FromUserID  string                `json:"from_user_id"`
 						GroupID     string                `json:"group_id"`
@@ -1093,7 +1156,7 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 				if sender == "" || message.GroupID != "" {
 					continue
 				}
-				in := attentionInbound{Transport: "cloud", Sender: sender, QuotedID: message.Context.ID}
+				in := attentionInbound{Transport: "cloud", MessageID: message.ID, Sender: sender, QuotedID: message.Context.ID}
 				switch message.Type {
 				case "text":
 					in.Text = message.Text.Body
@@ -1115,11 +1178,11 @@ func parseCloudAttention(config CloudConfig, raw []byte) []attentionInbound {
 
 // onNative handles a message a native session received. A message from the
 // session's own account, from a group or without text is not an answer.
-func (s *attentionService) onNative(ctx context.Context, session string, chat, sender types.JID, fromMe bool, text, quotedID string) {
+func (s *attentionService) onNative(ctx context.Context, session string, chat, sender types.JID, fromMe bool, text, quotedID string) error {
 	if fromMe || !nativePerson(chat) || text == "" {
-		return
+		return nil
 	}
-	s.onInbound(ctx, attentionInbound{Transport: "native", Sender: sender.ToNonAD().String(), Chat: chat.ToNonAD(), Session: session, Text: text, QuotedID: quotedID})
+	return s.onInbound(ctx, attentionInbound{Transport: "native", Sender: sender.ToNonAD().String(), Chat: chat.ToNonAD(), Session: session, Text: text, QuotedID: quotedID})
 }
 
 // attentionContext bounds the work done for one inbound message.
