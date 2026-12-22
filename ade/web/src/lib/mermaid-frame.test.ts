@@ -11,7 +11,10 @@ it('lets nothing but its own script and `data:` through', async () => {
   )
   const nonce = page.querySelector('script')?.getAttribute('nonce')
   expect(nonce).toMatch(/^[0-9a-f]{32}$/)
-  expect(page.querySelector('meta')?.content).toBe(
+  const meta = (name: string) =>
+    page.querySelector<HTMLMetaElement>(`meta[http-equiv="${name}"]`)?.content
+  expect(meta('x-dns-prefetch-control')).toBe('off')
+  expect(meta('Content-Security-Policy')).toBe(
     `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:`,
   )
   await expect(opened).rejects.toThrow('did not load')
