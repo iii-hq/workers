@@ -318,9 +318,9 @@ one only gave the place other colours, as a selected file has. Two taps that
 arrive together were held up by the network: the first one gets the time to show
 what it did, and the second is judged by that.
 
-What is left: the look takes some milliseconds (a picture up to 0.1 s old counts
-where a look takes longer than 50 ms), and what appears between it and the click
-is seen by nobody.
+What is left: what appears after the look is clicked unseen, and a look takes
+time, about 25 ms for a screen of 1280 × 800 and twice that for 1920 × 1080. Where
+it takes over 50 ms, as in 4K, a picture up to 0.1 s old counts in its place.
 
 Keys and typed text have no place: they go to whatever has the focus, as those
 of a keyboard do. An agent sends no `seen_frame`; it aims in the pixels of its
