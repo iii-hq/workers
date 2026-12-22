@@ -83,8 +83,13 @@ export function goingUntil(s: Stretch): number | null {
 
 export const isGoing = (s: Stretch, now: number): boolean => (goingUntil(s) ?? 0) > now
 
-/** Whether its pace says that it stopped: with the moments unread, only an old last error does. */
-export const hasStopped = (s: Stretch, now: number): boolean => !isGoing(s, now) && (s.known || now - s.last >= HOUR)
+/**
+ * From when on it went quiet, without another error. One or two say no pace:
+ * they are quiet after ten minutes; with the moments unread, after an hour.
+ */
+export const calmFrom = (s: Stretch): number => (s.known ? (goingUntil(s) ?? s.last + 10 * MINUTE) : s.last + HOUR)
+
+export const hasStopped = (s: Stretch, now: number): boolean => now >= calmFrom(s)
 
 /** `one every 9 min`, `4 a minute`, `8 in 10 s`; null for one that says nothing. */
 export function paceText(s: Stretch): string | null {

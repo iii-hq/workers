@@ -75,6 +75,20 @@ describe('a phone whose clock is wrong', () => {
   })
 })
 
+describe('one error a moment ago', () => {
+  it('is not quiet yet, and is after ten minutes', async () => {
+    const w = world()
+    // Alone in its hour: the ones before it stopped at 11:30.
+    w.groups.wh.times.push(NOW - 20_000)
+    w.groups.wh.row.last_seen_ms = NOW - 20_000
+    const host = await on('root', {}, w)
+    expect(text(host, 'need:grp_wh')).toContain('the last one at 14:25')
+    expect(text(host, 'need:grp_wh')).not.toContain('quiet since')
+    await host.tick(10 * MINUTE)
+    expect(text(host, 'need:grp_wh')).toContain('quiet since 14:25')
+  })
+})
+
 describe('a worker that was just started', () => {
   const since = NOW - 5 * MINUTE
   const fresh = (w: World) => status(w, {}, { reading_since_ms: since })

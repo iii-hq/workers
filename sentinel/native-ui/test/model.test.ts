@@ -40,6 +40,9 @@ describe('whether one goes on', () => {
     // The second may be a try again.
     expect(isGoing(stretch([2, 1]), NOW)).toBe(false)
     expect(isGoing(stretch([400, 200, 1]), NOW)).toBe(false)
+    // A minute after it, nobody can call it quiet either.
+    expect([hasStopped(stretch([1]), NOW), hasStopped(stretch([2, 1]), NOW)]).toEqual([false, false])
+    expect([hasStopped(stretch([10]), NOW), hasStopped(stretch([12, 11]), NOW)]).toEqual([true, true])
   })
 
   it('is not known without the moments, until an hour went by', () => {

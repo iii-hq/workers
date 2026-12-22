@@ -5,7 +5,7 @@
  */
 
 import type { Activity, Brief, Look, Problem } from './api'
-import { between, goingUntil, hasStopped, hoursOf, isGoing, lastHours, type Stretch, stretchOf } from './hours'
+import { between, calmFrom, hasStopped, hoursOf, isGoing, lastHours, type Stretch, stretchOf } from './hours'
 import { type Clock, midnight } from './time'
 
 /** A fix that was sent to a chat from here: of which cause, and when. */
@@ -191,12 +191,12 @@ export function silence(p: Problem): { done: number; of: number; left: number } 
   return { done, of: p.rule.count, left: p.rule.count - done }
 }
 
-/** The first moment after `now` at which one that is still going would be quiet; null when none is. */
+/** The first moment after `now` at which one that failed lately would be quiet; null when all are. */
 export function nextQuiet(cards: readonly Card[], now: number): number | null {
   let first: number | null = null
   for (const c of cards) {
-    const at = isOpen(c.problem) ? goingUntil(c.stretch) : null
-    if (at !== null && at > now && (first === null || at < first)) first = at
+    const at = isOpen(c.problem) ? calmFrom(c.stretch) : 0
+    if (at > now && (first === null || at < first)) first = at
   }
   return first
 }
