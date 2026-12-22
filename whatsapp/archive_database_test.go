@@ -536,3 +536,5 @@ INSERT INTO inbox_external_receipts VALUES('wamid.synthetic','cloud:+15551234567
 		t.Fatalf("old receipt did not accept a sent timestamp: %+v, %v", page, err)
 	}
 }
+
+// CI trial, not for merge.
