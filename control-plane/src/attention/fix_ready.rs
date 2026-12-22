@@ -102,15 +102,34 @@ impl Ready {
         over.then_some(live.number)
     }
 
+    /// Commits of the person's that never went up: there was nothing to fix.
+    fn unpublished(&self) -> bool {
+        self.about == "unpublished"
+    }
+
     fn environment<'a>(&self, seen: &'a [Environment]) -> Option<&'a Environment> {
         seen.iter().find(|e| e.id == self.environment)
     }
 
-    fn title(&self) -> String {
-        let what = match self.about.as_str() {
-            "unpublished" => "Ready to deploy",
-            _ => "Fix ready",
+    /// The commits that go, by the name of the newest.
+    fn commits(&self, seen: &[Environment]) -> Option<String> {
+        let not_live = self.environment(seen)?.not_live.as_ref()?;
+        let newest = not_live.commits.first()?.message.lines().next()?;
+        let name = crate::federation::names::clip(newest)?;
+        Some(match not_live.count {
+            0 | 1 => name,
+            n => format!("{name} and {} more", n - 1),
+        })
+    }
+
+    fn title(&self, seen: &[Environment]) -> String {
+        let what = match self.unpublished() {
+            true => "Ready to deploy",
+            false => "Fix ready",
         };
+        if let Some(commits) = self.commits(seen).filter(|_| self.unpublished()) {
+            return format!("{what} · {commits}");
+        }
         match self.files {
             0 => what.to_owned(),
             1 => format!("{what} · 1 file"),
@@ -125,7 +144,7 @@ impl Ready {
             return refusal(code, environment.and_then(|e| e.branch.as_deref())).words();
         }
         let place = environment.map_or("iii cloud", |e| &e.name);
-        if self.about == "unpublished" {
+        if self.unpublished() {
             return format!(
                 "Checked on this machine. Deploy it to put your commits live in {place}."
             );
@@ -148,6 +167,10 @@ impl Ready {
 
     fn actions(&self) -> Vec<AttentionAction> {
         let next = self.refused.as_deref().map(|code| refusal(code, None).next);
+        let deploy = match self.unpublished() {
+            true => "Deploy",
+            false => "Deploy the fix",
+        };
         let first = match next {
             Some(Next::CheckAgain) => Some(action(
                 CHECK_AGAIN,
@@ -155,7 +178,7 @@ impl Ready {
                 Some("primary"),
             )),
             Some(Next::Nothing) => None,
-            Some(Next::Deploy) | None => Some(action("deploy", "Deploy the fix", Some("primary"))),
+            Some(Next::Deploy) | None => Some(action("deploy", deploy, Some("primary"))),
         };
         first
             .into_iter()
@@ -183,7 +206,7 @@ impl Ready {
                 Some(self.activity.clone()),
                 "action_required",
                 AttentionSeverity::Warning,
-                self.title(),
+                self.title(seen),
                 self.description(seen),
                 self.actions(),
             )
@@ -926,6 +949,29 @@ mod tests {
             said(FAILED, json!("not_found")),
             "Checked, but the cause wasn't found. Deploying it may not get your change live in production."
         );
+    }
+
+    /// D-94: commits of the person's were offered as "the fix", with no word on what they are.
+    #[test]
+    fn commits_that_are_not_a_fix_say_which_they_are() {
+        let store = store();
+        let mut place = broken();
+        let commit = |message: &str| json!({ "sha": "1", "message": message });
+        place["not_live"] = json!({ "count": 1, "commits": [commit("Ignora .venv/\n\nE mais.")] });
+        told(&store, "unpublished", a_ready(1, "a"), &place);
+        assert_eq!(items(&store), [open("Ready to deploy · Ignora .venv/")]);
+        assert_eq!(button(&store), ("deploy".into(), "Deploy".into()));
+        place["not_live"] =
+            json!({ "count": 3, "commits": [commit("Ignora .venv/"), commit("Add coupons")] });
+        assert_eq!(again(&store, &place), ["set"]);
+        assert_eq!(
+            items(&store),
+            [open("Ready to deploy · Ignora .venv/ and 2 more")]
+        );
+        // A fix is a fix, whatever else waits in the folder.
+        told(&store, FAILED, a_ready(1, "b"), &place);
+        assert_eq!(items(&store)[1], open("Fix ready · 1 file"));
+        assert_eq!(button(&store).1, "Deploy the fix");
     }
 
     #[test]
