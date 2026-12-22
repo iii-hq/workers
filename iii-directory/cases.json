@@ -468,6 +468,41 @@
       }
     },
     {
+      "function": "directory::pre-generate",
+      "name": "a surface that gets the hint",
+      "payload": {
+        "session_id": "fx-session",
+        "turn_id": "fx-turn-2",
+        "step": 1,
+        "depth": 0,
+        "generate": {
+          "system_prompt": "You are a test.",
+          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "send the weekly report" }] }],
+          "functions_generation": 1,
+          "tools": [
+            { "name": "directory::search_functions", "description": "", "parameters": {} },
+            { "name": "fx::one", "description": "", "parameters": {} },
+            { "name": "fy::two", "description": "", "parameters": {} }
+          ]
+        }
+      }
+    },
+    {
+      "function": "iii-directory::ui-content",
+      "name": "the page script",
+      "payload": { "path": "iii-directory/page.js" }
+    },
+    {
+      "function": "iii-directory::ui-content",
+      "name": "the stylesheet",
+      "payload": { "path": "iii-directory/styles.css" }
+    },
+    {
+      "function": "iii-directory::ui-content",
+      "name": "an asset that the worker does not serve",
+      "payload": { "path": "iii-directory/nope.js" }
+    },
+    {
       "function": "directory::hint-preview",
       "payload": {}
     },

@@ -337,6 +337,11 @@ literals as `"__redacted__"`, and `storage::saveBucket` / `storage::testBucket`
 refuse a literal inside `bucket` (it goes as a reference or in `credentials`).
 Literals and `${VAR}` templates that are already stored keep working.
 
+A sealed `storage` can always reach `169.254.169.254:80`, the metadata service
+of its cloud machine: the Google and AWS clients use it for the identity of the
+machine. Give keys in the configuration, and block the address at the machine
+when the worker must not use that identity.
+
 ### Per-provider notes
 
 - **S3** — defaults to the AWS credential chain (env, `~/.aws`, IMDS,
