@@ -2058,6 +2058,7 @@ mod tests {
         let input = MessagesInput {
             queue: "orders".to_string(),
             message_ids: ids.clone(),
+            max_ms: None,
         };
         redrive_messages(adapter.clone(), input).await.unwrap();
         let line = |input: Value| {
@@ -2088,7 +2089,10 @@ mod tests {
         let queue = "orders::observer:here";
         let id = store.enqueue(queue, long.clone()).await.unwrap();
         let line = |input: Value| waiting(adapter.clone(), serde_json::from_value(input).unwrap());
-        let list = |input: Value| dead(adapter.clone(), dead_input(input));
+        let list = async |input: Value| {
+            let input = serde_json::from_value(input).unwrap();
+            find(adapter.clone(), input).await.unwrap().messages
+        };
         let cut = json!([{"path": ["rows"], "kept": 200, "of": 10_000}]);
 
         let ask = json!({"queue": "orders", "message_ids": [id], "payloads": true});
@@ -2109,7 +2113,7 @@ mod tests {
         let job = store.dequeue(queue).await.unwrap().unwrap();
         store.nack(queue, job, 1, 1).await.unwrap();
         let ask = json!({"topic": "orders", "message_ids": [id]});
-        let whole = list(ask.clone()).await.unwrap();
+        let whole = list(ask.clone()).await;
         assert_eq!(whole[0].payload, Some(long.clone()));
         assert!(
             serde_json::to_value(&whole[0])
@@ -2119,21 +2123,22 @@ mod tests {
         );
         let mut short = ask;
         short["shorten"] = json!(true);
-        let one = list(short.clone()).await.unwrap().remove(0);
+        let one = list(short.clone()).await.remove(0);
         assert_eq!(serde_json::to_value(&one.cut).unwrap(), cut);
         let kept = &one.payload.as_ref().unwrap()["rows"];
         assert_eq!(kept.as_array().unwrap()[..], rows[..200]);
         // Its size is still the whole one's.
         assert_eq!(one.size_bytes, whole[0].size_bytes);
         short["payloads"] = json!(false);
-        assert!(list(short).await.unwrap()[0].cut.is_empty());
+        assert!(list(short).await[0].cut.is_empty());
 
         // An answer is as long as what is in it: the short one leaves room.
+        let page = |input: Value| dead(adapter.clone(), dead_input(input));
         let room = json!({"topic": "orders", "max_bytes": 20_000, "shorten": true});
-        assert_eq!(list(room.clone()).await.unwrap().len(), ids.len() + 1);
+        assert_eq!(page(room.clone()).await.unwrap().len(), ids.len() + 1);
         let mut whole = room;
         whole["shorten"] = json!(false);
-        assert!(list(whole).await.unwrap().len() < ids.len() + 1);
+        assert!(page(whole).await.unwrap().len() < ids.len() + 1);
     }
 
     /// Without its group a FIFO message would be dead-lettered without a try.
