@@ -17,7 +17,6 @@ import {
   Page,
   Progress,
   Row,
-  Scroll,
   Show,
   Text,
   untrack,
@@ -30,7 +29,7 @@ import { count } from '../model/time'
 import { clipped, quote } from '../model/words'
 import { memories, memory, moment, place, ready, sourceOf } from '../store'
 import { useQuestions } from '../tidying'
-import { Busy, Heading, NOTED, Notice, screen, useKept, Waiting } from '../ui'
+import { Body, Busy, Heading, Measure, NOTED, Notice, screen, useKept, Waiting } from '../ui'
 
 interface Done {
   q: Question
@@ -122,31 +121,33 @@ export const TidyPage = screen(() => {
         </Column>
       }
       bottom={
-        <Row gap={8} padding={[10, 16]} visible={ready()}>
-          <Show
-            when={now()}
-            fallback={
-              <Button testTag="back-to" kind="primary" weight={1} onPress={() => page.pop()}>
-                Back to Memory
-              </Button>
-            }
-          >
-            {(q) => (
-              <>
-                <Busy testTag="yes" kind="primary" large weight={1} act={() => give(true)}>
-                  {q().yes}
-                </Busy>
-                <Busy testTag="no" kind="outline" large weight={1} act={() => give(false)}>
-                  {q().no}
-                </Busy>
-              </>
-            )}
-          </Show>
-        </Row>
+        <Measure>
+          <Row gap={8} padding={[10, 16]} visible={ready()}>
+            <Show
+              when={now()}
+              fallback={
+                <Button testTag="back-to" kind="primary" weight={1} onPress={() => page.pop()}>
+                  Back to Memory
+                </Button>
+              }
+            >
+              {(q) => (
+                <>
+                  <Busy testTag="yes" kind="primary" large weight={1} act={() => give(true)}>
+                    {q().yes}
+                  </Busy>
+                  <Busy testTag="no" kind="outline" large weight={1} act={() => give(false)}>
+                    {q().no}
+                  </Busy>
+                </>
+              )}
+            </Show>
+          </Row>
+        </Measure>
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
-        <Scroll weight={1} testTag="tidy-body">
+        <Body testTag="tidy-body">
           <Show when={now()} fallback={<Over done={done()} back={back} others={others()} more={start} />}>
             {(q) => (
               <>
@@ -179,7 +180,7 @@ export const TidyPage = screen(() => {
               onPress={() => void iii.nav.push('ending')}
             />
           </Column>
-        </Scroll>
+        </Body>
       </Show>
     </Page>
   )

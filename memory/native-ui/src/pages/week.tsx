@@ -18,7 +18,6 @@ import {
   iii,
   Page,
   Row,
-  Scroll,
   Show,
   Text,
   untrack,
@@ -30,7 +29,7 @@ import { clockTime, count, DAY, parts, SECOND, WEEKDAYS } from '../model/time'
 import { capital, day } from '../model/words'
 import { DAYS, journal, lastDays, memories, memory, moment, place, ready, useGone } from '../store'
 import { useQuestions } from '../tidying'
-import { Busy, Notice, Open, type Opened, openPage, screen, useOpened, Waiting } from '../ui'
+import { Body, Busy, Notice, Open, type Opened, openPage, screen, useOpened, Waiting } from '../ui'
 import { actions } from './book'
 
 /** What came in the place of another within this long is that one's new words, not something learnt (the worker's rule). */
@@ -84,7 +83,7 @@ export const WeekPage = screen(() => {
       top={<Notice />}
     >
       <Show when={ready()} fallback={<Waiting />}>
-        <Scroll weight={1} testTag="week-body">
+        <Body testTag="week-body">
           <Column padding={[14, 16, 0, 16]} visible={asked() > 0}>
             <Card tone="warning" testTag="look" onPress={() => void iii.nav.push('tidy')}>
               <Row gap={10} align="center">
@@ -98,7 +97,7 @@ export const WeekPage = screen(() => {
             </Card>
           </Column>
           <Days />
-        </Scroll>
+        </Body>
       </Show>
     </Page>
   )

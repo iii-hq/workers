@@ -32,7 +32,7 @@ import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
 import { memories, memory, moment, place, places, ready, useGone } from '../store'
-import { Busy, Heading, Notice, Open, type Opened, openPage, useKept, useOpened, Waiting } from '../ui'
+import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useKept, useOpened, Waiting } from '../ui'
 import { newMemory } from './book'
 
 const ROWS = 40
@@ -99,22 +99,24 @@ export function FindPage(props: { params: JsonObject }) {
       top={
         <>
           <Notice />
-          <Column padding={[12, 16, 0, 16]} visible={ready()}>
-            <TextField
-              testTag="search"
-              leadingIcon="search"
-              placeholder="A word, a name, a subject"
-              clearable
-              imeAction="search"
-              value={query()}
-              onChange={type}
-            />
-          </Column>
+          <Measure>
+            <Column padding={[12, 16, 0, 16]} visible={ready()}>
+              <TextField
+                testTag="search"
+                leadingIcon="search"
+                placeholder="A word, a name, a subject"
+                clearable
+                imeAction="search"
+                value={query()}
+                onChange={type}
+              />
+            </Column>
+          </Measure>
         </>
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
-        <Scroll weight={1} testTag="found">
+        <Body testTag="found">
           <Scroll axis="horizontal" gap={8} padding={[12, 16]} testTag="views">
             <For each={VIEWS}>
               {(v) => (
@@ -213,7 +215,7 @@ export function FindPage(props: { params: JsonObject }) {
             />
           </Show>
           <Column height={20} />
-        </Scroll>
+        </Body>
       </Show>
     </Page>
   )

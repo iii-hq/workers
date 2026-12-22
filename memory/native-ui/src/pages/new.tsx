@@ -17,7 +17,6 @@ import {
   type JsonObject,
   Page,
   Row,
-  Scroll,
   Segmented,
   Show,
   Text,
@@ -28,7 +27,7 @@ import { remember, type Saved, undo } from '../actions'
 import type { Memory } from '../model/api'
 import { closest, heard, keywords, namesWork, spoken, WEEK } from '../model/words'
 import { memories, moment, place, places, ready, settings } from '../store'
-import { Busy, Heading, Notice, Telling, Waiting } from '../ui'
+import { Body, Busy, Heading, Measure, Notice, Telling, Waiting } from '../ui'
 
 const IDEAS = [
   'The office is closed from 24 December to 2 January.',
@@ -77,52 +76,54 @@ export function NewPage(props: { params: JsonObject }) {
       title="Tell it something"
       top={<Notice />}
       bottom={
-        <Row gap={8} padding={[10, 16]} visible={ready()}>
-          <Show
-            when={saved()}
-            fallback={
-              <Busy
-                testTag="remember"
-                kind="primary"
-                large
-                weight={1}
-                enabled={full() && words().length <= MOST}
-                act={save}
-              >
-                Remember it
-              </Busy>
-            }
-          >
-            {(done) => (
-              <>
+        <Measure>
+          <Row gap={8} padding={[10, 16]} visible={ready()}>
+            <Show
+              when={saved()}
+              fallback={
                 <Busy
-                  testTag="undo"
-                  kind="outline"
+                  testTag="remember"
+                  kind="primary"
                   large
                   weight={1}
-                  act={async () => {
-                    if (await undo(done().changes)) setSaved(null)
-                  }}
+                  enabled={full() && words().length <= MOST}
+                  act={save}
                 >
-                  Undo
+                  Remember it
                 </Busy>
-                <Button testTag="another" kind="outline" weight={1} onPress={again}>
-                  Another one
-                </Button>
-                <Button testTag="done" kind="primary" weight={1} onPress={() => page.pop()}>
-                  Done
-                </Button>
-              </>
-            )}
-          </Show>
-        </Row>
+              }
+            >
+              {(done) => (
+                <>
+                  <Busy
+                    testTag="undo"
+                    kind="outline"
+                    large
+                    weight={1}
+                    act={async () => {
+                      if (await undo(done().changes)) setSaved(null)
+                    }}
+                  >
+                    Undo
+                  </Busy>
+                  <Button testTag="another" kind="outline" weight={1} onPress={again}>
+                    Another one
+                  </Button>
+                  <Button testTag="done" kind="primary" weight={1} onPress={() => page.pop()}>
+                    Done
+                  </Button>
+                </>
+              )}
+            </Show>
+          </Row>
+        </Measure>
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
         <Show
           when={saved()}
           fallback={
-            <Scroll weight={1} testTag="writing">
+            <Body testTag="writing">
               <Column gap={8} padding={[20, 16, 0, 16]}>
                 <TextField
                   testTag="text"
@@ -151,7 +152,7 @@ export function NewPage(props: { params: JsonObject }) {
                 <Keywords text={words()} pinned={pinned()} />
               </Show>
               <Column height={20} />
-            </Scroll>
+            </Body>
           }
         >
           {(done) => <Done saved={done()} />}
@@ -216,7 +217,7 @@ function Done(props: { saved: Saved & { old: Memory | null } }) {
   const m = () => props.saved.memory
   const known = () => props.saved.known
   return (
-    <Scroll weight={1} testTag="saved">
+    <Body testTag="saved">
       <Column gap={14} padding={[28, 16]}>
         <Row gap={8} align="center">
           <Icon name="circle-check" size={20} tone="success" />
@@ -234,6 +235,6 @@ function Done(props: { saved: Saved & { old: Memory | null } }) {
           {(old) => <Diff testTag="replaced" kind="words" before={old().text} after={m().text} />}
         </Show>
       </Column>
-    </Scroll>
+    </Body>
   )
 }

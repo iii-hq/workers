@@ -17,6 +17,7 @@ import {
   type JSX,
   type JsonObject,
   Row,
+  Scroll,
   Sentence,
   Show,
   Spinner,
@@ -42,6 +43,15 @@ export function Measure(props: { children?: JSX.Element }) {
         {props.children}
       </Column>
     </Row>
+  )
+}
+
+/** A page's own scroll, in a column a line can be read in. */
+export function Body(props: { testTag: string; children?: JSX.Element }) {
+  return (
+    <Scroll weight={1} testTag={props.testTag}>
+      <Measure>{props.children}</Measure>
+    </Scroll>
   )
 }
 

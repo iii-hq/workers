@@ -23,7 +23,6 @@ import {
   type NodeRef,
   Page,
   Row,
-  Scroll,
   Show,
   Text,
   TextField,
@@ -34,7 +33,7 @@ import type { Memory } from '../model/api'
 import { dateText } from '../model/time'
 import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
 import { copy, keyFrom, memories, memory, moment, place, ready, sourceOf, toast, useGone, useWas, why } from '../store'
-import { Busy, Heading, learntAt, NOTED, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
+import { Body, Busy, Heading, learntAt, Measure, NOTED, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
 const ALSO = 4
@@ -66,48 +65,50 @@ export function MemoryPage(props: { params: JsonObject }) {
       actions={<More of={m()} />}
       top={<Notice />}
       bottom={
-        <Row gap={8} padding={[10, 16]} visible={m() !== null}>
-          <Show when={editing()}>
-            <Button testTag="leave" kind="outline" weight={1} onPress={() => setEditing(false)}>
-              Leave it
-            </Button>
-            <Busy testTag="save" kind="primary" large weight={1} enabled={!draft.clean()} act={draft.save}>
-              Save
-            </Busy>
-          </Show>
-          <Show when={!editing() && alive()}>
-            <Busy testTag="right" kind="primary" large weight={1} act={() => right(m() as Memory)}>
-              That’s right
-            </Busy>
-            <Button testTag="change" kind="outline" weight={1} enabled={iii.env.online} onPress={change}>
-              Change
-            </Button>
-            <Busy testTag="forget" kind="outline" large weight={1} act={() => forget(m() as Memory)}>
-              Forget
-            </Busy>
-          </Show>
-          <Show when={!editing() && !alive()}>
-            <Button testTag="back-to" kind="outline" weight={1} onPress={() => page.pop()}>
-              Back to Memory
-            </Button>
-            <Busy
-              testTag="bring-back"
-              kind="primary"
-              large
-              weight={1}
-              visible={m()?.into === null}
-              act={() => bringBack(m()?.bank ?? '', m()?.id ?? '')}
-            >
-              Bring it back
-            </Busy>
-          </Show>
-        </Row>
+        <Measure>
+          <Row gap={8} padding={[10, 16]} visible={m() !== null}>
+            <Show when={editing()}>
+              <Button testTag="leave" kind="outline" weight={1} onPress={() => setEditing(false)}>
+                Leave it
+              </Button>
+              <Busy testTag="save" kind="primary" large weight={1} enabled={!draft.clean()} act={draft.save}>
+                Save
+              </Busy>
+            </Show>
+            <Show when={!editing() && alive()}>
+              <Busy testTag="right" kind="primary" large weight={1} act={() => right(m() as Memory)}>
+                That’s right
+              </Busy>
+              <Button testTag="change" kind="outline" weight={1} enabled={iii.env.online} onPress={change}>
+                Change
+              </Button>
+              <Busy testTag="forget" kind="outline" large weight={1} act={() => forget(m() as Memory)}>
+                Forget
+              </Busy>
+            </Show>
+            <Show when={!editing() && !alive()}>
+              <Button testTag="back-to" kind="outline" weight={1} onPress={() => page.pop()}>
+                Back to Memory
+              </Button>
+              <Busy
+                testTag="bring-back"
+                kind="primary"
+                large
+                weight={1}
+                visible={m()?.into === null}
+                act={() => bringBack(m()?.bank ?? '', m()?.id ?? '')}
+              >
+                Bring it back
+              </Busy>
+            </Show>
+          </Row>
+        </Measure>
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
         <Show when={m()} fallback={<Gone />}>
           {(m) => (
-            <Scroll weight={1} testTag="one">
+            <Body testTag="one">
               <Show when={editing()} fallback={<Words memory={m()} />}>
                 <Column gap={12} padding={[20, 16]}>
                   <TextField
@@ -130,7 +131,7 @@ export function MemoryPage(props: { params: JsonObject }) {
                 <AlsoAbout memory={m()} />
               </Show>
               <Column height={20} />
-            </Scroll>
+            </Body>
           )}
         </Show>
       </Show>

@@ -31,7 +31,7 @@ import { count, grouped } from '../model/time'
 import { shown, sizeOf, through, whyNot } from '../model/told'
 import { heard } from '../model/words'
 import { copy, memory, moment, place, ready, rulesOf } from '../store'
-import { Busy, Heading, Notice, Open, type Opened, openPage, useOpened, Waiting } from '../ui'
+import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useOpened, Waiting } from '../ui'
 
 export function AskPage(props: { params: JsonObject }) {
   const asking = useAsking(typeof props.params.bank === 'string' ? props.params.bank : '', () =>
@@ -48,11 +48,13 @@ export function AskPage(props: { params: JsonObject }) {
         <>
           <Notice />
           <Show when={ready()}>
-            <Column gap={10} padding={[14, 16, 12, 16]}>
-              <Question asking={asking} />
-              <Tried asking={asking} />
-              <From asking={asking} />
-            </Column>
+            <Measure>
+              <Column gap={10} padding={[14, 16, 12, 16]}>
+                <Question asking={asking} />
+                <Tried asking={asking} />
+                <From asking={asking} />
+              </Column>
+            </Measure>
             <Divider />
           </Show>
         </>
@@ -71,7 +73,7 @@ export function AskPage(props: { params: JsonObject }) {
       }
     >
       <Show when={ready()} fallback={<Waiting />}>
-        <Scroll weight={1} testTag="told-body">
+        <Body testTag="told-body">
           <Failed asking={asking} />
           <Show when={asking.told()}>
             {(p) => (
@@ -84,7 +86,7 @@ export function AskPage(props: { params: JsonObject }) {
             )}
           </Show>
           <Column height={20} />
-        </Scroll>
+        </Body>
       </Show>
     </Page>
   )
