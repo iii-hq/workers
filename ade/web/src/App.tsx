@@ -763,7 +763,7 @@ const PANEL_MOTION_FALLBACK_MS = 400
  * on release). The container's edge slivers grow the split — hover (or
  * tap) one to reveal the add-panel affordance.
  */
-function WorkspacePanes({
+export function WorkspacePanes({
   workspace,
   commandsRef,
   mobilePanelIndex,
@@ -782,6 +782,8 @@ function WorkspacePanes({
     )
     return () => window.cancelAnimationFrame(frame)
   }, [activeTab])
+  // Match Tailwind's sm breakpoint even with a custom browser font size.
+  const singleColumn = useMediaQuery('(width < 40rem)')
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
@@ -1582,6 +1584,7 @@ function WorkspacePanes({
         {Array.from({ length: columns }, (_, column) => {
           const screen = activeTab.screens[column] ?? null
           const paneId = paneIds[column]
+          const selectedOnMobile = column === shownMobilePanel
           const isDragged = panelDrag?.paneId === paneId
           const isDropTarget =
             panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
@@ -1624,7 +1627,7 @@ function WorkspacePanes({
                 'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
                 // A phone shows one panel at a time, picked with the header
                 // dots; no sideways swiping.
-                column !== shownMobilePanel && 'max-sm:hidden',
+                !selectedOnMobile && 'max-sm:hidden',
                 'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
                 'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
                 isDragged && 'opacity-60',
@@ -1749,6 +1752,9 @@ function WorkspacePanes({
                   >
                     <PaneScreens
                       tab={activeTab}
+                      paneVisible={
+                        !isExiting && (!singleColumn || selectedOnMobile)
+                      }
                       paneId={paneId}
                       screen={screen}
                       panelSide={panelSide}
@@ -1834,6 +1840,7 @@ function WorkspacePanes({
 
 interface ScreenBodyProps {
   screen: TabScreen
+  visible: boolean
   /** Which side of the tab this column occupies (forwarded to ext pages). */
   panelSide: PanelSide
   /** Hosting workspace tab id (forwarded to ext pages for per-tab state). */
@@ -1848,6 +1855,7 @@ interface ScreenBodyProps {
  Configuration never appears here — it opens as an overlay page. */
 function ScreenBody({
   screen,
+  visible,
   panelSide,
   tabId,
   paneId,
@@ -1898,6 +1906,7 @@ function ScreenBody({
     return (
       <ExtPage
         pageId={extId}
+        visible={visible}
         panelSide={panelSide}
         tabId={tabId}
         paneId={paneId}
@@ -1925,6 +1934,7 @@ function ScreenBody({
 
 interface PaneScreensProps {
   tab: WorkspaceTab
+  paneVisible: boolean
   paneId: string
   /** The screen the pane shows. */
   screen: TabScreen
@@ -1948,6 +1958,7 @@ interface PaneScreensProps {
  */
 function PaneScreens({
   tab,
+  paneVisible,
   paneId,
   screen,
   panelSide,
@@ -2002,6 +2013,7 @@ function PaneScreens({
               <ScreenBody
                 key={entry.screen}
                 screen={entry.screen}
+                visible={paneVisible && shown}
                 panelSide={panelSide}
                 tabId={tab.id}
                 paneId={entry.id}
