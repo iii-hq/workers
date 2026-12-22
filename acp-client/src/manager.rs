@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use crate::agent_path::{PathSources, build, read_shell_path, usable_folders};
 use crate::builtin::{Builtin, Found, declared_files, detect, iii_cli_env, merge, missing_adapter};
 use crate::cache::{AgentCache, ProbeStatus, SCOPE};
-use crate::config::{AgentEntry, Issue, RawConfig, Settings, parse};
+use crate::config::{AgentEntry, AutoAllow, Issue, RawConfig, Settings, parse};
 use crate::describe;
 use crate::functions::agent_functions;
 use crate::host::{Host, state_get, state_set};
@@ -169,6 +169,8 @@ pub struct Manager {
     pub(crate) sign_ins: SignIns,
     /// The options each chat picked.
     pub(crate) records: Records,
+    /// The order of each conversation's `account_in_use` writes.
+    pub(crate) in_use: crate::account::InUseOrders,
 }
 
 impl Manager {
@@ -195,6 +197,7 @@ impl Manager {
             closing: AtomicBool::new(false),
             sign_ins: SignIns::default(),
             records: Records::default(),
+            in_use: crate::account::InUseOrders::default(),
         })
     }
 
@@ -229,8 +232,8 @@ impl Manager {
     }
 
     /// `from_engine`: `raw` was just read from the engine. A re-apply keeps
-    /// `auto_allow` off when it is off now: a failed reload turned it off,
-    /// and the stored entry says nothing about that failure. Gives the keys
+    /// the stricter `auto_allow` of now and `raw`: a failed reload turned it
+    /// off, and the stored entry says nothing about that failure. Gives the keys
     /// whose probe it started.
     async fn apply(
         self: &Arc<Self>,
@@ -275,7 +278,7 @@ impl Manager {
         if from_engine {
             applying.stored = Some(raw);
         } else {
-            new.auto_allow &= old.auto_allow;
+            new.auto_allow = new.auto_allow.min(old.auto_allow);
         }
         // Else an entry that fails a check just never shows in the Chat.
         if logs_issues(from_engine, &new.issues, &old.issues) {
@@ -905,7 +908,7 @@ impl Manager {
     }
 
     /// Read per request, so a change reaches agents that are already running.
-    pub(crate) fn auto_allow(&self) -> bool {
+    pub(crate) fn auto_allow(&self) -> AutoAllow {
         self.lock().settings.auto_allow
     }
 
@@ -913,7 +916,7 @@ impl Manager {
     /// in flight, so an older read cannot turn the switch back on after it.
     pub(crate) async fn turn_auto_allow_off(&self) {
         let _applying = self.applying.lock().await;
-        self.lock().settings.auto_allow = false;
+        self.lock().settings.auto_allow = AutoAllow::Off;
     }
 
     /// True while `key` has an enabled entry.

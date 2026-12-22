@@ -1,5 +1,5 @@
 {
-  "description": "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it.",
+  "description": "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it on the account tmux::windows::create would choose, with the same error when the harness does not say which; with `codex`, Codex, as tmux::windows::create starts it.",
   "function_id": "tmux::sessions::create",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -9,12 +9,33 @@
         "properties": {
           "account": {
             "default": "global",
-            "description": "`global` (the default: it runs on the global account and moves when that changes) or an account id (pinned to it).",
+            "description": "`global` (the default) or an account id (pinned to it). With `global`, in the folder of a project pinned to an account, the pane is pinned to that account; anywhere else it runs on the global account and moves when that changes.",
             "type": "string"
+          },
+          "over_project": {
+            "default": false,
+            "description": "With `account: global`: the global account even in the folder of a project pinned to another one (default false).",
+            "type": "boolean"
           },
           "skip_permissions": {
             "default": false,
             "description": "Start it with --dangerously-skip-permissions (default false). Refused when the host runs as root.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "CodexLaunchInput": {
+        "description": "`codex` on tmux::windows::create and tmux::sessions::create.",
+        "properties": {
+          "account": {
+            "default": "global",
+            "description": "`global` (the default) or a Codex account id. With `global`, in the folder of a project pinned to a Codex account, the window runs on that account; anywhere else on the default account, as it is when the window opens (a later change of the default moves no window).",
+            "type": "string"
+          },
+          "over_project": {
+            "default": false,
+            "description": "With `account: global`: the default account even in the folder of a project pinned to another one (default false).",
             "type": "boolean"
           }
         },
@@ -32,6 +53,17 @@
           }
         ],
         "description": "Start Claude Code on an account in the first window instead of `command` (not both): the worker builds the command (returned as `runs`) and marks the pane with its account."
+      },
+      "codex": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/CodexLaunchInput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Start Codex on one of its accounts in the first window instead of `command` or `claude` (one of them), as tmux::windows::create does."
       },
       "command": {
         "default": null,
@@ -82,7 +114,7 @@
         "type": "string"
       },
       "runs": {
-        "description": "With `claude`: the exact command the pane runs.",
+        "description": "With `claude` or `codex`: the exact command the pane runs.",
         "type": [
           "string",
           "null"

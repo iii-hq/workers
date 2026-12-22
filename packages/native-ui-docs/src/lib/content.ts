@@ -113,13 +113,13 @@ import { iii, IiiError } from '@iii-dev/native-ui'
 | \`iii.app\` | \`{ key: 'worker:<ns>', ns }\` |
 | \`iii.call(fn, payload?, { timeoutMs? })\` | Calls a function of the app's own namespace. |
 | \`iii.on(fn, { args?, filters? }, handler)\` | Observes a function of the app's namespace; returns an unsubscribe. |
-| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget. |
-| \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. |
+| \`iii.nav\` | \`push\`, \`pop\`, \`replace\`, \`popToRoot\` over the pages of \`defineApp\`; from a widget, \`push\` opens the app with the page on top (catalogue 6; before it, a widget's own \`open\` does), within 5 s of a touch on a widget. |
+| \`iii.ui\` | \`toast\` (with an action), \`actionMenu\`, \`confirm\`, \`prompt\`, \`focus\`. From a [widget](/widget) the three questions are \`forbidden\`. |
 | \`iii.chat\` | \`start(text)\`, \`open(session)\`: the app's Chat (catalogue 6). |
 | \`iii.mic\` | \`start({ seconds?, chunkMs?, to? })\`: a recording that goes to a function of the worker (catalogue 6). |
 | \`iii.storage\` | \`get\`, \`set\`, \`remove\`, \`keys\`, on the device. |
 | \`iii.env\`, \`iii.onEnv\` | The window class, posture, platform, visibility, theme, locale and network; from catalogue 5 the time zone and the pages' box. |
-| \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. |
+| \`iii.clipboard.writeText\`, \`iii.openUrl\`, \`iii.share\`, \`iii.saveFile\` | The system's clipboard, browser, share sheet and files. From a [widget](/widget) the last three are \`forbidden\`. |
 | \`iii.reportError(err, { fatal? })\` | The log, or the app's failure screen. |
 
 ## Calls and observers
@@ -161,7 +161,7 @@ api-nav
 
 ## Toasts, menus and dialogs
 
-- \`iii.ui.toast(text, kind?)\`: a notice; \`kind\` is \`info\`, \`success\` or \`error\`.
+- \`iii.ui.toast(text, kind?)\`: a notice; \`kind\` is \`info\`, \`success\` or \`error\`. It sits above the [Page](/page)'s \`bottom\` (or a Sheet's fixed end) and above the keyboard, never on them.
 - \`iii.ui.toast(text, { kind?, action })\` (catalogue 3): a toast with a button, which is a question: it resolves \`true\` when the person taps the action (Undo), \`false\` when the toast goes away.
 - \`iii.ui.actionMenu(anchor, { title?, subtitle?, actions })\`: an action sheet on a phone, a menu at the \`anchor\` node (a \`ref\`) on a desktop; each action has a \`label\` and optionally an \`icon\`, \`hint\`, \`checked\` or \`destructive\`. Resolves with the index tapped, or -1.
 - \`iii.ui.confirm({ title, message?, confirm, destructive? })\` resolves \`true\` or \`false\`; \`iii.ui.prompt({ title, message?, initial?, placeholder?, confirm, keyboard?, mono? })\` with the text, or \`null\`.
@@ -180,7 +180,7 @@ api-ui
 
 ## The Chat
 
-Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. The text is words and nothing else: a \`#file(…)\`, a mention or a \`/\` command in it attaches and runs nothing. \`iii.chat.open(session)\` opens a conversation that exists. Both resolve \`true\` when the Chat opened, and \`false\` when the environment has no Chat or no such conversation. From a [widget](/widget) both need a touch of the last 5 s, as \`iii.nav.push\`; else they are \`forbidden\`.
+Catalogue 6. \`iii.chat.start(text)\` opens the app's Chat at a new conversation with \`text\` (up to ${catalog.limits.maxChatTextChars.toLocaleString('en-US')} characters) in its field: nothing is sent, the person reads it, changes it and sends it. It may be a stranger's: the app keeps these forms, which its composers, the engine or Claude Code read as more, as words. A \`#file(…)\`, a mention and a \`/skill:…\` get a character nobody sees after their sign; a \`/\`, \`!\` or \`&\` that starts the text, and an \`@\` before a path that leaves the folder or is hidden, an MCP server's resource (\`@demo:doc://notes\`) or an agent (\`@agent-okapi\`), get a backslash before it. A file of the folder (\`@src/a.ts\`) may still be attached: the agent works there already. Claude Code also obeys some words without a sign, which stay as they are: \`ultracode\` anywhere sets more agents to work, and \`exit\`, \`quit\`, \`:q\` or \`:wq\` as the whole text closes it, so put words of your own around a stranger's. \`iii.chat.open(session)\` opens a conversation that exists. Both resolve \`true\` when the Chat opened, and \`false\` when the environment has no Chat or no such conversation. From a [widget](/widget) both need a touch of the last 5 s, as \`iii.nav.push\`; else they are \`forbidden\`.
 
 \`\`\`example
 api-chat

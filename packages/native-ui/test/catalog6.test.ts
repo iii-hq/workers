@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ICONS, OP } from '../src/generated/catalog'
+import { EVENTS } from '../src/generated/events'
 import { regionAround } from '../src/region'
 import { createTestHost, HostError, type TestHost, type TestHostOptions, VmFailure } from '../src/testing/index.mjs'
 import { fixture, mounted, opsSince, pkg } from './helpers'
@@ -367,6 +368,83 @@ describe('a button held', () => {
     expect(again.said()).toBe('a start, a cancel')
   })
 
+  it('has an end when it hides, or what holds it does, and what the touch does then is nothing', async () => {
+    const { h, step, said } = await holds()
+    await h.hold('hides', 'start')
+    await step('hide')
+    expect(said()).toBe('hides start, hides cancel')
+    await step('show')
+    await h.emit('hides', 'hold', ['cancel'])
+    expect(said()).toBe('hides start, hides cancel')
+    // Nothing is held any more.
+    await h.press('hides')
+    await h.hold('stops', ['start', 'release'])
+    const row = await holds()
+    await row.h.itemEmit('kinds', 'x', 'first', 'hold', ['start'])
+    await row.step('x-text')
+    expect(row.said()).toBe('x0 first start')
+    await row.step('x-hide')
+    expect(row.said()).toBe('x0 first start, x0 first cancel')
+  })
+
+  it('is not there to press or hold while it is hidden, by itself or by what holds it', async () => {
+    const { h, step, said } = await holds()
+    await step('hide')
+    await expect(h.press('hides')).rejects.toThrow(/Button \d+ is hidden/)
+    await expect(h.hold('hides', 'start')).rejects.toThrow(/Button \d+ is hidden/)
+    await step('x-hide')
+    await expect(h.itemEmit('kinds', 'x', 'first', 'hold', ['start'])).rejects.toThrow(/Button \d+ is hidden/)
+    await step('show')
+    await h.press('hides')
+    expect(said()).toBe('hides')
+  })
+
+  it('has an end when its row goes to another template, with the row as it is now', async () => {
+    const { h, step, said } = await holds()
+    await h.itemEmit('kinds', 'x', 'first', 'hold', ['start'])
+    await step('x-kind')
+    expect(said()).toBe('x0 first start, x1 first cancel')
+    await h.itemEmit('kinds', 'x', 'second', 'hold', ['start'])
+    await h.itemEmit('kinds', 'x', 'second', 'hold', ['release'])
+    expect(said()).toBe('x0 first start, x1 first cancel, x1 second start, x1 second release')
+  })
+
+  it('has its own end in each row: two fingers on two rows of one List', async () => {
+    const { h, step, said } = await holds()
+    const list = h.find('kinds').id
+    const [button] = h.findAll('first', { templates: true })
+    const touch = (key: string, phase: string) => {
+      ;(h as unknown as { _enqueue(entry: unknown[]): void })._enqueue([3, list, key, button.id, EVENTS.hold, [phase]])
+      return h.settle()
+    }
+    await touch('x', 'start')
+    await touch('y', 'start')
+    await touch('x', 'release')
+    await touch('y', 'out')
+    await touch('y', 'cancel')
+    await touch('y', 'cancel')
+    expect(said()).toBe('x0 first start, y0 first start, x0 first release, y0 first out, y0 first cancel')
+    await touch('x', 'start')
+    await touch('y', 'start')
+    await step('x-hide')
+    await touch('y', 'release')
+    expect(said()).toMatch(/x0 first start, y0 first start, x0 first cancel, y0 first release$/)
+  })
+
+  it('is told of its end after the batch that took the button, so that what the handler does goes in the next one', async () => {
+    const { h, step, said } = await holds()
+    await h.hold('goes', 'start')
+    const from = h.messages.length
+    await step('go')
+    const codes = h.messages.slice(from).map((m) => (JSON.parse(m) as unknown[][]).map((o) => o[0]))
+    expect(codes).toHaveLength(2)
+    expect(codes[0]).toContain(OP.destroy)
+    // The handler's own words, and the node it took away.
+    expect(codes[1]).toEqual(expect.arrayContaining([OP.set, OP.destroy]))
+    expect(said()).toBe('goes start, goes cancel')
+    expect(h.findAll('extra')).toEqual([])
+  })
+
   it('has an end when its page leaves', async () => {
     const h = await createTestHost({ bundle: await fixture('media') })
     await h.mount('holds')
@@ -374,6 +452,45 @@ describe('a button held', () => {
     await h.hold('hold', 'start')
     await h.unmount(top)
     expect(h.prop('holds', 'text')).toBe('start, cancel')
+  })
+})
+
+describe("in a List's row", () => {
+  const rows = async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mount('holds')
+    return { h, said: () => h.prop('holds', 'text') }
+  }
+
+  it('a button is held as a finger can, and not when it is off', async () => {
+    const { h, said } = await rows()
+    const hold = (key: string, phase: string) => h.itemEmit('kinds', key, 'first', 'hold', [phase])
+    await expect(hold('x', 'bogus')).rejects.toThrow(/bogus can't come before start/)
+    await expect(hold('x', 'release')).rejects.toThrow(/release can't come before start/)
+    await expect(hold('off', 'start')).rejects.toThrow(/is not enabled/)
+    await hold('x', 'start')
+    await expect(hold('x', 'back')).rejects.toThrow(/back can't come after start/)
+    await expect(hold('y', 'start')).rejects.toThrow(/another button is held/)
+    await expect(h.hold('stops', 'start')).rejects.toThrow(/another button is held/)
+    await h.env({ visible: false })
+    await expect(hold('x', 'release')).rejects.toThrow(/release can't come before start/)
+    expect(said()).toBe('x0 first start, x0 first cancel')
+  })
+
+  it('a text gives the links it has', async () => {
+    const { h, said } = await rows()
+    await h.itemEmit('kinds', 'x', 'words', 'link', ['https://a.test'])
+    await expect(h.itemEmit('kinds', 'x', 'words', 'link', ['https://b.test'])).rejects.toThrow(/has no "https:/)
+    expect(said()).toBe('x https://a.test')
+  })
+
+  it('nothing is moved, played or followed', async () => {
+    const { h } = await rows()
+    await expect(h.itemEmit('kinds', 'x', 'picture', 'region', [0, 0, 1, 1])).rejects.toThrow(/has no zoom/)
+    await expect(h.itemEmit('kinds', 'x', 'film', 'time', [1, true])).rejects.toThrow(/plays nothing/)
+    await expect(h.itemEmit('kinds', 'x', 'sheet', 'link', ['https://acme.test/orders?day=1&all=1'])).rejects.toThrow(
+      /shows no page/,
+    )
   })
 })
 
@@ -495,14 +612,70 @@ describe('the tones of a DataGrid', () => {
   })
 })
 
+describe('the columns of a DataGrid, given again', () => {
+  const asked = async (options = {}) => {
+    const h = await createTestHost({ bundle: await fixture('tones'), ...options })
+    await h.mount('asked')
+    return { h, tones: () => h.items('grid').map((r) => (r as { tones?: unknown[] }).tones?.[0] ?? null) }
+  }
+
+  it('with the same functions ask no row', async () => {
+    const { h } = await asked()
+    const times = async () => {
+      await step(h, 'count')
+      return Number(h.prop('asked', 'text'))
+    }
+    expect(await times()).toBe(3)
+    await step(h, 'warm')
+    expect(await times()).toBe(6)
+    await step(h, 'titled')
+    await step(h, 'warm')
+    expect(await times()).toBe(6)
+    expect(h.prop('grid', 'columns')).toEqual([{ id: 'tries', title: 'Tries' }])
+    await step(h, 'other')
+    expect(h.items('grid').map((r) => (r as unknown as { cells: unknown[] }).cells[0])).toEqual([10, 20, 30])
+  })
+
+  it('leave a cell empty where a function throws, and say so once: the other rows still change', async () => {
+    const { h, tones } = await asked({ strict: false })
+    await step(h, 'broken')
+    expect(h.errors.map((e) => e.message)).toEqual(['no tone for c'])
+    expect(tones()).toEqual(['warning', 'warning', null])
+    await step(h, 'warm')
+    expect(tones()).toEqual(['warning', 'warning', 'warning'])
+  })
+
+  it('and a row that comes, or takes the place of another, goes out all the same', async () => {
+    const { h } = await asked({ strict: false })
+    const cells = () => h.items('grid').map((r) => (r as unknown as { cells: unknown[] }).cells[0])
+    await step(h, 'late')
+    expect(h.keys('grid')).toEqual(['bad', 'a', 'b', 'c'])
+    expect(cells()).toEqual([null, 1, 2, 3])
+    await step(h, 'worse')
+    expect(cells()).toEqual([null, null, 2, 3])
+    expect(h.errors.map((e) => e.message)).toEqual(['no tries for bad', 'no tries for a'])
+    await step(h, 'touch')
+    expect(cells().slice(2)).toEqual([2, 3])
+    expect(cells()[1]).toBeGreaterThan(1)
+  })
+})
+
+describe('the tones of a Meter', () => {
+  it('may be null, which goes as no name: its hue', async () => {
+    const h = await mounted('tones')
+    expect(h.prop('meter', 'tones')).toEqual(['', 'danger'])
+  })
+})
+
 describe('iii.chat', () => {
   it('starts and opens a conversation, and says when there is none', async () => {
     const h = await media({ ui: { chat: (args) => 'text' in args } })
     await h.press('chat')
     await h.press('chat-open')
     await h.press('chat-empty')
+    await h.press('chat-keys')
     expect(h.chats).toEqual([{ text: 'Look at #482' }, { session: 's7' }])
-    expect(log(h)).toBe('chat true, open false, chat invalid')
+    expect(log(h)).toBe('chat true, open false, chat invalid, keys invalid')
   })
 })
 

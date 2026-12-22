@@ -849,6 +849,7 @@ pub fn declaration(models: &[AgentModel]) -> ProviderDeclaration {
         }),
         config_schema: None,
         supports_model_listing: Some(false),
+        supports_voice_listing: None,
         models: Some(catalog_models(models)),
         worker_id: Some(WORKER_ID.into()),
         icon_svg: Some(ICON_SVG.into()),

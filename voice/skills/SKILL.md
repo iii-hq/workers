@@ -35,7 +35,7 @@ Local speech-to-text and read-aloud on the iii bus. Nothing leaves the machine b
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it). `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone.
 - `voice::dictation::list` — open sessions.
 - `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for.
-- `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice.
+- `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice. On the `router` backend it passes `language` and `speed` to the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).

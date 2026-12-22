@@ -324,7 +324,9 @@ its value; `scroll` takes `delta_y` down and `delta_x` sideways), `browser::eval
 (back/forward/reload, surviving sleep and restarts), `browser::history::list`
 (visited pages for a history panel), `browser::find-in-page` (find bar:
 highlight matches, step next/previous), `browser::zoom` (page zoom
-50-200 %), `browser::pdf` (print the page to a PDF), `browser::downloads::list`
+50-200 %), `browser::pdf` (print the page to a PDF), `browser::render-pdf-page`
+(draw one page of a PDF given as bytes, with no session; see
+[Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), `browser::downloads::list`
 / `browser::download` / `browser::download::remove` (files the tab
 downloaded), `browser::clear-data` (this site's cookies, storage, and the
 cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
@@ -388,6 +390,68 @@ frame count. Nothing is injected into the page for the viewer: the live
 viewport shows the page exactly as it draws itself.
 `browser::doctor` reports whether ffmpeg (recording) and attach mode are
 available.
+
+## Rendering a PDF from bytes
+
+`browser::render-pdf-page` draws one page of a PDF the caller passes as base64
+and returns it the way `browser::screenshot` does: an image block (`jpeg` by
+default, `png` with `format: "png"`) and a text line, with the page, the PDF's
+size and counts of acknowledged Fetch commands in `details`. It needs no
+session.
+
+```json
+{ "pdf": "JVBERi0xLjQK…", "page": 1, "format": "png" }
+```
+
+Each call uses a separate Chromium context with downloads denied. On the
+render page, CDP Fetch answers intercepted GETs for
+`https://render-pdf.invalid/document.pdf` with the supplied PDF and rejects
+other intercepted requests. The entire context uses a non-listening HTTP
+proxy with the loopback bypass removed for HTTP(S) traffic,
+including targets outside page interception. Proxy failures are excluded
+from the Fetch counts. A capture waits for pending Fetch acknowledgements
+and fails if a command fails. This is not an operating-system network sandbox.
+
+The URL fragment asks Chromium to fit the selected page in the viewport.
+The worker reads the built-in viewer's toolbar over CDP without running
+page script. It waits for loading to reach 100%, fit-to-page to apply and
+the page selector to show the requested page (or the last page if the
+request is past the end). Error and password dialogs fail the render.
+An unsupported toolbar layout times out. No path or `file://` navigation
+is needed, so this works with `allowed_schemes` set to `http, https`.
+
+`render_pdf_max_concurrent` defaults to 2 per worker. A render acquires a
+slot before decoding and holds it through context disposal. A rejected
+context creation releases the slot immediately. If Chromium never confirms
+whether it created the context, or disposal fails, the call fails and the
+slot and proxy address stay reserved until Chromium exits. Other tabs
+keep running. Once all tabs sleep and no draws remain, the browser can
+close and release those slots.
+
+`render_pdf_timeout_ms` limits the whole render, including waiting for a
+slot, browser startup, loading, settling and capture. It defaults to
+90 seconds, below the default 120-second OCR call timeout. Expiry or
+dropping the local render future stops the draw. Context creation and
+disposal can finish afterwards.
+An iii-sdk 0.27 caller timing out does not cancel the remote handler.
+
+With tracing enabled, the [Rust SDK](https://docs.rs/crate/iii-sdk/0.27.0/source/src/dispatch.rs)
+can record invocation payloads, including PDF bytes and the returned image.
+Set `III_DISABLE_TRACE_PAYLOADS=1` in the browser worker's environment to
+disable these SDK payload events. Configure other workers that handle the
+same content separately.
+
+- `page` is 1-based; 0 is refused. A page past the end draws the last page
+  again, so a caller walking pages stops when two captures repeat.
+- `settle_ms` (default 2000) gives the viewer time to paint after the page
+  and fit checks pass. The loading budget (`timeout_ms`) includes both checks.
+- `render_pdf_max_bytes` defaults to 47 MiB decoded (49,283,072 bytes).
+  Base64 expands that to 65,710,764 bytes, leaving over 1 MiB for the
+  envelope under the [SDK's 64 MiB JSON message limit](https://docs.rs/crate/iii-sdk/0.27.0/source/src/iii.rs).
+  Raising the setting cannot raise the transport limit.
+- It needs the `chromium` engine, which has a PDF viewer. When no tab is open,
+  the worker waits 15 seconds after the last render before closing an idle
+  browser. Another render restarts the wait.
 
 ## Scraping and HTML parsing (`browser::*`)
 
@@ -710,8 +774,11 @@ browser:
   live_view: screencast     # screencast (JPEG over the bus) | webrtc (experimental video); see below
   live_view_max_kbps: 25000 # webrtc: most one video stream may use, 500-100000
   live_view_ice_servers: [] # webrtc: stun:/turn: servers for a viewer on another network
-  allowed_schemes: [http, https, file]  # `file` lets a local document be rendered; see below
+  allowed_schemes: [http, https, file]  # `file` lets browser::navigate open local files; see below
   max_snapshot_nodes: 2000  # a11y outline size cap
+  render_pdf_max_concurrent: 2  # slots held from decoding through disposal
+  render_pdf_timeout_ms: 90000  # total time per page, including queueing and startup
+  render_pdf_max_bytes: 49283072  # largest PDF browser::render-pdf-page takes, decoded (47 MiB)
   default_origin_policy:    # omitted fields default to allow
     access: allow
     downloads: allow
@@ -764,12 +831,14 @@ Screenshots, PDFs, picks and `browser::act` coordinates stay in CSS pixels
 whatever the setting, since every tab keeps an explicit device scale factor
 of 1, and the console keeps getting CSS-sized frames.
 
-`file` is on the default scheme list so a local document can be opened and
-rendered, which is how `document::ocr` gets pixels out of a scanned PDF. It is
-worth knowing what that permits: navigation is not checked against a session's
-filesystem scope the way the workers that read files directly are, so anything
-that can reach `browser::navigate` can open any file this process can read.
-Narrow the list on a shared machine.
+`file` is on the default scheme list so `browser::navigate` can open a local
+file. It is worth knowing what that permits: navigation is not checked against
+a session's filesystem scope the way the workers that read files directly are,
+so anything that can reach `browser::navigate` can open any file this process
+can read. Narrow the list on a shared machine. Rendering a PDF does not need
+it: `document::ocr` hands the PDF's bytes to `browser::render-pdf-page` (see
+[Rendering a PDF from bytes](#rendering-a-pdf-from-bytes)), so `file` can come
+off the list without losing OCR of scanned PDFs.
 
 Origin policy keys do not accept wildcards. An exact origin, including its
 scheme and non-default port, wins over a bare host; a bare host matches any
