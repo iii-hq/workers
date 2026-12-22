@@ -1480,6 +1480,14 @@ async fn an_added_account_gets_the_persons_settings_once_and_never_a_sign_in() {
         "model = \"gpt-demo\"\n"
     );
     assert!(own.join("prompts").is_dir() && own.join("auth.json").is_file());
+
+    // Added again under the same id: a new account, which gets them again
+    // (CodeRabbit on #2495).
+    demo.add("Studio").await;
+    assert!(studio.is_dir(), "the id is taken again");
+    home_of(&demo, Some("studio")).await.unwrap();
+    let to = std::fs::read_link(studio.join("prompts")).unwrap();
+    assert_eq!(to, own.join("prompts"));
 }
 
 #[tokio::test]

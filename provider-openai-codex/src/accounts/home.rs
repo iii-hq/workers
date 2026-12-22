@@ -44,11 +44,10 @@ pub const SHARED: [&str; 6] = [
     "rules",
 ];
 
-/// The note, beside `accounts.json`, that an account got its links once:
-/// what the person changes in its folder afterwards stays as they left it.
-fn links_note(account: &str) -> String {
-    format!("{account}.links.json")
-}
+/// The note, in the account's folder, that it got its links once: what the
+/// person changes there afterwards stays as they left it. It goes with the
+/// folder, so an account added again with the same id gets them again.
+const LINKS_NOTE: &str = ".iii-links.json";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct HomeRequest {
@@ -105,11 +104,11 @@ pub async fn home(
             ),
         ));
     }
-    let (root, builtin) = (codex.root.clone(), codex.home.clone());
+    let builtin = codex.home.clone();
     let place_for = place.clone();
-    let linked = tokio::task::spawn_blocking(move || match (root, builtin) {
-        (Some(root), Some(builtin)) => share(&root, &builtin, &place_for),
-        _ => Vec::new(),
+    let linked = tokio::task::spawn_blocking(move || match builtin {
+        Some(builtin) => share(&builtin, &place_for),
+        None => Vec::new(),
     })
     .await
     .unwrap_or_default();
@@ -126,7 +125,7 @@ pub async fn home(
 /// Links in `place`'s folder to what [`SHARED`] names in `builtin` (D472), once
 /// per account; and `config.toml`'s link taken back while the person's
 /// keeps sign-ins out of `auth.json` (D473). Blocking. What was linked now.
-pub fn share(root: &Path, builtin: &Path, place: &Place) -> Vec<String> {
+pub fn share(builtin: &Path, place: &Place) -> Vec<String> {
     let Some(folder) = &place.folder else {
         return Vec::new();
     };
@@ -142,7 +141,7 @@ pub fn share(root: &Path, builtin: &Path, place: &Place) -> Vec<String> {
             }
         }
     }
-    let note = root.join(links_note(&place.account));
+    let note = folder.join(LINKS_NOTE);
     if std::fs::symlink_metadata(&note).is_ok() {
         return Vec::new();
     }

@@ -200,7 +200,9 @@ agents, never called by the apps) answers
 id; none or `global` is the default account). acp-client starts a Chat
 conversation's `codex-acp` with it, and tmux a window's `codex`
 (`env CODEX_HOME=<folder> codex`). `codex_home` is absent for the built-in
-account while nothing points `CODEX_HOME` elsewhere: Codex's own folder.
+account while nothing points `CODEX_HOME` elsewhere: Codex's own folder. A
+relative `CODEX_HOME` is taken from this worker's folder: the folder is
+always whole.
 `unknown_account`, `accounts_unavailable` and `failed` (an added account whose
 folder is gone) say why there is none; a caller never runs a chosen account
 on another folder instead.
@@ -209,7 +211,8 @@ An added account starts without the person's settings. The first time its
 folder is asked for, it gets links to what the built-in folder has of
 `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `prompts/`, `skills/` and
 `rules/`: its MCP servers, instructions and prompts are the person's. Only
-once (`<id>.links.json` beside `accounts.json` says so), and never over a file
+once (`.iii-links.json` in its folder says so, and goes with it: an account
+added again under the same id gets them again), and never over a file
 the account has of its own, so what is removed there stays removed. Never
 `auth.json`, `sessions/`, the history, logs or state: those are each
 account's. Codex rewrites `config.toml` by renaming a new file over the one
