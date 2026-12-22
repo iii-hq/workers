@@ -514,6 +514,9 @@ again. What is left:
 - Up to 4.2, while the broker is low on memory or disk and takes no messages, a
   look at such a queue is refused with an error that says so. Looks have a
   connection of their own, so no other call waits with one.
+- Up to 4.2 a look at a topic's DLQ has to publish through the broker's default
+  exchange, and is refused for a user who may not. A named queue's goes through
+  its own exchange: `iii\..*` is enough.
 - Up to 4.2, in a DLQ with more than that, what was looked at goes behind the
   others: the next look has others, also at `offset` 0, and pages by `offset`
   repeat some and miss others. To see them all, ask for all of them in one call.

@@ -482,28 +482,29 @@ impl RabbitMQAdapter {
             return Ok((Leaves::InPlace, true));
         }
         let takes = self.takes_messages(&target.way).await;
-        if let Ok(true) = takes {
-            let counts = self.counts_nacks.get_or_try_init(|| async {
-                let channel = self.channel_on(&self.asks, "delivery limit lookup").await?;
-                let counts = tokio::time::timeout(CONFIRM_DEADLINE, counts_nacks(&channel));
-                anyhow::Ok(counts.await.map_err(|_| no_answer())??)
-            });
-            let leaves = match counts.await? {
-                true => Leaves::Written,
-                false => Leaves::Returned,
-            };
-            return Ok((leaves, true));
-        }
-        if let Some(false) = self.counts_nacks.get() {
-            return Ok((Leaves::Returned, false));
-        }
-        match takes {
-            Err(e) => Err(e.context("a look at this queue has to write to it")),
-            Ok(_) => anyhow::bail!(
+        let counts = match takes {
+            Ok(false) => self.counts_nacks.get().copied(),
+            // Trying it writes only to a queue of its own.
+            _ => Some(self.counts_nacks().await?),
+        };
+        match (counts, takes) {
+            (Some(false), takes) => Ok((Leaves::Returned, matches!(takes, Ok(true)))),
+            (_, Ok(true)) => Ok((Leaves::Written, true)),
+            (_, Ok(false)) => anyhow::bail!(
                 "RabbitMQ takes no messages now, it is low on memory or disk: \
                  a look at this queue has to write them again"
             ),
+            (_, Err(e)) => Err(e.context("a look at this queue has to write to it")),
         }
+    }
+
+    async fn counts_nacks(&self) -> anyhow::Result<bool> {
+        let counts = self.counts_nacks.get_or_try_init(|| async {
+            let channel = self.channel_on(&self.asks, "delivery limit lookup").await?;
+            let counts = tokio::time::timeout(CONFIRM_DEADLINE, counts_nacks(&channel));
+            anyhow::Ok(counts.await.map_err(|_| no_answer())??)
+        });
+        counts.await.copied()
     }
 
     /// Waits for the turn at a DLQ, and begins a pass over it. `None` when the

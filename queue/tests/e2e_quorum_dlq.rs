@@ -211,16 +211,20 @@ async fn dead_function_queue(adapter: &RabbitMQAdapter) -> (String, mpsc::Receiv
 /// A topic whose five messages gave up at its one subscriber.
 async fn dead_topic(adapter: &RabbitMQAdapter) -> String {
     let topic = format!("look-{}", Uuid::new_v4());
-    let config: SubscriberQueueConfig = serde_json::from_value(json!({})).unwrap();
-    adapter
-        .subscribe(&topic, "sub", Subscriber::new("f"), Some(config))
-        .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    listen(adapter, &topic).await;
     for n in 0..5 {
         adapter.enqueue(&topic, json!({ "n": n }), None, None).await;
     }
     until_dead(adapter, &topic, 5).await;
     topic
+}
+
+async fn listen(adapter: &RabbitMQAdapter, topic: &str) {
+    let config: SubscriberQueueConfig = serde_json::from_value(json!({})).unwrap();
+    adapter
+        .subscribe(topic, "sub", Subscriber::new("f"), Some(config))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 fn dlq_of(queue: &str) -> String {
@@ -859,6 +863,24 @@ async fn a_user_of_our_names_only_can_look() {
         let last = many_ids(DEAD).pop().unwrap();
         assert!(adapter.discard_dlq_message(&queue, &last).await.unwrap());
         until_dead(&adapter, &queue, DEAD - 1).await;
+
+        // A topic's have only the broker's default exchange. From 4.3 on a
+        // look doesn't need it, and before it is refused, with nothing lost.
+        let whole = adapter_at(&broker.amqp_url(), Arc::new(FailingInvoker)).await;
+        let topic = dead_topic(&whole).await;
+        listen(&adapter, &topic).await;
+        let there = look(&whole, &topic).await;
+        for _ in 0..25 {
+            let seen = adapter.dlq_peek(&topic, 0, 300).await;
+            if ["3.13", "4.0", "4.1", "4.2"].contains(&version.as_str()) {
+                let error = format!("{:#}", seen.unwrap_err());
+                assert!(error.contains("has to write to it"), "{version}: {error}");
+            } else {
+                assert_eq!(ids(&seen.unwrap()), there, "{version}");
+            }
+        }
+        assert_eq!(look(&whole, &topic).await, there, "{version}");
+        whole.shutdown().await;
         adapter.shutdown().await;
     }
 }
