@@ -49,6 +49,7 @@ futures-util = "0.3"
 schemars = "0.8"
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 tempfile = "3"
 # In-process SDK transport for hook tests; never a live engine.
 tokio-tungstenite = "0.28"

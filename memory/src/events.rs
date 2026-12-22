@@ -22,7 +22,7 @@ use std::sync::Arc;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::journal::{Cause, Line};
 use crate::request::Fits;
@@ -91,12 +91,14 @@ pub fn register_all(iii: &IIIClient) {
         ON_ITEM_CHANGED_FN,
         RegisterFunction::new(|event: Fits<ItemChangedEvent>| event.get())
             .description(ON_ITEM_CHANGED_DESC)
+            .metadata(json!({ "title": "A memory was added, changed or forgotten" }))
             .private(),
     );
     iii.register_function(
         ON_BANK_CHANGED_FN,
         RegisterFunction::new(|event: Fits<BankChangedEvent>| event.get())
             .description(ON_BANK_CHANGED_DESC)
+            .metadata(json!({ "title": "A place or its rules changed" }))
             .private(),
     );
     tracing::info!(

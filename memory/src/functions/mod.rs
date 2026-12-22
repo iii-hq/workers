@@ -169,14 +169,14 @@ pub const RELOAD_DESC: &str = "Drop all in-RAM state and reload every bank from 
      bank files by hand.";
 
 /// Register one typed handler under `id`, mapping `MemoryError` into the
-/// bus error shape (`code: message`). `internal` hides plumbing functions
-/// from the discoverable list.
+/// bus error shape (`code: message`). `title` is what a person calls it;
+/// without one it is plumbing, hidden from the discoverable list.
 fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
     deps: &Arc<Deps>,
     id: &str,
     description: &str,
-    internal: bool,
+    title: Option<&str>,
     handler: F,
 ) where
     Req: DeserializeOwned + JsonSchema + Send + 'static,
@@ -191,12 +191,11 @@ fn register<Req, Resp, F, Fut>(
         async move { handler(deps, req.get()?).await.map_err(Error::from) }
     })
     .description(description);
-    let reg = if internal {
-        reg.metadata(json!({ "internal": true, "trace_hidden": true }))
-    } else {
-        reg
+    let metadata = match title {
+        Some(title) => json!({ "title": title }),
+        None => json!({ "internal": true, "trace_hidden": true }),
     };
-    iii.register_function(id, reg);
+    iii.register_function(id, reg.metadata(metadata));
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
@@ -205,7 +204,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         BANK_CREATE_ID,
         BANK_CREATE_DESC,
-        false,
+        Some("Make a new place for memories"),
         |d, r| async move { banks::create(&d, r).await },
     );
     register(
@@ -213,7 +212,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         BANK_LIST_ID,
         BANK_LIST_DESC,
-        false,
+        Some("List the places that hold memories"),
         |d, r| async move { banks::list(&d, r).await },
     );
     register(
@@ -221,24 +220,39 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         BANK_DELETE_ID,
         BANK_DELETE_DESC,
-        false,
+        Some("Delete a place and what it holds"),
         |d, r| async move { banks::delete(&d, r).await },
     );
-    register(iii, deps, SAVE_ID, SAVE_DESC, false, |d, r| async move {
-        items::save(&d, r).await
-    });
-    register(iii, deps, GET_ID, GET_DESC, false, |d, r| async move {
-        items::get(&d, r).await
-    });
-    register(iii, deps, LIST_ID, LIST_DESC, false, |d, r| async move {
-        items::list(&d, r).await
-    });
+    register(
+        iii,
+        deps,
+        SAVE_ID,
+        SAVE_DESC,
+        Some("Save something to remember"),
+        |d, r| async move { items::save(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        GET_ID,
+        GET_DESC,
+        Some("See one memory, even a forgotten one"),
+        |d, r| async move { items::get(&d, r).await },
+    );
+    register(
+        iii,
+        deps,
+        LIST_ID,
+        LIST_DESC,
+        Some("List a place's memories, newest first"),
+        |d, r| async move { items::list(&d, r).await },
+    );
     register(
         iii,
         deps,
         UPDATE_ID,
         UPDATE_DESC,
-        false,
+        Some("Change what a memory says"),
         |d, r| async move { items::update(&d, r).await },
     );
     register(
@@ -246,29 +260,39 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         DELETE_ID,
         DELETE_DESC,
-        false,
+        Some("Forget a memory"),
         |d, r| async move { items::delete(&d, r).await },
     );
-    register(iii, deps, PIN_ID, PIN_DESC, false, |d, r| async move {
-        items::pin(&d, r).await
-    });
+    register(
+        iii,
+        deps,
+        PIN_ID,
+        PIN_DESC,
+        Some("Pin a memory for every chat"),
+        |d, r| async move { items::pin(&d, r).await },
+    );
     register(
         iii,
         deps,
         SUPERSEDE_ID,
         SUPERSEDE_DESC,
-        false,
+        Some("Replace one memory with another"),
         |d, r| async move { items::supersede(&d, r).await },
     );
-    register(iii, deps, TAGS_ID, TAGS_DESC, false, |d, r| async move {
-        items::tags(&d, r).await
-    });
+    register(
+        iii,
+        deps,
+        TAGS_ID,
+        TAGS_DESC,
+        Some("List the tags, most used first"),
+        |d, r| async move { items::tags(&d, r).await },
+    );
     register(
         iii,
         deps,
         PREVIEW_ID,
         PREVIEW_DESC,
-        false,
+        Some("See what a chat would be told"),
         |d, r| async move { preview::preview(&d, r).await },
     );
     register(
@@ -276,7 +300,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RECALL_ID,
         RECALL_DESC,
-        false,
+        Some("Find the memories that fit a question"),
         |d, r| async move { recall::recall(&d, r).await },
     );
     register(
@@ -284,7 +308,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         CONVERSATIONS_ID,
         CONVERSATIONS_DESC,
-        false,
+        Some("Search what was said in past chats"),
         |d, r| async move { past::conversations(&d, r).await },
     );
     register(
@@ -292,7 +316,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RULE_LIST_ID,
         RULE_LIST_DESC,
-        false,
+        Some("Read the rules chats are given"),
         |d, r| async move { rules::list(&d, r).await },
     );
     register(
@@ -300,7 +324,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RULE_SET_ID,
         RULE_SET_DESC,
-        false,
+        Some("Write or remove a rule"),
         |d, r| async move { rules::set(&d, r).await },
     );
     register(
@@ -308,7 +332,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         DOCTOR_ID,
         DOCTOR_DESC,
-        false,
+        Some("Check that remembering works"),
         |d, r| async move { ops::doctor(&d, r).await },
     );
     register(
@@ -316,7 +340,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         PROVIDERS_ID,
         PROVIDERS_DESC,
-        false,
+        Some("See where the memory's text goes"),
         |d, r| async move { providers::providers(&d, r).await },
     );
     register(
@@ -324,7 +348,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RELOAD_ID,
         RELOAD_DESC,
-        false,
+        Some("Read memories again from their files"),
         |d, r| async move { ops::reload(&d, r).await },
     );
     // The verify tier's seams: internal, out of `catalog()` and `call_json`.
@@ -333,7 +357,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         correct::TRANSCRIPT_ID,
         correct::TRANSCRIPT_DESC,
-        true,
+        None,
         |d, r| async move { correct::transcript(&d, r).await },
     );
     register(
@@ -341,7 +365,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         correct::CORRECT_ID,
         correct::CORRECT_DESC,
-        true,
+        None,
         |d, r| async move { correct::correct(&d, r).await },
     );
     // A person's pages: what changed, a new place, undo, and where the text
@@ -351,7 +375,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         journal::JOURNAL_ID,
         journal::JOURNAL_DESC,
-        true,
+        None,
         |d, r| async move { journal::journal(&d, r).await },
     );
     register(
@@ -359,10 +383,10 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         RESTORE_ID,
         RESTORE_DESC,
-        true,
+        None,
         |d, r| async move { items::restore(&d, r).await },
     );
-    register(iii, deps, MOVE_ID, MOVE_DESC, true, |d, r| async move {
+    register(iii, deps, MOVE_ID, MOVE_DESC, None, |d, r| async move {
         items::move_to(&d, r).await
     });
     register(
@@ -370,7 +394,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         LOCAL_ONLY_ID,
         LOCAL_ONLY_DESC,
-        true,
+        None,
         |d, r| async move { providers::set_local_only(&d, r).await },
     );
 
