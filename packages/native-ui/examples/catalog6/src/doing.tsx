@@ -233,7 +233,7 @@ export function PatchPage() {
           language="diff"
           lineNumbers
           numbers={own}
-          highlight={[10]}
+          highlight={[11]}
           selectable
           onSelect={(line) => setLast(`${line} shows ${own[line - 1] ?? 'nothing'}`)}
         >
@@ -246,7 +246,7 @@ export function PatchPage() {
         </CodeView>
       </Section>
       <Section title="NUMBERS FOR THE FIRST HUNK ONLY">
-        <CodeView testTag="pt-short" language="diff" lineNumbers numbers={own.slice(0, 9)}>
+        <CodeView testTag="pt-short" language="diff" lineNumbers numbers={own.slice(0, 10)}>
           {PATCH}
         </CodeView>
       </Section>
