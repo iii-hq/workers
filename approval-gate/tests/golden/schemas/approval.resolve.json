@@ -1,5 +1,5 @@
 {
-  "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Human/console-only.",
+  "description": "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).",
   "function_id": "approval::resolve",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

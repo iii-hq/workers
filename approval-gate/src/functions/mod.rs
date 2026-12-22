@@ -46,7 +46,7 @@ pub const FILESYSTEM_ACCESS_WATCH_ID: &str = "approval::filesystem-access-watch"
 pub const FILESYSTEM_ACCESS_WATCH_DESC: &str = "post_call hook (observer of harness::hook::on-post-call): watch shell::*/coder::* dispatch failures for a jail-scope filesystem_access_request and hold a filesystem_access pending approval for it. Called by the harness only.";
 
 pub const RESOLVE_ID: &str = "approval::resolve";
-pub const RESOLVE_DESC: &str = "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Human/console-only.";
+pub const RESOLVE_DESC: &str = "Apply a human decision to a held call: release it for execution (allow) or deliver a denial (deny). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).";
 
 pub const LIST_PENDING_ID: &str = "approval::list-pending";
 pub const LIST_PENDING_DESC: &str = "The pending inbox across sessions, with tenancy filters; the catch-up path for notification workers after a restart.";
@@ -55,19 +55,16 @@ pub const GET_PENDING_ID: &str = "approval::get-pending";
 pub const GET_PENDING_DESC: &str = "Read one pending record; null when resolved or unknown.";
 
 pub const SET_MODE_ID: &str = "approval::set-mode";
-pub const SET_MODE_DESC: &str =
-    "Set the session's permission mode (manual / auto / full). Human/console-only.";
+pub const SET_MODE_DESC: &str = "Set the session's permission mode (manual / auto / full). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).";
 
 pub const ADD_ALWAYS_ALLOW_ID: &str = "approval::add-always-allow";
-pub const ADD_ALWAYS_ALLOW_DESC: &str =
-    "Add a function to the session's auto-mode trust list (idempotent). Human/console-only.";
+pub const ADD_ALWAYS_ALLOW_DESC: &str = "Add a function to the session's auto-mode trust list (idempotent). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).";
 
 pub const REMOVE_ALWAYS_ALLOW_ID: &str = "approval::remove-always-allow";
-pub const REMOVE_ALWAYS_ALLOW_DESC: &str = "Remove a function from the session's auto-mode trust list (no-op when absent). Human/console-only.";
+pub const REMOVE_ALWAYS_ALLOW_DESC: &str = "Remove a function from the session's auto-mode trust list (no-op when absent). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).";
 
 pub const APPROVE_ALWAYS_ID: &str = "approval::approve-always";
-pub const APPROVE_ALWAYS_DESC: &str =
-    "Record a per-session 'approve always' grant (honoured in every mode). Human/console-only.";
+pub const APPROVE_ALWAYS_DESC: &str = "Record a per-session 'approve always' grant (honoured in every mode). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).";
 
 pub const EVALUATE_ID: &str = "approval::evaluate";
 pub const EVALUATE_DESC: &str = "Report what approval::gate WOULD decide for a function id (allow / deny / needs_approval) without deciding it: no pending record, no writes. Called by the harness before an agent observes a function with an ordinary function as the target, since an observer's target runs outside any turn and cannot ask a human.";
@@ -76,8 +73,7 @@ pub const GET_SETTINGS_ID: &str = "approval::get-settings";
 pub const GET_SETTINGS_DESC: &str = "Read the session's effective settings (stored record or configuration defaults); never writes.";
 
 pub const CLEAR_SETTINGS_ID: &str = "approval::clear-settings";
-pub const CLEAR_SETTINGS_DESC: &str =
-    "Drop the session's stored settings record (revert to configuration defaults).";
+pub const CLEAR_SETTINGS_DESC: &str = "Drop the session's stored settings record (revert to configuration defaults). Only a caller the gate's `deciders` names (by default every caller but `harness`, `mcp-server` and `iii-engine`).";
 
 pub const ON_SESSION_DELETED_ID: &str = "approval::on-session-deleted";
 pub const ON_SESSION_DELETED_DESC: &str =
@@ -130,6 +126,7 @@ pub(crate) fn validate_namespace(
 /// shape (`code: message`).
 fn registration<Req, Resp, F, Fut>(
     deps: &Arc<Deps>,
+    id: &str,
     description: &str,
     handler: F,
 ) -> RegisterFunction
@@ -140,10 +137,18 @@ where
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
     let deps = deps.clone();
+    let decides = DECISION_IDS.contains(&id);
+    let id = id.to_string();
     RegisterFunction::new_async(move |req: Req| {
         let deps = deps.clone();
         let handler = handler.clone();
-        async move { handler(deps, req).await.map_err(Error::from) }
+        let id = id.clone();
+        async move {
+            if decides {
+                require_decider(&deps, &id).await?;
+            }
+            handler(deps, req).await.map_err(Error::from)
+        }
     })
     .description(description)
 }
@@ -161,17 +166,40 @@ fn register<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
-    iii.register_function(id, registration(deps, description, handler));
+    iii.register_function(id, registration(deps, id, description, handler));
+}
+
+/// The functions that decide for a person: only a caller the configuration's
+/// `deciders` names may call them (see [`crate::deciders`]).
+pub const DECISION_IDS: &[&str] = &[
+    RESOLVE_ID,
+    APPROVE_ALWAYS_ID,
+    SET_MODE_ID,
+    ADD_ALWAYS_ALLOW_ID,
+    REMOVE_ALWAYS_ALLOW_ID,
+    CLEAR_SETTINGS_ID,
+];
+
+/// Refuse a decision from a caller `deciders` does not name.
+pub async fn require_decider(deps: &Deps, function_id: &str) -> Result<(), ApprovalError> {
+    let caller = crate::deciders::caller_name();
+    let deciders = deps.config().await.deciders.clone();
+    crate::deciders::admits(&deciders, caller.as_deref()).map_err(|why| {
+        tracing::warn!(
+            function_id,
+            caller = caller.as_deref().unwrap_or("<none>"),
+            "approval-gate refused a decision: {why}"
+        );
+        ApprovalError::NotADecider(why)
+    })
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     iii.register_function(
         GATE_ID,
-        registration(
-            deps,
-            GATE_DESC,
-            |d, r| async move { gate::handle(&d, r).await },
-        )
+        registration(deps, GATE_ID, GATE_DESC, |d, r| async move {
+            gate::handle(&d, r).await
+        })
         .metadata(gate_metadata()),
     );
     register(
