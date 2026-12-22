@@ -6,9 +6,11 @@
 //! counts up to 4.2, a channel or connection that closes on every version. So
 //! where a nack counts nothing is handed back, and nowhere a message that was
 //! returned before: it is written to the queue once more, which starts its
-//! count anew, and only then is the old one taken away. A worker that dies in
-//! between leaves the message there twice. Nothing tells the copies from two
-//! messages that say the same, so nobody drops one: put back, both run.
+//! count anew, and only then is the old one taken away. A queue may refuse it:
+//! then the old one is handed back after all, and the look ends there (see
+//! `Taker::refused`). A worker that dies in between leaves the message there
+//! twice. Nothing tells the copies from two messages that say the same, so
+//! nobody drops one: put back, both run.
 
 #![cfg(feature = "rabbitmq")]
 

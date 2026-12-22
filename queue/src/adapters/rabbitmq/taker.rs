@@ -94,6 +94,9 @@ pub struct Taker {
     left: Vec<Delivery>,
     /// How many were written again. They come behind all there were at first.
     written: u64,
+    /// The queue refused one that had to be written again, and has it back in
+    /// the way that counts.
+    refused: bool,
     /// What else is to be settled at the end.
     pub held: Held,
 }
@@ -135,6 +138,7 @@ impl Taker {
             whole: false,
             left: Vec::new(),
             written: 0,
+            refused: false,
             held: Held::default(),
         }
     }
@@ -166,8 +170,15 @@ impl Taker {
         self.leaves
     }
 
-    /// The next one; `None` at the end of the queue, after `most`, or when the
-    /// time is over. The caller settles it or [`Self::leave`]s it.
+    /// Whether the queue refused what had to be written to it again: then it
+    /// gives no more, as each one it takes would count as returned.
+    pub fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// The next one; `None` at the end of the queue, after `most`, when the
+    /// time is over, or once it was [`Self::refused`]. The caller settles it or
+    /// [`Self::leave`]s it.
     pub async fn next(&mut self) -> anyhow::Result<Option<Delivery>> {
         if let Some(tag) = self.last_given.take() {
             self.keep(tag);
@@ -175,7 +186,7 @@ impl Taker {
         loop {
             self.whole |= self.came.is_empty() && self.been_round();
             let late = self.until.is_some_and(|until| Instant::now() >= until);
-            if self.whole || self.given >= self.most || late {
+            if self.whole || self.refused || self.given >= self.most || late {
                 return Ok(None);
             }
             if let Some(delivery) = self.came.pop_front() {
@@ -263,14 +274,18 @@ impl Taker {
             return Ok(());
         }
         self.write().await?;
-        if self.been_round() {
+        if self.refused || self.been_round() {
             return Ok(());
         }
         let more = match self.goes_round() {
             true => self.here - self.taken,
             false => u64::MAX,
         };
+        // The first is written again before any other is taken: where that is
+        // refused, it is the only one that was returned.
+        let alone = self.leaves == Leaves::Written && self.taken == 0;
         let window = window(self.given, self.largest)
+            .min(if alone { 1 } else { u64::MAX })
             .min(self.most - self.given)
             .min(more)
             .max(1);
@@ -342,6 +357,7 @@ impl Taker {
         let kept = self.kept.into_iter().chain(self.last_given).min();
         let refused = write_again(&self.channel, &self.way, &left, kept).await?;
         self.written += (left.len() - refused.len()) as u64;
+        self.refused |= self.leaves == Leaves::Written && !refused.is_empty();
         for tag in refused {
             self.held.back(tag);
             self.keep(tag);
@@ -402,7 +418,7 @@ impl Taker {
     /// to and writes them again too. Then all have the order they had. It is
     /// settled before and after.
     pub async fn turn_round(&mut self) -> anyhow::Result<()> {
-        if self.leaves != Leaves::Written || !self.may_take_all() {
+        if self.leaves != Leaves::Written || self.refused || !self.may_take_all() {
             return Ok(());
         }
         (self.most, self.until) = (u64::MAX, None);

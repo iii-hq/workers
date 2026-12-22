@@ -206,11 +206,14 @@ a message by its id reach these; the older ids keep to who listens now.
 worker's when every function its messages go to is one that worker registered
 with `metadata: { "internal": true }`. For a topic these are its listeners'
 targets, for a named queue the functions it was asked to run since this worker
-started. One that was not asked yet, and is empty, counts as the worker's whose
-name it begins with (`harness-session-deletion`), if that worker is there and
-marks any function internal. One known by its functions stays the worker's while
-that one is away, until this worker restarts. A queue is told without it when
-one function that takes from it is not marked.
+started. It stays the worker's while that one is away, until this worker
+restarts. A queue is told without it when one of the functions is not marked or
+is not there, and when there is none yet: what it is called proves nothing.
+
+`apart` says that such a queue, or one of the engine's (`internal`), asks for
+nobody, so a screen can keep it out of its counts: nothing in it gave up,
+somebody listens, and what waits or runs moves. It is absent when one of these
+is not so, or can't be told: then the queue belongs among the others.
 
 **`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
 message at least, and the next page begins at `offset` plus as many as came.
@@ -507,10 +510,10 @@ and a DLQ has none. The limit is 20 by default from RabbitMQ 4.0 on, and any
 number by policy; 3.13 has none unless a policy sets one. Browsing a DLQ, and
 finding one message in it by its id, returns every message on the way.
 
-This worker returns nothing where that counts. Up to RabbitMQ 4.2 a look
-publishes what it took to the DLQ again, as it was but for the user who sent it
-(`user_id`), and acks the old ones once the broker has the new ones: no message
-is ever counted. It then does the same with the ones it did not come to, up to
+This worker returns nothing where that counts, as long as the DLQ takes it
+back. Up to RabbitMQ 4.2 a look publishes what it took to the DLQ again, as it
+was but for the user who sent it (`user_id`), and acks the old ones once the
+broker has the new ones: so none is counted. It then does the same with the ones it did not come to, up to
 10,000 or 64 MB, which keeps their order. From 4.3 on a message that is handed
 back doesn't count, and only one that was returned by a cut look is published
 again. What is left:
@@ -523,6 +526,19 @@ again. What is left:
   some of the next 100 (127 is the most that was seen). Both run when both are
   put back in line: delivery is at-least-once here too. Nothing tells the
   copies from two messages that say the same, so none is dropped.
+- Up to 4.2 a DLQ can refuse what is published to it again: it is full
+  (`max-length` with `reject-publish`), or its binding is gone. What the look
+  holds is returned then, which counts: with the default limit some twenty such
+  looks delete messages, and with a limit of 0 the first one does. The first
+  message goes back before any other is taken, so where all are refused it is
+  the only one that is counted. A full DLQ can take the first ones back and
+  then refuse, which counts all that are out, 2,000 at most: in one with 3,000,
+  a look at 300 counted 200 once. One with 50 took them all back, as a look has
+  all of them out. The look ends with an error that says why, and for 30
+  minutes nobody looks at that DLQ: each call that would have to answers the
+  same error at once. Make room, or bind it again, before that is over.
+  `queue::redrive` still puts all back in line, as nothing has to stay, and
+  ends the wait.
 - Up to 4.2, while the broker is low on memory or disk and takes no messages, a
   look at such a queue is refused with an error that says so. Looks have a
   connection of their own, so no other call waits with one.
@@ -543,7 +559,8 @@ again. What is left:
   for the DLQ: looked at often enough, a dead letter never expires.
 
 On RabbitMQ 4.0 and later, turning the limit off for the dead-letter queues
-removes the first. It applies to the queues that exist too:
+ends both ways to lose one, a cut look and a refusal. It applies to the queues
+that exist too:
 
 ```sh
 rabbitmqctl set_policy --vhost / --apply-to queues --priority 10 \
@@ -601,8 +618,9 @@ it needs a newer one.
   also takes one sent by hand; its rules are in the code of whoever listens.
 - **The queues inside other workers** (`internal_to`) come after all others, in
   one line that says how many and opens. They are in no count, no widget and no
-  choice of one, except while something in one gave up: then it is among the
-  others.
+  choice of one, except while one asks for somebody (see `apart`): something in
+  it gave up, it stands still, nobody listens, or nothing tells. Then it is among
+  the others.
 - **On a computer**: every queue on one scale with the one picked beside it,
   and what gave up as a table with a summary over each column.
 - **Widgets for Home**: what needs you, what gave up, the wait now, one queue

@@ -131,6 +131,8 @@ pub struct RabbitMQAdapter {
     dlq_quorum: std::sync::Mutex<HashMap<String, bool>>,
     /// Whether the broker counts a nack as a return.
     counts_nacks: OnceCell<bool>,
+    /// The DLQs that took nothing back from a look.
+    refusals: Arc<Refusals>,
     /// How long `shutdown` lets in-flight topic jobs finish.
     shutdown_drain: std::time::Duration,
 }
@@ -161,6 +163,68 @@ const PEEK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// How long after its own time is over a search waits for the broker's answer.
 const BROKER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long nobody looks at a DLQ that took nothing back. Each try returns
+/// some messages to it, and RabbitMQ deletes one that was returned 20 times.
+const AFTER_REFUSAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// The DLQs that refused what a look had to write to them again, and when.
+#[derive(Debug, Default)]
+struct Refusals(std::sync::Mutex<HashMap<String, Instant>>);
+
+impl Refusals {
+    fn all(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&self, dlq_name: &str) {
+        self.all().insert(dlq_name.to_string(), Instant::now());
+    }
+
+    fn forget(&self, dlq_name: &str) {
+        self.all().remove(dlq_name);
+    }
+
+    /// Why nobody looks there now, if so.
+    fn check(&self, dlq_name: &str) -> Result<(), TookNoneBack> {
+        let mut all = self.all();
+        let Some(since) = all.get(dlq_name).map(Instant::elapsed) else {
+            return Ok(());
+        };
+        if since >= AFTER_REFUSAL {
+            all.remove(dlq_name);
+            return Ok(());
+        }
+        Err(TookNoneBack {
+            dlq_name: dlq_name.to_string(),
+            again: AFTER_REFUSAL - since,
+        })
+    }
+}
+
+/// A DLQ refuses what a look has to write to it again.
+#[derive(Debug)]
+struct TookNoneBack {
+    dlq_name: String,
+    /// In so long somebody may look again.
+    again: std::time::Duration,
+}
+
+impl std::fmt::Display for TookNoneBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "RabbitMQ takes no messages back into '{}': it is full (`max-length` with \
+             `reject-publish`), or its binding is gone. A look would count as a failed delivery \
+             of what it reads, and RabbitMQ deletes a message with too many of them, so nobody \
+             looks for {} min. To put all of them back in line still works",
+            self.dlq_name,
+            self.again.as_secs().div_ceil(60)
+        )
+    }
+}
+
+impl std::error::Error for TookNoneBack {}
 
 /// A second connection for the per-call channels: inspection, DLQ browsing
 /// and function-queue topology. Those calls can make RabbitMQ close their
@@ -523,8 +587,15 @@ impl RabbitMQAdapter {
         counts.await.copied()
     }
 
-    /// Whether the looks that write wait for the end of an alarm.
-    fn looks_wait(&self) -> bool {
+    /// Whether a look at this DLQ waits for the end of an alarm: only the ones
+    /// at quorum queues write, and share a connection.
+    fn looks_wait(&self, dlq_name: &str) -> bool {
+        let quorum = self.dlq_quorum.lock();
+        let quorum = quorum.unwrap_or_else(PoisonError::into_inner);
+        if quorum.get(dlq_name) != Some(&true) {
+            return false;
+        }
+        drop(quorum);
         // Taken, it is being made or a channel opens on it.
         let looks = self.looks.try_lock();
         looks.is_ok_and(|looks| looks.as_ref().is_some_and(OpsConnection::blocked))
@@ -532,8 +603,8 @@ impl RabbitMQAdapter {
 
     /// A look didn't end in time, or not well: an alarm is why, when there is
     /// one.
-    fn or_alarm(&self, error: anyhow::Error) -> anyhow::Error {
-        match self.looks_wait() {
+    fn or_alarm(&self, dlq_name: &str, error: anyhow::Error) -> anyhow::Error {
+        match self.looks_wait(dlq_name) {
             true => takes_none(),
             false => error,
         }
@@ -554,7 +625,7 @@ impl RabbitMQAdapter {
             if let Ok(turn) = tokio::time::timeout_at(next, &mut turn).await {
                 return Ok(Some(turn));
             }
-            if self.looks_wait() {
+            if self.looks_wait(dlq_name) {
                 return Err(takes_none());
             }
             if until.is_some_and(|until| Instant::now() >= until) {
@@ -564,7 +635,8 @@ impl RabbitMQAdapter {
     }
 
     /// Waits for the turn at a DLQ, and begins a pass over it. `None` when the
-    /// turn didn't come in time.
+    /// turn didn't come in time. Without `until` all of them go back in line,
+    /// also from a DLQ that takes none back: nothing is left there to write.
     async fn begin_pass(
         &self,
         target: Target,
@@ -574,6 +646,9 @@ impl RabbitMQAdapter {
         let Some(turn) = self.wait_for_turn(&target.dlq_name, until).await? else {
             return Ok(None);
         };
+        if until.is_some() {
+            self.refusals.check(&target.dlq_name)?;
+        }
         let begin = self.open_pass(&target, operation);
         let taker = match until {
             None => begin.await?,
@@ -625,7 +700,7 @@ impl RabbitMQAdapter {
     /// missing, so the next pass would say of a message that it is not there.
     /// That can take a busy broker seconds, which the answer of this pass does
     /// not wait for. After an error the channel is gone, and the broker takes
-    /// everything back by itself.
+    /// everything back by itself, but for [`TookNoneBack`]: then all is settled.
     async fn end_pass(&self, pass: Pass, left: u64) -> anyhow::Result<()> {
         let Pass {
             target,
@@ -641,7 +716,15 @@ impl RabbitMQAdapter {
         tokio::time::timeout(SETTLE_DEADLINE, settle)
             .await
             .unwrap_or_else(|_| Err(no_answer()))
-            .map_err(|e| self.or_alarm(e))?;
+            .map_err(|e| self.or_alarm(&target.dlq_name, e))?;
+        let refusals = Arc::clone(&self.refusals);
+        let refused = match taker.refused() {
+            true => {
+                refusals.note(&target.dlq_name);
+                refusals.check(&target.dlq_name)
+            }
+            false => Ok(()),
+        };
         let (tell, back) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let done = async {
@@ -653,6 +736,9 @@ impl RabbitMQAdapter {
             if let Err(e) = done.unwrap_or_else(|_| Err(no_answer())) {
                 tracing::warn!(queue = %target.dlq_name, error = ?e, "A look at the dead letters did not end well");
             }
+            if taker.refused() {
+                refusals.note(&target.dlq_name);
+            }
             drop(turn);
             let _ = tell.send(());
             // Acks go one by one when messages go back in line, and the ones
@@ -662,7 +748,7 @@ impl RabbitMQAdapter {
             drop(taker);
         });
         let _ = tokio::time::timeout(HAND_BACK_WAIT, back).await;
-        Ok(())
+        Ok(refused?)
     }
 
     /// A search whose turn at the DLQ didn't come: it looked at none.
@@ -738,7 +824,7 @@ impl RabbitMQAdapter {
         let search = pass.search(asked, until, |_, _, id, delivery| {
             found.insert(id, delivery);
         });
-        let search = search.await.map_err(|e| self.or_alarm(e));
+        let search = search.await.map_err(|e| self.or_alarm(&dlq_name, e));
         let Searched { rest, short } = search?;
 
         let mut settled = Vec::new();
@@ -764,6 +850,11 @@ impl RabbitMQAdapter {
         let gone = settled.len() as u64 + pass.taker.held.unconfirmed_count();
         if let Err(e) = self.end_pass(pass, rest.all.saturating_sub(gone)).await {
             match settle {
+                // The ones it found are settled, and it looked no further.
+                _ if e.is::<TookNoneBack>() => {
+                    let all = settled.len() == asked.len();
+                    failure = failure.or((!all).then_some(e));
+                }
                 // What went back in line did, and is out of the DLQ.
                 Settle::Redrive => {
                     tracing::warn!(topic = %topic, error = ?e, "A pass did not end well")
@@ -834,11 +925,12 @@ impl RabbitMQAdapter {
         let leaves = pass.taker.leaves();
         // Its channel stays open for as long as the dead letter is not settled.
         let dlq = pass.taker.channel().clone();
+        let refusals = Arc::clone(&self.refusals);
         tokio::spawn(async move {
             let done =
                 republish_dead_letter(&channel, &publisher, &topic, &delivery, &target).await;
             if let Err((delivery, done)) = answer.send((delivery, done)) {
-                settle_late(&dlq, &target, leaves, delivery, done).await;
+                settle_late(&dlq, &target, leaves, delivery, done, &refusals).await;
             }
         });
         let answer = match tokio::time::timeout(CONFIRM_DEADLINE, &mut answered).await {
@@ -915,6 +1007,10 @@ impl RabbitMQAdapter {
             count += 1;
             went.extend(id);
         }
+        if failure.is_none() {
+            // It is empty: whoever looks next sees whether it takes them now.
+            self.refusals.forget(&pass.target.dlq_name);
+        }
         let rest = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.pause()).await;
         let ended = match rest.unwrap_or_else(|_| Err(no_answer())) {
             Ok(rest) => {
@@ -926,13 +1022,16 @@ impl RabbitMQAdapter {
                 Err(failed_to_get(e))
             }
         };
-        (count, failure.or(ended.err()))
+        // One that came again and gave up again was left there. The others went.
+        let ended = ended.err().filter(|e| !e.is::<TookNoneBack>());
+        (count, failure.or(ended))
     }
 
     /// The first `upto` messages of one DLQ but for the first `offset`, left
     /// in place, in the order the broker has them.
     async fn peek_dlq(&self, target: Target, offset: u64, upto: u64) -> anyhow::Result<Vec<Value>> {
         let until = Instant::now() + PEEK_DEADLINE;
+        let dlq_name = target.dlq_name.clone();
         let mut pass = match self.begin_pass(target, "DLQ browse", Some(until)).await {
             Ok(Some(pass)) => pass,
             Ok(None) => anyhow::bail!("the dead letters are being gone through: try again"),
@@ -955,7 +1054,7 @@ impl RabbitMQAdapter {
         };
         let rest = tokio::time::timeout_at(until, look).await;
         let rest = rest.unwrap_or_else(|_| Err(no_answer()));
-        let rest = rest.map_err(|e| self.or_alarm(failed_to_get(e)))?;
+        let rest = rest.map_err(|e| self.or_alarm(&dlq_name, failed_to_get(e)))?;
         self.end_pass(pass, rest.all).await?;
         Ok(results)
     }
@@ -1045,6 +1144,7 @@ impl RabbitMQAdapter {
             dlq_counts: std::sync::Mutex::default(),
             dlq_quorum: std::sync::Mutex::default(),
             counts_nacks: OnceCell::new(),
+            refusals: Arc::default(),
             shutdown_drain: SHUTDOWN_DRAIN,
         })
     }
@@ -1269,19 +1369,29 @@ async fn settle_late(
     leaves: Leaves,
     delivery: Delivery,
     done: anyhow::Result<()>,
+    refusals: &Refusals,
 ) {
     let dlq_name = target.dlq_name.as_str();
+    let hand_back = async |delivery: &Delivery| {
+        let requeue = true;
+        let multiple = false;
+        let back = delivery.nack(BasicNackOptions { requeue, multiple });
+        back.await.map(|_| ()).map_err(anyhow::Error::from)
+    };
     let settled = match (&done, leaves) {
         (Ok(()), _) => take_out(&delivery).await,
-        (Err(_), Leaves::Written) => write_again(dlq, &target.way, &[delivery], Some(0))
-            .await
-            .map(|_| ()),
-        (Err(_), Leaves::InPlace | Leaves::Returned) => {
-            let requeue = true;
-            let multiple = false;
-            let back = delivery.nack(BasicNackOptions { requeue, multiple });
-            back.await.map(|_| ()).map_err(anyhow::Error::from)
+        (Err(_), Leaves::Written) => {
+            let all = std::slice::from_ref(&delivery);
+            match write_again(dlq, &target.way, all, Some(0)).await {
+                Ok(refused) if refused.is_empty() => Ok(()),
+                Ok(_) => {
+                    refusals.note(dlq_name);
+                    hand_back(&delivery).await
+                }
+                Err(e) => Err(e),
+            }
         }
+        (Err(_), Leaves::InPlace | Leaves::Returned) => hand_back(&delivery).await,
     };
     match (done, settled) {
         (Ok(()), Ok(())) => {
@@ -1818,7 +1928,7 @@ impl QueueAdapter for RabbitMQAdapter {
                 // At once, or it would go behind the ones after it.
                 taker.leave(delivery);
             });
-            let search = search.await.map_err(|e| self.or_alarm(e));
+            let search = search.await.map_err(|e| self.or_alarm(&dlq_name, e));
             let Searched { rest, short } = search?;
             left.retain(|id| !found.contains(id.as_str()));
             there.short = further(there.short, short);
@@ -2605,6 +2715,26 @@ async fn requeue_rabbitmq_deliveries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_that_took_none_back_is_let_alone_for_a_while() {
+        let refusals = Refusals::default();
+        refusals.check("a").unwrap();
+        refusals.note("a");
+        refusals.note("b");
+        refusals.check("c").unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(60 * 28 + 1)).await;
+        let error = refusals.check("a").unwrap_err().to_string();
+        assert!(
+            error.contains("'a'") && error.contains("for 2 min"),
+            "{error}"
+        );
+        refusals.forget("b");
+        refusals.check("b").unwrap();
+        tokio::time::advance(std::time::Duration::from_secs(120)).await;
+        refusals.check("a").unwrap();
+        assert!(refusals.all().is_empty());
+    }
 
     #[test]
     fn ops_connection_is_replaced_after_an_error_before_channel_ids_wrap() {

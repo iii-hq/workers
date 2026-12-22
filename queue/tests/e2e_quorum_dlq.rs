@@ -869,6 +869,113 @@ async fn an_alarm_in_the_middle_of_a_look_loses_nothing() {
     }
 }
 
+/// Looks at a classic DLQ write nothing: an alarm that the ones at a quorum
+/// DLQ wait for the end of is not theirs.
+#[tokio::test]
+#[serial]
+async fn a_look_at_a_classic_queue_waits_for_no_alarm() {
+    const MANY: usize = 5_000;
+    const LONG: usize = 12_000;
+    for version in versions() {
+        let broker = docker::start_rabbitmq_version(&version).await.unwrap();
+        let adapter = adapter(&broker).await;
+        let classic = many_dead(&broker, &adapter, LONG).await;
+        broker.quorum_by_default();
+        let broker = Arc::new(broker);
+        let queue = many_dead(&broker, &adapter, MANY).await;
+        let of_broker = broker.clone();
+        let alarm = tokio::task::spawn_blocking(move || of_broker.alarm(true));
+        while !alarm.is_finished() {
+            let _ = adapter.dlq_peek(&queue, 0, 300).await;
+        }
+        let next = adapter.dlq_peek(&queue, 0, 300).await;
+        assert_eq!(next.is_err(), writes_again(&version), "{version}");
+
+        // The second waits for the first.
+        let nowhere = ["nowhere".to_string()];
+        let (one, other) = tokio::join!(
+            adapter.dlq_find(&classic, &nowhere, LOOK),
+            adapter.dlq_find(&classic, &nowhere, LOOK),
+        );
+        for found in [one, other] {
+            let found = found.unwrap_or_else(|e| panic!("{version}: {e:#}"));
+            assert_eq!((found.found, found.short), (Vec::new(), None));
+        }
+        broker.alarm(false);
+        adapter.shutdown().await;
+    }
+}
+
+/// Some DLQs refuse what a look writes to them again. Then what it took is
+/// returned, which counts: whoever looks is told, and nobody looks again for a
+/// while.
+#[tokio::test]
+#[serial]
+async fn a_queue_that_takes_none_back_is_not_looked_at_again_and_again() {
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        for full in [true, false] {
+            let adapter = adapter(&broker).await;
+            let queue = many_dead(&broker, &adapter, DEAD).await;
+            let dlq = dlq_of(&queue);
+            let connection =
+                Connection::connect(&broker.amqp_url(), ConnectionProperties::default())
+                    .await
+                    .unwrap();
+            if full {
+                broker.fill_dead_letters(5, 3);
+            } else {
+                broker.fill_dead_letters(1_000, 3);
+                let channel = connection.create_channel().await.unwrap();
+                let exchange = format!("iii.__fn_queue::{queue}::dlq");
+                let unbound = channel.queue_unbind(&dlq, &exchange, &queue, FieldTable::default());
+                unbound.await.unwrap();
+            }
+            let why = format!("{version}, full: {full}");
+            let last = many_ids(DEAD)[DEAD - 1].clone();
+            for _ in 0..5 {
+                let page = adapter.dlq_peek(&queue, 0, 300).await;
+                let found = adapter
+                    .dlq_find(&queue, std::slice::from_ref(&last), LOOK)
+                    .await;
+                if !writes_again(&version) {
+                    assert_eq!(ids(&page.unwrap()), many_ids(DEAD), "{why}");
+                    assert_eq!(found.unwrap().found.len(), 1, "{why}");
+                    continue;
+                }
+                let gone = adapter.discard_dlq_message(&queue, &last).await;
+                for error in [page.unwrap_err(), found.unwrap_err(), gone.unwrap_err()] {
+                    let error = error.to_string();
+                    assert!(error.contains("takes no messages back into"), "{error}");
+                    assert!(error.contains("nobody looks for 30 min"), "{error}");
+                }
+            }
+            assert_eq!(adapter.dlq_count(&queue).await.unwrap(), DEAD as u64);
+            if writes_again(&version) {
+                // One look at the first of them, and no other.
+                let (holder, _channel, held) = hold(&broker, &dlq).await;
+                assert_eq!(held.len(), DEAD, "{why}");
+                let counted = |of: &&Delivery| {
+                    let headers = of.properties.headers().as_ref();
+                    headers.is_some_and(|all| all.inner().contains_key("x-delivery-count"))
+                };
+                assert_eq!(held.iter().filter(counted).count(), 1, "{why}");
+                holder.close(200, "seen").await.unwrap();
+                until_dead(&adapter, &queue, DEAD).await;
+            }
+            // The way out: nothing has to stay there. Then it is looked at again.
+            assert_eq!(
+                adapter.redrive_dlq(&queue).await.unwrap(),
+                DEAD as u64,
+                "{why}"
+            );
+            assert_eq!(look(&adapter, &queue).await, many_ids(0), "{why}");
+            connection.close(200, "done").await.unwrap();
+            adapter.shutdown().await;
+        }
+    }
+}
+
 /// Nobody has to be allowed more than the queue worker's own names for a look
 /// at a named queue, or more than that of its named queues, and who sent a
 /// message doesn't matter: the broker takes none with another user's name on

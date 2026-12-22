@@ -190,6 +190,24 @@ impl RabbitMqContainer {
         self.rabbitmqctl(&["set_policy", "limit", ".*", &limit, "--apply-to", "queues"]);
     }
 
+    /// Full DLQs that refuse one more, and few returns until the broker deletes
+    /// a message. It takes the place of [`Self::limit_deliveries`] for them.
+    pub fn fill_dead_letters(&self, length: u32, returns: u32) {
+        let full = format!(
+            "{{\"delivery-limit\": {returns}, \"max-length\": {length}, \"overflow\": \"reject-publish\"}}"
+        );
+        self.rabbitmqctl(&[
+            "set_policy",
+            "full",
+            "dlq",
+            &full,
+            "--apply-to",
+            "queues",
+            "--priority",
+            "1",
+        ]);
+    }
+
     /// The address for a user of its own, who may make and read what `ours`
     /// matches, and write to what `writes` does.
     pub fn user_url(&self, name: &str, ours: &str, writes: &str) -> String {
