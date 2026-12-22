@@ -67,32 +67,69 @@ export async function findOut(
   if (more.hint?.trim()) payload.hypothesis = more.hint.trim()
   let bare = false
   const noModel = (e: unknown) => (bare = codeOfError(e) === 'no_model')
-  if (await act('start an agent', FN.investigate, payload, noModel)) return true
-  // No model is how the worker ships, not a failure: the person picks one.
-  const model = bare ? await (more.pick ?? pickModel)() : null
-  return !!model && !!(await act('start an agent', FN.investigate, { ...payload, ...model }))
+  let answer = await act('start an agent', FN.investigate, payload, noModel)
+  if (!answer) {
+    // No model is how the worker ships, not a failure: the person picks one.
+    const model = bare ? await (more.pick ?? pickModel)() : null
+    answer = model && (await act('start an agent', FN.investigate, { ...payload, ...model }))
+  }
+  // One was looking already: it goes on as it began, and what was asked now is not with it.
+  if (answer?.existing === true) {
+    toast(`An agent was looking into it already${payload.hypothesis ? ', and did not get what you wrote' : ''}`)
+    void load()
+  }
+  return !!answer
 }
 
 export async function stopLooking(look: Look): Promise<boolean> {
-  return (await act('stop it', FN.stop, { investigation_id: look.id })) !== null
+  const it = await act('stop it', FN.stop, { investigation_id: look.id })
+  // The answer is how it ended: it may have been done before this came.
+  if (it && it.status !== 'cancelled') {
+    toast('It had ended already')
+    void load()
+  }
+  return it !== null
 }
+
+/** What the worker answers when there was nothing to do: somebody had done the same. */
+const wasSo = (answer: JsonObject): boolean => typeof answer.reason !== 'string'
 
 /** Keeps a problem quiet until `rule` ends it. */
 export async function silence(p: Problem, rule: Rule): Promise<boolean> {
-  if (!(await act('silence it', FN.ignore, { group_id: p.id, rule: rule as JsonObject }))) return false
+  const answer = await act('silence it', FN.ignore, { group_id: p.id, rule: rule as JsonObject })
+  if (!answer) return false
+  if (wasSo(answer)) {
+    // Not a decision of this screen: taking it back would undo somebody else's.
+    toast('It was silenced like that already')
+    void load()
+    return true
+  }
   remember({ id: p.id, title: p.title, said: ruleSaid(rule, p.worker), ids: [p.id], status: 'ignored' })
   return true
 }
 
 /** Closes a problem and the ones that came with it, and says what became of them. */
 export async function close(p: Problem, untilVersion: boolean, others: readonly Problem[] = []): Promise<boolean> {
-  const payload = (id: string): JsonObject => ({ group_id: id, until_version_change: untilVersion })
-  if (!(await act('close it', FN.resolve, payload(p.id)))) return false
-  const ids = [p.id]
-  for (const o of others) if (await act(`close “${o.title}”`, FN.resolve, payload(o.id))) ids.push(o.id)
+  const shut = async (o: Problem, what: string): Promise<'closed' | 'was' | null> => {
+    const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: untilVersion })
+    return answer && (wasSo(answer) ? 'was' : 'closed')
+  }
+  const first = await shut(p, 'close it')
+  if (!first) return false
+  const ids = first === 'closed' ? [p.id] : []
+  let kin = 0
+  for (const o of others) {
+    if ((await shut(o, `close “${o.title}”`)) !== 'closed') continue
+    ids.push(o.id)
+    kin++
+  }
+  if (!ids.length) {
+    toast('It was closed already')
+    void load()
+    return true
+  }
   const until = untilVersion ? 'Closed until a new version' : 'Closed'
-  const n = ids.length - 1
-  const said = n ? `${until}, with the ${n === 1 ? 'one' : n} that came with it` : until
+  const said = kin ? `${until}, with the ${kin === 1 ? 'one' : kin} that came with it` : until
   remember({ id: p.id, title: p.title, said, ids, status: 'resolved' })
   return true
 }

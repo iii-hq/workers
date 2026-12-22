@@ -2,8 +2,8 @@
 
 import type { Tone } from '@iii-dev/native-ui'
 import type { Hours, Look, Problem, Rule } from './api'
-import { hasStopped, likeLastWeek, paceText } from './hours'
-import { type Card, gaveNothing, isLooking, isOpen, silence } from './problems'
+import { likeLastWeek, paceText } from './hours'
+import { type Card, gaveNothing, isLooking, isOpen, sawAll, silence, type Watch } from './problems'
 import {
   type Clock,
   clockTime,
@@ -40,6 +40,19 @@ export function sinceText(clock: Clock, at: number, now: number): string {
   return dateText(clock, at, now)
 }
 
+/** The same after a noun: `at 13:11`, `Fri 14:22`, `on 27 Nov`. */
+export function atText(clock: Clock, at: number, now: number): string {
+  const said = sinceText(clock, at, now)
+  const days = daysAway(clock, at, now)
+  return days === 0 ? `at ${said}` : days > -7 && days < 0 ? said : `on ${said}`
+}
+
+/** What a gap in the reading means for the hours on screen, which begin at `from`; null when there is none. */
+export const gapText = (watch: Watch, from: number, clock: Clock, now: number): string | null =>
+  watch.on && watch.since !== null && !sawAll(watch, from)
+    ? `It has been reading since ${sinceText(clock, watch.since, now)}. Errors before that may be missing.`
+    : null
+
 /** The heading of the first page. */
 export const headerDay = (clock: Clock, now: number): string => {
   const p = parts(clock, now)
@@ -73,9 +86,9 @@ export function labelOf(c: Card, clock: Clock, now: number): Label {
 
 /** `quiet since 11:30`; `the last one at 11:30` when nobody can tell whether it stopped. */
 const stoppedText = (c: Card, clock: Clock, now: number): string =>
-  hasStopped(c.stretch, now)
+  c.stopped
     ? `quiet since ${sinceText(clock, c.problem.last, now)}`
-    : `the last one at ${clockTime(clock, c.problem.last).slice(0, 5)}`
+    : `the last one ${atText(clock, c.problem.last, now)}`
 
 /** Under a problem's title, without the time that moves. */
 export function lineOf(c: Card, h: Hours, clock: Clock, now: number): string {
@@ -112,45 +125,64 @@ export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: st
         ? `last ${sinceText(clock, p.last, now)}`
         : c.stretch.count > 1 && a === b
           ? `all at ${a}`
-          : `${hasStopped(c.stretch, now) ? 'stopped' : 'last'} at ${b}`,
+          : `${c.stopped ? 'stopped' : 'last'} at ${b}`,
     )
   }
   return said.join(' · ')
 }
 
-/** `2 problems need you`, and the line under it. */
-export function heroOf(needs: readonly Card[], looking: readonly Card[]): { title: string; line: string } {
+/**
+ * `2 problems need you`, and the line under it. `more` are open and were not
+ * read: how many of those need a person is not known.
+ */
+export function heroOf(
+  needs: readonly Card[],
+  looking: readonly Card[],
+  more = 0,
+  on: boolean | null = true,
+): { title: string; line: string } {
   const n = needs.length
   if (!n) {
-    return looking.length
-      ? { title: 'Nothing needs you', line: `An agent is looking into ${count(looking.length, 'problem')}.` }
-      : { title: 'Nothing needs you', line: 'What you closed or silenced comes back by itself if it has to.' }
+    const title = more
+      ? 'Nothing recent needs you'
+      : on === false
+        ? 'Nothing it knows of needs you'
+        : 'Nothing needs you'
+    if (looking.length) return { title, line: `An agent is looking into ${count(looking.length, 'problem')}.` }
+    if (more)
+      return { title, line: `${count(more, 'older problem is', 'older problems are')} open too. Search finds them.` }
+    return { title, line: 'What you closed or silenced comes back by itself if it has to.' }
   }
   const going = needs.filter((c) => c.going).length
   const back = needs.filter((c) => c.back && !c.going).length
   const fixes = needs.filter((c) => !c.going && !c.back && c.found).length
   const rest = n - going - back - fixes
-  if (n === 1) {
+  if (n === 1 && !more) {
+    const [c] = needs
     const line = going
       ? 'It is still going.'
       : back
-        ? needs.every((c) => c.stretch.known)
+        ? c.stopped
           ? 'It came back, and is quiet now.'
           : 'It came back.'
         : fixes
           ? 'Its cause is found, with a fix.'
-          : 'Nobody has looked into it yet.'
+          : c.unlooked
+            ? 'Nobody has looked into it yet.'
+            : 'No cause is known yet.'
     return { title: '1 problem needs you', line }
   }
   const some = (k: number, one: string, many: string) =>
-    k ? [`${k === n ? 'all' : words(k)} ${k > 1 ? many : one}`] : []
+    k ? [`${k === n && n > 1 ? 'all' : words(k)} ${k > 1 ? many : one}`] : []
   const said = [
     ...some(going, 'is still going', 'are still going'),
     ...some(back, 'came back', 'came back'),
     ...some(fixes, 'has a fix', 'have a fix'),
     ...some(rest, 'is new', 'are new'),
   ].join(', ')
-  return { title: `${n} problems need you`, line: `${upper(said)}.` }
+  return more
+    ? { title: `At least ${count(n, 'problem needs', 'problems need')} you`, line: `Of the latest ones ${said}.` }
+    : { title: `${n} problems need you`, line: `${upper(said)}.` }
 }
 
 /** How many came in the last 24 hours, else how many ever did. */
@@ -193,7 +225,6 @@ export const sameRule = (a: Rule | null, b: Rule | null): boolean =>
 
 // ── A problem's own page ────────────────────────────────────────────────────
 
-/** `inventory · came back today`. */
 /** `inventory · came back today`. `often` is how it comes, for one that has nothing newer to say. */
 export function stateLine(c: Card, clock: Clock, now: number, often?: string | null): string {
   const p = c.problem
@@ -257,7 +288,8 @@ export function lookedText(c: Card): string {
   if (isLooking(c)) return 'An agent is reading it now'
   if (c.look?.status === 'failed') return 'An agent began to look, and broke off'
   if (c.look?.status === 'cancelled') return 'The agent that looked was stopped'
-  return c.look || c.problem.brief ? 'An agent looked, and found no cause' : 'Nobody looked yet'
+  if (c.look || c.problem.brief) return 'An agent looked, and found no cause'
+  return c.unlooked ? 'Nobody looked yet' : 'No cause is known yet'
 }
 
 export const SURE = { high: 'sure', medium: 'fairly sure', low: 'not sure' } as const

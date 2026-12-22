@@ -284,6 +284,8 @@ export const STATUS: Json = {
     lost_before_capture: 0,
     tick_backlog_dropped: 0,
     dropped_failed: 0,
+    // It has been up for longer than it keeps the hours.
+    reading_since_ms: at(-40, 9),
   },
   groups: { open: 5, regressed: 1, ignored: 3, resolved: 0 },
   investigations: { running: 0, open_sessions: 0 },

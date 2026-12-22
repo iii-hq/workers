@@ -29,11 +29,12 @@ import {
 import { hearAgain, openProblem } from '../actions'
 import type { Health, Problem } from '../model/api'
 import { habitOf, hoursOf } from '../model/hours'
-import { near, type Card as ProblemCard, quietSince } from '../model/problems'
+import { near, type Card as ProblemCard, quietSince, sawAll } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
-import { dayName, silentLine, sinceText } from '../model/words'
-import { cards, clock, health, hueOf, load, month, now, reading, view } from '../store'
-import { digits, Section, silentCount, Waiting, zoneLine } from '../ui'
+import { atText, dayName, silentLine, sinceText } from '../model/words'
+import { cards, clock, gap, health, here, hero, hueOf, load, month, now, reading, view, watch } from '../store'
+import { digits, Many, Section, silentCount, Waiting, zoneLine } from '../ui'
+import { idOf, silencedMany } from './today'
 
 /** `What it watches` and what is silenced, as a page of its own. */
 export function QuietPage(props: { params: JsonObject }) {
@@ -52,37 +53,61 @@ export function QuietPage(props: { params: JsonObject }) {
   )
 }
 
+/** Since when it is known that nothing a person hears of failed: the last error, or when it began to read. */
+export const quietFrom = (last: ProblemCard | null): number | null => {
+  const { on, since } = watch()
+  return on && since !== null ? Math.max(last?.problem.last ?? 0, since) : null
+}
+
 /** The first page while nothing needs a person. */
 export function Quiet(props: { bare?: boolean }) {
   const last = createMemo(() => quietSince(cards()))
+  const from = () => quietFrom(last())
+  /** What failed last, of what is not silenced; when, unless the clock says it. */
+  const lastText = () => {
+    const c = last()
+    if (!c) return cards().length ? 'What failed is silenced, or not worth a look.' : 'It has seen no error yet.'
+    const p = c.problem
+    const later = cards().some((o) => o.problem.last > p.last)
+    const when = from() === p.last ? '' : `, ${atText(clock(), p.last, now())}`
+    const what = from() === null ? 'error it knows of' : later ? 'error you hear of' : 'error'
+    return `The last ${what} was “${p.title}” in ${p.worker}${when}.`
+  }
+  const off = () => watch().on === false
   return (
     <Column gap={20} padding={[16, 0, 32, 0]} testTag="quiet">
       <Column gap={2} padding={[0, 16]} testTag="quiet-for">
         <Show
-          when={last()}
+          when={!off() && last() && from()}
           fallback={
             <>
-              <Text role="display">Nothing needs you</Text>
-              <Text tone="secondary">No worker has failed since it began to watch.</Text>
+              <Text role="display">{off() ? 'It is not watching' : hero().title}</Text>
+              <Text tone="secondary">{off() ? `What fails now is not read. ${lastText()}` : lastText()}</Text>
             </>
           }
         >
-          {(c: Accessor<ProblemCard>) => (
+          {(since: Accessor<number>) => (
             <>
               <Row gap={12}>
                 <Text role="micro" tone="muted" weight={1}>
                   QUIET FOR
                 </Text>
                 <Text role="codeSmall" tone="muted">
-                  {`since ${sinceText(clock(), c().problem.last, now())}`}
+                  {`since ${sinceText(clock(), since(), now())}`}
                 </Text>
               </Row>
-              <Timestamp testTag="elapsed" at={c().problem.last} style="elapsed" role="display" size={digits()} />
-              <Text role="large">Nothing needs you</Text>
-              <Text tone="secondary">{`The last error was “${c().problem.title}” in ${c().problem.worker}.`}</Text>
+              <Timestamp testTag="elapsed" at={here(since())} style="elapsed" role="display" size={digits()} />
+              <Text role="large">{hero().title}</Text>
+              <Text tone="secondary">{lastText()}</Text>
+              <Text tone="secondary" testTag="quiet-gap" visible={!!gap(last()?.problem.last ?? 0)}>
+                {gap(last()?.problem.last ?? 0) ?? ''}
+              </Text>
             </>
           )}
         </Show>
+        <Text tone="secondary" visible={!!reading()?.more}>
+          {hero().line}
+        </Text>
       </Column>
       <Watching />
       <Show when={!props.bare}>
@@ -106,7 +131,7 @@ function Watching(props: { open?: boolean }) {
         <Column padding={[0, 16]}>
           <Card testTag="watching" onPress={() => setOpen(true)}>
             <Row gap={12} align="center">
-              <StatusDot tone={h().on ? 'ok' : 'warn'} />
+              <StatusDot tone={h().on && !h().lost ? 'ok' : 'warn'} />
               <Column weight={1}>
                 <Text role="strong">{watchingText(h())}</Text>
                 <Text role="small" tone="secondary">
@@ -195,26 +220,30 @@ function Watched(props: { health: Health }) {
 const LATELY = 2 * DAY
 
 function Closed() {
-  const all = () => view().closed.filter((c) => (c.problem.closedAt ?? 0) > now() - LATELY)
+  const late = (c: ProblemCard) => (c.problem.closedAt ?? 0) > now() - LATELY
+  const all = () => view().closed.filter(late)
+  /** One that came back is not in this list any more: it is said of all that were closed, and only when it was read. */
+  const noneBack = () =>
+    !cards().some((c) => c.back && late(c)) && all().every((c) => sawAll(watch(), c.problem.closedAt ?? 0))
   return (
     <Show when={all().length}>
-      <Section testTag="closed" title="CLOSED LATELY" aside="none came back" rows>
+      <Section testTag="closed" title="CLOSED LATELY" aside={noneBack() ? 'none came back' : null} rows>
         <Column>
-          <For each={all()}>
+          <Many of={all()} id={idOf} testTag="closed">
             {(c) => (
               <ListRow
-                testTag={`closed:${c.problem.id}`}
-                time={c.problem.closedAt}
+                testTag={`closed:${c().problem.id}`}
+                time={c().problem.closedAt}
                 timeTone="muted"
                 zone={clock().timezone}
-                hue={hueOf(c.problem.worker)}
-                title={c.problem.title}
-                subtitle={closedLine(c.problem)}
+                hue={hueOf(c().problem.worker)}
+                title={c().problem.title}
+                subtitle={closedLine(c().problem)}
                 chevron
-                onPress={() => openProblem(c.problem.id)}
+                onPress={() => openProblem(c().problem.id)}
               />
             )}
-          </For>
+          </Many>
         </Column>
       </Section>
     </Show>
@@ -228,7 +257,8 @@ function closedLine(p: Problem): string {
   const on = habit && /, on (\w+)\.$/.exec(habit)?.[1]
   if (on) return `It comes on ${on}: the next one will tell`
   const day = p.closedAt === null ? '' : ` ${dayName(clock(), p.closedAt, now())}`
-  return p.closedOn ? `Closed${day} on ${p.closedOn}, not one since` : `Closed${day}, not one since`
+  const none = p.closedAt !== null && p.last <= p.closedAt && sawAll(watch(), p.closedAt) ? ', not one since' : ''
+  return `Closed${day}${p.closedOn ? ` on ${p.closedOn}` : ''}${none}`
 }
 
 // ── Silenced ────────────────────────────────────────────────────────────────
@@ -239,7 +269,7 @@ export function Silenced(_props: { bare?: boolean }) {
     <Section
       testTag="silenced-list"
       title="SILENCED"
-      aside={view().silenced.length ? `${view().silenced.length}, still counted` : null}
+      aside={silencedMany() ? `${silencedMany()}, still counted` : null}
       rows
     >
       <Show
@@ -251,16 +281,19 @@ export function Silenced(_props: { bare?: boolean }) {
         }
       >
         <Column>
-          <For each={view().silenced}>
+          <Many of={view().silenced} id={idOf} testTag="silenced">
             {(c) => (
               <SilentRow
-                problem={c.problem}
-                open={open() === c.problem.id}
-                onPress={() => setOpen(open() === c.problem.id ? '' : c.problem.id)}
+                problem={c().problem}
+                open={open() === c().problem.id}
+                onPress={() => setOpen(open() === c().problem.id ? '' : c().problem.id)}
               />
             )}
-          </For>
+          </Many>
         </Column>
+        <Text testTag="silenced-left" role="small" tone="muted" padding={[8, 16]} visible={!!reading()?.moreSilenced}>
+          {`And ${count(reading()?.moreSilenced ?? 0, 'older one')}. Search finds them.`}
+        </Text>
       </Show>
     </Section>
   )

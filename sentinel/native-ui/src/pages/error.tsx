@@ -28,11 +28,11 @@ import {
   ValueView,
 } from '@iii-dev/native-ui'
 import { copy } from '../actions'
-import { type Bundle, type Occurrence, obj, type Problem, readBundle, readOccurrences } from '../model/api'
-import { apart, fieldsOf, isSame, logText, shapeOf, stepsOf, wholeText } from '../model/error'
-import { clockTime, dateText, grouped } from '../model/time'
+import { type Bundle, type Occurrence, obj, type Problem, readBundle, readOccurrences, str } from '../model/api'
+import { apart, clip, drawn, fieldsShown, isSame, logText, shapeOf, stepsOf, wholeText } from '../model/error'
+import { clockTime, count, dateText, grouped } from '../model/time'
 import { dayName, upper } from '../model/words'
-import { clock, FN, now, useOf } from '../store'
+import { BEGINNING, clock, FN, now, useOf } from '../store'
 import { Notice, Section, Waiting } from '../ui'
 import { useSubject } from './problem'
 
@@ -41,13 +41,18 @@ const MOST = 200
 
 /** The errors of a problem, one of them in view. */
 export function useErrors(id: Accessor<string>, start: string | null) {
-  const newest = useOf(id, FN.errors, () => (id() ? { group_id: id(), limit: MOST } : null), readOccurrences)
+  const newest = useOf(
+    id,
+    FN.errors,
+    () => (id() ? { group_id: id(), limit: MOST, message_max_chars: BEGINNING } : null),
+    readOccurrences,
+  )
   const total = () => newest.value()?.total ?? 0
   // The first one, when it is not among those.
   const oldest = useOf(
     id,
     FN.errors,
-    () => (total() > MOST ? { group_id: id(), offset: total() - 1, limit: 1 } : null),
+    () => (total() > MOST ? { group_id: id(), offset: total() - 1, limit: 1, message_max_chars: BEGINNING } : null),
     readOccurrences,
   )
   const all = createMemo(() => [...(newest.value()?.errors ?? []), ...(oldest.value()?.errors ?? [])])
@@ -62,6 +67,8 @@ export function useErrors(id: Accessor<string>, start: string | null) {
   })
   return {
     ready: () => newest.value() !== null,
+    /** Kept, and not among these. */
+    left: () => Math.max(0, total() - all().length),
     error: newest.error,
     reload: newest.reload,
     all,
@@ -77,12 +84,25 @@ export function useErrors(id: Accessor<string>, start: string | null) {
 
 export type Errors = ReturnType<typeof useErrors>
 
-/** What the worker kept of one: the bundle, or that it let it go. */
-export type Kept = { bundle: Bundle | null; pruned: boolean }
-export const readKept = (raw: unknown): Kept => ({ bundle: readBundle(raw), pruned: obj(raw)?.pruned === true })
+/** What the worker kept of one: all it said, and the bundle, or that it let that go. */
+export type Kept = { said: string | null; bundle: Bundle | null; pruned: boolean }
+export const readKept = (raw: unknown): Kept => ({
+  said: str(obj(raw)?.message),
+  bundle: readBundle(raw),
+  pruned: obj(raw)?.pruned === true,
+})
 
 export const useKept = (id: Accessor<string>, of: () => Occurrence | undefined) =>
-  useOf<Kept>(id, FN.evidence, () => (of() ? { occurrence_id: (of() as Occurrence).id } : null), readKept)
+  useOf<Kept>(
+    id,
+    FN.evidence,
+    () => (of() ? { occurrence_id: (of() as Occurrence).id, with_message: true } : null),
+    readKept,
+  )
+
+/** The error with all it said, where the list has only the beginning. */
+export const wholeOf = (o: Occurrence, kept: Kept | null): Occurrence =>
+  kept?.said ? { ...o, message: kept.said, cut: false } : o
 
 const momentOf = (o: Occurrence) => {
   const day = dayName(clock(), o.at, now())
@@ -105,7 +125,11 @@ export function ErrorPage(props: { params: JsonObject }) {
     const of = p()
     if (!o || !of) return
     const head = `${of.title} · ${of.worker}${o.version ? ` ${o.version}` : ''}${of.fn ? ` · ${of.fn}` : ''}\n${dateText(clock(), o.at, 0)} ${clockTime(clock(), o.at)} (${clock().timezone})`
-    void copy(wholeText(head, o, kept.value()?.bundle ?? null, clock()), 'Copied all of it')
+    const all = wholeOf(o, kept.value())
+    void copy(
+      wholeText(head, all, kept.value()?.bundle ?? null, clock()),
+      all.cut ? 'Copied the beginning' : 'Copied all of it',
+    )
   }
   return (
     <Page
@@ -161,15 +185,23 @@ export function ErrorPage(props: { params: JsonObject }) {
 
 /** What an error says is large while it is a line or three; past this it is something to read. */
 const LONG = 100
+/** What is drawn of a long one, and of a log: the rest is a copy away. */
+const SHOWN = 3000
+const LOG = 50_000
 
 export function OneError(props: { problem: Problem; errors: Errors; kept: Kept | null; failed: string; id: string }) {
   const it = () => props.errors.it() as Occurrence
   const p = () => props.problem
+  const said = () => wholeOf(it(), props.kept)
+  const left = () => said().message.length - SHOWN
   return (
     <>
       <Column gap={4} padding={[0, 16]} testTag="said">
-        <Text role={it().message.length > LONG ? 'heading' : 'display'} selectable testTag="message">
-          {it().message}
+        <Text role={said().message.length > LONG ? 'heading' : 'display'} selectable testTag="message">
+          {said().cut ? `${said().message}…` : clip(said().message, SHOWN)}
+        </Text>
+        <Text role="small" tone="muted" testTag="message-left" visible={left() > 0}>
+          {`It goes on for ${count(Math.max(0, left()), 'more letter')}. “Copy it all” has them.`}
         </Text>
         <Text tone="secondary">
           {[`${p().worker}${it().version ? ` ${it().version}` : ''}`, p().fn].filter(Boolean).join(' · ')}
@@ -194,15 +226,15 @@ export function OneError(props: { problem: Problem; errors: Errors; kept: Kept |
                 <Section testTag="led" title="WHAT LED TO IT">
                   <Steps testTag="chain" items={stepsOf(bundle(), clock())} />
                 </Section>
-                <Different errors={props.errors} bundle={bundle()} id={props.id} />
+                <Different errors={props.errors} kept={kept()} bundle={bundle()} id={props.id} />
                 <Show when={Object.keys(bundle().fields).length}>
                   <Section title="ITS FIELDS">
-                    <ValueView testTag="fields" value={fieldsOf(bundle())} />
+                    <ValueView testTag="fields" value={fieldsShown(bundle())} />
                   </Section>
                 </Show>
                 <Show when={bundle().logs.length}>
                   <Section title="ITS LOG">
-                    <CodeView testTag="log" text={logText(bundle(), clock())} selectable />
+                    <CodeView testTag="log" text={clip(logText(bundle(), clock()), LOG)} selectable />
                   </Section>
                 </Show>
                 <Show when={bundle().cut}>
@@ -242,7 +274,7 @@ function Gone(props: { pruned: boolean; errors: Errors }) {
 }
 
 /** What sets it apart: from the first one ever, or from the one before it. */
-function Different(props: { errors: Errors; bundle: Bundle; id: string }) {
+function Different(props: { errors: Errors; kept: Kept; bundle: Bundle; id: string }) {
   const [from, setFrom] = createSignal(0)
   const { errors } = props
   const other = () => (from() === 0 ? errors.first() : errors.before())
@@ -251,7 +283,11 @@ function Different(props: { errors: Errors; bundle: Bundle; id: string }) {
     const [o, me] = [other(), errors.it()]
     const kept = theirs.value()
     if (!o || !me || !kept) return null
-    return apart(shapeOf(o, kept.bundle), shapeOf(me, props.bundle), kept.bundle !== null)
+    return apart(
+      shapeOf(wholeOf(o, kept), kept.bundle),
+      shapeOf(wholeOf(me, props.kept), props.bundle),
+      kept.bundle !== null,
+    )
   })
   return (
     <Show when={errors.it() !== errors.first()}>
@@ -269,7 +305,7 @@ function Different(props: { errors: Errors; bundle: Bundle; id: string }) {
                 when={!isSame(s().before, s().after)}
                 fallback={<Text tone="secondary">Nothing: they are the same but for the time.</Text>}
               >
-                <Diff testTag="diff" before={s().before} after={s().after} max={12} />
+                <Diff testTag="diff" before={drawn(s()).before} after={drawn(s()).after} max={12} />
               </Show>
             )}
           </Show>

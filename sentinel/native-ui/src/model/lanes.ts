@@ -2,10 +2,10 @@
 
 import type { Hue, TimelineHighlight, TimelineTrack, Tone } from '@iii-dev/native-ui'
 import type { Activity, Hours } from './api'
-import { between, dailyOf, hoursOf, stretchOf } from './hours'
+import { between, dailyOf, hoursOf, spread, stretchOf } from './hours'
 import type { Card, Today } from './problems'
 import { type Clock, clockTime, count, DAY, daysAway, HOUR, MINUTE, midnight, parts, WEEKDAYS } from './time'
-import { heroOf, ruleSaid, sinceText, upper, words } from './words'
+import { ruleSaid, sinceText, upper, words } from './words'
 
 export const RANGES = ['6 h', 'Today', '7 days'] as const
 export type Range = 0 | 1 | 2
@@ -68,18 +68,31 @@ function noteOf(last: number, clock: Clock, now: number): string {
 
 export interface Lanes {
   window: Window
+  /** Every one that was asked for, those without room for a lane too. */
   cards: Card[]
   tracks: TimelineTrack[]
   highlights: TimelineHighlight[]
   /** The ones that began one after the other. */
   together: { ids: string[]; from: number; to: number } | null
-  bars: { from: number; to: number; n: number; tone: Tone; in: { card: Card; n: number }[] }[]
+  /** `known`: every error of it was read; `ahead`: it is still to come. */
+  bars: {
+    from: number
+    to: number
+    n: number
+    known: boolean
+    ahead: boolean
+    tone: Tone
+    in: { card: Card; n: number }[]
+  }[]
 }
 
-/** Every problem worth a lane, in the order the first page has them. */
+/** The most lanes an app draws. */
+export const LANES = 64
+
+/** Every problem worth a lane, in the order the first page has them: `lanesOf` draws the first `LANES`. */
 export function laneCards(view: Today, silenced: boolean): Card[] {
   const kin = view.with.flatMap((w) => w.rows)
-  return [...view.needs, ...view.looking, ...kin, ...view.also, ...(silenced ? view.silenced : [])].slice(0, 64)
+  return [...view.needs, ...view.looking, ...kin, ...view.also, ...(silenced ? view.silenced : [])]
 }
 
 /** Problems began together when the first error of each is within this of the first of them all. */
@@ -92,15 +105,18 @@ function togetherOf(cards: readonly Card[], hours: (id: string) => Hours, w: Win
     .filter((s) => s.at >= w.from && s.at < w.to)
     .sort((a, b) => a.at - b.at)
   let best: typeof starts = []
-  for (let i = 0; i < starts.length; i++) {
-    const near = starts.slice(i).filter((s) => s.at - starts[i].at <= TOGETHER)
-    if (near.length > best.length) best = near
+  // They are in order: the end of the window only moves on with its start.
+  for (let i = 0, end = 0; i < starts.length; i++) {
+    while (end < starts.length && starts[end].at - starts[i].at <= TOGETHER) end++
+    if (end - i > best.length) best = starts.slice(i, end)
   }
   return best.length > 1 ? { ids: best.map((s) => s.id), from: best[0].at, to: best[best.length - 1].at } : null
 }
 
 export function lanesOf(o: {
   cards: readonly Card[]
+  /** The ones that get a lane; the first ones, when not said. What is told of them all counts every one. */
+  drawn?: readonly Card[]
   /** The last day to the moment, and the month by hour. */
   day: Activity | null
   month: Activity | null
@@ -109,13 +125,17 @@ export function lanesOf(o: {
   clock: Clock
   now: number
   hueOf: (worker: string) => Hue
+  /** From when on no error means that there was none. */
+  known: number
   brief?: boolean
 }): Lanes {
   const { window: w, clock, now } = o
   const lately = (id: string) => hoursOf(o.day, id)
   const hours = (id: string) => (o.range === 2 ? hoursOf(o.month, id) : lately(id))
   const cards = [...o.cards]
-  const tracks = cards.map((c): TimelineTrack => {
+  const many = Math.ceil((w.to - w.from) / w.step)
+  const counts = cards.map((c) => spread(hours(c.problem.id), w.from, w.step, many))
+  const tracks = (o.drawn ?? cards.slice(0, LANES)).map((c): TimelineTrack => {
     const p = c.problem
     const n = between(hours(p.id), w.from, w.to)
     const silent = p.status === 'ignored'
@@ -131,7 +151,9 @@ export function lanesOf(o: {
       // On a phone the name takes the line: the number, and that it goes on.
       detail: o.brief
         ? `${c.today || n}${c.going ? ', still going' : ''}`
-        : `${state} · ${n ? count(n, 'error') : 'none here'}`,
+        : `${state} · ${n ? count(n, 'error') : w.from >= o.known ? 'none here' : 'none known here'}`,
+      // Over a week its marks are thin: the words say which asks for attention.
+      detailTone: o.range === 2 && !silent ? (c.going ? 'danger' : c.back ? 'warning' : undefined) : undefined,
       // Red is for one that goes on.
       hue: c.going ? 'rose' : o.hueOf(p.worker),
       muted: silent,
@@ -140,16 +162,23 @@ export function lanesOf(o: {
     }
   })
   const together = togetherOf(cards, lately, w)
-  const heard = cards.filter((c) => c.problem.status !== 'ignored')
-  const bars = Array.from({ length: Math.ceil((w.to - w.from) / w.step) }, (_, i) => {
+  const heard = cards.flatMap((card, i) => (card.problem.status === 'ignored' ? [] : [{ card, counts: counts[i] }]))
+  const bars = Array.from({ length: many }, (_, i) => {
     const from = w.from + i * w.step
-    const to = from + w.step
     const inIt = heard
-      .map((card) => ({ card, n: between(hours(card.problem.id), from, to) }))
-      .filter((r) => r.n > 0)
+      .filter((r) => r.counts[i] > 0)
+      .map((r) => ({ card: r.card, n: r.counts[i] }))
       .sort((a, b) => b.n - a.n)
     const tone: Tone = inIt.some((r) => r.card.going) ? 'danger' : inIt.some((r) => r.card.back) ? 'warning' : 'faint'
-    return { from, to, n: inIt.reduce((n, r) => n + r.n, 0), tone, in: inIt }
+    return {
+      from,
+      to: from + w.step,
+      n: inIt.reduce((n, r) => n + r.n, 0),
+      known: from >= o.known,
+      ahead: from > now,
+      tone,
+      in: inIt,
+    }
   })
   return {
     window: w,
@@ -179,7 +208,8 @@ export const togetherText = (t: NonNullable<Lanes['together']>, clock: Clock): s
 /** What the lanes say, in one or two sentences. */
 export function lanesHero(
   lanes: Lanes,
-  view: Today,
+  /** The words for when the lanes have nothing of their own to say. */
+  usual: string,
   month: Activity | null,
   clock: Clock,
   now: number,
@@ -196,7 +226,7 @@ export function lanesHero(
       const said = daily.length === 1 ? `One comes ${often}.` : `${upper(words(daily.length))} come every day.`
       return news.length ? `${said} The ${news.length === 1 ? 'other' : 'others'} came today.` : said
     }
-    return heroOf(view.needs, view.looking).title
+    return usual
   }
   const { together } = lanes
   const going = open.filter((c) => c.going)
@@ -207,16 +237,16 @@ export function lanesHero(
       return `${began}. ${others.length === 1 ? 'Another one is' : `${upper(words(others.length))} others are`} still going.`
     return going.length
       ? `${began}, and ${going.length === together.ids.length ? '' : 'some '}still go on`
-      : `${began}, and stopped by themselves`
+      : `${began}${open.every((c) => c.stopped || !together.ids.includes(c.problem.id)) ? ', and stopped by themselves' : ''}`
   }
   if (going.length) return going.length === 1 ? 'One is still going' : `${upper(words(going.length))} are still going`
-  return heroOf(view.needs, view.looking).title
+  return usual
 }
 
 /** `warehouse-api sent no reply 27, and 11 more in 2 problems`. */
 export function barText(bar: Lanes['bars'][number]): string {
   const [first, ...rest] = bar.in
-  if (!first) return 'No errors'
+  if (!first) return bar.ahead ? 'Still to come' : bar.known ? 'No errors' : 'None known'
   const more = rest.reduce((n, r) => n + r.n, 0)
   return `${first.card.problem.title} ${first.n}${rest.length ? `, and ${more} more in ${count(rest.length, 'problem')}` : ''}`
 }

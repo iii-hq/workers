@@ -8,11 +8,13 @@ import {
   createMemo,
   createSignal,
   EmptyState,
+  For,
   Icon,
   iii,
   type JSX,
   type JsonObject,
   ListRow,
+  onCleanup,
   Row,
   Sheet,
   Show,
@@ -32,7 +34,9 @@ import {
   card,
   cardFor,
   clock,
+  gap,
   health,
+  here,
   hoursError,
   load,
   loadError,
@@ -90,6 +94,73 @@ export function Section(props: {
         {props.children}
       </Column>
     </Column>
+  )
+}
+
+/** How much of a long list is drawn, and each time more of it is asked for. */
+const SOME_ROWS = 20
+
+/**
+ * What is under the first of a page: drawn in a step of its own, right after
+ * it. On a slow phone both in one would be close to the time a script has.
+ */
+export function Later(props: { children: JSX.Element }) {
+  const [now, setNow] = createSignal(false)
+  const timer = setTimeout(() => setNow(true), 0)
+  onCleanup(() => clearTimeout(timer))
+  return <Show when={now()}>{props.children}</Show>
+}
+
+/**
+ * The rows of a list. A row stays while what it is of does: a new reading
+ * changes what is in it, not the row, and a button held does not lose the
+ * finger. Of a long list the first are drawn, and more when asked: all at
+ * once is more work than the app gives a script in one go.
+ */
+export function Many<T>(props: {
+  of: readonly T[]
+  id: (one: T) => string
+  /** One that has to be among those drawn. */
+  keep?: string | null
+  /** How many at a time: fewer of what is more than a row. */
+  some?: number
+  testTag: string
+  children: (one: Accessor<T>) => JSX.Element
+}) {
+  const some = props.some ?? SOME_ROWS
+  const [asked, setAsked] = createSignal(some)
+  const byId = createMemo(() => new Map(props.of.map((one) => [props.id(one), one])))
+  const ids = createMemo(() => [...byId().keys()])
+  const shown = () => Math.max(asked(), props.keep ? ids().indexOf(props.keep) + 1 : 0)
+  const left = () => ids().length - shown()
+  return (
+    <>
+      <For each={ids().slice(0, shown())}>
+        {(id) => props.children(createMemo<T>((before) => byId().get(id) ?? (before as T)))}
+      </For>
+      <Show when={left() > 0}>
+        <Row padding={[8, 16]}>
+          <Button
+            testTag={`${props.testTag}-more`}
+            kind="outline"
+            small
+            weight={1}
+            onPress={() => setAsked(shown() + some)}
+          >
+            {left() > some ? `Show ${some} more of ${left()}` : `Show ${left()} more`}
+          </Button>
+        </Row>
+      </Show>
+    </>
+  )
+}
+
+/** What may be missing of the hours above, which begin at `from`. */
+export function Gap(props: { from: number }) {
+  return (
+    <Text testTag="gap" role="small" tone="muted" visible={!!gap(props.from)}>
+      {gap(props.from) ?? ''}
+    </Text>
   )
 }
 
@@ -199,7 +270,7 @@ export function LastOne(props: { card: Card; line: string }) {
         <Text role="small" tone="secondary">
           {`${props.line}, the last one`}
         </Text>
-        <Timestamp at={props.card.problem.last} style="relative" role="small" tone="secondary" />
+        <Timestamp at={here(props.card.problem.last)} style="relative" role="small" tone="secondary" />
       </Row>
     </Show>
   )

@@ -34,7 +34,17 @@ export function between(h: Hours, from: number, to: number): number {
   return n
 }
 
-export const total = (h: Hours): number => h.hours.reduce((n, hour) => n + hour.count, 0)
+/** The errors of `many` stretches of `step`, one after the other from `from`: in one pass, however many there are. */
+export function spread(h: Hours, from: number, step: number, many: number): number[] {
+  const all = new Array<number>(many).fill(0)
+  const add = (at: number, n: number) => {
+    const i = Math.floor((at - from) / step)
+    if (i >= 0 && i < many) all[i] += n
+  }
+  if (h.times) for (const t of h.times) add(t, 1)
+  else for (const hour of h.hours) add(hour.at, hour.count)
+  return all
+}
 
 // ── Still going ─────────────────────────────────────────────────────────────
 
@@ -73,7 +83,7 @@ export function goingUntil(s: Stretch): number | null {
 
 export const isGoing = (s: Stretch, now: number): boolean => (goingUntil(s) ?? 0) > now
 
-/** Whether it surely stopped: with the moments unread, only an old last error says so. */
+/** Whether its pace says that it stopped: with the moments unread, only an old last error does. */
 export const hasStopped = (s: Stretch, now: number): boolean => !isGoing(s, now) && (s.known || now - s.last >= HOUR)
 
 /** `one every 9 min`, `4 a minute`, `8 in 10 s`; null for one that says nothing. */
@@ -145,7 +155,18 @@ interface Day {
   exact: boolean
 }
 
-function daysOf(h: Hours, clock: Clock): Day[] {
+/** The days of what was read: several lines of one problem ask for them. */
+const reckoned = new WeakMap<Hours, { clock: Clock; days: Day[] }>()
+
+function daysOf(h: Hours, clock: Clock): readonly Day[] {
+  const known = reckoned.get(h)
+  if (known?.clock === clock) return known.days
+  const days = reckon(h, clock)
+  reckoned.set(h, { clock, days })
+  return days
+}
+
+function reckon(h: Hours, clock: Clock): Day[] {
   const days = new Map<number, Day>()
   const add = (at: number, n: number, until: number, exact: boolean) => {
     const start = midnight(clock, at)
@@ -177,8 +198,20 @@ function sameHours(clock: Clock, a: Day, b: Day): boolean {
   return f1 <= l2 + 60 && f2 <= l1 + 60 && Math.abs(f1 - f2) <= 90 && Math.abs(l1 - l2) <= 90
 }
 
+/** What a heat map is told of its problem, besides its hours. */
+export interface Known {
+  going: boolean
+  /** It is known that it stopped by itself: an open one, read without a break since. */
+  stopped: boolean
+  /** Its first error ever; null when that is not among what was asked. */
+  first: number | null
+  /** From when on an hour without errors is known to have had none. */
+  from: number
+}
+
 /** The days that had errors by hour, the last ones; null when there are none. */
-export function heatOf(h: Hours, clock: Clock, now: number, going: boolean, open = true, least = COLUMNS): Heat | null {
+export function heatOf(h: Hours, clock: Clock, now: number, known: Known, least = COLUMNS): Heat | null {
+  const { going } = known
   const all = daysOf(h, clock)
   if (!all.length) return null
   const days = all.slice(-ROWS)
@@ -219,7 +252,15 @@ export function heatOf(h: Hours, clock: Clock, now: number, going: boolean, open
       const hour = first + c
       const n = d?.hours[hour] ?? 0
       const title = d ? `${name(d)}, ${two(hour)}:00` : ''
-      if (!d || !n) return { title, errors: 'No errors', text: always(clock, all) ?? 'Nothing came in this hour.' }
+      if (!d || !n) {
+        // Of an hour in which nobody says it was read, only that none is known.
+        const read = !!d && d.start + hour * HOUR >= known.from
+        return {
+          title,
+          errors: read ? 'No errors' : 'None known',
+          text: always(clock, all) ?? (read ? 'Nothing came in this hour.' : 'None is known of this hour.'),
+        }
+      }
       const before = all.find((x) => daysAway(clock, x.start, d.start) === -7)
       const same = before && sameHours(clock, before, d)
       const weekday = WEEKDAY_NAMES[parts(clock, d.start).weekday]
@@ -229,8 +270,12 @@ export function heatOf(h: Hours, clock: Clock, now: number, going: boolean, open
         title,
         errors: counted(n, 'error'),
         text: [
-          `${d === all[0] ? 'The first time: ' : ''}${spanText(clock, d)}${same ? `, the same hours as ${then}` : ''}.`,
-          on ? 'It is still going.' : open && d === newest ? `It stopped by itself${same ? ' again' : ''}.` : '',
+          `${known.first !== null && daysAway(clock, known.first, d.start) === 0 ? 'The first time: ' : ''}${spanText(clock, d)}${same ? `, the same hours as ${then}` : ''}.`,
+          on
+            ? 'It is still going.'
+            : known.stopped && d === newest
+              ? `It stopped by itself${same ? ' again' : ''}.`
+              : '',
         ]
           .filter(Boolean)
           .join(' '),

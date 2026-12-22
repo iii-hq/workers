@@ -19,13 +19,14 @@ import {
 } from '@iii-dev/native-ui'
 import { openChat } from '../actions'
 import { type Hours, type Look as LookOf, readBundle, readNotes } from '../model/api'
-import { between, paceText } from '../model/hours'
+import { paceText, spread } from '../model/hours'
 import type { Card as ProblemCard } from '../model/problems'
 import { clockTime, count, HOUR, MINUTE } from '../model/time'
 import { sinceText, tookLine } from '../model/words'
-import { clock, FN, looks, now, useOf } from '../store'
+import { clock, FN, here, looks, now, useOf } from '../store'
 import { digits, Section } from '../ui'
 import type { Subject } from './problem'
+import { barsOf } from './today'
 
 /** `git:7f3c2e1…` as `7f3c2e1`. */
 const commitOf = (checkout: string | null) => checkout?.replace(/^git:/, '').slice(0, 7) ?? null
@@ -47,18 +48,21 @@ export function Look(props: { subject: Subject }) {
     const bundle = kept.value()
     const commit = commitOf(l?.checkout ?? null)
     const worker = c().problem.worker
+    const error = props.subject.errors()?.find((e) => e.id === l?.errorId)
     return [
       {
         title: `Kept all about ${l?.errorId === props.subject.errors()?.[0]?.id ? 'the last' : 'the'} error`,
         detail: bundle
           ? `${count(bundle.spans.length, 'span')} and ${count(bundle.logs.length, 'log line')} of that call`
           : 'What it said, and the call it was in',
+        end: error && sinceText(clock(), error.at, now()),
         state: 'done',
       },
       l?.repository
         ? {
-            title: `Found the code${commit ? `, at ${commit}` : ''}`,
+            title: 'Found the code',
             detail: `${worker}, in ${l.repository}`,
+            end: commit ?? undefined,
             state: 'done',
           }
         : { title: 'No code to read', detail: `No repository is set for ${worker}`, state: 'skipped' },
@@ -85,7 +89,7 @@ export function Look(props: { subject: Subject }) {
             {look() ? `since ${sinceText(clock(), (look() as LookOf).startedAt, now())}` : ''}
           </Text>
         </Row>
-        <Timestamp testTag="look-clock" at={look()?.startedAt} style="elapsed" role="display" size={digits()} />
+        <Timestamp testTag="look-clock" at={here(look()?.startedAt)} style="elapsed" role="display" size={digits()} />
         <Text tone="secondary">{[took(), 'You can leave this page.'].filter(Boolean).join(' ')}</Text>
         <Text tone="secondary" visible={!!c().problem.brief}>
           What it knew before stays here until it is done.
@@ -131,19 +135,21 @@ export function Look(props: { subject: Subject }) {
 const STEPS = [5 * MINUTE, 10 * MINUTE, 30 * MINUTE, HOUR]
 const BARS = 18
 
-/** The bars since the last errors began to come, the last one holding `now`. */
+/** The bars since the last errors began to come, the last one holding `now`. `known`: from when on none means none. */
 export function sinceBars(
   c: ProblemCard,
   h: Hours,
   now: number,
+  known: number,
   many = BARS,
-): { from: number; to: number; n: number }[] {
+): { from: number; to: number; n: number; known: boolean }[] {
   const { since } = c.stretch
   const step = STEPS.find((x) => now - since < (many - 1) * x) ?? HOUR
   const top = (Math.floor(now / step) + 1) * step
-  return Array.from({ length: many }, (_, i) => {
-    const from = top - (many - i) * step
-    return { from, to: from + step, n: between(h, from, from + step) }
+  const start = top - many * step
+  return spread(h, start, step, many).map((n, i) => {
+    const from = start + i * step
+    return { from, to: from + step, n, known: from >= known }
   })
 }
 
@@ -154,7 +160,7 @@ export function SinceItBegan(props: { subject: Subject }) {
     props.subject.id()
     setPicked(null)
   })
-  const bars = createMemo(() => sinceBars(c(), props.subject.hours(), now()))
+  const bars = createMemo(() => sinceBars(c(), props.subject.hours(), now(), props.subject.known()))
   const selected = () => {
     const at = picked()
     if (at !== null) return at
@@ -178,7 +184,8 @@ export function SinceItBegan(props: { subject: Subject }) {
             kind="bar"
             height={56}
             min={0}
-            series={bars().map((b) => b.n)}
+            zeros
+            series={barsOf(bars())}
             tones={bars().map((b) => (b.n ? (c().going ? 'danger' : 'warning') : 'faint'))}
             labels={bars().map((b) => hm(b.from))}
             selected={selected()}
@@ -202,10 +209,11 @@ export function SinceItBegan(props: { subject: Subject }) {
             <Text role="code" weight={1}>
               {error() ? hm(error()?.at ?? 0) : `${hm(it().from)} to ${hm(it().to)}`}
             </Text>
-            <Text>{it().n ? count(it().n, 'error') : 'No error'}</Text>
+            <Text>{it().n ? count(it().n, 'error') : it().known ? 'No error' : 'None known'}</Text>
           </Row>
           <Text role="small" tone="secondary" maxLines={6}>
-            {error()?.message ?? (it().n ? 'What it said is on its own page.' : 'Quiet.')}
+            {error()?.message ??
+              (it().n ? 'What it said is on its own page.' : it().known ? 'Quiet.' : 'Nothing is known of it.')}
           </Text>
         </Card>
       </Section>

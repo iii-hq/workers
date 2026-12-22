@@ -44,11 +44,34 @@ import {
   readOccurrences,
 } from '../model/api'
 import { dailyOf, daysBack, habitOf, heatOf, hoursOf } from '../model/hours'
-import { gaveNothing, isLooking, isOpen, type Card as ProblemCard, silence as silenceOf } from '../model/problems'
+import {
+  gaveNothing,
+  isLooking,
+  isOpen,
+  knownFrom,
+  type Card as ProblemCard,
+  silence as silenceOf,
+} from '../model/problems'
 import { clockTime, count, DAY, daysAway, midnight, tookText } from '../model/time'
 import { dayName, firstSentence, moveText, problemHero, ruleSaid, SURE, sinceText, upper } from '../model/words'
-import { card, cardFor, clock, day, done, FN, hueOf, looks, now, reading, useOf, view } from '../store'
-import { Section, Waiting } from '../ui'
+import {
+  BEGINNING,
+  card,
+  cardFor,
+  clock,
+  day,
+  done,
+  FN,
+  hueOf,
+  looks,
+  now,
+  reading,
+  sameClock,
+  useOf,
+  view,
+  watch,
+} from '../store'
+import { Many, Section, Waiting } from '../ui'
 import { Look, SinceItBegan } from './look'
 import { FixSheet, LookAgainSheet, SolvedSheet } from './sheets'
 import { ProblemRow } from './today'
@@ -60,11 +83,15 @@ export interface Subject {
   details: Accessor<Details | null>
   /** 30 days, with the moment of each error. */
   hours: Accessor<Hours>
+  /** From when on none in them means that there was none. */
+  known: Accessor<number>
   errors: Accessor<readonly Occurrence[] | null>
-  moves: Accessor<readonly Move[]>
+  /** The latest moves, and how many there were in all. */
+  moves: Accessor<{ moves: readonly Move[]; total: number }>
   /** The look that ran while this view was open, once it ended: how it did is news. */
   news: Accessor<ProblemCard['look'] | null>
   error: Accessor<string>
+  gone: Accessor<boolean>
   reload: () => void
   /** The message that asks for its fix is open: asked for by the buttons, or by the one already sent. */
   fixing: Accessor<boolean>
@@ -87,10 +114,21 @@ export function useSubject(id: Accessor<string>, open?: (id: string) => void): S
       : null
   })
   const activity = useOf<Activity>(id, FN.activity, month, readActivity)
-  const errors = useOf(id, FN.errors, () => (id() ? { group_id: id(), limit: ERRORS } : null), readOccurrences)
+  const errors = useOf(
+    id,
+    FN.errors,
+    () => (id() ? { group_id: id(), limit: ERRORS, message_max_chars: BEGINNING } : null),
+    readOccurrences,
+  )
   const history = useOf(id, FN.history, () => (id() ? { group_id: id(), limit: 30 } : null), readMoves)
   // One that the list left out, closed long ago or past the 200: from its own reading.
-  const it = createMemo(() => card(id()) ?? (details.value() ? cardFor((details.value() as Details).problem) : null))
+  const it = createMemo(() => {
+    const read = details.value()
+    const c = card(id()) ?? (read ? cardFor(read.problem) : null)
+    if (!c || c.look || !read) return c
+    // The list of looks may be cut: its own reading knows the last one, or that there was none.
+    return { ...c, look: read.look ?? undefined, unlooked: !read.look && !read.cause }
+  })
   const [seen, setSeen] = createSignal<string | null>(null)
   const [fixing, setFixing] = createSignal(false)
   createEffect(() => {
@@ -106,9 +144,11 @@ export function useSubject(id: Accessor<string>, open?: (id: string) => void): S
     },
     details: details.value,
     hours: () => hoursOf(activity.value() ?? day(), id()),
+    known: () => knownFrom(watch(), activity.value() ?? day()),
     errors: () => errors.value()?.errors ?? null,
-    moves: () => history.value() ?? [],
+    moves: () => history.value() ?? { moves: [], total: 0 },
     error: details.error,
+    gone: details.gone,
     reload: details.reload,
     fixing,
     setFixing,
@@ -130,7 +170,7 @@ export function useSame(subject: Subject) {
 export function Missing(props: { subject: Subject }) {
   return (
     <Show
-      when={/there is no|not_found|group grp|group /.test(props.subject.error())}
+      when={props.subject.gone()}
       fallback={<Waiting what="the problem" error={props.subject.error()} retry={props.subject.reload} />}
     >
       <EmptyState
@@ -198,15 +238,15 @@ export function Body(props: {
       <Show when={same.named().length}>
         <Section testTag="same" title="SAME CAUSE" aside="the agent says so" rows>
           <Column>
-            <For each={same.named()}>
+            <Many of={same.named()} id={(o) => o.problem.id} testTag="same">
               {(o) => (
                 <ProblemRow
-                  card={o}
-                  line={sameLine(o)}
-                  onPress={props.subject.open && (() => props.subject.open?.(o.problem.id))}
+                  card={o()}
+                  line={sameLine(o())}
+                  onPress={props.subject.open && (() => props.subject.open?.(o().problem.id))}
                 />
               )}
-            </For>
+            </Many>
           </Column>
         </Section>
       </Show>
@@ -285,7 +325,18 @@ function ByHour(props: { subject: Subject; broad?: boolean }) {
   const c = () => props.subject.card() as ProblemCard
   const [picked, setPicked] = createSignal<[number, number] | null>(null)
   const heat = createMemo(() =>
-    heatOf(props.subject.hours(), clock(), now(), c().going, isOpen(c().problem), props.broad ? 10 : undefined),
+    heatOf(
+      props.subject.hours(),
+      clock(),
+      now(),
+      {
+        going: c().going,
+        stopped: c().stopped && isOpen(c().problem),
+        first: c().problem.first,
+        from: props.subject.known(),
+      },
+      props.broad ? 10 : undefined,
+    ),
   )
   createEffect(() => {
     props.subject.id()
@@ -339,7 +390,7 @@ function ByDay(props: { subject: Subject; often: string }) {
         testTag="days"
         from={from()}
         to={midnight(clock(), now(), 1)}
-        now
+        now={sameClock()}
         zone={clock().timezone}
         labelWidth={0}
         tracks={[
@@ -588,20 +639,22 @@ export function LastErrors(props: { subject: Subject; many?: number }) {
 /** Moves shown; what came before them is summed by the first error. */
 const PAST = 10
 
-export function usePast(subject: Subject): Accessor<StepItem[]> {
+export function usePast(subject: Subject): Accessor<{ steps: StepItem[]; whole: boolean }> {
   const when = (at: number) => {
     const day = dayName(clock(), at, now())
     return `${upper(day)}, ${clockTime(clock(), at).slice(0, 5)}`
   }
-  return createMemo((): StepItem[] => {
+  return createMemo(() => {
     const c = subject.card()
-    if (!c) return []
+    if (!c) return { steps: [], whole: true }
     const p = c.problem
+    const { moves: read, total } = subject.moves()
     // A look that ended says how: that it began adds nothing. Nor does that it was new, under its first error.
-    const moves = subject.moves().filter((m) => m.reason !== 'investigating' && m.from !== null)
+    const moves = read.filter((m) => m.reason !== 'investigating' && m.from !== null)
     const closed = moves.find((m) => m.reason === 'resolved')
     const told = moves.find((m) => m.reason === 'diagnosed')
-    return [
+    const whole = moves.length <= PAST && total <= read.length
+    const steps = [
       ...moves.slice(0, PAST).map((m): StepItem => {
         const said =
           m === told && !c.found
@@ -609,12 +662,16 @@ export function usePast(subject: Subject): Accessor<StepItem[]> {
             : `${moveText(m, m.actor === 'console')}${m === closed && p.closedOn ? `, on ${p.closedOn}` : ''}`
         return { title: said, detail: when(m.at), state: 'done' }
       }),
+      ...(whole
+        ? []
+        : [{ title: 'More happened before that', detail: `These are the last ${PAST}`, state: 'done' as const }]),
       {
         title: `First error${p.firstVersion ? `, on ${p.firstVersion}` : ''}`,
         detail: when(p.first),
-        state: 'done',
+        state: 'done' as const,
       },
     ]
+    return { steps, whole }
   })
 }
 
@@ -622,7 +679,7 @@ export function History(props: { subject: Subject }) {
   const past = usePast(props.subject)
   return (
     <Section testTag="history" title="HISTORY">
-      <Steps testTag="past" items={past()} />
+      <Steps testTag="past" items={past().steps} />
     </Section>
   )
 }
@@ -632,7 +689,7 @@ export function History(props: { subject: Subject }) {
 type Act = 'stop' | 'find' | 'again' | 'fix' | 'solved' | 'until' | 'silence' | 'cause'
 
 /** What can be done now, the one to do first in front; while an agent looks, only stop it. */
-function actsOf(c: ProblemCard, cause: Cause | null, head: ProblemCard | null): Act[] {
+function actsOf(c: ProblemCard, cause: { fix: unknown } | null, head: ProblemCard | null): Act[] {
   if (isLooking(c)) return ['stop']
   // Its cause is the other's: that is where the fix is.
   if (head && !cause) return ['cause', 'solved', 'silence']
@@ -657,6 +714,11 @@ export function Actions(props: {
   const c = () => props.subject.card() as ProblemCard
   const p = () => c().problem
   const cause = () => props.subject.details()?.cause ?? null
+  /** What is known of its cause before that is read: with one found, nobody is asked to find it out. */
+  const known = () => {
+    const brief = p().brief
+    return cause() ?? (brief && !props.subject.details() ? { fix: brief.hasFix || null } : null)
+  }
   const same = useSame(props.subject)
   const [solving, setSolving] = createSignal(false)
   const [asking, setAsking] = createSignal(false)
@@ -688,7 +750,13 @@ export function Actions(props: {
     }),
     find: () => ({ tag: 'find-out', text: 'Find out why', run: () => void go(() => findOut(p())) }),
     again: () => ({ tag: 'look-again', text: 'Look again', run: () => setAsking(true) }),
-    fix: () => ({ tag: 'fix', text: 'Fix it', icon: 'wrench', run: () => props.subject.setFixing(true) }),
+    fix: () => ({
+      tag: 'fix',
+      text: 'Fix it',
+      icon: 'wrench',
+      enabled: !!cause(),
+      run: () => props.subject.setFixing(true),
+    }),
     solved: () => ({ tag: 'solved', text: 'Solved', run: () => setSolving(true) }),
     until: () => ({
       tag: 'until',
@@ -710,7 +778,7 @@ export function Actions(props: {
       },
     }),
   }
-  const all = createMemo(() => actsOf(c(), cause(), same.head()))
+  const all = createMemo(() => actsOf(c(), known(), same.head()))
   const first = () => all()[0]
   const acts = createMemo(() => {
     if (props.see?.first) return all().filter((a) => a !== 'fix')

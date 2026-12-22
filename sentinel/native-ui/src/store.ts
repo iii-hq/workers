@@ -10,6 +10,7 @@
 
 import {
   type Accessor,
+  batch,
   createContext,
   createEffect,
   createMemo,
@@ -32,11 +33,22 @@ import {
   readLooks,
   readProblems,
   str,
+  withDay,
 } from './model/api'
 import { huesOf, type Kept, readKept } from './model/hues'
-import { type Card, cardOf, latestLooks, nextQuiet, type Sent, today } from './model/problems'
-import { type Clock, DAY, HOUR, SECOND, UTC } from './model/time'
-import { why } from './model/words'
+import {
+  type Card,
+  cardsOf,
+  knownFrom,
+  latestLooks,
+  nextQuiet,
+  type Sent,
+  today,
+  UNSURE,
+  type Watch,
+} from './model/problems'
+import { type Clock, DAY, HOUR, MINUTE, SECOND, UTC } from './model/time'
+import { codeOfError, gapText, heroOf, why } from './model/words'
 
 export const FN = {
   list: 'sentinel::groups::list',
@@ -60,6 +72,9 @@ export const FN = {
   onLook: 'sentinel::on-investigation-changed',
 } as const
 
+/** Letters of each message in a list: one has up to 64 KB, and the one in view is read whole. */
+export const BEGINNING = 300
+
 /** Whether the calling view is on screen: not under another page. Widgets always are. */
 export const OnScreen = createContext<Accessor<boolean>>(() => true)
 /** The pages open now, the one on top last. */
@@ -75,8 +90,11 @@ export function usePlace(): Accessor<boolean> {
 
 interface Reading {
   problems: readonly Problem[]
-  /** Open and silenced ones the reading left out: the worker answers 200. */
+  /** Open and silenced ones the reading left out: the worker answers 200 at once. */
   more: number
+  moreSilenced: number
+  /** The looks are all here: a problem without one had none. */
+  allLooks: boolean
 }
 
 const [reading, setReading] = createSignal<Reading | null>(null)
@@ -89,6 +107,28 @@ const [health, setHealth] = createSignal<Health | null>(null)
 const [loadError, setLoadError] = createSignal('')
 /** Why the hours could not be read, when the problems were. */
 const [hoursError, setHoursError] = createSignal('')
+
+// ── The time ────────────────────────────────────────────────────────────────
+
+/**
+ * How far the worker's clock is ahead of this device's. Every time on screen
+ * is the worker's, so what is measured against now is measured on its clock:
+ * a phone an hour off says the same as one that is right.
+ */
+const [skew, setSkew] = createSignal(0)
+/** The present, on the worker's clock. */
+export const present = (): number => Date.now() + untrack(skew)
+/** One of the worker's moments on this device's clock: for what the host counts from there by itself. */
+export const here = (at: number | null | undefined): number | null => (at == null ? null : at - skew())
+/** The host's line at now is where the errors are, give or take. */
+export const sameClock = (): boolean => Math.abs(skew()) < MINUTE
+
+/** The difference between the two, from a question and its answer; 0 when the way there and back explains it. */
+function readSkew(now: number, asked: number, answered: number): void {
+  const off = now - (asked + answered) / 2
+  setSkew(Math.abs(off) <= (answered - asked) / 2 + SECOND ? 0 : Math.round(off))
+}
+
 const [now, setNow] = createSignal(Date.now())
 
 export { day, health, hoursError, loadError, looks, month, now, reading }
@@ -123,7 +163,7 @@ function restore(): Promise<void> {
 /** The fix of a problem was sent to a chat. */
 export function markSent(id: string, cause: string): void {
   // The oldest go when there are many: they are of problems long closed.
-  const all = Object.entries({ ...untrack(sent), [id]: { cause, at: Date.now() } })
+  const all = Object.entries({ ...untrack(sent), [id]: { cause, at: present() } })
   const next = Object.fromEntries(all.sort((a, b) => b[1].at - a[1].at).slice(0, 200))
   setSent(next)
   void iii.storage.set(SENT, next as JsonObject).catch(() => undefined)
@@ -147,19 +187,39 @@ export const hueOf = (worker: string): Hue => hues()[worker] ?? 'blue'
 // ── The problems with what goes on with them ────────────────────────────────
 
 const derived = createRoot(() => {
-  const cards = createMemo((): Card[] => {
-    const latest = latestLooks(looks())
-    return (reading()?.problems ?? []).map((p) => cardOf(p, day(), clock(), latest, sent(), now()))
+  /** What it says of its own reading; nothing, once it can't be asked. */
+  const watch = createMemo((): Watch => {
+    const h = health()
+    if (!h || loadError() || !iii.env.online) return UNSURE
+    // While it catches its breath, what comes waits.
+    return { on: h.on, since: h.on && !(h.pausedUntil && h.pausedUntil > now()) ? h.since : null }
   })
+  const latest = createMemo(() => latestLooks(looks()))
+  const around = () => ({
+    day: day(),
+    clock: clock(),
+    looks: latest(),
+    allLooks: reading()?.allLooks ?? false,
+    sent: sent(),
+    now: now(),
+    watch: watch(),
+  })
+  const cards = createMemo((): Card[] => cardsOf(reading()?.problems ?? [], around()))
   const view = createMemo(() => today(cards()))
   const byId = createMemo(() => new Map(cards().map((c) => [c.problem.id, c])))
-  return { cards, view, byId }
+  const hero = createMemo(() => heroOf(view().needs, view().looking, reading()?.more, watch().on))
+  return { watch, around, cards, view, byId, hero }
 })
-export const { cards, view } = derived
+export const { cards, hero, view, watch } = derived
 export const card = (id: string | null | undefined): Card | undefined => (id ? derived.byId().get(id) : undefined)
 /** The card of one the list left out: read by its own page. */
-export const cardFor = (problem: Problem): Card =>
-  untrack(() => cardOf(problem, day(), clock(), latestLooks(looks()), sent(), now()))
+export const cardFor = (problem: Problem): Card => untrack(() => cardsOf([problem], derived.around())[0])
+
+/** From when on no error in the last day, or in the month, means that there was none. */
+export const dayKnown = (): number => knownFrom(watch(), day())
+export const monthKnown = (): number => knownFrom(watch(), month())
+/** What may be missing of the hours from `from` on. */
+export const gap = (from: number): string | null => gapText(watch(), from, clock(), now())
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
@@ -180,56 +240,96 @@ const bump = (ids: Iterable<string>) =>
 /** The most the worker answers at once. */
 const MOST = 200
 
+/**
+ * Lets the app go on between two pieces of work. A script has a quarter of a
+ * second at a time, and a long list is read and drawn in more than one.
+ */
+const breathe = () => new Promise<void>((go) => setTimeout(go, 0))
+
+/** How long the month is good for: what comes meanwhile is in the day. */
+const MONTH_KEEPS = HOUR
+let monthRead: { at: number; zone: string; activity: Activity } | null = null
+
 // Bumped on each read, so an older answer never overwrites a newer one.
 let generation = 0
 
 export async function load(): Promise<void> {
   const mine = ++generation
   const current = () => mine === generation
-  const at = Date.now()
   try {
-    const [open, closed, seen] = await Promise.all([
-      call(FN.list, {
-        status: ['new', 'investigating', 'diagnosed', 'regressed', 'ignored'],
-        with_diagnosis: true,
-        limit: MOST,
-      }),
-      call(FN.list, { status: ['resolved'], since_ms: at - 30 * DAY, with_diagnosis: true, limit: 50 }),
-      call(FN.looks, { limit: 100 }),
+    const list = (status: string[], more: JsonObject) => call(FN.list, { status, with_diagnosis: true, ...more })
+    const [open, silenced, seen, hours, said] = await Promise.all([
+      list(['new', 'investigating', 'diagnosed', 'regressed'], { limit: MOST }),
+      list(['ignored'], { limit: MOST }),
+      call(FN.looks, { limit: MOST }),
+      readDay(),
+      // An older worker, or a busy one: then nothing is said of its reading.
+      call(FN.status, {}).then(readHealth, () => null),
       restore(),
     ])
     if (!current()) return
-    const [a, b] = [readProblems(open), readProblems(closed)]
-    const problems = [...a.problems, ...b.problems]
-    // With the problems, their hours: what is still going is told by them.
-    const hours = await readHours(at)
+    const a = readProblems(open)
+    await breathe()
+    const b = readProblems(silenced)
+    const agents = readLooks(seen)
+    // The day said what time it is there: how far back goes from that.
+    const [month, closed] = await Promise.all([
+      hours.day && readMonth(hours.day),
+      list(['resolved'], { since_ms: present() - 30 * DAY, limit: 50 }),
+    ])
     if (!current()) return
-    setNow(Date.now())
-    if (hours.day) setDay(hours.day)
-    if (hours.month) setMonth(hours.month)
-    setHoursError(hours.error)
-    setLooks(readLooks(seen))
-    setReading({ problems, more: Math.max(0, a.total - a.problems.length) })
-    setLoadError('')
+    const c = readProblems(closed)
+    await breathe()
+    if (!current()) return
+    batch(() => {
+      setNow(present())
+      if (hours.day) setDay(hours.day)
+      if (month?.activity) setMonth(month.activity)
+      setHoursError(hours.error || (month?.error ?? ''))
+      setLooks(agents.looks)
+      setHealth(said)
+      setReading({
+        problems: [...a.problems, ...b.problems, ...c.problems],
+        more: Math.max(0, a.total - a.problems.length),
+        moreSilenced: Math.max(0, b.total - b.problems.length),
+        allLooks: agents.total <= agents.looks.length,
+      })
+      setLoadError('')
+    })
   } catch (e) {
     if (current()) setLoadError(why(e))
   }
-  call(FN.status, {}).then(
-    (raw) => current() && setHealth(readHealth(raw)),
-    () => undefined,
-  )
 }
 
-async function readHours(at: number): Promise<{ day: Activity | null; month: Activity | null; error: string }> {
+/** The last day, and the worker's clock with it. */
+async function readDay(): Promise<{ day: Activity | null; error: string }> {
+  try {
+    const asked = Date.now()
+    // From when is left to the worker: it knows what time it is.
+    const raw = await call(FN.activity, { times: true, viewer_timezone: iii.env.timeZone })
+    const answered = Date.now()
+    await breathe()
+    const day = readActivity(raw)
+    if (day?.clock.now) readSkew(day.clock.now, asked, answered)
+    return { day, error: '' }
+  } catch (e) {
+    return { day: null, error: why(e) }
+  }
+}
+
+async function readMonth(day: Activity): Promise<{ activity: Activity | null; error: string }> {
   const zone = iii.env.timeZone
   try {
-    const [lately, long] = await Promise.all([
-      call(FN.activity, { from_ms: at - DAY - HOUR, times: true, viewer_timezone: zone }),
-      call(FN.activity, { from_ms: at - 30 * DAY, viewer_timezone: zone }),
-    ])
-    return { day: readActivity(lately), month: readActivity(long), error: '' }
+    if (!monthRead || monthRead.zone !== zone || present() - monthRead.at > MONTH_KEEPS) {
+      const raw = await call(FN.activity, { from_ms: present() - 30 * DAY, viewer_timezone: zone })
+      await breathe()
+      const activity = readActivity(raw)
+      if (activity) monthRead = { at: present(), zone, activity }
+      await breathe()
+    }
+    return { activity: monthRead && withDay(monthRead.activity, day), error: '' }
   } catch (e) {
-    return { day: null, month: null, error: why(e) }
+    return { activity: null, error: why(e) }
   }
 }
 
@@ -289,14 +389,15 @@ function follow(): () => void {
     createEffect(() => {
       const from = now()
       const hour = (Math.floor(from / HOUR) + 1) * HOUR
-      const at = Math.min(hour, nextQuiet(cards(), from) ?? hour)
+      const again = health()?.pausedUntil ?? 0
+      const at = Math.min(hour, nextQuiet(cards(), from) ?? hour, again > from ? again : hour)
       const wait = setTimeout(
         () => {
-          setNow(Date.now())
+          setNow(present())
           // The oldest hour went out of the window.
-          if (Date.now() >= hour) void load()
+          if (present() >= hour) void load()
         },
-        Math.max(SECOND, at - Date.now() + 20),
+        Math.max(SECOND, at - present() + 20),
       )
       onCleanup(() => clearTimeout(wait))
     })
@@ -329,9 +430,16 @@ export function useOf<T>(
   fn: string,
   payload: Accessor<JsonObject | null>,
   read: (raw: unknown) => T | null,
-): { value: Accessor<T | null>; error: Accessor<string>; reload: () => void } {
+): {
+  value: Accessor<T | null>
+  error: Accessor<string>
+  /** The worker says that it is not there: not the same as no answer. */
+  gone: Accessor<boolean>
+  reload: () => void
+} {
   const [value, setValue] = createSignal<T | null>(null)
   const [error, setError] = createSignal('')
+  const [gone, setGone] = createSignal(false)
   const [again, setAgain] = createSignal(0)
   const asked = createMemo(() => {
     const p = payload()
@@ -347,6 +455,7 @@ export function useOf<T>(
     if (p !== shown) {
       setValue(null)
       setError('')
+      setGone(false)
       shown = p
     }
     if (!p) return
@@ -355,14 +464,19 @@ export function useOf<T>(
         if (turn !== mine) return
         setValue(() => read(raw))
         setError('')
+        setGone(false)
       },
-      (e: unknown) => turn === mine && setError(why(e)),
+      (e: unknown) => {
+        if (turn !== mine) return
+        setError(why(e))
+        setGone(codeOfError(e) === 'not_found')
+      },
     )
   })
   onCleanup(() => {
     mine++
   })
-  return { value, error, reload: () => setAgain((n) => n + 1) }
+  return { value, error, gone, reload: () => setAgain((n) => n + 1) }
 }
 
 // ── What was done here ──────────────────────────────────────────────────────

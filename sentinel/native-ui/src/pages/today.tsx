@@ -25,16 +25,18 @@ import {
 } from '@iii-dev/native-ui'
 import { close, findOut, openProblem, undo } from '../actions'
 import type { Problem } from '../model/api'
-import { between, dailyOf, hoursOf, lastHours, slotText } from '../model/hours'
+import { dailyOf, hoursOf, lastHours, slotText, spread } from '../model/hours'
 import { isOpen, type Card as ProblemCard } from '../model/problems'
-import { count } from '../model/time'
-import { errorsText, heroOf, lineOf, rowLine } from '../model/words'
-import { cards, clock, type Done, day, done, hueOf, month, now, reading, view } from '../store'
-import { LastOne, Section, SilenceSheet, Standing } from '../ui'
+import { count, HOUR } from '../model/time'
+import { errorsText, lineOf, rowLine, upper } from '../model/words'
+import { cards, clock, type Done, day, dayKnown, done, here, hero, hueOf, month, now, reading, view } from '../store'
+import { Gap, LastOne, Later, Many, Section, SilenceSheet, Standing } from '../ui'
+
+/** Cards at a time: each has a line of its standing and two buttons. */
+const CARDS = 8
 
 export function Today() {
   const [silencing, setSilencing] = createSignal<Problem | null>(null)
-  const hero = createMemo(() => heroOf(view().needs, view().looking))
   return (
     <Column gap={20} padding={[16, 0, 32, 0]} testTag="today">
       <Column gap={4} padding={[0, 16]} testTag="hero">
@@ -42,16 +44,24 @@ export function Today() {
         <Text tone="secondary">{hero().line}</Text>
       </Column>
       <Column gap={10} padding={[0, 16]} visible={view().needs.length + view().looking.length + done().length > 0}>
-        <For each={view().needs}>{(c) => <Need card={c} onSilence={() => setSilencing(c.problem)} />}</For>
-        <For each={view().looking}>{(c) => <Looking card={c} />}</For>
+        <Many of={view().needs} id={idOf} some={CARDS} testTag="needs">
+          {(c) => <Need card={c()} onSilence={() => setSilencing(c().problem)} />}
+        </Many>
+        <Many of={view().looking} id={idOf} some={CARDS} testTag="lookings">
+          {(c) => <Looking card={c()} />}
+        </Many>
         <For each={done()}>{(d) => <DoneRow done={d} />}</For>
       </Column>
-      <LastDay />
-      <Rest />
+      <Later>
+        <LastDay />
+        <Rest />
+      </Later>
       <SilenceSheet of={silencing()} onClose={() => setSilencing(null)} />
     </Column>
   )
 }
+
+export const idOf = (c: ProblemCard): string => c.problem.id
 
 /** One that needs a person: what it is, how it goes, and the two things to do about it. */
 export function Need(props: { card: ProblemCard; onSilence: () => void }) {
@@ -140,7 +150,7 @@ function Looking(props: { card: ProblemCard }) {
         <Text role="smallStrong" weight={1} maxLines={1}>
           An agent is looking
         </Text>
-        <Timestamp at={props.card.look?.startedAt} style="elapsed" role="codeSmall" tone="muted" />
+        <Timestamp at={here(props.card.look?.startedAt)} style="elapsed" role="codeSmall" tone="muted" />
       </Row>
       <Text role="strong" maxLines={2}>
         {props.card.problem.title}
@@ -196,17 +206,23 @@ export function useLastDay() {
   const [picked, setPicked] = createSignal<number | null>(null)
   const slots = createMemo(() => lastHours(clock(), now()))
   const bars = createMemo(() => {
-    const all = heard().map((c) => ({ c, h: hoursOf(day(), c.problem.id) }))
-    return slots().map((slot) => {
+    const all = heard().map((c) => ({
+      c,
+      counts: spread(hoursOf(day(), c.problem.id), slots()[0].from, HOUR, slots().length),
+    }))
+    const known = dayKnown()
+    return slots().map((slot, i) => {
       const inIt = all
-        .map(({ c, h }) => ({ c, n: between(h, slot.from, slot.to) }))
-        .filter((r) => r.n > 0)
+        .filter((r) => r.counts[i] > 0)
+        .map((r) => ({ c: r.c, n: r.counts[i] }))
         .sort((a, b) => b.n - a.n)
       const tone: Tone = inIt.some((r) => r.c.going) ? 'danger' : inIt.some((r) => r.c.back) ? 'warning' : 'faint'
-      return { slot, inIt, tone, n: inIt.reduce((n, r) => n + r.n, 0) }
+      return { slot, inIt, tone, n: inIt.reduce((n, r) => n + r.n, 0), known: slot.from >= known }
     })
   })
   const total = () => bars().reduce((n, b) => n + b.n, 0)
+  /** `44 errors`; with none, whether that is known of the whole day. */
+  const said = () => (total() ? count(total(), 'error') : bars().every((b) => b.known) ? 'No errors' : 'None known')
   /** The hour picked; before that, the one with the most. */
   const selected = () => {
     const at = picked()
@@ -214,22 +230,27 @@ export function useLastDay() {
     const counts = bars().map((b) => b.n)
     return counts.lastIndexOf(Math.max(...counts))
   }
-  return { bars, total, selected, pick: setPicked }
+  return { bars, total, said, selected, pick: setPicked }
 }
 
+/** Bars of errors: none is a tick, and what nobody read is nothing at all. */
+export const barsOf = (bars: readonly { n: number; known: boolean }[]): (number | null)[] =>
+  bars.map((b) => (b.n || b.known ? b.n : null))
+
 function LastDay() {
-  const { bars, total, selected, pick } = useLastDay()
+  const { bars, said, selected, pick } = useLastDay()
   const it = () => bars()[selected()]
   return (
     <Show when={day()}>
-      <Section testTag="last-day" title="LAST 24 HOURS" aside={total() ? count(total(), 'error') : 'No errors'}>
+      <Section testTag="last-day" title="LAST 24 HOURS" aside={said()}>
         <Column gap={6}>
           <Chart
             testTag="hours"
             kind="bar"
             height={84}
             min={0}
-            series={bars().map((b) => b.n)}
+            zeros
+            series={barsOf(bars())}
             tones={bars().map((b) => b.tone)}
             labels={bars().map((b) => b.slot.label)}
             selected={selected()}
@@ -251,7 +272,9 @@ function LastDay() {
             <Text role="code" weight={1} testTag="hour-title">
               {it() ? slotText(clock(), it().slot) : ''}
             </Text>
-            <Text testTag="hour-errors">{it()?.n ? count(it().n, 'error') : 'No errors'}</Text>
+            <Text testTag="hour-errors">
+              {it()?.n ? count(it().n, 'error') : it()?.known ? 'No errors' : 'None known'}
+            </Text>
           </Row>
           <For each={it()?.inIt ?? []}>
             {(r) => (
@@ -269,6 +292,7 @@ function LastDay() {
             )}
           </For>
         </Card>
+        <Gap from={bars()[0].slot.from} />
       </Section>
     </Show>
   )
@@ -312,31 +336,37 @@ export function ProblemRow(props: {
 function Rest() {
   return (
     <Column gap={20}>
-      <For each={view().with}>
+      <Many of={view().with} id={(w) => idOf(w.head)} some={CARDS} testTag="withs">
         {(w) => (
           <Section
-            testTag={`with:${w.head.problem.id}`}
-            title={`CAME WITH “${w.head.problem.title}”`}
+            testTag={`with:${idOf(w().head)}`}
+            title={`CAME WITH “${w().head.problem.title}”`}
             aside="the agent says so"
             rows
           >
             <Column>
-              <For each={w.rows}>{(c) => <ProblemRow card={c} />}</For>
+              <Many of={w().rows} id={idOf} testTag={`with:${idOf(w().head)}`}>
+                {(c) => <ProblemRow card={c()} />}
+              </Many>
             </Column>
           </Section>
         )}
-      </For>
+      </Many>
       <Show when={view().also.length}>
         <Section testTag="also" title="ALSO OPEN" rows>
           <Column>
-            <For each={view().also}>{(c) => <ProblemRow card={c} />}</For>
+            <Many of={view().also} id={idOf} testTag="also">
+              {(c) => <ProblemRow card={c()} />}
+            </Many>
           </Column>
         </Section>
       </Show>
       <Show when={view().noise.length}>
         <Section testTag="noise" title="NOT WORTH A LOOK" aside="sentinel says so" rows>
           <Column>
-            <For each={view().noise}>{(c) => <ProblemRow card={c} />}</For>
+            <Many of={view().noise} id={idOf} testTag="noise">
+              {(c) => <ProblemRow card={c()} />}
+            </Many>
           </Column>
         </Section>
       </Show>
@@ -345,7 +375,7 @@ function Rest() {
         <ListRow
           testTag="silenced"
           icon="bell"
-          title={view().silenced.length ? `${view().silenced.length} silenced` : 'Nothing is silenced'}
+          title={silencedMany() ? `${silencedMany()} silenced` : 'Nothing is silenced'}
           subtitle={nearest()}
           chevron
           onPress={() => void iii.nav.push('quiet')}
@@ -362,6 +392,9 @@ function Rest() {
   )
 }
 
+/** How many are silenced, with those the reading left out. */
+export const silencedMany = (): number => view().silenced.length + (reading()?.moreSilenced ?? 0)
+
 /** The silence that is about to end. */
 const nearest = (): string | null => {
   const [first] = view().silenced
@@ -375,40 +408,67 @@ const nearest = (): string | null => {
 
 // ── Search ──────────────────────────────────────────────────────────────────
 
-/** The problems that hold every word, the open ones first. */
-export function Found(props: { cards: readonly ProblemCard[]; query: string; searching?: boolean }) {
+/** What was asked of the worker, and how far it is: only its answer says that no problem has the words. */
+export interface Asked {
+  words: string
+  state: 'few' | 'asking' | 'failed' | 'done'
+  error: string
+  /** Found, and not among those it answered with. */
+  more: number
+}
+
+/** The problems that hold the words, the ones here first. */
+export function Found(props: { cards: readonly ProblemCard[]; asked: Asked }) {
+  const none = (): { title: string; line: string } => {
+    const { state, error } = props.asked
+    if (state === 'few') return { title: 'Type a little more', line: 'It looks from two letters on.' }
+    if (state === 'asking') return { title: 'Looking…', line: 'In what every error said, its function and its worker.' }
+    if (state === 'failed')
+      return { title: 'Couldn’t look in all of them', line: `None of those here says that. ${upper(error)}` }
+    return { title: 'No problem says that', line: 'It looks in what the error said, its function and its worker.' }
+  }
   return (
     <Column padding={[12, 0, 32, 0]} testTag="found">
       <Show
         when={props.cards.length}
-        fallback={
-          <EmptyState
-            testTag="none"
-            icon="search"
-            title="No problem says that"
-            description="It looks in what the error said, its function and its worker."
-          />
-        }
+        fallback={<EmptyState testTag="none" icon="search" title={none().title} description={none().line} />}
       >
-        <Section title={props.query ? 'FOUND' : 'ALL OPEN'} rows>
+        <Section title={props.asked.words ? 'FOUND' : 'ALL OPEN'} rows>
           <Column>
-            <For each={props.cards}>
+            <Many of={props.cards} id={idOf} testTag="found">
               {(c) => (
                 <ProblemRow
-                  card={c}
+                  card={c()}
                   line={[
-                    c.problem.worker,
-                    c.problem.fn,
-                    isOpen(c.problem) ? null : c.problem.status === 'ignored' ? 'silenced' : 'closed',
+                    c().problem.worker,
+                    c().problem.fn,
+                    isOpen(c().problem) ? null : c().problem.status === 'ignored' ? 'silenced' : 'closed',
                   ]
                     .filter(Boolean)
                     .join(' · ')}
                 />
               )}
-            </For>
+            </Many>
           </Column>
         </Section>
+        <FoundMore asked={props.asked} />
       </Show>
     </Column>
+  )
+}
+
+/** What the list of the found leaves out, under it. */
+export function FoundMore(props: { asked: Asked }) {
+  const said = () => {
+    const { words, state, more } = props.asked
+    if (!words) return reading()?.more ? `And ${count(reading()?.more ?? 0, 'older one')}. Type to find them.` : null
+    if (state === 'failed') return `Only among those here: ${props.asked.error}`
+    if (state === 'asking') return 'Looking in the others…'
+    return more ? `And ${more} more. Say more of what it said to find them.` : null
+  }
+  return (
+    <Text testTag="found-more" role="small" tone="muted" padding={[12, 16]} visible={!!said()}>
+      {said() ?? ''}
+    </Text>
   )
 }

@@ -62,10 +62,10 @@ describe('what needs a person', () => {
 
   it('keeps apart what sentinel says is not worth a look', async () => {
     const w = world()
-    w.groups.reset.row.triage = { relevance: 'noise', reason: 'user_input' }
+    w.groups.reset.row.relevant = false
     const host = await on('root', {}, w)
-    if (shown(host, 'noise')) expect(read(host, 'noise')).toContain('Connection reset by peer')
-    else expect(read(host, 'also')).toContain('Connection reset by peer')
+    expect(read(host, 'noise')).toContain('Connection reset by peer')
+    expect(shown(host, 'also')).toBe(false)
   })
 
   it('is told again when an error comes, without a reading for each', async () => {

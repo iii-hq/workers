@@ -26,10 +26,12 @@ import {
 } from '@iii-dev/native-ui'
 import { openProblem } from '../actions'
 import type { Problem } from '../model/api'
+import { clip } from '../model/error'
 import {
   around,
   barText,
   barTime,
+  LANES,
   laneCards,
   lanesHero,
   lanesOf,
@@ -40,10 +42,26 @@ import {
 } from '../model/lanes'
 import { isLooking, isOpen, type Card as ProblemCard } from '../model/problems'
 import { errorsText, firstSentence, headerDay, problemHero, SURE } from '../model/words'
-import { card, clock, day, hoursError, hueOf, load, month, now, reading, view } from '../store'
-import { isWide, Notice, Section, SilenceSheet, Standing, Waiting, zoneLine } from '../ui'
+import {
+  card,
+  clock,
+  day,
+  dayKnown,
+  gap,
+  hero,
+  hoursError,
+  hueOf,
+  load,
+  month,
+  monthKnown,
+  now,
+  reading,
+  sameClock,
+  view,
+} from '../store'
+import { Gap, isWide, Notice, Section, SilenceSheet, Standing, Waiting, zoneLine } from '../ui'
 import { Actions, useSubject } from './problem'
-import { Need, ProblemRow } from './today'
+import { barsOf, Need, ProblemRow } from './today'
 
 const LABELS = 276
 
@@ -55,12 +73,12 @@ const [picked, setPicked] = createSignal<string | null>(null)
 export { range, setRange }
 
 function useLanes(narrow: boolean) {
+  // On a phone the silenced ones have a page of their own.
+  const all = createMemo(() => laneCards(view(), !narrow && silenced()))
   const lanes = createMemo(() => {
-    // On a phone the silenced ones have a page of their own.
-    const cards = laneCards(view(), !narrow && silenced())
     const at: Range = narrow && range() === 0 ? 1 : range()
     return lanesOf({
-      cards,
+      cards: all(),
       day: day(),
       month: month(),
       range: at,
@@ -68,12 +86,15 @@ function useLanes(narrow: boolean) {
       clock: clock(),
       now: now(),
       hueOf,
+      known: at === 2 ? monthKnown() : dayKnown(),
       brief: narrow,
     })
   })
   const shown = () => lanes().cards.find((c) => c.problem.id === picked()) ?? lanes().cards[0]
-  const hero = () => lanesHero(lanes(), view(), month(), clock(), now(), range())
-  return { lanes, shown, hero }
+  const said = () => lanesHero(lanes(), hero().title, month(), clock(), now(), range())
+  /** Those that had no room for a lane. */
+  const left = () => Math.max(0, all().length - LANES)
+  return { lanes, shown, said, left }
 }
 
 const None = () => (
@@ -116,7 +137,7 @@ export function DayPage() {
 const subtitle = () => (reading() ? `${headerDay(clock(), now())} · ${zoneLine(clock())}` : null)
 
 function Narrow() {
-  const { lanes, shown, hero } = useLanes(true)
+  const { lanes, shown, said, left } = useLanes(true)
   const [silencing, setSilencing] = createSignal<Problem | null>(null)
   return (
     <Page
@@ -139,12 +160,12 @@ function Narrow() {
           <Show when={lanes().tracks.length} fallback={<None />}>
             <Column gap={16} padding={[16, 0, 32, 0]}>
               <Text role="display" padding={[0, 16]} testTag="lanes-hero">
-                {hero()}
+                {said()}
               </Text>
               <Column padding={[0, 16]}>
                 <Timeline
                   testTag="lanes"
-                  now
+                  now={sameClock()}
                   from={lanes().window.from}
                   to={lanes().window.to}
                   zone={clock().timezone}
@@ -153,6 +174,12 @@ function Narrow() {
                   selected={shown()?.problem.id}
                   onSelect={(id: string) => setPicked(id)}
                 />
+              </Column>
+              <Column padding={[0, 16]} gap={4}>
+                <Gap from={lanes().window.from} />
+                <Text role="small" tone="muted" testTag="lanes-left" visible={left() > 0}>
+                  {`And ${left()} more on the first page`}
+                </Text>
               </Column>
               <Show when={shown()}>
                 {(c: Accessor<ProblemCard>) => (
@@ -201,7 +228,7 @@ function Quieter(props: { card: ProblemCard }) {
 // ── On a wide window ────────────────────────────────────────────────────────
 
 export function Lanes() {
-  const { lanes, shown, hero } = useLanes(false)
+  const { lanes, shown, said, left } = useLanes(false)
   const [bar, setBar] = createSignal<{ range: Range; at: number } | null>(null)
   /** The bar picked; before that, the tallest. */
   const at = () => {
@@ -215,13 +242,13 @@ export function Lanes() {
       <Row weight={1} align="stretch" testTag="lanes-view">
         <Column weight={1}>
           <Text role="display" padding={[14, 20]} testTag="lanes-hero">
-            {hero()}
+            {said()}
           </Text>
           <Divider />
           <Timeline
             testTag="lanes"
             weight={1}
-            now
+            now={sameClock()}
             from={lanes().window.from}
             to={lanes().window.to}
             zone={clock().timezone}
@@ -245,7 +272,8 @@ export function Lanes() {
                 kind="bar"
                 height={56}
                 min={0}
-                series={lanes().bars.map((b) => b.n)}
+                zeros
+                series={barsOf(lanes().bars.map((b) => ({ n: b.n, known: b.known && !b.ahead })))}
                 tones={lanes().bars.map((b) => b.tone)}
                 labels={lanes().bars.map((b) => barTime(b, range(), clock()))}
                 selected={at()}
@@ -260,6 +288,11 @@ export function Lanes() {
             </Column>
           </Row>
           <Divider />
+          <Show when={gap(lanes().window.from)}>
+            <Column padding={[8, 20, 0, 20]}>
+              <Gap from={lanes().window.from} />
+            </Column>
+          </Show>
           <Row gap={16} padding={[8, 20]} align="center">
             <Text role="small" tone={lanes().together ? 'warning' : 'muted'} weight={1} testTag="together">
               {hoursError()
@@ -267,6 +300,9 @@ export function Lanes() {
                 : lanes().together
                   ? togetherText(lanes().together as NonNullable<ReturnType<typeof lanes>['together']>, clock())
                   : 'Nothing began together'}
+            </Text>
+            <Text role="small" tone="muted" testTag="lanes-left" visible={left() > 0}>
+              {`And ${left()} more under Problems`}
             </Text>
             <Row gap={8} align="center" visible={view().silenced.length > 0}>
               <Text role="small">Silenced too</Text>
@@ -296,7 +332,7 @@ function Beside(props: { card: ProblemCard; lanes: readonly ProblemCard[] }) {
   /** One explained by another says whose cause it is. */
   const head = () => view().with.find((w) => w.rows.some((r) => r.problem.id === id()))?.head ?? null
   const near = () => around(card(id()) ?? props.card, props.lanes)
-  const last = () => subject.details()?.latest?.message ?? subject.details()?.message ?? ''
+  const last = () => clip(subject.details()?.latest?.message ?? subject.details()?.message ?? '', 3000)
   return (
     <Column gap={20} padding={[16, 0, 24, 0]} testTag="beside">
       <Column gap={6} padding={[0, 16]}>

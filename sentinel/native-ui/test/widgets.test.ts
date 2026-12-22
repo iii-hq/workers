@@ -99,7 +99,7 @@ describe('Need you', () => {
     const w = quiet()
     w.status = { ...w.status, enabled: false }
     const host = await home('need', 'S', {}, w)
-    expect(read(host, 'widget-quiet')).toEqual(['Quiet for', 'Not watching'])
+    expect(read(host, 'widget-quiet')).toEqual(['What fails now is not read', 'Not watching'])
   })
 })
 

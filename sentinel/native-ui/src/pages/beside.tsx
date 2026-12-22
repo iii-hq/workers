@@ -23,12 +23,13 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import type { Occurrence } from '../model/api'
-import { apart, isSame, shapeOf } from '../model/error'
+import { apart, drawn, isSame, shapeOf } from '../model/error'
 import type { Card as ProblemCard } from '../model/problems'
-import { daysAway } from '../model/time'
+import { count, daysAway } from '../model/time'
 import { dayName, lookedText } from '../model/words'
 import { clock, now } from '../store'
-import { useErrors, useKept } from './error'
+import { Many } from '../ui'
+import { useErrors, useKept, wholeOf } from './error'
 import { PieceCard, piecesOf, type Subject, usePast } from './problem'
 
 export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) => void; piece: number }) {
@@ -47,7 +48,7 @@ export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) 
           options={[
             pieces().length ? `Evidence ${pieces().length}` : 'Evidence',
             `Errors ${c().problem.count}`,
-            `History ${past().length}`,
+            past().whole ? `History ${past().steps.length}` : 'History',
           ]}
           selected={props.tab}
           onSelect={props.onTab}
@@ -57,7 +58,7 @@ export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) 
       <Show when={props.tab !== 1} fallback={<Errors subject={props.subject} />}>
         <Scroll weight={1}>
           <Column gap={12} padding={16} testTag={props.tab === 0 ? 'evidence' : 'past-list'}>
-            <Show when={props.tab === 0} fallback={<Steps testTag="past" items={past()} />}>
+            <Show when={props.tab === 0} fallback={<Steps testTag="past" items={past().steps} />}>
               <For
                 each={pieces()}
                 fallback={
@@ -89,26 +90,33 @@ function Errors(props: { subject: Subject }) {
   const sides = createMemo(() => {
     const [a, b, first, it] = [theirs.value(), mine.value(), errors.first(), errors.it()]
     if (!a || !b || !first || !it || first === it) return null
-    return apart(shapeOf(first, a.bundle), shapeOf(it, b.bundle), a.bundle !== null && b.bundle !== null)
+    return apart(
+      shapeOf(wholeOf(first, a), a.bundle),
+      shapeOf(wholeOf(it, b), b.bundle),
+      a.bundle !== null && b.bundle !== null,
+    )
   })
   return (
     <Show when={errors.ready()} fallback={<Spinner padding={24} />}>
       <Scroll weight={1}>
         <Column testTag="error-list" padding={[4, 0]}>
-          <For each={errors.all()}>
-            {(e: Occurrence) => (
+          <Many of={errors.all()} id={(e: Occurrence) => e.id} keep={errors.it()?.id} testTag="errors">
+            {(e) => (
               <ListRow
-                testTag={`pick-error:${e.id}`}
-                time={e.at}
+                testTag={`pick-error:${e().id}`}
+                time={e().at}
                 timeTone="muted"
                 zone={clock().timezone}
-                title={e.message}
-                subtitle={daysAway(clock(), e.at, now()) === 0 ? null : dayName(clock(), e.at, now())}
-                selected={errors.it() === e}
-                onPress={() => errors.show(e)}
+                title={e().message}
+                subtitle={daysAway(clock(), e().at, now()) === 0 ? null : dayName(clock(), e().at, now())}
+                selected={errors.it()?.id === e().id}
+                onPress={() => errors.show(e())}
               />
             )}
-          </For>
+          </Many>
+          <Text testTag="errors-left" role="small" tone="muted" padding={[8, 16]} visible={errors.left() > 0}>
+            {`And ${count(errors.left(), 'more')} between the last two here.`}
+          </Text>
         </Column>
       </Scroll>
       <Divider />
@@ -136,7 +144,7 @@ function Errors(props: { subject: Subject }) {
                     when={!isSame(s().before, s().after)}
                     fallback={<Text role="small">They are the same but for the time.</Text>}
                   >
-                    <Diff testTag="desk-diff" before={s().before} after={s().after} max={6} />
+                    <Diff testTag="desk-diff" before={drawn(s()).before} after={drawn(s()).after} max={6} />
                   </Show>
                 </Card>
               )}

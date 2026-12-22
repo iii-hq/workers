@@ -20,13 +20,13 @@ import {
 import { type Problem, readProblems } from '../model/api'
 import { RANGES, type Range } from '../model/lanes'
 import { isOpen } from '../model/problems'
-import { headerDay } from '../model/words'
+import { headerDay, why } from '../model/words'
 import { call, cardFor, cards, clock, done, FN, load, now, reading, view } from '../store'
 import { isWide, Notice, Waiting, zoneLine } from '../ui'
 import { Lanes, range, setRange } from './day'
 import { Desk, step } from './desk'
 import { Quiet } from './quiet'
-import { Found, Today } from './today'
+import { type Asked, Found, Today } from './today'
 
 /** Nothing needs a person, and nothing was just done here that they may take back. */
 export const isQuiet = (): boolean => !view().needs.length && !view().looking.length && !done().length
@@ -35,7 +35,9 @@ export const isQuiet = (): boolean => !view().needs.length && !view().looking.le
 export function useSearch() {
   const [searching, setSearching] = createSignal(false)
   const [query, setQuery] = createSignal('')
-  const [answer, setAnswer] = createSignal<{ query: string; problems: Problem[] } | null>(null)
+  const [answer, setAnswer] = createSignal<{ query: string; problems: Problem[]; total: number; error: string } | null>(
+    null,
+  )
   const words = createMemo(() => (searching() ? query().trim().toLowerCase() : ''))
   createEffect(() => {
     const q = words()
@@ -48,8 +50,8 @@ export function useSearch() {
         status: ['new', 'investigating', 'diagnosed', 'regressed', 'ignored', 'resolved'],
         limit: 50,
       }).then(
-        (raw) => live && setAnswer({ query: q, problems: readProblems(raw).problems }),
-        () => undefined,
+        (raw) => live && setAnswer({ query: q, error: '', ...readProblems(raw) }),
+        (e: unknown) => live && setAnswer({ query: q, error: why(e), problems: [], total: 0 }),
       )
     }, 250)
     onCleanup(() => {
@@ -68,6 +70,16 @@ export function useSearch() {
     const byId = new Map(cards().map((c) => [c.problem.id, c]))
     return [...here, ...said.filter((p) => !known.has(p.id)).map((p) => byId.get(p.id) ?? untrack(() => cardFor(p)))]
   })
+  const asked = (): Asked => {
+    const q = words()
+    const said = answer()?.query === q ? answer() : null
+    return {
+      words: q,
+      state: !q ? 'done' : q.length < 2 ? 'few' : !said ? 'asking' : said.error ? 'failed' : 'done',
+      error: said?.error ?? '',
+      more: said ? Math.max(0, said.total - said.problems.length) : 0,
+    }
+  }
   /** A field that is always there: what is in it is the search. */
   const type = (text: string) => {
     setSearching(text !== '')
@@ -90,7 +102,7 @@ export function useSearch() {
       autofocus
     />
   )
-  return { searching, toggle, words, found, query, type, Field }
+  return { searching, toggle, words, found, asked, query, type, Field }
 }
 
 const subtitle = () => (reading() ? `${headerDay(clock(), now())} · ${zoneLine(clock())}` : null)
@@ -167,7 +179,7 @@ function Wide() {
       }}
     >
       <Show when={reading()} fallback={<Waiting what="the problems" />}>
-        <Show when={lanes()} fallback={<Desk found={found()} />}>
+        <Show when={lanes()} fallback={<Desk found={found()} asked={search.asked()} />}>
           <Lanes />
         </Show>
       </Show>
@@ -233,7 +245,7 @@ function Narrow() {
     >
       <Show when={reading()} fallback={<Waiting what="the problems" />}>
         <Scroll weight={1} onRefresh={() => void load()}>
-          <Show when={!search.searching()} fallback={<Found cards={search.found()} query={search.words()} />}>
+          <Show when={!search.searching()} fallback={<Found cards={search.found()} asked={search.asked()} />}>
             <Show when={!isQuiet()} fallback={<Quiet />}>
               <Today />
             </Show>

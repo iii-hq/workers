@@ -1,4 +1,8 @@
-/** What every page test starts from: a host that is closed after each, with nothing thrown and nothing against the rules. */
+/**
+ * What every page test starts from: a host that is closed after each, with
+ * nothing thrown, nothing against the rules, and nothing the SDK caught and
+ * wrote down: a view that throws is drawn without what threw.
+ */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, expect } from 'vitest'
 import { app, type Options, type World, world } from './fake'
@@ -7,9 +11,10 @@ let open: TestHost | null = null
 afterEach(() => {
   if (!open) return
   const { exceptions, violations } = open
+  const logged = open.logs.filter((l) => l.level === 'error' || l.level === 'warn')
   open.dispose()
   open = null
-  expect([exceptions, violations]).toEqual([[], []])
+  expect([exceptions, violations, logged]).toEqual([[], [], []])
 })
 
 export const WIDE: Options = { env: { windowClass: 'wide', width: 1440, height: 900 } }
@@ -47,6 +52,9 @@ export async function home(
 }
 
 export const shown = (host: TestHost, tag: string): boolean => host.findAll(tag).length > 0
+/** The nodes whose tag begins with these words, in order. */
+export const tagged = (host: TestHost, start: string) =>
+  host.findAll({}).filter((n) => String(n.props?.testTag ?? '').startsWith(start))
 export const isOpen = (host: TestHost, sheet: string): boolean => host.find(sheet).props?.open === true
 /** The titles of a Steps. */
 export const steps = (host: TestHost, tag: string): string[] =>

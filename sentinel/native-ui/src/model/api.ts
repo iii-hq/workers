@@ -100,6 +100,8 @@ export interface Occurrence {
   sessionId: string | null
   version: string | null
   message: string
+  /** There is more of the message: a list carries its beginning. */
+  cut: boolean
   /** Its spans and its log are kept. */
   whole: boolean
 }
@@ -140,6 +142,8 @@ export interface Health {
   on: boolean
   traces: boolean
   logs: boolean
+  /** Since when it reads without a break; null while it does not, or when it did not say. */
+  since: number | null
   read: number
   hidden: number
   lost: number
@@ -295,7 +299,11 @@ export function readLook(v: unknown): Look | null {
   }
 }
 
-export const readLooks = (v: unknown): Look[] => each(obj(v)?.investigations, readLook)
+export function readLooks(v: unknown): { looks: Look[]; total: number } {
+  const o = obj(v)
+  const looks = each(o?.investigations, readLook)
+  return { looks, total: num(o?.total) ?? looks.length }
+}
 
 function readCause(v: unknown): Cause | null {
   const o = obj(v)
@@ -350,6 +358,7 @@ export function readOccurrence(v: unknown): Occurrence | null {
     sessionId: str(o.session_id),
     version: str(o.worker_version),
     message: str(o.message) ?? 'It said nothing',
+    cut: o.message_cut === true,
     whole: o.has_evidence === true,
   }
 }
@@ -373,14 +382,17 @@ export function readDetails(v: unknown): Details | null {
   }
 }
 
-export const readMoves = (v: unknown): Move[] =>
-  each(obj(v)?.transitions, (o) => {
-    const id = str(o.id)
-    const to = among(o.to_status, STATUSES)
-    const at = num(o.at_ms)
+export function readMoves(v: unknown): { moves: Move[]; total: number } {
+  const o = obj(v)
+  const moves = each(o?.transitions, (m): Move | null => {
+    const id = str(m.id)
+    const to = among(m.to_status, STATUSES)
+    const at = num(m.at_ms)
     if (!id || !to || at === null) return null
-    return { id, from: among(o.from_status, STATUSES), to, reason: str(o.reason), actor: str(o.actor) ?? '', at }
+    return { id, from: among(m.from_status, STATUSES), to, reason: str(m.reason), actor: str(m.actor) ?? '', at }
   })
+  return { moves, total: num(o?.total) ?? moves.length }
+}
 
 /** The notes of a look, oldest first. */
 export const readNotes = (v: unknown): { at: number; text: string }[] =>
@@ -388,6 +400,13 @@ export const readNotes = (v: unknown): { at: number; text: string }[] =>
     const text = str(o.text)
     return text ? { at: num(o.at_ms) ?? 0, text } : null
   })
+
+/** Moments, oldest first, as they come: put in order only when they are not. */
+function inOrder(v: readonly unknown[]): number[] {
+  const times = v.filter((t): t is number => num(t) !== null)
+  for (let i = 1; i < times.length; i++) if (times[i] < times[i - 1]) return times.sort((a, b) => a - b)
+  return times
+}
 
 export function readActivity(v: unknown): Activity | null {
   const o = obj(v)
@@ -397,7 +416,7 @@ export function readActivity(v: unknown): Activity | null {
   const all = each(o.groups, (g): Hours | null => {
     const problemId = str(g.group_id)
     if (!problemId) return null
-    const times = Array.isArray(g.times) && g.times_cut !== true ? g.times.filter((t) => num(t) !== null) : null
+    const times = Array.isArray(g.times) && g.times_cut !== true ? inOrder(g.times) : null
     return {
       problemId,
       hours: each(g.hours, (h) => {
@@ -405,10 +424,27 @@ export function readActivity(v: unknown): Activity | null {
         const count = num(h.count)
         return at === null || !count ? null : { at, count }
       }),
-      times: times ? (times as number[]).sort((a, b) => a - b) : null,
+      times,
     }
   })
   return { clock: readClock(o.clock), from, to, byProblem: new Map(all.map((h) => [h.problemId, h])) }
+}
+
+/**
+ * The month with what came since it was read: from where `day` begins, the
+ * day's own hours. It is long, and only its end changes.
+ */
+export function withDay(month: Activity, day: Activity): Activity {
+  const byProblem = new Map<string, Hours>()
+  for (const [id, old] of month.byProblem) {
+    const last = old.hours[old.hours.length - 1]
+    byProblem.set(id, !last || last.at < day.from ? old : { ...old, hours: old.hours.filter((h) => h.at < day.from) })
+  }
+  for (const [id, now] of day.byProblem) {
+    const before = byProblem.get(id)
+    byProblem.set(id, { problemId: id, hours: [...(before?.hours ?? []), ...now.hours], times: null })
+  }
+  return { clock: day.clock, from: month.from, to: day.to, byProblem }
 }
 
 export function readHealth(v: unknown): Health | null {
@@ -423,6 +459,7 @@ export function readHealth(v: unknown): Health | null {
     on: o.enabled === true && (traces || logs),
     traces,
     logs,
+    since: num(ingest?.reading_since_ms),
     read: n('processed_total'),
     hidden: n('redactions'),
     lost: n('lost_before_capture') + n('tick_backlog_dropped') + n('dropped_failed'),

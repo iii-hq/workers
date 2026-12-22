@@ -4,30 +4,18 @@
  * column where there is room for it.
  */
 
-import {
-  Column,
-  createEffect,
-  createMemo,
-  createSignal,
-  Divider,
-  For,
-  iii,
-  ListRow,
-  Row,
-  Scroll,
-  Show,
-  Text,
-} from '@iii-dev/native-ui'
+import { Column, createEffect, createSignal, Divider, iii, ListRow, Row, Scroll, Show, Text } from '@iii-dev/native-ui'
 import type { Problem } from '../model/api'
 import { dailyOf, hoursOf } from '../model/hours'
 import { isLooking, type Card as ProblemCard } from '../model/problems'
 import { count } from '../model/time'
-import { heroOf, rowLine, silentLine } from '../model/words'
-import { clock, done, hueOf, month, now, view } from '../store'
-import { Section, SilenceSheet, Standing, silentCount } from '../ui'
+import { rowLine, silentLine } from '../model/words'
+import { clock, done, hero, hueOf, month, now, reading, view } from '../store'
+import { Many, Section, SilenceSheet, Standing, silentCount } from '../ui'
 import { Tabs } from './beside'
 import { Actions, Body, History, hero as heroOfOne, LastErrors, Missing, useSubject } from './problem'
 import { Quiet } from './quiet'
+import { type Asked, FoundMore, idOf } from './today'
 
 /** Where the third column has room, and the middle keeps enough to read. */
 const THREE = 1180
@@ -64,7 +52,7 @@ export function groupsOf(found: readonly ProblemCard[] | null): Group[] {
     { tag: 'just', title: 'JUST NOW', rows: now_ },
     { tag: 'noise', title: 'NOT WORTH A LOOK', rows: v.noise },
     { tag: 'silenced', title: 'SILENCED', rows: v.silenced.filter((c) => !just.has(c.problem.id)) },
-    { tag: 'closed', title: 'CLOSED', rows: v.closed.filter((c) => !just.has(c.problem.id)).slice(0, 20) },
+    { tag: 'closed', title: 'CLOSED', rows: v.closed.filter((c) => !just.has(c.problem.id)) },
   ].filter((g) => g.rows.length)
 }
 
@@ -76,7 +64,7 @@ export function step(found: readonly ProblemCard[] | null, by: 1 | -1): void {
   setPicked(all[at < 0 ? 0 : Math.min(all.length - 1, Math.max(0, at + by))])
 }
 
-export function Desk(props: { found: readonly ProblemCard[] | null }) {
+export function Desk(props: { found: readonly ProblemCard[] | null; asked: Asked }) {
   const subject = useSubject(shownId, setPicked)
   const three = () => iii.env.width === 0 || iii.env.width >= THREE
   const [tab, setTab] = createSignal(0)
@@ -87,7 +75,6 @@ export function Desk(props: { found: readonly ProblemCard[] | null }) {
     setTab(0)
     setPiece(0)
   })
-  const hero = createMemo(() => heroOf(view().needs, view().looking).title)
   const said = () => heroOfOne(subject.card() as ProblemCard, subject.news())
   return (
     <Row weight={1} align="stretch" testTag="desk">
@@ -97,18 +84,27 @@ export function Desk(props: { found: readonly ProblemCard[] | null }) {
             {props.found
               ? props.found.length
                 ? count(props.found.length, 'problem')
-                : 'No problem says that'
-              : hero()}
+                : props.asked.state === 'done'
+                  ? 'No problem says that'
+                  : props.asked.state === 'few'
+                    ? 'Type a little more'
+                    : 'None of those here'
+              : hero().title}
           </Text>
-          <For each={groupsOf(props.found)}>
+          <Many of={groupsOf(props.found)} id={(g) => g.tag} testTag="groups">
             {(g) => (
-              <Section testTag={g.tag} title={g.title} rows>
+              <Section testTag={g().tag} title={g().title} rows>
                 <Column>
-                  <For each={g.rows}>{(c) => <DeskRow card={c} />}</For>
+                  <Many of={g().rows} id={idOf} testTag={g().tag} keep={shownId()}>
+                    {(c) => <DeskRow card={c()} />}
+                  </Many>
                 </Column>
               </Section>
             )}
-          </For>
+          </Many>
+          <Show when={props.found} fallback={<Left />}>
+            <FoundMore asked={props.asked} />
+          </Show>
         </Column>
       </Scroll>
       <Divider vertical />
@@ -175,6 +171,23 @@ export function Desk(props: { found: readonly ProblemCard[] | null }) {
       </Show>
       <SilenceSheet of={silencing()} onClose={() => setSilencing(null)} />
     </Row>
+  )
+}
+
+/** What the reading left out. */
+function Left() {
+  const said = () => {
+    const r = reading()
+    const older = [
+      ...(r?.more ? [count(r.more, 'open one')] : []),
+      ...(r?.moreSilenced ? [`${r.moreSilenced} silenced`] : []),
+    ]
+    return older.length ? `And ${older.join(' and ')}, older. Search finds them.` : null
+  }
+  return (
+    <Text testTag="more" role="small" tone="muted" padding={[0, 16]} visible={!!said()}>
+      {said() ?? ''}
+    </Text>
   )
 }
 

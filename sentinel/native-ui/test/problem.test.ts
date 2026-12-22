@@ -157,7 +157,7 @@ describe('an agent looking', () => {
     expect(host.prop('look-clock', 'at')).toBe(NOW - 38_000)
     expect(steps(host, 'steps')).toEqual([
       'Kept all about the last error',
-      'Found the code, at 7f3c2e1',
+      'Found the code',
       'An agent is reading both',
       'The cause, with its evidence',
     ])

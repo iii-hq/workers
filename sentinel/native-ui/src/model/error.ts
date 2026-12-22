@@ -33,7 +33,8 @@ export function stepsOf(bundle: Bundle, clock: Clock): StepItem[] {
     const took = tookText(Math.max(0, s.to - s.from))
     return {
       title: last ? `${nameOf(s)}, after ${took}` : nameOf(s),
-      detail: [clockTime(clock, s.from), last ? (s.said ?? s.worker) : s.worker].filter(Boolean).join(' · '),
+      detail: last ? clip(s.said ?? s.worker, 300) : s.worker,
+      end: clockTime(clock, s.from),
       state: last ? 'failed' : 'done',
     }
   })
@@ -47,8 +48,17 @@ export function stepsOf(bundle: Bundle, clock: Clock): StepItem[] {
 const plain = (v: unknown): unknown =>
   typeof v === 'string' && /^-?(0|[1-9]\d{0,14})(\.\d+)?$/.test(v) ? Number(v) : v
 
+/** The beginning of a text that may be long. */
+export const clip = (text: string, most: number): string => (text.length > most ? `${text.slice(0, most)}…` : text)
+
 export const fieldsOf = (bundle: Bundle): JsonObject =>
   Object.fromEntries(Object.entries(bundle.fields).map(([k, v]) => [k, plain(v)])) as JsonObject
+
+/** The fields as they are drawn: the worker keeps up to 4 KB of each, and there may be hundreds. */
+export const fieldsShown = (bundle: Bundle): JsonObject =>
+  Object.fromEntries(
+    Object.entries(fieldsOf(bundle)).map(([k, v]) => [k, typeof v === 'string' ? clip(v, 1000) : v]),
+  ) as JsonObject
 
 /** Fields that are another in every error: a difference there says nothing. */
 const OWN = /(^|[._-])(id|ids|uuid|trace|span|time|timestamp|duration|pid|thread)$/i
@@ -78,6 +88,36 @@ export function apart(a: JsonObject, b: JsonObject, whole: boolean): { before: J
   return { before: only(a), after: only(b) }
 }
 
+/**
+ * Two texts from a little before where they part, when they are long: what
+ * makes them different is what has to be seen.
+ */
+export function parted(a: string, b: string, most = 400): [string, string] {
+  if (a.length <= most && b.length <= most) return [a, b]
+  // The first letter that differs, by halves: a text may have 64 thousand.
+  let [same, not] = [0, Math.min(a.length, b.length) + 1]
+  while (not - same > 1) {
+    const half = (same + not) >> 1
+    if (a.slice(0, half) === b.slice(0, half)) same = half
+    else not = half
+  }
+  const from = Math.max(0, same - 40)
+  const part = (t: string) => `${from ? '…' : ''}${clip(t.slice(from), most)}`
+  return [part(a), part(b)]
+}
+
+/** The two sides with their long texts cut to where they part. */
+export function drawn(sides: { before: JsonObject; after: JsonObject }): { before: JsonObject; after: JsonObject } {
+  const [before, after] = [{ ...sides.before }, { ...sides.after }]
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const [a, b] = [before[k], after[k]]
+    if (typeof a === 'string' && typeof b === 'string') [before[k], after[k]] = parted(a, b)
+    else if (typeof a === 'string') before[k] = clip(a, 400)
+    else if (typeof b === 'string') after[k] = clip(b, 400)
+  }
+  return { before, after }
+}
+
 export const isSame = (a: JsonObject, b: JsonObject): boolean => {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)])
   return [...keys].every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]))
@@ -91,7 +131,9 @@ export function wholeText(head: string, error: Occurrence, bundle: Bundle | null
   const parts = [head, error.message]
   if (error.traceId) parts.push(`trace ${error.traceId}`)
   if (bundle) {
-    const steps = stepsOf(bundle, clock).map((s) => `- ${s.title}${s.detail ? ` (${s.detail})` : ''}`)
+    const steps = stepsOf(bundle, clock).map(
+      (s) => `- ${[s.end, s.title].filter(Boolean).join(' ')}${s.detail ? ` (${s.detail})` : ''}`,
+    )
     if (steps.length) parts.push(`What led to it:\n${steps.join('\n')}`)
     if (Object.keys(bundle.fields).length) parts.push(`Its fields:\n${JSON.stringify(fieldsOf(bundle), null, 2)}`)
     if (bundle.logs.length) parts.push(`Its log:\n${logText(bundle, clock)}`)

@@ -212,7 +212,7 @@ describe('one error', () => {
   it('is copied whole as text', () => {
     const b = bundle([span('bad', null, NOW, { status: 'error', attributes: { items: '40' } })], 'bad')
     const text = wholeText('It broke · inventory', occurrence('no reply'), b, clock)
-    expect(text).toContain('What led to it:\n- bad, after 0.5 s')
+    expect(text).toContain('What led to it:\n- 14:26 bad, after 0.5 s (inventory)')
     expect(text).toContain('"items": 40')
   })
 })

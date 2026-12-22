@@ -5,11 +5,42 @@
  */
 
 import type { Activity, Brief, Look, Problem } from './api'
-import { between, goingUntil, hoursOf, isGoing, lastHours, type Stretch, stretchOf } from './hours'
+import { between, goingUntil, hasStopped, hoursOf, isGoing, lastHours, type Stretch, stretchOf } from './hours'
 import { type Clock, midnight } from './time'
 
 /** A fix that was sent to a chat from here: of which cause, and when. */
 export type Sent = Readonly<Record<string, { cause: string; at: number }>>
+
+/**
+ * Whether sentinel reads the errors now, and since when without a break;
+ * null for what it did not say. Only while it reads does no error mean none.
+ */
+export interface Watch {
+  on: boolean | null
+  since: number | null
+}
+
+export const UNSURE: Watch = { on: null, since: null }
+
+/** From when on it is known that what is not here did not happen: never, while nobody says that it reads. */
+export const knownFrom = (w: Watch, read: Activity | null): number =>
+  w.on === true && w.since !== null && read ? Math.max(w.since, read.from) : Number.POSITIVE_INFINITY
+
+/** Whether every error after `at` was read. */
+export const sawAll = (w: Watch, at: number): boolean => w.on === true && w.since !== null && w.since <= at
+
+/** What every card of one reading is made with. */
+export interface Around {
+  day: Activity | null
+  clock: Clock
+  looks: ReadonlyMap<string, Look>
+  /** Every look was read: a problem without one had none. */
+  allLooks: boolean
+  sent: Sent
+  /** The worker's present. */
+  now: number
+  watch: Watch
+}
 
 /** A problem with what is going on with it. */
 export interface Card {
@@ -20,8 +51,12 @@ export interface Card {
   /** Errors since midnight. */
   today: number
   going: boolean
+  /** It is known that it went quiet: its pace says so, and it was read without a break since its last error. */
+  stopped: boolean
   back: boolean
   look: Look | undefined
+  /** It is known that nobody looked into it. */
+  unlooked: boolean
   /** The agent said why, and it is worth reading. */
   found: boolean
   /** Its fix is somewhere: linked to it, or sent to a chat. */
@@ -57,32 +92,35 @@ export function latestLooks(looks: readonly Look[]): Map<string, Look> {
   return latest
 }
 
-export function cardOf(
-  problem: Problem,
-  activity: Activity | null,
-  clock: Clock,
-  looks: ReadonlyMap<string, Look>,
-  sent: Sent,
-  now: number,
-): Card {
-  const hours = hoursOf(activity, problem.id)
-  const stretch = stretchOf(hours, problem)
-  const { brief, link, backAt } = problem
-  const mine = sent[problem.id]
-  // One that came back after its fix was sent needs a person again.
-  const after = (at: number) => backAt === null || at > backAt
-  return {
-    problem,
-    stretch,
-    lately: between(hours, lastHours(clock, now)[0].from, Number.POSITIVE_INFINITY),
-    today: between(hours, midnight(clock, now), Number.POSITIVE_INFINITY),
-    going: isOpen(problem) && isGoing(stretch, now),
-    back: isOpen(problem) && backAt !== null,
-    look: looks.get(problem.id),
-    found: brief !== null && isFound(brief),
-    taken:
-      (link !== null && after(link.at)) || (!!mine && mine.cause === (brief?.investigationId ?? '') && after(mine.at)),
-  }
+export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
+  const { day, clock, looks, sent, now, watch } = around
+  // The same for all of them.
+  const [since, today] = [lastHours(clock, now)[0].from, midnight(clock, now)]
+  return problems.map((problem) => {
+    const hours = hoursOf(day, problem.id)
+    const stretch = stretchOf(hours, problem)
+    const { brief, link, backAt } = problem
+    const mine = sent[problem.id]
+    const look = looks.get(problem.id)
+    // One that came back after its fix was sent needs a person again.
+    const after = (at: number) => backAt === null || at > backAt
+    return {
+      problem,
+      stretch,
+      lately: between(hours, since, Number.POSITIVE_INFINITY),
+      today: between(hours, today, Number.POSITIVE_INFINITY),
+      // While it reads nothing, nobody knows what goes on.
+      going: isOpen(problem) && watch.on !== false && isGoing(stretch, now),
+      stopped: hasStopped(stretch, now) && sawAll(watch, problem.last),
+      back: isOpen(problem) && backAt !== null,
+      look,
+      unlooked: around.allLooks && !look && brief === null && !problem.hasCause,
+      found: brief !== null && isFound(brief),
+      taken:
+        (link !== null && after(link.at)) ||
+        (!!mine && mine.cause === (brief?.investigationId ?? '') && after(mine.at)),
+    }
+  })
 }
 
 export const isLooking = (c: Card): boolean => c.problem.status === 'investigating'
@@ -163,7 +201,7 @@ export function nextQuiet(cards: readonly Card[], now: number): number | null {
   return first
 }
 
-/** The last time one that a person hears of had an error; null when none ever did. */
+/** The last one that failed, of those a person hears of; null when there is none. */
 export function quietSince(cards: readonly Card[]): Card | null {
   let last: Card | null = null
   for (const c of cards) {

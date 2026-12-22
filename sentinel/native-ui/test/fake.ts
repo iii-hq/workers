@@ -18,6 +18,8 @@ export interface World {
   before: Record<string, Json>
   /** A function that fails, and how. */
   broken: Record<string, HostError>
+  /** How far the worker's clock is ahead of the phone's, ms. */
+  ahead?: number
   /** What the router offers while the configuration names no model. */
   offers?: Json[]
 }
@@ -125,7 +127,20 @@ export interface Wall {
   clock: number
 }
 
-/** The worker's functions over a world. */
+const refused = (from: unknown, to: string) =>
+  new HostError('invocation_failed', `handler error: sentinel/invalid_transition: cannot go from ${from} to ${to}`)
+
+/** What a person may decide on: an agent at work is stopped first. */
+const DECIDABLE = ['new', 'diagnosed', 'regressed']
+const MAX_LIMIT = 200
+
+/** A message as a list carries it. */
+const shorten = (o: Json, most: unknown): Json => {
+  const said = String(o.message)
+  return most && said.length > Number(most) ? { ...o, message: said.slice(0, Number(most)), message_cut: true } : o
+}
+
+/** The worker's functions over a world: as strict as it is, or a test proves nothing. */
 export function answersOf(w: World): Record<string, (payload: Json, host: Wall) => unknown> {
   const find = (id: unknown): [string, Group] => {
     const key = keyOf(id)
@@ -135,8 +150,10 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
   }
   const row = (id: string): Json => ({ ...w.groups[id].row })
   /** A decision, with what an undo puts back. */
-  const decide = (id: unknown, host: Wall, fields: Json, reason: string): Json => {
+  const decide = (id: unknown, host: Wall, fields: Json, reason: string, was = false): Json => {
     const [key, g] = find(id)
+    // Nothing to do: the decision was already taken, by whoever it was.
+    if (was) return { group_id: `grp_${key}`, status: g.row.status }
     w.before[key] = Object.fromEntries(FIELDS.map((f) => [f, g.row[f]]))
     const from = g.row.status
     g.row = { ...g.row, ...fields }
@@ -162,10 +179,11 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
     regressed_at_ms: undefined,
   }
   return {
-    'sentinel::groups::list': ({ status, search, limit = 50, with_diagnosis }) => {
+    'sentinel::groups::list': ({ status, search, since_ms, limit = 50, with_diagnosis }) => {
       const wanted = (status ?? ['new', 'investigating', 'diagnosed', 'regressed']) as string[]
       const all = Object.entries(w.groups)
         .filter(([, g]) => wanted.includes(String(g.row.status)))
+        .filter(([, g]) => !since_ms || Number(g.row.last_seen_ms) >= Number(since_ms))
         .filter(
           ([, g]) =>
             !search ||
@@ -174,10 +192,14 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
               .toLowerCase()
               .includes(String(search)),
         )
-        .sort((a, b) => Number(b[1].row.last_seen_ms) - Number(a[1].row.last_seen_ms))
+        .sort(
+          (a, b) =>
+            Number(b[1].row.status === 'regressed') - Number(a[1].row.status === 'regressed') ||
+            Number(b[1].row.last_seen_ms) - Number(a[1].row.last_seen_ms),
+        )
       return {
         groups: all
-          .slice(0, Number(limit))
+          .slice(0, Math.min(MAX_LIMIT, Number(limit)))
           .map(([id]) => ({ ...row(id), ...(with_diagnosis ? { diagnosis: brief(w, id) } : {}) })),
         total: all.length,
         relevant_total: all.length,
@@ -237,13 +259,23 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
       transitions: w.moves[keyOf(group_id)] ?? [],
       total: (w.moves[keyOf(group_id)] ?? []).length,
     }),
-    'sentinel::occurrences::list': ({ group_id, offset = 0, limit = 50 }) => {
+    'sentinel::occurrences::list': ({ group_id, offset = 0, limit = 50, message_max_chars }) => {
       const [key, g] = find(group_id)
       const all = errors(g, key)
-      return { occurrences: all.slice(Number(offset), Number(offset) + Number(limit)), total: all.length }
+      const until = Number(offset) + Math.min(MAX_LIMIT, Number(limit))
+      return {
+        occurrences: all.slice(Number(offset), until).map((o) => shorten(o, message_max_chars)),
+        total: all.length,
+      }
     },
-    'sentinel::evidence::get': ({ occurrence_id }) => evidence(w, String(occurrence_id)),
-    'sentinel::investigations::list': () => ({ investigations: w.looks, total: w.looks.length }),
+    'sentinel::evidence::get': ({ occurrence_id, with_message }) => {
+      const { said, ...kept } = evidence(w, String(occurrence_id))
+      return with_message ? { ...kept, message: said } : kept
+    },
+    'sentinel::investigations::list': ({ limit = 50 }) => ({
+      investigations: w.looks.slice(0, Math.min(MAX_LIMIT, Number(limit))),
+      total: w.looks.length,
+    }),
     'sentinel::investigations::get': ({ investigation_id }) => ({
       investigation: w.looks.find((l) => l.id === investigation_id),
       diagnoses: [],
@@ -251,6 +283,8 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
     }),
     'sentinel::investigations::cancel': ({ investigation_id }, host) => {
       const it = w.looks.find((l) => l.id === investigation_id) as Json
+      // One that ended is answered as it ended.
+      if (it.status !== 'running') return it
       Object.assign(it, {
         status: 'cancelled',
         finished_ms: host.clock,
@@ -261,10 +295,13 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
     },
     'sentinel::investigate::models': () => ({ models: w.offers ?? [] }),
     'sentinel::investigate': ({ group_id, occurrence_id, model }, host) => {
+      const running = w.looks.find((l) => l.group_id === group_id && l.status === 'running')
+      if (running) return { investigation_id: running.id, session_id: running.session_id, existing: true }
       if (w.offers && !model) {
         throw new HostError('invocation_failed', 'handler error: sentinel/no_model: no model in the request')
       }
       const [key, g] = find(group_id)
+      if (!DECIDABLE.includes(String(g.row.status))) throw refused(g.row.status, 'investigating')
       const it = look(key, {
         id: `inv_${key}_${w.looks.length}`,
         occurrence_id: occurrence_id ?? `occ_${key}_0`,
@@ -279,6 +316,8 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
     },
     'sentinel::groups::ignore': ({ group_id, rule }, host) => {
       const [, g] = find(group_id)
+      const silent = g.row.status === 'ignored'
+      if (!silent && !DECIDABLE.includes(String(g.row.status))) throw refused(g.row.status, 'ignored')
       const baseline = { occurrence_count: g.row.occurrence_count, worker_version: g.row.last_version }
       return decide(
         group_id,
@@ -291,10 +330,13 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
           ignore_baseline: baseline,
         },
         'ignored',
+        silent && JSON.stringify(g.row.ignore_rule) === JSON.stringify(rule),
       )
     },
     'sentinel::groups::resolve': ({ group_id, until_version_change }, host) => {
       const [, g] = find(group_id)
+      const shut = g.row.status === 'resolved'
+      if (!shut && !DECIDABLE.includes(String(g.row.status))) throw refused(g.row.status, 'resolved')
       return decide(
         group_id,
         host,
@@ -306,11 +348,19 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
           resolve_until_version_change: until_version_change === true,
         },
         'resolved',
+        shut && (g.row.resolve_until_version_change === true) === (until_version_change === true),
       )
     },
-    'sentinel::groups::unignore': ({ group_id }, host) =>
-      decide(group_id, host, { ...open, status: 'new' }, 'reopened'),
-    'sentinel::groups::reopen': ({ group_id }, host) => decide(group_id, host, { ...open, status: 'new' }, 'reopened'),
+    'sentinel::groups::unignore': ({ group_id }, host) => {
+      const { status } = find(group_id)[1].row
+      if (status !== 'ignored') throw refused(status, 'new')
+      return decide(group_id, host, { ...open, status: 'new' }, 'reopened')
+    },
+    'sentinel::groups::reopen': ({ group_id }, host) => {
+      const { status } = find(group_id)[1].row
+      if (status !== 'ignored' && status !== 'resolved') throw refused(status, 'new')
+      return decide(group_id, host, { ...open, status: 'new' }, 'reopened')
+    },
     'sentinel::groups::undo': ({ group_id }) => {
       const [key, g] = find(group_id)
       if (!w.before[key]) {
@@ -333,7 +383,7 @@ export async function app(w: World = world(), { zone = SAO_PAULO, ...options }: 
       fn,
       (payload: unknown, host: TestHost) => {
         if (w.broken[fn]) throw w.broken[fn]
-        return JSON.parse(JSON.stringify(answer(payload as Json, host)))
+        return JSON.parse(JSON.stringify(answer(payload as Json, { clock: host.clock + (w.ahead ?? 0) })))
       },
     ]),
   )
@@ -353,7 +403,7 @@ function evidence(w: World, id: string): Json {
   const g = w.groups[key]
   const i = g ? g.times.length - 1 - Number(back) : -1
   if (!g || i < 0) throw new HostError('invocation_failed', `sentinel/not_found: occurrence ${id}`)
-  if (i > 0 && i < g.times.length - 5) return { pruned: true }
+  if (i > 0 && i < g.times.length - 5) return { pruned: true, said: g.message(i) }
   const t = g.times[i] * 1_000_000
   const version = String(g.row.last_version ?? '')
   const said = g.message(i)
@@ -373,6 +423,7 @@ function evidence(w: World, id: string): Json {
     ...more,
   })
   return {
+    said,
     pruned: false,
     evidence: {
       version: 1,
