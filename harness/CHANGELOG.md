@@ -19,6 +19,12 @@
   and the docs call iii function calls function calls; the usage-report keys keep their names
   (`tool_calls_total`, `tool_call_errors_total`).
 
+- A send may hold its session to its folder with `metadata.fs_scope.boundary: "workspace"`,
+  whatever `filesystem_boundary` is and with or without approval-gate. The session, its later
+  turns and its sub-agents keep the folder and the functions they were opened with: a later
+  message may narrow them, never widen them, and a sub-agent in another harness is refused
+  (`session_held`). `harness::filesystem::info` answers `session_boundary: true`.
+
 ### Added
 
 - **"Switch now"** (harness-hub D393–D395): `harness::accounts::switch_now { harness,

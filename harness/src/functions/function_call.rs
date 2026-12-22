@@ -86,7 +86,10 @@ pub async fn handle(
     // then the target, then the post_call chain (harness.md §
     // `harness::function::call`).
     if !policy.allows(&req.call.function_id) {
-        let data = call::denied_result(&req.call.function_id);
+        let held = record
+            .as_ref()
+            .is_some_and(|rec| rec.options.keeps_to_folder());
+        let data = call::denied_result_with_hint(&req.call.function_id, held, None, &[]);
         return Ok(result_response(
             &req.call.id,
             &req.call.function_id,
