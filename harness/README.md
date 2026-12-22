@@ -1174,8 +1174,10 @@ has no session stamp (the harness stamps every call an agent makes), is no
 observer's activation, and its engine-stamped caller is not a worker that
 sends on its own: `a2ui`, `acp-client`, `code-runner`, `control-plane`, `eval`,
 `iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`. `/compact`, a
-message without text, a deduplicated retry and the harness's own in-process
-sends never are; an unkeyed send (the iii CLI, a script) settles nothing. A
+message without text and the harness's own in-process sends never are; a
+deduplicated retry answers nothing itself, but closes the card its first send
+answered when the harness died before that; an unkeyed send (the iii CLI, a
+script) settles nothing. A
 card asked after the message was sent stays open, and a worker's card
 (`deliver_to`, or a `permission`, `trust` or `terminal` object) is answered
 through `harness::ask::answer` only. A person's send marks its idempotency

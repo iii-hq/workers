@@ -85,7 +85,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             ..InitOptions::default()
         },
     ));
-    let manager = Manager::new(
+    let policy = match std::env::var("III_MCP_CLIENT_MANAGERS") {
+        Ok(text) => mcp_client::managed::Policy::parse(&text).map_err(anyhow::Error::msg)?,
+        Err(std::env::VarError::NotPresent) => Default::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let policy = match std::env::var("III_MCP_CLIENT_BINDING_READERS") {
+        Ok(raw) => policy.with_readers(&raw).map_err(anyhow::Error::msg)?,
+        Err(std::env::VarError::NotPresent) => policy,
+        Err(e) => return Err(e.into()),
+    };
+    let manager = Manager::new_with_policy(
+        policy,
         EngineHost::new(iii.clone()),
         ManagerOptions {
             stdio_enabled: stdio_allowed(std::env::var("III_MCP_CLIENT_STDIO").ok().as_deref()),
@@ -120,9 +131,9 @@ async fn boot(
     ui::register(iii);
     iii_console_ui::register_configuration_identity(iii, "mcp-client", configuration::config_id());
     let route = functions::observe_callback_route(iii, public_callback);
-    match configuration::fetch_config(iii).await {
-        Ok(raw) => manager.apply_config(raw).await,
-        Err(error) => tracing::warn!(%error, "could not read the configuration entry; no servers"),
+    manager.set_callback_observer(route.id());
+    if let Err(error) = manager.reload_after_change().await {
+        tracing::warn!(%error, "could not load all MCP servers");
     }
     // An equal map is a no-op, so this pass only catches an edit made since the read.
     configuration::register_config_observer(iii, manager.clone())

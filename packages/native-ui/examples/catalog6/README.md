@@ -91,8 +91,9 @@ What each lock holds, as measured:
 - **`Connection-Allowlist: ()`** stops connections, peers, lookups and pages
   ahead in Chromium 153 and 156; 145, 147 and 149 ignore it. A navigation it
   stops still puts the web view's error page in the place of the page, so the
-  host drops navigations itself. Both headers are `sealed.headers` of
-  `fixtures.json`.
+  host drops navigations itself, and one where the page doesn't stay all the
+  same leaves this header out: a host may send it, and none has to. Both
+  headers are `sealed.headers` of `fixtures.json`.
 - **A proxy that leads nowhere** stops connections. On Android (web view
   133) `<link rel=dns-prefetch>` is still looked up: there step 6 finds
   `dns-` names, and the host takes no text from the person in the page.
