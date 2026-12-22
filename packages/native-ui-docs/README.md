@@ -26,7 +26,7 @@ pnpm --filter @iii-dev/native-ui-docs test
   page's theme. They start as they near the screen.
 - **Past the web host's catalogue** (`WEB_CATALOG` in `src/lib/catalog.ts`, the web host's `HOST_CATALOG`, now 4):
   an example that declares a newer catalogue shows its source and a line saying the iii app draws it, with no live
-  preview, and its type's card on the overview is a static thumbnail (`CATALOG5` in `thumbs/app.tsx`). The tests
+  preview, and its type's card on the overview is a static thumbnail (`CATALOG5` and `CATALOG6` in `thumbs/app.tsx`). The tests
   relax their checks only for those types.
 - **Pages are Markdown first.** `src/lib/docs.ts` writes each page's Markdown (component pages from `catalog.json`,
   the guides from `src/lib/content.ts`, notes from `src/lib/notes.ts`); the HTML page draws that Markdown on the

@@ -84,7 +84,8 @@ page per new piece, with the testTags a host's instrumented tests use, and
 [`examples/catalog3`](examples/catalog3) for catalogue 3 (`build:catalog3`,
 `dist/catalog3.js`: a dashboard-like overview, then a page per piece) and
 [`examples/catalog5`](examples/catalog5) for catalogue 5 (`build:catalog5`,
-`dist/catalog5.js`).
+`dist/catalog5.js`) and [`examples/catalog6`](examples/catalog6) for
+catalogue 6 (`build:catalog6`, `dist/`, with what its functions answer).
 
 ### Pages
 
@@ -109,7 +110,11 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `catalog: 5` for catalogue 5 (`Slider`, `TimePicker`, `Sentence`,
 `DataGrid`, `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
-`Divider` and `Meter`), and give the worker's descriptor the same
+`Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
+`Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
+`Markdown.images`, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`,
+`Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
+and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
 generated `SINCE` table says which version added what); an app that needs
@@ -136,7 +141,7 @@ One component per catalogue type, with the catalogue's names: `Column`,
 `CodeView`, `Stat`, `Chart`, `Gauge`, `Meter`, `Steps` and `Waveform`;
 catalogue 5 adds `Slider`, `TimePicker`, `Sentence`, `DataGrid`,
 `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `ValueView`, `Diff`, `Treemap`
-and `Flow`.
+and `Flow`; catalogue 6 adds `Video` and `HtmlView`.
 
 - **Props** are typed from the catalogue (`src/generated/props.ts`). Enums
   take their names (`role="title"`, `kind="primary"`); `null`/`undefined`
@@ -149,7 +154,8 @@ and `Flow`.
   `onSubmit`, `onSelect`, `onFocus`, `onDismiss`, `onRefresh`,
   `onEndReached`, `onFrame`, `onError`, `onKeyboard`, `onReady`, `onLink`,
   `onDrop`, `onStartReached`, `onEnd`, `onCommit`, `onEdit`, `onSort`,
-  `onFilter`, `onOpen`). A handler
+  `onFilter`, `onOpen`, `onHold`, `onShortcut`, `onRegion`, `onCheck`,
+  `onTime`). A handler
   subscribes the node; the host only sends subscribed events and only arms
   the gestures behind them (no long-press haptic without `onLongPress`).
 - **Slots**: `children` is slot 0; the other slots are props named after
@@ -162,8 +168,13 @@ and `Flow`.
   (`<Text>Count {n()}</Text>`). Text anywhere else is not shown (a warning
   in the log).
 - **Icons**: an `icon` prop takes a Lucide name; `ICONS` (and the type
-  `KnownIcon`, which the editor offers) is the list every catalogue 3 host
-  bundles (`catalog.json` › `icons`). Another name draws a neutral square.
+  `KnownIcon`, which the editor offers) is the list the hosts of this
+  catalogue bundle (`catalog.json` › `icons`). Another name draws a neutral
+  square. Ten of them came with catalogue 6, and the build doesn't tell an
+  app that declares less: `arrow-down-to-line`, `audio-lines`, `book-open`,
+  `chart-no-axes-column-increasing`, `folder-x`,
+  `message-circle-question-mark`, `message-square-plus`, `mic`, `pen-line`
+  and `wrench`.
 - `Switch`, `Checkbox`, `Segmented` and `Lanes` show the person's change at once; if the
   app does not take it (the `checked`/`selected` prop stays), the SDK sends
   the app's value back.
@@ -396,7 +407,7 @@ body's edge.
 An iii app of an older catalogue shows "Needs a newer iii app" instead of an
 app that declares 5, so declare it only when a page uses one of these; a
 widget declares its own catalogue, and the app's other widgets keep running.
-The docs site's web preview draws catalogue 4: it shows a catalogue 5
+The docs site's web preview draws catalogue 4: it shows a catalogue 5 or 6
 example's source, and the iii app draws it.
 
 **`Countdown`** counts down to `until`: `digits` (3:12, 1:02:33), `ring`
@@ -527,6 +538,129 @@ What catalogue 5 adds to older pieces:
   `expanded` (a tree; the script keeps what is open).
 - **`Divider`**: `now`, the moment's line between what ran and what will.
 - **`Meter`**: `selected` and `onSelect(index)`, for a tap that filters.
+
+### Catalogue 6: media, gestures, the Chat and the microphone
+
+All of these need `defineApp({ catalog: 6, … })`. The rules every host
+follows are in `catalog.json`, `media`, then in each type's and prop's docs.
+[`examples/catalog6`](examples/catalog6) has a page per piece.
+
+**Files.** A picture, a recording or a page the worker has goes to the
+person without passing through the script: the prop is a `HostFile`,
+`{ fn, payload?, key? }`, and the app itself calls `fn` (a function of your
+namespace) for the bytes, part by part, in any order:
+
+```tsx
+<Image file={{ fn: 'github::artifact::file', payload: { id, path: 'after.png' }, key: sha }} aspect={390 / 844} />
+```
+
+```
+github::artifact::file  { id, path, offset, length }  →  { data, size, mime }
+```
+
+`data` is the base64 of at most `length` bytes from `offset` (fewer is fine,
+none before the end is a failure), `size` the whole file's, the same every
+time, `mime` its type. `key` names the bytes: with one, the app keeps them
+on the device and never asks again, so it must change when they do (a hash,
+or a commit and a path). In a test, `host.readFile('shot')` reads it as the
+app does and throws at an answer the app could not use.
+
+**`Image`** takes `file` besides `src` (with both, `src` is drawn until the
+file is there: a small one first, then the sharp one) and `aspect`, the
+room it takes meanwhile. `region` shows a part of it, `[x, y, w, h]` in
+fractions of the whole; `regionAround(x, y, w, h?)` makes one around a
+point, kept inside the picture. `point` draws a pointer on it
+(`{ x, y, tone?, hue? }`), and `zoom` lets the person enlarge and move it:
+`onRegion(x, y, w, h)` says what is in view. `onPress(x, y)` is where in the
+picture it was pressed; in a List template the place comes after the item:
+wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`, `point` and `zoom`.
+
+```tsx
+<Image
+  file={shot().file}
+  region={regionAround(click.x, click.y, 0.4, 0.3)}
+  point={click}
+  zoom
+  onPress={(x, y) => setClick({ x, y })}
+/>
+```
+
+**`Video`** plays a recording in the page: `src` (a `HostFile`), `poster` (a
+data URI), `label`, `seconds` and `marks`, the moments worth going to.
+Nothing is fetched before the person taps it. `at` goes to a moment: give it
+the mark that was picked, never what `onTime(seconds, playing)` says, or the
+bar pulls against the person. **`HtmlView`** shows a page somebody published
+(a report with a slider), from `html` or from a file, in a sealed box: its
+own script runs, but it reaches no network, keeps nothing and sees nothing
+of the app. `onLink(href)` is a link the person pressed; it goes nowhere by
+itself. With neither `height` nor `weight` it is 400 dp high.
+
+**`Markdown`** draws the pictures you give it in `images`, by the address
+written in the text; the others keep their alt text. `onOpen(address)` makes
+each a button.
+
+```tsx
+<Markdown text={body} images={{ 'shots/after.png': { file, w: 780, h: 1688 } }} onOpen={openPicture} />
+```
+
+What catalogue 6 adds to older pieces:
+
+- **`Scroll`**: `snap="start"` or `"center"`, so that a drag comes to rest at
+  a child, and `onSelect(index)` says which. `at` moves it there from the
+  script; the index `onSelect` gave can go straight back into it.
+- **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
+  it there are no boxes), and `onCheck(keys)` with all of them, those of rows
+  a filter hides too. Marking shows at once; set `checked` to what you keep.
+- **`Diff`**: `kind="words"` for texts people wrote, with `role` for their
+  size: what stayed, what went and what came, word by word.
+- **`Chart`** (bars): `ahead`, the points still to come, drawn hollow after a
+  line at now. `onSelect` counts them after the ones of `series`; with
+  `live`, one turns solid when its time comes.
+- **`Waveform`**: `source="mic"` draws the recording that runs, with nothing
+  from the script.
+- **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
+  while it is held: `start`, `out` (the finger slid away: letting go
+  cancels), `back`, and at the end `release` or `cancel`. A short press is
+  still `onPress`.
+- **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
+  as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere).
+  A phone shows nothing of them: never the only way to do something.
+- **`iii.nav.push` from a widget** opens the app with the page on top.
+
+**The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a
+new conversation's field (the person sends it), `iii.chat.open(session)` one
+that exists. Both resolve false when there is none to open.
+
+**The microphone.** The app records and sends the sound to a function of
+the worker; the script never has it:
+
+```tsx
+let recording: Promise<MicRecording> | undefined
+
+<IconButton
+  icon="mic"
+  label="Hold to talk"
+  onHold={(phase) => {
+    if (phase === 'start') {
+      recording = iii.mic.start({
+        to: { fn: 'voice::dictation::audio', args: { id, seq: '$seq', pcm16: '$pcm', last: '$last' } },
+      })
+      recording.then((r) => r.done).then(({ reason, seconds }) => …, explain)
+    }
+    if (phase === 'release' || phase === 'cancel') recording?.then((r) => r.stop(), () => {})
+  }}
+/>
+```
+
+It is 16-bit mono PCM at 16,000 samples a second, a call each `chunkMs` (200
+by default); in `args`, `$seq` is the chunk's number, `$pcm` its base64,
+`$last` true in the last one. `start` works only within 5 s of something the
+person did in the app, and rejects with `denied` when they or the system say
+no, `busy` when a recording runs already. Without `to`, the app keeps up to
+10 s until `sendTo` says where it goes, which covers a worker that has to
+open a session first. `done` always resolves, with `reason`: `stopped`,
+`limit`, `left`, `interrupted` or `failed`. The app shows the person that the
+microphone is on, with a Stop of its own.
 
 ### Home widgets (catalogue 4)
 
@@ -698,10 +832,12 @@ the host checks:
 | `iii.app` | `{ key: 'worker:<ns>', ns }` |
 | `iii.call(fn, payload?, { timeoutMs? })` | A function of the app's own namespace (`<ns>::…`; never `iii::…` or `engine::…`). Any other is refused here, before it reaches the host, with `IiiError` `forbidden`; the host checks again. `timeoutMs` defaults to 30 000, at most 120 000. |
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
-| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. |
+| `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. From a widget, `push` opens the app with the page on top (catalogue 6). |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
 | `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters; `open(session)`: one that exists. Resolve true when the Chat opened. |
+| `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
 
@@ -782,6 +918,11 @@ for it:
   the window) and `laneWidth`. In columns `onSelect` does not come; keep
   `selected` for the lane you want in view (the card you opened).
 
+- **Give bytes to the app, not to the script.** A screenshot read with
+  `iii.call` and put in `src` passes through the VM as text and is capped at
+  512 KiB; `file` is fetched by the app, cached, and up to 8 MiB.
+- **A finger can let go before `iii.mic.start` answers.** Keep the promise,
+  and stop when it resolves (above); a flag set after `await` misses it.
 - **Never write a time of day in the script.** `new Date(at).getHours()`
   is the zone of whatever runs the VM (on the iPhone, not the phone), and
   there is no `Intl`. Send the instant (`Timestamp.at`, `ListRow.time`,
@@ -855,13 +996,13 @@ expect(host.tree()).toMatchInlineSnapshot()
 
 Options, with their defaults: `bundle` (required), `ns` (`demo`), `appKey`
 (`worker:<ns>`), `catalog` (the catalogue the host renders, `init.catalog`:
-the SDK's, 5; a bundle whose `ready` needs more fails to load with
+the SDK's, 6; a bundle whose `ready` needs more fails to load with
 `VmFailure` kind `catalog`, as the app shows "Needs a newer iii app"),
 `host` and `engine` (what `init` says: `android 0.1.0`,
 `quickjs-emscripten 0.31.0`), `env` (merged over `DEFAULT_ENV`; `width` and
 `height` only when given, else the app reads 0), `calls`,
 `ui` (the dialogs' answers; without one, `actionMenu` −1, `confirm` false,
-`prompt` null, `openUrl` true), `storage`, `now` (the fake clock's start,
+`prompt` null, `openUrl` true, `chat` true, `mic` true), `storage`, `now` (the fake clock's start,
 0; given, `Date` in the VM tells the fake clock too, so `Date.now()`, a
 `Countdown` and `tick` agree; not given, `Date` is the machine's),
 `rawRequests`, `ids` (seeds the SDK's node, request and subscription
@@ -903,7 +1044,8 @@ the function with that output: resolves with how many of its observers got
 it; their args and filters are recorded, not evaluated), `press`,
 `longPress`, `emit`, `type`,
 `typeWhileBusy`, `submit`, `toggle`, `select`, `link`, `drop`,
-`slide`, `pick`, `edit`, `sort`, `filter`, `open`,
+`slide`, `pick`, `edit`, `sort`, `filter`, `open`, `hold`, `shortcut`,
+`region`, `check`, `checkAll`, `time`, `speak`, `endRecording`, `readFile`,
 `itemPress`, `itemLongPress`, `itemEmit`, `find`, `findAll`, `prop`,
 `items`, `keys`, `lanes`, `tree`, `memory`, `dispose`; for widgets,
 `mountWidget(id, params?, surface?)` (resolves with the instance; the
@@ -914,7 +1056,7 @@ shows at that size with those values, by `sizes` and `when`); and
 the records `messages`, `ops`, `toVm`, `transcript`,
 `requests`, `pending`, `logs`, `errors`, `exceptions`, `violations`,
 `toasts`, `menus`, `dialogs`, `clipboard`, `shared`, `saved`, `opened`,
-`focusRequests`, `subscriptions`, `storage`, `deck`, `droppedWrites`; the
+`focusRequests`, `chats`, `recordings`, `subscriptions`, `storage`, `deck`, `droppedWrites`; the
 state `ready` (the bundle's `ready` info), `roots`, `failed` (a `VmFailure`'s
 kind and message once the VM stopped: `watchdog`, `memory`, `reported`,
 `load`, `protocol`, `catalog`), `envState`, `clock`, `initInfo()`.
@@ -958,6 +1100,35 @@ rows as the host has them, `{ key, cells }`. In `prop()` and `tree()`, the
 values of ValueView and Diff come in a list of one (`[null]` is the JSON
 null, `undefined` is not set), as they travel.
 
+The catalogue 6 ones:
+
+```ts
+await host.press('shot', 0.25, 0.8)                // an Image: press [x, y]; its middle when not said
+await host.region('shot', [0.25, 0.25, 0.5, 0.5])  // the person enlarged it: region [x, y, w, h]
+await host.select('pictures', 2)                   // a Scroll with snap came to rest at a child
+await host.open('body', 'shots/after.png')         // a picture of a Markdown's images: open [address]
+await host.link('report', 'https://acme.test/482') // a link of an HtmlView's page; it must be in its html
+await host.time('recording', 2.5)                  // a Video got there, playing (false: still)
+await host.check('letters', 'm3', { shift: true }) // a DataGrid's box: shown at once, then check [keys]
+await host.checkAll('letters')                     // the header's; needs env.windowClass 'wide'
+await host.hold('talk', ['start', 'out', 'cancel'])  // a held button, in an order a finger can make
+await host.shortcut('mod+enter')                   // on the Page on screen that has the keys
+const { bytes, mime } = await host.readFile('shot') // its file through calls, each answer checked
+```
+
+`iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
+`iii.mic.start` asks `ui.mic(args)` (false: `denied`; throw
+`new HostError('unsupported', …)` for no microphone), and the recording runs
+on the fake clock:
+
+```ts
+await host.hold('talk', 'start')
+await host.speak(1200)                             // sound for 1.2 s; tick records silence
+await host.hold('talk', 'release')
+host.recordings[0].chunks                          // [{ seq, ms, last, args }], as calls got them
+await host.endRecording('interrupted')             // it ends from outside: a call, the app's own Stop
+```
+
 A toast with an action waits for `ui.toast(args)` (default: `false`, the
 toast went away); `host.toasts` records it with its `action`.
 
@@ -983,7 +1154,7 @@ Every string of design §5.7 comes out of a flow byte for byte;
 `conformance/design-examples.json` lists them (`id`, `dir`, `message`,
 `decoded`, `flow`). Those flows run on a catalogue 1 host (their `init`
 says `"catalog":1`, as the design writes it); the later flows run on the
-SDK's (their `init` says its version, 5, and the `timeZone`). `widget` replays a
+SDK's (their `init` says its version, 6, and the `timeZone`). `widget` replays a
 widget's mount with a surface, a `surface` and a `params`.
 
 The ide repo copies these files into
@@ -1021,6 +1192,18 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog5-maps.json` | Catalogue 5: a Treemap selected then opened, a Flow's node selected |
 | `catalog5-variants.json` | Catalogue 5: what it added to Chart, Stat, ListRow, Divider and Meter |
 | `catalog5-feed.json` | Catalogue 5: Diff, ValueView and Countdown in a List template, with bound values |
+| `catalog6-pictures.json` | Catalogue 6: an Image and a RemoteScreen with a region, a pointer and zoom, a Markdown's pictures, an Image in a List template; presses with their place, a file that fails |
+| `catalog6-rows.json` | Catalogue 6: a Diff by words, a DataGrid's marks kept through a filter and refused by a script, a Chart's bar ahead picked |
+| `catalog6-gestures.json` | Catalogue 6: buttons held, a page's shortcuts, a Scroll that stops at a child |
+| `catalog6-media.json` | Catalogue 6: a Video that plays, goes to a moment and stops; an HtmlView's link, ready and error |
+| `catalog6-voice.json` | Catalogue 6: a recording started, sent, stopped, one denied; the Chat started and opened |
+
+Two more files are vectors, for a host's own tests of rules it writes itself:
+`vectors/words.json` (`[{ name, before, after, segments }]`, the words of a
+Diff, `media.words`) and `vectors/region.json` (`[{ name, box, picture,
+region, scale, x, y, view }]`, where a region puts a picture,
+`media.region`; compare within 1e-6). `scripts/gen-vectors.mjs` writes them
+from its own implementation of both rules.
 
 ## The wire, as this SDK writes it
 
@@ -1049,13 +1232,15 @@ pnpm -F @iii-dev/native-ui test          # vitest: units, catalog, harness, runt
 pnpm -F @iii-dev/native-ui typecheck     # the VM code (no DOM, no Node) and the Node code
 pnpm -F @iii-dev/native-ui gen           # scripts/gen-catalog.mjs: src/generated/ after a catalog.json change
 node packages/native-ui/scripts/gen-conformance.mjs   # after a change that moves bytes on the wire
+node packages/native-ui/scripts/gen-vectors.mjs       # after a change of media.words or media.region
 pnpm -F @iii-dev/native-ui build:example # examples/hello/dist/native.js (also takes --watch)
-pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3 and build:catalog5 too)
+pnpm -F @iii-dev/native-ui build:catalog2 # examples/catalog2/dist/catalog2.js (build:catalog3, 5 and 6 too)
 ```
 
-Both generators take `--check` (exit 1 when their output is stale), and a
-test (`test/catalog.test.ts`, `test/conformance.test.ts`) fails when
-`src/generated/` or `conformance/` is stale. The apps of `examples/`
+The generators take `--check` (exit 1 when their output is stale), and a
+test (`test/catalog.test.ts`, `test/conformance.test.ts`,
+`test/vectors.test.ts`) fails when `src/generated/`, `conformance/` or
+`vectors/` is stale. The apps of `examples/`
 are tested by `test/example.test.ts`. A `catalog.json`
 change is orchestrated with the ide copy (`native/catalog/catalog.json`)
 and its generated Kotlin. A new catalogue version also lists what it added
