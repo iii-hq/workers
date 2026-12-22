@@ -966,12 +966,6 @@ rules:
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
   - 'iii-cloud::*'
-  # voice: the speech settings record and its presets are read freely. Writes
-  # (voice::settings::set, voice::presets::set, voice::presets::remove) change
-  # which voice reads for everyone, so they match no rule and wait for a
-  # person. voice::on-settings-changed is private: the worker calls it,
-  # observers read it.
+  # Speech records contain free-form provider settings. Like configuration
+  # reads, settings and preset reads and writes wait for approval by default.
   - '!voice::on-settings-changed'
-  - voice::settings::get
-  - voice::presets::list
-  - voice::presets::get

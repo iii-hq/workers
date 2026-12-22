@@ -692,25 +692,15 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
     }
 }
 
-/// Voice's speech settings: reads are free, a write waits for a person, and
-/// the change event is the worker's own.
+/// Agent access to speech records waits for a person. The change
+/// event is reserved for the worker.
 #[test]
-fn voice_speech_settings_reads_are_free_and_writes_wait_for_a_person() {
+fn voice_speech_settings_reads_and_writes_wait_for_a_person() {
     let permissions = repository_permissions();
     for id in [
         "voice::settings::get",
         "voice::presets::list",
         "voice::presets::get",
-    ] {
-        assert!(
-            matches!(
-                permissions.check(id, &json!({}), PermissionMode::Manual),
-                Decision::Allow { .. }
-            ),
-            "{id} should be allowed"
-        );
-    }
-    for id in [
         "voice::settings::set",
         "voice::presets::set",
         "voice::presets::remove",

@@ -25,6 +25,7 @@ import { ModelDownload } from '../lib/ModelDownload'
 import { isTranscriptionModel, modelOptions, useModelConfig } from '../lib/models'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import type { ProgressById } from '../lib/progress'
+import { engineName, readingRoute, routeSummary } from '../lib/reading-route'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import type { DictationListEntry, DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { OptionSelect } from '../ui/option-select'
@@ -138,6 +139,10 @@ export function Overview({
 
   const providerOf = (model: string) => model.split('::')[0] ?? ''
 
+  // Hidden while a choice is being written: the report it comes from is about to change.
+  const route = readingRoute(tts)
+  const routeNote = busy === 'config' ? null : routeSummary(route, tts, engineName(tts.backend))
+
   const ttsAvailability = (() => {
     if (tts.backend !== 'host') return null
     if (tts.available) return <StatusBadge tone="ok">{tts.command}</StatusBadge>
@@ -247,7 +252,7 @@ export function Overview({
                 value={tts.backend}
                 disabled={busy !== null}
                 onChange={(next) =>
-                  choose(['tts', 'backend'], next, `Read aloud uses ${next === 'off' ? 'nothing' : next}.`)
+                  choose(['tts', 'backend'], next, next === 'off' ? 'Read aloud is off.' : `Default engine set to ${next}. Language presets still take precedence.`)
                 }
                 options={[
                   {
@@ -323,6 +328,13 @@ export function Overview({
                   <StatusBadge tone="warn">No speech provider registered</StatusBadge>
                 ) : null}
               </span>
+            </Fact>
+          ) : null}
+          {routeNote ? (
+            <Fact label="Language presets" hint={routeNote}>
+              <StatusBadge tone={route.state === 'ready' ? 'ok' : 'warn'}>
+                {route.presetsReady ? 'Read first' : 'Cannot read'}
+              </StatusBadge>
             </Fact>
           ) : null}
           <Fact label="Playback" hint="Audio is returned to the browser that asked for it.">

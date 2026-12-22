@@ -1,6 +1,6 @@
 //! The speech settings record: which voice reads each language, which
 //! models transcribe it, and the presets that name voices by model. It lives
-//! in the worker's configuration entry under `speech`, so every caller of
+//! in the deployment's separate speech configuration entry, so every caller of
 //! `voice::speak` and every device that reads the record follows one set of
 //! choices, and a change made once reaches all of them.
 //!
@@ -290,13 +290,41 @@ fn check_language(tag: &str) -> Result<(), String> {
             .split('-')
             .next()
             .is_some_and(|p| p.chars().all(|c| c.is_ascii_alphabetic()));
-    if ok {
+    if ok && complete_extensions(tag) {
         Ok(())
     } else {
         Err(format!(
             "language `{tag}` is not a BCP-47 tag such as `en` or `de-CH`"
         ))
     }
+}
+
+// RFC 5646 §2.2.6–7. Each extension needs content. After x, even
+// one-character subtags are private data, not new extension markers.
+fn complete_extensions(tag: &str) -> bool {
+    let mut parts = tag.split('-').peekable();
+    let primary = parts.next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("x") {
+        return parts.peek().is_some();
+    }
+    if primary.len() == 1 && (!primary.eq_ignore_ascii_case("i") || parts.peek().is_none()) {
+        return false;
+    }
+    let mut seen = Vec::new();
+    while let Some(part) = parts.next() {
+        if part.len() != 1 {
+            continue;
+        }
+        if part.eq_ignore_ascii_case("x") {
+            return parts.peek().is_some();
+        }
+        let key = part.as_bytes()[0].to_ascii_lowercase();
+        if seen.contains(&key) || parts.peek().is_none_or(|next| next.len() < 2) {
+            return false;
+        }
+        seen.push(key);
+    }
+    true
 }
 
 fn blank(value: &str) -> bool {
@@ -327,6 +355,12 @@ impl SpeechSettings {
     /// references, empty chains, impossible speeds.
     pub fn validate(&self) -> Result<(), String> {
         check_speed("speech.speed", self.speed)?;
+        // Speech settings are read by clients. Credentials belong to
+        // providers and must never be expanded into this record.
+        let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        if json.contains("${") || json.contains("secret://") {
+            return Err("speech settings cannot reference secrets or environment variables".into());
+        }
         for (id, preset) in &self.presets {
             check_id("preset", id)?;
             if preset.chain.is_empty() {
@@ -503,6 +537,33 @@ mod tests {
             json["languages"]["en"]["transcribe"]["final"],
             "openai::whisper-1"
         );
+    }
+
+    #[test]
+    fn language_extensions_need_content() {
+        for tag in ["en-x", "en-a", "de-U", "en-a-b-abc", "x", "en-a-abc-A-def"] {
+            assert!(check_language(tag).is_err(), "{tag}");
+        }
+        for tag in [
+            "en-x-custom",
+            "en-u-ca-gregory",
+            "x-a",
+            "i-klingon",
+            "en-x-a-x",
+        ] {
+            assert!(check_language(tag).is_ok(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn speech_settings_do_not_resolve_provider_credentials() {
+        for reference in ["${EXAMPLE}", "secret://example"] {
+            let speech: SpeechSettings = serde_json::from_value(json!({
+                "presets":{"demo":{"chain":[{"model":"tts","settings":{"nested":[reference]}}]}}
+            }))
+            .unwrap();
+            assert!(speech.validate().is_err());
+        }
     }
 
     #[test]

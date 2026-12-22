@@ -25,8 +25,10 @@ import { Activity, AudioLines, FileMusic, Layers, type LucideIcon, Mic, RefreshC
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dictationList, doctor, modelsList } from '../lib/client'
 import type { DictationController } from '../lib/dictation'
+import { engineName, readingRoute } from '../lib/reading-route'
 import { useDictation } from '../lib/dictation'
 import { useModelProgress } from '../lib/progress'
+import { useSettingsChanged } from '../lib/settings-events'
 import { voiceIsSetUp } from '../lib/setup'
 import type { DictationListEntry, DoctorResponse, ModelsListResponse } from '../lib/types'
 import { DictateSection } from './DictateSection'
@@ -48,14 +50,6 @@ const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'models', label: 'Models', icon: Layers },
   { id: 'speak', label: 'Read aloud', icon: Volume2 },
 ]
-
-/** The read-aloud engine in a person's words, for the header line. */
-const TTS_NAMES: Record<string, string> = {
-  piper: 'Piper voice',
-  host: 'System voice',
-  router: 'Provider voice',
-  openai: 'OpenAI-compatible voice',
-}
 
 export function VoicePage({
   host,
@@ -79,20 +73,24 @@ export function VoicePage({
   const { state: dictation } = useDictation(controller)
   const listening = dictation.status === 'listening' || dictation.status === 'starting'
 
+  const latestRefresh = useRef(0)
   const refresh = useCallback(async () => {
+    const request = ++latestRefresh.current
     setRefreshing(true)
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
+      if (request !== latestRefresh.current) return
       setReport(nextReport)
       setSection((selected) => selected ?? (voiceIsSetUp(nextReport) ? 'overview' : 'setup'))
       setSessions(nextSessions.sessions)
       setReportError(null)
       // Dictation always uses a local live model, even with a remote final pass.
-      setModels(await modelsList(host.iii))
+      const nextModels = await modelsList(host.iii)
+      if (request === latestRefresh.current) setModels(nextModels)
     } catch (err) {
-      setReportError(errorMessage(err))
+      if (request === latestRefresh.current) setReportError(errorMessage(err))
     } finally {
-      setRefreshing(false)
+      if (request === latestRefresh.current) setRefreshing(false)
     }
   }, [host])
 
@@ -103,6 +101,10 @@ export function VoicePage({
   useEffect(() => {
     if (dictation.status === 'idle' || dictation.status === 'listening') void refresh()
   }, [dictation.status, refresh])
+
+  useSettingsChanged(host, () => {
+    void refresh()
+  })
 
   const onProgressDone = useCallback(() => {
     void refresh()
@@ -137,7 +139,9 @@ export function VoicePage({
       stt.backend === 'local'
         ? nameOf(finalReady && stt.final_model ? stt.final_model : stt.live_model)
         : nameOf(stt.model)
-    const speaks = tts.backend === 'off' ? 'Read aloud off' : (TTS_NAMES[tts.backend] ?? tts.backend)
+    // Language presets read first, so the engine alone is not what speaks.
+    const presetsFirst = readingRoute(tts).presetLanguages > 0 ? 'Language presets · Default engine: ' : ''
+    const speaks = tts.backend === 'off' ? 'Read aloud off' : `${presetsFirst}${engineName(tts.backend)}`
     return `${listens} · ${speaks}`
   }, [report, models])
 
@@ -155,13 +159,17 @@ export function VoicePage({
         return models ? (
           <span className="voice-nav-count">{models.models.filter((m) => m.installed).length}</span>
         ) : null
-      case 'speak':
-        return report && !report.tts.available && report.tts.backend !== 'off' ? (
+      case 'speak': {
+        const state = report ? readingRoute(report.tts).state : 'ready'
+        return state === 'blocked' || state === 'partial' ? (
           <>
             <StatusDot tone="warn" />
-            <span className="voice-sr-only">engine not ready</span>
+            <span className="voice-sr-only">
+              {state === 'blocked' ? 'engine not ready' : 'some text cannot be read'}
+            </span>
           </>
         ) : null
+      }
       default:
         return null
     }

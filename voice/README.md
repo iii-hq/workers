@@ -419,7 +419,13 @@ configured `tts.max_speak_chars` still applies; select a shorter passage if need
 One record in the voice configuration says which voice reads each language
 and which models transcribe it, so every caller of `voice::speak`, and every
 client that reads the record, follows the same choices. It lives under
-`speech` in the `voice` entry:
+`speech` in a separate configuration entry, `voice-speech` by default.
+The worker appends `-speech` to its deployment configuration id, using
+a hash for names that would exceed 64 characters. This follows the
+Harness chat settings pattern. A preset save never writes the deployment
+entry, so a simultaneous change to the engine or microphone survives.
+Keep provider credentials in the provider. The speech record accepts
+neither environment references nor secret references.
 
 ```yaml
 speech:
@@ -478,11 +484,20 @@ speech:
   changes something raises `version`, takes effect on the next call with no
   restart, and emits `voice::on-settings-changed { version }`. Pass
   `if_version` to refuse a write when the record changed since you read it.
-  A change made with `configuration::set` is announced too, and the worker
-  raises its version when it did not; when a record announced earlier
-  (since the worker started) is saved back unchanged, as a Settings form
-  saving the copy it opened with does, the current record is put back. An agent reads the record freely; its writes wait for a
-  person (`iii-permissions.yaml`).
+  Use one active Voice writer per deployment. Direct edits of the speech
+  entry bypass the worker lock. The engine reports the previous value only
+  after replacement, so a conflict can be reported after a direct edit has
+  been overwritten. Avoid concurrent direct writes. A reload raises the
+  version of a same-version edit and repairs a lower version from the live
+  record. Failed repairs leave that record live until the next reload or
+  edit retries. Events are best effort. Clients should also refresh after
+  reconnecting. Agent reads and writes require approval by default.
+- **Startup and rollback.** A YAML seed can supply `speech`. A stored inline
+  record from an earlier preview takes precedence as a one-time seed.
+  The separate entry wins thereafter. New deployment values omit `speech`,
+  so older binaries can read them. For an existing preview entry, back up
+  the raw configuration, verify the separate record, and remove the inline
+  `speech` field before starting a binary that predates presets.
 
 ```bash
 iii call voice::presets::set id=english 'preset={"chain":[{"model":"elevenlabs::eleven_v3","voice":"<voice id>"}]}'
@@ -545,7 +560,7 @@ endpointing change reloads the recognizer on next use.
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
-| `speech` | empty | The speech settings record: presets, each language's preset and transcription models, default speed. See [Speech settings and presets](#speech-settings-and-presets). |
+| `speech` (seed only) | empty | The speech settings record: presets, each language's preset and transcription models, default speed. See [Speech settings and presets](#speech-settings-and-presets). |
 
 A local whisper server (whisper.cpp `server`, speaches, and similar) works as
 the `openai` backend with an empty `api_key`.

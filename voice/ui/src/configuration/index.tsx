@@ -507,6 +507,11 @@ export function createVoiceConfigForm(host: Host) {
             />
             <SettingsField
               label="Engine"
+              description={
+                ttsBackend === 'off'
+                  ? 'Off also stops language presets from reading.'
+                  : 'A language with a preset in the speech settings is read by that preset first, through llm-router to its provider, even with a local engine; a failed preset does not fall back here. This engine reads text no preset is picked for.'
+              }
               renderControl={(c) => (
                 <OptionSelect
                   id={c.id}

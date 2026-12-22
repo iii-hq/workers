@@ -14,6 +14,9 @@ use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
 
+mod speech;
+pub use speech::{read_speech, store_speech};
+
 /// Hot-swappable config snapshot shared with every handler. A handler takes a
 /// `read().await`, clones the inner `Arc` out, and drops the lock before doing
 /// any work; `apply_config` replaces the inner `Arc` under the write lock.
@@ -57,7 +60,8 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
     // against an absent/null entry, so a stored operator/Compose override is
     // preserved without a client-side read-then-register race.
     payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
-    ensure_configuration(iii, payload).await
+    ensure_configuration(iii, payload).await?;
+    speech::register_speech(iii, seed.map(|cfg| &cfg.speech)).await
 }
 
 #[path = "../../crates/config-client/src/initialization.rs"]
@@ -100,37 +104,12 @@ async fn try_get_config_value(iii: &IIIClient) -> Result<Option<Value>, String> 
     }
 }
 
-/// The stored value exactly as written, with `${NAME}` references left
-/// unexpanded, so a write that changes one field keeps the others as the
-/// operator wrote them. `null` when nothing is stored.
-pub async fn get_raw_value(iii: &IIIClient) -> Result<Value, String> {
-    match call_configuration_with_retry(
-        iii,
-        "configuration::get",
-        json!({ "id": config_id(), "raw": true }),
-    )
-    .await
-    {
-        Ok(resp) => Ok(resp.get("value").cloned().unwrap_or(Value::Null)),
-        Err(e) if is_not_found(&e) => Ok(Value::Null),
-        Err(e) => Err(e),
-    }
-}
-
-/// Store `value` as this worker's whole configuration entry.
-pub async fn set_value(iii: &IIIClient, value: Value) -> Result<(), String> {
-    call_configuration_with_retry(
-        iii,
-        "configuration::set",
-        json!({ "id": config_id(), "value": value }),
-    )
-    .await
-    .map(|_| ())
-}
-
-/// Swap the config snapshot under the write lock.
-pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
-    *cell.write().await = Arc::new(cfg);
+/// A deployment reload must not restore an old speech snapshot. Both
+/// paths take the snapshot lock only for their own part of the update.
+pub async fn apply_config(cell: &ConfigCell, mut cfg: WorkerConfig) {
+    let mut current = cell.write().await;
+    cfg.speech = current.speech.clone();
+    *current = Arc::new(cfg);
 }
 
 /// Payload of the internal config-change handler: the `configuration::on-updated`
@@ -168,9 +147,12 @@ pub fn observe_config_changes(
             let engine = engine.clone();
             let on_reload = on_reload.clone();
             async move {
-                if let Some(cfg) = on_config_change(&engine, &cell).await {
-                    on_reload(cfg);
-                }
+                // Reload speech even if the deployment edit failed validation.
+                let current = match on_config_change(&engine, &cell).await {
+                    Some(cfg) => cfg,
+                    None => cell.read().await.clone(),
+                };
+                on_reload(current);
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -182,16 +164,16 @@ pub fn observe_config_changes(
 
     iii.observe(
         Source::function(ON_UPDATED_FN)
-            .filters(config_update_filters(config_id()))
+            .filters(config_update_filters(config_id(), speech::speech_id()))
             .capture([Capture::Output]),
         CONFIG_FN_ID,
     )
 }
 
-/// Selects the `configuration:updated` events of one entry.
-fn config_update_filters(id: &str) -> Value {
+/// Both entries reload through the same handler.
+fn config_update_filters(id: &str, speech_id: &str) -> Value {
     json!({
-        "input.id": { "$eq": id },
+        "input.id": { "$in": [id, speech_id] },
         "input.event_type": { "$eq": "configuration:updated" },
     })
 }
@@ -307,9 +289,9 @@ mod tests {
     #[test]
     fn config_observer_selects_updates_of_this_entry() {
         assert_eq!(
-            config_update_filters("voice"),
+            config_update_filters("voice", "voice-speech"),
             json!({
-                "input.id": { "$eq": "voice" },
+                "input.id": { "$in": ["voice","voice-speech"] },
                 "input.event_type": { "$eq": "configuration:updated" },
             })
         );
@@ -331,7 +313,9 @@ mod tests {
 
     #[tokio::test]
     async fn apply_config_swaps_the_snapshot() {
-        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let mut initial = WorkerConfig::default();
+        initial.speech.version = 5;
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(initial)));
         apply_config(
             &cell,
             WorkerConfig {
@@ -341,6 +325,7 @@ mod tests {
         )
         .await;
         assert_eq!(cell.read().await.max_sessions, 3);
+        assert_eq!(cell.read().await.speech.version, 5);
     }
 
     /// The config-change handler must stay off the public catalog.

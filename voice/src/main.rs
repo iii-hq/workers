@@ -144,9 +144,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     configuration::register_config(&iii, seed.as_ref())
         .await
         .map_err(|e| anyhow::anyhow!("configuration::register failed: {e}"))?;
-    let cfg = configuration::fetch_config(&iii)
+    let mut cfg = configuration::fetch_config(&iii)
         .await
         .map_err(|e| anyhow::anyhow!("configuration::get failed: {e}"))?;
+    cfg.speech = configuration::read_speech(&iii)
+        .await
+        .map_err(|e| anyhow::anyhow!("speech settings unavailable: {e}"))?;
     tracing::info!(
         stt_backend = ?cfg.stt.backend,
         model = %cfg.stt.model,
@@ -154,7 +157,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         models_dir = %cfg.models_path().display(),
         "configuration loaded"
     );
-    let settings = Arc::new(SettingsStore::new(&cfg.speech));
+    let settings = Arc::new(SettingsStore::default());
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
     events::register(&iii);

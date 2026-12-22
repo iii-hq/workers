@@ -101,11 +101,14 @@ pub struct Detected<'a> {
 
 /// The candidate `text` is most likely written in, or `None` when the text
 /// has no letters to go on or no candidate is a language the detector knows.
-/// A single known candidate is returned as reliable.
+/// A lone known candidate is reliable only when no other candidate was omitted.
 pub fn detect<'a>(
     text: &str,
     candidates: impl IntoIterator<Item = &'a str>,
 ) -> Option<Detected<'a>> {
+    if !text.chars().any(char::is_alphabetic) {
+        return None;
+    }
     let mut count = 0;
     let known: Vec<(&str, Lang)> = candidates
         .into_iter()
@@ -122,15 +125,33 @@ pub fn detect<'a>(
             reliable: complete,
         }),
         _ => {
-            let mut allow: Vec<Lang> = known.iter().map(|(_, lang)| *lang).collect();
-            allow.dedup();
+            // Tags such as en-US and en-GB are one detector language.
+            // Confidence about English says nothing about which tag to use.
+            let mut allow = Vec::new();
+            for &(_, lang) in &known {
+                if !allow.contains(&lang) {
+                    allow.push(lang);
+                }
+            }
+            if allow.len() == 1 {
+                return Some(Detected {
+                    language: known[0].0,
+                    reliable: false,
+                });
+            }
             let info = Detector::with_allowlist(allow).detect(text)?;
             known
                 .iter()
                 .find(|(_, lang)| *lang == info.lang())
                 .map(|(tag, _)| Detected {
                     language: tag,
-                    reliable: complete && info.is_reliable(),
+                    reliable: complete
+                        && info.is_reliable()
+                        && known
+                            .iter()
+                            .filter(|(_, lang)| *lang == info.lang())
+                            .count()
+                            == 1,
                 })
         }
     }
@@ -167,6 +188,8 @@ mod tests {
     #[test]
     fn says_nothing_without_letters_or_known_candidates() {
         assert_eq!(detect("1234 5678", ["de", "en"]), None);
+        assert_eq!(detect("1234", ["en", "xx"]), None);
+        assert_eq!(detect("…", ["en"]), None);
         assert_eq!(detect("hello", ["xx", "yy"]), None);
         assert_eq!(
             detect("hello", ["de"]),
@@ -181,6 +204,17 @@ mod tests {
     fn a_pick_is_only_a_guess_while_a_candidate_is_unknown() {
         let found = detect("The build finished and three tests failed.", ["en", "xx"]).unwrap();
         assert_eq!(found.language, "en");
+        assert!(!found.reliable);
+    }
+
+    #[test]
+    fn language_detection_cannot_distinguish_regional_variants() {
+        assert!(!detect("OK", ["en-GB", "en-US"]).unwrap().reliable);
+        let found = detect(
+            "A long English message about this morning's weather.",
+            ["en-GB", "de", "en-US"],
+        )
+        .unwrap();
         assert!(!found.reliable);
     }
 

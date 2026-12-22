@@ -106,7 +106,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     return (
       <div className="voice-turn-summary">
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
-          title="Read assistant text as it arrives, sentence by sentence, in this browser. Does not send messages or keep the microphone open."
+          title="Read replies as they arrive. Language presets can send text to a speech provider even with a local engine."
           onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); if (autoRead) onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
@@ -114,14 +114,14 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         {selected && !busy ? <button type="button" className="voice-turn-action"
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => { const text = selected; void play(() => speak(host.iii, { text, text_format: 'plain' })) }}
-          title={`Read only the selected passage (${selected.length} characters)`}>
+          title={`Read only the selected passage (${selected.length} characters). Language presets may send text to a provider.`}>
           <Volume2 size={16} />Read selection
         </button> : null}
         <button
           type="button"
           className="voice-turn-action"
           disabled={!busy && (!hasReply || isStreaming)}
-          title={busy ? 'Stop reading' : 'Read the last reply aloud; uses the current voice configuration'}
+          title={busy ? 'Stop reading' : 'Read the last reply aloud. Language presets may send text to a provider.'}
           aria-label={busy ? 'Stop reading aloud' : 'Read aloud'}
           onClick={busy ? () => { setAutoSession(null); onStop() } : onReadAloud}
         >

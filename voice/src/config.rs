@@ -53,10 +53,8 @@ pub struct WorkerConfig {
     #[serde(default = "default_session_idle_secs")]
     pub session_idle_secs: u64,
 
-    /// The speech settings record: presets, the voice and transcription
-    /// models of each language, the default speed. Edited through
-    /// `voice::settings::set` and `voice::presets::*`, which raise its
-    /// version and announce the change.
+    /// Seed for the separate speech entry. The running worker replaces
+    /// this field with its live snapshot, independently of deployment edits.
     #[serde(default)]
     pub speech: crate::speech_settings::SpeechSettings,
 }
@@ -606,6 +604,17 @@ impl WorkerConfig {
     /// fetched from `configuration::get` are already env-expanded by the
     /// configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
+        // Never copy an expanded environment value into a client-visible seed.
+        if yaml.contains("${") {
+            let raw: Value = serde_yaml_ng::from_str(yaml)
+                .map_err(|_| "cannot check voice seed before environment expansion".to_string())?;
+            if raw
+                .get("speech")
+                .is_some_and(|s| s.to_string().contains("${"))
+            {
+                return Err("speech settings cannot reference environment variables".into());
+            }
+        }
         let expanded = expand_env(yaml);
         let parsed: Self =
             serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
@@ -692,7 +701,13 @@ impl WorkerConfig {
     }
 
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).expect("WorkerConfig serializes")
+        let mut value = serde_json::to_value(self).expect("WorkerConfig serializes");
+        // Only a seed file or legacy entry carries inline speech settings.
+        // Readers predating presets reject even an empty speech field.
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("speech");
+        }
+        value
     }
 
     /// The JSON Schema registered with the `configuration` worker. Field
@@ -806,6 +821,17 @@ mod tests {
         assert!(WorkerConfig::from_json(&too_short).is_err());
         let off = serde_json::json!({"stt": {"cleanup": {"enabled": false, "timeout_ms": 200}}});
         assert!(WorkerConfig::from_json(&off).is_ok());
+    }
+
+    #[test]
+    fn speech_is_separate_from_the_deployment_value() {
+        assert!(WorkerConfig::default().to_json().get("speech").is_none());
+        assert!(
+            WorkerConfig::from_yaml(
+                "speech:\n  presets:\n    demo:\n      chain:\n        - model: '${MODEL:example}'"
+            )
+            .is_err()
+        );
     }
 
     #[test]

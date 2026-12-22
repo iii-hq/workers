@@ -56,8 +56,10 @@ export function transcribe(iii: ExtensionIii, req: TranscribeRequest): Promise<T
   return iii.call<TranscribeResponse>('voice::transcribe', req, { timeoutMs: TRANSCRIBE_TIMEOUT_MS })
 }
 
-export function speak(iii: ExtensionIii, req: SpeakRequest): Promise<SpeakResponse> {
-  return iii.call<SpeakResponse>('voice::speak', req, { timeoutMs: 90_000 })
+export function speak(iii: ExtensionIii, req: SpeakRequest, attempts = 1): Promise<SpeakResponse> {
+  // Each sequential attempt can use router.rs's full 120 seconds.
+  const timeoutMs = Math.min(2_147_483_647, Math.max(1, attempts) * 120_000 + 10_000)
+  return iii.call<SpeakResponse>('voice::speak', req, { timeoutMs })
 }
 
 export function speakStop(iii: ExtensionIii, req: SpeakStopRequest = {}): Promise<SpeakStopResponse> {

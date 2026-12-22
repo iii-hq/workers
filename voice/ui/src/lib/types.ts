@@ -195,6 +195,11 @@ export interface DoctorResponse {
     available: boolean
     /** Legacy server playback count, now zero; browsers own playback. */
     playing: number
+    /**
+     * Set when a language has a preset: calls naming no preset or voice may
+     * read through llm-router instead of `backend`. Absent on older workers.
+     */
+    presets?: { languages: number; available: boolean; problem?: string }
   }
   /** The clean-up pass over finished dictations; absent on workers before 0.2. */
   cleanup?: {

@@ -1,19 +1,12 @@
-//! `voice::settings::{get,set}` and `voice::presets::{list,get,set,remove}`:
-//! the speech settings record, read from the live configuration and written
-//! back into the worker's own configuration entry.
-//!
-//! A write reads the stored value as written (environment references left
-//! alone), changes `speech` only, raises its version, validates the record
-//! and stores it; the new record is live before the call returns, and
-//! `voice::on-settings-changed` announces it. Writes are serialized in the
-//! worker, and `if_version` lets a caller refuse to overwrite a change it has
-//! not seen.
+//! Speech settings and preset functions. Their configuration entry is
+//! separate from the deployment entry edited by the rest of the Voice UI.
+//! One Voice worker serializes edits and reloads for its deployment.
 
-use std::sync::Mutex;
+use std::sync::Arc;
 
+use crate::configuration::{self, ConfigCell};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::AppState;
 use crate::events::{Emitter, EventKind, SettingsChangedEvent};
@@ -40,74 +33,11 @@ pub const PRESETS_REMOVE_DESC: &str = "Remove one speech preset. Refused while a
                                        with it; raises the record version and emits \
                                        voice::on-settings-changed.";
 
-/// Serializes writes and remembers what was last announced, so a change
-/// written here and the configuration reload that follows it raise one
-/// event, and a change made in Settings raises one too.
+/// The live snapshot is also the version floor. A failed repair must
+/// never replace it with the older copy from storage.
+#[derive(Default)]
 pub struct SettingsStore {
     write: tokio::sync::Mutex<()>,
-    announced: Mutex<SpeechSettings>,
-    /// Records announced before the last one, newest last, so an old copy
-    /// saved back can be told from a new edit.
-    earlier: Mutex<std::collections::VecDeque<SpeechSettings>>,
-}
-
-/// How many earlier records are remembered.
-const EARLIER_KEPT: usize = 32;
-
-impl SettingsStore {
-    pub fn new(initial: &SpeechSettings) -> Self {
-        Self {
-            write: tokio::sync::Mutex::new(()),
-            announced: Mutex::new(initial.clone()),
-            earlier: Mutex::new(std::collections::VecDeque::new()),
-        }
-    }
-
-    /// Whether `speech` is a record announced before the last one.
-    fn was_announced(&self, speech: &SpeechSettings) -> bool {
-        self.earlier
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(speech)
-    }
-
-    /// The version last announced: no write may go below it.
-    pub fn floor(&self) -> u64 {
-        self.announced
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .version
-    }
-
-    /// The record last announced.
-    fn announced(&self) -> SpeechSettings {
-        self.announced
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    /// Emit `voice::on-settings-changed` when `speech` differs from the
-    /// record last announced.
-    pub async fn announce(&self, emitter: &Emitter, speech: &SpeechSettings) {
-        {
-            let mut last = self.announced.lock().unwrap_or_else(|e| e.into_inner());
-            if *last == *speech {
-                return;
-            }
-            let previous = std::mem::replace(&mut *last, speech.clone());
-            let mut earlier = self.earlier.lock().unwrap_or_else(|e| e.into_inner());
-            earlier.push_back(previous);
-            if earlier.len() > EARLIER_KEPT {
-                earlier.pop_front();
-            }
-        }
-        let event = SettingsChangedEvent {
-            version: speech.version,
-            timestamp_ms: crate::events::now_ms(),
-        };
-        emitter.emit(EventKind::SettingsChanged, &event).await;
-    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -275,26 +205,30 @@ pub async fn presets_remove(
     })
 }
 
-/// The stored entry with `change` applied to its speech record: the record
-/// it read, the version checked against `if_version`, raised above both the
-/// stored version and `floor` when `change` says it changed something, and
-/// the record validated. `None` when nothing changed.
-pub fn change_entry(
-    raw: Value,
+/// A direct configuration edit may not have incremented the version.
+/// Never promote an older snapshot over the live policy.
+fn reconcile(live: &SpeechSettings, mut stored: SpeechSettings) -> Result<SpeechSettings, String> {
+    if stored.version < live.version {
+        return Ok(live.clone());
+    }
+    if stored.version == live.version && &stored != live {
+        stored.version = next_version(live.version)?;
+    }
+    stored.validate()?;
+    Ok(stored)
+}
+
+fn next_version(version: u64) -> Result<u64, String> {
+    version
+        .checked_add(1)
+        .ok_or_else(|| "speech settings version exhausted".into())
+}
+
+fn edit(
+    mut current: SpeechSettings,
     if_version: Option<u64>,
-    floor: u64,
     change: impl FnOnce(&mut SpeechSettings) -> Result<bool, String>,
-) -> Result<Option<(Value, SpeechSettings)>, String> {
-    let mut raw = match raw {
-        Value::Null => Value::Object(Default::default()),
-        Value::Object(map) => Value::Object(map),
-        _ => return Err("the voice configuration is not an object".to_string()),
-    };
-    let current: SpeechSettings = match raw.get("speech") {
-        None | Some(Value::Null) => SpeechSettings::default(),
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|e| format!("the stored speech settings do not parse: {e}"))?,
-    };
+) -> Result<Option<SpeechSettings>, String> {
     if let Some(expected) = if_version
         && expected != current.version
     {
@@ -303,14 +237,47 @@ pub fn change_entry(
             current.version
         ));
     }
-    let mut next = current.clone();
-    if !change(&mut next)? {
+    let version = current.version;
+    if !change(&mut current)? {
         return Ok(None);
     }
-    next.version = current.version.max(floor) + 1;
-    next.validate()?;
-    raw["speech"] = serde_json::to_value(&next).map_err(|e| e.to_string())?;
-    Ok(Some((raw, next)))
+    current.version = next_version(version)?;
+    current.validate()?;
+    Ok(Some(current))
+}
+
+/// Apply just the committed record. A simultaneous deployment reload
+/// owns the other fields. No second RPC is needed to activate the write.
+async fn activate(cell: &ConfigCell, emitter: &Emitter, next: &SpeechSettings) {
+    {
+        let mut cfg = cell.write().await;
+        if cfg.speech == *next {
+            return;
+        }
+        Arc::make_mut(&mut *cfg).speech = next.clone();
+    }
+    emitter
+        .emit(
+            EventKind::SettingsChanged,
+            &SettingsChangedEvent {
+                version: next.version,
+                timestamp_ms: crate::events::now_ms(),
+            },
+        )
+        .await;
+}
+
+/// Called under the speech write lock. A failed write leaves the live
+/// record intact. The next reload or edit retries from a fresh raw read.
+async fn refresh_locked(state: &AppState) -> Result<SpeechSettings, String> {
+    let stored = configuration::read_speech(&state.iii).await?;
+    let live = state.cfg.read().await.speech.clone();
+    let current = reconcile(&live, stored.clone())?;
+    if current != stored {
+        configuration::store_speech(&state.iii, &stored, &current).await?;
+    }
+    activate(&state.cfg, &state.emitter, &current).await;
+    Ok(current)
 }
 
 async fn write(
@@ -319,239 +286,111 @@ async fn write(
     change: impl FnOnce(&mut SpeechSettings) -> Result<bool, String>,
 ) -> Result<SpeechSettings, String> {
     let _guard = state.settings.write.lock().await;
-    write_locked(state, if_version, change).await
-}
-
-/// [`write`] for a caller that holds the write lock.
-async fn write_locked(
-    state: &AppState,
-    if_version: Option<u64>,
-    change: impl FnOnce(&mut SpeechSettings) -> Result<bool, String>,
-) -> Result<SpeechSettings, String> {
-    let raw = crate::configuration::get_raw_value(&state.iii).await?;
-    let floor = state.settings.floor();
-    let Some((value, next)) = change_entry(raw, if_version, floor, change)? else {
-        return Ok(state.cfg.read().await.speech.clone());
+    let current = refresh_locked(state).await?;
+    let Some(next) = edit(current.clone(), if_version, change)? else {
+        return Ok(current);
     };
-    crate::configuration::set_value(&state.iii, value).await?;
-    // Live now, not only once the configuration worker's update arrives,
-    // and announced as the worker reads it. The write is stored either way.
-    match crate::configuration::fetch_config(&state.iii).await {
-        // Something saved an older record in between: this write's record
-        // stays the current one, and when that record was one announced
-        // earlier (a Settings form saving the copy it opened with) the reload
-        // of that save puts this one back.
-        Ok(mut cfg) if cfg.speech.version < next.version => {
-            cfg.speech = next.clone();
-            crate::configuration::apply_config(&state.cfg, cfg).await;
-            state.settings.announce(&state.emitter, &next).await;
-            Ok(next)
-        }
-        Ok(cfg) => {
-            let speech = cfg.speech.clone();
-            crate::configuration::apply_config(&state.cfg, cfg).await;
-            state.settings.announce(&state.emitter, &speech).await;
-            Ok(speech)
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "speech settings stored; reading them back failed");
-            Ok(next)
-        }
-    }
+    configuration::store_speech(&state.iii, &current, &next).await?;
+    activate(&state.cfg, &state.emitter, &next).await;
+    Ok(next)
 }
 
-/// What a configuration reload means for the speech settings record.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ReloadAction {
-    /// The record is the one last announced.
-    Nothing,
-    /// A newer record: announce it.
-    Announce,
-    /// Changed without raising the version (with `configuration::set`, say):
-    /// raise it so the version moves with every change.
-    Raise,
-    /// A record announced earlier came back exactly (a Settings form saving
-    /// the copy it opened with): put the announced record back, so a change
-    /// made meanwhile through these functions is not lost.
-    Restore,
-}
-
-pub fn reload_action(
-    announced: &SpeechSettings,
-    loaded: &SpeechSettings,
-    announced_earlier: bool,
-) -> ReloadAction {
-    if loaded == announced {
-        ReloadAction::Nothing
-    } else if loaded.version > announced.version {
-        ReloadAction::Announce
-    } else if loaded.version < announced.version && announced_earlier {
-        ReloadAction::Restore
-    } else {
-        ReloadAction::Raise
-    }
-}
-
-/// After the configuration reloads, decide on the record the worker now
-/// holds (read again under the write lock, so a reload that lost a race
-/// with a write decides on the newest record) and act on it.
 pub async fn on_reload(state: &AppState) {
     let _guard = state.settings.write.lock().await;
-    let cfg = match crate::configuration::fetch_config(&state.iii).await {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            tracing::warn!(error = %e, "speech settings reload: could not read the configuration");
-            return;
-        }
-    };
-    let loaded = cfg.speech.clone();
-    crate::configuration::apply_config(&state.cfg, cfg).await;
-    let announced = state.settings.announced();
-    let earlier = state.settings.was_announced(&loaded);
-    let result = match reload_action(&announced, &loaded, earlier) {
-        ReloadAction::Nothing => return,
-        ReloadAction::Announce => {
-            state.settings.announce(&state.emitter, &loaded).await;
-            return;
-        }
-        ReloadAction::Raise => write_locked(state, None, |_| Ok(true)).await,
-        ReloadAction::Restore => {
-            tracing::warn!(
-                stored = loaded.version,
-                announced = announced.version,
-                "an earlier speech settings record was saved over the current one; restoring the current one"
-            );
-            write_locked(state, None, move |speech| {
-                *speech = announced;
-                Ok(true)
-            })
-            .await
-        }
-    };
-    if let Err(e) = result {
-        tracing::warn!(error = %e, "could not write the speech settings back; announcing as stored");
-        state.settings.announce(&state.emitter, &loaded).await;
+    if let Err(e) = refresh_locked(state).await {
+        tracing::warn!(error = %e, "keeping live speech settings until the next reload or edit");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::WorkerConfig;
     use crate::events::test_support::RecordingDeliverer;
     use serde_json::json;
-    use std::sync::Arc;
+    use tokio::sync::RwLock;
 
-    fn preset(model: &str) -> Preset {
-        serde_json::from_value(json!({ "chain": [ { "model": model } ] })).unwrap()
+    fn at(version: u64, speed: f64) -> SpeechSettings {
+        SpeechSettings {
+            version,
+            speed,
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn a_write_changes_only_speech_and_raises_the_version() {
-        let raw = json!({ "stt": { "openai": { "api_key": "${OPENAI_API_KEY}" } }, "speech": { "version": 4 } });
-        let (value, next) = change_entry(raw, Some(4), 0, |s| {
-            s.presets.insert("english".into(), preset("edge"));
+    fn a_stale_record_cannot_supply_a_version_or_an_edit_base() {
+        let live = at(5, 1.2);
+        let current = reconcile(&live, at(4, 1.0)).unwrap();
+        assert_eq!(current, live);
+        let error = edit(current.clone(), Some(4), |_| panic!("stale edit ran")).unwrap_err();
+        assert!(error.contains("version 5"));
+        let next = edit(current, None, |s| {
+            s.presets.insert(
+                "english".into(),
+                serde_json::from_value(json!({"chain": [{"model":"edge"}]})).unwrap(),
+            );
             Ok(true)
         })
         .unwrap()
         .unwrap();
-        assert_eq!(next.version, 5);
-        assert_eq!(value["stt"]["openai"]["api_key"], "${OPENAI_API_KEY}");
-        assert_eq!(value["speech"]["version"], 5);
-        assert_eq!(
-            value["speech"]["presets"]["english"]["chain"][0]["model"],
-            "edge"
-        );
+        assert_eq!(next.version, 6);
+        assert_eq!(next.speed, 1.2);
     }
 
     #[test]
-    fn a_version_never_goes_below_the_one_announced() {
-        let (_, next) = change_entry(json!({ "speech": { "version": 2 } }), None, 9, |_| Ok(true))
-            .unwrap()
-            .unwrap();
-        assert_eq!(next.version, 10);
+    fn direct_edits_advance_and_repair_is_repeatable() {
+        let live = at(5, 1.2);
+        assert_eq!(reconcile(&live, at(5, 1.3)).unwrap(), at(6, 1.3));
+        assert_eq!(reconcile(&live, at(8, 1.4)).unwrap(), at(8, 1.4));
+        for _ in 0..2 {
+            assert_eq!(reconcile(&live, at(4, 1.0)).unwrap(), live);
+        }
+        assert_eq!(reconcile(&live, live.clone()).unwrap(), live);
     }
 
     #[test]
-    fn a_stale_version_is_refused() {
-        let err = change_entry(json!({ "speech": { "version": 2 } }), Some(1), 0, |_| {
-            Ok(true)
-        })
-        .unwrap_err();
-        assert!(err.contains("version 2"), "{err}");
-    }
-
-    #[test]
-    fn an_empty_entry_starts_at_version_one() {
-        let (value, next) = change_entry(Value::Null, None, 0, |s| {
+    fn a_write_validates_the_result_and_advances_only_on_change() {
+        let first = edit(SpeechSettings::default(), Some(0), |s| {
             s.speed = 1.1;
             Ok(true)
         })
         .unwrap()
         .unwrap();
-        assert_eq!(next.version, 1);
-        assert_eq!(value["speech"]["speed"], 1.1);
-    }
-
-    #[test]
-    fn an_invalid_result_is_refused_and_nothing_is_written() {
-        let err = change_entry(Value::Null, None, 0, |s| {
-            s.languages.insert(
-                "en".into(),
-                crate::speech_settings::LanguageSettings {
-                    speak: Some("missing".into()),
-                    ..Default::default()
-                },
-            );
-            Ok(true)
-        })
-        .unwrap_err();
-        assert!(err.contains("missing"), "{err}");
-    }
-
-    #[test]
-    fn no_change_writes_nothing() {
+        assert_eq!(first, at(1, 1.1));
+        assert!(edit(first.clone(), None, |_| Ok(false)).unwrap().is_none());
         assert!(
-            change_entry(Value::Null, None, 0, |_| Ok(false))
-                .unwrap()
-                .is_none()
+            edit(first, None, |s| {
+                s.languages.insert(
+                    "en".into(),
+                    crate::speech_settings::LanguageSettings {
+                        speak: Some("gone".into()),
+                        ..Default::default()
+                    },
+                );
+                Ok(true)
+            })
+            .unwrap_err()
+            .contains("gone")
         );
-    }
-
-    #[test]
-    fn a_reload_is_announced_raised_or_restored() {
-        let at = |version: u64, speed: f64| SpeechSettings {
-            version,
-            speed,
-            ..SpeechSettings::default()
-        };
-        let announced = at(5, 1.0);
-        let action =
-            |loaded: SpeechSettings, earlier: bool| reload_action(&announced, &loaded, earlier);
-        assert_eq!(action(at(5, 1.0), false), ReloadAction::Nothing);
-        assert_eq!(action(at(6, 1.0), false), ReloadAction::Announce);
-        assert_eq!(action(at(5, 1.2), false), ReloadAction::Raise);
-        // An old copy saved back is undone; a new edit at a low version is kept.
-        assert_eq!(action(at(4, 1.2), true), ReloadAction::Restore);
-        assert_eq!(action(at(0, 1.3), false), ReloadAction::Raise);
+        assert!(edit(at(u64::MAX, 1.0), None, |_| Ok(true)).is_err());
     }
 
     #[tokio::test]
-    async fn a_change_is_announced_once() {
+    async fn activation_keeps_deployment_edits_and_announces_once() {
         let recorder = Arc::new(RecordingDeliverer::default());
         let emitter = Emitter::new(recorder.clone());
-        let store = SettingsStore::new(&SpeechSettings::default());
-        let next = SpeechSettings {
-            version: 3,
-            speed: 1.2,
-            ..SpeechSettings::default()
-        };
-        store.announce(&emitter, &next).await;
-        store.announce(&emitter, &next).await;
-        assert!(store.was_announced(&SpeechSettings::default()));
-        assert!(!store.was_announced(&next));
-        store.announce(&emitter, &SpeechSettings::default()).await;
+        let cell = Arc::new(RwLock::new(Arc::new(WorkerConfig {
+            max_sessions: 3,
+            ..Default::default()
+        })));
+        let next = at(3, 1.2);
+        activate(&cell, &emitter, &next).await;
+        assert_eq!(cell.read().await.speech, next);
+        assert_eq!(cell.read().await.max_sessions, 3);
+        activate(&cell, &emitter, &next).await;
         let calls = recorder.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "voice::on-settings-changed");
         assert_eq!(calls[0].1["version"], 3);
     }
