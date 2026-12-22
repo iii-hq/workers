@@ -133,16 +133,15 @@ fn repeats(output: &str, given: &str) -> bool {
 }
 
 /// What serde says of a value it refuses, without the value.
-fn refusal(path: &str, error: &str) -> String {
+fn refusal(path: &serde_path_to_error::Path, error: &str) -> String {
     if error.starts_with("missing field `") {
         return error.to_string();
     }
-    // A settings or preset path can contain a map key or an unknown field.
-    let subject = match path {
-        path if path.starts_with("settings.") => "`settings`".to_string(),
-        path if path.starts_with("preset.") => "`preset`".to_string(),
-        "." => "the request".to_string(),
-        path => format!("`{}`", field(path)),
+    // Nested paths can include a caller's map keys even when a struct
+    // arrived as a positional array. Only name the outer request field.
+    let subject = match path.iter().next() {
+        Some(serde_path_to_error::Segment::Map { key }) => format!("`{}`", field(key)),
+        _ => "the request".to_string(),
     };
     // The value comes before what was expected, whatever it holds.
     match error.rsplit_once(", expected ") {
@@ -159,8 +158,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Checked<T> {
         serde_path_to_error::deserialize(value)
             .map(|request| Self { request, sent })
             .map_err(|refused| {
-                let path = refused.path().to_string();
-                D::Error::custom(refusal(&path, &refused.into_inner().to_string()))
+                D::Error::custom(refusal(refused.path(), &refused.inner().to_string()))
             })
     }
 }
@@ -196,6 +194,26 @@ mod tests {
         match serde_json::from_value::<Checked<T>>(request) {
             Ok(_) => panic!("it was taken"),
             Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn settings_errors_never_name_nested_keys_in_objects_or_arrays() {
+        use crate::functions::settings::SetRequest;
+
+        let key = "private words";
+        let settings = json!([0, 1.0, null, { (key): false }]);
+        for (input, subject) in [
+            (
+                json!({"settings": {"languages": { (key): false }}}),
+                "`settings`",
+            ),
+            (json!({"settings": settings}), "`settings`"),
+            (json!([settings]), "the request"),
+        ] {
+            let error = refused::<SetRequest>(input);
+            assert!(error.starts_with(subject), "{error}");
+            assert!(!error.contains(key), "{error}");
         }
     }
 

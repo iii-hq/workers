@@ -345,6 +345,11 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "settings": { "presets": { (WORDS): { "chain": false } } } }),
             "`settings` is not valid",
         ),
+        (
+            "voice::settings::set",
+            json!({ "settings": [0, 1.0, null, { (WORDS): false }] }),
+            "`settings` is not valid",
+        ),
         // The service refuses this voice, and repeats the text as it does.
         (
             "voice::speak",
