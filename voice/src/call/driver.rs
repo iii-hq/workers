@@ -36,6 +36,8 @@ const TICK: Duration = Duration::from_millis(250);
 const REMEMBERED: Duration = Duration::from_secs(600);
 /// Longest wait for a turn to stop.
 const STOP_WAIT: Duration = Duration::from_secs(5);
+/// Longest wait for the last words of a call to be written.
+const LAST_WORDS_WAIT: Duration = Duration::from_secs(3);
 /// Longest wait for the end of a call: what is left of it goes on by itself.
 const END_WAIT: Duration = Duration::from_secs(12);
 const OBSERVE_WAIT: Duration = Duration::from_secs(5);
@@ -73,6 +75,9 @@ pub trait World: Send + Sync + 'static {
     async fn reply(&self, turn_id: &str) -> Vec<Message>;
     async fn speak(&self, text: &str) -> Result<Sound, String>;
     async fn emit(&self, event: CallEvent);
+    /// Hear no more, and write what was said until now. The last of its words
+    /// closes the channel they come through.
+    async fn hear_out(&self);
 }
 
 /// What happened, for the task that runs a call.
@@ -168,6 +173,48 @@ enum Job {
     },
 }
 
+/// Where the sends of a call pass, until it ends.
+#[derive(Default)]
+struct Door {
+    closed: bool,
+    /// The last send that left.
+    last: u64,
+}
+
+impl Door {
+    /// Whether send `number` leaves.
+    fn pass(door: &std::sync::Mutex<Self>, number: u64) -> bool {
+        let mut door = door.lock().expect("no panics under this lock");
+        if !door.closed {
+            door.last = number;
+        }
+        !door.closed
+    }
+
+    /// No other send leaves. Answers the last that did.
+    fn close(door: &std::sync::Mutex<Self>) -> u64 {
+        let mut door = door.lock().expect("no panics under this lock");
+        door.closed = true;
+        door.last
+    }
+}
+
+/// What a call had at its end.
+struct Left {
+    /// A turn, as far as the call knows.
+    working: bool,
+    /// Something that waited for the person.
+    waits: bool,
+    chat_gone: bool,
+}
+
+/// What hears the person.
+struct Ear {
+    session: Arc<Mutex<Session>>,
+    /// Where the words go: closed once nothing writes any more.
+    words: mpsc::UnboundedSender<TranscriptEvent>,
+}
+
 /// What a call was, once it is over.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
@@ -184,9 +231,8 @@ pub struct Call {
     pub session_id: String,
     language: Option<String>,
     /// The dictation session that hears the person, until the call ends.
-    ear: Mutex<Option<Arc<Mutex<Session>>>>,
+    ear: Mutex<Option<Ear>>,
     line: Line,
-    words: mpsc::UnboundedSender<TranscriptEvent>,
     notes: mpsc::UnboundedSender<Note>,
     observers: Vec<ObserverHandle>,
     /// Set as soon as it ends.
@@ -248,29 +294,32 @@ impl Call {
         }
         let samples = session::decode(pcm16_base64).map_err(Refused::Other)?;
         let turn = self.line.turn(seq).await.map_err(Refused::Other)?;
-        let mut ear = self.ear.lock().await;
-        let Some(session) = ear.as_mut() else {
+        let mut hears = self.ear.lock().await;
+        let Some(ear) = hears.as_mut() else {
+            drop((hears, turn));
+            // Its last words are being written: then it is saying why it ended.
+            let _ = self.over.clone().wait_for(Option::is_some).await;
             return Err(self.gone());
         };
         let muted = samples.is_empty();
         let heard = state
             .sessions
-            .feed(session, seq, samples)
+            .feed(&ear.session, seq, samples)
             .await
             .map_err(Refused::Other)?;
         let closes = done || (muted && heard.unwritten);
         if closes {
             let next = state
                 .sessions
-                .open(Output::Reader(self.words.clone()), self.language.clone())
+                .open(Output::Reader(ear.words.clone()), self.language.clone())
                 .await
                 .map_err(Refused::Other)?;
-            let said = std::mem::replace(session, next);
+            let said = std::mem::replace(&mut ear.session, next);
             let sessions = state.sessions.clone();
             // Its last event tells the call that nothing more comes.
             tokio::spawn(async move { sessions.close(&said, false, "done").await });
         }
-        drop(ear);
+        drop(hears);
         let (answer, answered) = oneshot::channel();
         let note = Note::Audio {
             audible: heard.speaking && !closes,
@@ -316,7 +365,18 @@ impl Call {
     /// what hears it is not small.
     async fn deafen(&self, sessions: &Sessions) {
         if let Some(ear) = self.ear.lock().await.take() {
-            sessions.close(&ear, true, "call ended").await;
+            sessions.close(&ear.session, true, "call ended").await;
+        }
+    }
+
+    /// Let go of it once it has written what was said until now.
+    async fn hear_out(&self, sessions: &Sessions) {
+        // The last chunks may still be on their way in.
+        self.line.quiet().await;
+        if let Some(ear) = self.ear.lock().await.take() {
+            // With nothing said, a model may write words of the silence.
+            let discard = !ear.session.lock().await.owes_words();
+            sessions.close(&ear.session, discard, "call ended").await;
         }
     }
 
@@ -399,9 +459,11 @@ impl Calls {
             token: uuid::Uuid::new_v4().simple().to_string(),
             session_id: start.session_id.clone(),
             language: start.language.clone(),
-            ear: Mutex::new(Some(session.clone())),
+            ear: Mutex::new(Some(Ear {
+                session: session.clone(),
+                words,
+            })),
             line: Line::default(),
-            words,
             notes: notes.clone(),
             observers: observe(&state.iii, &start.session_id),
             over,
@@ -417,6 +479,7 @@ impl Calls {
         let world = Arc::new(Chat {
             state: Arc::downgrade(state),
             iii: state.iii.clone(),
+            call: call.clone(),
             session_id: start.session_id.clone(),
             output_function_id: start.output_function_id,
             language: start.language,
@@ -487,82 +550,98 @@ impl Calls {
 // -- the loop of one call --------------------------------------------------
 
 /// Run a call to its end, its last turn stopped. `over` is told as soon as
-/// it ends.
+/// its last words are written.
 async fn run(
     world: Arc<dyn World>,
     mut machine: Machine,
     notes: mpsc::UnboundedSender<Note>,
     mut inbox: mpsc::UnboundedReceiver<Note>,
-    heard: mpsc::UnboundedReceiver<TranscriptEvent>,
+    words: mpsc::UnboundedReceiver<TranscriptEvent>,
     over: watch::Sender<Option<Summary>>,
 ) {
     let call_id = machine.call_id().to_string();
-    let closing = Arc::new(AtomicBool::new(false));
+    let door = Arc::<std::sync::Mutex<Door>>::default();
     let (jobs, todo) = mpsc::unbounded_channel();
     let chat = tokio::spawn(chat(
         world.clone(),
         todo,
         notes.clone(),
-        closing.clone(),
+        door.clone(),
         call_id.clone(),
     ));
-    let followed = follow(
-        &world,
-        &mut machine,
-        &notes,
-        &mut inbox,
-        heard,
-        &jobs,
-        &over,
-    );
-    let mut broke = false;
-    let chat_gone = match AssertUnwindSafe(followed).catch_unwind().await {
-        Ok(chat_gone) => chat_gone,
-        // Whatever broke, the talk so far is the person's, and the agent stops.
-        Err(_) => {
-            broke = true;
-            tracing::error!(%call_id, "a call broke");
-            let turns = catch_unwind(AssertUnwindSafe(|| machine.turns()));
-            let ending = async {
-                machine.end(EndReason::Failed);
-                tell(&world, &mut machine, &over).await;
-            };
-            if AssertUnwindSafe(ending).catch_unwind().await.is_err() {
-                tracing::error!(%call_id, "the end of a call broke too");
+    let (hang_up, hung_up) = oneshot::channel();
+    let talk = async {
+        // Owned here, and gone with it: also when something breaks.
+        let (hang_up, jobs) = (hang_up, jobs);
+        let started = Instant::now();
+        let mut heard = Heard { words, started };
+        let chat_gone = follow(
+            &world,
+            &mut machine,
+            &notes,
+            &mut inbox,
+            &mut heard,
+            &jobs,
+            &over,
+        )
+        .await;
+        // Who sent sound or cut since then is told why the call ended.
+        drop(inbox);
+        // No words are sent any more, and the turn of those that were ends.
+        machine.sent_until(Door::close(&door));
+        drop(jobs);
+        let _ = hang_up.send(Left {
+            working: machine.working(),
+            waits: machine.waits(),
+            chat_gone,
+        });
+        last_words(&world, &mut machine, &mut heard, &over).await;
+    };
+    let agent = async {
+        match hung_up.await {
+            Ok(left) => {
+                stop_agent(&world, chat, left).await;
+                None
             }
-            // Whoever waits for the end gets one, whatever broke on the way.
-            over.send_if_modified(|told| {
-                let missing = told.is_none();
-                told.get_or_insert_with(|| Summary {
-                    reason: EndReason::Failed,
-                    duration_secs: machine.secs(),
-                    turns: turns.unwrap_or_default(),
-                });
-                missing
-            });
-            false
+            // It broke before.
+            Err(_) => Some(chat),
         }
     };
+    let (talked, chat) = tokio::join!(AssertUnwindSafe(talk).catch_unwind(), agent);
+    // Whatever broke, the talk so far is the person's, and the agent stops.
+    if talked.is_err() {
+        tracing::error!(%call_id, "a call broke");
+        let turns = catch_unwind(AssertUnwindSafe(|| machine.turns()));
+        let ending = async {
+            machine.end(EndReason::Failed);
+            machine.close();
+            tell(&world, &mut machine, &over).await;
+        };
+        if AssertUnwindSafe(ending).catch_unwind().await.is_err() {
+            tracing::error!(%call_id, "the end of a call broke too");
+        }
+        // Whoever waits for the end gets one, whatever broke on the way.
+        over.send_if_modified(|told| {
+            let missing = told.is_none();
+            told.get_or_insert_with(|| Summary {
+                reason: EndReason::Failed,
+                duration_secs: machine.secs(),
+                turns: turns.unwrap_or_default(),
+            });
+            missing
+        });
+    }
     let secs = machine.secs();
     tracing::info!(%call_id, reason = ?machine.ended(), secs, "call ended");
-    inbox.close();
-
-    // No words are sent any more, and the turn of those that were ends.
-    closing.store(true, Ordering::Relaxed);
-    drop(jobs);
-    // What broke does not know what it left running.
-    let working = broke || machine.working();
-    let left = chat.await.unwrap_or(true);
-    if !(working || left) || chat_gone {
-        return;
-    }
-    // What waits for the person stays answerable: such a turn spends nothing.
-    let waits = match world.waiting().await {
-        Ok(items) => !items.is_empty(),
-        Err(_) => machine.waits(),
-    };
-    if !waits {
-        world.stop(None).await;
+    if let Some(chat) = chat {
+        Door::close(&door);
+        // What broke does not know what it left running.
+        let left = Left {
+            working: true,
+            waits: machine.waits(),
+            chat_gone: false,
+        };
+        stop_agent(&world, chat, left).await;
     }
 }
 
@@ -588,6 +667,78 @@ async fn tell(
     effects
 }
 
+/// What the person says, as it is written, and when the call began.
+struct Heard {
+    words: mpsc::UnboundedReceiver<TranscriptEvent>,
+    started: Instant,
+}
+
+impl Heard {
+    /// When the words of `event` began, in seconds into the call.
+    fn began(&self, event: &TranscriptEvent) -> Option<f64> {
+        let at = Instant::from_std(event.began?);
+        Some(at.saturating_duration_since(self.started).as_secs_f64())
+    }
+}
+
+/// Give back what the person was saying when the call ended, once it is
+/// written and for as long as somebody would wait, and say that it ended.
+async fn last_words(
+    world: &Arc<dyn World>,
+    machine: &mut Machine,
+    heard: &mut Heard,
+    over: &watch::Sender<Option<Summary>>,
+) {
+    let mut writes = std::pin::pin!(world.hear_out());
+    let mut wait = std::pin::pin!(tokio::time::sleep(LAST_WORDS_WAIT));
+    let mut heard_out = false;
+    // One event each: the state of its last one is `ended`.
+    tell(world, machine, over).await;
+    loop {
+        let event = tokio::select! {
+            biased;
+            event = heard.words.recv() => event,
+            () = &mut writes, if !heard_out => {
+                heard_out = true;
+                continue;
+            }
+            () = &mut wait => {
+                tracing::warn!(call_id = %machine.call_id(), "the last words of a call were not written in time");
+                None
+            }
+        };
+        let Some(event) = event else { break };
+        match event.kind {
+            TranscriptKind::Final => machine.said(&event.text, heard.began(&event)),
+            TranscriptKind::Error => {
+                let error = event.reason.unwrap_or_default();
+                tracing::warn!(call_id = %machine.call_id(), %error, "the last words of a call were not written");
+            }
+            TranscriptKind::Partial | TranscriptKind::Closed => {}
+        }
+        tell(world, machine, over).await;
+    }
+    machine.close();
+    tell(world, machine, over).await;
+}
+
+/// Stop what the call left running in its side chat, once its last sends and
+/// stops are through.
+async fn stop_agent(world: &Arc<dyn World>, chat: tokio::task::JoinHandle<bool>, left: Left) {
+    let running = chat.await.unwrap_or(true);
+    if !(left.working || running) || left.chat_gone {
+        return;
+    }
+    // What waits for the person stays answerable: such a turn spends nothing.
+    let waits = match world.waiting().await {
+        Ok(items) => !items.is_empty(),
+        Err(_) => left.waits,
+    };
+    if !waits {
+        world.stop(None).await;
+    }
+}
+
 /// Follow a call until it ends. Answers whether its side chat is gone. A
 /// panic in what works for the call is the call's: nobody else would tell it.
 async fn follow(
@@ -595,11 +746,11 @@ async fn follow(
     machine: &mut Machine,
     notes: &mpsc::UnboundedSender<Note>,
     inbox: &mut mpsc::UnboundedReceiver<Note>,
-    mut heard: mpsc::UnboundedReceiver<TranscriptEvent>,
+    heard: &mut Heard,
     jobs: &mpsc::UnboundedSender<Job>,
     over: &watch::Sender<Option<Summary>>,
 ) -> bool {
-    let started = Instant::now();
+    let started = heard.started;
     let clock = move || started.elapsed().as_secs_f64();
     let look = Arc::new(Notify::new());
     let mut tasks = JoinSet::new();
@@ -676,17 +827,11 @@ async fn follow(
                     }
                 }
             }
-            Some(event) = heard.recv() => {
+            Some(event) = heard.words.recv() => {
                 machine.at(clock());
                 match event.kind {
                     TranscriptKind::Partial => machine.words(event.text),
-                    TranscriptKind::Final => {
-                        let began = event.began.map(|at| {
-                            let began = Instant::from_std(at).saturating_duration_since(started);
-                            began.as_secs_f64()
-                        });
-                        machine.said(&event.text, began);
-                    }
+                    TranscriptKind::Final => machine.said(&event.text, heard.began(&event)),
                     TranscriptKind::Error => machine.unheard(event.reason.unwrap_or_default()),
                     TranscriptKind::Closed => machine.flushed(),
                 }
@@ -695,7 +840,7 @@ async fn follow(
         }
 
         let effects = tell(world, machine, over).await;
-        let ended = machine.ended().is_some();
+        let ended = machine.ending();
         let stops = Arc::<Stops>::default();
         if cut.is_some() {
             let _ = jobs.send(Job::StopLeft(stops.clone()));
@@ -774,14 +919,14 @@ async fn follow(
     }
 }
 
-/// The sends and stops of a call, in order. Once the call is `closing`
-/// nothing more is sent, and what was to stop still does. Answers whether a
-/// cut left something running.
+/// The sends and stops of a call, in order. Once the `door` is closed nothing
+/// more is sent, and what was to stop still does. Answers whether a cut left
+/// something running.
 async fn chat(
     world: Arc<dyn World>,
     mut todo: mpsc::UnboundedReceiver<Job>,
     notes: mpsc::UnboundedSender<Note>,
-    closing: Arc<AtomicBool>,
+    door: Arc<std::sync::Mutex<Door>>,
     call_id: String,
 ) -> bool {
     let mut last: Option<(u64, Result<String, SendError>)> = None;
@@ -804,7 +949,7 @@ async fn chat(
                 let _ = done.send(());
                 continue;
             }
-            Job::Send { .. } if closing.load(Ordering::Relaxed) => continue,
+            Job::Send { number, .. } if !Door::pass(&door, number) => continue,
             Job::Send {
                 number,
                 text,
@@ -859,6 +1004,7 @@ async fn looks(
 struct Chat {
     state: Weak<AppState>,
     iii: Arc<IIIClient>,
+    call: Arc<Call>,
     session_id: String,
     output_function_id: String,
     language: Option<String>,
@@ -1001,6 +1147,12 @@ impl World for Chat {
             audio_base64: spoken.audio_base64,
             duration_secs: spoken.duration_secs,
         })
+    }
+
+    async fn hear_out(&self) {
+        if let Some(state) = self.state.upgrade() {
+            self.call.hear_out(&state.sessions).await;
+        }
     }
 
     async fn emit(&self, event: CallEvent) {
@@ -1200,7 +1352,7 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
-    use crate::call::NotSent;
+    use crate::call::{NotSent, Words};
 
     /// A side chat whose agent is the test.
     #[derive(Default)]
@@ -1213,6 +1365,10 @@ mod tests {
         /// So many stops change nothing.
         deaf: AtomicU32,
         gone: bool,
+        /// What hears the person, until it was heard out.
+        ear: std::sync::Mutex<Option<mpsc::UnboundedSender<TranscriptEvent>>>,
+        /// The sentence still open at the end, and how long it takes to write.
+        open: Option<(Duration, &'static str)>,
         /// What panics: "send", "speak", telling of a "sentence" or the "end".
         breaks: &'static [&'static str],
     }
@@ -1224,6 +1380,21 @@ mod tests {
 
         fn all(&self) -> Vec<String> {
             self.did.lock().unwrap().clone()
+        }
+
+        /// A sentence of the person, or what became of it.
+        fn writes(&self, kind: TranscriptKind, text: &str, began: Option<std::time::Instant>) {
+            let ear = self.ear.lock().unwrap();
+            let _ = ear.as_ref().expect("nobody hears").send(TranscriptEvent {
+                session_id: "d_1".into(),
+                seq: 1,
+                kind,
+                text: text.into(),
+                segment: 0,
+                timestamp_ms: 0,
+                reason: None,
+                began,
+            });
         }
 
         fn may_break(&self, at: &str) {
@@ -1292,12 +1463,18 @@ mod tests {
             }
             self.events.lock().unwrap().push(event);
         }
+        async fn hear_out(&self) {
+            if let Some((takes, text)) = self.open {
+                tokio::time::sleep(takes).await;
+                self.writes(TranscriptKind::Final, text, None);
+            }
+            *self.ear.lock().unwrap() = None;
+        }
     }
 
     struct Running {
         world: Arc<Fake>,
         notes: mpsc::UnboundedSender<Note>,
-        words: mpsc::UnboundedSender<TranscriptEvent>,
         over: watch::Receiver<Option<Summary>>,
         task: tokio::task::JoinHandle<()>,
     }
@@ -1308,9 +1485,10 @@ mod tests {
         }
 
         fn with(world: Fake, machine: Machine) -> Self {
-            let world = Arc::new(world);
             let (notes, inbox) = mpsc::unbounded_channel();
             let (words, heard) = mpsc::unbounded_channel();
+            *world.ear.lock().unwrap() = Some(words);
+            let world = Arc::new(world);
             let (over_tx, over) = watch::channel(None);
             let task = tokio::spawn(run(
                 world.clone(),
@@ -1323,23 +1501,13 @@ mod tests {
             Self {
                 world,
                 notes,
-                words,
                 over,
                 task,
             }
         }
 
         async fn says(&self, text: &str) {
-            let _ = self.words.send(TranscriptEvent {
-                session_id: "d_1".into(),
-                seq: 1,
-                kind: TranscriptKind::Final,
-                text: text.into(),
-                segment: 0,
-                timestamp_ms: 0,
-                reason: None,
-                began: None,
-            });
+            self.world.writes(TranscriptKind::Final, text, None);
             self.settle().await;
         }
 
@@ -1442,6 +1610,101 @@ mod tests {
                 "stop None",
             ]
         );
+    }
+
+    /// What was said of the person's words, once they were written.
+    fn finals(world: &Fake) -> Vec<Words> {
+        let events = world.events.lock().unwrap();
+        let words = events.iter().filter_map(|event| event.words.clone());
+        words.filter(|words| words.is_final).collect()
+    }
+
+    /// Words the call ended before.
+    fn ended_before(text: &str) -> Words {
+        Words {
+            text: text.into(),
+            is_final: true,
+            not_sent: Some(NotSent::CallEnded),
+            ..Words::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sentence_the_call_ends_in_comes_back_before_its_end() {
+        let writing = Duration::from_secs(1);
+        let call = Running::new(Fake {
+            open: Some((writing, "And the last one?")),
+            ..Fake::default()
+        });
+        call.says("Why five tries?").await;
+        let asked = Instant::now();
+        // The agent does not go on meanwhile, and who sends sound is not kept
+        // waiting for an answer.
+        let (answer, answered) = oneshot::channel();
+        let playing = None;
+        let _ = call.notes.send(Note::End(EndReason::Stopped));
+        let _ = call.notes.send(Note::Cut { playing, answer });
+        assert!(answered.await.is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(call.world.all().last().unwrap(), "stop None");
+        assert!(call.over.borrow().is_none());
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!(asked.elapsed(), writing);
+        let last = finals(&world).pop();
+        assert_eq!(last, Some(ended_before("And the last one?")));
+        assert_eq!(world.all().len(), 2, "it was sent: {:?}", world.all());
+        let events = world.events.lock().unwrap();
+        let ended: Vec<_> = events.iter().map(|e| e.state == CallState::Ended).collect();
+        assert!(ended.iter().position(|ended| *ended) == Some(ended.len() - 1));
+        assert_eq!(events.last().unwrap().turns.as_ref(), Some(&summary.turns));
+        let last = summary.turns.last().unwrap();
+        assert_eq!(last.text, "And the last one?");
+        assert_eq!(last.not_sent, Some(NotSent::CallEnded));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_does_not_wait_long_for_its_last_words() {
+        let call = Running::new(Fake {
+            open: Some((Duration::from_secs(20), "And the last one?")),
+            ..Fake::default()
+        });
+        call.settle().await;
+        let asked = Instant::now();
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert_eq!(asked.elapsed(), LAST_WORDS_WAIT);
+        assert_eq!((finals(&world), summary.turns), (vec![], vec![]));
+
+        // Nor at all when nothing was being said.
+        let call = Running::new(Fake::default());
+        call.settle().await;
+        let asked = Instant::now();
+        call.end(EndReason::Stopped).await;
+        assert_eq!(asked.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn words_that_had_not_left_when_the_call_ended_are_taken_back() {
+        let call = Running::new(Fake::default());
+        call.says("Why five tries?").await;
+        call.writes("t_1", "The wait doubles. So", false).await;
+        // They wait for the turn they cut to stop.
+        call.world
+            .writes(TranscriptKind::Final, "No, run it.", None);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let (world, summary) = call.end(EndReason::Stopped).await;
+        assert!(!world.all().iter().any(|did| did.contains("run it")));
+        let entry = "e_idem_c_1-2".to_string();
+        let words = finals(&world);
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[1].entry_id.as_ref(), Some(&entry));
+        let back = Words {
+            takes_back: Some(entry),
+            ..ended_before("No, run it.")
+        };
+        assert_eq!(words[2], back);
+        let sent = summary.turns.iter().filter(|turn| turn.entry_id.is_some());
+        assert_eq!(sent.count(), 1);
+        assert_eq!(summary.turns.last().unwrap().not_sent, back.not_sent);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1645,20 +1908,11 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
         look(Vec::new());
         call.settle().await;
-        let words = |text: &str, began| TranscriptEvent {
-            session_id: "d_1".into(),
-            seq: 1,
-            kind: TranscriptKind::Final,
-            text: text.into(),
-            segment: 0,
-            timestamp_ms: 0,
-            reason: None,
-            began,
-        };
-        let _ = call.words.send(words("Yes, go ahead.", began));
+        let written = |text, began| call.world.writes(TranscriptKind::Final, text, began);
+        written("Yes, go ahead.", began);
         call.settle().await;
         let began = Some(Instant::now().into_std());
-        let _ = call.words.send(words("Thank you.", began));
+        written("Thank you.", began);
         call.settle().await;
         let (world, _) = call.end(EndReason::Stopped).await;
         assert_eq!(world.all()[0], "send c_1-1 Thank you. None");
@@ -1767,9 +2021,8 @@ mod tests {
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
             language: None,
-            ear: Mutex::new(ear),
+            ear: Mutex::new(ear.map(|session| Ear { session, words })),
             line: Line::default(),
-            words,
             notes,
             observers: Vec::new(),
             over,
@@ -1851,6 +2104,40 @@ mod tests {
             held.upgrade().is_none(),
             "the call is remembered without it"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ended_call_writes_the_sentence_it_was_hearing() {
+        use crate::session::tests::{portuguese, spoken};
+        // Silence is not written: this model hears words in everything.
+        for (audio, words) in [
+            (spoken(1.0, 0.0), &["Bom dia."][..]),
+            (vec![0.0; 16_000], &[][..]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (sessions, _) = portuguese(dir.path(), "model.bin");
+            let (words_tx, mut heard) = mpsc::unbounded_channel();
+            let ear = sessions
+                .open(Output::Reader(words_tx.clone()), Some("pt-BR".into()))
+                .await
+                .unwrap();
+            sessions.feed(&ear, 1, audio).await.unwrap();
+            let kept = kept("c_1", None);
+            *kept.call.ear.lock().await = Some(Ear {
+                session: ear,
+                words: words_tx,
+            });
+            kept.call.hear_out(&sessions).await;
+            let mut finals = Vec::new();
+            // It ends: nothing that writes is left.
+            while let Some(event) = heard.recv().await {
+                if matches!(event.kind, TranscriptKind::Final) {
+                    finals.push(event.text);
+                }
+            }
+            assert_eq!(finals, words);
+        }
     }
 
     #[tokio::test(start_paused = true)]

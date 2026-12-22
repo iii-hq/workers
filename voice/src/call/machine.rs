@@ -182,6 +182,10 @@ pub struct Machine {
     turns: Vec<CallTurn>,
     last_push: f64,
     last_activity: f64,
+    /// It ends, for this reason, and its last words may still be written.
+    ending: Option<EndReason>,
+    /// The speaker is to be emptied with the next event of the end.
+    empties: bool,
     ended: Option<EndReason>,
 }
 
@@ -224,6 +228,8 @@ impl Machine {
             turns: Vec::new(),
             last_push: 0.0,
             last_activity: 0.0,
+            ending: None,
+            empties: false,
             ended: None,
         }
     }
@@ -255,6 +261,9 @@ impl Machine {
     pub fn state(&self) -> CallState {
         if self.ended.is_some() {
             CallState::Ended
+        } else if self.ending.is_some() {
+            // Only its last words and its end are told now.
+            self.state
         } else if !self.waiting.is_empty() {
             CallState::NeedsApproval
         } else if self.hearing.is_some() {
@@ -272,6 +281,11 @@ impl Machine {
 
     pub fn ended(&self) -> Option<EndReason> {
         self.ended
+    }
+
+    /// Whether it ends: nothing is sent or said any more.
+    pub fn ending(&self) -> bool {
+        self.ending.is_some()
     }
 
     pub fn call_id(&self) -> &str {
@@ -320,7 +334,7 @@ impl Machine {
 
     /// The words in progress.
     pub fn words(&mut self, text: String) {
-        if self.ended.is_some() || text.trim().is_empty() {
+        if self.ending() || text.trim().is_empty() {
             return;
         }
         self.last_audible = self.now;
@@ -337,7 +351,7 @@ impl Machine {
 
     /// Whether it says so now: it was not known yet.
     fn starts_talking(&mut self, text: String) -> bool {
-        if self.hearing.is_some() || self.ended.is_some() {
+        if self.hearing.is_some() || self.ending() {
             return false;
         }
         self.hearing = Some(self.now);
@@ -357,14 +371,17 @@ impl Machine {
     }
 
     /// A sentence of the person that `began` so many seconds into the call,
-    /// written. Empty: it was a noise.
+    /// written. Empty: it was a noise. One that is written while the call ends
+    /// is shown, and goes nowhere.
     pub fn said(&mut self, text: &str, began: Option<f64>) {
         let text = text.trim();
         if self.ended.is_some() {
             return;
         }
         if text.is_empty() {
-            self.noise();
+            if !self.ending() {
+                self.noise();
+            }
             return;
         }
         let hearing = self.hearing.take();
@@ -382,21 +399,30 @@ impl Machine {
         // written later than it is said, and the tap may come in between.
         let waits = !self.waiting.is_empty();
         let late = !waits && self.waited.is_some_and(|waited| from <= waited);
+        let not_sent = match (waits || late, self.ending()) {
+            (true, _) => Some(NotSent::WaitedForTap),
+            (false, true) => Some(NotSent::CallEnded),
+            (false, false) => None,
+        };
         // By then the agent answers the tap, and these words change nothing.
-        let resume = late && self.goes_on();
-        let discard = !late && self.outstanding();
-        let cuts = !late && (self.reply_outstanding() || self.mid_reply());
-        if discard || cuts {
+        let resume = late && !self.ending() && self.goes_on();
+        let discard = match self.ending() {
+            true => std::mem::take(&mut self.empties),
+            false => !late && self.outstanding(),
+        };
+        let cuts = !late && !self.ending() && (self.reply_outstanding() || self.mid_reply());
+        if !self.ending() && (discard || cuts) {
             self.cut_speech();
         }
         self.paused = None;
-        let entry_id = (!waits && !late).then(|| self.send(text, cuts));
+        let entry_id = not_sent.is_none().then(|| self.send(text, cuts));
         self.turns.push(CallTurn {
             who: Who::You,
             at_secs: from,
             duration_secs: secs,
             text: text.to_string(),
             entry_id: entry_id.clone(),
+            not_sent,
             function_call_id: None,
             cut: false,
         });
@@ -404,7 +430,7 @@ impl Machine {
             words: Some(Words {
                 text: text.to_string(),
                 is_final: true,
-                not_sent: entry_id.is_none().then_some(NotSent::WaitedForTap),
+                not_sent,
                 entry_id,
                 takes_back: None,
             }),
@@ -447,7 +473,7 @@ impl Machine {
 
     /// A sentence of the person that could not be written.
     pub fn unheard(&mut self, error: String) {
-        if self.ended.is_some() {
+        if self.ending() {
             return;
         }
         self.error(error);
@@ -489,7 +515,7 @@ impl Machine {
 
     /// "Cut in": the speech and the turn stop. Answers how far it was heard.
     pub fn cut(&mut self, playing: Option<Playing>) -> Option<String> {
-        if self.ended.is_some() {
+        if self.ending() {
             return None;
         }
         if let Some(playing) = playing {
@@ -551,7 +577,7 @@ impl Machine {
 
     pub fn send_failed(&mut self, number: u64, error: String) {
         self.answered = number;
-        self.unsent(number);
+        self.unsent(number, None);
         self.error(format!("Your words did not reach the agent: {error}"));
     }
 
@@ -570,10 +596,10 @@ impl Machine {
         let Some(number) = (1..=self.sent).find(|n| entry_id(&self.call_id, *n) == entry) else {
             return;
         };
-        let Some(text) = self.unsent(number) else {
+        let Some(text) = self.unsent(number, Some(NotSent::WaitedForTap)) else {
             return;
         };
-        if self.ended.is_some() || number <= self.stopped {
+        if self.ending() || number <= self.stopped {
             return;
         }
         if let Some(heard) = self.cuts.remove(&number) {
@@ -591,14 +617,36 @@ impl Machine {
         });
     }
 
+    /// The call ended before any send after `last` left: they never will.
+    pub fn sent_until(&mut self, last: u64) {
+        for number in last + 1..=self.sent {
+            let Some(text) = self.unsent(number, Some(NotSent::CallEnded)) else {
+                continue;
+            };
+            let discard = std::mem::take(&mut self.empties);
+            self.push(CallEvent {
+                words: Some(Words {
+                    text,
+                    is_final: true,
+                    not_sent: Some(NotSent::CallEnded),
+                    takes_back: Some(entry_id(&self.call_id, number)),
+                    ..Words::default()
+                }),
+                discard,
+                ..CallEvent::default()
+            });
+        }
+    }
+
     /// Send `number` is no message after all. Answers its words, once.
-    fn unsent(&mut self, number: u64) -> Option<String> {
+    fn unsent(&mut self, number: u64, why: Option<NotSent>) -> Option<String> {
         let entry = entry_id(&self.call_id, number);
         let turn = self
             .turns
             .iter_mut()
             .find(|turn| turn.entry_id.as_ref() == Some(&entry))?;
         turn.entry_id = None;
+        turn.not_sent = why;
         Some(turn.text.clone())
     }
 
@@ -625,7 +673,7 @@ impl Machine {
 
     pub fn turn_ended(&mut self, turn_id: &str, error: Option<String>) {
         let first = self.ended_turns.insert(turn_id.to_string());
-        if !first || self.muted.contains(turn_id) || self.ended.is_some() {
+        if !first || self.muted.contains(turn_id) || self.ending() {
             return;
         }
         if self.turn.as_deref() == Some(turn_id) {
@@ -662,7 +710,7 @@ impl Machine {
             || self.readers.contains_key(&message.entry_id)
             || (message.turn_id.is_some() && message.turn_id == self.turn);
         let cut = self.stopping() && message.turn_id != self.turn;
-        if muted || cut || !ours || self.ended.is_some() {
+        if muted || cut || !ours || self.ending() {
             return;
         }
         if message.turn_id == self.turn {
@@ -698,6 +746,7 @@ impl Machine {
                 duration_secs: 0.0,
                 text: function_id.clone(),
                 entry_id: None,
+                not_sent: None,
                 function_call_id: Some(call_id.clone()),
                 cut: false,
             });
@@ -743,7 +792,7 @@ impl Machine {
 
     /// Everything that waits for the person.
     pub fn waiting(&mut self, items: Vec<Approval>) {
-        if self.waiting == items || self.ended.is_some() {
+        if self.waiting == items || self.ending() {
             return;
         }
         let begins = self.waiting.is_empty();
@@ -946,12 +995,14 @@ impl Machine {
 
     // -- the end ---------------------------------------------------------
 
+    /// It ends: nothing is sent or said any more. What the person was saying
+    /// may still be written, until [`Self::close`].
     pub fn end(&mut self, reason: EndReason) {
-        if self.ended.is_some() {
+        if self.ending() {
             return;
         }
-        let discard = self.outstanding();
-        if discard {
+        self.empties = self.outstanding();
+        if self.empties {
             self.cut_speech();
         }
         for tool in std::mem::take(&mut self.tools) {
@@ -959,7 +1010,16 @@ impl Machine {
             turn.duration_secs = self.now - turn.at_secs;
         }
         self.effects.clear();
+        self.ending = Some(reason);
+    }
+
+    /// Say that it ended. Nothing follows.
+    pub fn close(&mut self) {
+        let Some(reason) = self.ending.filter(|_| self.ended.is_none()) else {
+            return;
+        };
         self.ended = Some(reason);
+        let discard = std::mem::take(&mut self.empties);
         self.push(CallEvent {
             discard,
             reason: Some(reason),
@@ -994,6 +1054,7 @@ impl Machine {
                     duration_secs: secs,
                     text: heard.to_string(),
                     entry_id: (!sentence.own).then(|| sentence.entry_id.clone()),
+                    not_sent: None,
                     function_call_id: None,
                     cut,
                 });
@@ -1013,7 +1074,7 @@ impl Machine {
     /// What follows from everything told since the last time: the events to
     /// send, in order, and what to do.
     pub fn settle(&mut self) -> (Vec<CallEvent>, Vec<Effect>) {
-        if self.ended.is_none() {
+        if !self.ending() {
             self.pass_time();
         }
         let state = self.state();
@@ -1139,7 +1200,12 @@ mod tests {
 
         fn quiet_step(&mut self, at: f64, what: impl FnOnce(&mut Machine)) -> Step {
             what(self.machine.at(at));
-            let step = self.machine.settle();
+            let mut step = self.machine.settle();
+            if self.machine.ending() {
+                // Nothing was being said.
+                self.machine.close();
+                step.0.extend(self.machine.settle().0);
+            }
             for event in &step.0 {
                 self.last_seq += 1;
                 assert_eq!(event.seq, self.last_seq, "no gap and no repeat");
@@ -1790,6 +1856,58 @@ mod tests {
         assert_eq!(call.machine.ended(), None);
         call.quiet_step(5.0 + NO_AUDIO_SECS, |_| {});
         assert_eq!(call.machine.ended(), Some(EndReason::AppGone));
+    }
+
+    #[test]
+    fn words_written_while_the_call_ends_are_shown_and_go_nowhere() {
+        // While the agent speaks, and the person has just begun to.
+        let mut call = speaking();
+        call.step(6.0, |m| m.audio(true, None));
+        let machine = &mut call.machine;
+        let state = machine.at(7.0).state();
+        machine.end(EndReason::Stopped);
+        assert_eq!((machine.ending(), machine.ended()), (true, None));
+        // Whatever else is told from here on says nothing.
+        machine.words("And the la".into());
+        machine.audio(true, None);
+        machine.said("  ", None);
+        assert_eq!(machine.settle(), (vec![], vec![]));
+        machine.said("And the last one?", Some(6.0));
+        let (events, effects) = machine.settle();
+        assert_eq!((events.len(), effects), (1, vec![]));
+        assert_eq!(events[0].state, state, "it has not ended yet");
+        assert!(events[0].discard, "what was being said is over");
+        let words = events[0].words.as_ref().unwrap();
+        assert_eq!(words.text, "And the last one?");
+        assert!(words.is_final && words.entry_id.is_none());
+        assert_eq!(words.not_sent, Some(NotSent::CallEnded));
+        machine.close();
+        let (events, _) = machine.settle();
+        assert_eq!((events.len(), events[0].state), (1, CallState::Ended));
+        assert!(!events[0].discard, "once is enough");
+        let turns = events[0].turns.as_ref().unwrap();
+        let last = turns.last().unwrap();
+        assert_eq!((last.who, last.at_secs), (Who::You, 6.0));
+        assert_eq!(last.text, "And the last one?");
+        assert_eq!(
+            (last.entry_id.as_ref(), last.not_sent),
+            (None, words.not_sent)
+        );
+        assert!(turns.iter().filter(|turn| turn.not_sent.is_some()).count() == 1);
+        // It ended when it was asked to, not when the words were written.
+        assert_eq!(events[0].duration_secs, Some(7.0));
+    }
+
+    #[test]
+    fn last_words_said_while_something_waits_say_that() {
+        let (mut call, _) = waiting_for_a_tap();
+        let machine = &mut call.machine;
+        machine.end(EndReason::Stopped);
+        machine.said("Yes, go ahead.", None);
+        let (events, _) = machine.settle();
+        let words = events[0].words.as_ref().unwrap();
+        assert_eq!(words.not_sent, Some(NotSent::WaitedForTap));
+        assert_eq!(machine.turns().last().unwrap().not_sent, words.not_sent);
     }
 
     #[test]

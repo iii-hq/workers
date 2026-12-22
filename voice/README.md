@@ -536,8 +536,16 @@ iii call voice::call::stop call_id=c_… call_token=…
   Every end stops the turn that runs, so it spends no more tokens, except one
   that waits for the person: it spends nothing and stays answerable in the side
   chat.
+- **A call that ends in the middle of a sentence** writes it, for 3 seconds at
+  most, and does not send it. It comes just before `ended`, as `words` with
+  `final: true`, no `entry_id` and `not_sent: "call-ended"`, for the person to
+  send by hand; so do whole sentences that were still being written, or whose
+  turn to be sent had not come (`takes_back` names the message such a one had
+  been given). That goes for every end but `failed`. The agent stops at once,
+  and `duration_secs` counts until the end was asked for.
 - `stop` returns the call's `turns`, who said or did what, when and for how
-  long, each with its message in the side chat, and answers the same for ten
+  long, each with its message in the side chat or why it has none (`not_sent`,
+  as in `words`), and answers the same for ten
   minutes after the end. `harness::side-chat::summarize { session_id,
   items: true }` then says what came of it.
 

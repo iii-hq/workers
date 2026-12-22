@@ -91,6 +91,9 @@ pub enum NotSent {
     /// They were said while something waited for a tap, also when the tap came
     /// before they were written.
     WaitedForTap,
+    /// The call ended before they were written, or before their turn to be
+    /// sent came.
+    CallEnded,
 }
 
 /// A sentence of the agent, for the end of the speaker's queue.
@@ -164,6 +167,9 @@ pub struct CallTurn {
     /// for the call's own sentence, that something needs a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_id: Option<String>,
+    /// Why the agent did not get these words of the person, as in `words`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sent: Option<NotSent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_call_id: Option<String>,
     /// The agent was cut off here: `text` ends where the person stopped

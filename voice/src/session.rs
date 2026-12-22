@@ -462,6 +462,11 @@ impl Session {
         nobody_wrote(self.speaking(), missed.map(|missed| &**missed))
     }
 
+    /// Something was said that is not written yet.
+    pub fn owes_words(&self) -> bool {
+        self.unwritten() || self.passes.iter().any(|pass| !pass.is_finished())
+    }
+
     /// Without live words, keep the utterance in progress and its onset, not
     /// the silence before it. Before anything was heard it all stays: the
     /// microphone may be fainter than the volume that opens an utterance.
@@ -1115,7 +1120,7 @@ pub(crate) mod tests {
     }
 
     /// Syllables at speaking level with short gaps, then `silence` seconds.
-    fn spoken(secs: f32, silence: f32) -> Vec<f32> {
+    pub(crate) fn spoken(secs: f32, silence: f32) -> Vec<f32> {
         let rate = TARGET_SAMPLE_RATE as f32;
         (0..((secs + silence) * rate) as usize)
             .map(|i| {
