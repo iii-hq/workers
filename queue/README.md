@@ -155,12 +155,14 @@ tell. New ids are kebab-case.
 | `queue::overview` | `{ "time_zone"? }` | every queue at once: `{ adapter, can, clock, queues }` (below) |
 | `queue::topics` | `{}` | as `engine::queue::list_topics` |
 | `queue::stats` | `{ "topic" \| "queue" }` | as `engine::queue::topic_stats` |
-| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries? }]` |
-| `queue::waiting` | `{ "topic" \| "queue", "limit"?, "payloads"? }` (50, at most 200) | `{ queue, running, waiting, retrying, messages: [{ id, sent_at, tries, next_at, payload? }] }`; the payloads only when asked for |
+| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"?, "message_ids"?, "max_bytes"?, "payloads"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries? }]`, oldest first (below) |
+| `queue::waiting` | `{ "topic" \| "queue", "limit"?, "message_ids"?, "payloads"? }` (50, at most 200) | `{ queue, running, waiting, retrying, messages: [{ id, sent_at, tries, next_at, payload? }] }`; the payloads only with `payloads: true`. With `message_ids` (at most 300) `running` and `messages` have only those, wherever they are in the line |
 | `queue::redrive` | `{ "topic" \| "queue" }` | `{ queue, redriven }` |
-| `queue::redrive-message` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }` |
-| `queue::replace` | `{ "topic" \| "queue", "message_id", "data" }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with this data instead of its own, in one step: the same id, its tries counted again, no old copy left |
-| `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good |
+| `queue::redrive-message` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`: 1, or 0 when it was not there |
+| `queue::redrive-messages` | `{ "topic" \| "queue", "message_ids" }` (1 to 300) | `{ queue, redriven, gone }`: the ids that went back, in the order they went, and the ones that were not there |
+| `queue::replace` | `{ "topic" \| "queue", "message_id", "changes": [{ "path", "value" }] }` | `{ queue, message_id, replaced }`: puts one that gave up back in line with these values in its data, in one step: the same id, its tries counted again, no old copy left. `path` is the fields and positions that lead to the value (`["to"]`, `["items", 0, "sku"]`); what no change names stays as it is stored |
+| `queue::discard` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`; for good, 0 when it was not there |
+| `queue::discard-messages` | `{ "topic" \| "queue", "message_ids" }` (1 to 300) | `{ queue, discarded, gone }`; for good |
 | `queue::publish` | `{ "topic", "data" }` | `null` |
 | `queue::enqueue` | `{ "queue", "function_id", "data", "messageReceiptId" }` | `{ messageReceiptId }` |
 
@@ -173,9 +175,23 @@ queue's rules), `internal` (only the engine itself listens to that topic) and
 count each 10 s, `until` the last. The counts are in memory: 31 a queue, for
 500 queues at most, a queue that is gone dropped with them, and a restart
 begins them again. `can` says what the adapter can do (`dead`, `totals`,
-`waiting`, `replace`); a value it cannot tell is missing, never zero. `clock`
-is the time zone asked for, with its offsets, for a reader that has no time
-zone data.
+`waiting`, `replace`); a value it cannot tell is missing, never zero, and a
+transport that doesn't answer is an error. `clock` is the time zone asked for,
+with its offsets, and the worker's time: compare the times of a message with
+that one.
+
+A topic nobody listens to now, and a named queue that is not set up, are there
+too while the store holds something of them, with `no_listener`. What was for
+a listener that is gone, while others still listen, is in `left_behind`
+(`depth` and `dlq_depth`, counted in the queue's own too). What goes back there
+waits until a listener is back. The functions with a `queue::` name that take
+a message by its id reach these; the older ids keep to who listens now.
+
+**`queue::dead`.** `message_ids` (at most 300) asks for these ones only, and
+`offset` and `limit` don't count then. `max_bytes` ends the answer before it
+is larger, after one message at least, and the next page begins at `offset`
+plus as many as came. `payloads: false` leaves out what each one holds; of a
+named queue's message `function_id` is there instead.
 
 **Why each try failed.** The builtin adapter keeps, with a message, `sent_at`
 and one entry a try, `{ at, took_ms, error }`: the last 20, each error cut at
@@ -184,13 +200,29 @@ and one entry a try, `{ at, took_ms, error }`: the last 20, each error cut at
 holds: it is only answered where the message itself is, never logged and never
 in an event.
 
+**What the engine's traces keep.** Every call to a function leaves its input
+and its answer in the engine's traces, as with any worker: at most 64 KB of
+each, for 30 days unless the engine is set otherwise. That is so for the
+function a message is delivered to, for `queue::publish`, and for
+`queue::dead` and `queue::waiting` when they answer with payloads. What asks
+again and again should ask with `payloads: false`, and for the payloads once,
+by id: the native app does. `III_DISABLE_TRACE_PAYLOADS=1` in this worker's
+environment keeps both out of the traces for all of its functions.
+
 | | builtin | redis | rabbitmq |
 |---|---|---|---|
-| What gave up, putting back, discarding | yes | no | named queues; a topic's subscribers not (see Known Gaps) |
+| What gave up, putting back, discarding | yes | no | named queues only; a topic's subscribers not (see Known Gaps) |
+| How many wait | yes | no | named queues only |
+| How many run now | yes | no | no |
 | Why each try failed | yes | no | no (only when it was sent) |
 | `queue::waiting`, `queue::replace` | yes | no | no |
-| Totals since the store began | yes | no | no |
+| Totals since the store began, and the last five minutes | yes | no | no |
 
+RabbitMQ gives a queue's messages from its head only. To read or take one by
+its id the worker takes the ones before it, holds them, and hands them back
+together, in their places. Meanwhile they are in no count but this worker's:
+within one worker such passes take turns, and two workers on one broker can
+each miss what the other holds at that moment.
 
 ### Namespace connections
 
@@ -200,7 +232,7 @@ functions remain available from `default`.
 
 | Worker name | Namespace | Registered functions |
 |---|---|---|
-| `queue` | project namespace | everything under `queue::`, publish, redrive, redrive-message, and discard functions |
+| `queue` | project namespace | everything under `queue::`, and the `iii::` publish, redrive, and discard functions |
 | `queue-engine` | `default` | `engine::queue::enqueue`, list, stats, and DLQ query functions |
 
 Both names therefore appear in `engine::workers::list`. They belong to one
@@ -328,8 +360,9 @@ Rolling back: an older binary reads only the snapshot, so it does not see what
 is still in the journal. Stop publishing and wait one `save_interval_ms` before
 stopping the worker, or restart once on this version, which folds the journal
 into the snapshot when it opens. This matters once more with
-`queue::replace`: its journal line is new, and a binary that doesn't know it
-stops at it instead of losing it.
+`queue::replace`, `queue::redrive-messages` and `queue::discard-messages`:
+their journal lines are new, and a binary that doesn't know them stops there
+instead of losing them.
 
 #### `redis`
 
@@ -451,7 +484,10 @@ it needs a newer one.
   live, every queue, and what happened since you last looked.
 
 With an adapter that cannot tell something, the app leaves it out and says
-so. It reads while it is on screen: there is no event to follow.
+so. It reads while it is on screen: there is no event to follow. Of one queue
+it reads the first 300 that gave up, or about 3 MB of them, and says when
+there are more; putting all of them back takes these others too. What they
+hold is read only where it shows, and only the new ones after that.
 
 For hot reload, run `pnpm --dir queue/native-ui watch` and start the worker
 with `III_QUEUE_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir queue/native-ui
@@ -507,9 +543,8 @@ enqueue actions through the registered `engine::queue::enqueue` provider.
   The builtin adapter also counts the bare name itself, so a function queue
   with the topic's name stays visible next to its subscriptions.
   On the rabbitmq transport this makes DLQ browse/redrive against a
-  subscriber topic 404 (retries write to the per-subscriber DLQ), and the
-  AMQP channel closure stops every consumer on the worker. Upstream engine
-  fix tracked as MOT-3904; this worker follows once the engine lands it.
+  subscriber topic find no queue (retries write to the per-subscriber DLQ).
+  Upstream engine fix tracked as MOT-3904; this worker follows once the engine lands it.
 - **`dlq_topics` filters to `dlq_count > 0`.** The engine's equivalent also
   iterates every known topic but returns all of them regardless of DLQ
   depth; this worker only returns topics that currently have dead-lettered

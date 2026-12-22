@@ -20,7 +20,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::adapter::{Abilities, QueueAdapter, SwappableAdapter};
 use crate::runtime::FunctionQueueRuntime;
-use crate::store::TopicStats;
+use crate::store::{Look, TopicStats};
 use crate::subscribers::Subscribers;
 use crate::tries::now_ms;
 use crate::zone::Clock;
@@ -179,7 +179,14 @@ fn reading(stats: &TopicStats, running: u64) -> Reading {
 }
 
 async fn running(adapter: &dyn QueueAdapter, topic: &str) -> Option<u64> {
-    Some(adapter.waiting(topic, 0).await.ok()??.running.len() as u64)
+    Some(
+        adapter
+            .waiting(topic, Look::First(0))
+            .await
+            .ok()??
+            .running
+            .len() as u64,
+    )
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]

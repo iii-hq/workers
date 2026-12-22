@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use crate::adapter::{
     Abilities, FixData, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
 };
-use crate::store::{InMemoryStore, TopicStats, Waiting};
+use crate::store::{InMemoryStore, Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 use crate::tries::Try;
@@ -126,8 +126,8 @@ impl QueueAdapter for MemoryAdapter {
         self.inner.left_behind().await
     }
 
-    async fn waiting(&self, topic: &str, limit: usize) -> anyhow::Result<Option<Waiting>> {
-        self.inner.waiting(topic, limit).await
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+        self.inner.waiting(topic, look).await
     }
 
     async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {

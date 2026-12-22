@@ -63,6 +63,15 @@ pub struct Job {
     pub tries: Vec<Try>,
 }
 
+/// Which of the jobs that wait a reading brings.
+#[derive(Debug, Clone, Copy)]
+pub enum Look<'a> {
+    /// So many, the first to go first.
+    First(usize),
+    /// The ones with these ids, wherever they are in the line.
+    Ids(&'a [String]),
+}
+
 /// What waits in a queue, and how many of its jobs run now.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Waiting {
@@ -190,9 +199,9 @@ pub trait QueueStore: Send + Sync + 'static {
     ) -> anyhow::Result<bool> {
         anyhow::bail!("this queue store cannot replace a dead letter")
     }
-    /// What waits in `topic`, with at most `limit` of its jobs. `None` when
-    /// the store cannot tell.
-    async fn waiting(&self, _topic: &str, _limit: usize) -> Option<Waiting> {
+    /// What waits in `topic`, with the jobs `look` asks for. `None` when the
+    /// store cannot tell.
+    async fn waiting(&self, _topic: &str, _look: Look<'_>) -> Option<Waiting> {
         None
     }
 }
@@ -459,8 +468,8 @@ impl QueueStore for InMemoryStore {
         replace_dlq_message(&self.shared, topic, job_id, fixed).await
     }
 
-    async fn waiting(&self, topic: &str, limit: usize) -> Option<Waiting> {
-        Some(waiting(&self.shared, topic, limit).await)
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
+        Some(waiting(&self.shared, topic, look).await)
     }
 }
 
@@ -561,8 +570,8 @@ impl QueueStore for FileStore {
         replace_dlq_message(&self.shared, topic, job_id, fixed).await
     }
 
-    async fn waiting(&self, topic: &str, limit: usize) -> Option<Waiting> {
-        Some(waiting(&self.shared, topic, limit).await)
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
+        Some(waiting(&self.shared, topic, look).await)
     }
 }
 
@@ -893,7 +902,11 @@ async fn replace_dlq_message(
     Ok(true)
 }
 
-async fn waiting(shared: &SharedStore, topic: &str, limit: usize) -> Waiting {
+async fn waiting(shared: &SharedStore, topic: &str, look: Look<'_>) -> Waiting {
+    let (limit, ids) = match look {
+        Look::First(limit) => (limit, None),
+        Look::Ids(ids) => (usize::MAX, Some(ids.iter().collect::<HashSet<_>>())),
+    };
     let now = now_ms();
     let data = shared.inner.lock().await;
     let queue = data.queues.get(topic);
@@ -924,6 +937,7 @@ async fn waiting(shared: &SharedStore, topic: &str, limit: usize) -> Waiting {
         jobs: later
             .into_iter()
             .chain(ready)
+            .filter(|job| ids.as_ref().is_none_or(|ids| ids.contains(&job.id)))
             .take(limit)
             .cloned()
             .collect(),
@@ -2213,7 +2227,7 @@ mod tests {
                 let runs = store.dequeue("demo").await.unwrap().unwrap().id;
                 store.enqueue("demo", json!("in line")).await.unwrap();
 
-                let all = store.waiting("demo", 10).await.unwrap();
+                let all = store.waiting("demo", Look::First(10)).await.unwrap();
                 assert_eq!((all.waiting, all.retrying), (3, 2));
                 assert_eq!(all.running, [runs]);
                 let payloads = |waiting: &Waiting| {
@@ -2225,9 +2239,16 @@ mod tests {
                 };
                 assert_eq!(payloads(&all), ["sooner", "later", "in line"]);
                 assert_eq!(all.jobs[0].tries.len(), 1);
-                let one = store.waiting("demo", 1).await.unwrap();
+                let one = store.waiting("demo", Look::First(1)).await.unwrap();
                 assert_eq!((one.waiting, payloads(&one)), (3, vec![json!("sooner")]));
-                let none = store.waiting("nothing", 10).await.unwrap();
+                // By its id, one is found however far back it is.
+                let last = [all.jobs[2].id.clone(), "nope".to_string()];
+                let found = store.waiting("demo", Look::Ids(&last)).await.unwrap();
+                assert_eq!(
+                    (found.waiting, payloads(&found)),
+                    (3, vec![json!("in line")])
+                );
+                let none = store.waiting("nothing", Look::First(10)).await.unwrap();
                 assert_eq!(none, Waiting::default());
                 store
             })

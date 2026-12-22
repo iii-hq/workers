@@ -85,7 +85,7 @@ use tokio::time::Instant;
 use crate::adapter::{
     FixData, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
 };
-use crate::store::{Job, QueueStore, TopicStats};
+use crate::store::{Job, Look, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber, topic_of};
 use crate::tries::{self, Delivery, Try};
@@ -223,7 +223,7 @@ fn has_envelope(payload: &Value) -> bool {
 
 /// Whether a payload nobody says is a named queue's is one's envelope, and
 /// nothing else that looks like it.
-fn is_envelope(payload: &Value) -> bool {
+pub(crate) fn is_envelope(payload: &Value) -> bool {
     has_envelope(payload)
         && payload.as_object().is_some_and(|fields| {
             fields.keys().all(|name| {
@@ -594,11 +594,11 @@ impl QueueAdapter for BuiltinAdapter {
     async fn waiting(
         &self,
         topic: &str,
-        limit: usize,
+        look: Look<'_>,
     ) -> anyhow::Result<Option<crate::store::Waiting>> {
         let mut all = crate::store::Waiting::default();
         for queue_name in self.store_queues(topic).await {
-            let Some(one) = self.store.waiting(&queue_name, limit).await else {
+            let Some(one) = self.store.waiting(&queue_name, look).await else {
                 return Ok(None);
             };
             all.running.extend(one.running);
@@ -612,7 +612,9 @@ impl QueueAdapter for BuiltinAdapter {
             let later = job.ready_at_ms > now;
             (!later, if later { job.ready_at_ms } else { 0 })
         });
-        all.jobs.truncate(limit);
+        if let Look::First(limit) = look {
+            all.jobs.truncate(limit);
+        }
         Ok(Some(all))
     }
 

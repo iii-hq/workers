@@ -2317,7 +2317,11 @@ mod tests {
         assert!(answer.replaced);
         assert!(dead().await.is_empty());
         // The function, its trace and its tries are the envelope's own.
-        let waiting = builtin.waiting("emails", 5).await.unwrap().unwrap();
+        let waiting = builtin
+            .waiting("emails", crate::store::Look::First(5))
+            .await
+            .unwrap()
+            .unwrap();
         let job = &waiting.jobs[0];
         assert_eq!(job.id, message.id);
         assert_eq!(job.payload["data"], json!({"to": "casa-lume.com.br"}));

@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::adapter::{FunctionQueueConfig, QueueAdapter, SwappableAdapter};
+use crate::adapters::builtin::is_envelope;
 use crate::runtime::{DefineQueueInput, EnqueueInput, FunctionQueueRuntime};
-use crate::store::{Job, Waiting};
+use crate::store::{Job, Look, Waiting};
 use crate::tries::Try;
 
 pub const PUBLISH_FN_ID: &str = "iii::durable::publish";
@@ -184,6 +185,14 @@ pub struct DeadInput {
     /// before the first message: fewer than `limit` doesn't mean they ended.
     #[serde(default)]
     pub max_bytes: Option<u64>,
+    /// `false` leaves out what each one holds: when they were sent and why
+    /// they gave up is all there is then.
+    #[serde(default = "yes")]
+    pub payloads: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn default_dlq_limit() -> u64 {
@@ -247,6 +256,52 @@ pub struct ReplaceResult {
     pub replaced: bool,
 }
 
+/// A message that gave up, as `queue::dead` answers it: a [`DlqMessage`]
+/// whose payload can be left out.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct DeadMessage {
+    pub id: String,
+    /// What it holds; absent when the call asked for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Value>,
+    /// The function a named queue's message calls, when its payload, which
+    /// says so, was left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
+    /// Why its last delivery failed, or that it did when that was not kept.
+    pub error: String,
+    /// When it gave up, or when it was sent for one without `tries`.
+    pub failed_at: u64,
+    pub retries: u32,
+    pub size_bytes: u64,
+    /// When it was sent, epoch ms. Absent when the transport doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
+    /// Its failed deliveries, oldest first, the last 20 of them. Absent when
+    /// they were not kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<Try>,
+}
+
+impl DeadMessage {
+    fn new(message: DlqMessage, payload: bool) -> Self {
+        let function_id = (!payload && is_envelope(&message.payload))
+            .then(|| message.payload["function_id"].as_str().map(str::to_owned))
+            .flatten();
+        Self {
+            id: message.id,
+            payload: payload.then_some(message.payload),
+            function_id,
+            error: message.error,
+            failed_at: message.failed_at,
+            retries: message.retries,
+            size_bytes: message.size_bytes,
+            sent_at: message.sent_at,
+            tries: message.tries,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct WaitingInput {
     #[serde(alias = "topic")]
@@ -257,6 +312,11 @@ pub struct WaitingInput {
     /// Also what each one holds.
     #[serde(default)]
     pub payloads: bool,
+    /// Only the ones with these ids (at most 300), wherever they are in the
+    /// line: `limit` doesn't count then, and `running` has only these too.
+    /// One that is in neither doesn't wait and doesn't run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_ids: Vec<String>,
 }
 
 /// The most messages one `queue::waiting` answers.
@@ -468,8 +528,7 @@ pub fn register_all(
         .description(
             "Put back one message that gave up with some of its data changed, in one step. \
              Writes: the values it had are gone, and it is tried again from the first try",
-        )
-        .observable(false),
+        ),
     );
 
     for (id, description) in [
@@ -547,9 +606,7 @@ pub fn register_all(
         .description(
             "The messages of a queue that gave up, whole, with why each try failed. Read-only, \
              and it can hold customers' data",
-        )
-        // The engine records what an observable function answers in its traces.
-        .observable(false),
+        ),
     );
 
     project_iii.register_function(
@@ -561,8 +618,7 @@ pub fn register_all(
         .description(
             "Which messages wait in a queue, when each is tried next, and how many run now. \
              Read-only; with `payloads` it can hold customers' data",
-        )
-        .observable(false),
+        ),
     );
 }
 
@@ -887,14 +943,19 @@ pub async fn waiting(
     if input.queue.is_empty() {
         return Err(Error::Handler("Queue name is required".to_string()));
     }
-    let limit = input.limit.min(MAX_WAITING) as usize;
+    let by_id = !input.message_ids.is_empty();
+    if input.message_ids.len() > MAX_MESSAGE_IDS {
+        return Err(Error::Handler(format!(
+            "message_ids takes at most {MAX_MESSAGE_IDS} ids"
+        )));
+    }
+    let look = match by_id {
+        true => Look::Ids(&input.message_ids),
+        false => Look::First(input.limit.min(MAX_WAITING) as usize),
+    };
     let mut waiting = Waiting::default();
     for place in places(&adapter, Scope::All, &input.queue).await? {
-        let Some(one) = adapter
-            .waiting(&place, limit)
-            .await
-            .map_err(handler_error)?
-        else {
+        let Some(one) = adapter.waiting(&place, look).await.map_err(handler_error)? else {
             let name = adapter.current_name().await;
             return Err(Error::Handler(format!(
                 "the {name} adapter cannot say which messages wait without taking them"
@@ -905,8 +966,13 @@ pub async fn waiting(
         waiting.retrying += one.retrying;
         waiting.jobs.extend(one.jobs);
     }
+    if by_id {
+        waiting.running.retain(|id| input.message_ids.contains(id));
+    }
     waiting.running.truncate(MAX_WAITING as usize);
-    waiting.jobs.truncate(limit);
+    if let Look::First(limit) = look {
+        waiting.jobs.truncate(limit);
+    }
     Ok(WaitingOutput {
         queue: input.queue,
         running: waiting.running,
@@ -977,7 +1043,7 @@ pub async fn dlq_messages(
 pub async fn dead(
     adapter: Arc<SwappableAdapter>,
     input: DeadInput,
-) -> Result<Vec<DlqMessage>, Error> {
+) -> Result<Vec<DeadMessage>, Error> {
     if input.topic.is_empty() {
         return Err(Error::Handler("topic is required".to_string()));
     }
@@ -1003,11 +1069,12 @@ pub async fn dead(
         false => (input.offset as usize, input.limit as usize),
     };
     let mut room = input.max_bytes.unwrap_or(u64::MAX);
-    let mut messages: Vec<DlqMessage> = Vec::new();
+    let mut messages: Vec<DeadMessage> = Vec::new();
     for value in values.into_iter().skip(skip).take(take) {
         let Some(message) = dlq_message(value) else {
             continue;
         };
+        let message = DeadMessage::new(message, input.payloads);
         if input.max_bytes.is_some() {
             let bytes = serde_json::to_vec(&message).map_or(0, |bytes| bytes.len() as u64);
             if bytes > room && !messages.is_empty() {
@@ -1724,6 +1791,58 @@ mod tests {
         let one = serde_json::to_vec(&of(1, 0).await[0]).unwrap().len() as u64;
         assert_eq!(of(2 * one + 1, 0).await.len(), 2);
         assert_eq!(of(u64::MAX, 0).await.len(), 3);
+    }
+
+    /// What a page asks again and again must not carry what the messages hold:
+    /// the engine keeps every answer in its traces.
+    #[tokio::test]
+    async fn a_reading_can_leave_out_what_the_messages_hold() {
+        let (_, adapter, ids) = orders().await;
+        let input = json!({"topic": "orders", "payloads": false});
+        let bare = dead(adapter.clone(), dead_input(input)).await.unwrap();
+        let whole = dead(adapter.clone(), dead_input(json!({"topic": "orders"})))
+            .await
+            .unwrap();
+        assert_eq!(bare.len(), 3);
+        for (bare, whole) in bare.iter().zip(&whole) {
+            let mut told = serde_json::to_value(whole).unwrap();
+            assert!(told.as_object_mut().unwrap().remove("payload").is_some());
+            assert_eq!(serde_json::to_value(bare).unwrap(), told);
+        }
+        // Of a named queue's message the function it calls is still said.
+        let of = |payload: Value| {
+            let message = json!({"id": "a", "payload": payload, "error": "", "failed_at": 1,
+                "retries": 1, "size_bytes": 2});
+            let message = serde_json::from_value(message).unwrap();
+            serde_json::to_value(DeadMessage::new(message, false)).unwrap()
+        };
+        let mut sent = json!({"function_id": "emails::send", "data": {}, "message_id": "a",
+            "max_retries": 3, "backoff_ms": 1000});
+        assert_eq!(of(sent.clone())["function_id"], json!("emails::send"));
+        sent["order"] = json!(1);
+        assert!(of(sent).get("function_id").is_none());
+
+        let input = MessagesInput {
+            queue: "orders".to_string(),
+            message_ids: ids.clone(),
+        };
+        redrive_messages(adapter.clone(), input).await.unwrap();
+        let line = |input: Value| {
+            let adapter = adapter.clone();
+            async move {
+                let input = serde_json::from_value(input).unwrap();
+                waiting(adapter, input).await.unwrap()
+            }
+        };
+        let all = line(json!({"queue": "orders", "limit": 2})).await;
+        assert_eq!((all.waiting, all.messages.len()), (3, 2));
+        assert!(all.messages.iter().all(|m| m.payload.is_none()));
+        let input =
+            json!({"queue": "orders", "limit": 1, "payloads": true, "message_ids": [ids[2]]});
+        let one = line(input).await;
+        assert_eq!((one.waiting, one.messages.len()), (3, 1));
+        assert_eq!(one.messages[0].id, ids[2]);
+        assert!(one.messages[0].payload.is_some());
     }
 
     /// Without its group a FIFO message would be dead-lettered without a try.

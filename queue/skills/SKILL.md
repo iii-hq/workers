@@ -65,15 +65,21 @@ because both serve the same queues.
   runs), and `can`, what the running adapter is able to tell and do. Read this
   first.
 - `queue::dead`: messages that gave up in one `topic` or `queue`, with the
-  error of each try, `sent_at` and `failed_at` (`offset`, `limit`).
-- `queue::waiting`: messages in line or between tries in one `queue`. Payloads
-  only with `payloads: true`.
+  error of each try, `sent_at` and `failed_at` (`offset`, `limit`, or
+  `message_ids`). Ask with `payloads: false` first: errors and times are often
+  enough, and what a call answers stays in the engine's traces.
+- `queue::waiting`: messages in line or between tries in one `queue`
+  (`message_ids` to look for some). Payloads only with `payloads: true`.
 - `queue::redrive-message`: put one message back by `message_id`. Use it before
   `queue::redrive`, which puts back every one of them: when one goes through,
   the rest are likely to.
-- `queue::replace`: put one message back with other `data`, in one step, when
-  what is inside is what fails. Only where `can.replace` is true.
-- `queue::discard`: delete one message for good.
+- `queue::redrive-messages`: put up to 300 back by `message_ids`. Its answer
+  says which went (`redriven`) and which were not there (`gone`).
+- `queue::replace`: put one message back with some values changed, in one step,
+  when what is inside is what fails: `changes: [{ "path": ["to"], "value": "…" }]`.
+  Only where `can.replace` is true.
+- `queue::discard`, `queue::discard-messages`: delete one, or up to 300, for
+  good.
 - `queue::topics`, `queue::stats`, `queue::define`: the names, one queue's
   numbers and rules, and changing those rules.
 - `queue::on-message`: one call per message for each subscriber of a topic.

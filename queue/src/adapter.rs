@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{RwLock, mpsc};
 
-use crate::store::{TopicStats, Waiting};
+use crate::store::{Look, TopicStats, Waiting};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::Subscriber;
 use crate::tries::Try;
@@ -334,9 +334,9 @@ pub trait QueueAdapter: Send + Sync + 'static {
         anyhow::bail!("this queue adapter cannot replace a dead-lettered message in one step")
     }
 
-    /// What waits on `topic`, with at most `limit` of its messages. `None`
-    /// when the transport cannot look without taking them.
-    async fn waiting(&self, _topic: &str, _limit: usize) -> anyhow::Result<Option<Waiting>> {
+    /// What waits on `topic`, with the messages `look` asks for. `None` when
+    /// the transport cannot look without taking them.
+    async fn waiting(&self, _topic: &str, _look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
         Ok(None)
     }
 
@@ -609,8 +609,8 @@ impl QueueAdapter for SwappableAdapter {
         self.current().await.left_behind().await
     }
 
-    async fn waiting(&self, topic: &str, limit: usize) -> anyhow::Result<Option<Waiting>> {
-        self.current().await.waiting(topic, limit).await
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+        self.current().await.waiting(topic, look).await
     }
 
     async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
