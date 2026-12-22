@@ -197,3 +197,18 @@ for (const [part, source] of Object.entries(DIAGRAMS)) {
     expect(left).toEqual([])
   })
 }
+
+test('a diagram with a colour Mermaid cannot read spoils no other one', async ({
+  page,
+}) => {
+  await open(page)
+  const bad = `%%{init: {"theme": "base", "themeVariables": {"primaryColor": "brand"}}}%%\nflowchart LR\n A --> B`
+  await show(
+    page,
+    [bad, 'flowchart LR\n C --> D']
+      .map((text) => `\`\`\`mermaid\n${text}\n\`\`\``)
+      .join('\n\n'),
+  )
+  await expect(page.getByText('Rendering diagram')).toHaveCount(0)
+  await expect(page.locator('[data-mermaid-diagram] img')).toHaveCount(1)
+})

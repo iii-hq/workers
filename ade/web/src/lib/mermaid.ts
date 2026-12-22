@@ -113,6 +113,9 @@ export function renderMermaid(source: string, theme: Theme): Promise<string> {
     // could have the page fetch an address of its choosing.
     const { mermaidFrame } = await import('@/lib/mermaid-frame')
     const { mermaid, document: page } = await mermaidFrame()
+    // A colour Mermaid can't read in one diagram's theme makes `initialize`
+    // throw for every diagram after it; its defaults clear that.
+    mermaid.mermaidAPI.globalReset()
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',

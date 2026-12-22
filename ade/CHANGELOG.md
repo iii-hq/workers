@@ -67,6 +67,8 @@
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
 - The ADE's pages tell the browser not to look up the hosts of their links before a click
   (`X-DNS-Prefetch-Control: off`).
+- One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
+  its source until a reload.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after
