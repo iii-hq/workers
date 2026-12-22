@@ -549,7 +549,7 @@ describe('examples/catalog6', () => {
     const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
     await root.mount('root')
     const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
-    expect(pages).toHaveLength(23)
+    expect(pages).toHaveLength(24)
     for (const page of pages) {
       for (const windowClass of ['compact', 'wide'] as const) {
         const h = await open(page, { env: { windowClass } })
@@ -635,6 +635,24 @@ describe('examples/catalog6', () => {
       const [, script, ...rest] = page.split(/<\/?script>/)
       expect(rest).toHaveLength(1)
       expect(() => new Function(script)).not.toThrow()
+      // What a browser fetches and draws ahead goes past a Content-Security-Policy.
+      const rules: { type: string; textContent: string }[] = []
+      const rule = /const ahead = [\s\S]*?\n {2}\}\n/.exec(script)?.[0]
+      const ahead = new Function('OUT', 'NAMES', 'TAG', 'document', `${rule}; return ahead`)(
+        outside.address,
+        names,
+        'script',
+        { createElement: () => ({}), head: { append: (it: (typeof rules)[0]) => rules.push(it) } },
+      )
+      for (const kind of ['prefetch', 'prerender']) {
+        expect(script).toContain(`ahead('${kind}')`)
+        ahead(kind)
+        expect(rules.at(-1)?.type).toBe('speculationrules')
+        const urls = [`${outside.address}${kind}`, `https://${kind}.${names}/`]
+        expect(JSON.parse(rules.at(-1)?.textContent ?? '')).toEqual({
+          [kind]: [{ source: 'list', urls, eagerness: 'immediate' }],
+        })
+      }
       expect(outside.came).toEqual([])
       await fetch(`${outside.address}a.js`)
       const { hostname, port } = new URL(outside.address)
@@ -658,6 +676,21 @@ describe('examples/catalog6', () => {
       expect(answer.readUInt16BE(26) ^ 0x2112).toBe(peer.address().port)
       expect(outside.came.at(-1)).toBe('stun')
       peer.close()
+    } finally {
+      await outside.close()
+    }
+  })
+
+  it('goes on after a first message that is cut short', async () => {
+    const outside = await serveOutside()
+    try {
+      const { hostname, port } = new URL(outside.address)
+      const socket = connect({ host: hostname, port: Number(port) })
+      const closed = new Promise<void>((done) => socket.on('close', () => done()))
+      socket.write(Buffer.from('16030100050100000103', 'hex'))
+      await closed
+      expect(outside.came).toEqual(['connection', 'hello'])
+      expect((await fetch(`${outside.address}fetch`)).status).toBe(200)
     } finally {
       await outside.close()
     }
