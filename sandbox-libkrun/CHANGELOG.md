@@ -283,8 +283,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
     back, refuses the start (S501). So does a read-write `-journal`, `-wal`
     or `-shm` file without its read-write database: SQLite on the host writes
     from it into the database.
-  - A write or a truncate that would leave a valid name of a super-journal in
-    a granted `-journal` fails (EIO): SQLite on the host would delete the file
+  - A write or a truncate that would leave the name of a super-journal in a
+    granted `-journal` fails (EIO): SQLite on the host would delete the file
     of that name. A writable folder has no such check (README, "A database in a
     writable folder").
 

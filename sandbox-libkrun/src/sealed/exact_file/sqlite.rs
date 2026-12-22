@@ -101,7 +101,8 @@ pub(crate) fn admit(files: &[(File, GrantMode)], hosts: &[String]) -> Result<Adm
                 ));
             }
             if let Some((database, journal)) = database_of(path) {
-                if journal && ends_with_super_journal(file, u64::MAX).map_err(failed)? {
+                let size = file.metadata().map_err(failed)?.len();
+                if journal && ends_with_super_journal(file, size).map_err(failed)? {
                     return Err(format!(
                         "exact file {path} is the journal of a transaction of more than one \
                          database that did not end: open the database with SQLite on the host, \
@@ -220,42 +221,50 @@ fn read_at_most(file: &File, out: &mut [u8], offset: u64) -> io::Result<usize> {
     Ok(n)
 }
 
-/// Whether a super-journal's record stands anywhere in `bytes`: a name, its
-/// length, its sum and the magic. SQLite reads the one at the end of a journal
-/// (`readSuperJournal`), and deletes the file of that name after it played the
-/// journal. It sums signed or unsigned bytes, as its version and the CPU say.
-fn names_super_journal(bytes: &[u8]) -> bool {
+/// Whether `bytes`, at `start` in a journal of `size` bytes, hold a record of
+/// a super-journal: a name, its length, its sum and the magic. SQLite reads the
+/// one at the end of a journal (`readSuperJournal`), and deletes the file of
+/// that name after it played the journal.
+///
+/// The name and the sum need not match: a later transaction of the host writes
+/// over the first bytes of an old journal, and the random sum after its last
+/// page can complete a record: a part of the name, or the first byte of the
+/// length. Only the magic of a header, on a sector (512 bytes or more), stands
+/// after any bytes. SQLite writes the whole sector, so it never ends the file.
+fn names_super_journal(bytes: &[u8], start: u64, size: u64) -> bool {
     let number = |at: usize| {
         bytes[at..at + 4]
             .iter()
             .fold(0, |n, &b| n << 8 | u32::from(b))
     };
+    let possible = |len: u32, end: usize| len != 0 && len as usize <= end.min(MAX_NAME);
     let mut found = bytes.windows(MAGIC.len()).enumerate();
     found.any(|(magic, found)| {
         let Some(end) = magic.checked_sub(8).filter(|_| found == MAGIC) else {
             return false;
         };
-        let len = number(end) as usize;
-        if len > end.min(MAX_NAME) {
+        let len = number(end);
+        let place = start + magic as u64;
+        if place % 512 != 0 || place + MAGIC.len() as u64 == size {
+            return possible(len & 0xff_ffff, end);
+        }
+        if !possible(len, end) {
             return false;
         }
-        // An empty name is no file.
-        let name = &bytes[end - len..end];
-        if matches!(name, [] | [0, ..]) {
-            return false;
-        }
+        let name = &bytes[end - len as usize..end];
+        // SQLite sums signed or unsigned bytes, as its version and the CPU say.
         let sum = |byte: fn(u8) -> u32| name.iter().fold(0, |n: u32, &b| n.wrapping_add(byte(b)));
-        [sum(u32::from), sum(|b| b as i8 as u32)].contains(&number(end + 4))
+        name[0] != 0 && [sum(u32::from), sum(|b| b as i8 as u32)].contains(&number(end + 4))
     })
 }
 
 /// Whether the file, cut to `size`, has such a record at its end or near it.
 pub(super) fn ends_with_super_journal(file: &File, size: u64) -> io::Result<bool> {
-    let size = size.min(file.metadata()?.len());
-    let start = size.saturating_sub(REACH as u64 + 1);
-    let mut tail = vec![0; (size - start) as usize];
+    let end = size.min(file.metadata()?.len());
+    let start = end.saturating_sub(REACH as u64 + 1);
+    let mut tail = vec![0; (end - start) as usize];
     read_at_most(file, &mut tail, start)?;
-    Ok(names_super_journal(&tail))
+    Ok(names_super_journal(&tail, start, size))
 }
 
 /// Whether a write of `new` at `offset` makes such a record, with the bytes
@@ -264,13 +273,15 @@ pub(super) fn ends_with_super_journal(file: &File, size: u64) -> io::Result<bool
 /// SQLite, a write cut by a full disk).
 pub(super) fn makes_super_journal(file: &File, offset: u64, new: &[u8]) -> io::Result<bool> {
     let before = offset.min(REACH as u64) as usize;
-    let end = before + new.len();
-    let mut bytes = vec![0; end + REACH];
-    read_at_most(file, &mut bytes[..before], offset - before as u64)?;
-    bytes[before..end].copy_from_slice(new);
-    let after = read_at_most(file, &mut bytes[end..], offset + new.len() as u64)?;
-    bytes.truncate(end + after);
-    Ok(names_super_journal(&bytes))
+    let start = offset - before as u64;
+    let (last, end) = (before + new.len(), offset + new.len() as u64);
+    let mut bytes = vec![0; last + REACH];
+    read_at_most(file, &mut bytes[..before], start)?;
+    bytes[before..last].copy_from_slice(new);
+    let after = read_at_most(file, &mut bytes[last..], end)?;
+    bytes.truncate(last + after);
+    let size = file.metadata()?.len().max(end);
+    Ok(names_super_journal(&bytes, start, size))
 }
 
 /// After a write of `len` bytes that stopped inside: old bytes follow the new
@@ -613,7 +624,8 @@ mod tests {
         assert!(admitted(&files, &slots).is_err());
     }
 
-    /// A version of SQLite sums signed or unsigned bytes: both make a record.
+    /// A version of SQLite sums signed or unsigned bytes: both make a record,
+    /// also before the magic of a header.
     #[test]
     fn both_sums_of_a_name_make_a_super_journal() {
         let name = "/srv/a\u{e7}\u{e3}o".as_bytes();
@@ -623,7 +635,10 @@ mod tests {
             for (sum, found) in [(sum, true), (sum + 1, false)] {
                 let len = [0, 0, 0, name.len() as u8];
                 let record = [name, &len, &sum.to_be_bytes(), &MAGIC].concat();
-                assert_eq!(names_super_journal(&record), found, "{sum}");
+                let start = 512 - (record.len() - 8) as u64;
+                assert_eq!(names_super_journal(&record, start, 1024), found, "{sum}");
+                assert!(names_super_journal(&record, start, 520));
+                assert!(names_super_journal(&record, start + 1, 1024));
             }
         }
     }
@@ -646,7 +661,7 @@ mod tests {
             "{e}"
         );
         // The magic alone is a header, or a row that holds these bytes.
-        let magic = [&hot()[..], &MAGIC].concat();
+        let magic = [&hot()[..], b"of a row", &MAGIC].concat();
         std::fs::write(files.path("a.db-journal"), magic).unwrap();
         admitted(&files, &slots).unwrap();
     }

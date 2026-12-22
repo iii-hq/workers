@@ -324,14 +324,21 @@ process starts.
   super-journal, and SQLite on the host deletes the file of that name when it
   plays the journal: any file of the host user. So in a read-write exact file
   with a name that ends in `-journal`, a write or a truncate fails (EIO) when
-  the file would then hold a valid record of such a name, at any place. When
-  a full disk cuts a write and the bytes that are there make such a record,
-  the adapter empties the journal. SQLite in the worker never needs one here:
-  a transaction over two attached databases makes a file, and fails before
-  that (CANTOPEN). Two limits are left. A row that itself holds a full valid
-  record is written, but a later change or delete of it fails (EIO). And a
-  power cut, or a kill of the adapter, can leave a part of one write beside
-  old bytes: nothing checks that mix before the next write or start.
+  the file would then hold a record of such a name, at any place, also one
+  that is not complete. When a full disk cuts a write and the bytes that are
+  there make such a record, the adapter empties the journal. SQLite in the
+  worker needs one only for a transaction over two attached databases, which
+  fails here. Limits:
+  - A row that itself holds a full record can be written, but then each change
+    of its page fails (EIO). A row that holds only the first bytes of a
+    journal is a normal row.
+  - A power cut, or a kill of the adapter or of a host program, can leave a
+    part of one write beside old bytes. The adapter does not search the whole
+    file for such a mix.
+  - Do not set a `journal_size_limit` that is not a multiple of 512 in a host
+    program that uses the database.
+  - SQLite 3.54 and later on the host delete only a file that has the name
+    pattern of a super-journal. Use such a version when you can.
 - **The host lock of a database.** File locks do not cross between the guest
   and the host. So the adapter holds SQLite's own lock on the host file for
   the life of the grant. Read-write: every other SQLite program gets "database

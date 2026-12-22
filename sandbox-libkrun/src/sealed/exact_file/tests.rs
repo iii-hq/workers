@@ -390,37 +390,37 @@ fn a_journal_never_gets_a_super_journal() -> io::Result<()> {
     Ok(())
 }
 
-/// The parts of the record come one by one: the last one is refused, also
-/// when it is the name, its length or its sum.
+/// The parts of the record come one by one, in every order: one is refused,
+/// the last one or one before it.
 #[test]
 fn no_order_of_the_parts_makes_a_super_journal() -> io::Result<()> {
     let long = [b'n'; 4096];
-    for (name, at) in [
-        (&b"/etc/victim"[..], 800u64),
-        (b"/etc/victim", 65544 - 31),
+    for (name, at, size) in [
+        (&b"/etc/victim"[..], 800u64, 700),
+        (b"/etc/victim", 800, 9000),
+        // The magic where a header can start.
+        (b"/etc/victim", 65536 - 23, 70_000),
         // Not ASCII.
-        ("/etc/v\u{ed}tima".as_bytes(), 1000),
+        ("/etc/v\u{ed}tima".as_bytes(), 1000, 700),
         // The longest path.
-        (&long, 3000),
+        (&long, 3000, 9000),
     ] {
+        let start = vec![7; size];
         let record = super_journal(name);
         let place = |part: usize| at + record[..part].concat().len() as u64;
         for order in 0..24 {
             let mut left = vec![0, 1, 2, 3];
             let order = [order / 6, order % 6 / 2, order % 2, 0].map(|i| left.remove(i));
-            let (_owner, files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
-            for part in &order[..3] {
-                let bytes = &record[*part];
-                assert_eq!(write(&slot, h, place(*part), bytes)?, bytes.len());
-            }
-            let last = order[3];
-            refused(write(&slot, h, place(last), &record[last]).unwrap_err());
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&start)?;
+            let wrote = order.map(|part| write(&slot, h, place(part), &record[part]));
+            let bad = wrote.into_iter().filter_map(Result::err).map(refused);
+            assert_eq!(bad.count(), 1, "{order:?}");
             assert!(!names_a_file(&witness(&files[0])), "{order:?}");
         }
         // One byte at a time, in both directions.
         let bytes = record.concat();
         for backwards in [false, true] {
-            let (_owner, files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&start)?;
             let mut errors = 0;
             for i in 0..bytes.len() {
                 let i = if backwards { bytes.len() - 1 - i } else { i };
@@ -436,8 +436,34 @@ fn no_order_of_the_parts_makes_a_super_journal() -> io::Result<()> {
     Ok(())
 }
 
-/// Random writes and truncates of parts of such records: one is refused when,
-/// and only when, SQLite could read a name after it.
+/// A later transaction of the host overwrites the start of an old journal,
+/// and each page there ends with a random sum. It must not complete a record.
+#[test]
+fn a_journal_never_gets_a_super_journal_with_a_wrong_byte() -> io::Result<()> {
+    let record = super_journal(b"/etc/victim").concat();
+    let (name, len, sum, magic) = (4, 15, 19, 23);
+    for i in (name..=len).chain(sum..magic) {
+        let mut record = record.clone();
+        record[i] ^= 0x55;
+        // The magic at the end, inside, and where a header can start.
+        for (at, after) in [(800, 0), (800, 900), (1024 - magic, 0)] {
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+            let bytes = [&record[..], &vec![0; after]].concat();
+            refused(write(&slot, h, at as u64, &bytes).unwrap_err());
+            assert_eq!(witness(&files[0]), [7; 700]);
+        }
+        // Inside, that is a header after a page with any end.
+        let (_owner, _files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+        let at = 1024 - magic as u64;
+        let bytes = [&record[..], &[0; 504]].concat();
+        assert_eq!(write(&slot, h, at, &bytes)?, bytes.len());
+        refused(slot.truncate(Some(h), 1032).unwrap_err());
+    }
+    Ok(())
+}
+
+/// Random writes and truncates of parts of such records: SQLite never reads a
+/// name, and only the magic after a small number is refused.
 #[test]
 fn only_a_super_journal_is_refused() -> io::Result<()> {
     let (_owner, files, [slot, _], [h, _]) = journal_owner(b"")?;
@@ -463,13 +489,21 @@ fn only_a_super_journal_is_refused() -> io::Result<()> {
         next.resize(next.len().max(at + from + part.len()), 0);
         next[at + from..][..part.len()].copy_from_slice(part);
         let wrote = write(&slot, h, (at + from) as u64, part);
-        if names_a_file(&next) {
-            refused(wrote.unwrap_err());
-            bad += 1;
-        } else {
-            assert_eq!(wrote?, part.len());
-            good += usize::from(next.windows(8).any(|w| w == MAGIC));
-            there = next;
+        match wrote {
+            Ok(n) => {
+                assert_eq!(n, part.len());
+                assert!(!names_a_file(&next));
+                good += usize::from(next.windows(8).any(|w| w == MAGIC));
+                there = next;
+            }
+            Err(e) => {
+                refused(e);
+                assert!(
+                    next.windows(16)
+                        .any(|w| w[8..] == MAGIC && w[1..4] != [0; 3])
+                );
+                bad += 1;
+            }
         }
     }
     assert_eq!(witness(&files[0]), there);
