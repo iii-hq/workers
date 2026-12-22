@@ -10,6 +10,8 @@
   a worker serves a file (parts, in any order, a path checked against its folder) instead of base64 through the script.
   - It says which catalogues the SDK it copies has (`catalogVersion` in `vendor/native-ui/catalog.json`), and to take a
     newer commit for a piece of a later one.
+  - It says what a widget can't do (ask: the iii app's Home draws no dialog), and how a button that takes another's
+    place under the finger leaves alone the tap meant for the one before.
   - The check's list of icons is the catalogue's, 51 names longer: it noted as missing icons the iii apps draw.
 
 ## 0.3.1

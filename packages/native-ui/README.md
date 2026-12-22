@@ -678,7 +678,8 @@ What catalogue 6 adds to older pieces:
   note): the text in that role over a line, with no box.
 - **A tone, for the one that is wrong**: `tone` in a hint of `ValueView`; a
   `DataGrid` column's `tone(row)`, from the row alone as `value` is (one that
-  depends on more needs a new function when that changes);
+  depends on more needs a new function when that changes; where one throws the
+  cell is empty, or has no tone, and the error is reported);
   `Meter`'s `tones`, over a segment's hue; `detailTone` on a `Timeline`'s
   track. The words around it say what is wrong, never the colour alone.
 - **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
@@ -695,7 +696,9 @@ What catalogue 6 adds to older pieces:
 - **`Chart`** (bars): `ahead`, the points still to come, drawn hollow after a
   line at now. `onSelect` counts them after the ones of `series`; with
   `live`, one turns solid when its time comes. `zeros` draws a point of 0 as
-  a small tick, so that "none" and "not read" (null) don't look the same.
+  a small tick, so that "none" and "not read" (null) don't look the same, and
+  no bar that isn't 0 smaller than 3 dp, so that one among sixty still shows.
+  The empty points that `live` adds have no tick until you send a 0 there.
 - **`Waveform`**: `source="mic"` draws the recording that runs, with nothing
   from the script.
 - **`Button`** and **`IconButton`**: `onHold(phase)`, for a button that works
@@ -716,14 +719,26 @@ What catalogue 6 adds to older pieces:
   a hint, and the shortcut does the work.
 - **`iii.nav.push` from a widget** opens the app with the page on top, within
   5 s of a touch on a widget of the app; else `forbidden`, as
-  `iii.chat.start` and `iii.chat.open` from one.
+  `iii.chat.start` and `iii.chat.open` from one. In an app that declares an
+  older catalogue it doesn't open the app: there a widget goes to a page with
+  its own `open`.
 
 **The Chat.** `iii.chat.start(text)` opens the app's Chat with `text` in a
 new conversation's field (the person sends it), `iii.chat.open(session)` one
-that exists. Both resolve false when there is none to open. The text is
-words and nothing else: a `#file(…)`, an `@database(…)`, an `@fn(…)`, a
-`/skill:…` or a `/` command in it attaches and runs nothing, so what a
-stranger wrote can go in it.
+that exists. Both resolve false when there is none to open. A stranger's
+text can go in it, for the app keeps these forms, which its composers, the
+engine or Claude Code read as more, as words: a `#file(…)`, an `@fn(…)`, an
+`@database(id="…")` and a `/skill:…` get a character nobody sees after their
+sign; a `/`, `!` or `&` that starts the text, and an `@` before a path that
+leaves the folder or is hidden (`@../notes`, `@src/.env`), an MCP server's
+resource (`@demo:doc://notes`) or an agent (`@agent-okapi`), a backslash
+before it, which the person sees and the agent reads. Control characters go;
+a text of nothing else is `invalid`, as an empty one. What stays as it is:
+`@src/a.ts`, a file of the folder, which an agent may attach (it works there
+already), and the words that Claude Code obeys without a sign: `ultracode`
+anywhere sets more agents to work, and `exit`, `quit`, `:q` or `:wq` (these
+two with a `!` too) as the whole text closes it. Put words of your own around
+a stranger's, so that a text is never only such a word.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:
@@ -833,6 +848,17 @@ defineApp({ catalog: 3, pages: { root: Root }, widgets: { machine } })
 
   `params()` always has every key, filled in from the defaults; values the
   declaration doesn't allow are dropped.
+- **A widget asks nothing.** Home draws no dialog, so `iii.ui.confirm`,
+  `actionMenu` and `prompt`, `iii.openUrl`, `iii.share` and `iii.saveFile`
+  from a widget are `forbidden` at once, in every catalogue: a question that
+  waited would come up later, over the app's page. The request doesn't say
+  what asked, so it is a widget's when no page of the app is open; with one
+  left open behind Home the question waits for it. Open a page that asks
+  (the Widget's `open`, or `iii.nav.push` in an app of catalogue 6), or ask
+  on the button itself: the first press turns its text into the question, the
+  second says yes, and it goes back by itself after a few seconds. Only
+  `iii.mic.start` may lead to a question from a widget: the app's own about
+  the microphone, a dialog over whatever is on screen.
 - **Several of one.** Home can hold the same widget more than once with
   other parameters: each is its own mount, with its own instance.
 - **The declarations** go in `ready.widgets` (absent when there are none),
@@ -930,9 +956,9 @@ the host checks:
 | `iii.on(functionId, { args?, filters? }, handler)` | Observes a function of the app's namespace (`<ns>::…`, `kanban::on-change`) and runs `handler` with each event, the function's output; another throws `forbidden` at once (never `iii::…` or `engine::…`). `args` go to a function that takes them (its worker's README lists them); `filters` select calls (`{ 'input.session_id': { $eq: id } }`). Returns an unsubscribe function with a `ready` promise that resolves when the observer is active: observe first, read initial state after `ready`. |
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
-| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. |
-| `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. |
-| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, words only (nothing in it attaches or runs); `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
+| `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index or -1), `confirm`, `prompt`, `focus`. From a widget the three questions are `forbidden` (Home widgets, above). |
+| `iii.clipboard.writeText`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB. From a widget the three are `forbidden` (Home widgets, above). |
+| `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). The app asks the person the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
 | `iii.reportError(err, { fatal? })` | Not fatal: the log. Fatal: the app's failure screen with Restart. |
@@ -1218,8 +1244,8 @@ const { bytes, mime } = await host.readFile('shot') // its file through calls, e
 ```
 
 In an app of catalogue 6 the harness throws where a host would send nothing:
-a press of a control that is off (`enabled`, `loading`) or held, of an Image
-without a picture, a shortcut under a Sheet, a hold that ends twice. For what
+a press of a control that is off (`enabled`, `loading`), hidden (`visible`, its
+own or of what holds it) or held, of an Image without a picture, a shortcut under a Sheet, a hold that ends twice. For what
 was on its way when the control went off there is `host.emit(target,
 'press')`. A held button that goes gets its `cancel` from the SDK, and
 `host.env({ visible: false })` cancels a hold as leaving the app does. In a
@@ -1228,12 +1254,17 @@ the same things, a phase a call.
 
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
-touch of the last 5 s. `iii.mic.start` asks `ui.mic(args)` until it says yes,
-which the host remembers (false: `denied`; throw
-`new HostError('unsupported', …)` for no microphone). As on a device, the
-question ends a hold with `cancel`: the first hold only asks, the second
-records. A test about something else starts with the yes given,
-`createTestHost({ micAllowed: true })`. The recording runs on the fake clock:
+touch of the last 5 s; what asks the person something (`confirm`,
+`actionMenu`, `prompt`, `openUrl`, `share`, `saveFile`) always is while no
+page is open, as on Home. The harness knows which pages are open, not which
+are on screen: with a page open, `iii.nav.push`, `iii.chat` and
+`iii.mic.start` pass there without a touch, and a device whose page was left
+behind Home refuses them. Test a widget with no page open. `iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
+remembers (false: `denied`; throw `new HostError('unsupported', …)` for no
+microphone). As on a device, the question ends a hold with `cancel`: the
+first hold only asks, the second records. A test about something else starts
+with the yes given, `createTestHost({ micAllowed: true })`. The recording
+runs on the fake clock:
 
 ```ts
 await host.hold('talk', 'start')                   // the question: the handler gets start, then cancel
@@ -1314,8 +1345,9 @@ piece of work (`ide/native/README.md` › Conformance fixtures).
 | `catalog6-voice.json` | Catalogue 6: a recording denied, then one allowed, sent and stopped; the Chat started and opened |
 
 Three more files are vectors, for a host's own tests of rules it writes itself:
-`vectors/words.json` (`[{ name, before, after, segments }]`, the words of a
-Diff, `media.words`), `vectors/region.json` (`[{ name, box, picture,
+`vectors/words.json` (`[{ name, before, after, segments, spaceBefore? }]`,
+the words of a Diff, `media.words`; `spaceBefore`, which a host may ignore,
+says before which segments it draws a space of its own), `vectors/region.json` (`[{ name, box, picture,
 region, scale, x, y, view }]`, where a region puts a picture,
 `media.region`; compare within 1e-6) and `vectors/chat.json` (`[{ name, text,
 literal }]`, what goes in the Chat's composer for a stranger's words,
