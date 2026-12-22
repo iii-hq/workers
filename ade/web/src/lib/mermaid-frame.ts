@@ -7,6 +7,10 @@ import scriptUrl from 'mermaid/dist/mermaid.min.js?url'
  * of it is in the finished diagram (an SVG shown as an image loads nothing),
  * so nothing but Mermaid's own script and `data:` is let through. The script
  * goes by a nonce: in a `srcdoc` document Firefox takes `'self'` for nobody.
+ *
+ * No DNS lookups ahead of a click either: Firefox does one for a link in an
+ * HTML label, and the page's own header doesn't reach in here. A diagram can't
+ * turn HTML labels on in the ADE; this holds if that changes.
  */
 const policy = (nonce: string) =>
   `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:`
@@ -38,7 +42,7 @@ function open(): Promise<MermaidFrame> {
   script.setAttribute('nonce', nonce)
   script.src = new URL(scriptUrl, document.baseURI).href
   const frame = document.createElement('iframe')
-  frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}">${script.outerHTML}`
+  frame.srcdoc = `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}">${script.outerHTML}`
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
   // Laid out, not `display: none`: the drawing measures its own text.
