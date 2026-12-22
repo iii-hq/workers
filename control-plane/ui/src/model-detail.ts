@@ -17,6 +17,11 @@ export function takesMessages(activity: Pick<ActivityDetail, 'capabilities' | 'k
   return activity.capabilities.includes('message') && (activity.kind.startsWith('agent') || isTerminalAgent(activity.kind))
 }
 
+/** One that finished shows its answer, and the conversation goes on in the chat. */
+export function hasMessageBox(activity: Parameters<typeof detailMood>[0] & Pick<ActivityDetail, 'capabilities'>): boolean {
+  return takesMessages(activity) && detailMood(activity) !== 'finished'
+}
+
 /** "Open chat" is offered for agent sessions the chat can reach. */
 export function hasChat(activity: Pick<ActivityDetail, 'kind'>): boolean {
   return activity.kind.startsWith('agent')

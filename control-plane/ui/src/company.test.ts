@@ -33,6 +33,7 @@ import {
   ticketChoices,
   ticketColumn,
   ticketsLine,
+  workRequest,
 } from './company'
 import type { ActivitySummary, ChannelRow, SummaryCounts } from './types'
 
@@ -209,6 +210,19 @@ describe('New work', () => {
     expect(startRefusal(null, 'Boom').detail).toBe('Boom Nothing started.')
     expect(refusalCodeOf(null, 'no_folder: x')).toBe('no_folder')
     expect(refusalCodeOf('has_agent', '')).toBe('has_agent')
+  })
+
+  it('says a schedule was refused in the words of the cron worker', () => {
+    expect(startRefusal('invalid_input', 'invalid_input: hour 25 is out of range', true)).toEqual({ headline: "It wasn't scheduled", detail: 'hour 25 is out of range' })
+    expect(startRefusal('provider_unavailable', '', true).action).toBe('workers')
+    expect(startRefusal('no_folder', '', true).action).toBe('folder')
+  })
+
+  it('asks for work now, under a ticket, or on a schedule without one', () => {
+    const work = { project: 'p', message: 'do it', agent: null, ticket: 't', when: null }
+    expect(workRequest(work)).toEqual({ project_id: 'p', kind: 'agent.session', input: { message: 'do it' }, ticket_id: 't' })
+    const when = { expression: '0 0 9 * * MON-FRI', timezone: 'Europe/Lisbon' }
+    expect(workRequest({ ...work, agent: 'reviewer', when })).toEqual({ project_id: 'p', kind: 'agent.session', input: { message: 'do it', agent: 'reviewer' }, when })
   })
 
   it('needs an instruction, and a ticket to assign', () => {

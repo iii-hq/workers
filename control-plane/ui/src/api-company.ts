@@ -2,6 +2,7 @@
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import type {
+  ActivityResult,
   AgentProfile,
   ChannelRow,
   ChatOpenResponse,
@@ -9,6 +10,7 @@ import type {
   Command,
   OriginLink,
   Preview,
+  StartedWork,
   SummaryResponse,
   SummaryWindow,
   WorkStartRequest,
@@ -32,6 +34,30 @@ export async function fetchAgents(iii: ExtensionIii): Promise<AgentProfile[]> {
 
 export function startWork(iii: ExtensionIii, request: WorkStartRequest): Promise<WorkStartResponse> {
   return iii.call<WorkStartResponse>('control-plane::work::start', { ...request })
+}
+
+/** What the person started and has not opened yet, newest first. */
+export async function fetchStarted(iii: ExtensionIii): Promise<StartedWork[]> {
+  return (await iii.call<{ items: StartedWork[] }>('control-plane::work::started', {})).items
+}
+
+/** The person opened it, or put it away: it leaves the list. */
+export function openedWork(iii: ExtensionIii, activityId: string): Promise<unknown> {
+  return iii.call('control-plane::work::opened', { activity_id: activityId }).catch(() => undefined)
+}
+
+export function fetchResult(iii: ExtensionIii, activityId: string): Promise<ActivityResult> {
+  return iii.call<ActivityResult>('control-plane::activities::result', { activity_id: activityId })
+}
+
+/** What the person first asked of a session, for Run again; empty when it is not there to read. */
+export async function firstInstruction(iii: ExtensionIii, sessionId: string): Promise<string> {
+  const page = await iii
+    .call<{ messages: { message?: { content?: string | { type: string; text?: string }[] } }[] }>('session::messages', { session_id: sessionId, roles: ['user'], limit: 1 })
+    .catch(() => null)
+  const content = page?.messages[0]?.message?.content
+  if (typeof content === 'string') return content
+  return (content ?? []).flatMap((block) => (block.type === 'text' && block.text ? [block.text] : [])).join('\n\n')
 }
 
 /** "Choose a folder…": the harness makes the project from a typed path. */

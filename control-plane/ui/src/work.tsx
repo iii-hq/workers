@@ -73,6 +73,8 @@ export interface WorkViewProps {
   phone: boolean
   briefing?: ReactNode
   result?: ReactNode
+  /** What the person just started, over what needs them. */
+  started?: ReactNode
   marks?: TreeCtx['marks']
   line?: TreeCtx['line']
   dim?: boolean
@@ -217,7 +219,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, started, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -319,6 +321,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   return (
     <div ref={setRoot} className={`cp-wk-work ${narrow ? 'is-narrow' : ''} ${dim ? 'is-dim' : ''}`} onKeyDown={keys.onKeyDown} onFocus={keys.onFocus}>
       {result}
+      {started}
       {beside !== 'preview' && !lens && (
         <NeedsYouPanel
           items={project ? needItems.filter((i) => i.project_id === project) : needItems}

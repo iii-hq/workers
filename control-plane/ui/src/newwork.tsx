@@ -1,69 +1,52 @@
 /**
- * New work and Assign to agent (empresa §2, board C3).
- *
- * `<NewWorkDialog host mode open onClose projects active projectInView? ticket? narrow? offline? ticketsError? onStarted onShowTicket? onOpenModels? />`
- * - `mode 'new'`: Project (with "Choose a folder…" as a typed path), Agent tiles, optional Ticket, Instruction.
- * - `mode 'assign'`: `ticket` is fixed, the project is the ticket's, the instruction is drafted.
- * - `narrow`: not a Dialog but a drill-in (breadcrumb "Work / New work", a bottom bar); the page renders
- *   it in place of the list when `open`.
- * - `onStarted(info)`: the dialog closes itself; the page shows `<StartedPanel info onOpenChat onClose />` in
- *   the result slot and selects the new row.
- * Refusals the control plane really gives are each their own sentence (`startRefusal`); nothing is queued.
+ * New work and Assign to an agent (review 2.5): a window that opens on the instruction. What it needs has a visible
+ * default in the footer of the same box: the project in view, the default agent, no ticket. "Every…" makes a schedule
+ * of it, from two pickers or from a line that says it ("weekdays at 9, summarise open PRs").
  */
 
 import {
-  Breadcrumb,
+  BottomSheet,
+  BottomSheetContent,
+  BottomSheetDescription,
   Button,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
-  Eyebrow,
   type Host,
-  IconButton,
   Input,
   Kbd,
-  Select,
-  ShadcnTextarea,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  SegmentedControl,
+  Selector,
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
-import { ArrowLeft, Bot, Folder, LoaderCircle, X } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Bot, ChevronDown, Clock, Folder, LoaderCircle, Play, Ticket } from '@iii-workers/icons'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { createProject, fetchAgents, startWork } from './api-company'
-import {
-  assignInstruction,
-  canStart,
-  defaultProject,
-  type NewWorkDraft,
-  refusalCodeOf,
-  startRefusal,
-  ticketChoices,
-  ticketColumn,
-  ticketKey,
-  ticketTitle,
-} from './company'
-import type { ActivitySummary, AgentProfile, ProjectRow, WorkStartRequest } from './types'
+import type { NewWorkContext } from './chat-slots'
+import { assignInstruction, canStart, defaultProject, projectLetter, refusalCodeOf, startRefusal, ticketChoices, ticketColumn, ticketKey, workRequest } from './company'
+import { EVERY_MORNING, expressionOf, heard, sayForm } from './schedules-model'
+import type { ActivitySummary, AgentProfile, ProjectRow } from './types'
+import { browserClock, EveryPicker, NextDays, viewerZone, type When } from './when'
 
 const FOLDER = '__folder'
-const NO_TICKET = '__none'
 const DEFAULT_AGENT = '__default'
-/** The ticket list is searchable past this many. */
-const SEARCH_FROM = 8
 
-export interface StartedInfo {
-  mode: 'new' | 'assign'
-  activity_id?: string
-  session_id?: string
-  command_id?: string
-  projectName: string
-  ticketKey: string | null
+export interface WorkMade {
+  /** The agent's session, or the schedule. */
+  activityId: string | null
+  scheduled: boolean
+  /** The key of the ticket it was assigned under. */
+  ticket: string | null
 }
 
 export interface NewWorkProps {
   host: Host
   mode: 'new' | 'assign'
-  open: boolean
   onClose: () => void
   projects: ProjectRow[]
   active: ActivitySummary[]
@@ -71,346 +54,319 @@ export interface NewWorkProps {
   projectInView?: string | null
   /** In `assign` mode the ticket; in `new` mode the ticket of the selected row. */
   ticket?: ActivitySummary | null
-  narrow?: boolean
-  offline?: boolean
-  /** The kanban worker did not answer. */
-  ticketsError?: boolean
-  onStarted: (info: StartedInfo) => void
+  /** What another place already filled in: "Edit in New work" in the chat, Run again. */
+  from?: Partial<NewWorkContext>
+  phone: boolean
+  offline: boolean
+  onMade: (made: WorkMade) => void
   /** "Show it" after `has_agent`. */
-  onShowTicket?: (ticketId: string) => void
+  onShowTicket: (ticketId: string) => void
   /** The page's way to Models, for `no_default_model`. */
-  onOpenModels?: () => void
+  onOpenModels: () => void
 }
 
-type Problem = ReturnType<typeof startRefusal> | { headline: string; detail: string; action?: undefined }
-
-/** One-shot read of the agent profiles; the dialog works with only the default agent when it fails. */
-function useAgentProfiles(host: Host, enabled: boolean): { agents: AgentProfile[]; loaded: boolean } {
-  const [state, setState] = useState<{ agents: AgentProfile[]; loaded: boolean }>({ agents: [], loaded: false })
+/** One-shot read of the agent profiles; the window works with only the default agent when it fails. */
+function useAgentProfiles(host: Host): AgentProfile[] {
+  const [agents, setAgents] = useState<AgentProfile[]>([])
   useEffect(() => {
-    if (!enabled) return
     let stale = false
     fetchAgents(host.iii)
-      .then((agents) => !stale && setState({ agents: agents.filter((a) => a.id), loaded: true }))
-      .catch(() => !stale && setState({ agents: [], loaded: true }))
+      .then((all) => !stale && setAgents(all.filter((a) => a.id && !a.hidden)))
+      .catch(() => undefined)
     return () => {
       stale = true
     }
-  }, [host, enabled])
-  return state
+  }, [host])
+  return agents
 }
 
-function AgentTiles({ agents, value, onChange, disabled }: { agents: AgentProfile[]; value: string; onChange: (id: string) => void; disabled: boolean }) {
-  const tiles = [{ id: DEFAULT_AGENT, name: 'Default agent', detail: "This machine's default", logo: null as string | null | undefined }].concat(
-    agents.map((a) => ({ id: a.id, name: a.name || a.id, detail: a.model || a.description || 'A profile from Chat', logo: a.logo })),
-  )
+function AgentPicker({ agents, value, onChange, disabled }: { agents: AgentProfile[]; value: string | null; onChange: (id: string | null) => void; disabled: boolean }) {
+  const [open, setOpen] = useState(false)
+  const tiles = [
+    { id: DEFAULT_AGENT, name: 'Default agent', detail: "This machine's default", logo: null as string | null | undefined },
+    ...agents.map((a) => ({ id: a.id, name: a.name || a.id, detail: a.model || a.description || 'A profile from Chat', logo: a.logo })),
+  ]
+  const chosen = tiles.find((t) => t.id === (value ?? DEFAULT_AGENT)) ?? { ...tiles[0], name: value ?? 'Default agent' }
   return (
-    <div className="cp-co-tiles" role="radiogroup" aria-label="Agent">
-      {tiles.map((t) => (
-        <button key={t.id} type="button" role="radio" aria-checked={value === t.id} disabled={disabled} className={`cp-co-tile ${value === t.id ? 'is-on' : ''}`} onClick={() => onChange(t.id)}>
-          <span className="cp-co-tile-g" aria-hidden="true">
-            {t.logo ? t.logo : <Bot size={16} />}
-          </span>
-          <span className="cp-co-tile-n cp-ui-trunc">{t.name}</span>
-          <span className="cp-co-tile-d cp-ui-trunc">{t.detail}</span>
-        </button>
-      ))}
-    </div>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger className="cp-nw-pk" disabled={disabled} aria-label={`Agent: ${chosen.name}. Change agent`}>
+        <span className="cp-nw-pk-i" aria-hidden="true">
+          {chosen.logo || <Bot size={16} />}
+        </span>
+        <span className="cp-ui-trunc">{chosen.name}</span>
+        <ChevronDown size={16} />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="cp-nw-agents">
+        <div className="cp-co-tiles" role="radiogroup" aria-label="Agent">
+          {tiles.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="radio"
+              aria-checked={chosen.id === t.id}
+              className={`cp-co-tile ${chosen.id === t.id ? 'is-on' : ''}`}
+              onClick={() => {
+                onChange(t.id === DEFAULT_AGENT ? null : t.id)
+                setOpen(false)
+              }}
+            >
+              <span className="cp-co-tile-g" aria-hidden="true">
+                {t.logo || <Bot size={16} />}
+              </span>
+              <span className="cp-co-tile-n cp-ui-trunc">{t.name}</span>
+              <span className="cp-co-tile-d cp-ui-trunc">{t.detail}</span>
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
   )
 }
 
-export function NewWorkDialog(props: NewWorkProps) {
-  // A fresh form each time it opens.
-  return props.open ? <Form {...props} /> : null
-}
-
-function Form({ host, mode, onClose, projects, active, projectInView = null, ticket = null, narrow, offline, ticketsError, onStarted, onShowTicket, onOpenModels }: NewWorkProps) {
-  const fixedTicket = mode === 'assign' ? ticket : null
-  const fixedProject = fixedTicket?.project_id ?? null
-  const initialProject = fixedProject ?? ticket?.project_id ?? defaultProject(projectInView, projects, active)
-  const [draft, setDraft] = useState<NewWorkDraft>({
-    project: initialProject,
-    folder: '',
-    agent: null,
-    ticket: ticket?.id ?? null,
-    instruction: fixedTicket ? assignInstruction(fixedTicket) : '',
-  })
+export function NewWork({ host, mode, onClose, projects, active, projectInView = null, ticket = null, from, phone, offline, onMade, onShowTicket, onOpenModels }: NewWorkProps) {
+  const fixed = mode === 'assign' ? ticket : null
+  const [project, setProject] = useState(() => fixed?.project_id ?? from?.project_id ?? ticket?.project_id ?? defaultProject(projectInView, projects, active))
   const [folderMode, setFolderMode] = useState(projects.length === 0)
-  const [search, setSearch] = useState('')
+  const [folder, setFolder] = useState('')
+  const [agent, setAgent] = useState<string | null>(from?.agent ?? null)
+  const [ticketId, setTicketId] = useState<string | null>(ticket?.id ?? null)
+  const [text, setText] = useState(from?.instruction ?? (fixed ? assignInstruction(fixed) : ''))
+  const [every, setEvery] = useState(false)
+  const [picked, setPicked] = useState<When>(() => ({ form: EVERY_MORNING, timezone: viewerZone() }))
   const [starting, setStarting] = useState(false)
-  const [problem, setProblem] = useState<Problem | null>(null)
-  const folderInput = useRef<HTMLInputElement | null>(null)
-  const { agents } = useAgentProfiles(host, true)
+  const [problem, setProblem] = useState<ReturnType<typeof startRefusal> | null>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const folderBox = useRef<HTMLInputElement>(null)
+  const agents = useAgentProfiles(host)
 
-  const projectName = (id: string | null) => projects.find((p) => p.id === id)?.name ?? (id ? id : 'this folder')
-  const choices = useMemo(() => ticketChoices(folderMode ? null : draft.project, active), [folderMode, draft.project, active])
-  const searchable = choices.todo.length + choices.progress.length > SEARCH_FROM
-  const matches = (t: ActivitySummary) => !search || t.name.toLowerCase().includes(search.toLowerCase())
-  const picked = [...choices.todo, ...choices.progress.map((p) => p.ticket)].find((t) => t.id === draft.ticket) ?? (mode === 'assign' ? ticket : null)
-
-  const startable = canStart({ ...draft, project: folderMode ? null : draft.project }, mode) && !offline
-  const set = (patch: Partial<NewWorkDraft>) => setDraft((d) => ({ ...d, ...patch }))
+  // A line that says when: the pickers show what it says, and only the rest goes to the agent.
+  const said = useMemo(() => {
+    const now = Date.now()
+    return fixed ? null : heard(text, browserClock(now), now, Intl.supportedValuesOf('timeZone'))
+  }, [text, fixed])
+  const when: When = said ?? picked
+  const written = expressionOf(when.form)
+  const message = every && said ? said.task : text.trim()
+  const choices = useMemo(() => ticketChoices(folderMode ? null : project, active), [folderMode, project, active])
+  const tickets = [
+    { label: 'To do', options: choices.todo.map((t) => ({ value: t.id, label: t.name })) },
+    { label: 'In progress', options: choices.progress.map((p) => ({ value: p.ticket.id, label: p.ticket.name, description: p.hasAgent ? 'has an agent' : ticketColumn(p.ticket) })) },
+  ].filter((g) => g.options.length > 0)
+  const nameOf = (id: string | null) => projects.find((p) => p.id === id)?.name || id || 'Choose a project'
+  const ready = canStart({ project: folderMode ? null : project, folder, agent, ticket: ticketId, instruction: message }, mode) && !offline && (!every || 'expression' in written)
 
   const start = async () => {
-    if (!startable || starting) return
+    if (!ready || starting) return
     setStarting(true)
     setProblem(null)
     try {
-      let projectId = draft.project
-      if (folderMode) projectId = await createProject(host.iii, draft.folder.trim())
+      const projectId = folderMode ? await createProject(host.iii, folder.trim()) : project
       if (!projectId) throw new Error('invalid_input: no project')
-      const request: WorkStartRequest = {
-        project_id: projectId,
-        kind: 'agent.session',
-        input: { message: draft.instruction.trim(), ...(draft.agent ? { agent: draft.agent } : {}) },
-        ...(draft.ticket ? { ticket_id: draft.ticket } : {}),
-      }
-      const out = await startWork(host.iii, request)
-      onStarted({
-        mode,
-        activity_id: out.activity_id,
-        session_id: out.session_id,
-        command_id: out.command_id,
-        projectName: folderMode ? projectName(projectId) : projectName(projectId),
-        ticketKey: picked ? ticketKey(picked) : null,
-      })
-      onClose()
+      const rule = every && 'expression' in written ? { expression: written.expression, timezone: when.timezone } : null
+      const out = await startWork(host.iii, workRequest({ project: projectId, message, agent, ticket: ticketId, when: rule }))
+      const under = ticketId && !every ? active.find((a) => a.id === ticketId) : null
+      onMade({ activityId: out.activity_id ?? null, scheduled: every, ticket: under ? ticketKey(under) : null })
     } catch (cause) {
-      const message = errorMessage(cause)
-      setProblem(startRefusal(refusalCodeOf(errorCode(cause), message), message))
+      const why = errorMessage(cause)
+      setProblem(startRefusal(refusalCodeOf(errorCode(cause), why), why, every))
       setStarting(false)
     }
   }
 
-  const title = mode === 'assign' && fixedTicket ? `Assign ${ticketKey(fixedTicket)} to an agent` : 'New work'
-  const description =
-    mode === 'assign' && fixedTicket
-      ? `The agent starts under the ticket in ${projectName(fixedProject)}.`
-      : 'Start an agent on this machine.'
-  const verb = mode === 'assign' ? 'Assign' : 'Start'
-
-  const projectOptions = [
-    ...projects.map((p) => ({ value: p.id, label: p.name || p.id })),
-    { value: FOLDER, label: 'Choose a folder…' },
-  ]
-  const ticketGroups = [
-    choices.todo.filter(matches).length > 0 && {
-      label: `To do in ${projectName(draft.project)}`,
-      options: choices.todo.filter(matches).slice(0, SEARCH_FROM * 2).map((t) => ({ value: t.id, label: t.name })),
+  const action = problem?.action
+  const way = {
+    show: ticketId ? { label: 'Show it', go: () => onShowTicket(ticketId) } : null,
+    workers: { label: 'Open workers', go: () => host.panels?.openScreen?.({ screen: 'workers', relativeTo: 'ext:control-plane' }) },
+    models: { label: 'Choose a model', go: onOpenModels },
+    folder: {
+      label: 'Choose a folder',
+      go: () => {
+        setFolderMode(true)
+        setTimeout(() => folderBox.current?.focus(), 0)
+      },
     },
-    choices.progress.filter((p) => matches(p.ticket)).length > 0 && {
-      label: 'In progress',
-      options: choices.progress.filter((p) => matches(p.ticket)).slice(0, SEARCH_FROM * 2).map((p) => ({ value: p.ticket.id, label: p.ticket.name, description: p.hasAgent ? 'has an agent' : ticketColumn(p.ticket) })),
-    },
-  ].filter(Boolean) as { label: string; options: { value: string; label: string; description?: string }[] }[]
+  }[action ?? 'show']
 
-  const fields = (
-    <div className="cp-co-fields">
-      {problem && (
-        <StatusPanel
-          variant="alert"
-          headline={problem.headline}
-          detail={problem.detail}
-          action={
-            problem.action === 'show' && draft.ticket && onShowTicket ? (
-              <Button size="sm" variant="secondary" onClick={() => onShowTicket(draft.ticket as string)}>
-                Show it
-              </Button>
-            ) : problem.action === 'workers' ? (
-              <Button size="sm" variant="secondary" onClick={() => host.panels?.openScreen?.({ screen: 'workers', relativeTo: 'ext:control-plane' })}>
-                Open workers
-              </Button>
-            ) : problem.action === 'models' && onOpenModels ? (
-              <Button size="sm" variant="secondary" onClick={onOpenModels}>
-                Choose a model
-              </Button>
-            ) : problem.action === 'folder' ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  setFolderMode(true)
-                  setTimeout(() => folderInput.current?.focus(), 0)
-                }}
-              >
-                Choose a folder
-              </Button>
-            ) : undefined
-          }
+  const title = fixed ? `Assign ${ticketKey(fixed)} to an agent` : 'New work'
+  const about = fixed ? `The agent starts under the ticket in ${nameOf(project)}.` : 'Start an agent on this machine, now or on a schedule.'
+  const [verb, busy, Icon] = every ? ['Schedule', 'Scheduling', Clock] : fixed ? ['Assign', 'Assigning', Play] : ['Start', 'Starting', Play]
+  const mark = (name: string) => <i className="cp-nw-mark">{projectLetter(name)}</i>
+
+  const body = (
+    <div
+      className={`cp-nw ${phone ? 'is-phone' : ''}`}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+          e.preventDefault()
+          void start()
+        }
+      }}
+    >
+      <div className="cp-nw-box">
+        <textarea
+          ref={box}
+          value={text}
+          disabled={starting}
+          aria-label="What should it do?"
+          placeholder={every ? 'What should it do? “Weekdays at 9, summarise open PRs” works too' : 'What should it do?'}
+          onChange={(e) => setText(e.target.value)}
         />
-      )}
-      {offline && <StatusPanel variant="alert" headline="Can't reach iii" detail="Nothing can start until it's back. What you typed stays here." />}
-
-      <div className="cp-co-field">
-        <Eyebrow>Project</Eyebrow>
-        {fixedTicket ? (
-          <span className="cp-co-fixed">
-            <Folder size={16} aria-hidden="true" />
-            {projectName(fixedProject)}
-          </span>
-        ) : (
-          <>
-            <Select
-              aria-label="Project"
-              value={folderMode ? FOLDER : (draft.project ?? undefined)}
+        <div className="cp-nw-f">
+          {fixed ? (
+            <span className="cp-nw-pk is-fixed">
+              {mark(nameOf(project))}
+              <span className="cp-ui-trunc">{nameOf(project)}</span>
+            </span>
+          ) : (
+            <Selector
+              className="cp-nw-sel"
+              aria-label={`Project: ${folderMode ? 'a folder' : nameOf(project)}. Change project`}
+              value={folderMode ? FOLDER : (project ?? undefined)}
               placeholder="Choose a project"
-              options={projectOptions}
+              searchPlaceholder="Search projects"
+              triggerIcon={folderMode ? <Folder size={16} /> : mark(nameOf(project))}
+              options={[...projects.map((p) => ({ value: p.id, label: p.name || p.id })), { value: FOLDER, label: 'Choose a folder…' }]}
               disabled={starting}
               onChange={(v) => {
-                if (v === FOLDER) {
-                  setFolderMode(true)
-                  set({ ticket: null })
-                } else {
-                  setFolderMode(false)
-                  set({ project: v, ticket: null })
-                }
+                setTicketId(null)
+                setFolderMode(v === FOLDER)
+                if (v !== FOLDER) setProject(v)
+                else setTimeout(() => folderBox.current?.focus(), 0)
               }}
             />
-            {folderMode && (
-              <>
-                <Input ref={folderInput} value={draft.folder} onChange={(v) => set({ folder: v })} disabled={starting} aria-label="Folder" placeholder="/path/to/the/folder" />
-                <p className="cp-ui-desc">
-                  {projects.length === 0 ? 'This machine has no projects yet. The folder you choose becomes one.' : 'The folder you choose becomes a project.'}
-                </p>
-              </>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="cp-co-field">
-        <Eyebrow>Agent</Eyebrow>
-        <AgentTiles agents={agents} value={draft.agent ?? DEFAULT_AGENT} disabled={starting} onChange={(id) => set({ agent: id === DEFAULT_AGENT ? null : id })} />
-      </div>
-
-      {fixedTicket ? (
-        <div className="cp-co-field">
-          <Eyebrow>Ticket</Eyebrow>
-          <span className="cp-co-fixed">
-            <b>{ticketKey(fixedTicket)}</b> {ticketTitle(fixedTicket)} · {projectName(fixedProject)} · {ticketColumn(fixedTicket)}
-          </span>
-        </div>
-      ) : (
-        <div className="cp-co-field">
-          <Eyebrow>Ticket (optional)</Eyebrow>
-          {ticketsError ? (
-            <p className="cp-ui-desc">Couldn't load tickets: the kanban worker is disconnected. You can start without one.</p>
-          ) : choices.todo.length + choices.progress.length === 0 ? (
-            <p className="cp-ui-desc">{folderMode ? 'A new project has no tickets yet.' : 'This project has no tickets.'}</p>
+          )}
+          <AgentPicker agents={agents} value={agent} onChange={setAgent} disabled={starting} />
+          {fixed ? (
+            <span className="cp-nw-pk is-fixed">
+              <Ticket size={16} />
+              {ticketKey(fixed)}
+            </span>
           ) : (
-            <>
-              {searchable && <Input value={search} onChange={setSearch} aria-label="Search tickets" placeholder="Search tickets" disabled={starting} />}
-              <Select
-                aria-label="Ticket"
-                value={draft.ticket ?? undefined}
-                placeholder="No ticket"
-                groups={ticketGroups}
-                allowEmpty
+            !every &&
+            tickets.length > 0 && (
+              <Selector
+                className={`cp-nw-sel is-ticket ${ticketId ? 'is-on' : ''}`}
+                aria-label={ticketId ? `Ticket: ${active.find((a) => a.id === ticketId)?.name ?? ''}. Change ticket` : 'Add a ticket'}
+                value={ticketId ?? undefined}
+                placeholder="Ticket"
+                searchPlaceholder="Search tickets"
+                triggerIcon={<Ticket size={16} />}
+                groups={tickets}
+                allowEmpty={ticketId != null}
                 emptyLabel="No ticket"
-                onClear={() => set({ ticket: null })}
+                onClear={() => setTicketId(null)}
                 disabled={starting}
-                onChange={(v) => set({ ticket: v === NO_TICKET ? null : v })}
+                onChange={setTicketId}
               />
-              {searchable && ticketGroups.reduce((n, g) => n + g.options.length, 0) >= SEARCH_FROM * 2 && <p className="cp-ui-desc">More · keep typing</p>}
-              {draft.ticket && <p className="cp-ui-desc">The agent starts under the ticket, and the ticket moves to In progress.</p>}
-            </>
+            )
+          )}
+        </div>
+      </div>
+      {folderMode && (
+        <div className="cp-nw-folder">
+          <Input ref={folderBox} value={folder} onChange={setFolder} disabled={starting} aria-label="Folder" placeholder="/path/to/the/folder" />
+          <span className="cp-ui-meta">{projects.length === 0 ? 'This machine has no projects yet. This folder becomes one.' : 'This folder becomes a project.'}</span>
+        </div>
+      )}
+      {!fixed && (
+        <div className="cp-nw-when">
+          <SegmentedControl<'now' | 'every'>
+            aria-label="When"
+            variant="radio"
+            value={every ? 'every' : 'now'}
+            onChange={(v) => setEvery(v === 'every')}
+            options={[
+              { value: 'now', label: 'Now', icon: false },
+              { value: 'every', label: 'Every…', icon: false },
+            ]}
+          />
+          {every ? (
+            <EveryPicker
+              when={when}
+              disabled={starting}
+              onWhen={(next) => {
+                // The pickers have the last word: what the line said about when leaves it.
+                if (said) setText(said.task)
+                setPicked(next)
+              }}
+            />
+          ) : (
+            said && (
+              <Button size="sm" variant="ghost" onClick={() => setEvery(true)}>
+                <Clock size={16} />
+                {sayForm(said.form, said.timezone, viewerZone())}
+              </Button>
+            )
           )}
         </div>
       )}
-
-      <div className="cp-co-field">
-        <Eyebrow>Instruction</Eyebrow>
-        <ShadcnTextarea
-          rows={4}
-          value={draft.instruction}
-          disabled={starting}
-          aria-label="Instruction"
-          placeholder="What should it do?"
-          onChange={(e) => set({ instruction: e.target.value })}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault()
-              void start()
-            }
-          }}
-        />
-      </div>
-      <p className="cp-co-foot">
-        <Folder size={16} aria-hidden="true" />
-        {`Runs on this machine in ${folderMode ? 'the new project' : projectName(draft.project)}'s folder, under this machine's limits and policies.`}
-      </p>
+      {every && (
+        <div className="cp-nw-days">
+          <NextDays host={host} when={when} />
+          {said && <p className="cp-ui-meta">{`Each time, the agent is told: “${said.task}”`}</p>}
+        </div>
+      )}
+      {(problem || offline) && (
+        <div className="cp-nw-note">
+          {problem ? (
+            <StatusPanel
+              variant="alert"
+              role="alert"
+              headline={problem.headline}
+              detail={problem.detail}
+              action={
+                action && way ? (
+                  <Button size="sm" variant="secondary" onClick={way.go}>
+                    {way.label}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <StatusPanel variant="alert" headline="Can't reach iii" detail="Nothing can start until it's back. What you typed stays here." />
+          )}
+        </div>
+      )}
+      <footer className="cp-nw-go">
+        {!phone && <Kbd>⌘↵</Kbd>}
+        <Button size={phone ? 'lg' : 'md'} variant="primary" disabled={!ready || starting} onClick={() => void start()}>
+          {starting ? <LoaderCircle size={16} className="iii-ui-spin" aria-hidden="true" /> : <Icon size={16} />}
+          {starting ? busy : verb}
+        </Button>
+      </footer>
     </div>
   )
 
-  const buttons = (
-    <>
-      <Button variant="ghost" onClick={onClose} disabled={starting}>
-        Cancel
-      </Button>
-      <Button variant="primary" disabled={!startable || starting} onClick={() => void start()}>
-        {starting ? (
-          <>
-            <LoaderCircle size={16} className="iii-ui-spin" aria-hidden="true" />
-            {mode === 'assign' ? 'Assigning' : 'Starting'}
-          </>
-        ) : (
-          <>
-            {verb} <Kbd>⌘↵</Kbd>
-          </>
-        )}
-      </Button>
-    </>
-  )
-
-  if (narrow) {
-    return (
-      <section className="cp-co-drill" aria-label={title}>
-        <div className="cp-co-drill-bar">
-          <IconButton label="Back to Work" size="touch" variant="ghost" onClick={onClose}>
-            <ArrowLeft size={16} />
-          </IconButton>
-          <Breadcrumb items={[{ label: 'Work', onClick: onClose }, { label: mode === 'assign' && fixedTicket ? `Assign ${ticketKey(fixedTicket)}` : 'New work' }]} />
-        </div>
-        <h2 className="cp-co-drill-t">{title}</h2>
-        <p className="cp-ui-desc">{description}</p>
-        {fields}
-        <div className="cp-co-drill-act">{buttons}</div>
-      </section>
-    )
+  const close = (open: boolean) => {
+    if (!open && !starting) onClose()
   }
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && !starting && onClose()}>
-      <DialogContent className="cp-co-dialog">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-        {fields}
-        <div className="cp-co-dialog-act">{buttons}</div>
-      </DialogContent>
-    </Dialog>
-  )
+  return <Window phone={phone} title={title} about={about} onOpenChange={close} first={box}>{body}</Window>
 }
 
-/** The green panel in the result slot after a start: "Started Agent session in Project A". */
-export function StartedPanel({ info, onOpenChat, onClose }: { info: StartedInfo; onOpenChat?: () => void; onClose: () => void }) {
-  const accepted = info.mode === 'assign' || info.command_id != null
+/** A window on a desk, a sheet on a phone. */
+function Window({ phone, title, about, onOpenChange, first, children }: { phone: boolean; title: string; about: string; onOpenChange: (open: boolean) => void; first: React.RefObject<HTMLTextAreaElement | null>; children: ReactNode }) {
+  // The sheet has no `initialFocus`: the instruction takes it once the sheet has given it to its first button.
+  useEffect(() => {
+    if (!phone) return
+    const timer = setTimeout(() => first.current?.focus({ preventScroll: true }), 50)
+    return () => clearTimeout(timer)
+  }, [phone, first])
+  if (phone)
+    return (
+      <BottomSheet open onOpenChange={onOpenChange}>
+        <BottomSheetContent heading={title}>
+          <BottomSheetDescription className="cp-ui-vh">{about}</BottomSheetDescription>
+          {children}
+        </BottomSheetContent>
+      </BottomSheet>
+    )
   return (
-    <StatusPanel
-      variant="success"
-      headline={accepted && !info.session_id ? `Assigned ${info.ticketKey ?? 'the ticket'} in ${info.projectName}` : `Started Agent session in ${info.projectName}`}
-      detail={info.ticketKey ? `It runs under ${info.ticketKey}, and the ticket is In progress.` : `It runs in ${info.projectName}'s folder.`}
-      action={
-        <span className="cp-ui-hrow is-tight">
-          {onOpenChat && info.session_id && (
-            <Button size="sm" variant="secondary" onClick={onOpenChat}>
-              Open chat
-            </Button>
-          )}
-          <IconButton label="Dismiss" size="sm" variant="ghost" onClick={onClose}>
-            <X size={16} />
-          </IconButton>
-        </span>
-      }
-    />
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent className="cp-nw-dialog" initialFocus={first}>
+        <DialogTitle className="cp-nw-h">{title}</DialogTitle>
+        <DialogDescription className="cp-ui-vh">{about}</DialogDescription>
+        {children}
+      </DialogContent>
+    </Dialog>
   )
 }

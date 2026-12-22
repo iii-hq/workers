@@ -148,16 +148,18 @@ async function copyKill(host: Host, id: string) {
 }
 
 /** "Stopped 4 · New checkout lost :3000", in green, until it is dismissed. */
-function DoneLine({ headline, detail, onOpenHistory, onClose }: { headline: string; detail: string | null; onOpenHistory: () => void; onClose: () => void }) {
+export function DoneLine({ headline, detail, onOpenHistory, onClose }: { headline: string; detail: string | null; onOpenHistory?: () => void; onClose: () => void }) {
   return (
     <div className="cp-one is-done" role="status">
       <Check size={16} />
       <b>{headline}</b>
       {detail && <span className="cp-one-note">{detail}</span>}
       <span className="cp-one-acts">
-        <Button size="sm" variant="ghost" onClick={onOpenHistory}>
-          Open History
-        </Button>
+        {onOpenHistory && (
+          <Button size="sm" variant="ghost" onClick={onOpenHistory}>
+            Open History
+          </Button>
+        )}
         <IconButton label="Dismiss" size="sm" variant="ghost" onClick={onClose}>
           <X size={16} />
         </IconButton>

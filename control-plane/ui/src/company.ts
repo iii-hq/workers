@@ -15,6 +15,7 @@ import type {
   ProjectSummary,
   SummaryCounts,
   SummaryResponse,
+  WorkStartRequest,
 } from './types'
 
 // --- started by (empresa.md §1.6) --------------------------------------------------
@@ -510,8 +511,13 @@ export const START_REFUSALS: Record<string, { headline: string; detail: string; 
   },
 }
 
-/** Each refusal in its own sentence: what happened and where to resolve it. */
-export function startRefusal(code: string | null | undefined, message: string): { headline: string; detail: string; action?: 'models' | 'workers' | 'folder' | 'show' } {
+/** Each refusal in its own sentence: what happened and where to resolve it. A schedule is refused by the cron worker, in its words. */
+export function startRefusal(code: string | null | undefined, message: string, scheduling = false): { headline: string; detail: string; action?: 'models' | 'workers' | 'folder' | 'show' } {
+  if (scheduling && code !== 'no_folder') {
+    const headline = "It wasn't scheduled"
+    if (code === 'provider_unavailable') return { headline, detail: 'The cron worker that runs schedules is disconnected. Open Workers to see what is down.', action: 'workers' }
+    return { headline, detail: message.replace(/^[a-z_]+: /, '') || 'Nothing was scheduled.' }
+  }
   const known = code ? START_REFUSALS[code] : undefined
   if (known) return known
   return { headline: "It didn't start", detail: message ? `${message} Nothing started.` : 'Nothing started.' }
@@ -536,6 +542,16 @@ export function canStart(draft: NewWorkDraft, mode: 'new' | 'assign'): boolean {
   if (!draft.instruction.trim()) return false
   if (mode === 'assign') return Boolean(draft.ticket)
   return draft.project != null || draft.folder.trim().length > 0
+}
+
+/** What `work::start` is asked: now, under a ticket, or on a schedule, which takes no ticket. */
+export function workRequest(work: { project: string; message: string; agent: string | null; ticket: string | null; when: WorkStartRequest['when'] | null }): WorkStartRequest {
+  return {
+    project_id: work.project,
+    kind: 'agent.session',
+    input: { message: work.message, ...(work.agent ? { agent: work.agent } : {}) },
+    ...(work.when ? { when: work.when } : work.ticket ? { ticket_id: work.ticket } : {}),
+  }
 }
 
 /** The project a New work dialog starts in: the one in view, else the one with the most recent work. */

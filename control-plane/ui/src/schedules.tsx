@@ -685,7 +685,7 @@ function EditSchedule({ host, row, clock, onClose, onSaved }: { host: Host; row:
           <NextDays host={host} when={when} />
         </div>
         {error && <StatusPanel variant="alert" role="alert" headline="Couldn't save it" detail={error} />}
-        <div className="cp-co-dialog-act">
+        <div className="cp-scd-ed-f">
           <Button variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
           </Button>

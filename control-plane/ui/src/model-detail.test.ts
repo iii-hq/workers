@@ -6,6 +6,7 @@ import {
   detailMood,
   finishedHeadline,
   hasChat,
+  hasMessageBox,
   messageBoxCopy,
   isDestructive,
   lensOf,
@@ -85,6 +86,10 @@ describe('the lens', () => {
 })
 
 describe('terminal agents and messages', () => {
+  it('has no message box once it finished: the conversation goes on in the chat', () => {
+    expect(hasMessageBox(detail({ capabilities: ['message'] }))).toBe(true)
+    expect(hasMessageBox(detail({ capabilities: ['message'], observed_state: 'completed' }))).toBe(false)
+  })
   it('is controlled by its capabilities and has no chat of its own', () => {
     const t = detail({ kind: 'terminal.agent', management: 'observed', capabilities: [] })
     expect(managementChip(t)).toBe('In a terminal')

@@ -520,6 +520,8 @@ export interface AgentProfile {
   model?: string
   logo?: string | null
   icon?: string | null
+  /** Not one a person picks. */
+  hidden?: boolean
 }
 
 export interface WorkStartRequest {
@@ -527,9 +529,39 @@ export interface WorkStartRequest {
   kind: 'agent.session'
   input: { message: string; title?: string; agent?: string }
   ticket_id?: string
+  /** On a schedule instead of now; not with a ticket. */
+  when?: { expression: string; timezone: string }
+}
+
+/** Work the person started from New work, until they open or dismiss it (`work::started`). */
+export interface StartedWork {
+  activity_id: string
+  external_id: string
+  name: string
+  kind: string
+  project_id: string | null
+  observed_state: string
+  reason: string | null
+  started_at: number
+  finished_at: number | null
+  /** The agent's last sentence, or the first line of its answer once it ended. */
+  line: string | null
+  /** Null when nothing was measured. */
+  cost_usd: number | null
+}
+
+/** What an agent answered, and what it took (`activities::result`); `text` is null while it runs. */
+export interface ActivityResult {
+  text: string | null
+  at: number | null
+  took_ms: number | null
+  cost_usd: number | null
+  input_tokens: number | null
+  output_tokens: number | null
 }
 
 export interface WorkStartResponse {
+  /** The session, or the schedule with `when`. */
   activity_id?: string
   session_id?: string
   command_id?: string

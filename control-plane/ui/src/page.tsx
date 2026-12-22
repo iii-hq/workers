@@ -17,14 +17,14 @@ import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchFederation } from './api'
-import { fetchChannels, fetchOrigin, markSeen } from './api-company'
+import { fetchChannels, fetchOrigin, firstInstruction, markSeen } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
 import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
 import { setChatSession, setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
 import { contextOf, isTicket } from './company'
-import { useQuestion } from './confirm-view'
+import { DoneLine, useQuestion } from './confirm-view'
 import { ScheduleDetail, SchedulesView, scheduleOf, useSchedules } from './schedules'
 import { scheduleCounts, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
@@ -37,16 +37,18 @@ import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
 import { heavyChip, stillHeavy } from './heavy'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
-import { ownActivityId } from './model-detail'
+import { hasMessageBox, ownActivityId } from './model-detail'
 import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
 import { bulkCounts, flagsOf, isScheduled } from './model-work'
-import { NewWorkDialog, StartedPanel, type StartedInfo } from './newwork'
+import { NewWork } from './newwork'
 import { openInTerminal } from './outside'
 import { PreviewHost } from './preview'
 import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
+import { useStarted } from './started'
+import { JustStarted } from './started-view'
 import { MachineStrip } from './strip'
-import type { ActivitySummary, AttentionItem, OriginLink } from './types'
+import type { ActivityDetail, ActivitySummary, AttentionItem, OriginLink } from './types'
 import { MapDrawing } from './ui'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
 import { NO_FILTERS, type Filters, type MessagePageHandlers, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
@@ -68,6 +70,11 @@ export function openActivity(host: Host, activityId: string): boolean {
   return true
 }
 
+/** New work with what a finished agent was asked, already in it. */
+async function askAgain(host: Host, a: Pick<ActivityDetail, 'project_id' | 'external_id'>): Promise<NewWorkContext> {
+  return { mode: 'new', project_id: a.project_id, instruction: a.external_id ? await firstInstruction(host.iii, a.external_id) : '' }
+}
+
 function openView(host: Host, view: ViewId) {
   host.panels?.open({ pageId: PAGE_ID, context: { view } })
 }
@@ -79,8 +86,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ project: 'all', kind: 'all', origin: 'any' })
   const [inline, setInline] = useState<string | null>(null)
-  const [newWork, setNewWork] = useState<{ mode: 'new' | 'assign'; ticket: ActivitySummary | null; context?: NewWorkContext } | null>(null)
-  const [started, setStarted] = useState<StartedInfo | null>(null)
+  const [newWork, setNewWork] = useState<{ mode: 'new' | 'assign'; ticket: ActivitySummary | null; from?: Partial<NewWorkContext> } | null>(null)
+  const [assigned, setAssigned] = useState<string | null>(null)
+  // New work asked from the chat or from an activity's own pane: it opens once the work is here to name its ticket.
+  const [asked, setAsked] = useState<NewWorkContext | null>(null)
   const [message, setMessage] = useState<{ threadId: string; draft: boolean; key: number } | null>(null)
   const [groupBy, setGroupBy] = useState<GroupBy>('person')
   const [outsideNote, setOutsideNote] = useState<{ headline: string; detail: string } | null>(null)
@@ -97,6 +106,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [scope, setScope] = useBriefingScope()
   const summary = useSummary(host, scope)
   const schedules = useSchedules(host)
+  const started = useStarted(host, selectedId)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
@@ -106,7 +116,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       setView(context.view)
       setInline(null)
     }
-    if (context?.new_work) setNewWork({ mode: context.new_work.mode, ticket: null, context: context.new_work })
+    if (context?.new_work) setAsked(context.new_work)
   }, [context, pane.panelContext?.id, setView])
 
   const raw = work.data
@@ -124,6 +134,12 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const unresponsive = isUnresponsive(load)
   const phone = useIsPhone()
   const known = useMemo(() => new Map<string, ActivitySummary>(active.map((a) => [a.id, a])), [active])
+  useEffect(() => {
+    if (!asked || !snapshot) return
+    const ticket = asked.ticket_id ? (known.get(asked.ticket_id) ?? null) : null
+    setNewWork({ mode: ticket ? asked.mode : 'new', ticket, from: asked })
+    setAsked(null)
+  }, [asked, snapshot, known])
   // Names of what the Console already loaded, finished rows too: an origin that is a schedule shows its name.
   const nameOf = useCallback(
     (id: string) => {
@@ -139,6 +155,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   // The detail and the preview sit beside the tree only when the pane is 1000 or wider; below that they replace it.
   const wide = width >= 1000
   const narrow = width > 0 && width < 720
+  const small = narrow || phone
   const side = wide && view === 'work'
   const heavy = useMemo(() => (unresponsive ? [] : stillHeavy(machine.summary?.heavy, new Set(snapshot?.completed.map((a) => a.id)))), [machine.summary, snapshot, unresponsive])
   const flags = useMemo(() => flagsOf(snapshot?.attention ?? [], known, heavy), [snapshot, known, heavy])
@@ -146,7 +163,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     host,
     active,
     unused: flags.orphans,
-    phone: narrow || phone,
+    phone: small,
     onSettled: work.refresh,
     onOpenHistory: () => setView('history'),
     onOpenPolicies: () => setView('policies'),
@@ -248,6 +265,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     },
     [host],
   )
+
+  const runAgain = useCallback((a: Pick<ActivityDetail, 'project_id' | 'external_id'>) => void askAgain(host, a).then(setAsked), [host])
 
   const handlers: WorkPageHandlers = {
     host,
@@ -351,6 +370,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
         heavy={heavy.find((h) => h.activity_id === inline) ?? null}
         onOpenChat={openChatOf}
+        onRunAgain={(a) => {
+          setInline(null)
+          runAgain(a)
+        }}
         onOpenLink={openLink}
         nameOf={nameOf}
         pane={pane}
@@ -393,7 +416,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           {people.length > 0 && (
             <div className="cp-ms-attn" role="list" aria-label="Messages">
               {people.map((r) => (
-                <MessageRow key={r.itemId} row={r} handlers={mh} narrow={narrow || phone} now={snapshot?.at ?? Date.now()} />
+                <MessageRow key={r.itemId} row={r} handlers={mh} narrow={small} now={snapshot?.at ?? Date.now()} />
               ))}
             </div>
           )}
@@ -437,7 +460,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else {
       body = <SharingView host={host} active={active} />
     }
-  } else if (state === 'loading') body = <WorkSkeleton phone={narrow || phone} />
+  } else if (state === 'loading') body = <WorkSkeleton phone={small} />
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />
   else if (snapshot) {
     const rowLine = lineAt('row') && question.request?.target.activity_id ? { id: question.request.target.activity_id, node: lineAt('row') } : null
@@ -472,6 +495,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
         heavy={heavy.find((h) => h.activity_id === selectedId) ?? null}
         onOpenChat={openChatOf}
+        onRunAgain={runAgain}
         onOpenLink={openLink}
         nameOf={nameOf}
         onOpenTerminal={handlers.onOpenTerminal}
@@ -525,7 +549,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           beside={sideOpen ? (question.panel ? 'preview' : 'detail') : null}
           marks={question.marks}
           line={rowLine}
-          phone={narrow || phone}
+          phone={small}
           result={
             question.done ?? (outsideNote ? (
               <StatusPanel
@@ -538,14 +562,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                   </Button>
                 }
               />
-            ) : started ? (
-              <StartedPanel
-                info={started}
-                onOpenChat={started.session_id ? () => openConversationOf(host, started.session_id as string) : undefined}
-                onClose={() => setStarted(null)}
-              />
+            ) : assigned ? (
+              <DoneLine headline={`Assigned ${assigned} to an agent`} detail="It is under the ticket, which is in progress" onClose={() => setAssigned(null)} />
             ) : undefined)
           }
+          started={<JustStarted started={started} selectedId={selectedId} onOpen={onOpen} onOpenChat={(id) => openConversationOf(host, id)} phone={small} />}
           briefing={
             <Briefing
               summary={summary}
@@ -557,7 +578,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               newBrowsers={browsers}
               onOpenBrowsers={() => setView('sharing')}
               offline={unresponsive}
-              phone={narrow || phone}
+              phone={small}
             />
           }
           dim={unresponsive}
@@ -580,7 +601,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               onNewWork={handlers.onNewWork}
               onClear={() => setFilters({ ...filters, search: '', project: 'all' })}
               line={rowLine}
-              narrow={narrow || phone}
+              narrow={small}
               tight={sideOpen}
             />
           }
@@ -596,7 +617,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
             onSelect={(id) => setFilters({ ...filters, project: id ?? 'all' })}
             others={others && { chip: others, href: link?.url ? `${link.url}/account/machines` : null }}
             onSignIn={signedOut ? () => setView('sharing') : undefined}
-            phone={narrow || phone}
+            phone={small}
           />
           {sideOpen ? (
             <div className="cp-ui-split">
@@ -635,21 +656,28 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   }
 
   const newWorkView = newWork && (
-    <NewWorkDialog
+    <NewWork
       host={host}
       mode={newWork.mode}
-      open
       onClose={() => setNewWork(null)}
       projects={projects}
       active={active}
       projectInView={filters.project !== 'all' ? filters.project : (selectedActivity?.project_id ?? null)}
       ticket={newWork.ticket}
-      narrow={narrow || phone}
+      from={newWork.from}
+      phone={small}
       offline={unresponsive}
-      onStarted={(info) => {
+      onMade={({ activityId, scheduled, ticket }) => {
         setNewWork(null)
-        setStarted(info)
-        if (info.session_id) setChatSession(null)
+        setView('work')
+        setAssigned(ticket)
+        if (scheduled) {
+          // The new schedule, open in its list.
+          setMessage(null)
+          setFilters({ ...NO_FILTERS, show: 'schedules', scheduleSort: filters.scheduleSort })
+          setSelectedId(activityId)
+          schedules.refresh()
+        } else started.refresh()
         work.refresh()
       }}
       onShowTicket={(id) => {
@@ -659,10 +687,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       onOpenModels={() => host.panels?.openScreen?.({ screen: 'workers' })}
     />
   )
-  const drillIn = (narrow || phone) && newWorkView
   // One text box per screen: where another one is open, the ask bar leaves and the header asks instead.
-  const writing = Boolean(drillIn || ((narrow || phone) && drillOpen && selectedSchedule) || (view === 'work' && (message != null || (!question.panel && selectedActivity?.capabilities.includes('message')))))
-  const small = narrow || phone
+  const writing = Boolean((small && drillOpen && selectedSchedule) || (view === 'work' && (message != null || (!question.panel && selectedActivity != null && hasMessageBox(selectedActivity)))))
   const startWork = (
     <Button size="sm" variant="primary" onClick={handlers.onNewWork}>
       <Plus size={16} />
@@ -706,7 +732,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         stopped={question.stopped}
         sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
         loading={machine.summary == null && !unresponsive && work.loading}
-        phone={narrow || phone}
+        phone={small}
         onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
         onShow={showBy}
         onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
@@ -714,7 +740,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       />
       <PageBody side={pane.panelSide}>
         <PageMain>
-          <div className={`cp-ui-pane ${narrow || phone ? 'is-narrow' : ''}`} ref={paneRef}>
+          <div className={`cp-ui-pane ${small ? 'is-narrow' : ''}`} ref={paneRef}>
             <div className="cp-fs-col">
               {!message && (
                 <div className="cp-fs-tabs">
@@ -741,7 +767,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
                   {!small && startWork}
                 </div>
               )}
-              {drillIn || body}
+              {body}
             </div>
           </div>
           {!writing && (
@@ -759,7 +785,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         </PageMain>
       </PageBody>
       {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
-      {!drillIn && newWorkView}
+      {newWorkView}
     </PageShell>
   )
 }
@@ -785,6 +811,8 @@ export function ActivityPane({ host, ...pane }: { host: Host } & PageRenderProps
         openActivity(host, next)
       }}
       onNavigate={(next) => openView(host, next)}
+      onOpenChat={(a) => a.external_id && openConversationOf(host, a.external_id)}
+      onRunAgain={(a) => void askAgain(host, a).then((new_work) => host.panels?.open({ pageId: PAGE_ID, context: { new_work: { ...new_work } } }))}
       pane={pane}
     />
   )

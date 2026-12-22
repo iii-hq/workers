@@ -23,11 +23,12 @@ import {
 } from '@iii-dev/console-ui'
 import { formatBytes, formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
-import { Activity, ArrowLeft, ChevronDown, ChevronRight, Cloud, Eye, Link, Maximize2, MessageSquare, RefreshCw, TriangleAlert, Unplug, X } from '@iii-workers/icons'
+import { Activity, ArrowLeft, Check, ChevronDown, ChevronRight, Cloud, Eye, Link, Maximize2, MessageSquare, RefreshCw, RotateCcw, TriangleAlert, Unplug, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { type DetailSnapshot, } from './api'
 import { fetchOrigin } from './api-company'
 import { PAGE_ID } from './chat-slots'
+import { startedByOf } from './company'
 import { useQuestion } from './confirm-view'
 import { coresOf, coresText } from './cores'
 import { nameIn } from './model-work'
@@ -50,6 +51,7 @@ import {
   finishedHeadline,
   messageBoxCopy,
   hasChat,
+  hasMessageBox,
   lensOf,
   lensSentence,
   managementChip,
@@ -60,12 +62,13 @@ import {
   outsideDetailPanel,
   outsideSentence,
   ownActivityId,
-  takesMessages,
   ticketOf,
 } from './model-detail'
 import { outsideActions, outsideStatus } from './model-outside'
 import { OutsideGlyph } from './outside'
 import { PreviewHost } from './preview'
+import { useResult } from './started'
+import { FinalAnswer } from './started-view'
 import type { ActivityDetail, ActivitySummary, Heavy, HistoryEntry, OriginLink, PreviewRequest, ProjectRow, UsagePoint } from './types'
 import { CountTile, FactList, Sparkline } from './ui'
 import { ToneDot } from './work'
@@ -171,6 +174,8 @@ export function DetailLoading() {
 export interface DetailHandlers {
   /** Open the conversation of an agent (host.chat.openConversation). */
   onOpenChat?: (activity: ActivityDetail) => void
+  /** New work with this one's project and instruction already in it. */
+  onRunAgain?: (activity: ActivityDetail) => void
   /** Follow an origin link: a url, or a page (kanban ticket, tmux pane) beside Activity. */
   onOpenLink?: (link: NonNullable<OriginLink['link']>) => void
   /** The name of an activity this Console already loaded (names the schedule an origin points at). */
@@ -259,6 +264,11 @@ function DetailBody({
   }, [host, activity.id, activity.cp_rev])
   const orphan = data.get.attention.find((a) => a.kind === 'orphan')
   const mood = detailMood(activity)
+  // An agent that finished leaves an answer: it comes first, and what it was doing goes.
+  const finishedAgent = mood === 'finished' && hasChat(activity)
+  const answer = useResult(host, finishedAgent ? activity.id : null, activity.cp_rev)
+  const answered = finishedAgent && (answer.loading || answer.result != null)
+  const ended = answered && activity.observed_state === 'completed'
   const outside = mood === 'outside' || mood === 'outside_ended'
   const managed = managedByIii(activity)
   const parentStep = lens.steps[lens.steps.length - 1]
@@ -280,34 +290,37 @@ function DetailBody({
   const outsidePanel = outside ? outsideDetailPanel(activity) : null
   return (
     <div className="cp-ui-dt-body">
-      <div className="cp-ui-hrow cp-ui-mast">
-        {outside ? <StatusDot tone={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).tone} pulse={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).pulse} /> : <ToneDot activity={activity} />}
-        <span className="cp-ui-dt-word">{outside ? outsideStatus(activity as ActivitySummary, activity.attention_count > 0).word : mastWord(activity)}</span>
-        {outside && outsideStatus(activity as ActivitySummary, false).detail && <span className="cp-ui-meta">{`· ${outsideStatus(activity as ActivitySummary, false).detail}`}</span>}
-        {nextRunWord ? (
-          <span className="cp-ui-meta">{`· ${nextRunWord}`}</span>
-        ) : (
-          activity.started_at != null && (
-            <span className="cp-ui-meta">
-              {`· ${activity.finished_at != null ? `ran ${formatDuration((activity.finished_at ?? 0) - activity.started_at)}` : formatRelative(activity.started_at)}`}
-            </span>
-          )
-        )}
-        <span className="cp-ui-sp cp-ui-hrow is-tight">
-          <Chip>{managementChip(activity)}</Chip>
-          {explain.activity.project.id && <Chip>{explain.activity.project.name ?? explain.activity.project.id}</Chip>}
-          {chip && <Chip>{chip}</Chip>}
-          {fromCloud(activity) && !chip && (
-            <Chip>
-              <Cloud size={16} />
-              From iii cloud
-            </Chip>
+      {!ended && (
+        <div className="cp-ui-hrow cp-ui-mast">
+          {outside ? <StatusDot tone={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).tone} pulse={outsideStatus(activity as ActivitySummary, activity.attention_count > 0).pulse} /> : <ToneDot activity={activity} />}
+          <span className="cp-ui-dt-word">{outside ? outsideStatus(activity as ActivitySummary, activity.attention_count > 0).word : mastWord(activity)}</span>
+          {outside && outsideStatus(activity as ActivitySummary, false).detail && <span className="cp-ui-meta">{`· ${outsideStatus(activity as ActivitySummary, false).detail}`}</span>}
+          {nextRunWord ? (
+            <span className="cp-ui-meta">{`· ${nextRunWord}`}</span>
+          ) : (
+            activity.started_at != null && (
+              <span className="cp-ui-meta">
+                {`· ${activity.finished_at != null ? `ran ${formatDuration((activity.finished_at ?? 0) - activity.started_at)}` : formatRelative(activity.started_at)}`}
+              </span>
+            )
           )}
-          {orphan && <Chip tone="warning">Orphan</Chip>}
-        </span>
-      </div>
+          <span className="cp-ui-sp cp-ui-hrow is-tight">
+            <Chip>{managementChip(activity)}</Chip>
+            {explain.activity.project.id && <Chip>{explain.activity.project.name ?? explain.activity.project.id}</Chip>}
+            {chip && <Chip>{chip}</Chip>}
+            {fromCloud(activity) && !chip && (
+              <Chip>
+                <Cloud size={16} />
+                From iii cloud
+              </Chip>
+            )}
+            {orphan && <Chip tone="warning">Orphan</Chip>}
+          </span>
+        </div>
+      )}
 
-      {mood === 'finished' && (
+      {answered && <FinalAnswer result={answer.result} by={startedByOf(activity, null)?.narrow ?? null} />}
+      {mood === 'finished' && !answered && (
         <StatusPanel variant="info" headline={finishedHeadline(agoFinished)} detail="This is how it ended. It is in History, and gone from the tree." />
       )}
       {mood === 'disconnected' && (
@@ -342,24 +355,28 @@ function DetailBody({
         />
       )}
 
-      <div className={mood === 'disconnected' ? 'cp-ui-dim' : undefined}>
-        <ResourceTiles activity={activity} usage={data.usage} cpuCount={cpuCount} heavy={heavy} />
-      </div>
+      {!answered && (
+        <>
+          <div className={mood === 'disconnected' ? 'cp-ui-dim' : undefined}>
+            <ResourceTiles activity={activity} usage={data.usage} cpuCount={cpuCount} heavy={heavy} />
+          </div>
 
-      <section className="cp-ui-dt-sec" aria-label="Started by">
-        <div className="cp-ui-dt-sh">
-          <span className="iii-ui-eyebrow">Started by</span>
-          {link && (
-            <Button className="cp-ui-sp" size="sm" variant="ghost" onClick={() => handlers.onOpenLink?.(link.link)}>
-              {link.word}
-            </Button>
-          )}
-        </div>
-        <Lens lens={lens} onOpen={onOpen} originName={originName} label={`The path from where it started to ${activity.name}`} />
-        <p className="cp-ui-reason">{sentence}</p>
-      </section>
+          <section className="cp-ui-dt-sec" aria-label="Started by">
+            <div className="cp-ui-dt-sh">
+              <span className="iii-ui-eyebrow">Started by</span>
+              {link && (
+                <Button className="cp-ui-sp" size="sm" variant="ghost" onClick={() => handlers.onOpenLink?.(link.link)}>
+                  {link.word}
+                </Button>
+              )}
+            </div>
+            <Lens lens={lens} onOpen={onOpen} originName={originName} label={`The path from where it started to ${activity.name}`} />
+            <p className="cp-ui-reason">{sentence}</p>
+          </section>
+        </>
+      )}
 
-      {takesMessages(activity) && (
+      {hasMessageBox(activity) && (
         <MessageBox
           host={host}
           activityId={activity.id}
@@ -392,7 +409,7 @@ function DetailBody({
       <HistoryLane entries={data.history} activity={activity} onOpenHistory={onOpenHistory} />
       <TechnicalDetails activity={activity} />
       {orphan && <span className="cp-ui-vh">{tone}</span>}
-      {line ? <div className="cp-ui-dt-foot">{line}</div> : <DetailFooter mood={mood} host={host} activity={activity} orphan={orphan ?? null} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />}
+      {line ? <div className="cp-ui-dt-foot">{line}</div> : <DetailFooter mood={mood} host={host} activity={activity} orphan={orphan ?? null} answered={answered} narrow={narrow} handlers={handlers} onPreview={onPreview} onChanged={onChanged} />}
     </div>
   )
 }
@@ -402,6 +419,7 @@ function DetailFooter({
   host,
   activity,
   orphan,
+  answered,
   narrow,
   handlers,
   onPreview,
@@ -411,12 +429,15 @@ function DetailFooter({
   host: Host
   activity: ActivityDetail
   orphan: { id: string } | null
+  /** Its answer is what the panel shows: reading on and asking again come first. */
+  answered: boolean
   narrow: boolean
   handlers: DetailHandlers
   onPreview: (request: PreviewRequest) => void
   onChanged: () => void
 }) {
-  const actions = detailActions(activity, orphan != null)
+  // What finished has nothing left to pause or stop.
+  const actions = detailActions(activity, orphan != null).filter((a) => !answered || a === 'restart')
   const size = narrow ? 'md' : 'sm'
   if (mood === 'outside' || mood === 'outside_ended') {
     const asked = outsideActions(activity as ActivitySummary)
@@ -440,8 +461,25 @@ function DetailFooter({
       </footer>
     )
   }
+  const chat = hasChat(activity) && handlers.onOpenChat && (
+    <Button size={size} variant={answered ? 'primary' : 'secondary'} onClick={() => handlers.onOpenChat?.(activity)}>
+      <MessageSquare size={16} />
+      Open chat
+    </Button>
+  )
   return (
     <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
+      {answered && (
+        <>
+          {chat}
+          {handlers.onRunAgain && (
+            <Button size={size} variant="secondary" onClick={() => handlers.onRunAgain?.(activity)}>
+              <RotateCcw size={16} />
+              Run again
+            </Button>
+          )}
+        </>
+      )}
       {actions.map((action) => (
         <Button key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
           {actionButton(action)}
@@ -459,12 +497,7 @@ function DetailFooter({
           Keep
         </Button>
       )}
-      {hasChat(activity) && handlers.onOpenChat && (
-        <Button size={size} variant="secondary" onClick={() => handlers.onOpenChat?.(activity)}>
-          <MessageSquare size={16} />
-          Open chat
-        </Button>
-      )}
+      {!answered && chat}
     </footer>
   )
 }
@@ -512,6 +545,7 @@ export function DetailPanel({
   cpuCount = null,
   heavy = null,
   onOpenChat,
+  onRunAgain,
   onOpenLink,
   nameOf,
   onOpenTerminal,
@@ -535,6 +569,12 @@ export function DetailPanel({
   const Icon = activity ? kindGlyph(activity.kind) : Activity
   const drill = layout === 'drill'
   const gone = live.error != null && NOT_FOUND.test(live.error)
+  const passed = activity?.observed_state === 'completed'
+  const tile = (
+    <span className={`cp-det-i ${passed ? 'is-ok' : ''}`} role="img" aria-label={`${activity?.label ?? 'Activity'}${passed ? ', finished' : ''}`} title={activity?.label}>
+      {passed ? <Check size={16} /> : <Icon size={16} />}
+    </span>
+  )
   return (
     <aside className={`cp-ui-dt ${drill ? 'is-drill' : 'is-side'}`} aria-label="Activity details">
       {drill ? (
@@ -543,15 +583,12 @@ export function DetailPanel({
             <ArrowLeft size={16} />
             Work
           </Button>
-          {detail && <Breadcrumb items={detailCrumbs(detail, onClose, onOpen)} aria-label="Where it is" />}
+          {detail && pathOf(detail.explain).length > 1 && <Breadcrumb items={detailCrumbs(detail, onClose, onOpen)} aria-label="Where it is" />}
         </div>
       ) : (
-        <header className="cp-ui-dt-h">
-          <Icon size={16} />
-          <span className="cp-ui-dt-title">
-            <b className="cp-ui-trunc">{activity ? nameIn(activity as ActivitySummary, NOBODY) : 'Activity'}</b>
-            {activity && <span className="cp-ui-faint">{activity.label}</span>}
-          </span>
+        <header className="cp-det-h">
+          {tile}
+          <h3 className="cp-ui-trunc">{activity ? nameIn(activity as ActivitySummary, NOBODY) : 'Activity'}</h3>
           {onMaximize && (
             <IconButton label="Open in its own pane" size="sm" variant="ghost" onClick={onMaximize}>
               <Maximize2 size={16} />
@@ -564,7 +601,7 @@ export function DetailPanel({
       )}
       {drill && activity && (
         <h2 className="cp-ui-dt-h2">
-          <Icon size={16} />
+          {tile}
           {nameIn(activity as ActivitySummary, NOBODY)}
         </h2>
       )}
@@ -593,7 +630,7 @@ export function DetailPanel({
             narrow={drill}
             cpuCount={cpuCount}
             heavy={heavy}
-            handlers={{ onOpenChat, onOpenLink, nameOf, onOpenTerminal }}
+            handlers={{ onOpenChat, onRunAgain, onOpenLink, nameOf, onOpenTerminal }}
             onOpen={onOpen}
             onPreview={onPreview}
             line={line}
@@ -621,6 +658,7 @@ export function ActivityDetailPage({
   cpuCount = null,
   heavy = null,
   onOpenChat,
+  onRunAgain,
   onOpenLink,
   nameOf,
 }: {
@@ -707,7 +745,7 @@ export function ActivityDetailPage({
                 narrow={narrow}
                 cpuCount={cpuCount}
                 heavy={heavy}
-                handlers={{ onOpenChat, onOpenLink, nameOf }}
+                handlers={{ onOpenChat, onRunAgain, onOpenLink, nameOf }}
                 onOpen={onOpen}
                 onPreview={question.ask}
                 line={question.line}
