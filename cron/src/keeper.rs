@@ -88,6 +88,8 @@ const MAX_WAITING: usize = 100;
 /// Schedules this worker keeps.
 pub const MAX_SCHEDULES: usize = 500;
 const SWAPS: usize = 8;
+/// How often a fire looks whether the one before it was claimed.
+const CLAIM_POLL: Duration = Duration::from_millis(50);
 
 pub mod codes {
     /// Nothing was changed.
@@ -262,9 +264,14 @@ struct Entry {
     turn: tokio::sync::Mutex<()>,
     /// Scheduled times on their way to be claimed: not missed yet.
     due: Mutex<BTreeSet<i64>>,
+    /// The one of them that has its turn.
+    claiming: Mutex<Option<i64>>,
     /// Up to when a run that waits for its turn makes up for what passed. One
     /// such run at a time: what passes meanwhile is made up for by it too.
     late: Mutex<Option<DateTime<Utc>>>,
+    /// Up to when the late run that has its turn makes up, until its claim is
+    /// written: a change before that writes off what it was for.
+    owed: Mutex<Option<DateTime<Utc>>>,
     /// Up to when the timer handed its fires on. The one that takes over from
     /// it goes on from there: a fire right now is neither lost nor run twice.
     handed: Mutex<Option<DateTime<Utc>>>,
@@ -291,7 +298,9 @@ impl Entry {
             alive: Mutex::default(),
             turn: tokio::sync::Mutex::default(),
             due: Mutex::default(),
+            claiming: Mutex::default(),
             late: Mutex::default(),
+            owed: Mutex::default(),
             handed: Mutex::default(),
             deleting: AtomicBool::new(false),
             deleted: AtomicBool::new(false),
@@ -368,9 +377,50 @@ impl Entry {
     /// last one that passed and nobody dealt with since.
     fn late_due(self: &Arc<Self>) -> Option<Due> {
         let mut late = lock(&self.late);
-        let until = late.take()?;
-        let passed = self.passed(&self.definition(), &self.log(), until)?;
-        Some(Due::new(self, passed.last))
+        // Not one to come: the clock may have been put back since.
+        let until = late.take()?.min(Utc::now());
+        let (definition, log) = (self.definition(), self.log());
+        let passed = match definition.overlap {
+            Overlap::Queue => self.passed(&definition, &log, until),
+            // The ones that waited for their turn before go with the others.
+            Overlap::Skip => gap(&definition, &log, until),
+        };
+        let due = Due::new(self, passed?.last).with_its_turn();
+        *lock(&self.owed) = Some(until);
+        Some(due)
+    }
+
+    /// Whether the fire at `at` has its turn in another run: the late run
+    /// made for it, which is about to claim it.
+    fn claimed_at(&self, at: i64) -> bool {
+        *lock(&self.claiming) == Some(at)
+    }
+
+    /// Whether a fire before `at` has its turn, and is about to be claimed.
+    fn claims_before(&self, definition: &Definition, log: &Log, at: i64) -> bool {
+        let claiming = *lock(&self.claiming);
+        claiming.is_some_and(|it| since(definition, log) < it && it < at)
+    }
+
+    /// Leaves a fire that finds a run in progress to the late run that waits
+    /// for that one to end, which is then made for this fire and the ones
+    /// before it. Hands it back when none waits, or has anything to make up.
+    fn left_to_late(&self, due: Due) -> Option<Due> {
+        let mut late = lock(&self.late);
+        let (definition, log) = (self.definition(), self.log());
+        if late.is_none()
+            || self.claims_before(&definition, &log, due.at)
+            || gap(&definition, &log, instant(due.at - 1)).is_none()
+        {
+            return Some(due);
+        }
+        // Fires hand themselves on in any order: an older one does not take
+        // back what a newer one left to it.
+        *late = (*late).max(Some(instant(due.at)));
+        // Before the late run can have its turn, for which this one is not on
+        // its way any more.
+        drop(due);
+        None
     }
 
     fn stop(&self) {
@@ -468,11 +518,17 @@ impl Due {
             at,
         }
     }
+
+    fn with_its_turn(self) -> Self {
+        *lock(&self.entry.claiming) = Some(self.at);
+        self
+    }
 }
 
 impl Drop for Due {
     fn drop(&mut self) {
         lock(&self.entry.due).remove(&self.at);
+        lock(&self.entry.claiming).take_if(|at| *at == self.at);
     }
 }
 
@@ -1002,13 +1058,25 @@ impl Keeper {
     async fn on_time(self: &Arc<Self>, due: Due, give_up: DateTime<Utc>) {
         let (entry, at) = (due.entry.clone(), due.at);
         let (_turn, give_up) = match entry.definition().overlap {
-            Overlap::Skip => match entry.turn.try_lock() {
-                Ok(turn) => (turn, give_up),
-                Err(_) => {
-                    self.pass_busy(&entry, at).await;
-                    return;
+            Overlap::Skip => {
+                // The turn and the claim on it are taken at once: a fire that
+                // finds the turn taken waits for this one to be written down.
+                let mut claiming = lock(&entry.claiming);
+                match entry.turn.try_lock() {
+                    Ok(turn) => {
+                        *claiming = Some(at);
+                        drop(claiming);
+                        (turn, give_up)
+                    }
+                    Err(_) => {
+                        drop(claiming);
+                        if let Some(_due) = entry.left_to_late(due) {
+                            self.pass_busy(&entry, at).await;
+                        }
+                        return;
+                    }
                 }
-            },
+            }
             Overlap::Queue => {
                 if lock(&entry.due).len() > MAX_WAITING {
                     // It is found missing when the next one is claimed.
@@ -1020,25 +1088,39 @@ impl Keeper {
                 (turn, give_up.max(Utc::now() + self.patience.grace))
             }
         };
+        let due = due.with_its_turn();
         self.run_due(&entry, Cause::OnTime(at), give_up, due).await;
     }
 
     /// A fire came while a run was in progress.
     async fn pass_busy(&self, entry: &Entry, at: i64) {
         let (id, gap_id) = (new_id(), new_id());
-        let written = self
-            .write_log(entry, claims_on_disk, |definition, log| {
-                entry.expects(definition, log, at).then(|| {
-                    let missed = gap(definition, log, instant(at - 1));
-                    log.skipped(
-                        at,
-                        &id,
-                        missed.map(|gap| (gap, gap_id.as_str())),
-                        one_by_one(definition),
-                    )
-                })?
-            })
-            .await;
+        let written = loop {
+            let too_soon = AtomicBool::new(false);
+            let written = self
+                .write_log(entry, claims_on_disk, |definition, log| {
+                    // That one is not missed: it is written down first. Nor
+                    // is this one when the late run is made for it.
+                    if entry.claims_before(definition, log, at) || entry.claimed_at(at) {
+                        too_soon.store(true, Ordering::SeqCst);
+                        return None;
+                    }
+                    entry.expects(definition, log, at).then(|| {
+                        let missed = gap(definition, log, instant(at - 1));
+                        log.skipped(
+                            at,
+                            &id,
+                            missed.map(|gap| (gap, gap_id.as_str())),
+                            one_by_one(definition),
+                        )
+                    })?
+                })
+                .await;
+            if !too_soon.into_inner() {
+                break written;
+            }
+            tokio::time::sleep(CLAIM_POLL).await;
+        };
         // One that is only counted is told of here.
         let told = |run: &Run| run.at() == at && run.status == RunStatus::Skipped;
         if let Ok(true) = written
@@ -1113,7 +1195,13 @@ impl Keeper {
                 let patience = keeper.patience.grace.to_std().unwrap_or_default();
                 target_is_there(keeper.bus.as_ref(), &definition, patience).await;
                 let _turn = entry.turn.lock().await;
-                let Some(due) = entry.late_due() else {
+                // A change writes the schedule, then off what this run was
+                // for, under `logging`: what it is for is taken under it too.
+                let due = {
+                    let _no_change = entry.logging.lock().await;
+                    entry.late_due()
+                };
+                let Some(due) = due else {
                     return;
                 };
                 let give_up = Utc::now() + keeper.patience.grace;
@@ -1251,20 +1339,32 @@ impl Keeper {
                 // It waited for its target, and nobody wants it any more.
                 let over = definition.is_past_its_end(now_ms());
                 if run.late && (over || definition.missed != Missed::RunOnce) {
-                    return log.missed(gap(definition, log, instant(at))?, &gap_id);
+                    let log = log.missed(gap(definition, log, instant(at))?, &gap_id)?;
+                    return Some(past_skip(definition, &log, Utc::now()).unwrap_or(log));
                 }
                 // The fires between the last one dealt with and this one.
                 let missed = gap(definition, log, instant(at - 1));
                 if log.skips(at) {
                     return log.passed_over(missed.map(|gap| (gap, gap_id.as_str())));
                 }
-                log.claimed(&run, missed, &gap_id)
+                let claimed = log.claimed(&run, missed, &gap_id)?;
+                // The time after it may be past too, and one not to run.
+                let skip_past = run
+                    .late
+                    .then(|| past_skip(definition, &claimed, Utc::now()));
+                Some(skip_past.flatten().unwrap_or(claimed))
             };
             let claimed = match held {
                 Ok(no_change) => {
                     tries.push((started_at, entry.definition()));
-                    self.write_log_under(&no_change, entry, claims_on_disk, decide)
-                        .await
+                    let written = self
+                        .write_log_under(&no_change, entry, claims_on_disk, decide)
+                        .await;
+                    // Whatever it decided is written: nothing is owed any more.
+                    if written.is_ok() && run.late {
+                        lock(&entry.owed).take();
+                    }
+                    written
                         .inspect_err(|error| perhaps_written |= error.perhaps_done)
                         .map(|written| {
                             let log = entry.log();
@@ -1404,6 +1504,8 @@ impl Keeper {
             let log = Log::of(&draft.id);
             Entry::new(draft, value, log, Value::Null)
         };
+        // A fire that came while State was keeping it is on time.
+        *lock(&entry.handed) = Some(now);
         self.keep_entry(entry.clone());
         self.keep_time(&entry);
         self.announce_change("created", &entry);
@@ -1490,7 +1592,7 @@ impl Keeper {
         let _one_at_a_time = entry.editing.lock().await;
         // No run is claimed from here until State has the change: one that was
         // before it is of whoever had the schedule, one after it is not.
-        let _no_claim = entry.logging.lock().await;
+        let no_claim = entry.logging.lock().await;
         // State has another store, which never had it.
         let mut lost = false;
         for _ in 0..SWAPS {
@@ -1534,7 +1636,11 @@ impl Keeper {
                 }
                 continue;
             }
+            let from_now = !next.enabled || next.armed_at != before.armed_at;
             Entry::put_held(&entry.definition, next, value);
+            if before.enabled && from_now {
+                self.write_off_late(&no_claim, &entry, &before).await;
+            }
             self.keep_time(&entry);
             for grant in [before.authority.as_ref(), sent].into_iter().flatten() {
                 self.release_grant(grant);
@@ -1546,6 +1652,33 @@ impl Keeper {
             });
         }
         Err(self.unavailable())
+    }
+
+    /// Writes off what a late run waits to make up for, which nothing does
+    /// after a change of what the schedule was `before`. The change is made
+    /// whether or not this is written.
+    async fn write_off_late(&self, no_claim: &NoChange<'_>, entry: &Entry, before: &Definition) {
+        // A late run that waits for its turn, or has it and is not written.
+        let waits = *lock(&entry.late);
+        let owed = *lock(&entry.owed);
+        let Some(until) = waits.into_iter().chain(owed).max() else {
+            return;
+        };
+        let until = until.min(Utc::now());
+        let id = new_id();
+        let _ = self
+            .write_log_under(no_claim, entry, on_disk, |_, _| {
+                // With the skip that was asked for of the times it had.
+                let log = entry.log();
+                let log = current(before, &log);
+                let gap = gap(before, &log, until)?;
+                if !expects(before, &log, gap.last) {
+                    return None;
+                }
+                let log = log.missed(gap, &id)?;
+                Some(past_skip(before, &log, until).unwrap_or(log))
+            })
+            .await;
     }
 
     /// Takes what State has for the schedule, in place of what this process
@@ -1961,13 +2094,12 @@ fn asked(
         );
     }
     if let Some(skip) = log.skip.as_ref().filter(|skip| skip.at != ask.at) {
-        return refuse(
-            codes::INVALID_SKIP,
-            format!(
-                "one time is skipped at a time, and it is {}",
-                on_its_clock(skip.at)
-            ),
-        );
+        let skipped = on_its_clock(skip.at);
+        let mut why = format!("one time is skipped at a time, and it is {skipped}");
+        if skip.at <= now.timestamp_millis() {
+            why += ", which waits for a late run to start: ask again after that";
+        }
+        return refuse(codes::INVALID_SKIP, why);
     }
     if log.skips(ask.at) != ask.undo {
         return Ok(None);
