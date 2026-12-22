@@ -2,7 +2,7 @@
 
 import { Button } from '@iii-dev/console-ui'
 import { ExternalLink, GitBranch, Globe, Laptop, Rocket } from '@iii-workers/icons'
-import { type CloudLine, type CloudView, cloudHref, type Station } from './cloud-line'
+import { type CloudLine, type CloudView, cloudHref, cloudPageContext, type Station } from './cloud-line'
 import type { CloudProject } from './types'
 import { Age } from './ui'
 
@@ -10,7 +10,7 @@ export interface CloudHandlers {
   /** The address of iii cloud; null while it isn't known. */
   url: string | null
   /** The `iii-cloud` page of this Console, on what it is asked for. */
-  onOpenPage: (environment: string | null, context?: Record<string, unknown>) => void
+  onOpenPage: (context: Record<string, unknown>) => void
   /** The person corrects what a project of the machine is linked to. */
   onLinks: (projectId: string) => void
 }
@@ -69,11 +69,11 @@ function Stations({ stations }: { stations: Station[] }) {
   )
 }
 
-function Links({ project, handlers }: { project: CloudProject; handlers: CloudHandlers }) {
+function Links({ projectId, project, line, handlers }: { projectId: string; project: CloudProject; line: CloudLine; handlers: CloudHandlers }) {
   const href = cloudHref(handlers.url, project)
   return (
     <span className="cp-cl-links">
-      <button type="button" className="cp-cl-link" aria-label={`Details of ${project.name}`} title="Logs, history and actions, in this Console" onClick={() => handlers.onOpenPage(project.environment?.id ?? null)}>
+      <button type="button" className="cp-cl-link" aria-label={`Details of ${project.name}`} title="Logs, history and actions, in this Console" onClick={() => handlers.onOpenPage(cloudPageContext(projectId, project, line))}>
         Details
       </button>
       {href && (
@@ -86,7 +86,7 @@ function Links({ project, handlers }: { project: CloudProject; handlers: CloudHa
   )
 }
 
-function Line({ project, line, named, asOf, handlers }: { project: CloudProject; line: CloudLine; named: boolean; asOf: number | null; handlers: CloudHandlers }) {
+function Line({ projectId, project, line, named, asOf, handlers }: { projectId: string; project: CloudProject; line: CloudLine; named: boolean; asOf: number | null; handlers: CloudHandlers }) {
   const quiet = line.stations.length === 1 && !line.stations[0]?.loud
   return (
     // biome-ignore lint/a11y/useSemanticElements: a drawing with its sentence for a name, not a form's fieldset
@@ -103,7 +103,7 @@ function Line({ project, line, named, asOf, handlers }: { project: CloudProject;
           iii cloud didn't answer. As of <Age at={asOf} /> ago
         </span>
       )}
-      <Links project={project} handlers={handlers} />
+      <Links projectId={projectId} project={project} line={line} handlers={handlers} />
     </div>
   )
 }
@@ -114,7 +114,7 @@ export function CloudRow({ projectId, view, handlers }: { projectId: string; vie
     return (
       <div className="cp-cl-rows">
         {view.projects.map(({ project, line }) => (
-          <Line key={project.id} project={project} line={line} named={view.projects.length > 1} asOf={view.asOf} handlers={handlers} />
+          <Line key={project.id} projectId={projectId} project={project} line={line} named={view.projects.length > 1} asOf={view.asOf} handlers={handlers} />
         ))}
       </div>
     )
@@ -133,7 +133,7 @@ export function CloudRow({ projectId, view, handlers }: { projectId: string; vie
             </Button>
           )}
           {action && (
-            <Button size="sm" variant="secondary" onClick={() => handlers.onOpenPage(null, action.context)}>
+            <Button size="sm" variant="secondary" onClick={() => handlers.onOpenPage(action.context)}>
               {action.label}
             </Button>
           )}

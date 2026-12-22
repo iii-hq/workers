@@ -16,14 +16,14 @@ import {
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fetchFederation, openedEnvironments, type WorkSnapshot } from './api'
+import { fetchFederation, type WorkSnapshot } from './api'
 import { fetchChannels, fetchOrigin, firstInstruction, markSeen } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
 import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
 import { setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
-import { cloudPageContext, cloudView } from './cloud-line'
+import { cloudView } from './cloud-line'
 import { HeldNote, HeldProvider, useDown } from './held'
 import { CloudLinksDialog } from './cloud-links-view'
 import type { CloudHandlers } from './cloud-row'
@@ -261,11 +261,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const cloudHandlers = useMemo<CloudHandlers>(
     () => ({
       url: link?.url ?? null,
-      onOpenPage: (environment, context) => {
-        const open = (at: Record<string, unknown>) => host.panels?.open({ pageId: 'iii-cloud', context: at as never })
-        if (context || !environment) open(context ?? cloudPageContext(null, []))
-        else void openedEnvironments(host.iii).catch(() => []).then((known) => open(cloudPageContext(environment, known)))
-      },
+      onOpenPage: (context) => host.panels?.open({ pageId: 'iii-cloud', context: context as never }),
       onLinks: setLinksOf,
     }),
     [host, link?.url],

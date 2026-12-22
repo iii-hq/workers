@@ -243,11 +243,6 @@ export function cloudConnection(iii: ExtensionIii): Promise<CloudConnection> {
   return iii.call<{ connection: CloudConnection }>('iii-cloud::status', {}).then((s) => s.connection)
 }
 
-/** The environments of the project the `iii-cloud` page has open. */
-export function openedEnvironments(iii: ExtensionIii): Promise<string[]> {
-  return iii.call<{ project?: { environments?: { id: string }[] } | null }>('iii-cloud::status', {}).then((s) => (s.project?.environments ?? []).map((e) => e.id))
-}
-
 /** The projects of every team the person is in now, read as the person: `connection.teams` may be older than a team. */
 export async function fetchCloudChoices(iii: ExtensionIii): Promise<CloudChoice[]> {
   const connection = await cloudConnection(iii)

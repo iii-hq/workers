@@ -82,10 +82,21 @@ describe('the two links', () => {
     expect(cloudHref('https://cloud.example', { ...project(), slug: '' })).toBeNull()
   })
 
-  it("opens the worker's page on the environment only when that page has its project open", () => {
-    expect(cloudPageContext('e1', ['e1', 'e2'])).toEqual({ at: 'env', env: 'e1' })
-    expect(cloudPageContext('e1', ['e9'])).toEqual({ at: 'start' })
-    expect(cloudPageContext(null, [])).toEqual({ at: 'start' })
+  it("opens the worker's page on the project, at the deployment the line talks about", () => {
+    const at = (over: Partial<CloudEnvironment>) => {
+      const p = project(over)
+      return cloudPageContext('pa', p, lineOf(p))
+    }
+    const here = { at: 'env', env: 'e1', cloud_project: 'p1', project: 'pa' }
+    expect(at({ latest: { number: 42, status: 'failed', stage: 'workers' } })).toEqual({ ...here, deployment: 42 })
+    expect(at({ latest: { number: 42, status: 'needs_action', stage: null } })).toEqual({ ...here, deployment: 42 })
+    expect(at({ latest: { number: 42, status: 'in_progress', stage: 'build' } })).toEqual({ ...here, deployment: 42 })
+    // What is live is in trouble: that is the one, not a newer one that failed.
+    expect(at({ health: 'down', latest: { number: 42, status: 'failed', stage: 'workers' } })).toEqual({ ...here, deployment: 41 })
+    expect(at({})).toEqual({ ...here, deployment: null })
+    expect(at({ not_live: { count: 3, on_github: 1 } })).toEqual({ ...here, deployment: null })
+    const none = { ...project(), environment: null }
+    expect(cloudPageContext('pa', none, lineOf(none))).toEqual({ at: 'start' })
   })
 })
 

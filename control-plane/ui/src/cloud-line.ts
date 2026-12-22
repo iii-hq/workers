@@ -39,6 +39,8 @@ export interface CloudLine {
   say: string
   /** When what is live went live; null when nothing is. */
   since: number | null
+  /** The deployment the open place talks about; null when it is about the environment or its commits. */
+  deployment: number | null
 }
 
 /** The same names iii cloud's console gives the six steps of a deployment, in their order. */
@@ -57,6 +59,7 @@ const RANK = { trouble: 8, failed: 7, plan: 6, deploying: 5, github: 4, absent: 
 /** A place before it is known whether it is the one that opens. */
 interface Draft {
   rank: number
+  deployment?: number
   draw: (loud: boolean) => Station
   say: string
 }
@@ -105,6 +108,7 @@ function wayOf(e: CloudEnvironment): Draft | null {
     const at = d.stage ? `failed at ${STAGE[d.stage] ?? d.stage}` : 'failed'
     return {
       rank: RANK.failed,
+      deployment: d.number,
       say: `#${d.number} ${at}`,
       draw: (loud) =>
         station({ at: 'way', tone: 'stuck', loud, title: loud ? `#${d.number} ${at}` : `#${d.number}`, detail: serving, ring: stepsAt(d.stage, 'stuck'), inside: `#${d.number}`, track: 'cut' }),
@@ -115,6 +119,7 @@ function wayOf(e: CloudEnvironment): Draft | null {
     const title = d?.status === 'needs_action' ? `#${d.number} needs you` : plans === 1 ? 'A plan waits for you' : `${plans} plans wait for you`
     return {
       rank: RANK.plan,
+      deployment: d?.number,
       say: title,
       draw: (loud) =>
         station({ at: 'way', tone: 'wait', loud, title: loud ? title : d ? `#${d.number}` : '', detail: 'Nothing changes until you approve', inside: d ? `#${d.number}` : held(plans), track: 'waiting' }),
@@ -124,6 +129,7 @@ function wayOf(e: CloudEnvironment): Draft | null {
     const at = d.status === 'queued' ? 'Queued' : d.stage ? (STAGE[d.stage] ?? d.stage) : 'Starting'
     return {
       rank: RANK.deploying,
+      deployment: d.number,
       say: `Deploying #${d.number}, ${d.status === 'queued' ? 'queued' : d.stage ? `at ${at}` : 'starting'}`,
       draw: (loud) =>
         station({ at: 'way', tone: 'run', loud, title: loud ? `Deploying #${d.number}` : `#${d.number}`, detail: at, ring: stepsAt(d.stage, 'run'), inside: `#${d.number}`, track: 'moving' }),
@@ -160,6 +166,7 @@ function liveOf(e: CloudEnvironment | null, keeps: boolean): Draft {
   /** It is up and something is wrong with it: one part of the ring says so. */
   const sick = (tone: LineTone, title: string, detail: string, say = `${title}. ${detail}`): Draft => ({
     rank: RANK.trouble,
+    deployment: e.live?.number,
     say,
     draw: (loud) => station({ ...at, tone, loud, title: loud ? title : (n ?? title), detail, ring: n ? [tone, 'ok', 'ok'] : [tone] }),
   })
@@ -191,7 +198,7 @@ export function lineOf(p: CloudProject): CloudLine {
   const only = stations[0]
   if (stations.length === 1 && only?.tone === 'ok') only.title += ' live'
   const since = e?.live?.at ? Date.parse(e.live.at) : Number.NaN
-  return { id: p.id, stations, say: drafts.map((d) => `${d.say}.`).join(' '), since: Number.isNaN(since) ? null : since }
+  return { id: p.id, stations, say: drafts.map((d) => `${d.say}.`).join(' '), since: Number.isNaN(since) ? null : since, deployment: open?.deployment ?? null }
 }
 
 // --- where its two links go ---------------------------------------------------------------
@@ -203,13 +210,10 @@ export function cloudHref(url: string | null | undefined, p: CloudProject): stri
   return `${url.replace(/\/+$/, '')}/${parts.map(encodeURIComponent).join('/')}`
 }
 
-/**
- * Where the `iii-cloud` page opens for an environment: on it when it is of the
- * project that page has open, else on its list of projects. The page has one
- * project open at a time, and which one is the person's choice there.
- */
-export function cloudPageContext(environment: string | null, known: readonly string[]): Record<string, unknown> {
-  return environment && known.includes(environment) ? { at: 'env', env: environment } : { at: 'start' }
+/** Where the `iii-cloud` page opens for a line: on its environment, at the deployment the line talks about. */
+export function cloudPageContext(projectId: string, p: CloudProject, line: CloudLine): Record<string, unknown> {
+  if (!p.environment) return { at: 'start' }
+  return { at: 'env', env: p.environment.id, cloud_project: p.id, project: projectId, deployment: line.deployment }
 }
 
 // --- a project with no link ------------------------------------------------------------------
