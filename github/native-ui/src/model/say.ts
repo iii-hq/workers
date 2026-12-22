@@ -1,7 +1,7 @@
 /** What the screens say, from what the worker found: short, and only what is known. */
 
 import type { Hue, StepState, Tone } from '@iii-dev/native-ui'
-import type { Can, Card, Check, Entry, Milestone, Outcome, Person, Pull, Ref } from './api'
+import type { Can, Card, Check, Entry, Item, Milestone, Outcome, Pending, Person, Problem, Pull, Ref } from './api'
 
 export const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`
 
@@ -204,10 +204,16 @@ export function standing(
   if (pr.draft) return { state: 'draft', text: ['It is a draft.', ...out].join(' ') }
   const approved = !no.length && pr.decision !== 'REVIEW_REQUIRED' && pr.decision !== 'CHANGES_REQUESTED'
   const open = ['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pull.mergeState)
-  if (pull.autoMethod) out.push('It goes in by itself when that is done.')
+  if (pull.inQueue) out.push(`It waits its turn in the queue of ${pull.base}.`)
+  else if (pull.autoMethod) out.push('It goes in by itself when that is done.')
   else if (open && !failed && !running) out.push('It can go in.')
   else if (pull.mergeState === 'BEHIND') out.push(`It is behind ${pull.base}.`)
-  else if (approved && !pr.conflicts && (failed || running)) out.push('Nothing else is missing.')
+  else if (approved && !pr.conflicts && (failed || running))
+    out.push(
+      pull.openThreads
+        ? `${count(pull.openThreads, 'thread')} ${pull.openThreads === 1 ? 'is' : 'are'} open.`
+        : 'Nothing else is missing.',
+    )
   else if (approved && !pr.conflicts && pull.mergeState === 'BLOCKED') {
     out.push(
       `A rule of ${pull.base} still holds it${pull.openThreads ? `, and ${count(pull.openThreads, 'thread')} ${pull.openThreads === 1 ? 'is' : 'are'} open` : ''}.`,
@@ -216,6 +222,13 @@ export function standing(
   const state = failed || pr.conflicts ? 'bad' : running ? 'running' : open && !no.length ? 'ok' : 'waits'
   return { state, text: out.join(' ') }
 }
+
+/** How the failed checks of a run ended, to tell a new failure from the old one. */
+export const endsOf = (item: Item | null, run: number): string =>
+  (item?.pull?.checks ?? [])
+    .filter((c) => c.run === run && (c.outcome === 'failed' || c.outcome === 'cancelled'))
+    .map((c) => `${c.name} ${c.completed}`)
+    .join()
 
 export type MergeStep = 'merge' | 'auto' | 'rerun' | 'queue' | 'no'
 
@@ -380,15 +393,41 @@ export function failureText(code: string, message: string): { title: string; det
   }
 }
 
+/** What was open and not looked at, '' when all of it was. */
+export const unread = (p: Pick<Pending, 'leftOut'>): string =>
+  p.leftOut ? `${p.leftOut} more open ${p.leftOut === 1 ? 'one was' : 'ones were'} not looked at.` : ''
+
+/**
+ * The words for an empty list of what waits: that nothing does is only said
+ * when all of it was read now. `old`: why there is no newer reading;
+ * `chosen`: the person keeps this page to some repositories.
+ */
+export function nothing(
+  p: Pick<Pending, 'leftOut' | 'problems'>,
+  old: Problem | null,
+  chosen: boolean,
+): { title: string; detail: string; sure: boolean } {
+  if (old) {
+    const { title } = failureText(old.code, old.message)
+    return { title: 'Nothing waited at the last look', detail: `${title}, so there may be more now.`, sure: false }
+  }
+  const unknown = [p.problems.length ? 'GitHub kept some of it back.' : '', unread(p)].filter(Boolean).join(' ')
+  if (unknown) return { title: 'Nothing waits in what was read', detail: unknown, sure: false }
+  if (chosen)
+    return { title: 'Nothing waits here', detail: 'Only the repositories you chose are looked at.', sure: true }
+  return { title: 'Nothing waits for you', detail: 'New ones show here.', sure: true }
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const DAY = 86_400_000
 /**
  * The day of a milestone: a date, which GitHub gives as that day in UTC. It
  * is never "today" here, since a script doesn't know the reader's zone, and
- * late only once the day is over everywhere.
+ * late only once the day is over everywhere, by the clock of the engine's
+ * computer (`now`: when it was read).
  */
-export function dueText(due: number, now = Date.now()): string {
+export function dueText(due: number, now: number | null): string {
   const d = new Date(due)
   const day = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
-  return now > Math.floor(due / DAY) * DAY + 1.5 * DAY ? `${day}, late` : day
+  return now !== null && now > Math.floor(due / DAY) * DAY + 1.5 * DAY ? `${day}, late` : day
 }

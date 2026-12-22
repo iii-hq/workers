@@ -1,34 +1,48 @@
 /** What a person does on GitHub from here. Each says how it went, and what is on screen is read again. */
 
 import { iii, type JsonObject, type NodeRef } from '@iii-dev/native-ui'
-import type { Card, ChangedFile, Check, Item, Person, Ref } from './model/api'
-import { failureText, nameOf } from './model/say'
+import type { Card, ChangedFile, Check, Item, Person, Problem, Ref, Remark } from './model/api'
+import { endsOf, failureText, nameOf } from './model/say'
 import { quoted } from './model/text'
-import { askedAgain, changed, FN, failOf, forgetRerun } from './store'
+import { askedAgain, changed, FN, failOf, forgetRerun, itemSlot, rerunTaken } from './store'
 
 export const toast = (text: string, kind: 'info' | 'success' | 'error' = 'info'): void => iii.ui.toast(text, kind)
 const at = (r: Ref): JsonObject => ({ repo: r.repo, number: r.number })
 /** For a question before something that is hard to take back: which one it is, whole. */
 export const whole = (r: Ref): string => `${r.repo}#${r.number}`
 
-/** Calls a write; a failure is a toast that begins with `what`. */
-async function act(what: string, fn: string, payload: JsonObject, repo: string): Promise<JsonObject | null> {
-  if (!iii.env.online) {
-    toast('The engine is not connected', 'error')
-    return null
-  }
+/** A write's answer: what the worker said, or how it failed. */
+type Answer = { said: JsonObject; failed?: undefined } | { said?: undefined; failed: Problem }
+
+async function send(fn: string, payload: JsonObject, repo: string): Promise<Answer> {
+  if (!iii.env.online) return { failed: { code: 'not_connected', message: 'The engine is not connected' } }
   try {
-    const answer = await iii.call<JsonObject>(fn, payload, { timeoutMs: 60_000 })
-    changed(repo)
-    return answer ?? {}
+    return { said: (await iii.call<JsonObject>(fn, payload, { timeoutMs: 60_000 })) ?? {} }
   } catch (e) {
-    const { code, message } = failOf(e)
-    const { title, detail } = failureText(code, message)
-    toast(`Couldn’t ${what}: ${code === 'github_error' || !code ? message : `${title}. ${detail}`}`, 'error')
-    // It may have changed meanwhile: show what is there.
+    return { failed: failOf(e) }
+  } finally {
+    // Also after a failure: it may have changed meanwhile, or have been written all the same.
     changed(repo)
-    return null
   }
+}
+const whyNot = ({ code, message }: Problem): string => {
+  const { title, detail } = failureText(code, message)
+  return ['github_error', 'not_connected', ''].includes(code) ? message : `${title}. ${detail}`
+}
+
+/**
+ * Calls a write; a failure is a toast that begins with `what`. So is an answer
+ * that nothing was done, since somebody was faster: `lost` says what of the
+ * person's did not get there.
+ */
+async function act(what: string, fn: string, payload: JsonObject, repo: string, lost = ''): Promise<JsonObject | null> {
+  const { said, failed } = await send(fn, payload, repo)
+  if (failed?.code === 'timeout')
+    toast(`GitHub took too long to ${what}. See whether it is there before you do it again`)
+  else if (failed) toast(`Couldn’t ${what}: ${whyNot(failed)}`, 'error')
+  else if (said.unchanged) toast(`Nothing to do: ${[said.note, lost].filter(Boolean).join('. ')}`)
+  else return said
+  return null
 }
 
 /** Does it, says so, and offers the way back while the toast stays. */
@@ -54,27 +68,23 @@ export async function copy(text: string, what: string): Promise<void> {
 // ── Checks ──────────────────────────────────────────────────────────────────
 
 export async function runAgain(r: Ref, run: number, name: string): Promise<boolean> {
-  askedAgain({ ...r, run, name, at: Date.now() })
+  askedAgain({ ...r, run, name, at: Date.now(), taken: null, old: endsOf(itemSlot(r).value(), run) || null })
   const ok = await act(`run ${name} again`, FN.rerun, { repo: r.repo, run_id: run, failed: true }, r.repo)
-  if (!ok) forgetRerun(run)
+  if (ok) rerunTaken(run)
+  else forgetRerun(run)
   return !!ok
 }
 
 // ── Reviews and answers ─────────────────────────────────────────────────────
 
-export interface Remark extends JsonObject {
-  path: string
-  line: number
-  side: 'LEFT' | 'RIGHT'
-  body: string
-}
+const sent = ({ path, line, side, body }: Remark): JsonObject => ({ path, line, side, body })
 
 /** `sha` is the commit that was read: GitHub ties the review to it. */
 export async function approve(r: Ref, sha: string, body = '', comments: Remark[] = []): Promise<boolean> {
   const payload: JsonObject = { ...at(r), event: 'approve' }
   if (body.trim()) payload.body = body.trim()
   if (sha) payload.commit_sha = sha
-  if (comments.length) payload.comments = comments
+  if (comments.length) payload.comments = comments.map(sent)
   if (!(await act(`approve #${r.number}`, FN.review, payload, r.repo))) return false
   toast(`You approved #${r.number}`, 'success')
   return true
@@ -89,7 +99,7 @@ export async function approveAsking(r: Ref, sha: string, body = '', comments: Re
 export async function askForChanges(r: Ref, sha: string, body: string, comments: Remark[] = []): Promise<boolean> {
   const payload: JsonObject = { ...at(r), event: 'request-changes', body: body.trim() }
   if (sha) payload.commit_sha = sha
-  if (comments.length) payload.comments = comments
+  if (comments.length) payload.comments = comments.map(sent)
   if (!(await act(`ask for changes on #${r.number}`, FN.review, payload, r.repo))) return false
   toast(`You asked for changes on #${r.number}`, 'success')
   return true
@@ -97,7 +107,7 @@ export async function askForChanges(r: Ref, sha: string, body: string, comments:
 
 export async function commentReview(r: Ref, sha: string, body: string, comments: Remark[]): Promise<boolean> {
   const payload: JsonObject = { ...at(r), event: 'comment' }
-  if (comments.length) payload.comments = comments
+  if (comments.length) payload.comments = comments.map(sent)
   if (body.trim()) payload.body = body.trim()
   if (sha) payload.commit_sha = sha
   if (!(await act(`send your review of #${r.number}`, FN.review, payload, r.repo))) return false
@@ -107,7 +117,7 @@ export async function commentReview(r: Ref, sha: string, body: string, comments:
 
 /** One comment on a line, there at once. */
 export async function commentLine(r: Ref, sha: string, remark: Remark): Promise<boolean> {
-  const payload: JsonObject = { ...at(r), event: 'comment', comments: [remark] }
+  const payload: JsonObject = { ...at(r), event: 'comment', comments: [sent(remark)] }
   if (sha) payload.commit_sha = sha
   if (!(await act('send your comment', FN.review, payload, r.repo))) return false
   toast(`Sent on line ${remark.line}`, 'success')
@@ -155,37 +165,68 @@ export async function setViewed(r: Ref, file: ChangedFile, viewed: boolean): Pro
 
 // ── In, out, closed, open ───────────────────────────────────────────────────
 
-/** The person already chose in a sheet that names the repository and the number. */
-export async function merge(
-  r: Ref,
-  method: string,
-  sha: string,
-  deleteBranch: boolean,
-  queued = false,
-): Promise<boolean> {
-  const payload: JsonObject = { ...at(r), method, delete_branch: deleteBranch }
-  if (sha) payload.head_sha = sha
-  if (!(await act(`merge #${r.number}`, FN.merge, payload, r.repo))) return false
-  toast(queued ? `#${r.number} is in the queue` : `#${r.number} is in`, 'success')
-  return true
+/** Where a pull request is after a yes. */
+export type Went = 'in' | 'queue' | 'later' | 'unknown'
+export interface Way {
+  method: string
+  /** The commit that was read: with a newer one nothing goes in. */
+  sha: string
+  deleteBranch: boolean
+  /** Not now, when its requirements pass. */
+  auto: boolean
 }
 
-export const mergeLater = (r: Ref, method: string, sha: string, deleteBranch: boolean): Promise<boolean> =>
-  withUndo(
-    `#${r.number} goes in when it passes`,
-    () => {
-      const payload: JsonObject = { ...at(r), method, auto: true, delete_branch: deleteBranch }
-      if (sha) payload.head_sha = sha
-      return act(`leave #${r.number} to go in by itself`, FN.merge, payload, r.repo)
-    },
-    () => stopAuto(r),
+/**
+ * The person already chose in a sheet that names the repository and the
+ * number. What became of it is read from GitHub: gh also ends well when it
+ * merged at once what was to wait, put it in a queue, or did nothing.
+ */
+export async function merge(r: Ref, way: Way): Promise<Went | null> {
+  const payload: JsonObject = { ...at(r), method: way.method }
+  if (way.auto) payload.auto = true
+  if (way.deleteBranch) payload.delete_branch = true
+  if (way.sha) payload.head_sha = way.sha
+  const { said, failed } = await send(FN.merge, payload, r.repo)
+  const slot = itemSlot(r)
+  await slot.load(true)
+  const item = slot.error() || slot.value()?.late ? null : slot.value()
+  const n = `#${r.number}`
+  if (item?.card.state === 'MERGED') {
+    if (failed && failed.code !== 'timeout') toast(`${n} is in, but not all of it was done: ${whyNot(failed)}`, 'error')
+    else if (said?.unchanged) toast(`${n} was in already`)
+    else toast(`${n} is in`, 'success')
+    return 'in'
+  }
+  if (failed && failed.code !== 'timeout') {
+    toast(`Couldn’t merge ${n}: ${whyNot(failed)}`, 'error')
+    return null
+  }
+  if (item?.pull?.inQueue) {
+    toast(said?.unchanged ? `${n} was in the queue already` : `${n} is in the queue of ${item.pull.base}`, 'success')
+    return 'queue'
+  }
+  if (item?.pull?.autoMethod) {
+    void iii.ui.toast(`${n} goes in when it passes`, { kind: 'success', action: 'Undo' }).then((undo) => {
+      if (undo) void stopAuto(r)
+    })
+    return 'later'
+  }
+  toast(
+    item
+      ? `${failed ? 'It took too long, and' : 'GitHub took it, but'} ${n} is not in yet`
+      : `Sent, but whether ${n} is in could not be read`,
   )
+  return 'unknown'
+}
 
 export async function stopAuto(r: Ref): Promise<JsonObject | null> {
   const done = await act(`stop #${r.number}`, FN.stopAuto, at(r), r.repo)
   if (done) toast(`#${r.number} waits for you again`)
   return done
 }
+
+/** The number at the end of the address gh prints of what it made; 0 when it printed none. */
+const numberIn = (output: unknown): number => Number(/\/(\d+)\s*$/.exec(String(output ?? ''))?.[1] ?? 0)
 
 /** Opens a pull request that undoes another; it still has to be read and merged. */
 export async function revert(item: Item): Promise<void> {
@@ -197,9 +238,12 @@ export async function revert(item: Item): Promise<void> {
     destructive: true,
   })
   if (!sure) return
-  if (await act(`take #${r.number} back out`, FN.revert, at(r), r.repo)) {
-    toast(`A pull request that undoes #${r.number} is open`, 'success')
-  }
+  const done = await act(`take #${r.number} back out`, FN.revert, at(r), r.repo)
+  if (!done) return
+  const number = numberIn(done.output)
+  if (!number) return toast(`A pull request that undoes #${r.number} is open`, 'success')
+  const look = await iii.ui.toast(`#${number} undoes #${r.number} once it is in`, { kind: 'success', action: 'Open' })
+  if (look) open({ repo: r.repo, number })
 }
 
 export async function closeIssue(r: Ref, reason: 'completed' | 'not-planned', said: string): Promise<boolean> {
@@ -207,7 +251,7 @@ export async function closeIssue(r: Ref, reason: 'completed' | 'not-planned', sa
   if (said.trim()) payload.comment = said.trim()
   return withUndo(
     `#${r.number} is closed`,
-    () => act(`close #${r.number}`, FN.issueClose, payload, r.repo),
+    () => act(`close #${r.number}`, FN.issueClose, payload, r.repo, said.trim() && 'Your comment was not sent'),
     () => reopen(r),
   )
 }
@@ -296,8 +340,7 @@ export async function createIssue(
   if (fields.mine) payload.assignees = ['@me']
   const answer = await act('open the issue', FN.issueCreate, payload, repo)
   if (!answer) return null
-  // gh prints the new one's address.
-  return Number(/\/(\d+)\s*$/.exec(String(answer.output ?? ''))?.[1] ?? 0)
+  return numberIn(answer.output)
 }
 
 // ── An agent ────────────────────────────────────────────────────────────────

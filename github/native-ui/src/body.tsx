@@ -6,6 +6,7 @@
 
 import {
   type Accessor,
+  Button,
   Column,
   createMemo,
   createSignal,
@@ -23,7 +24,9 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { open } from './actions'
 import type { Ref } from './model/api'
+import { beginning } from './model/much'
 import { type Block, blocks, fileOf, imagesIn, type Shot, type Sizes, sizesIn, target } from './model/text'
+import { Staged } from './shots'
 
 /** Where the text is, for the page of one of its pictures. */
 export interface Place extends Ref {
@@ -45,9 +48,12 @@ export function follow(href: string, from: string): void {
   else open(to)
 }
 
-export function Body(props: { text: string; at: Place; dense?: boolean; empty?: string }) {
-  const all = createMemo(() => blocks(props.text))
-  const sizes = createMemo(() => sizesIn(props.text))
+/** `most`: a longer one shows how it begins, and the rest when asked for. */
+export function Body(props: { text: string; at: Place; dense?: boolean; empty?: string; most?: number }) {
+  const [whole, setWhole] = createSignal(false)
+  const cut = createMemo(() => (props.most && !whole() ? beginning(props.text, props.most) : props.text))
+  const all = createMemo(() => blocks(cut()))
+  const sizes = createMemo(() => sizesIn(cut()))
   return (
     <Show
       when={all().length}
@@ -57,7 +63,14 @@ export function Body(props: { text: string; at: Place; dense?: boolean; empty?: 
         </Text>
       }
     >
-      <Blocks blocks={all()} sizes={sizes()} at={props.at} dense={props.dense} />
+      <Column gap={8}>
+        <Blocks blocks={all()} sizes={sizes()} at={props.at} dense={props.dense} />
+        <Show when={cut().length < props.text.length}>
+          <Button testTag="whole-text" kind="ghost" small alignSelf="start" onPress={() => setWhole(true)}>
+            Show all of it
+          </Button>
+        </Show>
+      </Column>
     </Show>
   )
 }
@@ -72,7 +85,7 @@ function Blocks(props: { blocks: Block[]; sizes: Sizes; at: Place; dense?: boole
               {(b) => <Words text={b().text} sizes={props.sizes} at={props.at} dense={props.dense} />}
             </Match>
             <Match when={as(block(), 'picture')}>
-              {(b) => <Picture shot={b().shot} sizes={props.sizes} at={props.at} />}
+              {(b) => <Picture shot={b().shot} sizes={props.sizes} at={props.at} dense={props.dense} />}
             </Match>
             <Match when={as(block(), 'compare')}>
               {(b) => (
@@ -113,20 +126,17 @@ function Words(props: { text: string; sizes: Sizes; at: Place; dense?: boolean }
   )
 }
 
-/** A picture on its own: the Markdown keeps it to a size that leaves the page readable. */
-function Picture(props: { shot: Shot; sizes: Sizes; at: Place; caption?: string }) {
+/** A picture on its own, on its stage, with what its author says it shows. */
+function Picture(props: { shot: Shot; sizes: Sizes; at: Place; dense?: boolean; caption?: string }) {
   return (
     <Column gap={6}>
-      <Markdown
-        text={`![](${props.shot.url})`}
-        images={{
-          [props.shot.url]: {
-            file: fileOf(props.at.repo, props.at.number, props.shot.url),
-            alt: props.shot.alt || 'Picture',
-            ...props.sizes[props.shot.url],
-          },
-        }}
-        onOpen={(url) => openPicture(props.at, url)}
+      <Staged
+        at={props.at}
+        url={props.shot.url}
+        alt={props.shot.alt}
+        size={props.sizes[props.shot.url]}
+        small={props.dense}
+        onPress={() => openPicture(props.at, props.shot.url)}
       />
       <Text role="small" tone="muted" visible={!!(props.caption ?? props.shot.alt)}>
         {props.caption ?? props.shot.alt}

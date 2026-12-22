@@ -7,8 +7,11 @@ import {
   Button,
   Column,
   type Component,
+  createMemo,
+  createSignal,
   type DotTone,
   EmptyState,
+  For,
   type Hue,
   iii,
   type JSX,
@@ -20,9 +23,10 @@ import {
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
-import type { Label, Person, Problem, Told } from './model/api'
-import { failureText, hueOf, nameOf } from './model/say'
-import { OnScreen, type Reading, usePlace } from './store'
+import type { Label, Pending, Person, Problem, Told } from './model/api'
+import { fitting, ROOM } from './model/much'
+import { failureText, hueOf, nameOf, nothing } from './model/say'
+import { OnScreen, type Reading, settings, usePlace } from './store'
 
 /** A page of the app: what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => (
@@ -32,6 +36,46 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 )
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
+
+/** Each thing of a list by its name: another reading changes it in place, with what is being written in it. */
+export function Keyed<T>(props: {
+  each: readonly T[]
+  by: (one: T) => string
+  children: (one: Accessor<T>) => JSX.Element
+}) {
+  const all = createMemo(() => new Map(props.each.map((one) => [props.by(one), one])))
+  const names = createMemo(() => [...all().keys()])
+  return (
+    <For each={names()}>
+      {(name) => props.children(createMemo((was: T) => all().get(name) ?? was, all().get(name) as T))}
+    </For>
+  )
+}
+
+/** A list in parts: what fits in a step of the script, and a button for more. */
+export function Some<T>(props: {
+  each: readonly T[]
+  by: (one: T) => string
+  weigh: (one: T) => number
+  /** At least this many, whatever they weigh. */
+  least?: number
+  children: (one: Accessor<T>) => JSX.Element
+}) {
+  const [room, setRoom] = createSignal(ROOM)
+  const n = createMemo(() => Math.max(props.least ?? 1, fitting(props.each, props.weigh, room())))
+  return (
+    <>
+      <Keyed each={props.each.slice(0, n())} by={props.by}>
+        {props.children}
+      </Keyed>
+      <Show when={n() < props.each.length}>
+        <Button testTag="more-of-it" kind="outline" small onPress={() => setRoom(room() + ROOM)}>
+          {`Show more, ${props.each.length - n()} left`}
+        </Button>
+      </Show>
+    </>
+  )
+}
 
 /** Agents share one color, people get theirs from the name. */
 export const hueFor = (p: Person): Hue => (p.bot ? 'amber' : 'none')
@@ -57,10 +101,10 @@ export function Section(props: { title: string; aside?: string; testTag?: string
   return (
     <Column gap={8} testTag={props.testTag}>
       <Row gap={12} align="center">
-        <Text role="smallStrong" tone="muted" maxLines={1} weight={1}>
+        <Text role="micro" tone="muted" maxLines={1}>
           {props.title}
         </Text>
-        <Text role="small" tone="faint" maxLines={1} visible={!!props.aside}>
+        <Text role="small" tone="muted" maxLines={1} weight={1} align="end" visible={!!props.aside}>
           {props.aside ?? ''}
         </Text>
       </Row>
@@ -100,7 +144,7 @@ export function Waiting(props: { of: Reading<unknown> }) {
 
 /** Over something older than it should be: why, and from when it is. Nothing when all is well. */
 export function LateLine(props: { of: Reading<Told> }) {
-  const problem = () => props.of.value()?.late ?? (props.of.value() ? props.of.error() : null)
+  const problem = () => oldness(props.of)
   return (
     <Show when={problem()}>
       {(p: Accessor<Problem>) => (
@@ -114,6 +158,12 @@ export function LateLine(props: { of: Reading<Told> }) {
     </Show>
   )
 }
+
+/** Why the reading is not new: the worker's word for it, or how the last one failed. */
+export const oldness = (of: Reading<Told>): Problem | null => of.value()?.late ?? (of.value() ? of.error() : null)
+/** The words for nothing that waits, as sure as the reading lets them be. */
+export const nothingWaits = (of: Reading<Pending>) =>
+  nothing(of.value() ?? { leftOut: 0, problems: [] }, oldness(of), !!settings().repos?.length)
 
 /** What GitHub kept back, in its words. */
 export function KeptBack(props: { problems: Problem[] | undefined }) {

@@ -83,7 +83,7 @@ export function IssueHead(props: { item: Item; bare?: boolean }) {
         </Text>
         <Timestamp at={card().created} style="relative" tone="muted" />
       </Row>
-      <Text testTag="title" role="title" selectable>
+      <Text testTag="title" role="title" size={24} selectable>
         {card().title}
       </Text>
       <Row gap={8} wrap>

@@ -75,7 +75,7 @@ describe('a pull request', () => {
 
   it('its files open one by one', async () => {
     await item('acme/shop', 482, world(), {}, { tab: 'files' })
-    expect(read(host, 'file-inventory/src/sync.ts')).toEqual(['sync.ts', 'inventory/src/ · 1 open thread', '+7', '−3'])
+    expect(read(host, 'file-inventory/src/sync.ts')).toEqual(['sync.ts', 'inventory/src/', '+7', '−3'])
     await press('file-inventory/src/sync.ts')
     expect(deck(host).at(-1)).toEqual(['file', { repo: 'acme/shop', number: 482, path: 'inventory/src/sync.ts' }])
   })
@@ -118,7 +118,7 @@ describe('a pull request', () => {
     await host.toggle('drop-branch')
     await press('merge-go')
     expect(called(host, 'github::pr::merge')).toEqual([
-      { repo: 'acme/shop', number: 477, method: w.pull.methods[0], delete_branch: false, head_sha: w.card.pr.head_sha },
+      { repo: 'acme/shop', number: 477, method: w.pull.methods[0], head_sha: w.card.pr.head_sha },
     ])
     expect(host.toasts.at(-1)?.text).toBe('#477 is in')
   })

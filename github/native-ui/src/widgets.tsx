@@ -11,6 +11,7 @@ import {
   createEffect,
   createList,
   createMemo,
+  createSignal,
   Divider,
   defineWidget,
   For,
@@ -20,6 +21,7 @@ import {
   List,
   ListRow,
   Meter,
+  onCleanup,
   param,
   Row,
   Show,
@@ -31,18 +33,29 @@ import {
   Widget,
 } from '@iii-dev/native-ui'
 import { approve, open, runAgain, whole } from './actions'
-import type { Artifact, ArtifactCard, Card, Milestone, Overview, Pending, Person, Ref } from './model/api'
+import type {
+  Artifact,
+  ArtifactCard,
+  Card,
+  Milestone,
+  Overview,
+  Pending,
+  Person,
+  Problem,
+  Ref,
+  Told,
+} from './model/api'
 import { keyOf } from './model/api'
-import { count, dueText, failureText, listed, opinionText, shortRepo, why } from './model/say'
+import { count, dueText, failureText, listed, opinionText, shortRepo, unread, why } from './model/say'
 import { blocks, type Frame, fileOf, frames } from './model/text'
 import { leave, useQueue } from './pages/next'
 import { nextOut } from './pages/repo'
 import { againState } from './pages/repos'
 import { artifactSlot, artifactsSlot, itemSlot, overviewSlot, type Reading, reruns, usePending, useSlot } from './store'
-import { Who } from './ui'
+import { nothingWaits, oldness, Who } from './ui'
 
-/** The widget's view once there is something to draw; before that, why not. */
-function Ready<T>(props: { of: Reading<T>; children: (v: Accessor<T>) => JSX.Element }) {
+/** The widget's view once there is something to draw; before that, why not. When it is not new, since when. */
+function Ready<T extends Told>(props: { of: Reading<T>; children: (v: Accessor<T>) => JSX.Element }) {
   const why = () => {
     const e = props.of.error()
     return e ? failureText(e.code, e.message).title : ''
@@ -60,7 +73,21 @@ function Ready<T>(props: { of: Reading<T>; children: (v: Accessor<T>) => JSX.Ele
         </Column>
       }
     >
-      {(v: Accessor<NonNullable<T>>) => props.children(v as Accessor<T>)}
+      {(v: Accessor<NonNullable<T>>) => (
+        <>
+          {props.children(v as Accessor<T>)}
+          <Show when={oldness(props.of)}>
+            {(p: Accessor<Problem>) => (
+              <Row testTag="widget-late" gap={6} align="center">
+                <Text role="small" tone="warning" maxLines={1} weight={1}>
+                  {failureText(p().code, p().message).title}
+                </Text>
+                <Timestamp at={v().readAt} style="time" role="small" tone="muted" />
+              </Row>
+            )}
+          </Show>
+        </>
+      )}
     </Show>
   )
 }
@@ -86,7 +113,7 @@ function WaitingView() {
         {(p) => (
           <Column weight={1} justify="spaceBetween">
             <Text testTag="waiting-count" role="display" size={48}>
-              {n(p()) || 'Nothing'}
+              {n(p()) || (nothingWaits(pending).sure ? 'Nothing' : 'None seen')}
             </Text>
             <Column gap={8}>
               <Meter
@@ -99,8 +126,12 @@ function WaitingView() {
                   .map((r) => r.repo)}
                 thickness={8}
               />
-              <Text role="small" tone="muted" maxLines={1}>
-                {n(p()) ? `in ${count(busy(p()).length, 'repository', 'repositories')}` : 'waits for you'}
+              <Text testTag="waiting-under" role="small" tone="muted" maxLines={2}>
+                {n(p())
+                  ? `in ${count(busy(p()).length, 'repository', 'repositories')}${p().leftOut ? `, ${p().leftOut} not looked at` : ''}`
+                  : nothingWaits(pending).sure
+                    ? 'waits for you'
+                    : nothingWaits(pending).detail}
               </Text>
             </Column>
           </Column>
@@ -146,17 +177,21 @@ function StoppedView() {
             <Column gap={2}>
               <Text testTag="stopped-what" role="strong" maxLines={2}>
                 {asked()
-                  ? `${asked().name} ${state() === 'running' ? 'runs again' : state() === 'passed' ? 'passed' : 'failed again'}`
+                  ? `${asked().name} ${{ running: 'runs again', passed: 'passed', failed: 'failed again', silent: 'shows no new run' }[state() ?? 'running']}`
                   : check()
                     ? `${check()?.name} failed`
-                    : 'Nothing is stopped'}
+                    : nothingWaits(pending).sure
+                      ? 'Nothing is stopped'
+                      : 'None seen stopped'}
               </Text>
               <Text role="small" tone="muted" maxLines={1}>
                 {broken()
                   ? opinionText(broken() as Card, p().viewer).replace(/\.$/, '') || (broken()?.repo as string)
                   : asked()
                     ? whole(asked())
-                    : 'No check failed on yours'}
+                    : nothingWaits(pending).sure
+                      ? 'No check failed on yours'
+                      : unread(p()) || 'Not all of it could be read'}
               </Text>
             </Column>
             <Show
@@ -226,9 +261,9 @@ function NextView() {
             when={now()}
             fallback={
               <Column weight={1} justify="center">
-                <Text role="title">Nothing waits for you</Text>
-                <Text role="small" tone="muted">
-                  New ones show here.
+                <Text role="title">{nothingWaits(pending).title}</Text>
+                <Text role="small" tone="muted" maxLines={3}>
+                  {nothingWaits(pending).detail}
                 </Text>
               </Column>
             }
@@ -305,13 +340,8 @@ export const built = defineWidget({
 
 /** The newest artifact of the first pull requests that wait: one reading for each. */
 function useNewest(pending: Reading<Pending>) {
-  const from = createMemo(() =>
-    (pending.value()?.repos ?? [])
-      .flatMap((r) => r.items)
-      .filter((c) => c.kind === 'pr')
-      .sort((a, b) => Number(b.author.bot) - Number(a.author.bot))
-      .slice(0, 3),
-  )
+  const all = createMemo(() => (pending.value()?.repos ?? []).flatMap((r) => r.items).filter((c) => c.kind === 'pr'))
+  const from = createMemo(() => [...all()].sort((a, b) => Number(b.author.bot) - Number(a.author.bot)).slice(0, 3))
   const readings = [0, 1, 2].map((i) => useSlot(() => (from()[i] ? artifactsSlot(from()[i]) : null)))
   const newest = createMemo(() => {
     let best: { card: Card; artifact: ArtifactCard } | null = null
@@ -328,7 +358,18 @@ function useNewest(pending: Reading<Pending>) {
     })
     return best as { card: Card; artifact: ArtifactCard } | null
   })
-  return { newest, busy: () => from().some((_, i) => !readings[i].value() && !readings[i].error()) }
+  /** Why there is none to show, as far as was looked. */
+  const none = (): string => {
+    const seen = from().map((_, i) => readings[i])
+    const failed = seen.find((r) => !r.value())?.error()
+    if (failed) return `The artifacts could not be read: ${failureText(failed.code, failed.message).title}`
+    if (seen.length && seen.every((r) => !r.value()?.available)) return 'GitHub doesn’t serve artifacts here'
+    if (!seen.length) return nothingWaits(pending).sure ? 'No pull request waits for you' : nothingWaits(pending).title
+    return all().length > seen.length
+      ? `No artifacts on the ${seen.length} looked at`
+      : 'No artifacts on what waits for you'
+  }
+  return { newest, none, busy: () => from().some((_, i) => !readings[i].value() && !readings[i].error()) }
 }
 
 const Shot = (props: { at: Ref; url: string; name: string; width?: number }) => (
@@ -347,7 +388,7 @@ const Shot = (props: { at: Ref; url: string; name: string; width?: number }) => 
 function BuiltView() {
   const w = useWidget<typeof built>()
   const pending = usePending()
-  const { newest, busy } = useNewest(pending)
+  const { newest, none, busy } = useNewest(pending)
   const large = () => w.size() === 'L'
   // Before and after are in its text, which the list does not have.
   const whole = useSlot<Artifact>(() =>
@@ -387,7 +428,7 @@ function BuiltView() {
                   when={busy()}
                   fallback={
                     <Text testTag="built-none" tone="muted" align="center">
-                      No artifacts on what waits for you
+                      {none()}
                     </Text>
                   }
                 >
@@ -441,19 +482,13 @@ function BuiltView() {
                     </Show>
                   </Row>
                   <Row gap={8}>
-                    <Button
-                      testTag="built-approve"
-                      weight={1}
-                      small
-                      kind="primary"
+                    <Yes
+                      card={n().card}
                       visible={
                         n().card.waits?.reason === 'review' ||
                         !n().card.pr?.opinions.some((o) => o.who.login === p().viewer.login)
                       }
-                      onPress={() => void yes(n().card)}
-                    >
-                      Approve
-                    </Button>
+                    />
                     <Button testTag="built-open" weight={1} small kind="outline" onPress={() => open(n().card)}>
                       Pull request
                     </Button>
@@ -475,7 +510,25 @@ const Labelled = (props: { name: string; children: JSX.Element }) => (
     </Text>
   </Column>
 )
-const yes = (c: Card) => approve(c, c.pr?.head ?? '')
+/** Home draws no dialog, and a thumb lands there by accident: the first press asks, the second says yes. */
+function Yes(props: { card: Card; visible: boolean }) {
+  const [asks, setAsks] = createSignal(false)
+  createEffect(() => {
+    if (!asks()) return
+    const t = setTimeout(() => setAsks(false), 5_000)
+    onCleanup(() => clearTimeout(t))
+  })
+  const press = () => {
+    if (!asks()) return setAsks(true)
+    setAsks(false)
+    void approve(props.card, props.card.pr?.head ?? '')
+  }
+  return (
+    <Button testTag="built-approve" weight={1} small kind="primary" visible={props.visible} onPress={press}>
+      {asks() ? `Yes, approve #${props.card.number}` : 'Approve'}
+    </Button>
+  )
+}
 
 // ── Repositories ────────────────────────────────────────────────────────────
 
@@ -501,6 +554,7 @@ function RepositoriesView() {
   const rows = createList<PlaceRow>({ key: 'key' })
   createEffect(() => {
     const p = pending.value()
+    const { sure } = nothingWaits(pending)
     rows.set(
       (p?.repos ?? []).map((r) => {
         const first = r.items[0]
@@ -509,7 +563,7 @@ function RepositoriesView() {
         return {
           key: r.repo,
           who: shortRepo(r.repo),
-          why: said ? `${said.text}${which}` : 'quiet',
+          why: said ? `${said.text}${which}` : sure ? 'quiet' : 'nothing in what was read',
           tone: said?.tone ?? 'default',
           many: r.items.length ? String(r.items.length) : '',
         }
@@ -579,14 +633,22 @@ function ReleaseView() {
     }
     return null
   })
-  const first = (): Reading<unknown> => (picked() ? readings[0] : pending)
+  /** Why there is none to show, as far as was looked. */
+  const none = (): string => {
+    const failed = names().filter((_, i) => !readings[i].value())
+    if (failed.length) return `${listed(failed.map(shortRepo))} could not be read`
+    return names().length
+      ? `No milestone is open in ${listed(names().map(picked() ? String : shortRepo))}`
+      : 'No repository to look in'
+  }
+  const first = (): Reading<Told> => (picked() ? readings[0] : pending)
   const busy = () => names().some((_, i) => !readings[i].value() && !readings[i].error())
   return (
     <Widget
       testTag="release"
       title={found()?.m.title ?? 'Next release'}
       subtitle={found() ? found()?.o.repo : undefined}
-      badge={found()?.m.due ? dueText(found()?.m.due as number) : undefined}
+      badge={found()?.m.due ? dueText(found()?.m.due as number, found()?.o.readAt ?? null) : undefined}
       open={found() ? 'repo' : 'root'}
       openParams={found() ? { repo: found()?.o.repo as string, milestone: found()?.m.title as string } : undefined}
     >
@@ -600,7 +662,7 @@ function ReleaseView() {
                   when={busy()}
                   fallback={
                     <Text testTag="release-none" tone="muted" align="center">
-                      {picked() ? `No milestone is open in ${picked()}` : 'No milestone is open'}
+                      {none()}
                     </Text>
                   }
                 >
@@ -695,20 +757,41 @@ function AgentsView() {
     for (const r of readings) for (const c of r.value()?.prs ?? []) if (c.author.bot) seen.set(keyOf(c), c)
     return [...seen.values()]
   })
+  // More of them may be open than what was looked at has.
+  const every = () =>
+    (pending.value()?.repos.length ?? 0) <= LOOKED &&
+    names().every((_, i) => (readings[i].value()?.prsTotal ?? 1) <= (readings[i].value()?.prs.length ?? 0))
+  const busy = () => names().some((_, i) => !readings[i].value() && !readings[i].error())
+  const none = (): string => {
+    const failed = names().filter((_, i) => !readings[i].value())
+    if (failed.length) return `${listed(failed.map(shortRepo))} could not be read`
+    return names().length
+      ? `No agent has ${every() ? 'a' : 'a recent'} pull request open in ${listed(names().map(shortRepo))}`
+      : 'No repository to look in'
+  }
   const w = useWidget<typeof agents>()
   const me = () => pending.value()?.viewer as Person
   // One line each: three stand in M.
   const most = () => Math.max(1, Math.floor((w.box().h ?? 0) / 32) || (w.size() === 'L' ? 8 : 3))
   return (
-    <Widget testTag="agents" badge={all().length ? `${all().length} open` : undefined} open="root">
+    <Widget testTag="agents" badge={all().length ? `${all().length}${every() ? '' : '+'} open` : undefined} open="root">
       <Ready of={pending}>
         {() => (
           <Show
             when={all().length}
             fallback={
-              <Text testTag="agents-none" tone="muted" align="center" padding={16}>
-                No agent has a pull request open
-              </Text>
+              <Column weight={1} justify="center" align="center">
+                <Show
+                  when={busy()}
+                  fallback={
+                    <Text testTag="agents-none" tone="muted" align="center" padding={16}>
+                      {none()}
+                    </Text>
+                  }
+                >
+                  <Spinner />
+                </Show>
+              </Column>
             }
           >
             <Column weight={1}>

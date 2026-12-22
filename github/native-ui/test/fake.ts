@@ -15,8 +15,10 @@ export interface World {
   day: Json
   /** A function that fails, and how. */
   broken: Record<string, HostError>
-  /** What a write answers, `{output: ''}` when it is not here. */
+  /** What a write prints, nothing when it is not here. */
   output: Record<string, string>
+  /** How wide and tall the picture at an address is, a phone's when it is not here. */
+  shapes: Record<string, { width: number; height: number }>
   /** The picture every address of an attachment has. */
   picture: Uint8Array
 }
@@ -24,6 +26,7 @@ export const world = (more: Partial<World> = {}): World => ({
   day: JSON.parse(RECORDED),
   broken: {},
   output: {},
+  shapes: {},
   picture: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]),
   ...more,
 })
@@ -56,6 +59,57 @@ const WRITES = [
   'github::issue::reopen',
   'github::issue::create',
 ]
+/**
+ * What a write does to what is there, and what gh says of it: as gh 2.107
+ * does, one that found it done already ends well with a warning alone.
+ */
+function carryOut(w: World, fn: string, p: Json): Json {
+  const item = w.day[`github::item {"number":${p.number},"repo":"${p.repo}"}`]
+  const done = { output: w.output[fn] ?? '' }
+  const already = (note: string) => ({ output: '', note, unchanged: true })
+  const refuse = (message: string) => {
+    throw new HostError('github_error', `${fn}: gh exited 1: ${message}`)
+  }
+  if (!item) return done
+  const { card, pull } = item
+  const which = `${p.repo}#${p.number}`
+  switch (fn) {
+    case 'github::issue::close':
+      if (card.state === 'CLOSED') return already(`Issue ${which} (${card.title}) is already closed`)
+      card.state = 'CLOSED'
+      return done
+    case 'github::issue::reopen':
+      if (card.state === 'OPEN') return already(`Issue ${which} (${card.title}) is already open`)
+      card.state = 'OPEN'
+      return done
+    case 'github::pr::merge':
+      if (card.state === 'MERGED') return already(`Pull request ${which} was already merged`)
+      if (pull.in_queue) return already(`Pull request ${which} is already queued to merge`)
+      if (card.state === 'CLOSED') return refuse('GraphQL: Pull Request is closed (mergePullRequest)')
+      if (p.head_sha !== card.pr.head_sha)
+        return refuse('GraphQL: Head branch was modified. Review and try the merge again.')
+      if (pull.queue) {
+        if (p.delete_branch) return refuse('X Cannot use `-d` or `--delete-branch` when merge queue enabled')
+        pull.in_queue = true
+        return { ...done, note: `The merge strategy for ${pull.base} is set by the merge queue` }
+      }
+      if (['CLEAN', 'HAS_HOOKS', 'UNSTABLE'].includes(pull.merge_state)) card.state = 'MERGED'
+      else if (p.auto) pull.auto_method = p.method
+      else refuse(`X Pull request ${which} is not mergeable: the base branch policy prohibits the merge.`)
+      return done
+    case 'github::pr::disable-auto-merge':
+      if (!pull.auto_method) return refuse('GraphQL: Can’t disable auto-merge for this pull request.')
+      pull.auto_method = null
+      return done
+    case 'github::pr::revert':
+      if (card.state !== 'MERGED')
+        return refuse(`X Pull request ${which} can’t be reverted because it has not been merged`)
+      return { output: w.output[fn] ?? `https://github.com/${p.repo}/pull/600` }
+    default:
+      return done
+  }
+}
+
 const sorted = (o: Json) => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1))))
 export const keyFor = (fn: string, payload: Json): string => {
   const { fresh: _, ...rest } = payload
@@ -76,6 +130,7 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
         data: Buffer.from(all.slice(from, from + (p.length ?? all.length))).toString('base64'),
         size: all.length,
         mime: html ? 'text/html' : 'image/png',
+        ...(html || from ? {} : (w.shapes[p.url] ?? { width: 390, height: 844 })),
       }
     },
   }
@@ -88,9 +143,9 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
     }
   }
   for (const fn of WRITES) {
-    calls[fn] = () => {
+    calls[fn] = (p: Json) => {
       fails(fn)
-      return { output: w.output[fn] ?? '' }
+      return carryOut(w, fn, p)
     }
   }
   return createTestHost({

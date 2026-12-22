@@ -430,6 +430,7 @@ export interface Pull {
   deletesBranch: boolean
   autoMethod: string | null
   queue: boolean
+  inQueue: boolean
   openThreads: number
   myReview: { id: number; approved: boolean; older: boolean } | null
 }
@@ -485,6 +486,7 @@ function pull(v: unknown): Pull | null {
     deletesBranch: yes(o.deletes_branch),
     autoMethod: str(o.auto_method),
     queue: yes(o.queue),
+    inQueue: yes(o.in_queue),
     openThreads: num(o.open_threads),
     myReview: mine && id(mine.id) ? { id: num(mine.id), approved: yes(mine.approved), older: yes(mine.older) } : null,
   }
@@ -518,6 +520,13 @@ export function item(v: unknown): Item | null {
   }
 }
 
+/** Something to say about a line. */
+export interface Remark {
+  path: string
+  line: number
+  side: 'LEFT' | 'RIGHT'
+  body: string
+}
 export interface ChangedFile {
   path: string
   was: string | null

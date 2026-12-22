@@ -1,6 +1,7 @@
 /** A file's patch, as rows that know their lines in both files. */
 
-import type { Thread } from './api'
+import type { Remark, Thread } from './api'
+import { fitting, LINE, threadWeight } from './much'
 
 export interface Row {
   text: string
@@ -15,7 +16,7 @@ export function rowsOf(patch: string): Row[] {
     .replace(/\n$/, '')
     .split('\n')
     .map((text) => {
-      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text)
+      const hunk = text[0] === '@' ? /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text) : null
       if (hunk) {
         before = Number(hunk[1])
         after = Number(hunk[2])
@@ -55,11 +56,57 @@ export const lineOf = (row: Row): string => {
   return at ? `line ${at.line}${at.side === 'LEFT' ? ' of the old file' : ''}` : ''
 }
 
-/** The row a line of a file is in, or -1. */
-export const rowAt = (rows: readonly Row[], line: number | null, side: 'LEFT' | 'RIGHT'): number =>
-  line === null
-    ? -1
-    : rows.findIndex((r) => (side === 'LEFT' ? r.before === line && r.kind !== 'new' : r.after === line))
+/** Finds the row a line of a file is in, or -1. */
+export function finder(rows: readonly Row[]): (line: number | null, side: 'LEFT' | 'RIGHT') => number {
+  const [before, after] = [new Map<number, number>(), new Map<number, number>()]
+  rows.forEach((r, i) => {
+    if (r.before !== null) before.set(r.before, i)
+    if (r.after !== null) after.set(r.after, i)
+  })
+  return (line, side) => (line === null ? -1 : ((side === 'LEFT' ? before : after).get(line) ?? -1))
+}
+
+/** A comment that waits in a review, tied to what its line said when it was written. */
+export interface Draft extends Remark {
+  /** The commit that was read, and the line. */
+  sha: string
+  text: string
+}
+
+/** The drafts on the lines as they are now: a push moves lines. Those whose line is gone come apart. */
+export function settle(
+  drafts: readonly Draft[],
+  head: string,
+  patchOf: (path: string) => string | null,
+): { at: Remark[]; lost: Draft[] } {
+  const [at, lost]: [Remark[], Draft[]] = [[], []]
+  for (const d of drafts) {
+    const { path, side, body } = d
+    if (d.sha === head) {
+      at.push({ path, line: d.line, side, body })
+      continue
+    }
+    const lines = rowsOf(patchOf(path) ?? '')
+      .filter((r) => r.text === d.text && placeOf(r)?.side === side)
+      .map((r) => placeOf(r)?.line as number)
+      .sort((a, b) => Math.abs(a - d.line) - Math.abs(b - d.line))
+    if (lines.length) at.push({ path, line: lines[0], side, body })
+    else lost.push(d)
+  }
+  return { at, lost }
+}
+
+/** How many of the rows, from the first, a part of the page has room for, with what is said under them. */
+export function rowsFor(rows: readonly Row[], threads: readonly Thread[], room: number): number {
+  const at = finder(rows)
+  const said = new Map<number, number>()
+  for (const t of threads) {
+    const row = t.outdated ? -1 : at(t.line, t.side)
+    said.set(row, (said.get(row) ?? 0) + threadWeight(t))
+  }
+  let i = 0
+  return fitting(rows, () => LINE + (said.get(i++) ?? 0), room)
+}
 
 export interface Part {
   /** Its first row's index. */
@@ -77,9 +124,10 @@ export function partsOf(
 ): { parts: Part[]; elsewhere: Thread[] } {
   const at = new Map<number, Thread[]>()
   const elsewhere: Thread[] = []
+  const find = finder(rows)
   for (const cut of cuts) if (cut >= 0 && cut < rows.length) at.set(cut, [])
   for (const t of threads) {
-    const row = t.outdated ? -1 : rowAt(rows, t.line, t.side)
+    const row = t.outdated ? -1 : find(t.line, t.side)
     if (row < 0) elsewhere.push(t)
     else at.set(row, [...(at.get(row) ?? []), t])
   }

@@ -14,7 +14,6 @@ import {
   EmptyState,
   For,
   Icon,
-  Image,
   iii,
   type JSX,
   ListRow,
@@ -43,15 +42,16 @@ import {
   giveToAgent,
   type MenuItem,
   merge,
-  mergeLater,
   open,
   revert,
   runAgain,
   stopAuto,
+  type Went,
   whole,
 } from '../actions'
 import { Body, openPicture } from '../body'
 import type { ArtifactCard, Artifacts, ChangedFile, Check, Files, Item, Pull, PullFacts, Ref, Tie } from '../model/api'
+import { ROW } from '../model/much'
 import {
   byOutcome,
   checkName,
@@ -69,9 +69,9 @@ import {
   wayName,
   waySay,
 } from '../model/say'
-import { fileOf } from '../model/text'
+import { FilmTile, Tile } from '../shots'
 import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, useSlot } from '../store'
-import { isWide, Section, Waiting, Who } from '../ui'
+import { isWide, Keyed, Section, Some, Waiting, Who } from '../ui'
 import { againState } from './repos'
 import { Answer, spoken, Talk } from './shared'
 
@@ -95,7 +95,7 @@ export function PullHead(props: { item: Item; reading: Reading<Item> }) {
   const card = () => props.item.card
   return (
     <Column gap={14}>
-      <Text testTag="title" role="title" selectable>
+      <Text testTag="title" role="title" size={24} selectable>
         {card().title}
       </Text>
       <Row gap={10} align="center">
@@ -278,7 +278,6 @@ export function Strip(props: { at: Ref; of: Artifacts | null; all?: boolean }) {
 export const openArtifact = (at: Ref, artifact: number, url?: string): void =>
   void iii.nav.push('artifact', { repo: at.repo, number: at.number, artifact, ...(url ? { url } : {}) })
 
-/** As tall as a phone's picture at half its height in width: most of what agents attach. */
 const THUMB = 176
 
 function Thumbs(props: { at: Ref; artifact: ArtifactCard; most: number }) {
@@ -290,29 +289,8 @@ function Thumbs(props: { at: Ref; artifact: ArtifactCard; most: number }) {
   return (
     <For each={props.artifact.media.slice(0, props.most)}>
       {(m) => (
-        <Show
-          when={m.kind === 'picture'}
-          fallback={
-            <Card a11yLabel="The recording" padding={0} width={THUMB / 2} height={THUMB} onPress={() => show(m.url)}>
-              <Column width={-1} height={THUMB - 2} align="center" justify="center" gap={6}>
-                <Icon name="play" size={22} />
-                <Text role="small" tone="muted">
-                  Video
-                </Text>
-              </Column>
-            </Card>
-          }
-        >
-          <Image
-            file={fileOf(props.at.repo, props.at.number, m.url)}
-            a11yLabel={m.alt || 'Picture'}
-            width={THUMB / 2}
-            height={THUMB}
-            fit="cover"
-            anchor="top"
-            radius={10}
-            onPress={() => show(m.url)}
-          />
+        <Show when={m.kind === 'picture'} fallback={<FilmTile height={THUMB} onPress={() => show(m.url)} />}>
+          <Tile at={props.at} url={m.url} alt={m.alt} height={THUMB} onPress={() => show(m.url)} />
         </Show>
       )}
     </For>
@@ -388,7 +366,9 @@ export function ArtifactList(props: { at: Ref; of: Reading<Artifacts> }) {
             }
           >
             <Column gap={12} testTag="artifacts">
-              <For each={a().artifacts}>{(one) => <ArtifactBox at={props.at} artifact={one} />}</For>
+              <Some each={a().artifacts} by={(one) => String(one.number)} weigh={() => 5 * ROW}>
+                {(one) => <ArtifactBox at={props.at} artifact={one()} />}
+              </Some>
             </Column>
           </Show>
         </Show>
@@ -429,7 +409,14 @@ function ArtifactBox(props: { at: Ref; artifact: ArtifactCard }) {
 // ── Its checks ──────────────────────────────────────────────────────────────
 
 export function Checks(props: { item: Item }) {
-  const checks = createMemo(() => byOutcome(pullOf(props.item).checks))
+  const all = createMemo(() => byOutcome(pullOf(props.item).checks))
+  const bad = createMemo(() =>
+    all()
+      .filter((c) => c.outcome === 'failed' || c.outcome === 'cancelled')
+      .slice(0, 5),
+  )
+  // Each once: the cards have what failed, with what to do about it.
+  const checks = createMemo(() => all().filter((c) => !bad().includes(c)))
   const steps = () =>
     checks().map((c) => ({
       title: checkName(c.name),
@@ -437,21 +424,26 @@ export function Checks(props: { item: Item }) {
       end: c.outcome === 'running' ? undefined : took(c.started, c.completed) || undefined,
       state: stepState(c.outcome),
     }))
-  const bad = () => checks().filter((c) => c.outcome === 'failed' || c.outcome === 'cancelled')
   return (
     <Show
-      when={checks().length}
+      when={all().length}
       fallback={
         <EmptyState
           testTag="no-checks"
           icon="circle-check"
           title="No checks"
-          description="Nothing runs on this pull request."
+          description={
+            props.item.problems.length
+              ? 'GitHub kept something of this pull request back, so there may be some.'
+              : 'Nothing runs on this pull request.'
+          }
         />
       }
     >
       <Column gap={16} testTag="checks">
-        <For each={bad().slice(0, 5)}>{(c) => <Failed item={props.item} check={c} />}</For>
+        <Keyed each={bad()} by={(c) => `${c.run} ${c.name}`}>
+          {(c) => <Failed item={props.item} check={c()} />}
+        </Keyed>
         <Steps
           items={steps()}
           onSelect={(i) => {
@@ -583,20 +575,22 @@ export function FileList(props: { at: Ref; selected?: string; pick?: (f: Changed
               {`${v().files.filter((f) => f.viewed).length} of ${v().total} read`}
             </Text>
           </Show>
-          <For each={v().files}>
+          <Some each={v().files} by={(f) => f.path} weigh={() => ROW}>
             {(f) => (
               <ListRow
-                testTag={`file-${f.path}`}
-                title={fileName(f.path)}
-                subtitle={fileLine(f)}
-                selected={props.selected === f.path}
+                testTag={`file-${f().path}`}
+                title={fileName(f().path)}
+                subtitle={fileLine(f())}
+                selected={props.selected === f().path}
                 padding={[4, 0]}
-                leading={<Icon name={f.viewed ? 'check' : 'file'} size={16} tone={f.viewed ? 'success' : 'muted'} />}
-                trailing={<Size additions={f.additions} deletions={f.deletions} />}
-                onPress={() => go(f)}
+                leading={
+                  <Icon name={f().viewed ? 'check' : 'file'} size={16} tone={f().viewed ? 'success' : 'muted'} />
+                }
+                trailing={<Size additions={f().additions} deletions={f().deletions} />}
+                onPress={() => go(f())}
               />
             )}
-          </For>
+          </Some>
           <Text role="small" tone="muted" visible={v().total > v().files.length} padding={[8, 0]}>
             {`${count(v().total - v().files.length, 'more file')} on GitHub`}
           </Text>
@@ -632,7 +626,7 @@ export function PullFooter(props: { item: Item; stacked?: boolean; bind?: (keys:
   const isOpen = () => card().state === 'OPEN'
   const auto = () => !!pullOf(props.item).autoMethod
   const reviews = () => isOpen() && props.item.can.review
-  const merges = () => isOpen() && props.item.can.merge && !auto()
+  const merges = () => isOpen() && props.item.can.merge && !auto() && !pullOf(props.item).inQueue
   props.bind?.({
     yes: () => {
       if (reviews() && !said()) void yes(approveAsking)
@@ -802,7 +796,7 @@ export function AskFor(props: { item: Pick<Item, 'card'>; onDone: () => void; on
   )
 }
 
-export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (later: boolean) => void }) {
+export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (went: Went) => void }) {
   const card = () => props.item.card
   const pull = () => pullOf(props.item)
   const now = () => mergeStep(card(), pull(), props.item.can)
@@ -851,21 +845,19 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (later
   const go = async () => {
     if (busy()) return
     setBusy(true)
-    const { head } = facts(props.item)
-    const branch = own() && drop()
+    const { step } = now()
     const broken = first()
-    const later = now().step === 'auto' || now().step === 'rerun'
-    let ok = false
-    if (now().step === 'merge' || now().step === 'queue')
-      ok = await merge(card(), method(), head, branch, now().step === 'queue')
-    else {
-      ok = await mergeLater(card(), method(), head, branch)
-      if (ok && now().step === 'rerun' && broken?.run) await runAgain(card(), broken.run, broken.name)
-    }
+    const went = await merge(card(), {
+      method: method(),
+      sha: facts(props.item).head,
+      deleteBranch: step === 'merge' && own() && drop(),
+      auto: step === 'auto' || step === 'rerun',
+    })
+    if (went === 'later' && step === 'rerun' && broken?.run) await runAgain(card(), broken.run, broken.name)
     setBusy(false)
-    if (!ok) return
+    if (!went) return
     props.onDone()
-    props.onSent?.(later)
+    props.onSent?.(went)
   }
   return (
     <Column gap={14} padding={[0, 0, 16, 0]}>
@@ -888,7 +880,7 @@ export function MergeIt(props: { item: Item; onDone: () => void; onSent?: (later
         </Show>
         <Checkbox
           testTag="drop-branch"
-          visible={own()}
+          visible={now().step === 'merge' && own()}
           checked={drop()}
           text={`Delete the branch ${pull().head}`}
           onChange={setDrop}

@@ -22,6 +22,7 @@ import {
   iii,
   List,
   ListRow,
+  lastPerKey,
   Page,
   Row,
   Sheet,
@@ -34,8 +35,8 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { cardMenu, menu, open, openRepo, runAgain } from '../actions'
-import { type Card as GitHubCard, keyOf, type Pending, type Person, type Ref } from '../model/api'
-import { count, kindIcon, nameOf, same, shortRepo, why } from '../model/say'
+import { type Card as GitHubCard, type Item, keyOf, type Pending, type Person, type Ref } from '../model/api'
+import { count, endsOf, kindIcon, nameOf, same, shortRepo, unread, why } from '../model/say'
 import {
   forgetRerun,
   itemSlot,
@@ -50,7 +51,7 @@ import {
   usePending,
   useSlot,
 } from '../store'
-import { hueFor, iconFor, isWide, KeptBack, LateLine, Waiting } from '../ui'
+import { hueFor, iconFor, isWide, KeptBack, LateLine, nothingWaits, Waiting } from '../ui'
 import { DeskPage } from './desk'
 import { Peek, quick } from './peek'
 
@@ -82,9 +83,12 @@ export const matches = (c: GitHubCard, query: string, me: Person): boolean => {
   return q.split(/\s+/).every((w) => words.includes(w))
 }
 
+const made = new WeakMap<GitHubCard, { me: string; row: PlaceRow }>()
 export const itemRow = (c: GitHubCard, me: Person): PlaceRow => {
+  const known = made.get(c)
+  if (known?.me === me.login) return known.row
   const said = why(c, me)
-  return {
+  const row: PlaceRow = {
     key: keyOf(c),
     kind: 1,
     title: c.title,
@@ -98,6 +102,8 @@ export const itemRow = (c: GitHubCard, me: Person): PlaceRow => {
     tone: said.tone === 'muted' ? 'default' : said.tone,
     at: since(c),
   }
+  made.set(c, { me: me.login, row })
+  return row
 }
 
 export function ReposPage() {
@@ -154,7 +160,7 @@ export function ReposPage() {
       })
       for (const c of items) out.push(itemRow(c, p?.viewer as Person))
     }
-    rows.set(out)
+    rows.set(lastPerKey(out, 'key'))
   })
   const [pulling, setPulling] = createSignal(false)
   const refresh = () => {
@@ -225,7 +231,7 @@ export function ReposPage() {
                 <Show when={!query().trim()}>
                   <Column gap={14} padding={[14, 16]}>
                     <Failing items={all()} order={p().order} />
-                    <Hero pending={p()} items={all()} />
+                    <Hero of={pending} pending={p()} items={all()} />
                   </Column>
                 </Show>
               </Column>
@@ -302,19 +308,20 @@ export function ReposPage() {
 }
 
 /** How many wait, and the way through them one by one. */
-function Hero(props: { pending: Pending; items: GitHubCard[] }) {
+function Hero(props: { of: Reading<Pending>; pending: Pending; items: GitHubCard[] }) {
+  const none = () => nothingWaits(props.of)
   const n = () => props.items.length
   const places = () => props.pending.repos.filter((r) => r.items.length).length
   return (
     <Row gap={12} align="end">
       <Column weight={1}>
         <Text testTag="hero" role="display" maxLines={2}>
-          {n() ? `${n()} ${n() === 1 ? 'waits' : 'wait'} for you` : 'Nothing waits'}
+          {n() ? `${n()} ${n() === 1 ? 'waits' : 'wait'} for you` : none().title}
         </Text>
-        <Text tone="muted" maxLines={1}>
+        <Text testTag="hero-under" tone="muted">
           {n()
-            ? `in ${count(places(), 'repository', 'repositories')}`
-            : `in ${count(props.pending.repos.length, 'repository', 'repositories')}`}
+            ? `in ${count(places(), 'repository', 'repositories')}${props.pending.leftOut ? `. ${unread(props.pending)}` : ''}`
+            : none().detail}
         </Text>
       </Column>
       <Button testTag="go-through" kind="primary" visible={n() > 0} onPress={() => void iii.nav.push('next')}>
@@ -378,16 +385,22 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
       ? `${props.asked.name} runs again on #${props.asked.number}`
       : state() === 'failed'
         ? `${props.asked.name} failed again on #${props.asked.number}`
-        : `#${props.asked.number} passed its ${count(checks()?.total ?? 0, 'check')}`
+        : state() === 'silent'
+          ? `GitHub shows no new run of ${props.asked.name} on #${props.asked.number}`
+          : `#${props.asked.number} passed its ${count(checks()?.total ?? 0, 'check')}`
   return (
-    <Card testTag="again" tone={state() === 'failed' ? 'danger' : 'default'} padding={[4, 6, 4, 14]}>
+    <Card
+      testTag="again"
+      tone={state() === 'failed' ? 'danger' : state() === 'silent' ? 'warning' : 'default'}
+      padding={[4, 6, 4, 14]}
+    >
       <Row gap={12} align="center">
         <Show
           when={state() === 'running'}
           fallback={
             <Icon
-              name={state() === 'failed' ? 'circle-alert' : 'circle-check'}
-              tone={state() === 'failed' ? 'danger' : 'success'}
+              name={state() === 'passed' ? 'circle-check' : 'circle-alert'}
+              tone={state() === 'failed' ? 'danger' : state() === 'silent' ? 'warning' : 'success'}
               size={18}
             />
           }
@@ -402,7 +415,7 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
           fallback={
             <Button
               testTag="again-open"
-              kind={state() === 'failed' ? 'outline' : 'primary'}
+              kind={state() === 'passed' ? 'primary' : 'outline'}
               small
               onPress={() => {
                 forgetRerun(props.asked.run)
@@ -420,16 +433,29 @@ export function Again(props: { asked: Rerun; quiet?: boolean }) {
   )
 }
 
-/** How a run asked for stands: what was read before GitHub knew of it says nothing. */
-export function againState(a: Rerun, item: Reading<import('../model/api').Item>): 'running' | 'passed' | 'failed' {
+type Again = 'running' | 'passed' | 'failed' | 'silent'
+/** What the first reading after a run was asked for still showed of the old one, by the run. */
+const seen = new Map<number, { taken: number; at: number; old: string }>()
+
+/**
+ * How a run asked for stands, from what was read after GitHub took it. For
+ * some seconds it still shows the old result: it failed again only once that
+ * one is another. `silent`: two minutes, and GitHub shows nothing new.
+ */
+export function againState(a: Rerun, item: Reading<Item>): Again {
   const v = item.value()
   const checks = v?.card.pr?.checks
-  if (!v || !checks || (v.readAt ?? 0) < a.at + 5_000) return 'running'
+  if (!v || !checks || a.taken === null || item.order() < a.taken) return 'running'
   if (checks.running) return 'running'
-  const still = checks.broken.some((b) => b.run === a.run)
-  // GitHub takes some seconds to take a failed check back.
-  if (still) return (v.readAt ?? 0) < a.at + 30_000 ? 'running' : 'failed'
-  return checks.failed + checks.cancelled ? 'failed' : 'passed'
+  if (!checks.broken.some((b) => b.run === a.run)) return checks.failed + checks.cancelled ? 'failed' : 'passed'
+  const ends = endsOf(v, a.run)
+  const first = seen.get(a.run)
+  if (first?.taken !== a.taken) {
+    seen.set(a.run, { taken: a.taken, at: v.readAt ?? 0, old: a.old ?? ends })
+    return a.old !== null && a.old !== ends ? 'failed' : 'running'
+  }
+  if (first.old !== ends) return 'failed'
+  return (v.readAt ?? 0) - first.at < 120_000 ? 'running' : 'silent'
 }
 
 /** Which repositories the first page shows. */

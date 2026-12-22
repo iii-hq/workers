@@ -145,10 +145,15 @@ describe('the reading', () => {
     }
     await host.tick(400)
     expect(called(host, 'github::pending')).toHaveLength(2)
-    await host.emitObserved('github::on-called', { function_id: 'github::pr::merge', repo: 'acme/shop', ok: false })
     await host.emitObserved('github::on-called', { function_id: 'github::pr::list', repo: 'acme/shop', ok: true })
     await host.tick(400)
     expect(called(host, 'github::pending')).toHaveLength(2)
+    // One that failed may have written all the same: looked at, once in a while.
+    for (let i = 0; i < 3; i++) {
+      await host.emitObserved('github::on-called', { function_id: 'github::pr::merge', repo: 'acme/shop', ok: false })
+      await host.tick(400)
+    }
+    expect(called(host, 'github::pending')).toHaveLength(3)
   })
 
   it('says how old it is when GitHub gives no new one', async () => {
@@ -171,7 +176,7 @@ describe('the reading', () => {
     for (const r of p.repos) r.items = []
     p.order = []
     await repos(w)
-    expect(host.prop('hero', 'text')).toBe('Nothing waits')
+    expect(read(host, 'hero')).toEqual(['Nothing waits for you'])
     expect(shown(host, 'go-through')).toBe(false)
     expect(shown(host, 'failing')).toBe(false)
   })

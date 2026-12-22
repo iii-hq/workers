@@ -28,6 +28,7 @@ import { Body, Film } from '../body'
 import type { Artifact, ArtifactCard, Artifacts, Entry, Item, Ref } from '../model/api'
 import { count, why } from '../model/say'
 import { blocks, type Frame, fileOf, frames } from '../model/text'
+import { FilmTile, Tile, Whole } from '../shots'
 import { artifactsSlot, itemSlot, useSlot } from '../store'
 import { LateLine, Section, Waiting } from '../ui'
 import { artifactMenu, Missing, Older, Report, sayAbout, useArtifact, type Versions } from './artifact'
@@ -199,6 +200,9 @@ function VersionList(props: { of: Versions }) {
   )
 }
 
+/** The words under a picture on the stage, with the room over them. */
+const LABEL = 36
+
 /** One picture at a time, large: with the one before beside it, or in the same place. */
 function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }) {
   const shots = createMemo(() => frames(blocks(props.artifact.body)))
@@ -214,6 +218,12 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
   const [both, setBoth] = createSignal(true)
   const [side, setSide] = createSignal(1)
   const frame = (): Frame | undefined => shots()[picked()]
+  // The surface in the middle, less what is over and under it: what is in a Card has no share of its height.
+  const room = () => {
+    const [w, h] = [iii.env.width || 1280, iii.env.height || 800]
+    const sides = w < 1100 ? 240 : 288 + 304
+    return { w: Math.max(200, w - 88 - sides - 82), h: Math.max(200, h - 56 - 210 - LABEL) }
+  }
   const place = () => ({ ...props.at, artifact: props.artifact.number, version: props.artifact.version })
   return (
     <Show
@@ -264,68 +274,83 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
                 </Column>
               }
             >
-              <Show
-                when={f().before && both()}
-                fallback={
-                  <Column weight={1} gap={10} align="center">
-                    <Large
-                      at={props.at}
-                      url={side() || !f().before ? f().url : (f().before?.url ?? '')}
-                      name={f().alt}
-                    />
-                    <Segmented
-                      visible={!!f().before}
-                      compact
-                      options={['Before', 'After']}
-                      selected={side()}
-                      onSelect={setSide}
-                    />
-                  </Column>
-                }
-              >
-                <Row weight={1} gap={24} align="stretch">
-                  <Column weight={1} gap={10} align="center">
-                    <Large at={props.at} url={f().before?.url ?? ''} name={`Before: ${f().before?.alt ?? ''}`} />
-                    <Text role="small" tone="muted">
-                      Before
-                    </Text>
-                  </Column>
-                  <Column weight={1} gap={10} align="center">
-                    <Large at={props.at} url={f().url} name={f().alt} />
-                    <Text role="small">{`After, version ${props.artifact.version}`}</Text>
-                  </Column>
-                </Row>
-              </Show>
+              <Card testTag="stage" width={-1} padding={20}>
+                <Show
+                  when={f().before && both()}
+                  fallback={
+                    <Column width={-1} height={room().h + LABEL} align="center" justify="center" gap={12}>
+                      <Whole
+                        at={props.at}
+                        url={side() || !f().before ? f().url : (f().before?.url ?? '')}
+                        alt={f().alt}
+                        room={room().w}
+                        most={room().h}
+                        zoom
+                      />
+                      <Segmented
+                        visible={!!f().before}
+                        compact
+                        options={['Before', 'After']}
+                        selected={side()}
+                        onSelect={setSide}
+                      />
+                    </Column>
+                  }
+                >
+                  <Row width={-1} height={room().h + LABEL} gap={32} align="end" justify="center">
+                    <Column gap={12} align="center">
+                      <Whole
+                        at={props.at}
+                        url={f().before?.url ?? ''}
+                        alt={`Before: ${f().before?.alt ?? ''}`}
+                        room={(room().w - 32) / 2}
+                        most={room().h}
+                        zoom
+                      />
+                      <Text role="small" tone="muted">
+                        Before
+                      </Text>
+                    </Column>
+                    <Column gap={12} align="center">
+                      <Whole
+                        at={props.at}
+                        url={f().url}
+                        alt={f().alt}
+                        room={(room().w - 32) / 2}
+                        most={room().h}
+                        zoom
+                      />
+                      <Text role="small">{`After, version ${props.artifact.version}`}</Text>
+                    </Column>
+                  </Row>
+                </Show>
+              </Card>
+              <Column weight={1} />
             </Show>
             <Scroll axis="horizontal" gap={8} visible={shots().length > 1} testTag="film">
               <For each={shots()}>
                 {(s, i) => (
-                  <Card
-                    padding={3}
-                    selected={i() === picked()}
-                    a11yLabel={s.alt || (s.video ? 'The recording' : `Picture ${i() + 1}`)}
-                    testTag={`frame-${i()}`}
-                    onPress={() => setPicked(i())}
-                  >
-                    <Show
-                      when={!s.video}
-                      fallback={
-                        <Column width={52} height={72} align="center" justify="center">
-                          <Icon name="play" />
-                        </Column>
-                      }
-                    >
-                      <Image
-                        file={fileOf(props.at.repo, props.at.number, s.url)}
-                        a11yLabel={s.alt || 'Picture'}
-                        width={52}
+                  <Show
+                    when={!s.video}
+                    fallback={
+                      <FilmTile
+                        testTag={`frame-${i()}`}
                         height={72}
-                        fit="cover"
-                        anchor="top"
-                        radius={6}
+                        selected={i() === picked()}
+                        onPress={() => setPicked(i())}
                       />
-                    </Show>
-                  </Card>
+                    }
+                  >
+                    <Tile
+                      testTag={`frame-${i()}`}
+                      at={props.at}
+                      url={s.url}
+                      alt={s.alt || `Picture ${i() + 1}`}
+                      height={72}
+                      selected={i() === picked()}
+                      onPress={() => setPicked(i())}
+                    />
+                  </Show>
                 )}
               </For>
             </Scroll>
@@ -335,17 +360,6 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
     </Show>
   )
 }
-const Large = (props: { at: Ref; url: string; name: string }) => (
-  <Image
-    weight={1}
-    width={-1}
-    fit="contain"
-    zoom
-    file={fileOf(props.at.repo, props.at.number, props.url)}
-    a11yLabel={props.name || 'Picture'}
-  />
-)
-
 const PREFIX = /^About \[[^\]]*\]\([^)]*\), version (\d+):\s*/
 /** What the conversation says of this artifact: a comment that links to it or names it. */
 export function About(props: { at: Ref; item: Item | null; artifact: Artifact | null; fill?: boolean }) {

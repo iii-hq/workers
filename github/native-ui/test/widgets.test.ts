@@ -89,6 +89,14 @@ describe('the widgets', () => {
     expect(read(host, ALL)).toEqual(expect.arrayContaining(['Before', 'After', 'Pull request']))
     expect(host.findAll({ type: 'Image' })).toHaveLength(2)
     await press('built-approve')
+    expect(called(host, 'github::pr::review')).toEqual([])
+    expect(read(host, 'built-approve')).toEqual(['Yes, approve #482'])
+    await host.tick(5_000)
+    expect(read(host, 'built-approve')).toEqual(['Approve'])
+    await press('built-approve')
+    await press('built-approve')
+    // Home draws no dialog of ours.
+    expect(host.dialogs).toEqual([])
     expect(called(host, 'github::pr::review')[0]).toMatchObject({ number: 482, event: 'approve' })
   })
 

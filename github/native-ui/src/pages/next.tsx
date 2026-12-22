@@ -27,15 +27,15 @@ import {
   TextField,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { answer, approve, giveToAgent, open, runAgain } from '../actions'
+import { answer, approve, giveToAgent, open, runAgain, type Went } from '../actions'
 import { Body } from '../body'
-import type { Card, Check, Entry, Files, Item, Person, Ref } from '../model/api'
+import type { Card, Check, Entry, Files, Item, Pending, Person, Ref } from '../model/api'
 import { keyOf } from '../model/api'
 import { rowsOf } from '../model/diff'
 import { count, kindIcon, nameOf, sayCard, standing, why } from '../model/say'
 import { said } from '../model/text'
-import { filesSlot, itemSlot, rerunOf, usePending, useSlot } from '../store'
-import { isWide, LateLine, Section, Waiting, Who } from '../ui'
+import { filesSlot, itemSlot, type Reading, rerunOf, usePending, useSlot } from '../store'
+import { isWide, LateLine, nothingWaits, Section, Waiting, Who } from '../ui'
 import { AskFor, Failed, MergeIt, mergeTitle, Stands } from './pull'
 import { againState } from './repos'
 import { Hunk } from './shared'
@@ -95,7 +95,7 @@ export function NextPage(props: { params: JsonObject }) {
         pending.value()
           ? all().length
             ? `${all().length} ${all().length === 1 ? 'waits' : 'wait'} for you`
-            : 'Nothing waits'
+            : nothingWaits(pending).title
           : undefined
       }
     >
@@ -120,7 +120,7 @@ export function NextPage(props: { params: JsonObject }) {
                   )}
                 </For>
               </Row>
-              <Show when={key()} keyed fallback={<AllDone />}>
+              <Show when={key()} keyed fallback={<AllDone of={pending} />}>
                 <One
                   card={now() as Card}
                   current={() => all().find((c) => keyOf(c) === key())}
@@ -182,14 +182,15 @@ function JustNow() {
   )
 }
 
-function AllDone() {
+function AllDone(props: { of: Reading<Pending> }) {
+  const none = () => nothingWaits(props.of)
   return (
     <Column gap={20}>
       <EmptyState
         testTag="all-done"
-        icon="circle-check"
-        title="Nothing waits for you"
-        description={`${log().length ? `You went through ${count(log().length, 'thing')}. ` : ''}New ones show here.`}
+        icon={none().sure ? 'circle-check' : 'circle-alert'}
+        title={none().title}
+        description={`${log().length ? `You went through ${count(log().length, 'thing')}. ` : ''}${none().detail}`}
         actions={
           <Button testTag="to-repos" kind="outline" onPress={() => void iii.nav.popToRoot()}>
             See the repositories
@@ -421,7 +422,15 @@ function One(props: {
               Approve
             </Button>
           </Show>
-          <Show when={deep() && !reruns() && item.value()?.can.merge && !item.value()?.pull?.autoMethod}>
+          <Show
+            when={
+              deep() &&
+              !reruns() &&
+              item.value()?.can.merge &&
+              !item.value()?.pull?.autoMethod &&
+              !item.value()?.pull?.inQueue
+            }
+          >
             <Button testTag="now-merge" kind="primary" weight={1} onPress={() => setSheet('merge')}>
               {again() === 'running' ? 'Merge when it passes' : 'Merge'}
             </Button>
@@ -447,12 +456,8 @@ function One(props: {
             <MergeIt
               item={item.value() as Item}
               onDone={() => setSheet('')}
-              onSent={(waits) =>
-                props.did(
-                  card(),
-                  waits ? 'Goes in when it passes' : `Merged into ${item.value()?.pull?.base ?? 'the branch'}`,
-                  'git-merge',
-                )
+              onSent={(went) =>
+                props.did(card(), wentText(went, item.value()?.pull?.base ?? 'the branch'), 'git-merge')
               }
             />
           </Show>
@@ -461,6 +466,15 @@ function One(props: {
     </Column>
   )
 }
+
+const wentText = (went: Went, base: string): string =>
+  went === 'in'
+    ? `Merged into ${base}`
+    : went === 'queue'
+      ? `In the queue of ${base}`
+      : went === 'later'
+        ? 'Goes in when it passes'
+        : 'Asked GitHub to merge it'
 
 /** A change so small that all of it fits here; of a larger one, how much there is to read. */
 function Small(props: { at: Ref; card: Card }) {

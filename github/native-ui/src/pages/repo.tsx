@@ -19,6 +19,7 @@ import {
   iii,
   List,
   ListRow,
+  lastPerKey,
   Meter,
   type NodeRef,
   onCleanup,
@@ -134,7 +135,14 @@ export function RepoPage(props: { params: JsonObject }) {
     )
   })
   const rows = createList<ThingRow>({ key: 'key' })
-  createEffect(() => rows.set(cards().map((c) => row(c, shown().value()?.viewer as Person))))
+  createEffect(() =>
+    rows.set(
+      lastPerKey(
+        cards().map((c) => row(c, shown().value()?.viewer as Person)),
+        'key',
+      ),
+    ),
+  )
 
   const labels = () => {
     const o = main.value()
@@ -235,6 +243,7 @@ export function RepoPage(props: { params: JsonObject }) {
                         milestone={m()}
                         left={[...o().prs, ...o().issues].filter((c) => c.milestone === m().title)}
                         me={o().viewer}
+                        readAt={o().readAt}
                         on={release() === m().title}
                         flip={() => setRelease(release() === m().title ? null : m().title)}
                       />
@@ -352,7 +361,9 @@ export function RepoPage(props: { params: JsonObject }) {
                   description={
                     query().trim()
                       ? `No ${thing()} here says “${query().trim()}”.`
-                      : `${name()} has ${count(kind() === 'pr' ? o().openPrs : o().openIssues, `open ${thing()}`)}.`
+                      : total() > read()
+                        ? `Among the ${read()} newest of ${total()}. Search finds the others.`
+                        : `${name()} has ${count(kind() === 'pr' ? o().openPrs : o().openIssues, `open ${thing()}`)}.`
                   }
                   actions={
                     <Button
@@ -393,7 +404,14 @@ export function RepoPage(props: { params: JsonObject }) {
 }
 
 /** What goes out next: how much of it is in, and what is not. Touched, the list keeps to it. */
-function Out(props: { milestone: Milestone; left: GitHubCard[]; me: Person; on: boolean; flip: () => void }) {
+function Out(props: {
+  milestone: Milestone
+  left: GitHubCard[]
+  me: Person
+  readAt: number | null
+  on: boolean
+  flip: () => void
+}) {
   const m = () => props.milestone
   const left = () => {
     const names = props.left.map((c) => `#${c.number}`)
@@ -405,7 +423,7 @@ function Out(props: { milestone: Milestone; left: GitHubCard[]; me: Person; on: 
     <Card testTag="release" selected={props.on} padding={14} gap={8} onPress={props.flip}>
       <Row gap={12} align="center">
         <Text role="strong" weight={1} maxLines={1}>
-          {`${m().title}${m().due ? `, ${dueText(m().due as number)}` : ''}`}
+          {`${m().title}${m().due ? `, ${dueText(m().due as number, props.readAt)}` : ''}`}
         </Text>
         <Text role="small" tone="muted">
           {`${m().closed} of ${m().open + m().closed} in`}

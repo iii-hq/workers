@@ -19,6 +19,7 @@ import {
   List,
   ListDetail,
   ListRow,
+  lastPerKey,
   type NodeRef,
   Page,
   Row,
@@ -35,7 +36,7 @@ import { cardMenu, openRepo } from '../actions'
 import { type Card, type Item, keyOf, type Person, type Ref } from '../model/api'
 import { count, nameOf, shortRepo } from '../model/say'
 import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
-import { KeptBack, LabelBadge, LateLine, Section, Waiting, Who } from '../ui'
+import { KeptBack, LabelBadge, LateLine, nothingWaits, Section, Waiting, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
 import { itemMenu } from './item'
 import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
@@ -78,6 +79,14 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
       })
       .filter((g) => g.cards.length),
   )
+  // Two at a time: twelve answers at once are too much for one step of the script.
+  const turn = createMemo(() => {
+    const at = repos().findIndex((r, i) => {
+      const s = i < MOST ? overviewSlot(r.repo, {}) : null
+      return !s?.value() && !s?.error()
+    })
+    return Math.min(MOST, at < 0 ? MOST : at + 2)
+  })
   const flat = createMemo(() => groups().flatMap((g) => g.cards))
   // The picked one stays while it is read, even when it leaves the list.
   const now = createMemo<Ref | null>(() => picked() ?? flat()[0] ?? null)
@@ -114,7 +123,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         })
       }
     }
-    rows.set(out)
+    rows.set(lastPerKey(out, 'key'))
   })
   const card = (k: string): Card | undefined => flat().find((c) => keyOf(c) === k)
   const step = (by: number) => {
@@ -129,7 +138,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
     pending.value()
       ? mine()
         ? `${mine()} ${mine() === 1 ? 'waits' : 'wait'} for you in ${count(repos().filter((r) => r.items.length).length, 'repository', 'repositories')}`
-        : 'Nothing waits for you'
+        : nothingWaits(pending).title
       : undefined
   return (
     <Page
@@ -179,7 +188,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
       }}
     >
       <Show when={every()}>
-        <For each={repos().slice(0, MOST)}>{(r) => <Follow repo={r.repo} />}</For>
+        <For each={repos().slice(0, turn())}>{(r) => <Follow repo={r.repo} />}</For>
       </Show>
       <ListDetail
         testTag="desk"
@@ -240,9 +249,15 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
                   <EmptyState
                     testTag="empty"
                     icon="inbox"
-                    title={query().trim() ? 'Nothing with that' : 'Nothing waits'}
+                    title={
+                      query().trim() ? 'Nothing with that' : every() ? 'Nothing is open' : nothingWaits(pending).title
+                    }
                     description={
-                      query().trim() ? 'It looks in titles, numbers and people.' : 'You went through all of it.'
+                      query().trim()
+                        ? 'It looks in titles, numbers and people.'
+                        : every()
+                          ? `In the ${count(Math.min(repos().length, MOST), 'repository', 'repositories')} looked at.`
+                          : nothingWaits(pending).detail
                     }
                   />
                 }
@@ -258,8 +273,12 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         emptyDetail={
           <EmptyState
             icon="git-pull-request"
-            title="Nothing waits for you"
-            description="What does shows here, with what to do about it."
+            title={nothingWaits(pending).title}
+            description={
+              nothingWaits(pending).sure
+                ? 'What does shows here, with what to do about it.'
+                : nothingWaits(pending).detail
+            }
           />
         }
       />

@@ -177,7 +177,7 @@ describe('a file', () => {
     await page('file', at)
     expect(host.prop('lines-0', 'numbers')).toEqual([null, 1, 2, 3, null, 39, 39, 40, 41, 42, 43, 42, 44, 45, 46])
     expect(host.prop('lines-15', 'numbers')).toEqual([47, 44, 48, 49])
-    expect(read(host, 'thread-9008')[0]).toBe('Mira')
+    expect(read(host, 'thread-9008').slice(0, 2)).toEqual(['Resolved', 'Mira'])
   })
 
   it('a touch on a line writes about it, there at once', async () => {

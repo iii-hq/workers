@@ -6,26 +6,24 @@ import {
   Button,
   CodeView,
   Column,
+  createMemo,
   createSignal,
-  For,
   Icon,
-  Index,
   iii,
-  Match,
   Row,
   Show,
   Text,
   TextField,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { Switch as Choose } from 'solid-js'
 import { comment, reply } from '../actions'
 import { Body, type Place } from '../body'
 import { type Comment, type Entry, type Item, type Ref, item as readItem, type Thread } from '../model/api'
 import { numbersTo } from '../model/diff'
+import { entryWeight, fitting, LONG, threadWeight } from '../model/much'
 import { count, eventText, fileName, nameOf, whoOf } from '../model/say'
 import { FN, failOf, type Reading, useSlot } from '../store'
-import { isWide, Who } from '../ui'
+import { isWide, Keyed, Some, Who } from '../ui'
 
 /** The end of a piece of diff: what somebody spoke about is its last line. */
 export function Hunk(props: {
@@ -74,15 +72,27 @@ export function Said(props: {
             {(b: Accessor<{ text: string; ok: boolean }>) => <Badge text={b().text} variant={b().ok ? 'ok' : 'warn'} />}
           </Show>
         </Row>
-        <Body text={props.comment.body} at={props.at} dense={isWide()} />
+        <Body text={props.comment.body} at={props.at} dense={isWide()} most={LONG} />
       </Column>
     </Row>
   )
 }
 
+export const threadName = (t: Thread): string => `${t.path} ${t.comment ?? t.comments[0].id} ${t.line} ${t.side}`
+const said = (c: Comment, i: number): string => String(c.id ?? `${c.at} ${i}`)
+
 /** What was said about a line, with the line, and an answer under it. */
 export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?: boolean }) {
   const [answering, setAnswering] = createSignal(false)
+  // Of a long thread, how it began and where it is.
+  const [whole, setWhole] = createSignal(false)
+  const between = () => (whole() || props.thread.comments.length < 8 ? 0 : props.thread.comments.length - 5)
+  const names = createMemo(() => new Map(props.thread.comments.map((c, i) => [c, said(c, i)])))
+  const Comments = (p: { from: number; to?: number }) => (
+    <Keyed each={props.thread.comments.slice(p.from, p.to)} by={(c) => names().get(c) ?? ''}>
+      {(c) => <Said comment={c()} at={props.at} item={props.item} />}
+    </Keyed>
+  )
   return (
     <Column gap={10} testTag={`thread-${props.thread.comment}`}>
       <Show when={!props.bare && props.thread.hunk}>
@@ -97,7 +107,13 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
         <Badge text="Resolved" visible={props.thread.resolved} />
         <Badge text="The line changed since" visible={props.thread.outdated} />
       </Row>
-      <For each={props.thread.comments}>{(c) => <Said comment={c} at={props.at} item={props.item} />}</For>
+      <Comments from={0} to={1} />
+      <Show when={between()}>
+        <Button testTag="whole-thread" kind="ghost" small alignSelf="start" onPress={() => setWhole(true)}>
+          {`Show ${count(between(), 'answer')} in between`}
+        </Button>
+      </Show>
+      <Comments from={1 + between()} />
       <Text role="small" tone="muted" visible={props.thread.more > 0}>
         {`${count(props.thread.more, 'more answer')} on GitHub`}
       </Text>
@@ -191,6 +207,7 @@ export function Talk(props: { item: Item; at: Ref }) {
   const [older, setOlder] = createSignal<{ entries: Entry[]; earlier: string | null } | null>(null)
   const [reading, setReading] = createSignal(false)
   const [failed, setFailed] = createSignal('')
+  const [asked, setAsked] = createSignal(0)
   const cursor = () => (older() ? older()?.earlier : props.item.earlier)
   const before = async () => {
     const cut = cursor()
@@ -200,18 +217,55 @@ export function Talk(props: { item: Item; at: Ref }) {
     try {
       const { repo, number } = props.at
       const page = readItem(await iii.call(FN.item, { repo, number, before: cut }))
-      if (page) setOlder({ entries: [...page.talk, ...(older()?.entries ?? [])], earlier: page.earlier })
+      if (page) {
+        setOlder({ entries: [...page.talk, ...(older()?.entries ?? [])], earlier: page.earlier })
+        setAsked(asked() + 1)
+      }
     } catch (e) {
       setFailed(failOf(e).message)
     }
     setReading(false)
   }
-  const all = () => [...(older()?.entries ?? []), ...props.item.talk]
+  const all = createMemo(() => [...(older()?.entries ?? []), ...props.item.talk])
+  const names = createMemo(() => {
+    const seen = new Map<string, number>()
+    return new Map(
+      all().map((e) => {
+        const name = `${e.kind} ${e.id ?? `${e.at} ${e.who.login}`}`
+        seen.set(name, (seen.get(name) ?? 0) + 1)
+        return [e, `${name} ${seen.get(name)}`]
+      }),
+    )
+  })
+  // The newest that fit, and what is on screen stays when more is said.
+  const first = createMemo<{ name: string; asked: number }>(
+    (was) => {
+      const list = all()
+      const before = list.findIndex((e) => names().get(e) === was.name)
+      if (before >= 0 && was.asked === asked()) return was
+      const rest = before < 0 ? list : list.slice(0, before)
+      const n = fitting([...rest].reverse(), entryWeight)
+      return { name: names().get(rest[rest.length - n]) ?? '', asked: asked() }
+    },
+    { name: '', asked: 0 },
+  )
+  const from = createMemo(() =>
+    Math.max(
+      0,
+      all().findIndex((e) => names().get(e) === first().name),
+    ),
+  )
   return (
     <Column gap={18} testTag="talk">
-      <Show when={cursor()}>
+      <Show when={from() || cursor()}>
         <Column gap={6}>
-          <Button testTag="earlier" kind="outline" small loading={reading()} onPress={() => void before()}>
+          <Button
+            testTag="earlier"
+            kind="outline"
+            small
+            loading={reading()}
+            onPress={() => (from() ? setAsked(asked() + 1) : void before())}
+          >
             Show what came before
           </Button>
           <Text role="small" tone="danger" visible={!!failed()}>
@@ -219,15 +273,16 @@ export function Talk(props: { item: Item; at: Ref }) {
           </Text>
         </Column>
       </Show>
-      <Index each={all()}>
+      <Keyed each={all().slice(from())} by={(e) => names().get(e) ?? ''}>
         {(entry) => (
-          <Choose fallback={<Happened entry={entry()} item={props.item} />}>
-            <Match when={entry().kind === 'comment' || entry().kind === 'review'}>
-              <Spoke entry={entry()} item={props.item} at={props.at} />
-            </Match>
-          </Choose>
+          <Show
+            when={entry().kind === 'comment' || entry().kind === 'review'}
+            fallback={<Happened entry={entry()} item={props.item} />}
+          >
+            <Spoke entry={entry()} item={props.item} at={props.at} />
+          </Show>
         )}
-      </Index>
+      </Keyed>
     </Column>
   )
 }
@@ -260,13 +315,13 @@ function Spoke(props: { entry: Entry; item: Item; at: Ref }) {
           item={props.item}
           badge={badge()}
         />
-        <For each={props.entry.threads}>
+        <Some each={props.entry.threads} by={threadName} weigh={threadWeight}>
           {(t) => (
             <Column padding={[0, 0, 0, 38]}>
-              <ThreadView thread={t} item={props.item} at={props.at} />
+              <ThreadView thread={t()} item={props.item} at={props.at} />
             </Column>
           )}
-        </For>
+        </Some>
       </Column>
     </Show>
   )
