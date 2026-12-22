@@ -44,20 +44,25 @@ pub struct Req {
 }
 
 impl Req {
-    pub fn get(path: impl Into<String>) -> Self {
+    /// `path` never carries the query, which goes in [`Req::query`]: a call by function finds the
+    /// operation by its path.
+    fn of(verb: HttpVerb, path: String) -> Self {
+        debug_assert!(!path.contains('?'), "the query is not in the path: {path}");
         Self {
-            verb: Some(HttpVerb::GET),
-            path: path.into(),
+            verb: Some(verb),
+            path,
             ..Default::default()
         }
     }
 
+    pub fn get(path: impl Into<String>) -> Self {
+        Self::of(HttpVerb::GET, path.into())
+    }
+
     pub fn post(path: impl Into<String>, body: Value) -> Self {
         Self {
-            verb: Some(HttpVerb::POST),
-            path: path.into(),
             body: Some(body),
-            ..Default::default()
+            ..Self::of(HttpVerb::POST, path.into())
         }
     }
 

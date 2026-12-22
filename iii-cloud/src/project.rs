@@ -759,10 +759,10 @@ async fn resolve_cloud(
         let (status, body) = ctx
             // One repository's compose files, not every repository's: the whole list takes the
             // cloud a round trip to GitHub per repository (25 s for a team of 71).
-            .raw(&Req::get(format!(
-                "/teams/{}/github/repositories?full_name={want}",
-                team.id
-            )))
+            .raw(
+                &Req::get(format!("/teams/{}/github/repositories", team.id))
+                    .query("full_name", &want),
+            )
             .await?;
         if status != 200 {
             continue;

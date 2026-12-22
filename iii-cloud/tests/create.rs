@@ -703,7 +703,7 @@ async fn a_new_project_is_imported_from_a_choosable_manifest_and_left_to_use() {
     assert!(
         asked
             .iter()
-            .all(|r| r.url.query() == Some("full_name=ada/hello-iii")),
+            .all(|r| r.url.query() == Some("full_name=ada%2Fhello-iii")),
         "{asked:?}"
     );
 }
