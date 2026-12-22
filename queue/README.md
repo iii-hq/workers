@@ -232,11 +232,16 @@ RabbitMQ gives a queue's messages from its head only. To read or take one by
 its id the worker takes the ones before it, holds them, and hands them back
 together, in their places. (A quorum queue, if that is the broker's default,
 puts what was looked at behind the rest instead: they answer in the order they
-gave up in, but which are the first of many can change.) Within one worker the passes over a queue's dead
-letters take turns, and whoever asks for a count meanwhile gets the last one
-from before, at once, with its time in `dlq_counted_at`. Two workers on one
-broker can each miss what the other holds at that moment: an id in `gone` was
-not in the queue then, which is not to say that it is gone for good.
+gave up in, but which are the first of many can change.)
+
+Within one worker the passes over a queue's dead letters take turns, and a turn
+ends when the broker has everything back. Whoever asks for a count meanwhile
+gets the last whole one, at once, with its time in `dlq_counted_at`. What
+another worker on the same broker holds at that moment is neither counted nor
+found, and the broker doesn't say that there is any: a count is what the queue
+has now, and an id in `gone` was not in it then, which is not to say that it is
+gone for good. (After 5 s in which nothing more comes back, a turn ends without
+the rest: somebody else has it.)
 
 RabbitMQ confirms a message that goes back within milliseconds, or, while it
 is low on memory or disk, not before it has some again. After 5 s without a

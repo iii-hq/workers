@@ -58,7 +58,7 @@ use async_trait::async_trait;
 use lapin::{Channel, Connection, ConnectionProperties, message::Delivery, options::*};
 use serde_json::Value;
 use tokio::{
-    sync::{Mutex, RwLock, oneshot, watch},
+    sync::{Mutex, OwnedRwLockWriteGuard, RwLock, oneshot, watch},
     task::JoinHandle,
 };
 use uuid::Uuid;
@@ -115,8 +115,13 @@ pub struct RabbitMQAdapter {
 /// memory or disk, not at all.
 const CONFIRM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long a pass waits until the broker counts what it handed back.
-const HAND_BACK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long the answer of a pass waits until the broker counts what it handed
+/// back. The next pass waits longer: see [`Held::release`].
+const HAND_BACK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the broker may take to count one more of what a pass handed back.
+/// After that somebody else has the ones that are missing.
+const HAND_BACK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A second connection for the per-call channels: inspection, DLQ browsing
 /// and function-queue topology. Those calls can make RabbitMQ close their
@@ -326,7 +331,7 @@ impl RabbitMQAdapter {
     ) -> anyhow::Result<Vec<String>> {
         let (dlq_name, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
         let turn = self.dlq_turn(&dlq_name);
-        let _pass = turn.write().await;
+        let pass = turn.write_owned().await;
         let channel = self.operation_channel("DLQ message lookup").await?;
         let here = messages_in(&channel, &dlq_name)
             .await
@@ -385,7 +390,7 @@ impl RabbitMQAdapter {
         }
         let left = here.saturating_sub(settled.len() as u64 + held.unconfirmed.len() as u64);
         self.dlq_counted(&dlq_name, left);
-        held.release(&channel, &dlq_name, left).await;
+        held.release(channel, dlq_name, left, pass).await;
         match failure {
             None => Ok(settled),
             Some(e) if settled.is_empty() => Err(e),
@@ -707,10 +712,19 @@ impl Held {
         one.into_iter().chain(others).collect()
     }
 
-    /// Hand them back, and wait until the broker counts `left` in the DLQ: it
-    /// answers a count before it is done with what came earlier. If it fails
-    /// the channel is gone, and the broker takes them back by itself.
-    async fn release(self, channel: &Channel, dlq_name: &str, left: u64) {
+    /// Hand them back, and end the pass when the broker counts `left` in the
+    /// DLQ: until it does it neither counts nor gives what is missing, so the
+    /// next pass would say of a message that it is not there. That can take a
+    /// busy broker seconds, which the answer of this pass does not wait for.
+    /// If handing back fails the channel is gone, and the broker takes them
+    /// back by itself.
+    async fn release(
+        self,
+        channel: Channel,
+        dlq_name: String,
+        left: u64,
+        pass: OwnedRwLockWriteGuard<()>,
+    ) {
         let hand_backs = self.hand_backs();
         if hand_backs.is_empty() {
             return;
@@ -724,13 +738,27 @@ impl Held {
                 return;
             }
         }
-        let counted = async {
-            while matches!(messages_in(channel, dlq_name).await, Ok(count) if count < left) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let back = tokio::spawn(async move {
+            let mut most = 0;
+            let mut since = std::time::Instant::now();
+            let mut pause = std::time::Duration::from_millis(10);
+            while since.elapsed() < HAND_BACK_DEADLINE {
+                let count = messages_in(&channel, &dlq_name);
+                match tokio::time::timeout(HAND_BACK_DEADLINE, count).await {
+                    Ok(Ok(count)) if count < left => {
+                        if count > most {
+                            most = count;
+                            since = std::time::Instant::now();
+                        }
+                    }
+                    _ => break,
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(std::time::Duration::from_millis(100));
             }
-        };
-        // Another worker may hold some of them.
-        let _ = tokio::time::timeout(HAND_BACK_DEADLINE, counted).await;
+            drop(pass);
+        });
+        let _ = tokio::time::timeout(HAND_BACK_WAIT, back).await;
     }
 }
 
@@ -978,7 +1006,7 @@ impl QueueAdapter for RabbitMQAdapter {
     async fn redrive_dlq(&self, topic: &str) -> anyhow::Result<u64> {
         let (dlq_name, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
         let turn = self.dlq_turn(&dlq_name);
-        let _pass = turn.write().await;
+        let pass = turn.write_owned().await;
         let channel = self.operation_channel("DLQ redrive").await?;
         let here = messages_in(&channel, &dlq_name)
             .await
@@ -1027,7 +1055,7 @@ impl QueueAdapter for RabbitMQAdapter {
 
         let left = here.saturating_sub(count + held.unconfirmed.len() as u64);
         self.dlq_counted(&dlq_name, left);
-        held.release(&channel, &dlq_name, left).await;
+        held.release(channel, dlq_name, left, pass).await;
         match failure {
             None => Ok(count),
             Some(e) if count == 0 => Err(e),
@@ -1089,7 +1117,7 @@ impl QueueAdapter for RabbitMQAdapter {
     async fn dlq_peek(&self, topic: &str, offset: u64, limit: u64) -> anyhow::Result<Vec<Value>> {
         let (dlq_name, is_fn_queue) = self.resolve_dlq_name_for_topic(topic).await;
         let turn = self.dlq_turn(&dlq_name);
-        let _pass = turn.write().await;
+        let pass = turn.write_owned().await;
         let channel = self.operation_channel("DLQ browse").await?;
 
         let here = match messages_in(&channel, &dlq_name).await {
@@ -1206,7 +1234,7 @@ impl QueueAdapter for RabbitMQAdapter {
         }
 
         // All back to the DLQ (peek, not consume)
-        held.release(&channel, &dlq_name, here).await;
+        held.release(channel, dlq_name, here, pass).await;
         if is_fn_queue {
             // A quorum queue puts what was looked at behind the others that
             // were: they come in the order they gave up in all the same.

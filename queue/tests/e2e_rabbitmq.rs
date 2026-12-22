@@ -13,8 +13,8 @@ use iii_queue::subscribers::{Invoker, Subscriber};
 use iii_sdk::RegisterFunction;
 use iii_sdk::errors::Error;
 use lapin::options::{
-    BasicPublishOptions, ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions,
-    QueueDeclareOptions,
+    BasicGetOptions, BasicNackOptions, BasicPublishOptions, ConfirmSelectOptions,
+    ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::{AMQPValue, FieldTable};
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
@@ -625,6 +625,70 @@ async fn a_redrive_in_an_alarm_answers_in_time_connect_or_skip() {
         .await
         .unwrap();
     assert_eq!(adapter.redrive_dlq(&queue_name).await.unwrap(), 3);
+    adapter.shutdown().await;
+}
+
+/// What a pass hands back can take the broker a while, and until then it is
+/// neither counted nor given to anybody. A short count is not said to be the
+/// count now, and the next pass waits. Here another connection has one of them
+/// for as long as the test wants, which looks the same.
+#[tokio::test]
+#[serial]
+async fn a_slow_hand_back_is_waited_for_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 4).await;
+    let dlq = format!("iii.__fn_queue::{queue_name}::dlq.queue");
+    let connection = Connection::connect(&container.amqp_url(), ConnectionProperties::default())
+        .await
+        .unwrap();
+    let elsewhere = connection.create_channel().await.unwrap();
+
+    // The alarm keeps the pass open: it holds m-0, and m-1 waits for a confirm.
+    container.alarm(true);
+    let asked = ["m-1".to_string()];
+    let take = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let got = elsewhere.basic_get(&dlq, BasicGetOptions { no_ack: false });
+        got.await.unwrap().expect("m-2 is there")
+    };
+    let (went, taken) = tokio::join!(adapter.redrive_dlq_messages(&queue_name, &asked), take);
+    assert!(went.is_err());
+
+    let stats = within(1, "the counts", adapter.topic_stats(&queue_name));
+    let stats = stats.await.unwrap();
+    assert_eq!(stats.known_dlq_depth(), Some(3));
+    assert!(stats.dlq_counted_at().is_some(), "a short count, as if now");
+    let hand_back = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let options = BasicNackOptions {
+            requeue: true,
+            ..Default::default()
+        };
+        taken.delivery.nack(options).await.unwrap();
+    };
+    let (seen, ()) = tokio::join!(dead_ids(&adapter, &queue_name), hand_back);
+    assert_eq!(seen, ["m-0", "m-2", "m-3"]);
+    let stats = adapter.topic_stats(&queue_name).await.unwrap();
+    assert_eq!(
+        (stats.known_dlq_depth(), stats.dlq_counted_at()),
+        (Some(3), None)
+    );
+
+    // Whoever keeps one does not stop the rest for good.
+    let kept = elsewhere.basic_get(&dlq, BasicGetOptions { no_ack: false });
+    assert!(kept.await.unwrap().is_some());
+    let seen = within(3, "the rest", dead_ids(&adapter, &queue_name)).await;
+    assert_eq!(seen, ["m-2", "m-3"]);
+    container.alarm(false);
+    connection.close(200, "done").await.unwrap();
     adapter.shutdown().await;
 }
 
