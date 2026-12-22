@@ -263,6 +263,13 @@
               "null"
             ]
           },
+          "groups_same_as_another": {
+            "default": 0,
+            "description": "Groups that read the same as another since then, which counts their failures now. `sentinel::groups::get` says which one, as `same_as`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "rows_read": {
             "description": "Rows gone through by the pass that is running, or by the last one.",
             "format": "uint64",
@@ -349,6 +356,7 @@
           }
         ],
         "default": {
+          "groups_same_as_another": 0,
           "rows_read": 0,
           "rows_rewritten": 0
         }

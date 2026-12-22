@@ -20,6 +20,7 @@
 //! and the investigation's system prompt still forbids reproducing
 //! credentials — three layers, none of them a guarantee.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use regex::Regex;
@@ -470,14 +471,9 @@ fn named_values(assignment: &Regex, always: Option<&Regex>, text: &str) -> Vec<F
         // The shortest end of the name that still names a secret goes with
         // the value: `DB_` stays, and says which password it was. A
         // `client_secret` goes whole: that is how a group already reads.
-        let client = |kept: &str| {
-            let at = kept.len().checked_sub("client".len());
-            at.and_then(|at| kept.get(at..))
-                .is_some_and(|end| end.eq_ignore_ascii_case("client"))
-        };
         let start = name.as_str()[..secret]
             .match_indices(['-', '_'])
-            .rfind(|(at, _)| !client(&name.as_str()[..*at]))
+            .rfind(|(at, _)| !ends_with_word(&name.as_str()[..*at], "client"))
             .map(|(at, _)| name.start() + at + 1)
             .unwrap_or(whole.start());
         finds.push((start..end, "[redacted:key_value]".to_string()));
@@ -601,20 +597,30 @@ const MARK: &str = "[redacted:key_value]";
 /// its name, so all there is to go by is how the rest looks.
 fn left_behind(text: &str) -> Vec<Find> {
     let mut finds = Vec::new();
+    let mut start = 0;
+    for line in text.split(['\r', '\n']) {
+        left_in_a_line(line, start, &mut finds);
+        start += line.len() + 1;
+    }
+    finds
+}
+
+/// The line begins at `start`. Evidence is one line of JSON with any number of
+/// marks in it, so none of them may read it from end to end.
+fn left_in_a_line(text: &str, start: usize, finds: &mut Vec<Find>) {
+    let mut quotes = Quotes::of(text);
     let mut from = 0;
     while let Some(at) = text[from..].find(MARK) {
         let at = from + at;
         let after = at + MARK.len();
         from = after;
-        let line = at - text[..at].bytes().rev().take_while(|b| *b != b'\n').count();
-        let (before, rest) = (&text[line..at], &text[after..]);
-        let rest = rest.split(['\r', '\n']).next().unwrap_or_default();
+        let (before, rest) = (&text[..at], &text[after..]);
         // One cookie of several: with a name again, the list goes whole.
-        if rest.starts_with(';') && before.trim_end().to_ascii_lowercase().ends_with("cookie:") {
-            finds.push((at..after, "token=x".to_string()));
+        if rest.starts_with(';') && ends_with_word(before.trim_end(), "cookie:") {
+            finds.push((start + at..start + after, "token=x".to_string()));
             continue;
         }
-        let length = rest_of_the_value(before, rest);
+        let length = rest_of_the_value(before, rest, &mut quotes);
         // `Authorization: Basic …==` keeps its name today, and a failure has to
         // read the same to be the same.
         if let Some(length) = basic(rest).filter(|basic| {
@@ -627,16 +633,69 @@ fn left_behind(text: &str) -> Vec<Find> {
                 "Authorization: [redacted:basic]"
             };
             from = after + length;
-            finds.push((at..from, written.to_string()));
+            finds.push((start + at..start + from, written.to_string()));
             continue;
         }
         if length > 0 {
             from = after + length;
-            finds.push((at..from, MARK.to_string()));
+            finds.push((start + at..start + from, MARK.to_string()));
         }
     }
-    finds
 }
+
+/// The quotes of a line, read once however many marks ask for them, each
+/// behind the one before.
+struct Quotes<'a> {
+    line: &'a str,
+    /// How many there are up to `read`, by the backslashes in front.
+    passed: BTreeMap<usize, usize>,
+    read: usize,
+    next: usize,
+}
+
+impl<'a> Quotes<'a> {
+    fn of(line: &'a str) -> Self {
+        Self {
+            line,
+            passed: BTreeMap::new(),
+            read: 0,
+            next: 0,
+        }
+    }
+
+    /// How many with `escapes` backslashes stand before `at`.
+    fn before(&mut self, at: usize, escapes: usize) -> usize {
+        for (quote, _) in self.line[self.read..at].match_indices('"') {
+            let run = backslashes_before(&self.line[..self.read + quote]);
+            *self.passed.entry(run).or_default() += 1;
+        }
+        self.read = at;
+        self.passed.get(&escapes).copied().unwrap_or_default()
+    }
+
+    /// Where the first one behind `at` stands.
+    fn after(&mut self, at: usize) -> Option<usize> {
+        if self.next < at {
+            let quote = self.line[at..].find('"');
+            self.next = quote.map_or(self.line.len(), |quote| at + quote);
+        }
+        (self.next < self.line.len()).then_some(self.next)
+    }
+}
+
+fn backslashes_before(text: &str) -> usize {
+    text.len() - text.trim_end_matches('\\').len()
+}
+
+fn ends_with_word(text: &str, word: &str) -> bool {
+    let at = text.len().checked_sub(word.len());
+    at.and_then(|at| text.get(at..))
+        .is_some_and(|end| end.eq_ignore_ascii_case(word))
+}
+
+/// More than any one word has that stands in a pair of quotes: what is longer
+/// is taken whole, and not read again for every mark in it.
+const LONGEST_WORD: usize = 512;
 
 /// How long the credentials are of a `Basic` whose name went.
 fn basic(rest: &str) -> Option<usize> {
@@ -649,18 +708,20 @@ fn basic(rest: &str) -> Option<usize> {
 }
 
 /// How much of `rest`, the line after a mark, is still the value.
-fn rest_of_the_value(before: &str, rest: &str) -> usize {
-    let quote = rest.find('"');
+fn rest_of_the_value(before: &str, rest: &str, quotes: &mut Quotes) -> usize {
+    let after = before.len() + MARK.len();
+    let quote = quotes.after(after).map(|quote| quote - after);
     let inside = rest[..quote.unwrap_or(rest.len())].trim_end_matches('\\');
-    let after = quote.map_or("", |quote| &rest[quote + 1..]);
+    let behind = quote.map_or("", |quote| &rest[quote + 1..]);
     // It went up to the quote that opens the value: `Some("…")`, `=>"…"`, and
     // `\"…\"` in a JSON text.
     if rest.starts_with(char::is_alphanumeric) {
-        let wrapped = after.starts_with(')') && !inside.contains(' ');
-        let phrase = inside.matches('-').count() > 1;
+        let wrapped =
+            behind.starts_with(')') && inside.len() <= LONGEST_WORD && !inside.contains(' ');
+        let phrase = || inside.matches('-').count() > 1;
         return match quote {
             // `token: Ident("foo")` reads like that today as well.
-            Some(quote) if !wrapped || phrase || looks_like_a_secret(inside) => {
+            Some(quote) if !wrapped || phrase() || looks_like_a_secret(inside) => {
                 quote + 1 + usize::from(wrapped && inside.len() == quote)
             }
             _ => 0,
@@ -668,13 +729,13 @@ fn rest_of_the_value(before: &str, rest: &str) -> usize {
     }
     // A quote that closes here and opened nowhere: `"correct horse"`.
     if let Some(quote) = quote
-        && opened_with_the_value(before, quote - inside.len())
+        && opened_with_the_value(before, quote - inside.len(), quotes)
         && inside
             .chars()
             .last()
             .is_some_and(|c| !c.is_whitespace() && !",:([{".contains(c))
         && (!inside.ends_with('=') || padded(inside))
-        && after
+        && behind
             .chars()
             .next()
             .is_none_or(|c| c.is_whitespace() || ",;)]}\\\"".contains(c))
@@ -692,8 +753,12 @@ fn rest_of_the_value(before: &str, rest: &str) -> usize {
         return 0;
     }
     // `Authorization: Digest username="…", …`: the scheme went, its list not.
-    let name = word.split('=').next().unwrap_or_default();
-    if word.len() > name.len() && SIGNED_WITH.iter().any(|one| name.eq_ignore_ascii_case(one)) {
+    let begins = |name: &str| {
+        word.get(..name.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(name))
+            && word[name.len()..].starts_with('=')
+    };
+    if SIGNED_WITH.iter().any(|name| begins(name)) {
         return gap + unquoted_end(word, 0, true);
     }
     // `Authorization: token …`.
@@ -726,20 +791,27 @@ fn stands_for_a_key(word: &str) -> bool {
 
 /// Whether the `=` at the end pads a value, and names none: `user="…"`.
 fn padded(text: &str) -> bool {
-    let word = text.rsplit([' ', ',', ';']).next().unwrap_or_default();
-    word.strip_suffix('=')
-        .is_some_and(|value| value.ends_with('=') || value.len() > 14 && looks_like_a_secret(value))
+    let Some(value) = text.strip_suffix('=') else {
+        return false;
+    };
+    if value.ends_with('=') {
+        return true;
+    }
+    let ends = value.len().saturating_sub(LONGEST_WORD);
+    let word = value
+        .char_indices()
+        .rev()
+        .take_while(|(at, c)| *at >= ends && ![' ', ',', ';'].contains(c));
+    let word = word.last().map_or("", |(at, _)| &value[at..]);
+    word.len() > 14 && looks_like_a_secret(word)
 }
 
 /// Whether a quote behind this many backslashes is closed `before` a mark, so
 /// that the next one closes the value. The mark also took the quote before
 /// the name, which in `{"error":"password: …"}` opened the text around it.
-fn opened_with_the_value(before: &str, escapes: usize) -> bool {
-    let run = |text: &str| text.len() - text.trim_end_matches('\\').len();
-    let quotes = before
-        .match_indices('"')
-        .filter(|(at, _)| run(&before[..*at]) == escapes)
-        .count();
+fn opened_with_the_value(before: &str, escapes: usize, quotes: &mut Quotes) -> bool {
+    let run = backslashes_before;
+    let quotes = quotes.before(before.len(), escapes);
     let named = before.trim_end_matches('\\').trim_end();
     let around = match named.strip_suffix(':').map(str::trim_end) {
         // Only a key of a document: `refused by "norte": password=…` is prose.
