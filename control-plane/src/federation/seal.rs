@@ -21,6 +21,9 @@ pub const INFO: &[u8] = b"iii-fleet-work-v1";
 /// The chat (§3.2) uses the same suite in auth mode (RFC 9180 §5.1.3), under an `info` of its own,
 /// so a chat cipher never opens as work and work never opens as chat.
 pub const CHAT_INFO: &[u8] = b"iii-fleet-chat-v1";
+/// The names of the work ([`super::names`]): the chat's suite and keys under an `info` of its own,
+/// so a set of names never opens as a chat frame or as work.
+pub const NAMES_INFO: &[u8] = b"iii-fleet-names-v1";
 /// The most the sealed input may weigh once opened.
 pub const MAX_INPUT: usize = 64 * 1024;
 const SECRET: &str = "machine_secret_key";
@@ -63,6 +66,12 @@ pub fn chat_request_aad(msg_id: &str, machine_id: &str, key_id: &str) -> String 
 /// The aad of a frame the machine sealed (§3.2).
 pub fn chat_frame_aad(frame_id: &str, machine_id: &str, key_id: &str) -> String {
     format!("frame:{frame_id}:{machine_id}:{key_id}")
+}
+
+/// The aad of one part of a browser's set of names: `local_id` is this machine's own id (the one
+/// in its view), the numbers are decimal without leading zeros.
+pub fn names_aad(local_id: &str, key_id: &str, rev: i64, part: usize, of: usize) -> String {
+    format!("names:{local_id}:{key_id}:{rev}:{part}:{of}")
 }
 
 /// Why a seal was not made.
@@ -183,6 +192,22 @@ pub fn seal_chat_frame(
         &chat_frame_aad(frame_id, machine_id, key_id),
         CHAT_INFO,
     )
+}
+
+/// Seals one part of a browser's set of names, proving this machine's key.
+pub fn seal_names(
+    store: &Store,
+    browser_public: &str,
+    aad: &str,
+    plaintext: &[u8],
+) -> std::result::Result<(String, String), SealError> {
+    let (Some(secret), Some(public)) = (
+        store.setting(SECRET).ok().flatten(),
+        store.setting(PUBLIC).ok().flatten(),
+    ) else {
+        return Err(SealError::Failed);
+    };
+    seal_auth(&secret, &public, browser_public, plaintext, aad, NAMES_INFO)
 }
 
 /// The fingerprint a person compares between two screens: the first 8 bytes of SHA-256 over the
@@ -535,5 +560,111 @@ mod tests {
             open_auth(bs, mp, enc, ct, &aad, INFO),
             Err(OpenError::Refused)
         );
+    }
+
+    /// The parts of `names-v1.json` as `(aad, plaintext)`, made from its ids and its `joined` set.
+    fn names_parts(v: &Value) -> Vec<(String, String)> {
+        let (local, key, rev) = (
+            v["local_id"].as_str().unwrap(),
+            v["key_id"].as_str().unwrap(),
+            v["rev"].as_i64().unwrap(),
+        );
+        let parts = v["parts"].as_array().unwrap();
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                (
+                    names_aad(local, key, rev, i, parts.len()),
+                    part["plaintext"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Seals the parts of `names-v1.json` again, from its keys and its plaintexts:
+    /// `cargo test --lib seals_the_names_fixture_again -- --ignored`. iii cloud's web keeps a copy.
+    #[test]
+    #[ignore = "writes tests/fixtures/names-v1.json"]
+    fn seals_the_names_fixture_again() {
+        let mut v = fixture("names-v1.json");
+        let text = |side: &str, key: &str| v[side][key].as_str().unwrap().to_owned();
+        let (ms, mp) = (
+            text("machine", "private_key"),
+            text("machine", "public_key"),
+        );
+        let bp = text("browser", "public_key");
+        for (i, (aad, plaintext)) in names_parts(&v).into_iter().enumerate() {
+            let (enc, ct) =
+                seal_auth(&ms, &mp, &bp, plaintext.as_bytes(), &aad, NAMES_INFO).unwrap();
+            v["parts"][i]["aad"] = Value::String(aad);
+            v["parts"][i]["sealed"] = serde_json::json!({ "enc": enc, "ct": ct });
+        }
+        let path = format!(
+            "{}/tests/fixtures/names-v1.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::write(
+            path,
+            format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn names_v1_fixture_opens_for_its_browser_and_only_as_the_part_it_is() {
+        let v = fixture("names-v1.json");
+        assert_eq!(v["info"].as_str().unwrap().as_bytes(), NAMES_INFO);
+        let (bs, bp, mp) = (
+            v["browser"]["private_key"].as_str().unwrap(),
+            v["browser"]["public_key"].as_str().unwrap(),
+            v["machine"]["public_key"].as_str().unwrap(),
+        );
+        let parts = names_parts(&v);
+        assert_eq!(parts.len(), 2);
+        let mut joined = serde_json::json!({ "names": {}, "items": {} });
+        for (i, (aad, plaintext)) in parts.iter().enumerate() {
+            let sealed = &v["parts"][i]["sealed"];
+            assert_eq!(aad, v["parts"][i]["aad"].as_str().unwrap());
+            let (enc, ct) = (
+                sealed["enc"].as_str().unwrap(),
+                sealed["ct"].as_str().unwrap(),
+            );
+            let opened = open_auth(bs, mp, enc, ct, aad, NAMES_INFO).unwrap();
+            assert_eq!(opened, plaintext.as_bytes());
+            // Not as the other part, not under another info, not from another sender.
+            let other = &parts[1 - i].0;
+            assert_eq!(
+                open_auth(bs, mp, enc, ct, other, NAMES_INFO),
+                Err(OpenError::Refused)
+            );
+            assert_eq!(
+                open_auth(bs, mp, enc, ct, aad, CHAT_INFO),
+                Err(OpenError::Refused)
+            );
+            assert_eq!(
+                open_auth(bs, bp, enc, ct, aad, NAMES_INFO),
+                Err(OpenError::Refused)
+            );
+            let body: Value = serde_json::from_slice(&opened).unwrap();
+            for (field, value) in [
+                ("local_id", &v["local_id"]),
+                ("key_id", &v["key_id"]),
+                ("rev", &v["rev"]),
+                ("at", &v["rev"]),
+            ] {
+                assert_eq!(&body[field], value, "{field}");
+            }
+            assert_eq!(
+                (&body["v"], &body["part"], &body["of"]),
+                (&1.into(), &i.into(), &2.into())
+            );
+            for map in ["names", "items"] {
+                for (id, value) in body[map].as_object().unwrap() {
+                    joined[map][id] = value.clone();
+                }
+            }
+        }
+        assert_eq!(joined, v["joined"]);
     }
 }
