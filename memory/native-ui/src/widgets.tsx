@@ -31,6 +31,7 @@ import { questions, useAsking } from './asking'
 import { useKept } from './hand'
 import type { Memory } from './model/api'
 import { pieces } from './model/find'
+import { descending } from './model/order'
 import type { Question } from './model/tidy'
 import { count, parts, WEEKDAYS } from './model/time'
 import { day, heard, left, WEEK } from './model/words'
@@ -346,8 +347,8 @@ function YouView() {
   useMemory()
   const most = createMemo(() => {
     let room = w.box().h || 300
-    return [...memoriesOf(places()[0]?.bank ?? '')]
-      .sort((a, b) => b.said - a.said || b.last - a.last)
+    const recent = descending(memoriesOf(places()[0]?.bank ?? ''), (m) => m.last)
+    return descending(recent, (m) => m.said)
       .slice(0, FACES.length)
       .filter((_, i) => {
         room -= TALL[i]
@@ -423,7 +424,7 @@ function LatestView() {
   const w = useWidget<typeof latest>()
   useMemory()
   const newest = createMemo(() =>
-    [...memories()].sort((a, b) => b.first - a.first).slice(0, Math.max(1, Math.floor((w.box().h || 120) / LINE))),
+    descending(memories(), (m) => m.first).slice(0, Math.max(1, Math.floor((w.box().h || 120) / LINE))),
   )
   /** The time says the day only when all of them are of one: the ones of the newest's. */
   const same = createMemo(() => {

@@ -41,25 +41,34 @@ const lettersOf = (m: Read): string => {
   return low
 }
 
-/** Letters read in one go: some milliseconds. One that may have an accent is worth many of the plain ones. */
+/** Letters gone through in one go: some milliseconds. */
 const STEP = 150_000
+/** What one memory costs, in letters: to read them, more when they may have accents; and to look for words in them. */
 const ACCENTED = 8
+const LOOK = 100
+const LOOKED = 0.1
 /** Memories that left are kept until there are this many more than there are to read. */
 const LEFT = 1000
 
-/** Reads the letters of all of them, once each. It stops every `STEP`. */
-export function* reading(all: readonly Read[]): Generator<undefined, void> {
+/**
+ * The ones that have the words of `query`, in the order given. It stops every
+ * `STEP`, with what it found so far: there can be thousands, and long ones.
+ */
+export function* searching<T extends Read>(query: string, all: readonly T[]): Generator<readonly T[], readonly T[]> {
   if (letters.size > 2 * all.length + LEFT) letters.clear()
+  const is = finder(query)
+  const found: T[] = []
   let spent = 0
   for (const m of all) {
-    if (known(m) !== undefined) continue
-    spent += m.text.length * (PLAIN.test(m.text) ? 1 : ACCENTED)
-    lettersOf(m)
+    spent += LOOK + m.text.length * LOOKED
+    if (known(m) === undefined) spent += m.text.length * (PLAIN.test(m.text) ? 1 : ACCENTED)
+    if (is(m)) found.push(m)
     if (spent > STEP) {
-      yield
+      yield found
       spent = 0
     }
   }
+  return found
 }
 
 /** Whether every word of `query` begins a word of a memory, or the whole of it is in it. */
@@ -106,11 +115,19 @@ const TILES = 12
 /** The share of the map under which a tile is narrow. */
 const NARROW = 0.2
 
+/** How many of these there are of each bank. */
+export function perBank(all: readonly Memory[]): ReadonlyMap<string, number> {
+  const n = new Map<string, number>()
+  for (const m of all) n.set(m.bank, (n.get(m.bank) ?? 0) + 1)
+  return n
+}
+
 /** The tiles of what `memories` are about: by place, or by subject inside one. */
 export function tiles(memories: readonly Memory[], places: readonly Place[], inside: Place | null): TreemapItem[] {
   if (!inside) {
+    const per = perBank(memories)
     return places.flatMap((p) => {
-      const n = memories.filter((m) => m.bank === p.bank).length
+      const n = per.get(p.bank)
       if (!n) return []
       // A small tile has room for a word and a number.
       const narrow = n < memories.length * NARROW
@@ -153,12 +170,16 @@ const FEW = 3
 
 /** What all of it is about, in one map: the id is the JSON of [bank, subject or null]. */
 export function pieces(memories: readonly Memory[], places: readonly Place[]): TreemapItem[] {
+  const all = new Map(places.map((p) => [p.bank, new Map<string | null, number>()]))
+  for (const m of memories) {
+    const by = all.get(m.bank)
+    const about = subject(m)
+    by?.set(about, (by.get(about) ?? 0) + 1)
+  }
   return places.flatMap((p) => {
-    const by = new Map<string | null, number>()
-    const own = memories.filter((m) => m.bank === p.bank)
-    for (const m of own) by.set(subject(m), (by.get(subject(m)) ?? 0) + 1)
-    const large = [...by].filter(([about, n]) => about !== null && n >= FEW)
-    const rest = own.length - large.reduce((n, [, x]) => n + x, 0)
+    const by = [...(all.get(p.bank) ?? [])]
+    const large = by.filter(([about, n]) => about !== null && n >= FEW)
+    const rest = by.reduce((n, [, x]) => n + x, 0) - large.reduce((n, [, x]) => n + x, 0)
     const tile = (about: string | null, n: number) => ({
       id: JSON.stringify([p.bank, about]),
       label: about ?? (large.length ? 'The rest' : p.name),

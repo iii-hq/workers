@@ -18,6 +18,7 @@ import {
   iii,
   type JSX,
   type JsonObject,
+  onCleanup,
   Row,
   Scroll,
   Sentence,
@@ -33,6 +34,7 @@ import { acted, MOMENT, type Shown, useHand, useShown } from './hand'
 import type { Memory } from './model/api'
 import { count, dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
 import { capital, clipped, dayTime, quote, TOO_LONG, tooLong, tooShort, WEEK } from './model/words'
+import { everyStep } from './slices'
 import {
   load,
   loadError,
@@ -124,6 +126,29 @@ export function drawn(all: readonly { text: string }[], most: number): number {
     if (room < 0) return Math.min(some, Math.max(LEAST, i))
   }
   return some
+}
+
+/** Rows drawn in one go: a screen of a phone. */
+const RISE = 10
+/** Of `most` rows, how many are drawn now: the first ones at once and the others a step later each few. Other ones, `of` something else, begin again. */
+export function useRising(most: () => number, of: () => unknown = () => null): () => number {
+  let [n, was] = [RISE, untrack(of)]
+  const [steps, setSteps] = createSignal(0)
+  const now = createMemo(() => {
+    steps()
+    if (of() !== was) [n, was] = [RISE, of()]
+    return Math.min(n, most())
+  })
+  createEffect(() => {
+    if (now() >= most()) return
+    const rise = (): boolean => {
+      n = now() + RISE
+      setSteps((s) => s + 1)
+      return false
+    }
+    onCleanup(everyStep(rise, true))
+  })
+  return now
 }
 
 /** How many of what it knows is not on this screen, when there is too much of it to read. */

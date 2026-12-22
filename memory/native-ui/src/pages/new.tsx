@@ -41,6 +41,7 @@ import {
   untilOf,
   WEEK,
 } from '../model/words'
+import { bySlices } from '../slices'
 import { mark, memories, memory, moment, place, places, ready, settings } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Telling, Waiting } from '../ui'
 
@@ -74,16 +75,22 @@ function useClosest(words: () => string, bank: () => string): () => Memory | nul
       setFound(now)
       if (now) return
     }
-    const search = closest(text, known, bank())
-    const step = () => {
-      const { done, value } = search.next()
-      if (done) {
-        looked = typed
-        setFound(value)
-      } else next = setTimeout(step, 0)
-    }
-    let next = setTimeout(step, REST)
-    onCleanup(() => clearTimeout(next))
+    let drop = () => {}
+    const rest = setTimeout(() => {
+      drop = bySlices(
+        closest(text, known, bank()),
+        (m, done) => {
+          if (!done) return
+          looked = typed
+          setFound(m ?? null)
+        },
+        true,
+      )
+    }, REST)
+    onCleanup(() => {
+      clearTimeout(rest)
+      drop()
+    })
   })
   return found
 }

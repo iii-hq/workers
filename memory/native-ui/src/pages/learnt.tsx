@@ -26,7 +26,7 @@ import { flowOf, inFlow } from '../model/flow'
 import { DAY, parts, WEEKDAYS } from '../model/time'
 import { day } from '../model/words'
 import { FAR, journal, lastDays, memory, moment, places, reach, useJournal } from '../store'
-import { drawn, Heading, ROWS } from '../ui'
+import { drawn, Heading, ROWS, useRising } from '../ui'
 import { Cut, cutBefore, DayRow, linesOf, More, useOneByOne } from './week'
 
 const SPANS = [
@@ -147,6 +147,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
         <Divider vertical />
         <Rows
           lines={shown()}
+          of={`${from()} ${to()} ${node()}`}
           from={inside()[0]?.start ?? 0}
           head={`${shown().filter((l) => l.kind === 'learnt').length} learnt, ${shown().filter((l) => l.kind !== 'learnt').length} dropped`}
           row={(row) => <DayRow row={row} lines={shown()} opened={opened} right={rights()} dated all={props.all} />}
@@ -158,6 +159,8 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
 
 function Rows(props: {
   lines: readonly { row: string; text: string }[]
+  /** Of which days, and which chat. */
+  of: string
   /** Where the days on screen begin. */
   from: number
   head: string
@@ -169,13 +172,14 @@ function Rows(props: {
     setMost(ROWS)
   })
   const some = createMemo(() => drawn(props.lines, most()))
+  const rows = useRising(some, () => props.of)
   return (
     <Scroll weight={1} testTag="span-rows">
       <Column padding={[16, 16, 8, 16]}>
         <Heading testTag="span-head" text={props.head} />
       </Column>
       <Divider />
-      <For each={props.lines.slice(0, some()).map((l) => l.row)}>{props.row}</For>
+      <For each={props.lines.slice(0, rows()).map((l) => l.row)}>{props.row}</For>
       <More left={props.lines.length - some()} more={() => setMost((n) => n + ROWS)} />
       <Cut from={props.from} visible={props.lines.length <= some()} />
       <Show when={!props.lines.length && !cutBefore(props.from)}>

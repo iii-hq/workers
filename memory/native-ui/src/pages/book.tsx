@@ -30,6 +30,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { useKept } from '../hand'
+import { descending } from '../model/order'
 import { count } from '../model/time'
 import { ends, heard } from '../model/words'
 import {
@@ -51,7 +52,7 @@ import {
   useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useHeld, useOpened, Waiting } from '../ui'
+import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useHeld, useOpened, useRising, Waiting } from '../ui'
 
 /** Said more, set bigger. */
 export const sizeOf = (said: number): TextRole =>
@@ -181,13 +182,17 @@ function Book() {
   const [most, setMost] = createSignal(ROWS)
   const bank = () => shown()?.bank ?? ''
   const all = createMemo(() =>
-    [...memoriesOf(bank())].sort((a, b) => b.said - a.said || b.last - a.last || (a.key < b.key ? -1 : 1)),
+    descending(
+      descending(memoriesOf(bank()), (m) => m.last),
+      (m) => m.said,
+    ),
   )
   const some = createMemo(() => drawn(all(), most()))
+  const rows = useRising(some, bank)
   const keys = useHeld(
     () =>
       all()
-        .slice(0, some())
+        .slice(0, rows())
         .map((m) => m.key),
     opened,
   )

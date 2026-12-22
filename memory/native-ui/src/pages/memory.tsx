@@ -31,6 +31,7 @@ import {
 import { bringBack, forAWeek, forget, move, pin, right } from '../actions'
 import { type Shown, useShown } from '../hand'
 import type { Memory } from '../model/api'
+import { descending } from '../model/order'
 import { dateText } from '../model/time'
 import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
 import {
@@ -437,12 +438,13 @@ export function UsedToSay(props: { memory: Memory }) {
 
 export function AlsoAbout(props: { memory: Memory; onPick?: (m: Memory) => void }) {
   const about = () => subject(props.memory)
-  const others = createMemo(() =>
-    memories()
-      .filter((m) => m.key !== props.memory.key && about() !== null && m.about.includes(about() as string))
-      .sort((a, b) => b.said - a.said || b.last - a.last)
-      .slice(0, ALSO),
-  )
+  const others = createMemo(() => {
+    const [what, { key }] = [about(), props.memory]
+    if (what === null) return []
+    const others = memories().filter((m) => m.about.includes(what) && m.key !== key)
+    const recent = descending(others, (m) => m.last)
+    return descending(recent, (m) => m.said).slice(0, ALSO)
+  })
   return (
     <Column padding={[24, 0, 0, 0]} visible={others().length > 0} testTag="also">
       <Column padding={[0, 16, 6, 16]}>

@@ -54,10 +54,8 @@ export const useKeptAll = (keys: () => readonly string[]): Accessor<readonly Mem
   )
 
 /** The memory of a row, by its key. */
-export const useKept = (key: () => string): Accessor<Memory | null> => {
-  const all = useKeptAll(() => (key() ? [key()] : []))
-  return () => all()[0] ?? null
-}
+export const useKept = (key: () => string): Accessor<Memory | null> =>
+  createMemo<Memory | null>((was) => (key() ? whatIs(key(), was?.key === whereabouts(key()) ? was : null) : null), null)
 
 /** What somebody else did to a memory since it was read here; null: it says the same, or it was done here. */
 function news(then: Memory, now: Memory): string | null {

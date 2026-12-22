@@ -30,24 +30,11 @@ import { bringBack } from '../actions'
 import { useKept } from '../hand'
 import { useLooked } from '../looking'
 import { keyOf, type Memory } from '../model/api'
-import { finder, hits, inTile, inView, tiles, VIEWS, type View } from '../model/find'
+import { hits, inTile, inView, perBank, tiles, VIEWS, type View } from '../model/find'
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import {
-  mark,
-  memories,
-  memory,
-  moment,
-  perBank,
-  place,
-  places,
-  ready,
-  stillGone,
-  those,
-  unread,
-  useGone,
-} from '../store'
+import { mark, memory, moment, place, places, ready, recent, stillGone, unread, useGone } from '../store'
 import {
   Body,
   Busy,
@@ -62,6 +49,7 @@ import {
   Unread,
   useHeld,
   useOpened,
+  useRising,
   Waiting,
 } from '../ui'
 import { newMemory } from './book'
@@ -81,9 +69,9 @@ export function FindPage(props: { params: JsonObject }) {
   const opened = useOpened()
   if (tile()) setInside(true)
 
-  const looked = useLooked(query, memories)
+  const looked = useLooked(query, recent)
   /** The words that what is on the page was looked for with. */
-  const q = () => looked().q
+  const q = createMemo(() => looked().q)
   const searches = () => q() !== ''
   const fresh = () => {
     opened.close()
@@ -103,17 +91,20 @@ export function FindPage(props: { params: JsonObject }) {
     setTile('')
   }
 
-  const finds = createMemo(() => finder(q()))
+  const having = createMemo(() => looked().found)
   const base = createMemo(() => {
-    const [look, is] = [view(), finds()]
-    return those(looked().among, (m, at) => inView(m, look, at) && is(m))
+    const look = view()
+    if (look === 'all') return having()
+    const at = moment()
+    return having().filter((m) => inView(m, look, at))
   })
   const map = createMemo(() => tiles(base(), places(), inside() ? place(bank()) : null))
-  const found = createMemo(() =>
-    base()
-      .filter((m) => (!bank() || m.bank === bank()) && (!tile() || inTile(m, tile(), map())))
-      .sort((a, b) => b.last - a.last || (a.key < b.key ? -1 : 1)),
-  )
+  const found = createMemo(() => {
+    const [here, about] = [bank(), tile()]
+    if (!here && !about) return base()
+    const all = map()
+    return base().filter((m) => (!here || m.bank === here) && (!about || inTile(m, about, all)))
+  })
   const wantsGone = () => view() === 'gone' || query().trim() !== ''
   const gone = useGone(() => (wantsGone() ? places().map((p) => p.bank) : []))
   const lookedGone = useLooked(
@@ -121,19 +112,21 @@ export function FindPage(props: { params: JsonObject }) {
     createMemo(() => stillGone(wantsGone() ? (gone.all() ?? []) : [])),
   )
   const left = createMemo(() => {
-    const [{ q: words, among }, is] = [lookedGone(), finds()]
+    const [{ q: words, found: all }, here] = [lookedGone(), bank()]
     if (words !== q() || (view() !== 'gone' && !words)) return []
-    return among.filter((m) => (!bank() || m.bank === bank()) && is(m))
+    return here ? all.filter((m) => m.bank === here) : all
   })
   const some = createMemo(() => drawn(found(), most()))
+  const rows = useRising(some, () => JSON.stringify([q(), view(), bank(), tile()]))
   const keys = useHeld(
     () =>
       found()
-        .slice(0, some())
+        .slice(0, rows())
         .map((m) => m.key),
     opened,
   )
   const label = () => {
+    if (!looked().done) return q() === query().trim() ? `${found().length} found so far` : 'Looking…'
     if (view() === 'gone' && !searches()) return 'Not told any more'
     const n = found().length
     if (searches()) return `${n} found`
@@ -243,7 +236,14 @@ export function FindPage(props: { params: JsonObject }) {
           </Text>
           <Unread count={wantsGone() ? Math.max(unread(), gone.beyond()) : unread()} />
           <Show
-            when={!found().length && !left().length && lookedGone().q === q() && (!wantsGone() || gone.all() !== null)}
+            when={
+              !found().length &&
+              !left().length &&
+              looked().done &&
+              lookedGone().done &&
+              lookedGone().q === q() &&
+              (!wantsGone() || gone.all() !== null)
+            }
           >
             <EmptyState
               testTag="none"

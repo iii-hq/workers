@@ -2,7 +2,8 @@
 
 import { createEffect, createMemo, createRoot, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
 import { type Pair, questions, seek } from './model/tidy'
-import { memories, moment, place, ready } from './store'
+import { bySlices } from './slices'
+import { memories, memory, moment, places, ready, recent } from './store'
 
 const KEPT = 'kept'
 /** How many answers are remembered: the oldest go first. */
@@ -38,21 +39,18 @@ const [looking, setLooking] = createSignal(true)
 const shared = createRoot(() => {
   createEffect(() => {
     if (!ready()) return
-    const search = seek(memories(), kept())
-    let next: ReturnType<typeof setTimeout> | undefined
-    const step = (): void => {
-      const { done, value } = search.next()
-      if (!done) {
-        next = setTimeout(step, 0)
-        return
-      }
-      setPairs(value)
-      setLooking(false)
-    }
-    step()
-    onCleanup(() => clearTimeout(next))
+    memories()
+    onCleanup(
+      bySlices(seek(recent, kept()), (found, done) => {
+        if (!done) return
+        setPairs(found ?? [])
+        setLooking(false)
+      }),
+    )
   })
-  return createMemo(() => (ready() ? questions(memories(), pairs(), place, moment(), kept()) : []))
+  return createMemo(() =>
+    ready() ? questions({ all: memories(), memory, places: places() }, pairs(), moment(), kept()) : [],
+  )
 })
 
 /** The questions there are now. */

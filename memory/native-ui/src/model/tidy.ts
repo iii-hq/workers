@@ -6,6 +6,7 @@
  */
 
 import type { Memory } from './api'
+import { descending } from './order'
 import type { Place } from './places'
 import { DAY } from './time'
 import { dayTime, endDay, keywords, type Moment, spoken, times } from './words'
@@ -55,12 +56,12 @@ interface Words {
 }
 /** The words of a text, taken apart once: a search over thousands of memories reads each many times. */
 let taken = new Map<string, Words>()
-/** Letters read since the last stop: what a search costs. */
+/** Turns since the last stop: what a search costs. */
 let spent = 0
 const wordsOf = (text: string): Words => {
   let words = taken.get(text)
   if (!words) {
-    spent += text.length
+    spent += text.length * LETTER
     words = { stems: packed(spoken(keywords(text)).map(stem)), numbers: packed(text.match(/\d+/g) ?? []) }
     taken.set(text, words)
   }
@@ -81,6 +82,7 @@ const common = (a: Uint32Array, b: Uint32Array): number => {
 export function pair(a: Memory, b: Memory): 'two' | 'twice' | null {
   if (a.bank !== b.bank || a.pinned || b.pinned || !a.about.some((x) => b.about.includes(x))) return null
   const [x, y] = [wordsOf(a.text), wordsOf(b.text)]
+  spent += 3 * (x.stems.length + y.stems.length)
   const both = common(x.stems, y.stems)
   const least = Math.min(x.stems.length, y.stems.length)
   if (x.numbers.length && y.numbers.length && !common(x.numbers, y.numbers)) {
@@ -101,19 +103,20 @@ const RECENT = 400
 const BEFORE = 40
 /** Enough of each kind: a few are asked at once, and some are of a memory another question is about. */
 const ENOUGH = 12
-/** Letters read in one go, a pair being worth a few: a page must answer meanwhile. */
-const STEP = 12_000
-const PAIR = 30
+/** Turns of a loop in one go: some milliseconds, as a page must answer meanwhile. What a letter is worth, and a pair with no word. */
+const STEP = 50_000
+const LETTER = 5
+const PAIR = 60
 
 /**
- * The memories that repeat or contradict another, the last said first. It
- * stops every `STEP`: a bank can hold thousands, and each one 2,000 letters.
+ * The memories that repeat or contradict another, of the ones `recent` gives,
+ * the last said first. It stops every `STEP`: a bank can hold thousands, and
+ * each one 2,000 letters.
  */
-export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): Generator<void, Pair[]> {
-  // What it is asked with is just read, and the page is being drawn.
-  yield
+export function* seek(recent: () => readonly Memory[], kept: ReadonlySet<string>): Generator<undefined, Pair[]> {
   spent = 0
-  const last = [...memories].sort((a, b) => b.last - a.last)
+  const last = recent()
+  yield
   const groups = new Map<string, Memory[]>()
   for (const m of last) {
     for (const about of m.about) {
@@ -123,7 +126,7 @@ export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): G
       else groups.set(key, [m])
     }
   }
-  if (taken.size > 2 * memories.length + 1000) taken = new Map()
+  if (taken.size > 2 * last.length + 1000) taken = new Map()
   const out: Pair[] = []
   const counts = { two: 0, twice: 0 }
   const place = new Map(last.map((m, i) => [m.key, i]))
@@ -160,13 +163,27 @@ const idOf = (kind: Ask, keys: readonly string[]): string => `${kind} ${[...keys
 const EACH: Record<Ask, number> = { two: 2, twice: 2, ending: 2, note: 1, old: 1 }
 
 export function questions(
-  memories: readonly Memory[],
+  known: {
+    all: readonly Memory[]
+    memory: (key: string) => Memory | null
+    places: readonly Place[]
+  },
   pairs: readonly Pair[],
-  place: (bank: string) => Place,
   at: Moment,
   kept: ReadonlySet<string> = new Set(),
 ): Question[] {
-  const told = memories.filter((m) => m.gone === null && (m.until === null || m.until > at.now))
+  const told = (m: Memory | null): m is Memory =>
+    m !== null && m.gone === null && (m.until === null || m.until > at.now)
+  /** The ones that a question about one memory can be about: there can be thousands, and they are gone through once. */
+  const [ending, notes, quiet]: [Memory[], Memory[], Memory[]] = [[], [], []]
+  const repositories = new Set(known.places.flatMap((p) => (p.kind === 'repository' ? [p.bank] : [])))
+  const long = at.now - QUIET * DAY
+  for (const m of known.all) {
+    if (m.until !== null) {
+      if (told(m) && m.until - at.now < NEAR) ending.push(m)
+    } else if (m.said === 1 && m.last < long && !m.note && !m.pinned && repositories.has(m.bank)) quiet.push(m)
+    if (m.note && told(m)) notes.push(m)
+  }
   const out: Question[] = []
   const used = new Set<string>()
   const counts: Record<Ask, number> = { two: 0, twice: 0, ending: 0, note: 0, old: 0 }
@@ -180,11 +197,11 @@ export function questions(
   }
 
   const full = (kind: Ask): boolean => counts[kind] >= EACH[kind]
-  const now = new Map(pairs.length ? told.map((m) => [m.key, m]) : [])
   const both = (kind: Pair['kind']) =>
     pairs.flatMap((p) => {
-      const [a, b] = [now.get(p.a), now.get(p.b)]
-      return p.kind === kind && a && b ? [[a, b] as const] : []
+      if (p.kind !== kind) return []
+      const [a, b] = [known.memory(p.a), known.memory(p.b)]
+      return told(a) && told(b) ? [[a, b] as const] : []
     })
   for (const [a, b] of both('two')) {
     if (full('two')) break
@@ -208,10 +225,7 @@ export function questions(
       after: 'The one you keep absorbs the other.',
     })
   }
-  const ending = told
-    .filter((m) => m.until !== null && m.until - at.now < NEAR)
-    .sort((a, b) => (a.until ?? 0) - (b.until ?? 0))
-  for (const m of ending) {
+  for (const m of descending(ending, (m) => -(m.until ?? 0))) {
     if (full('ending')) break
     const when = endDay(m.until ?? 0, at)
     add(
@@ -230,7 +244,7 @@ export function questions(
       ` ${m.last}`,
     )
   }
-  for (const m of told.filter((m) => m.note).sort((a, b) => b.first - a.first)) {
+  for (const m of descending(notes, (m) => m.first)) {
     if (full('note')) break
     add('note', [m], {
       title: 'Nobody told it this',
@@ -242,16 +256,7 @@ export function questions(
       after: 'Chats are told it already. Right makes it yours: it counts as said by you.',
     })
   }
-  const quiet = told.filter(
-    (m) =>
-      m.said === 1 &&
-      !m.note &&
-      !m.pinned &&
-      m.until === null &&
-      place(m.bank).kind === 'repository' &&
-      at.now - m.last > QUIET * DAY,
-  )
-  for (const m of quiet.sort((a, b) => a.last - b.last)) {
+  for (const m of descending(quiet, (m) => -m.last)) {
     if (full('old')) break
     add('old', [m], {
       title: `Said once, ${Math.floor((at.now - m.last) / DAY)} days ago`,

@@ -113,8 +113,12 @@ export const keywords = (text: string): string[] => [
 
 export const spoken = (words: readonly string[]): string[] => words.filter((w) => /\p{L}/u.test(w))
 
-/** Letters read before the search below gives way, each once for every word looked for: a few milliseconds. */
-const STEP = 1_500_000
+/**
+ * Letters read before the search below gives way, each once for every word
+ * looked for, and what looking at one costs in them: some milliseconds.
+ */
+const STEP = 300_000
+const LOOK = 60
 
 /** The worker keeps one memory of the same words, whatever their case and the space between them. */
 export const sameWords = (a: string, b: string): boolean => plain(a) === plain(b)
@@ -131,7 +135,7 @@ export function* closest(text: string, known: readonly Memory[], bank = ''): Gen
   let best: { m: Memory; n: number } | null = null
   let spent = 0
   for (const m of known) {
-    spent += m.text.length * words.length
+    spent += (LOOK + m.text.length) * words.length
     if (spent > STEP) {
       yield
       spent = 0

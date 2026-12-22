@@ -3,76 +3,9 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readList } from '../src/model/api'
 import { closest } from '../src/model/words'
-import { memoryOf, NOW, records, SHOP, YOU } from './data'
-import { app, read, shown, type World, world } from './fake'
-
-const HOUR = 3_600_000
-const SOUNDS = 'ba ce di fo gu ha je ki lo mu na pe ri so tu va we xi yo zu'.split(' ')
-/** One of 160,000 words: no two memories say the same, as nothing a page keeps by its words may count on that. */
-const word = (n: number): string => {
-  const at = Math.imul(n, 2_654_435_761) >>> 0
-  return [1, 20, 400, 8000].map((by) => SOUNDS[Math.floor(at / by) % 20]).join('')
-}
-const sentence = (from: number, words: number): string =>
-  Array.from({ length: words }, (_, k) => word(from + k)).join(' ')
-
-/** What they are about: 400 things, some of them much more often than others. */
-const thing = (i: number): string => word(9_000_000 + Math.floor(((i * 7919) % 1000) ** 2 / 2500))
-
-/** The same words in Cyrillic: letters whose accents are looked for, which costs many times more. */
-const LETTERS = 'ба це ди фо гу ха же ки ло му на пе ри со ту ва вэ хи йо зу'.split(' ')
-const cyrillic = (text: string): string =>
-  text.replace(/\b(?:[a-z]{2}){4}\b/g, (w) => w.replace(/../g, (two) => LETTERS[SOUNDS.indexOf(two)] ?? two))
-
-function many(n = 3000, words = 16, written = (text: string) => text): World {
-  const all = records()
-  for (let i = 0; i < n; i++) {
-    const at = NOW - (i + 1) * HOUR
-    const text = written(`The ${thing(i)} number ${i} goes with ${sentence(i * 100, words)}, every ${i % 60} minutes.`)
-    all[i % 3 ? SHOP : YOU].push(
-      memoryOf(`b${i}`, text, {
-        entities: [thing(i), thing(i + 1)],
-        source: { session_id: `s${i % 300}` },
-        corroboration: i % 5,
-        created_at: at,
-        updated_at: at,
-        stated_at: at,
-      }),
-    )
-  }
-  return world({ records: all })
-}
-
-/** Three hundred that differ, as long as a memory can be, each of a ticket; and conversations and rules of 20 KB. */
-function long(): World {
-  const all = records()
-  const filler = (i: number) => sentence(i * 1000, 285)
-  for (let i = 0; i < 300; i++) {
-    const at = NOW - i * 60_000
-    const text = `ABC-${i} waits for ${thing(i)} and ${thing(i * 3)} ${i}. ${filler(i)}`.slice(0, 1990)
-    all[SHOP].push(
-      memoryOf(`l${i}`, text, {
-        entities: [thing(i)],
-        source: { session_id: `s${i}` },
-        corroboration: i % 3,
-        created_at: at,
-        updated_at: at,
-        stated_at: at,
-      }),
-    )
-  }
-  const lines = Array.from({ length: 40 }, (_, i) => ({
-    role: i % 2 ? 'assistant' : 'user',
-    date: '2026-12-18 Friday',
-    text: `${filler(i)} `.repeat(20).slice(0, 20_000),
-  }))
-  const rule = Array.from({ length: 400 }, (_, i) => `- Rule ${i}: never ${filler(i).slice(0, 30)}`).join('\n')
-  return world({
-    records: all,
-    source: Object.fromEntries(all[SHOP].map((m) => [m.id, { title: 'A long one', lines }])),
-    rules: { [SHOP]: [{ name: 'long.md', content: rule }] },
-  })
-}
+import { memoryOf, NOW, SHOP } from './data'
+import { app, read, shown } from './fake'
+import { cyrillic, long, many, sentence, thing, word } from './worlds'
 
 let host: TestHost
 afterEach(() => {
@@ -134,7 +67,7 @@ describe('thousands of memories', () => {
     expect(shown(host, 'knows')).toBe(true)
   })
 
-  it('the first letter reads the letters of all of them a part at a time, and nothing is said to be found before', async () => {
+  it('the first letter reads the letters of all of them a part at a time, and what is found is said as it comes', async () => {
     await page('find', false, many(3000, 110, cyrillic))
     /** What the page says at the start of each turn. */
     const said: string[] = []
@@ -147,7 +80,8 @@ describe('thousands of memories', () => {
     await host.type('search', 'number 1234')
     await host.tick(2000)
     expect(said.length).toBeGreaterThan(5)
-    expect(new Set([...said, '1 FOUND'])).toEqual(new Set(['3,046 MEMORIES', '1 FOUND']))
+    expect([...new Set(said)].slice(0, 2)).toEqual(['3,046 MEMORIES', 'LOOKING…'])
+    expect(new Set(said.slice(1)).has('NOTHING')).toBe(false)
     expect(read(host, 'label')).toEqual(['1 FOUND'])
     // They are read once: another letter finds at once, and so does what somebody told it meanwhile.
     await host.type('search', 'number 123')

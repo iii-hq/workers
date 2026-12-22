@@ -2,7 +2,7 @@
 
 import type { Memory } from './api'
 import type { Place } from './places'
-import { DAY, daysAway } from './time'
+import { DAY, midnight } from './time'
 import { day, ends, type Moment } from './words'
 
 /** What to show: `all`, a bank, or one of the kinds worth a look. */
@@ -17,20 +17,69 @@ export const LOOKS: readonly { id: Look; text: string }[] = [
 /** Days without a word of it: long ago. */
 const LONG = 14
 
-/** `learnt` is when it was, 0 when that was before the days read. */
-export function fits(m: Memory, show: string, at: Moment, learnt: number): boolean {
-  if (show === 'all') return true
-  if (show === 'new') return learnt > 0 && daysAway(at.clock, learnt, at.now) > -7
-  if (show === 'note') return m.note
-  if (show === 'once') return m.said === 1 && !m.note && at.now - m.last > LONG * DAY
-  if (show === 'ending') return m.until !== null && m.until > at.now
-  return m.bank === show
+/** What `show` takes. `learnt` is when it was, 0 when that was before the days read. */
+export function fitting(show: string, at: Moment): (m: Memory, learnt: number) => boolean {
+  if (show === 'all') return () => true
+  if (show === 'new') {
+    const week = midnight(at.clock, at.now, -6)
+    return (_, learnt) => learnt >= week
+  }
+  if (show === 'note') return (m) => m.note
+  if (show === 'once') return (m) => m.said === 1 && !m.note && at.now - m.last > LONG * DAY
+  if (show === 'ending') return (m) => m.until !== null && m.until > at.now
+  return (m) => m.bank === show
+}
+
+/** How many `fitting` takes of each kind, of all of them in one go. */
+export function tallied(all: readonly Memory[], at: Moment, learntOn: ReadonlyMap<string, number>) {
+  const [week, long] = [midnight(at.clock, at.now, -6), at.now - LONG * DAY]
+  const n: Record<Exclude<Look, 'gone'>, number> = { new: 0, note: 0, once: 0, ending: 0 }
+  for (const m of all) {
+    if (m.note) n.note++
+    else if (m.said === 1 && m.last < long) n.once++
+    if (m.until !== null && m.until > at.now) n.ending++
+    if ((learntOn.get(m.key) ?? 0) >= week) n.new++
+  }
+  return n
+}
+
+/** How many times said the bar tells apart: that many and more are one part. */
+export const OFTEN = 6
+
+export interface Sums {
+  /** How many of each bank. */
+  per: ReadonlyMap<string, number>
+  /** How many said once, twice, up to `OFTEN` and more. */
+  said: readonly number[]
+  ending: number
+  /** Learnt today, and last said, or gone, today. */
+  learnt: number
+  last: number
+}
+
+/** What the table says over its columns, of all of them in one go. */
+export function summed(all: readonly Memory[], at: Moment, learntOn: ReadonlyMap<string, number>): Sums {
+  const today = midnight(at.clock, at.now)
+  const per = new Map<string, number>()
+  const said = Array.from({ length: OFTEN }, () => 0)
+  let [ending, learnt, last] = [0, 0, 0]
+  for (const m of all) {
+    per.set(m.bank, (per.get(m.bank) ?? 0) + 1)
+    said[Math.min(m.said, OFTEN) - 1]++
+    if (m.until !== null && m.until > at.now) ending++
+    if ((learntOn.get(m.key) ?? 0) >= today) learnt++
+    if ((m.gone ?? m.last) >= today) last++
+  }
+  return { per, said, ending, learnt, last }
 }
 
 export interface Sort {
   id: string
   dir: 'asc' | 'desc'
 }
+
+/** The order they are given in: the last said first. */
+export const given = ({ id, dir }: Sort): boolean => id === 'last' && dir === 'desc'
 
 /** The order after a tap on a column's title: again turns it. */
 export const turned = (now: Sort, id: string): Sort =>
@@ -40,7 +89,10 @@ export const turned = (now: Sort, id: string): Sort =>
 
 const FOREVER = Number.MAX_SAFE_INTEGER
 
-export function sorted(memories: readonly Memory[], places: readonly Place[], { id, dir }: Sort): Memory[] {
+/** Of ones in the order `given`; the ones that are the same there stay in it. */
+export function sorted(memories: readonly Memory[], places: readonly Place[], sort: Sort): readonly Memory[] {
+  if (given(sort)) return memories
+  const { id, dir } = sort
   const rank = new Map(places.map((p, i) => [p.bank, i]))
   const by = (m: Memory): number => {
     if (id === 'where') return rank.get(m.bank) ?? places.length
@@ -52,7 +104,7 @@ export function sorted(memories: readonly Memory[], places: readonly Place[], { 
   const turn = dir === 'desc' ? -1 : 1
   return memories
     .map((m) => ({ m, at: by(m) * turn }))
-    .sort((a, b) => a.at - b.at || b.m.last - a.m.last || (a.m.key < b.m.key ? -1 : 1))
+    .sort((a, b) => a.at - b.at)
     .map(({ m }) => m)
 }
 

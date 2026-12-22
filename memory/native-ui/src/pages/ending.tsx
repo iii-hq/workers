@@ -22,26 +22,34 @@ import {
 import { forAWeek, forget, right } from '../actions'
 import { useKept, useShown } from '../hand'
 import { keyOf, type Memory, WEEK_TAG } from '../model/api'
-import { DAY, HOUR, midnight, parts, WEEKDAY_NAMES } from '../model/time'
+import { descending } from '../model/order'
+import { DAY, HOUR, MINUTE, midnight, parts, WEEKDAY_NAMES } from '../model/time'
 import { dayTime, left, namesWork, times, WEEK } from '../model/words'
 import { clock, mark, memories, memory, moment, onTime, place, ready, whatIs, whereabouts } from '../store'
 import { Answers, Busy, Notice, openPage, Waiting } from '../ui'
+import { More } from './week'
 
 /** One that ended longer ago than this is only in Find. */
 const PAST = 7 * DAY
 const SOON = 3.5 * DAY
+/** Drawn at first, and with each More. */
+const LANES = 40
 
 /** The end of its days: a ticket that is closed (0) ends it before, and nobody says when. */
 const last = (m: Memory): number => m.until || m.last + WEEK
 
 /** What ends, the soonest first, and at the end what ended already. */
-export const ending = (all: readonly Memory[], now: number): Memory[] =>
-  all
-    .filter((m) => m.until !== null && last(m) > now - PAST)
-    .sort((a, b) => {
-      const [x, y] = [a.until ?? 0, b.until ?? 0]
-      return Number(x <= now) - Number(y <= now) || x - y
-    })
+export function ending(all: readonly Memory[], now: number): Memory[] {
+  const [soon, over]: [Memory[], Memory[]] = [[], []]
+  for (const m of all) {
+    if (m.until === null || last(m) <= now - PAST) continue
+    if (m.until > now) soon.push(m)
+    else over.push(m)
+  }
+  // Of what ended, the closed tickets first.
+  const soonest = (some: readonly Memory[]) => descending(some, (m) => -(m.until || now - PAST))
+  return [...soonest(soon), ...soonest(over)]
+}
 
 /** The days it was told, and the ones it will be; `first`: it goes before the others, soon. */
 export function lane(m: Memory, now: number, first = false): TimelineTrack {
@@ -59,7 +67,7 @@ export function lane(m: Memory, now: number, first = false): TimelineTrack {
     marks: over
       ? [{ at: from, for: until ? WEEK : HOUR }]
       : [
-          { at: from, for: now - from },
+          { at: from, for: Math.max(MINUTE, now - from) },
           // Drawn hollow for as long as it is to come: it begins a little after now.
           { at: now + HOUR, for: Math.max(HOUR, until - now - HOUR) },
         ],
@@ -78,7 +86,14 @@ export function EndingPage(props: { params: JsonObject }) {
     if (!key() || (!begun && !whatIs(key()))) setKey(all()[0]?.key ?? '')
     begun = true
   })
-  const lit = () => all().find((m) => m.key === whereabouts(key()))?.key
+  const [most, setMost] = createSignal(LANES)
+  const lanes = createMemo(() => all().slice(0, most()))
+  const at = createMemo(() => {
+    const now = whereabouts(key())
+    return all().findIndex((m) => m.key === now)
+  })
+  /** The one to look at after this one; of one that is not there any more nobody knows the place: the soonest. */
+  const next = () => (all()[at() + 1] ?? all()[at() - 1])?.key ?? ''
   const now = () => moment().now
   const head = () => {
     const soon = all().filter((m) => (m.until ?? 0) > now() && (m.until ?? 0) - now() < SOON)
@@ -87,10 +102,10 @@ export function EndingPage(props: { params: JsonObject }) {
     return `${soon.length} ${soon.length === 1 ? 'goes' : 'go'} by ${WEEKDAY_NAMES[last.weekday]}`
   }
   const start = () => {
-    const first = Math.min(now(), ...all().map((m) => (m.until ? m.until - WEEK : now())))
+    const first = Math.min(now(), ...lanes().map((m) => (m.until ? m.until - WEEK : now())))
     return midnight(clock(), Math.max(first, now() - 2 * WEEK))
   }
-  const end = () => midnight(clock(), Math.max(now(), ...all().map((m) => m.until ?? 0)), 1)
+  const end = () => midnight(clock(), Math.max(now(), ...lanes().map((m) => m.until ?? 0)), 1)
   return (
     <Page
       testTag="ending-page"
@@ -99,7 +114,7 @@ export function EndingPage(props: { params: JsonObject }) {
       top={<Notice />}
       bottom={
         <Show when={ready() && key()}>
-          <Fate id={key()} next={after(all(), key())} go={setKey} />
+          <Fate id={key()} next={next()} go={setKey} />
         </Show>
       }
     >
@@ -130,23 +145,17 @@ export function EndingPage(props: { params: JsonObject }) {
                 zone={clock().timezone}
                 from={start()}
                 to={end()}
-                tracks={all().map((m, i) => lane(m, now(), i === 0 && (m.until ?? 0) - now() < SOON))}
-                selected={lit()}
+                tracks={lanes().map((m, i) => lane(m, now(), i === 0 && (m.until ?? 0) - now() < SOON))}
+                selected={lanes()[at()]?.key}
                 onSelect={setKey}
               />
             </Column>
+            <More left={all().length - lanes().length} more={() => setMost((n) => n + LANES)} />
           </Scroll>
         </Show>
       </Show>
     </Page>
   )
-}
-
-/** The one to look at after this one. */
-const after = (all: readonly Memory[], key: string): string => {
-  const i = all.findIndex((m) => m.key === whereabouts(key))
-  // Of one that is not there any more nobody knows the place: the soonest.
-  return (all[i + 1] ?? all[i - 1])?.key ?? ''
 }
 
 /** The one picked: until when it is told, and the ways out of it. */

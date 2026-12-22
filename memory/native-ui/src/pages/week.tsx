@@ -45,7 +45,20 @@ import {
   useJournal,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { Body, Busy, drawn, Notice, Open, type Opened, openPage, ROWS, screen, useOpened, Waiting } from '../ui'
+import {
+  Body,
+  Busy,
+  drawn,
+  Notice,
+  Open,
+  type Opened,
+  openPage,
+  ROWS,
+  screen,
+  useOpened,
+  useRising,
+  Waiting,
+} from '../ui'
 import { actions } from './book'
 
 /** What came in the place of another within this long is that one's new words, not something learnt (the worker's rule). */
@@ -179,6 +192,7 @@ export function Days() {
     setMost(ROWS)
   })
   const some = createMemo(() => drawn(lines(), most()))
+  const rows = useRising(some, () => chosen()?.start)
   const named = () => (chosen() ? day(moment(), chosen()?.start ?? 0) : '')
   const head = () => (['today', 'yesterday'].includes(named()) ? `learnt ${named()}` : `learnt on ${named()}`)
   const tail = () => {
@@ -221,7 +235,7 @@ export function Days() {
       <Divider />
       <For
         each={lines()
-          .slice(0, some())
+          .slice(0, rows())
           .map((l) => l.row)}
       >
         {(row) => <DayRow row={row} lines={lines()} opened={opened} right={rights()} />}

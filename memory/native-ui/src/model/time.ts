@@ -109,7 +109,7 @@ export function clockTime(clock: Clock, at: number): string {
 }
 
 /** `18 Dec`, with the year when it is not the one of `now`. */
-export function dateText(clock: Clock, at: number, now: number = clock.now): string {
+export function dateText(clock: Clock, at: number, now: number): string {
   const p = parts(clock, at)
   const year = p.year === parts(clock, now).year ? '' : ` ${p.year}`
   return `${p.day} ${MONTHS[p.month - 1]}${year}`

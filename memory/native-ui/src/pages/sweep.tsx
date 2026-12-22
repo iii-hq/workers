@@ -20,6 +20,7 @@ import {
   type JsonValue,
   ListRow,
   Markdown,
+  onCleanup,
   Row,
   Scroll,
   Show,
@@ -31,25 +32,24 @@ import { bringBack, forget, right } from '../actions'
 import { useHand, useKept, useShown } from '../hand'
 import { useLooked } from '../looking'
 import { keyOf, type Memory } from '../model/api'
-import { finder } from '../model/find'
-import { fits, LOOKS, rowOf, type Sort, type SweepRow, sorted, turned } from '../model/sweep'
+import { fitting, LOOKS, OFTEN, rowOf, type Sort, type SweepRow, sorted, summed, tallied, turned } from '../model/sweep'
 import { clockTime, count, midnight } from '../model/time'
-import { dayTime, ends, heard, subject } from '../model/words'
+import { dayTime, ends, heard, type Moment, subject } from '../model/words'
+import { everyStep } from '../slices'
 import {
-  clock,
   countOf,
+  learning,
   learntOn,
   mark,
   memories,
   memory,
   moment,
-  perBank,
   place,
   places,
   ready,
+  recent,
   rulesOf,
   stillGone,
-  those,
   unread,
   useGone,
   useJournal,
@@ -83,7 +83,7 @@ const look = (to: string): void => {
 
 /** Shows one memory here, wherever it is asked from. */
 export function reveal(m: Memory): void {
-  if (!fits(m, untrack(show), moment(), learntOn(m))) look('all')
+  if (!fitting(untrack(show), moment())(m, learntOn(m))) look('all')
   setQuery('')
   setTimes(null)
   pick(m.key)
@@ -91,8 +91,6 @@ export function reveal(m: Memory): void {
 
 /** Rows the table gets at once. */
 const ROWS = 100
-/** Six and more are one bar. */
-const OFTEN = 6
 const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
 const PANE = 372
 /** Of the columns, by their id. */
@@ -114,15 +112,15 @@ export function useSweep() {
     query,
     createMemo(() => {
       const look = show()
-      return look === 'gone'
-        ? stillGone(gone.all() ?? [])
-        : those(memories(), (m, at, learnt) => fits(m, look, at, learnt))
+      if (look === 'gone') return stillGone(gone.all() ?? [])
+      if (look === 'all') return recent()
+      const [is, learnt] = [fitting(look, moment()), look === 'new' ? learning() : null]
+      return recent().filter((m) => is(m, learnt?.get(m.key) ?? 0))
     }),
   )
   /** The words that the rows were looked for with. */
   const q = createMemo(() => looked().q)
-  const finds = createMemo(() => finder(q()))
-  const base = createMemo(() => looked().among.filter(finds()))
+  const base = createMemo(() => looked().found)
   const rows = createMemo(() => {
     const n = times()
     return sorted(n === null ? base() : base().filter((m) => Math.min(m.said, OFTEN) === n), places(), sort())
@@ -177,10 +175,11 @@ export function useSweep() {
   const none = () => {
     if (show() === 'gone' && gone.error()) return `Couldn’t read them: ${gone.error()}`
     if (show() === 'gone' && !gone.all()) return 'Reading…'
+    if (!looked().done) return 'Looking…'
     return q() ? `Nothing about “${q()}”.` : 'Nothing it knows fits that.'
   }
   const beyond = () => (show() === 'gone' ? gone.beyond() : unread())
-  return { base, rows, at, one, shown, steady, opened, step, none, beyond }
+  return { q, base, rows, done: () => looked().done, at, one, shown, steady, opened, step, none, beyond }
 }
 export type Sweeping = ReturnType<typeof useSweep>
 
@@ -234,23 +233,32 @@ export function Sweep(props: { sweep: Sweeping }) {
 }
 
 /** How many a row of the side has; null: it is read when it is opened. */
-const side = () => [
-  { id: 'all', text: 'Everything', n: (memories().length + unread()) as number | null, hue: 'none' as const, group: 0 },
-  ...places().map((p) => ({
-    id: p.bank,
-    text: p.name,
-    n: countOf(p.bank),
-    hue: p.hue,
-    group: 0,
-  })),
-  ...LOOKS.map((l) => ({
-    id: l.id as string,
-    text: l.text,
-    n: l.id === 'gone' ? null : those(memories(), (m, at, learnt) => fits(m, l.id, at, learnt)).length,
-    hue: 'none' as const,
-    group: 1,
-  })),
-]
+const side = () => {
+  const n = tallied(memories(), moment(), learning())
+  return [
+    {
+      id: 'all',
+      text: 'Everything',
+      n: (memories().length + unread()) as number | null,
+      hue: 'none' as const,
+      group: 0,
+    },
+    ...places().map((p) => ({
+      id: p.bank,
+      text: p.name,
+      n: countOf(p.bank),
+      hue: p.hue,
+      group: 0,
+    })),
+    ...LOOKS.map((l) => ({
+      id: l.id as string,
+      text: l.text,
+      n: l.id === 'gone' ? null : n[l.id],
+      hue: 'none' as const,
+      group: 1,
+    })),
+  ]
+}
 
 function Side() {
   const { count: asked } = useQuestions()
@@ -301,44 +309,77 @@ function Side() {
   )
 }
 
+/** Rows added in one go, on the way to one that is far down. */
+const MORE = 300
+/**
+ * The rows of memories, each made once while its words stay what they are: a
+ * day passes, and one that ends says so in other words.
+ */
+function rowsOf(): (some: readonly Memory[], at: Moment) => SweepRow[] {
+  let [day, made] = [0, new WeakMap<Memory, SweepRow>()]
+  return (some, at) => {
+    const today = midnight(at.clock, at.now)
+    if (today !== day) [day, made] = [today, new WeakMap()]
+    const time = (ms: number) => clockTime(at.clock, ms)
+    return some.map((m) => {
+      const had = m.until === null || m.gone !== null ? made.get(m) : undefined
+      if (had) return had
+      const row = rowOf(m, at, time)
+      made.set(m, row)
+      return row
+    })
+  }
+}
+
 function Table(props: { sweep: Sweeping }) {
   const { sweep } = props
   const source = createList<SweepRow>({ key: 'key' })
-  /** How many rows it holds: more come as they are reached, and the one picked is always among them. */
+  /** How many rows are asked for: more as they are reached, and the one picked is among them. */
   const [most, setMost] = createSignal(ROWS)
   createEffect(() => {
     for (const what of [show, query, sort, times]) what()
     setMost(ROWS)
   })
-  const held = createMemo(() => Math.max(most(), Math.ceil((sweep.at() + 30) / ROWS) * ROWS))
+  const wanted = createMemo(() => Math.max(most(), Math.ceil((sweep.at() + 30) / ROWS) * ROWS))
+  const made = rowsOf()
+  /** The rows it has, and which: others begin at the top, and come a part at a time. */
+  const [held, setHeld] = createSignal(0)
+  let which = ''
   createEffect(() => {
-    const at = moment()
-    const rows = sweep.rows().slice(0, held())
-    source.set(rows.map((m) => rowOf(m, at, (ms) => clockTime(at.clock, ms))))
+    const [rows, at, asked] = [sweep.rows(), moment(), JSON.stringify([show(), sweep.q(), sort(), times()])]
+    const all = Math.min(rows.length, wanted())
+    let some = Math.min(all, which === asked ? Math.max(untrack(held), ROWS) : ROWS)
+    which = asked
+    source.set(made(rows.slice(0, some), at))
+    setHeld(some)
+    if (some === all) return
+    const more = (): boolean => {
+      source.splice(some, 0, ...made(rows.slice(some, some + MORE), at))
+      some = Math.min(all, some + MORE)
+      setHeld(some)
+      return some < all
+    }
+    onCleanup(everyStep(more, true))
   })
   const gone = () => show() === 'gone'
-  const today = (at: (m: Memory) => number) => {
-    const start = midnight(clock(), moment().now)
-    return sweep.base().filter((m) => at(m) >= start).length
-  }
   const columns = createMemo((): GridColumn<SweepRow>[] => {
-    const base = sweep.base()
-    const per = perBank(base)
+    const { per, said, ending, learnt, last } = summed(sweep.base(), moment(), learning())
     const here = places().map((p) => ({ p, n: per.get(p.bank) ?? 0 }))
-    const at = moment()
-    const ending = base.filter((m) => fits(m, 'ending', at, 0)).length
     const less = cramped()
+    const n = sweep.rows().length
     const all: GridColumn<SweepRow>[] = [
       {
         id: 'text',
-        title: gone()
-          ? `${count(sweep.rows().length, 'one', 'ones')} not told`
-          : count(sweep.rows().length, 'memory', 'memories'),
+        title: !sweep.done()
+          ? 'Looking…'
+          : gone()
+            ? `${count(n, 'one', 'ones')} not told`
+            : count(n, 'memory', 'memories'),
         width: less ?? WIDTHS.text,
         sortable: false,
         summary: {
           kind: 'text',
-          text: gone() ? 'Kept, in case you want one back' : `${today(learntOn)} new today`,
+          text: gone() ? 'Kept, in case you want one back' : `${learnt} new today`,
         },
       },
       {
@@ -364,8 +405,8 @@ function Table(props: { sweep: Sweeping }) {
           : {
               summary: {
                 kind: 'bars' as const,
-                parts: Array.from({ length: OFTEN }, (_, i) => ({
-                  value: base.filter((m) => Math.min(m.said, OFTEN) === i + 1).length,
+                parts: said.map((value, i) => ({
+                  value,
                   label: `${i + 1}${i + 1 === OFTEN ? ' or more' : ''}`,
                   filter: i + 1,
                 })),
@@ -378,7 +419,7 @@ function Table(props: { sweep: Sweeping }) {
         title: gone() ? 'Gone' : 'Last',
         width: WIDTHS.last,
         tone: quiet,
-        summary: { kind: 'text', text: `${today((m) => m.gone ?? m.last)} today` },
+        summary: { kind: 'text', text: `${last} today` },
       },
       {
         id: 'told',
@@ -406,7 +447,7 @@ function Table(props: { sweep: Sweeping }) {
       source={source}
       columns={columns()}
       sort={{ ...sort() }}
-      selected={sweep.rows()[sweep.at()]?.key}
+      selected={sweep.at() < held() ? sweep.rows()[sweep.at()]?.key : undefined}
       onSort={(id: string) => setSort((now) => turned(now, id))}
       onFilter={onFilter}
       onEndReached={() => setMost((n) => (n < sweep.rows().length ? n + ROWS : n))}
