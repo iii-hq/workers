@@ -7,7 +7,8 @@
 
 import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
-import { ENUMS, IN, LIMITS, METHOD, type MicEnd } from './generated/catalog'
+import { ENUMS, IN, METHOD, type MicEnd } from './generated/catalog'
+import * as LIMITS from './generated/limits'
 import { checkSince } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'

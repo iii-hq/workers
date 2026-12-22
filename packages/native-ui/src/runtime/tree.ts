@@ -18,7 +18,6 @@ import {
   COMMON_PROPS,
   ENUMS,
   type EnumName,
-  LIMITS,
   OP,
   type PropSpec,
   SINCE,
@@ -26,6 +25,7 @@ import {
   type TypeSpec,
 } from '../generated/catalog'
 import { EVENT_PROPS } from '../generated/events'
+import * as LIMITS from '../generated/limits'
 import type { NodeRef } from '../types'
 import { dropLastEntry, ids, lastEntry, onFlush, push, schedule } from './wire'
 

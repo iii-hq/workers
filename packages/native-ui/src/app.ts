@@ -15,7 +15,8 @@ import {
   createSignal,
   type JSX,
 } from 'solid-js'
-import { CATALOG_VERSION, FEATURES, IN, LIMITS, OP, ROOT_PAGE } from './generated/catalog'
+import { CATALOG_VERSION, FEATURES, IN, OP, ROOT_PAGE } from './generated/catalog'
+import * as LIMITS from './generated/limits'
 import { appCatalog, clearPage, ElementNode, hasPageRoot, nodeById, setPageRoot, warnOnce } from './runtime/tree'
 import { widgetSupport } from './runtime/widget-support'
 import { isVmStop, onEntry, push, reportError, run } from './runtime/wire'
