@@ -418,7 +418,6 @@ export function useHeld(host: Host, status: Status | null): Status | null {
   const held = heldCall(status?.agent)
   const key = held ? `${held.session_id}/${held.function_call_id}/${held.pending_at}` : null
   const [read, setRead] = useState<{ key: string; call: HeldCall } | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` is the hold; the status is a new object on every event
   useEffect(() => {
     if (!held || !key) return
     let on = true
