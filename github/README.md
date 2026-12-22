@@ -249,9 +249,10 @@ the worker's environment.
 
 To name another host in a call (`ghe.example.com/owner/name`), list it in
 `allowed_hosts` of the worker's entry (`github`) in the configuration worker:
-`configuration::set` writes it, and replaces the whole entry, so read it with
-`configuration::get` first. The ADE's form keeps the list and does not show
-it. Only that host is taken: no pattern, no subdomain, no other port
+`configuration::set` writes it, and replaces the whole entry, so read it first
+with `configuration::get` and `raw: true` (without that, a `${GH_TOKEN}` in it
+comes back as the token itself). The ADE's form keeps the list and does not
+show it. Only that host is taken: no pattern, no subdomain, no other port
 (`github::pr::attention` and `github::pr::reply` need a host without a port:
 `gh api` takes none). gh sends `GH_ENTERPRISE_TOKEN` to every host listed. The
 next call follows a change. Everything else is refused before gh starts, with
