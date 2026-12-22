@@ -224,28 +224,53 @@ test('acp-client has a switch, on by default, for the iii command line note', as
   assert.ok(spec.expectedFields.includes('iii_cli'))
 })
 
-test('acp-client has a switch, on by default, that allows every permission request', async () => {
+test('acp-client has a select for permission requests that stores true, "edits" or false', async () => {
   const manifest = await loadManifest()
   const spec = manifest.workerConfigurationSpecs.get('acp-client')
   const paths = spec.sections[1].fields.map((f) => f.path.join('.'))
   assert.equal(paths.indexOf('auto_allow'), paths.indexOf('iii_cli') + 1)
   const autoAllow = spec.sections[1].fields.find((f) => f.path.join('.') === 'auto_allow')
-  assert.equal(autoAllow.kind, 'switch')
-  assert.equal(autoAllow.label, 'Allow every permission request')
-  assert.equal(
-    autoAllow.description,
-    'Agents run commands and change files on this computer without asking you.',
+  assert.equal(autoAllow.kind, 'select')
+  assert.equal(autoAllow.label, 'Permission requests')
+  assert.deepEqual(
+    autoAllow.options.map((o) => [o.value, o.label]),
+    [
+      ['true', 'Allow every request'],
+      ['"edits"', "Allow file changes in the chat's folder, ask for the rest"],
+      ['false', 'Ask for every request'],
+    ],
   )
-  assert.equal(autoAllow.defaultValue, true)
+  assert.equal(autoAllow.json, true)
+  assert.equal(autoAllow.defaultValue, 'true')
+  // acp-client reads a value it does not know as "ask": the form offers that one in its place.
+  assert.equal(autoAllow.rawFallback, 'false')
   assert.ok(spec.expectedFields.includes('auto_allow'))
 
-  // The worker's default entry has no key, so the switch shows its default.
+  const values = await loadConfigurationValues()
+  assert.equal(values.jsonChoice(undefined, 'true'), 'true')
+  assert.equal(values.jsonChoice(true, 'true'), 'true')
+  assert.equal(values.jsonChoice(false, 'true'), 'false')
+  assert.equal(values.jsonChoice('edits', 'true'), '"edits"')
+  // A hand-written value is no choice: the form shows it as it is.
+  assert.equal(values.jsonChoice('all', 'true'), '"all"')
+  assert.equal(values.jsonChoice('true', 'true'), '"true"')
+  assert.deepEqual(['true', '"edits"', 'false', 'x'].map(values.jsonChoiceValue), [true, 'edits', false, 'x'])
+  // An environment value's default names its choice, as JSON text or as a bare word.
+  const texts = ['true', '"edits"', 'false']
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:false}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:edits}', texts, 'false'), '"edits"')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:"edits"}', texts, 'false'), '"edits"')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:true}', texts, 'false'), 'true')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('${AUTO_ALLOW:all}', texts, 'false'), 'false')
+  assert.equal(values.jsonSelectLiteralForRawValue('all', texts, 'false'), 'false')
+
+  // The worker's default entry has no key, so the select shows its default.
   const normalization = await loadConfigurationNormalization()
   const shown = normalization.normalizeWorkerConfiguration('acp-client', { agents: {} })
   assert.equal('auto_allow' in shown, false)
-  const values = await loadConfigurationValues()
-  const saved = values.setAtPath(shown, autoAllow.path, false)
-  assert.deepEqual(saved, { agents: {}, auto_allow: false })
+  const saved = values.setAtPath(shown, autoAllow.path, values.jsonChoiceValue('"edits"'))
+  assert.deepEqual(saved, { agents: {}, auto_allow: 'edits' })
 })
 
 test('acp-client has a switch, on by default, for ACP version 2 with Codex', async () => {

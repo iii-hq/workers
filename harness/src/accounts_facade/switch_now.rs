@@ -62,7 +62,7 @@ pub(super) async fn switch_now(
         ));
     }
     if let Served::Owner(owned) = served(deps, &request.harness, what).await? {
-        // Its agents start on the account at each turn: nothing waits.
+        // Its agents start on the account at each turn: nothing waits (D471).
         return Err(not_supported(&owned.info.name, what));
     }
     let stored = deps
@@ -90,10 +90,13 @@ pub(super) async fn switch_now(
         .to_string();
     // iii's own turns take the account as each starts: nothing to move.
     if harness == III {
-        let account = match crate::accounts::resolve_foreign(deps, conversation).await {
-            Resolved::Account(account) => Some(account.id),
-            _ => None,
-        };
+        let account =
+            match crate::accounts::resolve_foreign(deps, conversation, crate::accounts::PROVIDER)
+                .await
+            {
+                Resolved::Account(account) => Some(account.id),
+                _ => None,
+            };
         return Ok(SwitchNowResponse {
             state: SwitchNowState::Unchanged,
             account,
@@ -108,18 +111,20 @@ pub(super) async fn switch_now(
             ),
         ));
     }
-    let account = match crate::accounts::resolve_foreign(deps, conversation).await {
-        Resolved::Account(account) => account,
-        Resolved::Unknown(account) => return Err(unknown_account(&account.id)),
-        Resolved::None => {
-            return Err(owner_error(tmux::LIST_ID, CallError::Absent));
-        }
-        Resolved::Unavailable(detail) => {
-            return Err(owner_unavailable(format!(
-                "The conversation's account could not be decided now ({detail}): try again."
-            )));
-        }
-    };
+    let account =
+        match crate::accounts::resolve_foreign(deps, conversation, crate::accounts::PROVIDER).await
+        {
+            Resolved::Account(account) => account,
+            Resolved::Unknown(account) => return Err(unknown_account(&account.id)),
+            Resolved::None => {
+                return Err(owner_error(tmux::LIST_ID, CallError::Absent));
+            }
+            Resolved::Unavailable(detail) => {
+                return Err(owner_unavailable(format!(
+                    "The conversation's account could not be decided now ({detail}): try again."
+                )));
+            }
+        };
     let function_id = switch_now_fn(&harness);
     let payload = json!({ "session_id": conversation, "account": account.public() });
     match calls::call(&deps.iii, &function_id, payload, super::SWITCH_MS).await {

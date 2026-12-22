@@ -1375,3 +1375,145 @@ fn codex_is_where_it_is_said_to_be_or_on_the_path() {
     assert_eq!(found(Some(&other)), Some(other));
     assert_eq!(program_in(None, [folder("one")]), None);
 }
+
+// ── where Codex runs on an account (harness-hub W8) ──
+
+async fn home_of(demo: &Demo, account: Option<&str>) -> Result<home::HomeResponse, Refusal> {
+    let request = home::HomeRequest {
+        account: account.map(str::to_string),
+    };
+    home::home(demo.accounts(), request).await
+}
+
+#[tokio::test]
+async fn an_account_runs_in_its_own_folder_and_none_runs_in_another() {
+    let demo = demo();
+    demo.add("Studio").await;
+    let studio = home_of(&demo, Some("studio")).await.unwrap();
+    assert_eq!(studio.account, "studio");
+    assert!(!studio.builtin);
+    let folder = demo.home("studio").display().to_string();
+    assert_eq!(studio.codex_home.as_deref(), Some(folder.as_str()));
+    // The default account is a pointer (D125): what names none runs there.
+    assert_eq!(home_of(&demo, None).await.unwrap().account, DEFAULT);
+    demo.sign_in("studio", "ana@studio.example", "acc-1");
+    demo.default_is("studio").await;
+    assert_eq!(home_of(&demo, None).await.unwrap(), studio);
+    assert_eq!(home_of(&demo, Some("global")).await.unwrap(), studio);
+    // The built-in one, told where it is (`CODEX_HOME` set for this worker).
+    let builtin = home_of(&demo, Some(DEFAULT)).await.unwrap();
+    let own = demo.home(DEFAULT).display().to_string();
+    assert_eq!((builtin.builtin, builtin.codex_home), (true, Some(own)));
+
+    // Never another account's folder, nor the built-in one's.
+    assert_eq!(
+        home_of(&demo, Some("client")).await.unwrap_err().code,
+        "unknown_account"
+    );
+    std::fs::remove_dir_all(demo.home("studio")).unwrap();
+    let gone = home_of(&demo, Some("studio")).await.unwrap_err();
+    assert_eq!(gone.code, "failed");
+    assert!(gone.message.contains("no folder"), "{}", gone.message);
+}
+
+#[tokio::test]
+async fn the_built_in_account_nothing_points_elsewhere_leaves_codex_home_out() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("codex")).unwrap();
+    let (session, ..) = setup();
+    let codex = Codex::on_computer(
+        Some(root.path().join("codex")),
+        false,
+        Some(root.path().join("accounts")),
+        None,
+        session,
+    );
+    let accounts = Accounts::new(codex);
+    let builtin = home::home(&accounts, home::HomeRequest::default())
+        .await
+        .unwrap();
+    assert_eq!((builtin.account.as_str(), builtin.builtin), (DEFAULT, true));
+    assert_eq!(builtin.codex_home, None);
+}
+
+#[tokio::test]
+async fn an_added_account_gets_the_persons_settings_once_and_never_a_sign_in() {
+    let demo = demo();
+    let own = demo.home(DEFAULT);
+    std::fs::write(own.join("config.toml"), "model = \"gpt-demo\"\n").unwrap();
+    std::fs::write(own.join("AGENTS.md"), "# Demo instructions\n").unwrap();
+    std::fs::create_dir_all(own.join("prompts")).unwrap();
+    std::fs::create_dir_all(own.join("sessions/2026/12/22")).unwrap();
+    std::fs::write(own.join("history.jsonl"), "{}\n").unwrap();
+    demo.sign_in(DEFAULT, "ana@studio.example", "acc-1");
+    demo.add("Studio").await;
+    let studio = demo.home("studio");
+    std::fs::write(studio.join("AGENTS.md"), "# Studio's own\n").unwrap();
+
+    home_of(&demo, Some("studio")).await.unwrap();
+    for name in ["config.toml", "prompts"] {
+        let to = std::fs::read_link(studio.join(name)).unwrap();
+        assert_eq!(to, own.join(name), "{name}");
+    }
+    // What the account has stays its own; what isn't the person's settings
+    // never comes.
+    assert_eq!(
+        std::fs::read_to_string(studio.join("AGENTS.md")).unwrap(),
+        "# Studio's own\n"
+    );
+    for never in ["auth.json", "sessions", "history.jsonl", "skills", "rules"] {
+        assert!(
+            std::fs::symlink_metadata(studio.join(never)).is_err(),
+            "{never}"
+        );
+    }
+    // Once: what the person takes out stays out.
+    std::fs::remove_file(studio.join("prompts")).unwrap();
+    home_of(&demo, Some("studio")).await.unwrap();
+    assert!(std::fs::symlink_metadata(studio.join("prompts")).is_err());
+
+    // Removed with its files: the links go, never what they point at.
+    assert!(demo.remove("studio").await.unwrap());
+    assert!(!studio.exists());
+    assert_eq!(
+        std::fs::read_to_string(own.join("config.toml")).unwrap(),
+        "model = \"gpt-demo\"\n"
+    );
+    assert!(own.join("prompts").is_dir() && own.join("auth.json").is_file());
+
+    // Added again under the same id: a new account, which gets them again
+    // (CodeRabbit on #2495).
+    demo.add("Studio").await;
+    assert!(studio.is_dir(), "the id is taken again");
+    home_of(&demo, Some("studio")).await.unwrap();
+    let to = std::fs::read_link(studio.join("prompts")).unwrap();
+    assert_eq!(to, own.join("prompts"));
+}
+
+#[tokio::test]
+async fn a_config_that_keeps_sign_ins_in_the_keyring_is_not_shared() {
+    let demo = demo();
+    let own = demo.home(DEFAULT);
+    let keyring = "cli_auth_credentials_store = \"keyring\"\n";
+    std::fs::write(own.join("config.toml"), keyring).unwrap();
+    std::fs::write(own.join("AGENTS.md"), "# Demo instructions\n").unwrap();
+    demo.add("Studio").await;
+    home_of(&demo, Some("studio")).await.unwrap();
+    let studio = demo.home("studio");
+    assert!(std::fs::symlink_metadata(studio.join("config.toml")).is_err());
+    assert!(std::fs::read_link(studio.join("AGENTS.md")).is_ok());
+
+    // Linked while it kept them in files, taken back once it doesn't.
+    demo.add("Client").await;
+    std::fs::write(own.join("config.toml"), "model = \"gpt-demo\"\n").unwrap();
+    home_of(&demo, Some("client")).await.unwrap();
+    let client = demo.home("client").join("config.toml");
+    assert!(std::fs::read_link(&client).is_ok());
+    std::fs::write(own.join("config.toml"), keyring).unwrap();
+    home_of(&demo, Some("client")).await.unwrap();
+    assert!(std::fs::symlink_metadata(&client).is_err());
+    assert_eq!(
+        std::fs::read_to_string(own.join("config.toml")).unwrap(),
+        keyring
+    );
+}

@@ -145,6 +145,21 @@ pub struct TmuxLogin {
     pub email: Option<String>,
     #[serde(default)]
     pub error: Option<LoginError>,
+    /// With `done`: the account that has the sign-in (tmux from W2 on).
+    #[serde(default)]
+    pub landed_on: Option<String>,
+    /// With `failed`: somebody signed in, and tmux can't tell on which
+    /// account (W2 on).
+    #[serde(default)]
+    pub unreadable: bool,
+}
+
+impl TmuxLogin {
+    /// Signed in, nobody can tell as which account: D321's `done` with no
+    /// `result`, not a failure.
+    pub fn unplaced(&self) -> bool {
+        self.state == "failed" && self.unreadable
+    }
 }
 
 /// `tmux::accounts::list`'s answer (`ClaudeSnapshot`), and the feed's
@@ -613,12 +628,13 @@ pub struct LoginStarted {
 }
 
 /// The payload of `tmux::panes::account` for a window pin (D113): `null`
-/// inherits (tmux's `global`), `"global"` follows the default even inside
-/// a pinned project (`over_project`, which tmux reads from W2 on and an
-/// older tmux ignores), an id pins it.
+/// inherits, its folder's project's account or the default one
+/// (`over_project: false`), `"global"` follows the default even inside a
+/// pinned project, an id pins it. tmux reads `over_project` from W2 on; an
+/// older one ignores it, and `global` follows the default account there.
 pub fn pane_account_payload(pane: &str, account: Option<&str>) -> Value {
     match account {
-        None => json!({ "pane": pane, "account": GLOBAL }),
+        None => json!({ "pane": pane, "account": GLOBAL, "over_project": false }),
         Some(GLOBAL) => json!({ "pane": pane, "account": GLOBAL, "over_project": true }),
         Some(id) => json!({ "pane": pane, "account": id }),
     }
@@ -636,7 +652,8 @@ pub struct WindowPin {
 
 /// The pinned panes of a sessions snapshot (`tmux::sessions::list`, the
 /// feed's `sessions`). tmux doesn't say which account a pinned pane whose
-/// Claude Code ended is pinned to, so that one is left out (P52).
+/// Claude Code ended is pinned to, so that one is left out (P52), and so is
+/// one its project pins (`pinned_by: project`): the project is the pin.
 pub fn window_pins(sessions: &Value) -> Vec<WindowPin> {
     let text = |value: &Value, field: &str| {
         value
@@ -652,7 +669,8 @@ pub fn window_pins(sessions: &Value) -> Vec<WindowPin> {
                 let Some(claude) = pane.get("claude") else {
                     continue;
                 };
-                if claude.get("follow").and_then(Value::as_str) != Some("pinned") {
+                let by_project = claude.get("pinned_by").and_then(Value::as_str) == Some("project");
+                if claude.get("follow").and_then(Value::as_str) != Some("pinned") || by_project {
                     continue;
                 }
                 let (Some(id), Some(account)) = (text(pane, "id"), text(claude, "account")) else {
