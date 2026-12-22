@@ -46,8 +46,8 @@ export function useRegistryProviders({
       const controller = new AbortController()
       current.current = controller
       const { signal } = controller
-      setRegistry({ ...loading, searching: mode !== 'automatic' })
       if (mode === 'automatic') {
+        // Keep the focused button in place while onboarding rechecks the setting.
         const enabled = await automaticRegistrySearch()
         if (signal.aborted) return
         if (!enabled) {
@@ -56,6 +56,7 @@ export function useRegistryProviders({
           return
         }
       }
+      setRegistry({ ...loading, searching: mode !== 'automatic' })
       try {
         const workers =
           (!manual && cache ? cached.current : null) ??

@@ -152,8 +152,17 @@ describe('ModelsStep choices', () => {
       )
     await scan()
     expect(container.textContent).toContain('Registry search is off')
-    automatic.mockResolvedValueOnce(true)
+    const once = button(/Search registry once/)
+    once.focus()
+    let finish!: (enabled: boolean) => void
+    automatic.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        finish = resolve
+      }),
+    )
     await scan()
+    expect(document.activeElement).toBe(once)
+    await act(async () => finish(true))
     expect(fetchProviders).toHaveBeenCalledTimes(1)
     expect(container.textContent).not.toContain('Registry search is off')
   })
