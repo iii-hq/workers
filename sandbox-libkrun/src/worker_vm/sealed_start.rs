@@ -60,6 +60,37 @@ use crate::sealed::control::EXACT_FILES_NEED_VM;
 fn boot_error(e: impl std::fmt::Display) -> SandboxError {
     SandboxError::BootFailed(e.to_string())
 }
+/// `exact_file::admit`, off the executor (it reads every file). Its refusal
+/// names the file.
+#[cfg(any(target_os = "linux", sealed_hvf))]
+async fn admit_exact(
+    files: Vec<(File, iii_filesystem::GrantMode)>,
+    slots: &[crate::sealed::boot_plan::ExactSlot],
+    mounts: &[crate::wire::SealMount],
+) -> Result<
+    (
+        Vec<(File, iii_filesystem::GrantMode)>,
+        crate::sealed::exact_file::Admitted,
+    ),
+    SandboxError,
+> {
+    let paths: Vec<_> = slots
+        .iter()
+        .map(|slot| {
+            let guest = slot.guest_path.clone();
+            let mount = mounts.iter().find(|m| m.guest_path == guest);
+            let host = mount.map_or(&guest, |m| &m.host_path).clone();
+            crate::sealed::exact_file::Paths { host, guest }
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let admitted = crate::sealed::exact_file::admit(&files, &paths)
+            .map_err(SandboxError::SourceRejected)?;
+        Ok((files, admitted))
+    })
+    .await
+    .map_err(boot_error)?
+}
 /// The jail's own refusal of a raw file grant keeps the manager's S305; a
 /// failed group drop gets the preflight's S300 text; a refused destination
 /// gets its host from `network`, the request's list; every other backend
@@ -994,8 +1025,15 @@ impl WorkerVms {
                     .map(|(_, mode, fd)| Ok((fd.try_clone()?, mode)))
                     .collect::<io::Result<Vec<_>>>()
                     .map_err(boot_error)?;
-                let (owner, channels) =
-                    crate::sealed::exact_file::Owner::new(generation, files).map_err(boot_error)?;
+                let (files, admitted) = admit_exact(files, &plan.mediated_files, mounts).await?;
+                process.check_start()?;
+                let (owner, channels) = crate::sealed::exact_file::Owner::with_journals(
+                    generation,
+                    files,
+                    admitted.journals,
+                )
+                .map_err(boot_error)?;
+                owner.hold(admitted.locks);
                 let ordered = waiter.order_exact(&owner, &plan.workload.scratch, &run)?;
                 grants.exact = Some(Arc::new(owner));
                 process.watch_exact(grants.exact.as_ref().unwrap(), ordered)?;

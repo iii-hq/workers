@@ -367,10 +367,15 @@ fn confined_process() {
         }
         // The view as `serve_files` runs it: fd 0 the control lane, fd 3 the
         // one device, fd 4 the byte lane (fd 1 is the report). `files-rw`:
-        // slot 1 is read-write; `files-1024`: every 64th slot is.
-        "files" | "files-rw" | "files-1024" => {
+        // slot 1 is read-write (`files-rw-3`: slots 1 and 2); `files-1024`:
+        // every 64th slot is.
+        "files" | "files-rw" | "files-rw-3" | "files-1024" => {
             // The owner's hello states each slot's mode.
-            let count = if mode == "files-1024" { 1024 } else { 2 };
+            let count = match mode {
+                "files-1024" => 1024,
+                "files-rw-3" => 3,
+                _ => 2,
+            };
             // SAFETY: the parent set these descriptors for this process only.
             let (control, device, data) = unsafe {
                 (
@@ -863,9 +868,9 @@ fn the_confined_view_serves_exact_files_uncached_and_read_only() {
 
 /// A read-only and a read-write exact file, served by the confined view as
 /// a kernel sees them. The write reaches the owner's held object under the
-/// real filter; the view offers nothing beyond positional reads and writes:
-/// no setattr (truncate, mode, times), no allocation, no append or truncate
-/// open, no cached write. The owner clears the host's set-ID bits.
+/// real filter; the view offers nothing beyond positional reads and writes
+/// and a truncate: no other setattr (mode, times), no allocation, no append
+/// or truncate open, no cached write. The owner clears the host's set-ID bits.
 #[test]
 fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     use crate::sealed::exact_file::Owner;
@@ -937,7 +942,7 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
     assert_eq!(read, b"first b-written");
     // No append or truncate open. This INIT offers no ATOMIC_O_TRUNC; a real
     // kernel negotiates it with this server and sends O_TRUNC in OPEN, which
-    // the owner refuses here. Without it, a truncate is a SETATTR (below).
+    // the owner refuses here. `ftruncate` is a SETATTR (below).
     for flags in [O_RDWR | O_APPEND, O_WRONLY | O_APPEND, O_RDWR | O_TRUNC] {
         assert_eq!(
             kernel.call(14, 3, &open(flags)).0,
@@ -945,10 +950,23 @@ fn the_confined_view_serves_a_read_write_exact_file_and_nothing_more() {
             "{flags:#x}"
         );
     }
-    // SETATTR (size, mode or times) and FALLOCATE: not offered.
+    // SETATTR of the size: a truncate of the read-write entry only.
     let mut setattr = vec![0u8; 88];
-    setattr[..4].copy_from_slice(&(1u32 << 3).to_le_bytes()); // FATTR_SIZE
-    assert_eq!(kernel.call(4, 3, &setattr).0, -ENOSYS);
+    setattr[..4].copy_from_slice(&(1u32 << 3 | 1 << 6).to_le_bytes()); // FATTR_SIZE | FATTR_FH
+    setattr[8..16].copy_from_slice(&fh.to_le_bytes());
+    for size in [20u64, 15] {
+        setattr[16..24].copy_from_slice(&size.to_le_bytes());
+        let attr = kernel.ok(4, 3, &setattr);
+        assert_eq!(word(&attr[24..]), size); // attr.size
+        assert_eq!(files[1].metadata().unwrap().len(), size);
+    }
+    setattr[..4].copy_from_slice(&(1u32 << 3).to_le_bytes());
+    assert_eq!(kernel.call(4, 2, &setattr).0, -EROFS);
+    for flags in [0u32, 1] {
+        let fsync = [&fh.to_le_bytes()[..], &flags.to_le_bytes(), &[0; 4]].concat();
+        kernel.ok(20, 3, &fsync); // FSYNC, all and data only
+    }
+    // Mode or times, and FALLOCATE: not offered.
     setattr[..4].copy_from_slice(&1u32.to_le_bytes()); // FATTR_MODE
     assert_eq!(kernel.call(4, 3, &setattr).0, -ENOSYS);
     let fallocate = [
@@ -1072,9 +1090,9 @@ fn the_confined_view_serves_exact_files_on_kernel_mounts() {
 /// A read-only and a read-write exact file on one writable kernel FUSE
 /// mount: the read-only entry is never opened for writing; a held handle
 /// writes the owner's held object; the kernel refuses what the
-/// export does not offer (truncate, mode, times, allocation, shared
-/// writable mapping, append or truncate open), and `fsync` makes nothing
-/// durable. Needs /dev/fuse and fusermount3: run with `--ignored`.
+/// export does not offer (mode, times, allocation, shared
+/// writable mapping, append or truncate open). `fsync` returns the host
+/// file's own answer. Needs /dev/fuse and fusermount3: run with `--ignored`.
 #[test]
 #[ignore]
 fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
@@ -1089,11 +1107,18 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
     files[1]
         .set_permissions(std::fs::Permissions::from_mode(0o6755))
         .unwrap();
-    let slots = [ReadOnly, ReadWrite]
+    let mut slots: Vec<_> = [ReadOnly, ReadWrite]
         .into_iter()
         .zip(&files)
         .map(|(mode, f)| (f.try_clone().unwrap(), mode))
         .collect();
+    // A regular file that the host cannot sync (EINVAL).
+    let cannot_sync = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/proc/self/coredump_filter")
+        .unwrap();
+    slots.push((cannot_sync, ReadWrite));
     let (owner, (control, data)) = Owner::new(FILES_GENERATION, slots).unwrap();
     let dir = tempfile::tempdir().unwrap();
     // After `dir`: a failed assertion stops the view and unmounts first.
@@ -1102,7 +1127,7 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
         "nosuid,nodev,noexec,default_permissions",
     );
     stage.serve(spawn_with(
-        "files-rw",
+        "files-rw-3",
         Some(control),
         vec![device.into(), data.into()],
     ));
@@ -1176,7 +1201,21 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
         );
     };
     let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
-    refused(held.set_len(0));
+    // A truncate, by handle and by path, changes only the read-write file.
+    held.set_len(20).unwrap();
+    assert_eq!(files[1].metadata().unwrap().len(), 20);
+    let by_path = |path: &std::path::Path, size| {
+        let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a live C string.
+        match unsafe { truncate(path.as_ptr(), size) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    by_path(&path, 15).unwrap();
+    assert_eq!(host().0, "first b-written");
+    refused(by_path(&read_only, 0));
+    assert_eq!(files[0].metadata().unwrap().len(), 7);
     refused(held.set_permissions(std::fs::Permissions::from_mode(0o644)));
     let epoch = [timespec {
         tv_sec: 0,
@@ -1225,8 +1264,17 @@ fn the_confined_view_serves_a_read_write_exact_file_on_a_kernel_mount() {
         let n = database.read_at(&mut bytes, 0).unwrap();
         assert_eq!(&bytes[..n], b"first b-written", "{flags:#x}");
     }
-    // fsync succeeds, and the owner never syncs the host file.
+    // First the error: a kernel that got ENOSYS once sends no more FSYNC.
+    let failing = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("2"))
+        .unwrap();
+    for synced in [failing.sync_all(), failing.sync_data()] {
+        assert_eq!(synced.unwrap_err().raw_os_error(), Some(EINVAL));
+    }
     held.sync_all().unwrap();
+    held.sync_data().unwrap();
+    drop(failing);
     assert_eq!(host(), ("first b-written".into(), 0o755));
     drop((held, root));
 

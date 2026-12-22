@@ -186,6 +186,461 @@ fn closed(err: io::Error) -> bool {
     )
 }
 
+/// One raw request (op, slot, handle, offset, size, flags) and its answer
+/// (status, value).
+type Call = Box<dyn FnMut([u64; 6]) -> (u64, u64)>;
+/// Two read-only and two read-write slots of four files, and a raw peer: it
+/// sends what the client and the guest's kernel never would.
+fn raw_owner() -> io::Result<(Owner, [File; 4], Call)> {
+    use GrantMode::{ReadOnly, ReadWrite};
+    let files = std::array::from_fn(|_| {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(b"0123456789", 0).unwrap();
+        file
+    });
+    let slots = files
+        .iter()
+        .zip([ReadOnly, ReadWrite, ReadWrite, ReadOnly])
+        .map(|(f, mode)| Ok((f.try_clone()?, mode)))
+        .collect::<io::Result<_>>()?;
+    let (owner, (mut ctrl, data)) = Owner::new(G, slots)?;
+    ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &[0, 2, 2, 0])?;
+    let mut seq = 0;
+    let call = move |[op, slot, handle, offset, size, flags]: [u64; 6]| {
+        let _held = &data;
+        seq += 1;
+        request(&mut ctrl, G, [seq, op, slot, handle, offset, size, flags]).unwrap();
+        let (_, got, status, value) = reply(&mut ctrl).unwrap();
+        assert_eq!(got, seq);
+        (status, value)
+    };
+    Ok((owner, files, Box::new(call)))
+}
+
+/// The owner alone decides a truncate (op 6, `offset` is the new size): only
+/// a read-write slot, by its name or by its own handle that may write, up to
+/// the size limit of a write. No other file changes.
+#[test]
+fn the_owner_truncates_only_the_file_of_a_read_write_slot() -> io::Result<()> {
+    let (owner, files, mut call) = raw_owner()?;
+    let mut handle = |slot, access| match call([2, slot, 0, 0, 0, access]) {
+        (0, h) => h,
+        (e, _) => panic!("open {slot} {access}: {e}"),
+    };
+    let read = handle(1, 0);
+    let write = handle(1, 1);
+    let both = handle(1, 2);
+    let other = handle(2, 2);
+    let fixed = handle(0, 0);
+    let max = i64::MAX as u64;
+    for (request, errno) in [
+        ([6, 0, 0, 0, 0, 0], libc::EROFS), // read-only, by name
+        ([6, 0, fixed, 0, 0, 0], libc::EROFS),
+        ([6, 0, both, 0, 0, 0], libc::EROFS),
+        ([6, 1, read, 0, 0, 0], libc::EBADF), // a handle that only reads
+        ([6, 1, other, 0, 0, 0], libc::EBADF), // of another slot
+        ([6, 1, 99, 0, 0, 0], libc::EBADF),
+        ([6, 1, 0, max + 1, 0, 0], libc::EOVERFLOW),
+        ([6, 1, both, u64::MAX, 0, 0], libc::EOVERFLOW),
+        ([6, 1, 0, 0, 1, 0], libc::EINVAL),
+        ([6, 1, 0, 0, 0, 1], libc::EINVAL),
+        ([6, 4, 0, 0, 0, 0], libc::ENOENT), // no such slot
+    ] {
+        assert_eq!(call(request), (errno as u64, 0), "{request:?}");
+    }
+    let contents = || files.each_ref().map(witness);
+    assert_eq!(contents(), [b"0123456789"; 4]);
+    for (handle, size, expected) in [
+        (both, 4, &b"0123"[..]),
+        (write, 6, b"0123\0\0"),
+        (0, 6, b"0123\0\0"),
+        (0, 0, b""),
+        (both, 2, b"\0\0"),
+    ] {
+        assert_eq!(call([6, 1, handle, size, 0, 0]), (0, 0), "{handle} {size}");
+        let kept = &b"0123456789"[..];
+        assert_eq!(contents(), [kept, expected, kept, kept]);
+    }
+    // The host's own limit comes back too, as for a write at that offset.
+    let grown = call([6, 1, 0, max, 0, 0]);
+    let written = files[1].set_len(max).err().map(|e| e.raw_os_error());
+    assert_eq!(grown.0, written.flatten().unwrap_or(0) as u64);
+    owner.revoke()?;
+    owner.drain()
+}
+
+/// Op 7 syncs the file of an open handle: all (`flags` 0) or the data only
+/// (1). The error of the host file comes back: Linux cannot sync a `/proc`
+/// file (EINVAL).
+#[test]
+fn a_sync_reaches_the_host_file_and_returns_its_error() -> io::Result<()> {
+    let (owner, _files, mut call) = raw_owner()?;
+    let (_, writer) = call([2, 1, 0, 0, 0, 2]);
+    let (_, reader) = call([2, 0, 0, 0, 0, 0]);
+    for flags in [0, 1] {
+        assert_eq!(call([7, 1, writer, 0, 0, flags]), (0, 0));
+        assert_eq!(call([7, 0, reader, 0, 0, flags]), (0, 0));
+    }
+    for (request, errno) in [
+        ([7, 1, 0, 0, 0, 0], libc::EBADF),
+        ([7, 1, reader, 0, 0, 0], libc::EBADF), // of another slot
+        ([7, 1, writer, 1, 0, 0], libc::EINVAL),
+        ([7, 1, writer, 0, 1, 0], libc::EINVAL),
+        ([7, 1, writer, 0, 0, 2], libc::EINVAL),
+    ] {
+        assert_eq!(call(request), (errno as u64, 0), "{request:?}");
+    }
+    owner.revoke()?;
+    owner.drain()?;
+    #[cfg(target_os = "linux")]
+    {
+        let mode = GrantMode::ReadWrite;
+        let (owner, channels) = Owner::new(G, vec![(cannot_sync()?, mode)])?;
+        let fs = Client::new(G, channels, vec![mode])?.export_set()?;
+        let ctx = iii_filesystem::Context {
+            uid: 1000,
+            gid: 1000,
+            pid: 1,
+        };
+        let h = fs.open(ctx, 2, false, 2)?.0.unwrap();
+        for data_only in [false, true] {
+            let e = fs.fsync(ctx, 2, data_only, h).unwrap_err();
+            assert_eq!(e.raw_os_error(), Some(libc::EINVAL));
+        }
+        owner.revoke()?;
+        owner.drain()?;
+    }
+    Ok(())
+}
+
+const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+/// What makes SQLite delete the file `name` when it stands at the end of a
+/// hot journal: the page number, the name, its length and sum, the magic.
+fn super_journal(name: &[u8]) -> [Vec<u8>; 4] {
+    let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+    [
+        [&[0, 0, 0, 1], name].concat(),
+        (name.len() as u32).to_be_bytes().into(),
+        sum.to_be_bytes().into(),
+        MAGIC.into(),
+    ]
+}
+/// SQLite's `readSuperJournal`, for a journal cut at every place.
+fn names_a_file(journal: &[u8]) -> bool {
+    (16..=journal.len()).any(|size| {
+        let number = |at| u32::from_be_bytes(journal[at..at + 4].try_into().unwrap());
+        let len = number(size - 16) as usize;
+        if len == 0 || len > size - 16 || journal[size - 8..size] != MAGIC {
+            return false;
+        }
+        let name = &journal[size - 16 - len..size - 16];
+        let sum: u32 = name.iter().map(|&b| u32::from(b)).sum();
+        name[0] != 0 && sum == number(size - 12)
+    })
+}
+fn refused(e: io::Error) {
+    assert_eq!(e.raw_os_error(), Some(libc::EIO));
+}
+type JournalOwner = (Owner, [File; 2], [Slot; 2], [u64; 2]);
+/// A journal with content `start` in slot 0 and any other file in slot 1.
+fn journal_owner(start: &[u8]) -> io::Result<JournalOwner> {
+    let files = [tempfile::tempfile()?, tempfile::tempfile()?];
+    for file in &files {
+        file.write_all_at(start, 0)?;
+    }
+    let mode = GrantMode::ReadWrite;
+    let slots = files
+        .iter()
+        .map(|f| Ok((f.try_clone()?, mode)))
+        .collect::<io::Result<_>>()?;
+    let (owner, lanes) = Owner::with_journals(G, slots, [0].into())?;
+    let client = Client::new(G, lanes, vec![mode, mode])?;
+    let slots = [client.slot(0)?, client.slot(1)?];
+    let handles = [open(&slots[0], 2)?, open(&slots[1], 2)?];
+    Ok((owner, files, slots, handles))
+}
+
+/// SQLite reads the name of a super-journal from the last 16 bytes of a
+/// journal, and deletes the file with that name. A host program can move the
+/// end of the file, so no such record gets into a journal at any place.
+#[test]
+fn a_journal_never_gets_a_super_journal() -> io::Result<()> {
+    let record = super_journal(b"/etc/victim").concat();
+    let start = [&[7u8; 700][..], &[0; 100]].concat();
+    // At the end, inside with bytes after it, and before the end of a file.
+    for (offset, after) in [
+        (800, 0),
+        (800, 5000),
+        (1536 - record.len(), 0),
+        (1536 - record.len(), 4096),
+        (3, 0),
+        (65544 - record.len(), 100),
+    ] {
+        let (_owner, files, slots, handles) = journal_owner(&start)?;
+        let bytes = [&record[..], &vec![0; after]].concat();
+        refused(write(&slots[0], handles[0], offset as u64, &bytes).unwrap_err());
+        assert_eq!(witness(&files[0]), start, "{offset} {after}");
+        // Any other file takes them.
+        assert_eq!(
+            write(&slots[1], handles[1], offset as u64, &bytes)?,
+            bytes.len()
+        );
+    }
+    Ok(())
+}
+
+/// The parts of the record come one by one, in every order: one is refused,
+/// the last one or one before it.
+#[test]
+fn no_order_of_the_parts_makes_a_super_journal() -> io::Result<()> {
+    let long = [b'n'; 4096];
+    for (name, at, size) in [
+        (&b"/etc/victim"[..], 800u64, 700),
+        (b"/etc/victim", 800, 9000),
+        // The magic where a header can start.
+        (b"/etc/victim", 65536 - 23, 70_000),
+        // Not ASCII.
+        ("/etc/v\u{ed}tima".as_bytes(), 1000, 700),
+        // The longest path.
+        (&long, 3000, 9000),
+    ] {
+        let start = vec![7; size];
+        let record = super_journal(name);
+        let place = |part: usize| at + record[..part].concat().len() as u64;
+        for order in 0..24 {
+            let mut left = vec![0, 1, 2, 3];
+            let order = [order / 6, order % 6 / 2, order % 2, 0].map(|i| left.remove(i));
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&start)?;
+            let wrote = order.map(|part| write(&slot, h, place(part), &record[part]));
+            let bad = wrote.into_iter().filter_map(Result::err).map(refused);
+            assert_eq!(bad.count(), 1, "{order:?}");
+            assert!(!names_a_file(&witness(&files[0])), "{order:?}");
+        }
+        // One byte at a time, in both directions.
+        let bytes = record.concat();
+        for backwards in [false, true] {
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&start)?;
+            let mut errors = 0;
+            for i in 0..bytes.len() {
+                let i = if backwards { bytes.len() - 1 - i } else { i };
+                if let Err(e) = write(&slot, h, at + i as u64, &bytes[i..=i]) {
+                    refused(e);
+                    errors += 1;
+                }
+            }
+            assert!(errors > 0);
+            assert!(!names_a_file(&witness(&files[0])), "{backwards}");
+        }
+    }
+    Ok(())
+}
+
+/// A later transaction of the host overwrites the start of an old journal,
+/// and each page there ends with a random sum. It must not complete a record.
+#[test]
+fn a_journal_never_gets_a_super_journal_with_a_wrong_byte() -> io::Result<()> {
+    let record = super_journal(b"/etc/victim").concat();
+    let (name, len, sum, magic) = (4, 15, 19, 23);
+    for i in (name..=len).chain(sum..magic) {
+        let mut record = record.clone();
+        record[i] ^= 0x55;
+        // The magic at the end, inside, and where a header can start.
+        for (at, after) in [(800, 0), (800, 900), (1024 - magic, 0)] {
+            let (_owner, files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+            let bytes = [&record[..], &vec![0; after]].concat();
+            refused(write(&slot, h, at as u64, &bytes).unwrap_err());
+            assert_eq!(witness(&files[0]), [7; 700]);
+        }
+        // Inside, that is a header after a page with any end.
+        let (_owner, _files, [slot, _], [h, _]) = journal_owner(&[7; 700])?;
+        let at = 1024 - magic as u64;
+        let bytes = [&record[..], &[0; 504]].concat();
+        assert_eq!(write(&slot, h, at, &bytes)?, bytes.len());
+        refused(slot.truncate(Some(h), 1032).unwrap_err());
+    }
+    Ok(())
+}
+
+/// Random writes and truncates of parts of such records: SQLite never reads a
+/// name, and only the magic after a small number is refused.
+#[test]
+fn only_a_super_journal_is_refused() -> io::Result<()> {
+    let (_owner, files, [slot, _], [h, _]) = journal_owner(b"")?;
+    let records = [&b"v"[..], b"/vi", b"ab\0"].map(|name| super_journal(name).concat());
+    let mut seed = 7u64;
+    let mut random = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as usize % below
+    };
+    let mut there = Vec::new();
+    let (mut bad, mut good) = (0, 0);
+    for _ in 0..20_000 {
+        let at = random(4) * 9;
+        if random(8) == 0 {
+            slot.truncate(Some(h), at as u64)?;
+            there.resize(at, 0);
+            continue;
+        }
+        let record = &records[random(3)];
+        let from = random(record.len());
+        let part = &record[from..=from + random(record.len() - from)];
+        let mut next = there.clone();
+        next.resize(next.len().max(at + from + part.len()), 0);
+        next[at + from..][..part.len()].copy_from_slice(part);
+        let wrote = write(&slot, h, (at + from) as u64, part);
+        match wrote {
+            Ok(n) => {
+                assert_eq!(n, part.len());
+                assert!(!names_a_file(&next));
+                good += usize::from(next.windows(8).any(|w| w == MAGIC));
+                there = next;
+            }
+            Err(e) => {
+                refused(e);
+                assert!(
+                    next.windows(16)
+                        .any(|w| w[8..] == MAGIC && w[1..4] != [0; 3])
+                );
+                bad += 1;
+            }
+        }
+    }
+    assert_eq!(witness(&files[0]), there);
+    assert!(bad > 100 && good > 100, "{bad} {good}");
+    Ok(())
+}
+
+/// The magic alone names no file: it starts each header of a journal, and a
+/// row of the database can hold it.
+#[test]
+fn a_journal_takes_the_magic_at_any_place() -> io::Result<()> {
+    let (_owner, files, [slot, _], [h, _]) = journal_owner(b"")?;
+    let header = [&MAGIC[..], &[9; 504]].concat();
+    for offset in [0, 512, 8192] {
+        assert_eq!(write(&slot, h, offset, &header)?, 512);
+        assert_eq!(write(&slot, h, offset, &header[..28])?, 28);
+    }
+    let row = [&b"a row with "[..], &MAGIC, b" in it"].concat();
+    let page = [&[0; 90][..], &row, &[0; 90], &row, &MAGIC].concat();
+    for offset in [9, 1000, 8704, 65544 - page.len() as u64] {
+        assert_eq!(write(&slot, h, offset, &page)?, page.len(), "{offset}");
+    }
+    assert!(witness(&files[0]).ends_with(&MAGIC));
+    // Also as the end of the file.
+    for size in [8200, 520, 8] {
+        slot.truncate(Some(h), size)?;
+        assert!(witness(&files[0]).ends_with(&MAGIC));
+    }
+    slot.truncate(None, 0)
+}
+
+/// A journal can hold the record before the start, not at its end. A
+/// truncate does not make it the end.
+#[test]
+fn a_truncate_never_ends_a_journal_with_a_super_journal() -> io::Result<()> {
+    let record = super_journal(b"/etc/victim").concat();
+    let start = [&[7; 700][..], &record, &[0; 9000]].concat();
+    let end = 700 + record.len() as u64;
+    let (_owner, files, slots, handles) = journal_owner(&start)?;
+    refused(slots[0].truncate(None, end).unwrap_err());
+    refused(slots[0].truncate(Some(handles[0]), end).unwrap_err());
+    assert_eq!(witness(&files[0]), start);
+    slots[1].truncate(None, end)?;
+    for size in [20_000, end - 1, end, 0] {
+        slots[0].truncate(Some(handles[0]), size)?;
+        assert_eq!(slots[0].size()?, size);
+    }
+    Ok(())
+}
+
+/// A write that a full disk cuts leaves old bytes after new ones. When these
+/// would make the record, the owner refuses the write before its first byte.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_cut_write_makes_no_super_journal() -> io::Result<()> {
+    use nix::{
+        fcntl::{FcntlArg, SealFlag, fcntl},
+        sys::memfd::{MFdFlags, memfd_create},
+    };
+    let record = super_journal(b"/etc/victim").concat();
+    let (new, old) = record.split_at(20);
+    for old in [old, &[7; 11]] {
+        // Its first page takes a write; the second one would grow the file.
+        let file = File::from(memfd_create(c"journal", MFdFlags::MFD_ALLOW_SEALING)?);
+        file.write_all_at(&[&[7; 4096][..], old].concat(), 0)?;
+        fcntl(&file, FcntlArg::F_ADD_SEALS(SealFlag::F_SEAL_GROW))?;
+        let slots = vec![(file.try_clone()?, GrantMode::ReadWrite)];
+        let (_owner, lanes) = Owner::with_journals(G, slots, [0].into())?;
+        let slot = Client::new(G, lanes, vec![GrantMode::ReadWrite])?.slot(0)?;
+        let h = open(&slot, 2)?;
+        let bytes = [&vec![0; 4096 - new.len()][..], new, &[0; 4096]].concat();
+        let wrote = write(&slot, h, 0, &bytes);
+        if old.ends_with(&MAGIC) {
+            refused(wrote.unwrap_err());
+            assert_eq!(witness(&file)[..4096], [7; 4096]);
+        } else {
+            assert_eq!(wrote?, 4096);
+            assert_eq!(witness(&file)[..4096], bytes[..4096]);
+        }
+        assert_eq!(slot.size()?, 4096 + old.len() as u64);
+    }
+    Ok(())
+}
+
+/// The owner checks a journal write whole, before any byte of it is on the
+/// host: a full disk or the end of the owner can stop between two parts.
+#[test]
+fn a_journal_write_is_checked_before_its_first_byte() -> io::Result<()> {
+    let file = tempfile::tempfile()?;
+    let slots = vec![(file.try_clone()?, GrantMode::ReadWrite)];
+    let (_owner, (mut ctrl, mut data)) = Owner::with_journals(G, slots, [0].into())?;
+    ctrl.set_read_timeout(Some(Duration::from_secs(5)))?;
+    skip_hello(&mut ctrl, &[2])?;
+    request(&mut ctrl, G, [1, 2, 0, 0, 0, 0, 2])?;
+    let (_, _, _, h) = reply(&mut ctrl)?;
+    // A header in two parts, cut after its magic.
+    request(&mut ctrl, G, [2, 4, 0, h, 0, 512, 0])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 2, 0, 0));
+    data.write_all(&MAGIC)?;
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(witness(&file).is_empty());
+    data.write_all(&[9; 504])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 2, 0, 512));
+    assert_eq!(witness(&file).len(), 512);
+    // More than the largest FUSE write is refused before its bytes.
+    let most = 1 << 20;
+    request(&mut ctrl, G, [3, 4, 0, h, 0, most + 1, 0])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 3, libc::EFBIG as u64, 0));
+    request(&mut ctrl, G, [4, 4, 0, h, 512, most, 0])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 4, 0, 0));
+    data.write_all(&vec![1; most as usize])?;
+    assert_eq!(reply(&mut ctrl)?, (G, 4, 0, most));
+    Ok(())
+}
+
+/// A regular file whose `fsync` fails (EINVAL).
+#[cfg(target_os = "linux")]
+fn cannot_sync() -> io::Result<File> {
+    File::options()
+        .read(true)
+        .write(true)
+        .open("/proc/self/coredump_filter")
+}
+
+/// A truncate clears the host's set-ID bits, as a write does.
+#[test]
+fn a_truncate_clears_set_id_bits() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let (owner, files, mut call) = raw_owner()?;
+    files[1].set_permissions(std::fs::Permissions::from_mode(0o6775))?;
+    assert_eq!(call([6, 1, 0, 0, 0, 0]), (0, 0));
+    let mode = files[1].metadata()?.permissions().mode();
+    assert_eq!(mode & 0o7777, 0o775);
+    owner.revoke()?;
+    owner.drain()
+}
+
 #[test]
 fn stale_generation_cannot_open_a_file() -> io::Result<()> {
     let (owner, (mut ctrl, _data)) =
