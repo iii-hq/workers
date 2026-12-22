@@ -254,23 +254,56 @@ function Places() {
   )
 }
 
-/** Buttons that go, or stop listening, while they are held. */
+/** Buttons that go, hide or stop listening, while they are held. */
 function Holds() {
   const [there, setThere] = createSignal(true)
   const [listens, setListens] = createSignal(true)
+  const [shown, setShown] = createSignal(true)
+  const [extra, setExtra] = createSignal(true)
   const rows = createList({ key: 'id', items: [{ id: 'a' }, { id: 'b' }] })
+  const kinds = createList({
+    key: 'id',
+    kind: 'kind',
+    items: ['x', 'y', 'off'].map((id) => ({
+      id,
+      kind: 0,
+      shown: true,
+      on: id !== 'off',
+      text: '[runs](https://a.test)',
+    })),
+  })
   iii.on('demo::on-hold', {}, (step) => {
     if (step === 'go') setThere(false)
     if (step === 'deaf') setListens(false)
     if (step === 'listen') setListens(true)
     if (step === 'only-b') rows.set([{ id: 'b' }])
+    if (step === 'hide') setShown(false)
+    if (step === 'show') setShown(true)
+    if (step === 'x-kind') kinds.update('x', { kind: 1 })
+    if (step === 'x-hide') kinds.update('x', { shown: false })
+    if (step === 'x-text') kinds.update('x', { text: 'still x' })
   })
+  const held = (kind: string) =>
+    itemHandler((r: { id: string; kind: number }, phase: string) => add(`${r.id}${r.kind} ${kind} ${phase}`))
   return (
     <Column>
       <Show when={there()}>
-        <Button testTag="goes" text="Goes" onHold={(phase) => add(`goes ${phase}`)} />
+        <Button
+          testTag="goes"
+          text="Goes"
+          onHold={(phase) => {
+            add(`goes ${phase}`)
+            if (phase === 'cancel') setExtra(false)
+          }}
+        />
+      </Show>
+      <Show when={extra()}>
+        <Text testTag="extra">held</Text>
       </Show>
       <Button testTag="stops" text="Stops" onHold={listens() ? (phase) => add(`stops ${phase}`) : undefined} />
+      <Column visible={shown()}>
+        <Button testTag="hides" text="Hides" onHold={(phase) => add(`hides ${phase}`)} onPress={() => add('hides')} />
+      </Column>
       <List
         testTag="rows"
         source={rows}
@@ -278,6 +311,26 @@ function Holds() {
           () => (
             <Button text="Row" onHold={itemHandler((r: { id: string }, phase: string) => add(`${r.id} ${phase}`))} />
           ),
+        ]}
+      />
+      <List
+        testTag="kinds"
+        source={kinds}
+        templates={[
+          (r) => (
+            <Column visible={r.shown}>
+              <Button testTag="first" text="Row" enabled={r.on} onHold={held('first')} />
+              <Markdown
+                testTag="words"
+                text={r.text}
+                onLink={itemHandler((row: { id: string }, href: string) => add(`${row.id} ${href}`))}
+              />
+              <Image testTag="picture" src={DOT} zoom onRegion={() => add('never')} />
+              <Video testTag="film" label="Checkout" src={{ fn: 'demo::video' }} onTime={() => add('never')} />
+              <HtmlView testTag="sheet" label="Orders lost" html={REPORT} onLink={() => add('never')} />
+            </Column>
+          ),
+          () => <Button testTag="second" text="Row" onHold={held('second')} />,
         ]}
       />
       <Text testTag="holds">{log().join(', ')}</Text>
