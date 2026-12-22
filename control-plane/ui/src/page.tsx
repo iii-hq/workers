@@ -23,7 +23,7 @@ import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
 import { setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
-import { cloudPageContext } from './cloud-line'
+import { cloudPageContext, cloudView } from './cloud-line'
 import { CloudLinksDialog } from './cloud-links-view'
 import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
@@ -545,6 +545,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           projects={projects}
           chips={chips}
           activities={snapshot.active}
+          cloudOf={(id) => cloudView(seen?.projects.find((p) => p.project_id === id), false)}
           now={snapshot.at}
           onBack={() => setMessage(null)}
           onChanged={work.refresh}

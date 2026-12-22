@@ -21,6 +21,7 @@ import {
 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { respond } from './api'
+import { fixNote } from './company'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { PinMark } from './ui'
 import { previewOf } from './model'
@@ -133,6 +134,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
   const label = activityWord(item, activity)
   const name = item.title ?? activity?.name ?? 'Needs you'
   const mono = item.subject?.type === 'function_id'
+  const note = fixNote(item)
   const run = async (action: AttentionAction) => {
     if (isNavigation(action)) {
       if (action.id === 'review_resources') handlers.onResources()
@@ -179,7 +181,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         </div>
         <PinMark n={entry.pin} tone={entry.tone} />
       </div>
-      {feedback && <p className="cp-ui-qfeed is-alert">{feedback.text}</p>}
+      {feedback ? <p className="cp-ui-qfeed is-alert">{feedback.text}</p> : note && <p className="cp-ui-qfeed">{note}</p>}
       {actions.length > 0 && (
         <div className="cp-ui-qc-a">
           {actions.map((action, index) => (

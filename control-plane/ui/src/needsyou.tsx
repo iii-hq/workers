@@ -3,7 +3,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { fetchClosed, respond } from './api'
-import { channelTrail, closedWords, doneChip, isTerminalWait, questionText, terminalWaitText } from './company'
+import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
 import { failedStep, failureWords, nameOfWork, needRows, phoneButtons, type RowButton, rowButtons } from './first'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
@@ -73,14 +73,6 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
 }
 
 type Phase = 'rest' | 'busy' | 'done' | 'leaving'
-
-const VERB: Record<string, string> = { approve: 'Approved', deny: 'Denied', answer: 'Answered', stop: 'Stopped', keep: 'Kept' }
-
-function doneWords(item: AttentionItem, action: AttentionAction | null): { verb: string; text: string } {
-  const verb = (action && VERB[action.id]) ?? (item.kind === 'question' ? 'Answered' : 'Done')
-  const text = verb === 'Approved' ? 'can call it now' : verb === 'Answered' ? 'got your answer' : verb === 'Denied' ? 'was denied' : verb === 'Stopped' ? 'stopped' : 'done'
-  return { verb, text }
-}
 
 /** The work's kind as a square: amber when it waits for the person, red when it is stuck. */
 function Tile({ item, activity, done }: { item: AttentionItem; activity: ActivitySummary | null; done: boolean }) {
@@ -189,6 +181,7 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
+  const note = fixNote(item)
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
     setPhase('done')
@@ -241,9 +234,9 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
   }
 
   const done = phase === 'done' || phase === 'leaving'
-  const doneText = doneWords(item, picked)
+  const doneText = actedWords(item.kind, picked?.id ?? null)
   const busy = phase === 'busy'
-  const doneBadge = <Badge variant="ok">{doneChip(doneText.verb, { origin: 'local', actor: { type: 'user' } })}</Badge>
+  const doneBadge = <Badge variant="ok">{doneText.chip}</Badge>
   const press = (b: RowButton) => void act(b.action, b.input)
   const open = () => item.activity_id && handlers.onInspect(item.activity_id)
   const what = done ? doneText.text : words.what
@@ -310,7 +303,7 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}
-        {problem && <p className="cp-wk-note is-alert">{problem}</p>}
+        {problem ? <p className="cp-wk-note is-alert">{problem}</p> : note && !done && <p className="cp-wk-note">{note}</p>}
         {expanded && !done && (
           <Expanded
             item={item}

@@ -12,9 +12,11 @@ import {
   contextBlock,
   contextOf,
   countWords,
+  actedWords,
   closedWords,
   doneChip,
   fingerprintText,
+  fixNote,
   isTerminalWait,
   leavesFor,
   marksOf,
@@ -132,6 +134,16 @@ describe('needs you', () => {
   })
 })
 
+describe('a row the person acted on', () => {
+  it('says what happened, and never that a fix is live when it was only accepted', () => {
+    expect(actedWords('approval', 'approve')).toEqual({ text: 'can call it now', chip: 'Approved' })
+    expect(actedWords('question', null)).toEqual({ text: 'got your answer', chip: 'Answered' })
+    expect(actedWords('action_required', 'deploy')).toEqual({ text: 'is on its way', chip: 'Deploying' })
+    expect(actedWords('action_required', 'dismiss')).toEqual({ text: 'was dismissed', chip: 'Dismissed' })
+    expect(actedWords('failure', 'other')).toEqual({ text: 'done', chip: 'Done' })
+  })
+})
+
 describe('a row that closed by itself', () => {
   const approval = { kind: 'approval', activity_kind: 'agent.session' }
   const by = (type: string, over: object = {}) => ({ origin: 'local', actor: { type }, ...over })
@@ -140,6 +152,18 @@ describe('a row that closed by itself', () => {
     expect(closedWords(approval, { state: 'dismissed', resolved_by: by('cloud_user', { origin: 'cloud' }) })).toEqual({ text: 'was denied', chip: 'Denied · iii cloud' })
     expect(closedWords({ kind: 'question' }, { state: 'resolved', resolved_by: by('user') })).toEqual({ text: 'got your answer', chip: 'Answered' })
     expect(closedWords({ kind: 'failure' }, { state: 'dismissed', resolved_by: by('user') })?.text).toBe('was dismissed')
+  })
+  it('a fix deployed from iii cloud is on its way', () => {
+    const fix = { id: 'control-plane:fix:a:1', kind: 'action_required', activity_kind: 'agent.session' }
+    expect(closedWords(fix, { state: 'resolved', resolved_by: by('cloud_user', { origin: 'cloud' }) })).toEqual({ text: 'is on its way', chip: 'Deploying · iii cloud' })
+    expect(closedWords(fix, { state: 'dismissed', resolved_by: by('user') })).toEqual({ text: 'was dismissed', chip: 'Dismissed' })
+    expect(closedWords(fix, { state: 'resolved', resolved_by: { type: 'system', reason: 'no_longer_waits' } })).toBeNull()
+    expect(closedWords(fix, { state: 'resolved', resolved_by: { type: 'system', reason: 'live_again', deployment: 45 } })).toEqual({ text: 'is live again since #45', chip: 'Live' })
+  })
+  it('only a fix has its sentence under the row', () => {
+    expect(fixNote({ id: 'control-plane:fix:a', description: 'Checked on this machine.' })).toBe('Checked on this machine.')
+    expect(fixNote({ id: 'control-plane:fix:a', description: null })).toBeNull()
+    expect(fixNote({ id: 'other', description: 'Text' })).toBeNull()
   })
   it('never says an answer nobody gave: a row that left the filter, work that ended, no record', () => {
     expect(closedWords(approval, undefined)).toBeNull()

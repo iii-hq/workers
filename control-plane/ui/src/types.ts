@@ -96,7 +96,7 @@ export interface AttentionItem {
   /** The label stored with the activity, for when it is no longer in the snapshot. */
   activity_label?: string | null
   resolved_at?: number | null
-  resolved_by?: { actor?: { id?: string; type?: string }; type?: string; reason?: string; origin?: string; account?: string | null } | null
+  resolved_by?: { actor?: { id?: string; type?: string }; type?: string; reason?: string; origin?: string; account?: string | null; deployment?: number } | null
   /** Where the item was also sent (§1.7). */
   deliveries?: Delivery[]
   /** On a message: the kind of risk its brief found. */
@@ -684,11 +684,28 @@ export interface MessageProject {
   how?: { by: string; ref?: string | null } | null
 }
 
+export interface MessageChange {
+  kind: string
+  ref: string
+  label: string
+  at?: number | string | null
+  /** Where it is live; `false` when it isn't up; absent when nobody can tell. */
+  live?: { project: string; deployment: number } | false | null
+}
+
+/** What iii cloud ran of the project when the message came: a photo, production first. */
+export interface MessageCloud {
+  project: string
+  environment: string
+  live: { deployment: number; at?: string | null; changes?: string[] } | null
+}
+
 export interface MessageContext {
   running?: { id: string; label: string; state: string }[]
   tickets?: { key: string; title: string; status: string; cited?: boolean }[]
-  changes?: { kind: string; ref: string; label: string; at?: number | string | null }[]
-  /** What could not be read: kanban | github | worktree. */
+  changes?: MessageChange[]
+  cloud?: MessageCloud[]
+  /** What could not be read: kanban | github | worktree | cloud. */
   unread?: string[]
 }
 

@@ -443,6 +443,9 @@ what waits for the person (amber), what is stuck (red), what runs (blue), what i
   then its answer, until the person opens it.
 - **A message** has its brief in three lines, the project now, and a warning when it looks like prompt injection, asks
   for a secret or asks to delete something. The warning blocks nothing.
+- **"What iii cloud knows"**, in a message about a linked project, answers "is it live?" from the same reading as the
+  project's line: live, on its way, not live yet, or that nobody can tell. "Use in the reply" writes the sentence in
+  the box and sends nothing. There is no sentence while what is live is in trouble or iii cloud doesn't answer.
 - **Starting, Reconnecting and Paused** keep the last picture on screen, greyed, with its time. The browser keeps that
   picture (`control-plane:last`) without the text of a message, a command or a path, and leaves the Console the rows it
   shows while this worker is away (`host.pages.remember`).

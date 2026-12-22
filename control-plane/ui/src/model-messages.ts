@@ -8,7 +8,7 @@
 import { channelState, channelWord } from './company'
 import { resolverText } from './model'
 import { minutesWord } from './model-work'
-import type { ActivitySummary, AttentionItem, ChannelRow, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
+import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
  * Q13 (a), the recommended answer: a message no clue links to a project is not in Needs you. It sits in the folded
@@ -460,6 +460,8 @@ export interface NowRow {
   label: string
   tone: 'accent' | 'warn' | 'alert' | 'ok' | 'ghost'
   word: string
+  /** Whether a change is live; absent when nobody knows. */
+  up?: string
 }
 
 const RUN_STATE: Record<string, Pick<NowRow, 'tone' | 'word'>> = {
@@ -469,14 +471,14 @@ const RUN_STATE: Record<string, Pick<NowRow, 'tone' | 'word'>> = {
 const NOW_ORDER: Record<string, number> = { waiting: 0, failed: 1 }
 
 /** "Project X now": what waits, what failed, what runs, then its tickets and what changed last. */
-export function nowRows(context: MessageContext, now: number): NowRow[] {
+export function nowRows(context: MessageContext, now: number, up: (live: MessageChange['live']) => string | null = () => null): NowRow[] {
   const work = [...(context.running ?? [])].sort((a, b) => (NOW_ORDER[a.state] ?? 2) - (NOW_ORDER[b.state] ?? 2))
   return [
     ...work.map((r): NowRow => ({ key: `work:${r.id}`, kind: 'work', id: r.id, label: r.label, ...(RUN_STATE[r.state] ?? { tone: 'accent', word: 'Running' }) })),
     ...(context.tickets ?? []).map((k): NowRow => ({ key: `ticket:${k.key}`, kind: 'ticket', label: k.title || k.key, tone: 'ghost', word: ticketColumnWord(k.status) })),
     ...(context.changes ?? []).map((c): NowRow => {
       const at = toMs(c.at)
-      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'ended', label: c.label, tone: 'ok', word: at == null ? '' : `${minutesWord(at, now)} ago` }
+      return { key: `change:${c.kind}:${c.ref}`, kind: c.kind === 'pr' || c.kind === 'worktree' ? c.kind : 'ended', label: c.label, tone: 'ok', word: at == null ? '' : `${minutesWord(at, now)} ago`, up: up(c.live) ?? undefined }
     }),
   ]
 }
