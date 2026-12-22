@@ -74,7 +74,7 @@ use crate::tries::now_ms;
 
 use super::look::{Leaves, counts_nacks, is_quorum, messages_in, write_again};
 use super::naming::{FnQueueNames, RabbitNames};
-use super::publisher::Publisher;
+use super::publisher::{AckOrErr, Publisher};
 use super::retry::RetryHandler;
 use super::taker::{Rest, Taker};
 use super::topology::TopologyManager;
@@ -1232,7 +1232,10 @@ async fn republish_dead_letter(
         .basic_publish(
             &FnQueueNames::new(queue_name).exchange(),
             queue_name,
-            BasicPublishOptions::default(),
+            BasicPublishOptions {
+                mandatory: true,
+                ..Default::default()
+            },
             &delivery.data,
             properties,
         )
@@ -1240,11 +1243,10 @@ async fn republish_dead_letter(
         .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))?
         .await
         .map_err(|e| anyhow::anyhow!("Failed to confirm republish: {}", e))?;
-    // The dead letter goes only when the broker has the other one.
-    if !confirmation.is_ack() {
-        anyhow::bail!("RabbitMQ did not take the message back in line");
-    }
-    Ok(())
+    // The dead letter goes only when a queue has the other one.
+    confirmation
+        .ack_or_err()
+        .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))
 }
 
 /// When a function queue's message gave up, epoch seconds: the broker writes

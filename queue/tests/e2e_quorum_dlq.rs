@@ -27,7 +27,7 @@ use lapin::BasicProperties;
 use lapin::message::Delivery;
 use lapin::options::{
     BasicConsumeOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
-    ConfirmSelectOptions,
+    ConfirmSelectOptions, QueueDeleteOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{Channel, Connection, ConnectionProperties};
@@ -96,7 +96,11 @@ async fn adapter(container: &RabbitMqContainer) -> RabbitMQAdapter {
 }
 
 async fn adapter_with(container: &RabbitMqContainer, invoker: Arc<dyn Invoker>) -> RabbitMQAdapter {
-    let config = json!({"amqp_url": container.amqp_url(), "max_attempts": 1});
+    adapter_at(&container.amqp_url(), invoker).await
+}
+
+async fn adapter_at(url: &str, invoker: Arc<dyn Invoker>) -> RabbitMQAdapter {
+    let config = json!({"amqp_url": url, "max_attempts": 1});
     RabbitMQAdapter::from_config(Some(&config), invoker)
         .await
         .expect("rabbitmq adapter should connect")
@@ -127,6 +131,15 @@ async fn function_queue(adapter: &RabbitMQAdapter) -> String {
 /// A function queue with `n` dead letters, written to its DLQ by a client of
 /// the broker's own.
 async fn many_dead(broker: &RabbitMqContainer, adapter: &RabbitMQAdapter, n: usize) -> String {
+    many_dead_with(broker, adapter, n, BasicProperties::default()).await
+}
+
+async fn many_dead_with(
+    broker: &RabbitMqContainer,
+    adapter: &RabbitMQAdapter,
+    n: usize,
+    properties: BasicProperties,
+) -> String {
     let queue = function_queue(adapter).await;
     let connection = Connection::connect(&broker.amqp_url(), ConnectionProperties::default())
         .await
@@ -137,7 +150,8 @@ async fn many_dead(broker: &RabbitMqContainer, adapter: &RabbitMQAdapter, n: usi
     let dlq = dlq_of(&queue);
     let mut confirms = Vec::new();
     for id in many_ids(n) {
-        let properties = BasicProperties::default()
+        let properties = properties
+            .clone()
             .with_message_id(id.into())
             .with_delivery_mode(2);
         let options = BasicPublishOptions::default();
@@ -708,6 +722,39 @@ async fn a_look_at_some_that_were_returned_leaves_them_all() {
             let found = adapter.dlq_find(&queue, &some, LOOK).await.unwrap();
             assert_eq!(ids(&found.found), some, "{version}, {n}");
             until_dead(&adapter, &queue, 300).await;
+        }
+        adapter.shutdown().await;
+    }
+}
+
+/// The line is gone: nothing takes the message, so it stays a dead letter.
+#[tokio::test]
+#[serial]
+async fn what_has_no_line_to_go_back_to_stays() {
+    for version in versions() {
+        let broker = broker(&version, None).await;
+        let adapter = adapter(&broker).await;
+        let queue = many_dead(&broker, &adapter, DEAD).await;
+        let topic = dead_topic(&adapter).await;
+        let connection =
+            Connection::connect(&broker.amqp_url(), ConnectionProperties::default()).await;
+        let connection = connection.unwrap();
+        let channel = connection.create_channel().await.unwrap();
+        for line in [
+            format!("iii.__fn_queue::{queue}.queue"),
+            format!("iii.{topic}.sub.queue"),
+        ] {
+            let options = QueueDeleteOptions::default();
+            channel.queue_delete(&line, options).await.unwrap();
+        }
+        for (name, count) in [(&queue, DEAD), (&topic, 5)] {
+            let all = adapter.redrive_dlq(name).await;
+            assert!(all.is_err(), "{version}: {all:?} went nowhere");
+            until_dead(&adapter, name, count).await;
+            let first = look(&adapter, name).await.remove(0);
+            let one = adapter.redrive_dlq_message(name, &first).await;
+            assert!(one.is_err(), "{version}: {one:?}");
+            until_dead(&adapter, name, count).await;
         }
         adapter.shutdown().await;
     }
