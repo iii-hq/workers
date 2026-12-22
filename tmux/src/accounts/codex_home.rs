@@ -23,8 +23,12 @@ pub const VAR: &str = "CODEX_HOME";
 /// owner from before [`HOME`] is told from none.
 pub const DESCRIBE: &str = "provider::openai-codex::accounts::describe";
 /// The pane option naming the Codex account a window runs on: an account
-/// id, or `global` when no worker holds the accounts.
+/// id; `global` only for a window on whatever `CODEX_HOME` tmux's
+/// environment names while no worker holds the accounts (D479).
 pub const MARK_ACCOUNT: &str = "@iii_codex_account";
+/// The id provider-openai-codex gives Codex's own folder (`~/.codex`): the
+/// account a window runs on when no worker names another (D479).
+pub const BUILTIN: &str = "default";
 
 /// The owner may link what an added account shares the first time (P87).
 const WAIT: Duration = Duration::from_secs(5);

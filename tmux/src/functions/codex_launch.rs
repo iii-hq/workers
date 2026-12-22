@@ -43,10 +43,13 @@ fn global_account() -> String {
 pub struct CodexLaunch {
     /// What the pane runs; the `runs` the create functions return.
     pub target: Target,
-    /// The account id, `global` when no worker holds the accounts.
+    /// The account id.
     pub account: String,
     /// The folder it was asked to start in.
     pub folder: Option<String>,
+    /// No worker named the default account's folder: plain `codex`, as
+    /// before, on the built-in account (D479).
+    pub fell_back: bool,
 }
 
 impl CodexLaunch {
@@ -104,11 +107,12 @@ pub(super) async fn plan(
         Chosen::Account(id) => Some(id.as_str()),
         Chosen::Default => None,
     };
-    let (target, account) = match ctx.codex_homes.place(asked).await {
-        Ok(home) => (target_of(&home)?, home.account),
-        // No worker holds the accounts: the default runs as before.
+    let (target, account, fell_back) = match ctx.codex_homes.place(asked).await {
+        Ok(home) => (target_of(&home)?, home.account, false),
+        // No worker holds the accounts: the default runs as before, and the
+        // window names the built-in account, never the default's (D479).
         Err(Unplaced::NoOwner | Unplaced::Older) if asked.is_none() => {
-            (Target::Plain, GLOBAL.to_string())
+            (Target::Plain, codex_home::BUILTIN.to_string(), true)
         }
         Err(unplaced) => return Err(not_placed(asked, unplaced)),
     };
@@ -116,6 +120,7 @@ pub(super) async fn plan(
         target,
         account,
         folder,
+        fell_back,
     }))
 }
 
@@ -153,9 +158,10 @@ fn not_placed(asked: Option<&str>, unplaced: Unplaced) -> String {
         Unplaced::Refused(said) => {
             format!("Codex can't start on {which}, so nothing was opened. {said}")
         }
+        // The default's too: a slow owner is no reason for the built-in one.
         Unplaced::Silent => json!({
             "code": "accounts_unavailable",
-            "message": format!("provider-openai-codex didn't say where {which} runs, so nothing was opened. Try again in a moment."),
+            "message": "Codex's accounts didn't answer in time, so nothing was opened. Try again.",
             "retry": true,
         })
         .to_string(),
@@ -200,14 +206,21 @@ async fn start_codex(
     remain_on_exit: bool,
 ) -> Result<String, String> {
     let mut target = launch.target.clone();
+    let mut launch = launch.clone();
     if target == Target::Plain && launch.account != GLOBAL {
-        match tmux_env::pane_sets(tmux, pane, codex_home::VAR).await {
-            Ok(false) => {}
-            Ok(true) => target = Target::Own,
+        let sets = match tmux_env::pane_sets(tmux, pane, codex_home::VAR).await {
+            Ok(sets) => sets,
             Err(error) => {
                 tracing::debug!(%error, "tmux environment not looked at");
-                target = Target::Own;
+                true
             }
+        };
+        match (sets, launch.fell_back) {
+            (false, _) => {}
+            // Plain `codex` as before, on the folder tmux's environment
+            // names: no account to mark (D479).
+            (true, true) => launch.account = GLOBAL.to_string(),
+            (true, false) => target = Target::Own,
         }
     }
     let command = codex_command(&target);
@@ -269,6 +282,10 @@ mod tests {
             serde_json::from_str(&not_placed(Some("studio"), Unplaced::Silent)).unwrap();
         assert_eq!(silent["code"], "accounts_unavailable");
         assert_eq!(silent["retry"], true);
+        assert_eq!(
+            silent["message"],
+            "Codex's accounts didn't answer in time, so nothing was opened. Try again."
+        );
     }
 
     #[test]
@@ -277,6 +294,7 @@ mod tests {
             target: Target::Dir("/c/studio".into()),
             account: "studio".into(),
             folder: Some("/home/dev/acme web".into()),
+            fell_back: false,
         };
         let marks = launch.marks();
         assert_eq!(marks[0], (MARK_ACCOUNT, "studio".to_string()));

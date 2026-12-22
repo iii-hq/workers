@@ -3765,13 +3765,23 @@ async fn codex_starts_in_its_account_s_folder() {
         "{error}"
     );
     assert_eq!(w.windows(), windows_before, "nothing opened");
+    // The default with an owner that names no folder runs as before, plain
+    // `codex`: on whatever tmux's environment names, so no account is
+    // marked; on Codex's own folder, marked as the built-in account, never
+    // as the default's (D479).
+    let aside = windows::create(&w.ctx, codex_window("aside", &elsewhere, "global"))
+        .await
+        .unwrap();
+    assert_eq!(aside.runs.as_deref(), Some("codex"));
+    assert_eq!(w.codex_says(&aside.pane_id).await, "/nowhere/codex");
+    assert_eq!(w.option(&aside.pane_id, "@iii_codex_account"), "global");
     w.tmux(&["set-environment", "-gu", "CODEX_HOME"]);
     let before = windows::create(&w.ctx, codex_window("before", &elsewhere, "global"))
         .await
         .unwrap();
     assert_eq!(before.runs.as_deref(), Some("codex"));
     assert_eq!(w.codex_says(&before.pane_id).await, "its own folder");
-    assert_eq!(w.option(&before.pane_id, "@iii_codex_account"), "global");
+    assert_eq!(w.option(&before.pane_id, "@iii_codex_account"), "default");
 
     // Not with a command or Claude Code.
     let both = windows::CreateWindowInput {

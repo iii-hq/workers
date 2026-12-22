@@ -15,9 +15,10 @@
   `codex`, or `env -u CODEX_HOME codex` when tmux's environment sets the
   variable. The pane is marked `@iii_codex_account` and `@iii_folder`. A
   chosen account whose folder can't be named opens nothing, in words (the
-  `accounts_unavailable` object when the owner doesn't answer); with no such
-  worker the default account is plain `codex`, as typed in a shell. Without
-  `codex` installed the create says so.
+  `accounts_unavailable` object, `retry: true`, when the owner doesn't
+  answer, for the default account too); with no worker naming the default's
+  folder it is plain `codex`, as typed in a shell, marked as the built-in
+  account (`default`). Without `codex` installed the create says so.
 
 - **A window opens on its project's account.** `tmux::windows::create` and
   `tmux::sessions::create` with `claude` and no account chosen (`account` absent or `global`)
