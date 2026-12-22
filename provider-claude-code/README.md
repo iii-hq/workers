@@ -300,6 +300,40 @@ A background session stops by itself after about an hour without use; the
 next message starts it again on the same conversation. Deleting the
 conversation in the Chat stops and removes its background session.
 
+### iii functions in a session
+
+A session can call iii functions from its shell with the `iii` command line
+tool. The worker gives it two things:
+
+- **The engine address.** `III_URL` holds the address of the engine this
+  worker is connected to, so `iii call` reaches that engine by default. When
+  the worker's own engine URL has a user name, a password or a query string,
+  sessions get no address and no note. The worker then logs one warning at
+  startup that does not show the URL.
+- **A short note**, added to the system prompt with `--append-system-prompt`:
+  how to call and find iii functions, and what not to run. It is sent only
+  when `iii` is on the PATH the worker gives `claude`. Your own
+  `--append-system-prompt` in `claude_args` keeps its text and the note
+  follows it. With `--append-system-prompt-file` there, no note is sent.
+
+A conversation that started before the note existed may go on without it:
+Claude Code keeps the system prompt a conversation began with.
+
+The session's `III_URL` replaces one from your shell or your Claude Code
+settings: the worker's settings file takes precedence over the user, project
+and local ones. To reach another engine for one call, use
+`iii call --engine <url>`. To start another project's own engine, run
+`env -u III_URL iii compose --up`: with `III_URL` set, `iii compose --up`
+joins the engine it names and starts none.
+
+Set `iii_cli: false` in the `harness` block to turn both off. The worker stops
+setting `III_URL` as soon as it restarts with the key off. A conversation that
+already has the note keeps it until it is compacted or you start a new one.
+
+This is not an access policy. A session has a shell on this computer, so it
+can reach any engine this computer can connect to and call any function there.
+The only limit is Claude Code's own permissions.
+
 ### Permission cards and rules
 
 A `PermissionRequest` opens a `cc_p_` card whose request carries a
@@ -1067,6 +1101,7 @@ harness:
   stream: true             # false: the transcript only, no proxy (a conversation pinned to another account fails)
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
+  iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
@@ -1084,7 +1119,7 @@ The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings.json`,
 which Claude Code merges with them, carrying the hooks for the cards and for
 a background task the person stopped (UserPromptSubmit, 10 s, never held
-through a restart), and the proxy's environment. On Windows the worker is the provider alone.
+through a restart), the proxy's environment and `III_URL`. On Windows the worker is the provider alone.
 
 ## Running
 

@@ -151,10 +151,8 @@ impl IiiDb {
         }
     }
 
-    /// The statement as this connection's driver reads it.
-    async fn dialect<'a>(&self, sql: &'a str) -> Result<Cow<'a, str>, SentinelError> {
-        let postgres = self
-            .postgres
+    async fn is_postgres(&self) -> Result<bool, SentinelError> {
+        self.postgres
             .get_or_try_init(|| async {
                 let reply = self
                     .runtime
@@ -180,8 +178,13 @@ impl IiiDb {
                     ))),
                 }
             })
-            .await?;
-        Ok(if *postgres {
+            .await
+            .copied()
+    }
+
+    /// The statement as this connection's driver reads it.
+    async fn dialect<'a>(&self, sql: &'a str) -> Result<Cow<'a, str>, SentinelError> {
+        Ok(if self.is_postgres().await? {
             Cow::Owned(store::numbered_placeholders(sql))
         } else {
             Cow::Borrowed(sql)
@@ -191,6 +194,10 @@ impl IiiDb {
 
 #[async_trait]
 impl Db for IiiDb {
+    async fn is_sqlite(&self) -> Result<bool, SentinelError> {
+        Ok(!self.is_postgres().await?)
+    }
+
     async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<NamedRow>, SentinelError> {
         let sql = self.dialect(sql).await?;
         let response = self
