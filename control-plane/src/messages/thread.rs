@@ -546,6 +546,11 @@ fn item_actions(projects: &[(String, String)]) -> Vec<AttentionAction> {
     ]
 }
 
+/// The id of a thread's item, up to the seq of the message that raised it.
+pub(super) fn item_prefix(thread_id: &str) -> String {
+    format!("control-plane:{ITEM_KIND}:{thread_id}:")
+}
+
 /// One item per thread while a message waits: a burst updates the open one.
 async fn raise_or_touch(ctx: &Arc<Ctx>, thread_id: &str) {
     let (open, first) = ctx
@@ -571,7 +576,7 @@ async fn raise_or_touch(ctx: &Arc<Ctx>, thread_id: &str) {
         .unwrap_or_default();
     let projects = crate::federation::known_projects(ctx).await;
     let record = crate::attention::item(
-        format!("control-plane:{ITEM_KIND}:{thread_id}:{first}"),
+        format!("{}{first}", item_prefix(thread_id)),
         Some(thread_id.to_owned()),
         ITEM_KIND,
         AttentionSeverity::Info,

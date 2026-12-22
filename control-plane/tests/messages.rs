@@ -1730,3 +1730,36 @@ async fn a_message_of_a_project_needs_the_person_and_one_of_none_does_not_count(
     assert_eq!(listed["open_count"], 1, "{listed}");
     assert_eq!(summary["machine"]["waiting_on_you"], 1, "{summary}");
 }
+
+/// What `work` does to the database while the control plane is stopped, as an older one left it.
+async fn kept_from_before(w: &mut World, work: impl FnOnce(&rusqlite::Connection)) {
+    w.plane.kill();
+    work(&rusqlite::Connection::open(w.data.path().join("control-plane.db")).unwrap());
+    w.plane.restart();
+    wait_ready(&w.person).await;
+}
+
+/// D-52: a message kept with Slack's own markup reads as one that arrives now, in the thread and in
+/// its item, after a start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_kept_with_slacks_markup_reads_with_the_names() {
+    let Some(mut w) = world().await else { return };
+    let dm = w.receive(inbound("T:D1", "m1", "Hello")).await;
+    let mut mention = inbound("T:C9:1", "m2", "<@U0ADA> is KAN-1 in <#C9>?");
+    mention.why = Some(InboundWhy::Mention);
+    mention.place = Some(InboundWhere {
+        kind: InboundWhereKind::Channel,
+        label: Some("#geral".into()),
+    });
+    mention.from.id = "U2".into();
+    mention.from.label = "Carla".into();
+    let id = w.receive(mention).await;
+    kept_from_before(&mut w, |_| {}).await;
+    let text = "@you is KAN-1 in #geral?";
+    let thread = w.thread(&id).await;
+    assert_eq!(thread["messages"][0]["text"], text, "{thread}");
+    let items = w.items("open").await;
+    let item = items.iter().find(|i| i["activity_id"] == id.as_str());
+    assert_eq!(item.unwrap()["description"], text, "{items:?}");
+    assert_eq!(w.thread(&dm).await["messages"][0]["text"], "Hello");
+}

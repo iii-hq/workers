@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod brief;
 pub mod link;
+mod stored;
 pub mod thread;
 
 use std::collections::HashMap;
@@ -305,8 +306,12 @@ pub fn register(iii: &iii_sdk::IIIClient, ctx: &Arc<Ctx>) {
     brief::register(iii, ctx);
 }
 
-/// What boot does: the provider's row, and the briefs that were being made.
+/// What boot does: what an older version kept is put right, the provider's row,
+/// and the briefs that were being made.
 pub fn start(ctx: &Arc<Ctx>) {
+    if let Err(error) = ctx.store.with_tx(stored::put_right) {
+        tracing::warn!(%error, "the messages kept from before stay as they are");
+    }
     thread::register_provider(ctx);
     let ctx = ctx.clone();
     tokio::spawn(async move { brief::recover(&ctx, 0).await });
