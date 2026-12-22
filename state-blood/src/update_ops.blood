@@ -1,0 +1,429 @@
+/// The six operations of state::update, with the limits, codes and messages of the Rust worker
+/// (state/src/update_ops.rs). Every value here is normalized, so object keys are sorted.
+namespace state_blood.update_ops
+
+pub struct BadInput { pub why: str }
+pub struct OpError { pub op_index: u64, pub code: str, pub message: str }
+
+/// Path segments are literal keys: a dot does not descend. An empty path is the root.
+pub enum Op {
+    Set { path: str, value: std.json.Value }
+    Merge { path: Vec<str>, value: std.json.Value }
+    Increment { path: str, by: i64 }
+    Decrement { path: str, by: i64 }
+    Append { path: Vec<str>, value: std.json.Value }
+    Remove { path: str }
+}
+
+pub struct Applied { pub value: std.json.Value, pub errors: Vec<OpError> }
+
+pub const DOC_URL: str = "https://workers.iii.dev/workers/iii-state#error-codes"
+
+priv const MAX_PATH_DEPTH: u64 = 32
+priv const MAX_SEGMENT_BYTES: u64 = 256
+priv const MAX_VALUE_DEPTH: u64 = 16
+priv const MAX_VALUE_KEYS: u64 = 1024
+
+/// Why one operation was skipped.
+priv struct Refusal { code: str, message: str }
+
+pub fn parse_ops(v: std.json.Value) -> Vec<Op> fails { BadInput } {
+    let .List { items } = v else { fail BadInput { why: "ops must be an array" } }
+    let out: Vec<Op> = []
+    for i in 0..items.len() { out.push(parse_op(items[i])?) }
+    out
+}
+
+/// Applies the operations in order. One that fails is reported and skipped.
+pub fn apply(move old: Option<std.json.Value>, ops: [Op]) -> Applied {
+    // While true, current is a stand-in for a missing value, which the root forms of increment,
+    // decrement and append replace instead of reading.
+    let missing = old is .None
+    let current = match move old {
+        .Some(v) => v,
+        .None => empty(),
+    }
+    let errors: Vec<OpError> = []
+    for i in 0..ops.len() {
+        try {
+            apply_op(mut current, missing, ops[i])?
+            missing = false
+        } catch {
+            Refusal { code, message } => errors.push(OpError { op_index: i, code, message }),
+        }
+    }
+    Applied { value: move current, errors: move errors }
+}
+
+priv fn apply_op(mut current: std.json.Value, missing: bool, op: Op) fails { Refusal } {
+    match op {
+        .Set { path, value } => {
+            check_field("set", path)?
+            if path.len() == 0 {
+                current = value.clone()
+            } else {
+                need_object("set", path, current)?
+                put(mut current, path, value.clone())
+            }
+        },
+        .Merge { path, value } => {
+            check_path("merge", path)?
+            check_merge_value(value)?
+            // A root that is not an object is left alone, with no error.
+            if path.len() > 0 || current.is_object() { merge_at(mut current, path, value) }
+        },
+        .Increment { path, by } => step("increment", mut current, missing, path, by)?,
+        .Decrement { path, by } => step("decrement", mut current, missing, path, by)?,
+        .Append { path, value } => {
+            check_path("append", path)?
+            let refused: Option<Refusal> = .None
+            if path.len() == 0 {
+                if missing { current = std.json.Value.Null }
+                refused = append_to(mut current, value, "root")
+                if missing && refused is .Some(_) { current = empty() }
+            } else {
+                need_object("append", "[${std.text.join(path, ", ")}]", current)?
+                refused = append_at(mut current, path, value, path.len() > 1)
+            }
+            if move refused is .Some(r) { fail move r }
+        },
+        .Remove { path } => {
+            check_field("remove", path)?
+            if path.len() == 0 {
+                current = std.json.Value.Null
+            } else {
+                need_object("remove", path, current)?
+                drop_member(mut current, path)
+            }
+        },
+    }
+}
+
+// ---- numbers
+
+priv fn step(name: str, mut current: std.json.Value, missing: bool, path: str, by: i64) fails { Refusal } {
+    check_field(name, path)?
+    if path.len() == 0 {
+        current = if missing { first(name, by) } else { moved(name, "root", current, by)? }
+        return
+    }
+    need_object(name, path, current)?
+    let next = match current.get_view(path) {
+        .Some(v) => moved(name, path, v, by)?,
+        .None => first(name, by),
+    }
+    put(mut current, path, move next)
+}
+
+/// The value a missing number starts at.
+priv fn first(name: str, by: i64) -> std.json.Value {
+    if name == "increment" { return std.json.Value.from_i64(by) }
+    try { std.json.Value.from_i64(by.checked_neg()?) } catch {
+        _ => std.json.Value.from_u64(by.unsigned_abs()),
+    }
+}
+
+/// v plus or minus by: as i64 when it fits, then u64, then f64.
+priv fn moved(name: str, label: str, v: std.json.Value, by: i64) -> std.json.Value fails { Refusal } {
+    let up = name == "increment"
+    if whole_i64(v) is .Some(n) {
+        try { return std.json.Value.from_i64(if up { n.checked_add(by)? } else { n.checked_sub(by)? }) } catch { _ => {} }
+    }
+    if whole_u64(v) is .Some(n) {
+        let size = by.unsigned_abs()
+        try { return std.json.Value.from_u64(if up == (by >= 0) { n.checked_add(size)? } else { n.checked_sub(size)? }) } catch { _ => {} }
+    } else if v is .Number { value } {
+        if state_blood.canon.is_float(value.text) {
+            let x = v.as_f64() ?? 0.0
+            let sum = if up { x + by.to_f64() } else { x - by.to_f64() }
+            if state_blood.canon.of_f64(sum) is .Some(out) { return out.clone() }
+        }
+    }
+    fail Refusal { code: "$name.not_number", message: "Expected number at path '$label', got ${type_name(v)}." }
+}
+
+priv fn whole_i64(v: std.json.Value) -> Option<i64> {
+    if v is .Number { value } && !state_blood.canon.is_float(value.text) { return v.as_i64() }
+    .None
+}
+
+priv fn whole_u64(v: std.json.Value) -> Option<u64> {
+    if v is .Number { value } && !state_blood.canon.is_float(value.text) { return v.as_u64() }
+    .None
+}
+
+// ---- merge and append
+
+/// Merges into the object at path, replacing whatever is not an object on the way.
+priv fn merge_at(mut node: std.json.Value, path: [str], value: std.json.Value) {
+    if !node.is_object() { node = empty() }
+    if path.len() == 0 {
+        let .Object { keys, values } = value else { return }
+        for i in 0..keys.len() { put(mut node, keys[i], values[i].clone()) }
+        return
+    }
+    let child = take_member(mut node, path[0]) ?? empty()
+    merge_at(mut child, path[1..path.len()], value)
+    put(mut node, path[0], move child)
+}
+
+/// Appends at a path of one or more segments. A missing leaf of a nested path always becomes an
+/// array; a missing first-level field keeps a string as a string.
+priv fn append_at(mut node: std.json.Value, path: [str], value: std.json.Value, nested: bool) -> Option<Refusal> {
+    if !node.is_object() { node = empty() }
+    let child = take_member(mut node, path[0])
+    let out: Option<Refusal> = .None
+    let next = if path.len() > 1 {
+        let inner = move child ?? empty()
+        out = append_at(mut inner, path[1..path.len()], value, nested)
+        inner
+    } else {
+        match move child {
+            .Some(leaf) => {
+                out = append_to(mut leaf, value, path[0])
+                leaf
+            },
+            .None => if nested { list_of(value) } else { first_append(value) },
+        }
+    }
+    put(mut node, path[0], move next)
+    out
+}
+
+priv fn append_to(mut target: std.json.Value, value: std.json.Value, label: str) -> Option<Refusal> {
+    match std.mem.replace(mut target, std.json.Value.Null) {
+        .List { items } => {
+            items.push(value.clone())
+            target = std.json.Value.List { items: move items }
+        },
+        .Str { value: text } => {
+            let more = value.as_str_view()
+            if more is .Some(s) { text.push(s) }
+            let bad = more is .None
+            target = std.json.Value.Str { value: move text }
+            if bad {
+                return .Some(Refusal {
+                    code: "append.type_mismatch",
+                    message: "Expected string append value at path '$label', got ${type_name(value)}.",
+                })
+            }
+        },
+        .Null => { target = first_append(value) },
+        other => {
+            let kind = type_name(other)
+            target = move other
+            return .Some(Refusal {
+                code: "append.type_mismatch",
+                message: "Cannot append at path '$label': target is $kind, expected array, string, null, or missing field.",
+            })
+        },
+    }
+    .None
+}
+
+priv fn first_append(value: std.json.Value) -> std.json.Value {
+    if value.is_str() { value.clone() } else { list_of(value) }
+}
+
+priv fn list_of(value: std.json.Value) -> std.json.Value {
+    std.json.Value.List { items: std.buf.one(value.clone()) }
+}
+
+// ---- checks
+
+priv fn check_field(name: str, path: str) fails { Refusal } {
+    if path.len() > 0 { check_segment(name, path)? }
+}
+
+priv fn check_path(name: str, path: [str]) fails { Refusal } {
+    if path.len() > MAX_PATH_DEPTH {
+        fail Refusal { code: "$name.path.too_deep", message: "Path depth ${path.len()} exceeds maximum of $MAX_PATH_DEPTH" }
+    }
+    for segment in path { check_segment(name, segment)? }
+}
+
+priv fn check_segment(name: str, segment: str) fails { Refusal } {
+    if segment.len() == 0 {
+        fail Refusal { code: "$name.path.empty_segment", message: "Path contains an empty segment" }
+    }
+    if segment.len() > MAX_SEGMENT_BYTES {
+        fail Refusal {
+            code: "$name.path.segment_too_long",
+            message: "Path segment of ${segment.len()} bytes exceeds maximum of $MAX_SEGMENT_BYTES",
+        }
+    }
+    if is_sink(segment) {
+        fail Refusal {
+            code: "$name.path.proto_polluted",
+            message: "Path segment '$segment' is not allowed (prototype pollution).",
+        }
+    }
+}
+
+priv fn check_merge_value(value: std.json.Value) fails { Refusal } {
+    let .Object { keys } = value else {
+        fail Refusal { code: "merge.value.not_an_object", message: "Merge value must be a JSON object" }
+    }
+    if keys.len() > MAX_VALUE_KEYS {
+        fail Refusal {
+            code: "merge.value.too_many_keys",
+            message: "Merge value has ${keys.len()} top-level keys, exceeds maximum of $MAX_VALUE_KEYS",
+        }
+    }
+    for i in 0..keys.len() {
+        if is_sink(keys[i]) {
+            fail Refusal {
+                code: "merge.value.proto_polluted",
+                message: "Merge value top-level key \"${keys[i]}\" is a prototype-pollution sink",
+            }
+        }
+    }
+    let deep = depth(value)
+    if deep > MAX_VALUE_DEPTH {
+        fail Refusal {
+            code: "merge.value.too_deep",
+            message: "Merge value JSON nesting depth $deep exceeds maximum of $MAX_VALUE_DEPTH",
+        }
+    }
+}
+
+priv fn is_sink(key: str) -> bool {
+    key == "__proto__" || key == "constructor" || key == "prototype"
+}
+
+priv fn need_object(name: str, label: str, current: std.json.Value) fails { Refusal } {
+    if current.is_object() { return }
+    fail Refusal {
+        code: "$name.target_not_object",
+        message: "Cannot $name at path '$label': target is ${type_name(current)}, expected object.",
+    }
+}
+
+priv fn depth(v: std.json.Value) -> u64 {
+    let deepest: u64 = 0
+    match v {
+        .List { items } => for i in 0..items.len() { deepest = std.num.max(deepest, depth(items[i])) },
+        .Object { values } => for i in 0..values.len() { deepest = std.num.max(deepest, depth(values[i])) },
+        _ => return 0,
+    }
+    deepest + 1
+}
+
+priv fn type_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { .. } => "boolean",
+        .Number { .. } => "number",
+        .Str { .. } => "string",
+        .List { .. } => "array",
+        .Object { .. } => "object",
+    }
+}
+
+// ---- sorted objects
+
+priv fn empty() -> std.json.Value { std.json.object().finish() }
+
+/// Where key is, or where it belongs.
+priv fn find(keys: buf<str>, key: str) -> (u64, bool) {
+    let low: u64 = 0
+    let high = keys.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        match keys[mid].cmp(key) {
+            .Less => { low = mid + 1 },
+            .Equal => return (mid, true),
+            .Greater => { high = mid },
+        }
+    }
+    (low, false)
+}
+
+priv fn put(mut v: std.json.Value, key: str, move value: std.json.Value) {
+    let .Object { keys, values } = std.mem.replace(mut v, std.json.Value.Null) else { return }
+    let (at, found) = find(keys, key)
+    if found {
+        values[at] = move value
+    } else {
+        keys.push(key.clone())
+        values.push(move value)
+        let i = keys.len() - 1
+        while i > at {
+            keys.swap(i, i - 1)
+            values.swap(i, i - 1)
+            i -= 1
+        }
+    }
+    v = std.json.Value.Object { keys: move keys, values: move values }
+}
+
+/// Takes the member's value and leaves null in its place; put writes it back.
+priv fn take_member(mut v: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { keys, values } = std.mem.replace(mut v, std.json.Value.Null) else { return .None }
+    let (at, found) = find(keys, key)
+    let out: Option<std.json.Value> = .None
+    if found { out = .Some(std.mem.replace(mut values[at], std.json.Value.Null)) }
+    v = std.json.Value.Object { keys: move keys, values: move values }
+    out
+}
+
+priv fn drop_member(mut v: std.json.Value, key: str) {
+    let .Object { keys, values } = std.mem.replace(mut v, std.json.Value.Null) else { return }
+    let (at, found) = find(keys, key)
+    if found {
+        for i in at..(keys.len() - 1) {
+            keys.swap(i, i + 1)
+            values.swap(i, i + 1)
+        }
+        let _ = keys.pop()
+        let _ = values.pop()
+    }
+    v = std.json.Value.Object { keys: move keys, values: move values }
+}
+
+// ---- input
+
+priv fn parse_op(v: std.json.Value) -> Op fails { BadInput } {
+    let kind = text_of(v, "type")?
+    if kind == "set" {
+        // A missing value sets null.
+        let value = value_of(v) ?? std.json.Value.Null
+        return Op.Set { path: text_of(v, "path")?, value: move value }
+    }
+    if kind == "merge" { return Op.Merge { path: path_of(v)?, value: value_of(v)? } }
+    if kind == "append" { return Op.Append { path: path_of(v)?, value: value_of(v)? } }
+    if kind == "increment" { return Op.Increment { path: text_of(v, "path")?, by: by_of(v)? } }
+    if kind == "decrement" { return Op.Decrement { path: text_of(v, "path")?, by: by_of(v)? } }
+    if kind == "remove" { return Op.Remove { path: text_of(v, "path")? } }
+    fail BadInput { why: "unknown variant $kind, expected one of set, merge, increment, decrement, append, remove" }
+}
+
+priv fn text_of(v: std.json.Value, field: str) -> str fails { BadInput } {
+    let .Some(x) = v.get_view(field) else { fail BadInput { why: "missing field $field" } }
+    x.as_str() ?? fail BadInput { why: "field $field must be a string" }
+}
+
+priv fn value_of(v: std.json.Value) -> std.json.Value fails { BadInput } {
+    let .Some(x) = v.get_view("value") else { fail BadInput { why: "missing field value" } }
+    x.to_owned()
+}
+
+priv fn by_of(v: std.json.Value) -> i64 fails { BadInput } {
+    let .Some(x) = v.get_view("by") else { fail BadInput { why: "missing field by" } }
+    whole_i64(x) ?? fail BadInput { why: "field by must be a 64-bit integer" }
+}
+
+/// Absent, null, "" and [] all mean the root.
+priv fn path_of(v: std.json.Value) -> Vec<str> fails { BadInput } {
+    let out: Vec<str> = []
+    let .Some(x) = v.get_view("path") else { return out }
+    match x {
+        .Null => {},
+        .Str { value } => if value.len() > 0 { out.push(value.clone()) },
+        .List { items } => for i in 0..items.len() {
+            out.push(items[i].as_str() ?? fail BadInput { why: "path segments must be strings" })
+        },
+        _ => fail BadInput { why: "path must be a string or an array of strings" },
+    }
+    out
+}

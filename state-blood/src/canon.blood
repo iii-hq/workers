@@ -39,6 +39,14 @@ pub fn is_float(text: str) -> bool {
     false
 }
 
+/// The normalized value of a float; JSON has no form for infinity or NaN.
+pub fn of_f64(x: f64) -> Option<std.json.Value> {
+    match float_text(x) {
+        .Some(text) => .Some(std.json.Value.Number { value: std.json.Number { text } }),
+        .None => .None,
+    }
+}
+
 /// serde_json equality of two normalized values.
 pub fn same(a: std.json.Value, b: std.json.Value) -> bool {
     match (a, b) {
@@ -88,8 +96,12 @@ priv fn number(text: str) -> str fails { BadJson } {
         return text.clone()
     }
     let .Some(x) = v.as_f64() else { fail BadJson { why: "number out of range: $text" } }
-    if !std.f64.is_finite(x) { fail BadJson { why: "number out of range: $text" } }
+    float_text(x) ?? fail BadJson { why: "number out of range: $text" }
+}
+
+priv fn float_text(x: f64) -> Option<str> {
+    if !std.f64.is_finite(x) { return .None }
     let out: str = std.json.encode(x)
     if !is_float(out) { out.push(".0") }
-    out
+    .Some(move out)
 }
