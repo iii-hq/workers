@@ -376,6 +376,8 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
 /// Why `message` is not typed into a running turn, or None. One that starts
 /// with a `/` runs as a turn of its own, a command or not: Claude Code trims
 /// what it queues, and reads a command in it whatever comes before the `/`.
+/// So does one that starts with a `!`: the shell runs it, and what Claude
+/// Code writes for it (`<bash-input>`) doesn't say which message it was.
 fn message_refusal(message: &Value) -> Option<&'static str> {
     let blocks: Vec<Value> = match message {
         Value::String(text) => vec![json!({ "type": "text", "text": text })],
@@ -401,6 +403,9 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
     }
     if words.starts_with('/') {
         return Some("a slash command runs as a turn of its own");
+    }
+    if words.starts_with('!') {
+        return Some("a shell command runs as a turn of its own");
     }
     None
 }
@@ -437,22 +442,43 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
     if steers.is_empty() {
         return (Vec::new(), text.to_string());
     }
-    let said = unwrapped(text);
-    let whole = normalize(&said);
-    if whole.is_empty() {
-        return (Vec::new(), text.to_string());
+    // As it is too: a version that wraps nothing (2.1.300) leaves tags of the
+    // person's own as they were typed.
+    let without_tags = unwrapped(text);
+    let mut readings = vec![text, &*without_tags];
+    readings.dedup();
+    if let Some(taken) = readings.iter().find_map(|said| take_whole(steers, said)) {
+        return (taken, String::new());
     }
+    // Without them first here: a tag of Claude Code's is no line typed in the
+    // terminal.
+    readings
+        .iter()
+        .rev()
+        .find_map(|said| take_lines(steers, said))
+        .unwrap_or_else(|| (Vec::new(), text.to_string()))
+}
+
+/// What was typed for `steer`, as it is compared. None before it is, and for
+/// one with nothing to read: a prompt without words is no message.
+fn typed_for(steer: &Steer) -> Option<&str> {
+    steer.text.as_deref().filter(|text| !text.is_empty())
+}
+
+/// The messages that `said` is, all of it: one, or a run of them from the
+/// oldest, however Claude Code joined them.
+fn take_whole(steers: &mut Vec<Steer>, said: &str) -> Option<Vec<Steer>> {
+    let whole = normalize(said);
     if let Some(at) = steers
         .iter()
-        .position(|p| p.text.as_deref() == Some(whole.as_str()))
+        .position(|p| typed_for(p) == Some(whole.as_str()))
     {
-        return (vec![steers.remove(at)], String::new());
+        return Some(vec![steers.remove(at)]);
     }
-    // All of it a run of them, from the oldest, however Claude Code joined them.
     let mut left = whole.as_str();
     let mut count = 0;
     for steer in steers.iter() {
-        let Some(after) = steer.text.as_deref().and_then(|t| left.strip_prefix(t)) else {
+        let Some(after) = typed_for(steer).and_then(|t| left.strip_prefix(t)) else {
             break;
         };
         left = after.trim_start();
@@ -461,17 +487,19 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
             break;
         }
     }
-    if count > 1 && left.is_empty() {
-        return (steers.drain(..count).collect(), String::new());
-    }
-    // Some of its lines theirs, the others typed in the terminal.
+    (count > 1 && left.is_empty()).then(|| steers.drain(..count).collect())
+}
+
+/// The messages that some lines of `said` are, and the other lines, typed in
+/// the terminal.
+fn take_lines(steers: &mut Vec<Steer>, said: &str) -> Option<(Vec<Steer>, String)> {
     let lines: Vec<&str> = said.lines().collect();
     let mut found = Vec::new();
     let mut rest = Vec::new();
     let mut at = 0;
     'line: while at < lines.len() {
         for (index, steer) in steers.iter().enumerate() {
-            let Some(typed) = steer.text.as_deref() else {
+            let Some(typed) = typed_for(steer) else {
                 continue;
             };
             if found.contains(&index) {
@@ -499,7 +527,7 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
         at += 1;
     }
     if found.is_empty() {
-        return (Vec::new(), text.to_string());
+        return None;
     }
     found.sort_unstable();
     let taken = found
@@ -510,7 +538,7 @@ pub(crate) fn take_matching(steers: &mut Vec<Steer>, text: &str) -> (Vec<Steer>,
         .into_iter()
         .rev()
         .collect();
-    (taken, rest.join("\n").trim().to_string())
+    Some((taken, rest.join("\n").trim().to_string()))
 }
 
 /// What a `turn_duration` (Claude Code's turn ended) means for the Chat.
@@ -659,6 +687,16 @@ mod tests {
                 "{text:?}"
             );
         }
+        // Prevents: a command the shell ran, said lost and sent again: it
+        // runs twice.
+        for text in ["!ls", " \n! ls", "\u{200b}!ls", "!"] {
+            assert_eq!(
+                message_refusal(&json!(text)),
+                Some("a shell command runs as a turn of its own"),
+                "{text:?}"
+            );
+        }
+        assert_eq!(message_refusal(&json!("Ship it!\n!ls")), None);
         assert_eq!(
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"  "}]})),
             Some("the message is empty")
@@ -793,6 +831,59 @@ mod tests {
             let (taken, rest) = take_matching(&mut steers, written);
             assert_eq!(entries(&taken), ["e1"], "{sent:?}");
             assert_eq!(rest, "", "{sent:?}");
+        }
+    }
+
+    // Prevents: a message with the tags of a paste in it, copied from a
+    // transcript, not known in 2.1.300, which wraps none and writes them as
+    // they were typed: a second turn, or the Chat saying that it was lost.
+    #[test]
+    fn a_message_with_the_tags_in_it_is_matched_where_nothing_is_wrapped() {
+        let own = "<pasted_content id=\"d1ac\">\na\nb\n</pasted_content id=\"d1ac\">";
+        for (written, left) in [
+            (own.to_string(), ""),
+            (format!("{own}\nand one more"), ""),
+            (
+                format!("typed in the terminal\n{own}"),
+                "typed in the terminal",
+            ),
+        ] {
+            let mut steers = vec![typed("e1", own), typed("e2", "and one more")];
+            let (taken, rest) = take_matching(&mut steers, &written);
+            assert_eq!(taken[0].entry_id, "e1", "{written:?}");
+            assert_eq!(rest, left, "{written:?}");
+        }
+        // One that is only a tag.
+        let mut steers = vec![typed("e1", "<pasted_content id=\"d1ac\">")];
+        let (taken, _) = take_matching(&mut steers, "<pasted_content id=\"d1ac\">");
+        assert_eq!(entries(&taken), ["e1"]);
+    }
+
+    // Prevents: one of two messages taken for the other: Claude Code puts no
+    // `\` in a word that only begins like its tag, so this one is the
+    // person's.
+    #[test]
+    fn a_backslash_before_another_word_is_the_persons() {
+        let mut steers = vec![
+            typed("e1", "Is it <\\pasted_contents>?"),
+            typed("e2", "Is it <pasted_contents>?"),
+        ];
+        let (taken, _) = take_matching(&mut steers, "Is it <pasted_contents>?");
+        assert_eq!(entries(&taken), ["e2"]);
+    }
+
+    // Prevents: a prompt with no words (a picture pasted in the terminal, an
+    // empty paste) taken for a message.
+    #[test]
+    fn a_prompt_with_nothing_to_read_is_no_message() {
+        for text in [
+            "",
+            " \n\u{200b}",
+            "<pasted_content id=\"d1ac\">\n\n</pasted_content id=\"d1ac\">",
+        ] {
+            let mut steers = vec![steer("e1", Some("")), steer("e2", Some("two"))];
+            let (taken, rest) = take_matching(&mut steers, text);
+            assert_eq!((taken.len(), rest.as_str()), (0, text));
         }
     }
 

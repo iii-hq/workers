@@ -100,15 +100,23 @@
   reach Claude Code, which had answered it.
 
 - **A message that starts with `/` always runs as a turn of its own.** One
-  with no name after it, or whose name begins with a digit or a letter that
-  isn't Latin (`/ x`, `/9x`), was typed into the turn Claude Code was in:
+  with no name after it, or whose name begins with a digit or a letter
+  outside a–z (`/ x`, `/9x`), was typed into the turn Claude Code was in:
   Claude Code answered it itself, the model never read it, and the Chat said
   that it was lost. Claude Code's words on how a command is written show as
   its answer, not as something typed in the terminal.
 
-- **An attachment opens whatever its name.** Claude Code writes a prompt, and
-  the path in it, with a letter and its marks as one character, and Read
-  didn't find a file named with them apart, as a Mac names one in Korean.
+- **So does one that starts with `!`.** Sent while Claude Code worked, its
+  command ran, and the Chat then said that it did not reach Claude Code and
+  to send it again: the command ran twice.
+
+- **Attachments with some names open.** Claude Code writes a prompt, and the
+  path in it, with a letter and its marks as one character, and Read didn't
+  find a file named with them apart, as a Mac names one in Korean. A name of
+  80 letters in Korean or Japanese was too long for the disk, and the file
+  wasn't saved. A name cut at its 80th letter lost its extension, and Read
+  showed a PDF as its raw source. A name keeps up to 200 bytes now, its
+  extension among them.
 
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
@@ -145,8 +153,9 @@
   `/server:prompt` (its name is `/mcp__server__prompt`), and a name in other
   capitals (`/Cost`). The Chat shows Claude Code's answer now, "Unknown
   command: /greet", as it did for one with arguments. A skill's short name
-  works as before. One whose name begins with a digit or with a letter that
-  isn't Latin (`/1on1`) is sent as text before Claude Code 2.1.348.
+  works as before. One whose name begins with a digit or with a letter
+  outside a–z (`/1on1`, `/über`) is sent as text in Claude Code 2.1.300, and
+  runs in 2.1.348.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,
