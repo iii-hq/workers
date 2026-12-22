@@ -8,14 +8,32 @@
 
 use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog};
 
-fn denied(id: &str) -> bool {
-    INVESTIGATION_DENY
+fn matches(patterns: &[&str], id: &str) -> bool {
+    patterns
         .iter()
         .any(|pattern| match pattern.strip_suffix('*') {
             Some(prefix) => id.starts_with(prefix),
             None => *pattern == id,
         })
 }
+
+fn denied(id: &str) -> bool {
+    matches(&INVESTIGATION_DENY, id)
+}
+
+/// GitHub's reads, by what the last part of their ids says they do.
+const GITHUB_READS: [&str; 10] = [
+    "view",
+    "list",
+    "diff",
+    "checks",
+    "files",
+    "failed-log",
+    "code",
+    "issues",
+    "prs",
+    "repos",
+];
 
 #[test]
 fn every_registered_function_is_decided_one_way_or_the_other() {
@@ -47,25 +65,62 @@ fn deny_wins_over_allow_so_nothing_allowed_may_also_be_denied() {
 }
 
 #[test]
-fn the_allow_list_is_reads_its_own_record_and_the_deliberate_external_reach() {
+fn the_allow_list_is_reads_its_own_record_and_the_web() {
     // Everything an investigation may call is a read, this worker's own
-    // record of the diagnosis and of the notes on the way, or GitHub and the web — allowed on purpose,
-    // writes included, so a new entry has to be one of these on purpose too.
+    // record of the diagnosis and of the notes on the way, or the web, whose
+    // fetch takes any method. A new entry has to be one of these on purpose.
     for id in INVESTIGATION_ALLOW {
         let is_read = id.starts_with("coder::")
             || id.starts_with("engine::functions::")
             || id == "sentinel::evidence::get"
             || id == "sentinel::trace::get"
             || id == "sentinel::logs::list";
-        let external = id == "github::*" || id == "web::*";
+        let github_read = id
+            .strip_prefix("github::")
+            .and_then(|rest| rest.rsplit("::").next())
+            .is_some_and(|last| GITHUB_READS.contains(&last));
         assert!(
             is_read
-                || external
+                || github_read
+                || id == "web::*"
                 || id == "sentinel::diagnosis::record"
                 || id == "sentinel::diagnosis::note",
-            "{id} is neither a read, its own record, nor the external reach"
+            "{id} is neither a read, its own record, nor the web"
         );
     }
+}
+
+/// The error text an investigation reads may be a stranger's, and nobody
+/// approves its calls: nothing it could be talked into changes GitHub.
+#[test]
+fn an_investigation_reads_github_and_changes_nothing_there() {
+    for id in [
+        "github::exec",
+        "github::api",
+        "github::pr::merge",
+        "github::pr::create",
+        "github::pr::edit",
+        "github::pr::comment",
+        "github::pr::reply",
+        "github::pr::review",
+        "github::pr::revert",
+        "github::pr::watch",
+        "github::issue::create",
+        "github::issue::edit",
+        "github::issue::comment",
+        "github::issue::close",
+        "github::run::rerun",
+        "github::run::cancel",
+        "github::workflow::run",
+        "github::release::create",
+        "github::setup::enable-webhooks",
+    ] {
+        assert!(
+            !matches(&INVESTIGATION_ALLOW, id),
+            "{id} must not be reachable from an investigation"
+        );
+    }
+    assert!(matches(&INVESTIGATION_ALLOW, "github::pr::diff"));
 }
 
 #[test]

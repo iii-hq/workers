@@ -64,7 +64,7 @@ export function Look(props: { subject: Subject }) {
         : { title: 'No code to read', detail: `No repository is set for ${worker}`, state: 'skipped' },
       {
         title: l?.repository ? 'An agent is reading both' : 'An agent is reading it',
-        detail: 'It reads, and leaves your files as they are.',
+        detail: 'It can only read your code and your GitHub.',
         state: 'active',
       },
       {

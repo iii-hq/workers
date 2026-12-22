@@ -964,16 +964,23 @@ pub fn catalog() -> Vec<FunctionSpec> {
     ]
 }
 
-/// Function ids an investigation session may call. There is no approval gate
-/// in this design, so this list is the whole permission model: it holds the
-/// reads an investigation needs, this worker's own record of the diagnosis
-/// and of the notes on the way to it, and GitHub and the web. Those two are reached on purpose — an issue, a PR
-/// or a page can explain a failure — and they are the one place the
-/// read-only rule does not hold: `github::*` can merge and create, and
-/// `web::fetch` can POST.
+/// Function ids a joint investigation may call.
 pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 
-pub const INVESTIGATION_ALLOW: [&str; 14] = [
+/// Function ids an investigation session may call. There is no approval gate
+/// in this design, so this list is the whole permission model: it holds the
+/// reads an investigation needs, and this worker's own record of the
+/// diagnosis and of the notes on the way to it.
+///
+/// The agent reads error text that a stranger may have written, so what it
+/// may do is what that text could talk it into. GitHub is therefore its reads
+/// one by one (an issue or a PR can explain a failure), never `github::*`,
+/// which also holds `github::exec`, `github::api` and the merge. A new read
+/// there has to be added here.
+///
+/// The web is the one limit left: `web::fetch` takes any method, and an id
+/// cannot say otherwise. An investigation can send a POST to an address.
+pub const INVESTIGATION_ALLOW: [&str; 32] = [
     "coder::info",
     "coder::read-file",
     "coder::search",
@@ -986,7 +993,25 @@ pub const INVESTIGATION_ALLOW: [&str; 14] = [
     LOGS_LIST_ID,
     DIAGNOSIS_RECORD_ID,
     DIAGNOSIS_NOTE_ID,
-    "github::*",
+    "github::pr::view",
+    "github::pr::list",
+    "github::pr::diff",
+    "github::pr::checks",
+    "github::pr::files",
+    "github::issue::view",
+    "github::issue::list",
+    "github::search::code",
+    "github::search::issues",
+    "github::search::prs",
+    "github::search::repos",
+    "github::run::view",
+    "github::run::list",
+    "github::run::failed-log",
+    "github::release::view",
+    "github::release::list",
+    "github::repo::view",
+    "github::repo::list",
+    "github::workflow::list",
     "web::*",
 ];
 

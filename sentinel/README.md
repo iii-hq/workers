@@ -130,10 +130,14 @@ and the logs of that trace.
 **Investigate** opens a harness session beside the page. You watch the agent
 read the checkout mapped to the failing worker, and you can write to it at any
 time; a message lands in the turn that is already running. When it has a
-cause it records one by calling `sentinel::diagnosis::record`, which is the
-only write to this worker its policy allows. Besides reads of the code and
-the evidence, it can reach GitHub and the web, writes included (a PR merge,
-a POST); the engine's raw telemetry is not on the list at all. Each recording is a version;
+cause it records one by calling `sentinel::diagnosis::record`; that and its
+notes on the way are the only writes to this worker its policy allows. It
+reads the code, the evidence and GitHub (pull requests, issues, runs, releases,
+searches), and changes none of them: nobody approves its calls, and the error
+text it reads may be a stranger's. One limit stays: it can fetch pages, and
+`web::fetch` takes any method, so it can send a POST to an address
+(`allow_loopback: false` in the `web` worker keeps it from the services of
+this machine). The engine's raw telemetry is not on the list at all. Each recording is a version;
 the most recent one stands and the earlier ones stay, so the same failure
 diagnosed twice can be compared.
 
