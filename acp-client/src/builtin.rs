@@ -56,6 +56,13 @@ pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.13.0";
 pub const CODEX_ACP_MISSING: &str = "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
      which puts `codex-acp` on the PATH, or install Node.js so that `npx` can run it.";
 
+/// pi's ACP adapter, pinned to the version run live.
+pub const PI_ACP: &str = "pi-acp@0.0.36";
+
+/// The detail of pi found with `pi` alone.
+pub const PI_ACP_MISSING: &str = "pi needs its ACP adapter. Install it with `npm install -g pi-acp`, \
+     which puts `pi-acp` on the PATH, or install Node.js so that `npx` can run it.";
+
 /// A `shell_environment_policy` that does not inherit everything
 /// (`inherit = "core"`) drops `III_URL` from Codex's shell, so `iii` would
 /// address the default engine. `"{III_URL}"` is replaced with the engine
@@ -186,7 +193,16 @@ pub const BUILTINS: &[Builtin] = &[
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
-    row("pi", "pi", "pi-acp", &[]),
+    Builtin {
+        fallback: Some(Fallback {
+            needs: "pi",
+            package: PI_ACP,
+            earlier: &[],
+            env: "PI_ACP_PI_COMMAND",
+            missing: PI_ACP_MISSING,
+        }),
+        ..row("pi", "pi", "pi-acp", &[])
+    },
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -637,7 +653,7 @@ mod tests {
         assert_eq!(v2, ["codex"]);
         assert!(BUILTINS.iter().all(|r| r.protocol == 1 || r.protocol == 2));
         let with_fallback: Vec<_> = BUILTINS.iter().filter(|r| r.fallback.is_some()).collect();
-        assert_eq!(with_fallback.len(), 1);
+        assert_eq!(with_fallback.len(), 2);
         assert_eq!(with_fallback[0].key, "codex");
         assert_eq!(
             with_fallback[0].fallback,
@@ -650,6 +666,18 @@ mod tests {
             })
         );
         assert!(CODEX_ACP_MISSING.chars().count() <= 300);
+        assert_eq!(with_fallback[1].key, "pi");
+        assert_eq!(
+            with_fallback[1].fallback,
+            Some(Fallback {
+                needs: "pi",
+                package: "pi-acp@0.0.36",
+                earlier: &[],
+                env: "PI_ACP_PI_COMMAND",
+                missing: PI_ACP_MISSING,
+            })
+        );
+        assert!(PI_ACP_MISSING.chars().count() <= 300);
         let with_env: Vec<_> = BUILTINS
             .iter()
             .filter(|r| !r.iii_cli_env.is_empty())

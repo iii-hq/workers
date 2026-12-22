@@ -7,6 +7,14 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **pi without its adapter installed.** With `pi` and `npx` on the agent PATH
+  and no `pi-acp`, the worker runs the adapter through `npx`, as it does for
+  Codex: `npx --prefix=<prefix> -y pi-acp@0.0.36`. npm downloads that
+  community package at the first start, with no question asked. With `pi`
+  and neither `pi-acp` nor `npx`, pi shows as `soon`, with a `detail` that
+  says to install the adapter. pi did not show without `pi-acp` before. To
+  avoid the download, install `pi-acp`, set
+  `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`.
 - **A level between allowing everything and asking for everything.**
   `"auto_allow": "edits"` allows an agent's reads, and its file changes
   inside the chat's folder, with no card, and shows a card for each command
