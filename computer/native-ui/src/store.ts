@@ -1,0 +1,347 @@
+/**
+ * What the pages and the widgets share: the computers that are open and what
+ * was done on them, read once and kept current by the worker's events while
+ * something of the app is on screen. A picture never passes through here: a
+ * page gets its id, and the host fetches the bytes.
+ */
+import {
+  type Accessor,
+  createContext,
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  iii,
+  type JsonObject,
+  onCleanup,
+  untrack,
+  useContext,
+} from '@iii-dev/native-ui'
+import { groups, merged, type Stuck, stretches, stuckOn, withAct } from './model/acts'
+import {
+  type Act,
+  FN,
+  type Journal,
+  type Keeps,
+  type Machine,
+  type Picture,
+  readAct,
+  readJournal,
+  readKeeps,
+  readLook,
+  readSessions,
+  readTask,
+  type Session,
+  type Task,
+  why,
+} from './model/api'
+import { asks, DAY, MINUTE, namesOf, SECOND } from './model/words'
+
+// ── Which page is on top ────────────────────────────────────────────────────
+
+/** Whether the calling view is on screen: not under another page. Widgets always are. */
+export const OnScreen = createContext<Accessor<boolean>>(() => true)
+const [pages, setPages] = createSignal<readonly symbol[]>([])
+
+/** In a page: whether it is the one on top. */
+export function usePlace(): Accessor<boolean> {
+  const me = Symbol()
+  setPages((all) => [...all, me])
+  onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
+  return () => pages()[pages().length - 1] === me
+}
+
+// ── What is known ───────────────────────────────────────────────────────────
+
+const [sessions, setSessions] = createSignal<readonly Session[] | null>(null)
+/** Newest first, from every computer. */
+const [acts, setActs] = createSignal<readonly Act[]>([])
+const [more, setMore] = createSignal(false)
+const [past, setPast] = createSignal<readonly Machine[]>([])
+const [keeps, setKeeps] = createSignal<Keeps>({ enabled: true, days: 0, pictureDays: 0, pictureMb: 0 })
+const [loadError, setLoadError] = createSignal('')
+const [now, setNow] = createSignal(Date.now())
+/** The computer the person put on top, by its session. */
+const [chosen, setChosen] = createSignal<string | null>(null)
+
+export { acts, keeps, loadError, more, now, sessions, setChosen, setKeeps }
+
+/** Every computer there is something to say of, open or not, by `computer`. */
+const machines = createRoot(() =>
+  createMemo(() => new Map<string, Machine>([...past(), ...(sessions() ?? [])].map((m) => [m.computer, m]))),
+)
+const names = createRoot(() => {
+  // The open ones share numbers among themselves, and so do the rest.
+  const open = createMemo(() => namesOf(sessions() ?? []))
+  const all = createMemo(() => namesOf([...machines().values()]))
+  return (computer: string) => open().get(computer) ?? all().get(computer) ?? 'A computer'
+})
+export const nameOf = (m: { computer: string } | null | undefined): string => (m ? names(m.computer) : '')
+export const machineOf = (computer: string): Machine | undefined => machines().get(computer)
+export const session = (id: string | null | undefined): Session | undefined => sessions()?.find((s) => s.session === id)
+
+export const actsOf = (computer: string): Act[] => acts().filter((a) => a.computer === computer)
+export const lastAct = (s: Session): Act | undefined => acts().find((a) => a.computer === s.computer)
+export const grouped = createRoot(() => createMemo(() => groups(acts(), machineOf)))
+export const worked = createRoot(() => createMemo(() => stretches(acts())))
+
+/** The oldest act the app knows of: what "since" says. */
+export const since = (): number | null => acts()[acts().length - 1]?.at ?? null
+
+export const holder = createRoot(() => {
+  // Who has the wheel is told apart by a word this device made up once.
+  const [mine, setMine] = createSignal(`app-${Math.floor(Math.random() * 1e12).toString(36)}`)
+  let read: Promise<string> | null = null
+  return {
+    mine,
+    ready: (): Promise<string> => {
+      read ??= iii.storage.get<string>('holder').then(
+        (kept) => {
+          if (typeof kept === 'string' && kept) setMine(kept)
+          else void iii.storage.set('holder', untrack(mine)).catch(() => undefined)
+          return untrack(mine)
+        },
+        () => untrack(mine),
+      )
+      return read
+    },
+  }
+})
+export const holds = (s: Session): boolean => !!s.hold && s.hold.until > now()
+export const iHold = (s: Session): boolean => holds(s) && s.hold?.holder === holder.mine()
+
+/** An agent goes on without getting anywhere; a person at the wheel is trying by hand. */
+export const stuck = (s: Session): Stuck | null => (holds(s) ? null : stuckOn(acts(), s.computer, now()))
+export const needsYou = (s: Session): boolean => asks(s) || stuck(s) !== null
+
+/** Somebody did something here less than a minute ago, or holds it. One that waits for an answer is nobody's. */
+export const inUse = (s: Session): boolean => {
+  if (asks(s) && !holds(s)) return false
+  const last = lastAct(s)
+  return holds(s) || s.run?.stage === 'running' || (!!last && now() - last.at < MINUTE)
+}
+
+/** The open computers: the one last used first, or the one the person chose. */
+export const wall = createRoot(() =>
+  createMemo(() => {
+    const at = (s: Session) => Math.max(lastAct(s)?.at ?? 0, s.openedAt)
+    const all = [...(sessions() ?? [])].sort((a, b) => at(b) - at(a))
+    const top = all.find((s) => s.session === chosen())
+    return top ? [top, ...all.filter((s) => s !== top)] : all
+  }),
+)
+
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+const PAGE = 200
+export const call = (fn: string, payload: JsonObject = {}, timeoutMs = 15_000): Promise<unknown> =>
+  iii.call(fn, payload, { timeoutMs })
+
+// Bumped on each read, so an older answer never overwrites a newer one.
+let generation = 0
+/** What was told since the journal was asked for, until it comes: it may be from before it. */
+let heard: Act[] | null = null
+
+const take = (journal: Journal) => {
+  setPast((known) => [
+    ...new Map([...known, ...journal.machines].map((m): [string, Machine] => [m.computer, m])).values(),
+  ])
+  setKeeps(journal.keeps)
+}
+
+export async function load(): Promise<void> {
+  const mine = ++generation
+  heard = []
+  try {
+    const [open, raw] = await Promise.all([
+      call(FN.sessions),
+      call(FN.journal, { since: Date.now() - DAY, limit: PAGE }),
+      holder.ready(),
+    ])
+    if (mine !== generation) return
+    const journal = readJournal(raw)
+    setNow(Date.now())
+    take(journal)
+    setActs(merged(journal.acts, heard ?? []))
+    setMore(journal.more)
+    setSessions(readSessions(open))
+    setLoadError('')
+  } catch (e) {
+    if (mine === generation) setLoadError(why(e))
+  } finally {
+    if (mine === generation) heard = null
+  }
+}
+
+/** Only the computers: a name, the wheel or a task changed. */
+export async function loadSessions(): Promise<void> {
+  const mine = generation
+  try {
+    const open = readSessions(await call(FN.sessions))
+    if (mine === generation) setSessions(open)
+  } catch {
+    // The next event, or the next load, says it.
+  }
+}
+
+let older: Promise<void> | null = null
+/** The acts before the oldest one, of the last day. */
+export function loadOlder(): Promise<void> {
+  const last = untrack(acts)[untrack(acts).length - 1]
+  if (!last || !untrack(more)) return Promise.resolve()
+  older ??= call(FN.journal, { since: Date.now() - DAY, before: last.id, limit: PAGE })
+    .then(readJournal)
+    .then((journal) => {
+      take(journal)
+      setMore(journal.more)
+      setActs((known) => merged(known, journal.acts))
+    })
+    .catch((e) => iii.ui.toast(why(e), 'error'))
+    .finally(() => {
+      older = null
+    })
+  return older
+}
+
+/** A day before the last one, for the page of the day: not kept here. */
+export async function readDay(from: number, to: number): Promise<Journal> {
+  const journal = readJournal(await call(FN.journal, { since: from, until: to, limit: 500 }))
+  take(journal)
+  return journal
+}
+
+function onActed(payload: unknown): void {
+  const act = readAct(payload)
+  if (!act) return
+  heard?.push(act)
+  setNow(Date.now())
+  setActs((known) => withAct(known, act))
+  if (act.settled && act.after) saw(act.session, act.after)
+}
+
+export async function keep(changes: { picture_days?: number; enabled?: boolean }): Promise<boolean> {
+  try {
+    setKeeps(readKeeps(await call(FN.keep, changes)))
+    if (changes.enabled === false) setActs([])
+    return true
+  } catch (e) {
+    iii.ui.toast(why(e), 'error')
+    return false
+  }
+}
+
+// ── Following ───────────────────────────────────────────────────────────────
+
+/** Follows the worker until the returned function is called. Observe first, then read: nothing falls between. */
+function follow(): () => void {
+  return createRoot((dispose) => {
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const reading = (read: () => Promise<void>) => () => {
+      clearTimeout(soon)
+      soon = setTimeout(() => void read(), 80)
+    }
+    const subscriptions = [
+      iii.on(FN.onActed, {}, onActed),
+      iii.on(FN.onStarted, {}, reading(load)),
+      iii.on(FN.onStopped, {}, reading(load)),
+      iii.on(FN.onChanged, {}, reading(loadSessions)),
+    ]
+    onCleanup(() => {
+      clearTimeout(soon)
+      for (const stop of subscriptions) stop()
+    })
+    void Promise.allSettled(subscriptions.map((s) => s.ready)).then(() => load())
+
+    let wasOnline = iii.env.online
+    createEffect(() => {
+      const online = iii.env.online
+      if (online && !wasOnline) void load()
+      wasOnline = online
+    })
+
+    // "8 s ago" moves each second, "8 min ago" doesn't.
+    const quick = createMemo(() => (sessions() ?? []).some(inUse))
+    createEffect(() => {
+      const timer = setInterval(() => setNow(Date.now()), quick() ? SECOND : 15 * SECOND)
+      onCleanup(() => clearInterval(timer))
+    })
+    return dispose
+  })
+}
+
+let followers = 0
+let stop: (() => void) | null = null
+
+/** In a page or a widget: follow the worker while it is on screen. */
+export function useComputers(): void {
+  createEffect(() => {
+    if (!iii.env.visible) return
+    if (followers++ === 0) stop = untrack(follow)
+    onCleanup(() => {
+      if (--followers > 0) return
+      stop?.()
+      stop = null
+    })
+  })
+}
+
+// ── Pictures ────────────────────────────────────────────────────────────────
+
+/** The newest picture of each computer, by its session. */
+const [pictures, setPictures] = createSignal<ReadonlyMap<string, Picture>>(new Map())
+function saw(id: string, picture: Picture): void {
+  const known = untrack(pictures).get(id)
+  if (known && (known.at > picture.at || known.id === picture.id)) return
+  setPictures((all) => new Map(all).set(id, picture))
+}
+
+async function look(id: string, maxAge: number): Promise<void> {
+  try {
+    const picture = readLook(await call(FN.look, { session_id: id, max_age_ms: maxAge }))
+    if (picture) saw(id, picture)
+  } catch {
+    // The last one stays; the computer's own state says what is wrong.
+  }
+}
+
+/** The screen of a computer as a picture, not older than `every` while it is on screen. */
+export function usePicture(of: () => Session | undefined, every: number): Accessor<Picture | null> {
+  const place = useContext(OnScreen)
+  const id = createMemo(() => {
+    const s = of()
+    return s?.sees && place() && iii.env.visible && iii.env.online ? s.session : null
+  })
+  createEffect(() => {
+    const open = id()
+    if (!open) return
+    void look(open, every)
+    const timer = setInterval(() => void look(open, every), every)
+    onCleanup(() => clearInterval(timer))
+  })
+  return () => pictures().get(of()?.session ?? '') ?? null
+}
+
+// ── Tasks ───────────────────────────────────────────────────────────────────
+
+/** The run of a computer in full, read again when it moves on. */
+export function useTask(of: () => Session | undefined): Accessor<Task | null> {
+  const [task, setTask] = createSignal<Task | null>(null)
+  // What it is about, as text: the same run at the same stage is read once.
+  const moment = createMemo(() => {
+    const s = of()
+    return s?.run ? `${s.session} ${s.run.run} ${s.run.stage}` : null
+  })
+  createEffect(() => {
+    if (!moment() || !iii.env.online) return void setTask(null)
+    const id = untrack(of)?.session
+    let gone = false
+    onCleanup(() => {
+      gone = true
+    })
+    call(FN.runStatus, { session_id: id ?? '' }).then(
+      (raw) => gone || setTask(readTask(raw)),
+      () => undefined,
+    )
+  })
+  return task
+}

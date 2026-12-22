@@ -1,0 +1,350 @@
+/** The pieces the pages and the widgets share. */
+import {
+  type Accessor,
+  Button,
+  Card,
+  Column,
+  type Component,
+  createSignal,
+  EmptyState,
+  Icon,
+  IconButton,
+  Image,
+  iii,
+  type JSX,
+  type JsonObject,
+  ListRow,
+  type NodeRef,
+  type PicturePoint,
+  type PictureRegion,
+  RemoteScreen,
+  Row,
+  regionAround,
+  Show,
+  Spinner,
+  StatusDot,
+  Text,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import { menu } from './actions'
+import { type Group, NEAR_IT, triedText } from './model/acts'
+import { type Act, fileOf, type Picture, type Session, WIRE } from './model/api'
+import { actTitle, ago, asks, outcome, outcomeOn, spotOf, verb, wentNowhere, works } from './model/words'
+import {
+  holds,
+  iHold,
+  inUse,
+  keeps,
+  lastAct,
+  load,
+  loadError,
+  machineOf,
+  nameOf,
+  now,
+  OnScreen,
+  stuck,
+  useComputers,
+  usePlace,
+} from './store'
+
+/** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
+export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
+  useComputers()
+  return (
+    <OnScreen.Provider value={usePlace()}>
+      <View params={props.params} />
+    </OnScreen.Provider>
+  )
+}
+
+export const isWide = (): boolean => iii.env.windowClass === 'wide'
+/** Room for a third column beside the screen. */
+export const isRoomy = (): boolean => isWide() && iii.env.width >= 1080
+
+/** A small heading over a part of a page, with a few words at its end. */
+export function Section(props: { title: string; aside?: JSX.Element; testTag?: string; children?: JSX.Element }) {
+  return (
+    <Column gap={8} testTag={props.testTag}>
+      <Row gap={12} align="center">
+        <Text role="micro" tone="muted" maxLines={1} weight={1} testTag={props.testTag && `${props.testTag}-title`}>
+          {props.title}
+        </Text>
+        {props.aside}
+      </Row>
+      {props.children}
+    </Column>
+  )
+}
+
+/** `Since 14:21`: the oldest thing on the list. The host writes the time. */
+export const Since = (props: { at: number | null; word?: string }) => (
+  <Row gap={4} align="center" visible={props.at !== null}>
+    <Text role="small" tone="muted">
+      {props.word ?? 'Since'}
+    </Text>
+    <Timestamp at={props.at} style="time" role="small" tone="muted" />
+  </Row>
+)
+
+/** Before there is anything to show: reading, or why not. */
+export const Waiting = () => (
+  <Show when={loadError()} fallback={<Spinner testTag="loading" padding={32} />}>
+    {(message: Accessor<string>) => (
+      <EmptyState
+        testTag="error"
+        icon="monitor"
+        title="Couldn’t read the computers"
+        description={message()}
+        actions={
+          <Button testTag="retry" small enabled={iii.env.online} onPress={() => void load()}>
+            Retry
+          </Button>
+        }
+      />
+    )}
+  </Show>
+)
+
+// ── How a computer is ───────────────────────────────────────────────────────
+
+export interface State {
+  text: string
+  tone: Tone
+  /** Somebody is on it right now. */
+  live: boolean
+}
+
+/** One line on a computer: who is on it, or since when nobody is. */
+export function stateOf(s: Session): State {
+  const last = lastAct(s)
+  if (asks(s)) return { text: 'Waits for your answer', tone: 'attention', live: false }
+  if (iHold(s)) return { text: 'You have the wheel', tone: 'default', live: true }
+  if (holds(s)) return { text: 'Somebody else has the wheel', tone: 'default', live: true }
+  if (works(s) && !last) return { text: `A task is on ${s.run?.app || 'it'}`, tone: 'muted', live: true }
+  if (last && inUse(s)) return { text: `${verb(last)} ${ago(last.at, now())}`, tone: 'muted', live: true }
+  if (last) return { text: `Quiet for ${ago(last.at, now()).replace(' ago', '')}`, tone: 'muted', live: false }
+  return { text: `Open for ${ago(s.openedAt, now()).replace(' ago', '')}`, tone: 'muted', live: false }
+}
+
+export const StateLine = (props: { of: Session; testTag?: string }) => (
+  <Row gap={8} align="center">
+    <StatusDot tone="ok" visible={stateOf(props.of).live} />
+    <Text role="small" tone={stateOf(props.of).tone} maxLines={1} weight={1} testTag={props.testTag}>
+      {stateOf(props.of).text}
+    </Text>
+  </Row>
+)
+
+/** `The last 3 clicks changed nothing`, or null. */
+export function stuckText(s: Session): string | null {
+  const st = stuck(s)
+  return st && `The last ${triedText(st)} changed nothing`
+}
+
+// ── Pictures of a screen ────────────────────────────────────────────────────
+
+/** Amber where nothing came of it, blue elsewhere. */
+export function pointOf(act: Act | null | undefined): PicturePoint | null {
+  const spot = act ? spotOf(act, machineOf(act.computer)) : null
+  return spot && act ? { ...spot, ...(wentNowhere(act) ? { tone: 'attention' } : { hue: 'blue' }) } : null
+}
+
+/** The part of the screen an act was on. */
+export function regionOf(act: Act | null | undefined, part = NEAR_IT): PictureRegion | null {
+  const spot = act ? spotOf(act, machineOf(act.computer)) : null
+  return spot && regionAround(spot.x, spot.y, part)
+}
+
+const shapeOf = (p: { width: number; height: number } | null | undefined): number =>
+  p?.width && p.height ? p.width / p.height : 1.6
+
+/** What an act touched, small: the part of the screen around it, or all of it when the place isn't known. */
+export const Touched = (props: { act: Act; width: number; height: number; part?: number; testTag?: string }) => {
+  // A page's own picture of an act whose pictures are gone: an empty box with the pointer's sign.
+  const picture = () =>
+    props.act.changed === false ? (props.act.after ?? props.act.before) : (props.act.before ?? props.act.after)
+  return (
+    <Show
+      when={picture()}
+      fallback={
+        <Column width={props.width} height={props.height} align="center" justify="center">
+          <Icon name="mouse-pointer-click" tone="faint" />
+        </Column>
+      }
+    >
+      {(p: Accessor<Picture>) => (
+        <Image
+          testTag={props.testTag}
+          a11yLabel={`The screen of ${nameOf(props.act)} where it ${actTitle(props.act).toLowerCase()}`}
+          file={fileOf(p(), keeps().pictureDays > 0)}
+          width={props.width}
+          height={props.height}
+          fit="cover"
+          radius={8}
+          region={regionOf(props.act, props.part ?? 0.25)}
+          point={pointOf(props.act)}
+        />
+      )}
+    </Show>
+  )
+}
+
+/** A computer's screen as it was a moment ago, small. A new node per computer: no other one's picture stands under its name. */
+export const Thumb = (props: { of: Session; picture: Picture | null; width: number; height?: number }) => (
+  <Show when={`${props.of.computer} ${props.picture ? 1 : 0}`} keyed>
+    {(_: string) => (
+      <Show
+        when={props.picture}
+        fallback={
+          <Column
+            width={props.width}
+            height={props.height ?? props.width / 1.6}
+            align="center"
+            justify="center"
+            testTag={`thumb-${props.of.session}`}
+          >
+            <Icon name={props.of.sees ? 'monitor' : 'eye-off'} tone="faint" />
+          </Column>
+        }
+      >
+        {(p: Accessor<Picture>) => (
+          <Image
+            testTag={`thumb-${props.of.session}`}
+            a11yLabel={`The screen of ${nameOf(props.of)}`}
+            file={fileOf(p(), false)}
+            width={props.width}
+            height={props.height ?? Math.round(props.width / shapeOf(p()))}
+            fit="cover"
+            radius={8}
+          />
+        )}
+      </Show>
+    )}
+  </Show>
+)
+
+/** The live screen, to look at: nothing a finger does on it reaches the computer. */
+export const LiveScreen = (props: {
+  of: Session
+  height?: number
+  weight?: number
+  /** Near where it was last pressed, and the person can move and enlarge it. */
+  zoom?: boolean
+  near?: boolean
+  onRegion?: (width: number) => void
+  testTag?: string
+}) => (
+  <Show
+    when={props.of.sees}
+    fallback={
+      <Column height={props.height} weight={props.weight} align="center" justify="center" gap={8} padding={24}>
+        <Icon name="eye-off" tone="muted" />
+        <Text tone="muted" align="center" testTag="blind">
+          {props.of.blind ?? 'The screen of this computer can’t be shown.'}
+        </Text>
+      </Column>
+    }
+  >
+    <RemoteScreen
+      testTag={props.testTag ?? 'live'}
+      a11yLabel={`The screen of ${nameOf(props.of)}, live`}
+      session={props.of.session}
+      wire={WIRE}
+      mode="view"
+      mobile={false}
+      width={-1}
+      height={props.height}
+      weight={props.weight}
+      zoom={props.zoom}
+      region={props.near ? regionOf(lastAct(props.of)) : null}
+      point={pointOf(lastAct(props.of))}
+      placeholder="Waiting for its screen"
+      onRegion={(_x, _y, w) => props.onRegion?.(w)}
+    />
+  </Show>
+)
+
+/** As tall as the screen's shape asks for that width. */
+export const tall = (s: Session, width: number): number => Math.round(width / shapeOf(s))
+
+// ── What was done ───────────────────────────────────────────────────────────
+
+/** `Clicked the same place 3 times`, `Clicked at the bottom right`. */
+export function groupTitle(g: Group, here = false): string {
+  const title = actTitle(g.act, machineOf(g.act.computer))
+  if (g.count === 1) return title
+  const spot = spotOf(g.act, machineOf(g.act.computer))
+  return spot ? `${verb(g.act)} ${here ? 'here' : 'the same place'} ${g.count} times` : `${title}, ${g.count} times`
+}
+
+/** One thing that was done: when, what, and what came of it. */
+export const ActRow = (props: {
+  group: Group
+  /** Names the computer: the list is of several. */
+  named?: boolean
+  selected?: boolean
+  onPress?: () => void
+  /** With the piece of the screen it touched. */
+  pictured?: boolean
+}) => {
+  const act = () => props.group.act
+  const said = () => (props.named ? outcomeOn(act(), nameOf(act())) : outcome(act()))
+  return (
+    <ListRow
+      testTag={`act-${act().id}`}
+      time={props.pictured ? null : act().at}
+      hue={!props.pictured && wentNowhere(act()) ? 'amber' : 'none'}
+      title={groupTitle(props.group, props.pictured)}
+      subtitle={said()}
+      selected={props.selected}
+      onPress={() => props.onPress?.()}
+      leading={props.pictured ? <Touched act={act()} width={72} height={46} /> : undefined}
+      trailing={props.pictured ? <Timestamp at={act().at} style="time" role="codeSmall" tone="muted" /> : undefined}
+    />
+  )
+}
+
+/** The three dots of a computer. */
+export function More(props: { of: Session }) {
+  let dots: NodeRef | undefined
+  return (
+    <IconButton
+      ref={dots}
+      testTag="more"
+      icon="ellipsis-vertical"
+      label={`More for ${nameOf(props.of)}`}
+      onPress={() => void menu(props.of, dots ?? null)}
+    />
+  )
+}
+
+/** Something waits for the person: one line, and where to go. */
+export const Notice = (props: { text: string; testTag: string; onPress: () => void }) => (
+  <Card tone="attention" testTag={props.testTag} onPress={() => props.onPress()}>
+    <Row gap={12} align="center">
+      <Icon name="triangle-alert" tone="attention" />
+      <Text role="strong" weight={1} testTag={`${props.testTag}-text`}>
+        {props.text}
+      </Text>
+      <Icon name="chevron-right" tone="muted" size={16} />
+    </Row>
+  </Card>
+)
+
+/** Runs what a button asked for, once at a time. */
+export function useBusy(): [Accessor<boolean>, (work: () => Promise<unknown>) => Promise<void>] {
+  const [busy, setBusy] = createSignal(false)
+  return [
+    busy,
+    async (work) => {
+      if (busy()) return
+      setBusy(true)
+      try {
+        await work()
+      } finally {
+        setBusy(false)
+      }
+    },
+  ]
+}

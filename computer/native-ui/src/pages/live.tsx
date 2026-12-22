@@ -1,0 +1,166 @@
+/** One computer, live (D12): only looking. The picture follows where it was last pressed, large enough to read. */
+import {
+  Button,
+  Card,
+  Column,
+  createSignal,
+  For,
+  Icon,
+  IconButton,
+  iii,
+  type JsonObject,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  Timestamp,
+} from '@iii-dev/native-ui'
+import { stop } from '../actions'
+import { groups } from '../model/acts'
+import type { Session } from '../model/api'
+import { verb } from '../model/words'
+import { actsOf, lastAct, machineOf, nameOf, session, sessions, stuck } from '../store'
+import { ActRow, LiveScreen, More, Section, Since, stateOf, Touched, useBusy, Waiting } from '../ui'
+import { Gone } from './gone'
+import { go } from './wall'
+
+export function LivePage(props: { params: JsonObject }) {
+  const of = () => session(String(props.params.session ?? ''))
+  return (
+    <Show
+      when={sessions()}
+      fallback={
+        <Page title="Computer">
+          <Waiting />
+        </Page>
+      }
+    >
+      <Show when={of()} fallback={<Gone />}>
+        {(s: () => Session) => <Live of={s()} />}
+      </Show>
+    </Show>
+  )
+}
+
+function Live(props: { of: Session }) {
+  const [near, setNear] = createSignal(true)
+  const [busy, once] = useBusy()
+  const placed = () => {
+    const last = lastAct(props.of)
+    return !!last && last.x !== null
+  }
+  const mine = () => actsOf(props.of.computer)
+  return (
+    <Page
+      title={nameOf(props.of)}
+      subtitle={stateOf(props.of).text}
+      actions={
+        <>
+          <IconButton
+            testTag="only-screen"
+            icon="maximize-2"
+            label="Only the screen"
+            visible={props.of.sees}
+            onPress={() => void iii.nav.push('sideways', { session: props.of.session, watch: true })}
+          />
+          <More of={props.of} />
+        </>
+      }
+      bottom={
+        <Row gap={12} padding={[12, 16]}>
+          <Button
+            testTag="stop"
+            kind="destructive"
+            icon="circle-stop"
+            loading={busy()}
+            onPress={() => void once(() => stop(props.of).then((gone) => gone && iii.nav.popToRoot()))}
+          >
+            Stop
+          </Button>
+          <Button
+            testTag="wheel"
+            weight={1}
+            kind="primary"
+            icon="hand"
+            visible={props.of.sees}
+            onPress={() => go.wheel(props.of)}
+          >
+            Take the wheel
+          </Button>
+        </Row>
+      }
+    >
+      <Column weight={1}>
+        <LiveScreen
+          of={props.of}
+          zoom
+          near={near()}
+          height={Math.round(Math.min(420, Math.max(200, iii.env.height * 0.38)))}
+          onRegion={(w) => setNear(w < 1)}
+        />
+        <Row gap={8} padding={[4, 16]} align="center" visible={props.of.sees}>
+          <Text role="small" tone="muted" weight={1} testTag="watching">
+            Only watching, nothing is sent
+          </Text>
+          <Button testTag="near" kind="ghost" small visible={placed()} onPress={() => setNear(!near())}>
+            {near() ? 'Whole screen' : 'Larger'}
+          </Button>
+        </Row>
+        <Scroll weight={1}>
+          <Column gap={16} padding={16}>
+            <Show when={stuck(props.of)}>
+              {(st) => (
+                <Card
+                  tone="attention"
+                  testTag="stuck"
+                  onPress={() => go.did({ computer: props.of.computer, act: st().act.id })}
+                >
+                  <Row gap={12} align="center">
+                    <Touched act={st().act} width={104} height={64} />
+                    <Column weight={1} gap={2}>
+                      <Text role="strong" testTag="stuck-text">
+                        {st().clicks ? `${verb(st().act)} here ${st().count} times` : `The last ${st().count} actions`}
+                      </Text>
+                      <Row gap={4}>
+                        <Text role="small" tone="attention">
+                          Nothing changed, at
+                        </Text>
+                        <Timestamp at={st().act.at} style="time" role="small" tone="attention" />
+                      </Row>
+                    </Column>
+                    <Icon name="chevron-right" tone="muted" size={16} />
+                  </Row>
+                </Card>
+              )}
+            </Show>
+            <Section
+              testTag="acts"
+              title="WHAT IT DID"
+              aside={
+                <Show when={mine().length}>
+                  <Since word="All since" at={mine()[mine().length - 1]?.at ?? null} />
+                </Show>
+              }
+            >
+              <Show
+                when={mine().length}
+                fallback={
+                  <Text tone="muted" testTag="quiet">
+                    Nothing yet.
+                  </Text>
+                }
+              >
+                <Column>
+                  <For each={groups(mine().slice(0, 60), machineOf).slice(0, 20)}>
+                    {(g) => <ActRow group={g} onPress={() => go.did({ computer: props.of.computer, act: g.act.id })} />}
+                  </For>
+                </Column>
+              </Show>
+            </Section>
+          </Column>
+        </Scroll>
+      </Column>
+    </Page>
+  )
+}

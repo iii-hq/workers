@@ -1,0 +1,196 @@
+/**
+ * The opening on a phone (D11 A): the computer in use, large and live, with
+ * the pointer where it was last pressed; the others under it, and what was
+ * done on all of them.
+ */
+import {
+  Button,
+  Card,
+  Column,
+  createMemo,
+  For,
+  IconButton,
+  iii,
+  ListRow,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+} from '@iii-dev/native-ui'
+import { triedText } from '../model/acts'
+import type { Session } from '../model/api'
+import { asks, MINUTE } from '../model/words'
+import {
+  acts,
+  grouped,
+  inUse,
+  load,
+  nameOf,
+  needsYou,
+  sessions,
+  setChosen,
+  since,
+  stuck,
+  usePicture,
+  wall,
+} from '../store'
+import { ActRow, LiveScreen, More, Notice, Section, Since, StateLine, stateOf, Thumb, tall, Waiting } from '../ui'
+import { First } from './add'
+
+/** How many rows of what they did the wall shows; the rest is a page away. */
+const ROWS = 6
+
+export const openText = (): string => {
+  const all = sessions() ?? []
+  if (!all.length) return 'None is open yet'
+  const used = all.filter(inUse).length
+  return used ? `${all.length} open, ${used} in use` : `${all.length} open`
+}
+
+export const go = {
+  live: (s: Session) => void iii.nav.push('live', { session: s.session }),
+  wheel: (s: Session) => void iii.nav.push('wheel', { session: s.session }),
+  task: (s: Session) => void iii.nav.push('task', { session: s.session }),
+  did: (params: { computer?: string; act?: string } = {}) => void iii.nav.push('did', params),
+}
+
+export function WallPage() {
+  const waiting = createMemo(() => wall().filter(needsYou))
+  /** One that needs the person is named; more of them are a page of their own. */
+  const notice = () => {
+    const all = waiting()
+    if (all.length > 1) return { text: `${all.length} computers need you`, go: () => void iii.nav.push('now') }
+    const [one] = all
+    if (!one) return null
+    const st = stuck(one)
+    if (st) return { text: `${triedText(st)} on ${nameOf(one)} changed nothing`, go: () => go.live(one) }
+    return { text: `Your task on ${nameOf(one)} waits for an answer`, go: () => go.task(one) }
+  }
+  return (
+    <Page
+      title="Computer"
+      subtitle={sessions() ? openText() : undefined}
+      actions={
+        <>
+          <IconButton testTag="did" icon="history" label="What they did" onPress={() => go.did()} />
+          <IconButton testTag="add" icon="plus" label="Open a computer" onPress={() => void iii.nav.push('add')} />
+        </>
+      }
+    >
+      <Show when={sessions()} fallback={<Waiting />}>
+        <Show when={wall()[0]?.session} keyed fallback={<First />}>
+          {(top: string) => {
+            const main = () => wall().find((s) => s.session === top) ?? wall()[0]
+            return (
+              <Scroll weight={1} onRefresh={() => void load()} testTag="wall">
+                <Column gap={16} padding={16}>
+                  <Show when={notice()?.text}>
+                    <Notice testTag="notice" text={notice()?.text ?? ''} onPress={() => notice()?.go()} />
+                  </Show>
+                  <Main of={main()} />
+                  <Show when={wall().length > 1}>
+                    <Others />
+                  </Show>
+                  <Section testTag="acts" title="WHAT THEY DID" aside={<Since at={since()} />}>
+                    <Show
+                      when={acts().length}
+                      fallback={
+                        <Text tone="muted" testTag="quiet">
+                          Nothing yet. What is clicked and typed on them shows up here.
+                        </Text>
+                      }
+                    >
+                      <Column>
+                        <For each={grouped().slice(0, ROWS)}>
+                          {(g) => (
+                            <ActRow
+                              group={g}
+                              named
+                              onPress={() => go.did({ computer: g.act.computer, act: g.act.id })}
+                            />
+                          )}
+                        </For>
+                      </Column>
+                    </Show>
+                  </Section>
+                </Column>
+              </Scroll>
+            )
+          }}
+        </Show>
+      </Show>
+    </Page>
+  )
+}
+
+/** The one on top: its screen is the button. */
+function Main(props: { of: Session }) {
+  return (
+    <Card testTag="main" onPress={() => go.live(props.of)} gap={12}>
+      <LiveScreen of={props.of} height={props.of.sees ? tall(props.of, iii.env.width - 56) : 160} />
+      <Row gap={8} align="center">
+        <Column weight={1} gap={2}>
+          <Text role="heading" maxLines={1} testTag="main-name">
+            {nameOf(props.of)}
+          </Text>
+          <StateLine of={props.of} testTag="main-state" />
+        </Column>
+        <Show
+          when={asks(props.of)}
+          fallback={
+            <Button testTag="wheel" kind="primary" visible={props.of.sees} onPress={() => go.wheel(props.of)}>
+              Take the wheel
+            </Button>
+          }
+        >
+          <Button testTag="answer" kind="primary" onPress={() => go.task(props.of)}>
+            Answer
+          </Button>
+        </Show>
+        <More of={props.of} />
+      </Row>
+    </Card>
+  )
+}
+
+function Others() {
+  const waiting = () => wall().slice(1).filter(needsYou).length
+  return (
+    <Section
+      testTag="others"
+      title="THE OTHERS"
+      aside={
+        <Text role="small" tone="muted" visible={waiting() > 0} testTag="others-need">
+          {waiting() === 1 ? '1 needs you' : `${waiting()} need you`}
+        </Text>
+      }
+    >
+      <Column>
+        <For each={wall().slice(1)}>{(s) => <Other of={s} />}</For>
+      </Column>
+    </Section>
+  )
+}
+
+/** A press brings it to the top. */
+function Other(props: { of: Session }) {
+  const picture = usePicture(() => props.of, MINUTE)
+  return (
+    <ListRow
+      testTag={`other-${props.of.session}`}
+      title={nameOf(props.of)}
+      subtitle={stuck(props.of) ? 'Stuck' : stateOf(props.of).text}
+      tone={needsYou(props.of) ? 'attention' : undefined}
+      onPress={() => setChosen(props.of.session)}
+      leading={<Thumb of={props.of} picture={picture()} width={96} height={60} />}
+      trailing={
+        <Show when={asks(props.of)}>
+          <Button testTag={`answer-${props.of.session}`} kind="outline" small onPress={() => go.task(props.of)}>
+            Answer
+          </Button>
+        </Show>
+      }
+    />
+  )
+}

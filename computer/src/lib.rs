@@ -11,6 +11,7 @@ pub mod functions;
 pub mod journal;
 pub mod judge;
 pub mod manifest;
+pub mod native_ui;
 pub mod presence;
 pub mod semantic;
 pub mod session;

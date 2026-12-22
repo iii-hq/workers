@@ -172,6 +172,8 @@ async fn run() -> Result<()> {
     // Injectable console UI — after the computer::* functions so the console
     // can attribute the assets.
     computer::ui::register(&iii);
+    // The native app for the iii app; the handle lives as long as the worker.
+    let _native_ui = computer::native_ui::register(&iii);
 
     // Idle sweep: stop sessions nobody has touched for idle_stop_ms.
     let sweep_sessions = sessions.clone();

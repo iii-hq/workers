@@ -22,6 +22,7 @@ path = "src/lib.rs"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
+iii-native-ui = { path = "../crates/native-ui" }
 iii-worker-paths = { path = "../crates/worker-paths" }
 # Typed judge::evaluate messages for computer::run; the judge worker itself is
 # optional at runtime.

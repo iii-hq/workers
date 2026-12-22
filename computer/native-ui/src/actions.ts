@@ -1,0 +1,143 @@
+/** What a person does to a computer: each says what happened, or why not. */
+import { iii, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
+import { type Act, FN, type Picture, type Session, why } from './model/api'
+import { asks, factsOf, isSandbox, works } from './model/words'
+import { call, holder, load, loadSessions, nameOf } from './store'
+
+const fail = (e: unknown) => iii.ui.toast(why(e), 'error')
+
+export async function stop(s: Session): Promise<boolean> {
+  const name = nameOf(s)
+  const ok = await iii.ui.confirm({
+    title: `Stop ${name}?`,
+    message: isSandbox(s)
+      ? 'Everything on it goes away: its files, its sign-ins and the open page. Whoever is using it gets an error.'
+      : 'Nothing on it closes. The app stops seeing its screen, and whoever is using it gets an error.',
+    confirm: 'Stop',
+    destructive: true,
+  })
+  if (!ok) return false
+  try {
+    await call(FN.stop, { session_id: s.session }, 60_000)
+    iii.ui.toast(`${name} stopped`)
+    await load()
+    return true
+  } catch (e) {
+    fail(e)
+    return false
+  }
+}
+
+export async function rename(s: Session): Promise<void> {
+  const name = await iii.ui.prompt({
+    title: 'Rename',
+    message: 'Empty gives it its own name back.',
+    initial: s.name ?? '',
+    placeholder: nameOf(s),
+    confirm: 'Rename',
+  })
+  if (name === null) return
+  try {
+    await call(FN.rename, { session_id: s.session, name: name.trim() })
+    await loadSessions()
+  } catch (e) {
+    fail(e)
+  }
+}
+
+/** The bytes of a picture, for the person to send somewhere. */
+async function bytesOf(picture: Picture): Promise<{ data: string; mime: string }> {
+  // Parts of three bytes' multiples join as base64.
+  const length = 786_432
+  let data = ''
+  for (let offset = 0; ; offset += length) {
+    const part = (await call(FN.picture, { id: picture.id, offset, length }, 30_000)) as {
+      data?: unknown
+      size?: unknown
+      mime?: unknown
+    }
+    if (typeof part.data !== 'string' || typeof part.size !== 'number') throw new Error('No picture came back.')
+    data += part.data
+    if (offset + length >= part.size || !part.data) return { data, mime: String(part.mime ?? 'image/png') }
+  }
+}
+
+export async function share(picture: Picture | null, of: string): Promise<void> {
+  if (!picture) return iii.ui.toast('There is no picture to share', 'error')
+  try {
+    const { data, mime } = await bytesOf(picture)
+    const name = of.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'computer'
+    await iii.share({ data, mime, filename: `${name}.${mime.includes('jpeg') ? 'jpg' : 'png'}` })
+  } catch (e) {
+    fail(e)
+  }
+}
+
+export async function shareScreen(s: Session): Promise<void> {
+  try {
+    const { picture } = (await call(FN.look, { session_id: s.session, max_age_ms: 0 })) as {
+      picture?: { id: string; width: number; height: number; timestamp: number }
+    }
+    await share(picture ? { ...picture, at: picture.timestamp } : null, nameOf(s))
+  } catch (e) {
+    fail(e)
+  }
+}
+
+/** The three dots of a computer. */
+export async function menu(s: Session, anchor: NodeRef | null): Promise<void> {
+  const items: [MenuAction, () => unknown][] = [
+    ...(s.sees
+      ? ([[{ label: 'Share the picture', icon: 'share-2' }, () => shareScreen(s)]] as [MenuAction, () => unknown][])
+      : []),
+    [{ label: 'Rename', icon: 'pencil' }, () => rename(s)],
+    ...(s.reads
+      ? ([
+          [
+            { label: asks(s) || works(s) ? 'See its task' : 'Give it a task', icon: 'list-checks' },
+            () => iii.nav.push('task', { session: s.session }),
+          ],
+        ] as [MenuAction, () => unknown][])
+      : []),
+    [{ label: 'What it did', icon: 'history' }, () => iii.nav.push('did', { computer: s.computer })],
+    [{ label: 'Stop', icon: 'circle-stop', destructive: true }, () => stop(s)],
+  ]
+  const picked = await iii.ui.actionMenu(anchor, {
+    title: nameOf(s),
+    subtitle: factsOf(s),
+    actions: items.map(([action]) => action),
+  })
+  await items[picked]?.[1]()
+}
+
+/** Opens the chat an act was made for. */
+export async function openChat(act: Act): Promise<void> {
+  if (act.conversation && !(await iii.chat.open(act.conversation.id))) {
+    iii.ui.toast('That conversation is not here any more')
+  }
+}
+
+// ── The wheel ───────────────────────────────────────────────────────────────
+
+/** Asked for this long, and again before it ends: whoever goes away leaves it. */
+const HOLD_S = 30
+
+export async function takeWheel(s: Session): Promise<boolean> {
+  try {
+    await call(FN.hold, { session_id: s.session, seconds: HOLD_S, holder: await holder.ready() })
+    await loadSessions()
+    return true
+  } catch (e) {
+    fail(e)
+    return false
+  }
+}
+
+export async function giveBack(s: Session): Promise<void> {
+  try {
+    await call(FN.hold, { session_id: s.session, seconds: 0, holder: await holder.ready() })
+  } catch {
+    // It ends by itself.
+  }
+  await loadSessions()
+}

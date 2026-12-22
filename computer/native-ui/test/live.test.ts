@@ -1,0 +1,69 @@
+/** One computer, live (D12). */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ACTS } from './data'
+import { acme, app, called, read, visible, type World } from './fake'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+})
+
+async function live(session: string, world: World = acme(), options: Parameters<typeof app>[1] = {}) {
+  host = await app(world, options)
+  await host.mount('live', { session })
+  await host.tick(10)
+  return world
+}
+const deck = () => host.deck.map((c) => [c.name, c.params])
+
+describe('one computer, live', () => {
+  it('only looks: the picture near where it was last pressed, or all of it', async () => {
+    await live('c2')
+    expect(read(host).slice(0, 2)).toEqual(['Sandbox', 'Clicked 8 s ago'])
+    const screen = host.find('live').props as { mode: string; region: number[]; zoom: boolean }
+    expect([screen.mode, screen.zoom]).toEqual(['view', true])
+    expect(screen.region[2]).toBeLessThan(1)
+    expect(host.prop('watching', 'text')).toBe('Only watching, nothing is sent')
+    await host.press('near')
+    expect(host.prop('live', 'region')).toBeUndefined()
+    expect(host.prop('near', 'text')).toBe('Larger')
+    expect(called(host, 'computer::act')).toEqual([])
+  })
+
+  it('says that it goes nowhere, since when, and shows it', async () => {
+    await live('c2')
+    expect(host.prop('stuck-text', 'text')).toBe('Clicked here 3 times')
+    await host.press('stuck')
+    expect(deck().at(-1)).toEqual(['did', { computer: 'c2-1', act: ACTS[0].id }])
+  })
+
+  it('tells only what was done here', async () => {
+    await live('c1')
+    const rows = host.findAll({ type: 'ListRow' }).map((n) => [n.props?.title, n.props?.subtitle])
+    expect(rows).toEqual([
+      ['Typed into “Count”', 'The screen changed'],
+      ['Typed into “Delivery”', 'The screen changed'],
+      ['Pressed “Add a line”', 'The screen changed'],
+    ])
+    expect(visible(host, 'stuck')).toBe(false)
+  })
+
+  it('goes to the wheel, sideways, and back to the wall when it is stopped', async () => {
+    await live('c3', acme(), { ui: { confirm: () => true } })
+    await host.press('wheel')
+    expect(deck().at(-1)).toEqual(['wheel', { session: 'c3' }])
+    await host.back()
+    await host.press('stop')
+    expect(called(host, 'computer::sessions::stop')).toEqual([{ session_id: 'c3' }])
+    await host.tick(100)
+    expect(visible(host, 'gone')).toBe(true)
+  })
+
+  it('a computer that is not open any more', async () => {
+    await live('c8')
+    expect(read(host)).toContain('This computer is not open any more')
+  })
+})

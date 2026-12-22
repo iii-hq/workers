@@ -12,4 +12,7 @@ pub struct DisplaysInput {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DisplaysOutput {
     pub displays: Vec<DisplayInfo>,
+    /// The system of the machine the worker runs on: `macos`, `windows` or
+    /// `linux`.
+    pub os: String,
 }

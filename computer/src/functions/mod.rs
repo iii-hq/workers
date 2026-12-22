@@ -288,6 +288,7 @@ fn register_displays(iii: &Arc<IIIClient>) {
         DISPLAYS_ID,
         RegisterFunction::new_async(|_req: displays::DisplaysInput| async move {
             Ok::<_, Error>(displays::DisplaysOutput {
+                os: std::env::consts::OS.to_string(),
                 displays: host_displays(),
             })
         })
