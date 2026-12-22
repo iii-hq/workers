@@ -222,6 +222,25 @@ describe('a worker that reads nothing', () => {
     expect(shown(near, 'elapsed')).toBe(true)
   })
 
+  it('cleans what is stored first: what fails meanwhile waits, and nothing is called quiet', async () => {
+    const cleaning = () => {
+      const w = calm()
+      w.status = { ...STATUS, stored: { failures_wait: true } }
+      return w
+    }
+    const w = cleaning()
+    const host = await on('root', {}, w)
+    expect(read(host, 'notice')).toEqual(['Cleaning up what is stored', 'New errors wait for it, ten minutes at most.'])
+    expect(shown(host, 'elapsed')).toBe(false)
+    const widget = await home('need', 'S', {}, cleaning())
+    expect(read(widget, 'widget-quiet')[0]).toBe('Nothing needs you')
+    expect(read(widget, 'widget-quiet').join(' ')).not.toMatch(/quiet/i)
+    w.status = { ...STATUS, stored: {} }
+    await host.tick(2 * MINUTE)
+    expect(shown(host, 'notice')).toBe(false)
+    expect(shown(host, 'elapsed')).toBe(true)
+  })
+
   it('takes a breath: what comes meanwhile is not read yet', async () => {
     const w = status(calm(), {}, { paused_until: NOW + MINUTE })
     const host = await on('root', {}, w)

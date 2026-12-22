@@ -18,6 +18,8 @@ export interface World {
   before: Record<string, Json>
   /** A function that fails, and how. */
   broken: Record<string, HostError>
+  /** The group that counts the errors of this one: the two read the same now. */
+  same?: Record<string, string>
   /** Functions whose answer is lost on the way: the worker does what it was asked. */
   lost?: string[]
   /** What an answer waits for, once the worker has it. */
@@ -221,6 +223,7 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
       const mine = w.looks.filter((l) => l.group_id === group_id)
       return {
         group: row(key),
+        same_as: w.same?.[key],
         message_sample: g.message(0),
         latest_occurrence: errors(g, key)[0],
         diagnosis: w.causes[key] && {

@@ -209,6 +209,20 @@ describe('a problem with its cause', () => {
     }
   })
 
+  it('leads to the one that counts its errors now, when the two read the same', async () => {
+    const same = () => world({ same: { wh: 'grp_smtp' } })
+    const page = await on('problem', wh, same())
+    expect(read(page, 'same-as')[0]).toBe('THE SAME AS ANOTHER ONE')
+    await page.press('go-same-as')
+    const pushed = page.requests.filter((r) => r.method === 'navPush')
+    expect(JSON.stringify(pushed.at(-1)?.args)).toContain('grp_smtp')
+    const desk = await on('root', {}, same(), WIDE)
+    await desk.press('pick:grp_wh')
+    await desk.press('go-same-as')
+    expect(read(desk, 'desk-title')).toEqual(['SMTP 421 too many connections'])
+    expect(shown(desk, 'same-as')).toBe(false)
+  })
+
   it('says that an agent closed it, and who approved that', async () => {
     const w = world()
     const by = (more: object) => ({ ...w.moves.wh.at(-1), actor: 'agent', asked_in: 's_7f', ...more })
