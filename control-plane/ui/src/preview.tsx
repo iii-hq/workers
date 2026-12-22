@@ -9,7 +9,6 @@ import {
   BottomSheetContent,
   BottomSheetDescription,
   BottomSheetTitle,
-  Button,
   Checkbox,
   Dialog,
   DialogContent,
@@ -26,6 +25,7 @@ import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { executePreview, isStale, requestPreview } from './api'
 import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork } from './confirm'
+import { Button } from './held'
 import { ACTION_ICON, KIND_ICON } from './kinds'
 import { useIsPhone } from './media'
 import { actionWord, type Asked, askedReducer, failedResults, kindWord, nothingToDoText, type PreviewEvent, type PreviewState, previewView } from './model'
@@ -212,7 +212,7 @@ export function PreviewPanel({
               Open Policies
             </Button>
           ) : text.next === 'again' ? (
-            <Button size="sm" variant="secondary" onClick={controls.again}>
+            <Button acts size="sm" variant="secondary" onClick={controls.again}>
               Preview again
             </Button>
           ) : undefined
@@ -308,12 +308,12 @@ export function PreviewPanel({
         </Button>
         <span className="cp-ui-sp" />
         {finished && (state.outcome === 'partial' || state.outcome === 'failed') && (
-          <Button variant="primary" onClick={controls.again}>
+          <Button acts variant="primary" onClick={controls.again}>
             Try again
           </Button>
         )}
         {!finished && state.phase !== 'refused' && (
-          <Button variant={destructive ? 'destructive' : 'primary'} disabled={state.phase !== 'ready' || view?.nothingToDo} onClick={controls.confirm}>
+          <Button acts variant={destructive ? 'destructive' : 'primary'} disabled={state.phase !== 'ready' || view?.nothingToDo} onClick={controls.confirm}>
             {loading || busy ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Icon size={16} />}
             {busy ? progressive(request.action, n) : n > 0 ? confirmLabel(request.action, n) : actionWord(request.action)}
           </Button>

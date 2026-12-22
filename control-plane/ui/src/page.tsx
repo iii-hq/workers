@@ -24,6 +24,7 @@ import { Briefing } from './briefing'
 import { setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
 import { cloudPageContext, cloudView } from './cloud-line'
+import { HeldNote, HeldProvider, useDown } from './held'
 import { CloudLinksDialog } from './cloud-links-view'
 import type { CloudHandlers } from './cloud-row'
 import { contextOf, isTicket } from './company'
@@ -128,6 +129,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   // While the machine starts, or before the first answer, the page shows the last picture it kept (contract 5.8).
   const [picture] = useState(readPicture)
   const slow = useLasting(work.data == null, SLOW_MS)
+  const down = useDown(host)
   const paused = following.state === 'paused'
   const ready = work.data?.status.state === 'ready'
   const starting = !paused && !ready && (work.data != null || slow)
@@ -673,7 +675,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       ticket={newWork.ticket}
       from={newWork.from}
       phone={small}
-      offline={paused}
+      offline={paused || down}
       onMade={({ activityId, scheduled, ticket }) => {
         setNewWork(null)
         setView('work')
@@ -709,106 +711,110 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   )
 
   return (
-    <PageShell>
-      <PageHeader
-        icon={<Activity />}
-        title="Activity"
-        onClose={pane.onRequestClose}
-        menu={menu.length > 0 ? menu : undefined}
-        actions={
-          <>
-            {writing && (
-              <Button size="sm" variant="ghost" onClick={chat.open} disabled={!chat.available}>
-                <Sparkles size={16} />
-                Ask
-              </Button>
-            )}
-            <Button size="sm" variant="ghost" aria-pressed={chat.isOpen} aria-label="Chat" onClick={chat.isOpen ? chat.close : chat.open} disabled={!chat.available}>
-              <MessageSquare size={16} />
-              {!(small && paused) && 'Chat'}
-            </Button>
-            <LiveBadge
-              live={!starting && following.state === 'live'}
-              busy={!starting && following.state === 'reconnecting'}
-              label={starting ? 'Starting' : paused ? 'Paused' : following.state === 'live' ? undefined : following.at == null ? 'Connecting…' : 'Reconnecting…'}
-              title={paused ? "The control plane isn't answering. Your work keeps running." : undefined}
-            />
-            {paused && (
-              <Button size="sm" variant="secondary" onClick={reload}>
-                <RefreshCw size={16} />
-                Reload
-              </Button>
-            )}
-          </>
-        }
-      />
-      <MachineStrip
-        view={strip}
-        perCore={starting ? null : machine.perCore}
-        heavy={heavyChip(heavy)}
-        line={question.stopping ? null : lineAt('strip')}
-        stopping={question.stopping}
-        stopped={question.stopped}
-        sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
-        loading={machine.summary == null && !starting && !paused && work.loading}
-        phone={small}
-        old={paused}
-        onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
-        onShow={showBy}
-        onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
-        onOpenHistory={() => setView('history')}
-      />
-      <PageBody side={pane.panelSide}>
-        <PageMain>
-          <div className={`nui-root cp-ui-pane ${small ? 'is-narrow' : ''}`} ref={paneRef}>
-            <div className="cp-fs-col">
-              {!message && (
-                <div className="cp-fs-tabs">
-                  <div className="cp-ui-segrow" ref={segRow}>
-                    <SegmentedControl<ViewId>
-                      aria-label="View"
-                      variant="tabs"
-                      value={view}
-                      onChange={setView}
-                      options={VIEWS.map((v) => ({
-                        value: v,
-                        icon: false as const,
-                        label:
-                          v === 'attention' ? (
-                            <>
-                              Attention {attentionCount > 0 && <span className="cp-ui-tabn"><Badge variant="warn">{attentionCount}</Badge></span>}
-                            </>
-                          ) : (
-                            v.charAt(0).toUpperCase() + v.slice(1)
-                          ),
-                      }))}
-                    />
-                  </div>
-                  {!small && !starting && startWork}
-                </div>
+    <HeldProvider held={down}>
+      <PageShell>
+        <PageHeader
+          icon={<Activity />}
+          title="Activity"
+          onClose={pane.onRequestClose}
+          menu={menu.length > 0 ? menu : undefined}
+          actions={
+            <>
+              {writing && (
+                <Button size="sm" variant="ghost" onClick={chat.open} disabled={!chat.available}>
+                  <Sparkles size={16} />
+                  Ask
+                </Button>
               )}
-              {starting && <StartSteps machine={federation.data?.machine_name ?? picture?.machine ?? null} />}
-              <Shown at={oldAt}>{body}</Shown>
-            </div>
-          </div>
-          {!writing && (
-            <div className={`cp-fs-dock ${small ? 'is-narrow' : ''}`}>
-              <div className="cp-fs-dock-in">
-                {small && !starting && (
-                  <Button className="cp-fs-new" size="lg" variant="primary" aria-label="New work" onClick={handlers.onNewWork}>
-                    <Plus size={18} />
-                  </Button>
+              <Button size="sm" variant="ghost" aria-pressed={chat.isOpen} aria-label="Chat" onClick={chat.isOpen ? chat.close : chat.open} disabled={!chat.available}>
+                <MessageSquare size={16} />
+                {!(small && paused) && 'Chat'}
+              </Button>
+              <LiveBadge
+                live={!starting && following.state === 'live'}
+                busy={!starting && following.state === 'reconnecting'}
+                label={starting ? 'Starting' : paused ? 'Paused' : following.state === 'live' ? undefined : following.at == null ? 'Connecting…' : 'Reconnecting…'}
+                title={paused ? "The control plane isn't answering. Your work keeps running." : undefined}
+              />
+              {paused && (
+                <Button size="sm" variant="secondary" onClick={reload}>
+                  <RefreshCw size={16} />
+                  Reload
+                </Button>
+              )}
+            </>
+          }
+        />
+        <MachineStrip
+          view={strip}
+          perCore={starting ? null : machine.perCore}
+          heavy={heavyChip(heavy)}
+          line={question.stopping ? null : lineAt('strip')}
+          stopping={question.stopping}
+          stopped={question.stopped}
+          sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
+          loading={machine.summary == null && !starting && !paused && work.loading}
+          phone={small}
+          old={paused || down}
+          onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
+          onShow={showBy}
+          onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
+          onOpenHistory={() => setView('history')}
+        />
+        <PageBody side={pane.panelSide}>
+          <PageMain>
+            <div className={`nui-root cp-ui-pane ${small ? 'is-narrow' : ''} ${down ? 'is-held' : ''}`} ref={paneRef}>
+              <div className="cp-fs-col">
+                {!message && (
+                  <div className="cp-fs-tabs">
+                    <div className="cp-ui-segrow" ref={segRow}>
+                      <SegmentedControl<ViewId>
+                        aria-label="View"
+                        variant="tabs"
+                        value={view}
+                        onChange={setView}
+                        options={VIEWS.map((v) => ({
+                          value: v,
+                          icon: false as const,
+                          label:
+                            v === 'attention' ? (
+                              <>
+                                Attention {attentionCount > 0 && <span className="cp-ui-tabn"><Badge variant="warn">{attentionCount}</Badge></span>}
+                              </>
+                            ) : (
+                              v.charAt(0).toUpperCase() + v.slice(1)
+                            ),
+                        }))}
+                      />
+                    </div>
+                    {!small && !starting && startWork}
+                  </div>
                 )}
-                <AskBar host={host} projects={projects} narrow={small} offline={paused} starting={starting} />
+                {starting && <StartSteps machine={federation.data?.machine_name ?? picture?.machine ?? null} />}
+                <Shown at={oldAt} note={down && <HeldNote />}>
+                  {body}
+                </Shown>
               </div>
             </div>
-          )}
-        </PageMain>
-      </PageBody>
-      {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
-      {newWorkView}
-      {linksProject && <CloudLinksDialog host={host} project={linksProject} onChanged={summary.refresh} onClose={() => setLinksOf(null)} />}
-    </PageShell>
+            {!writing && (
+              <div className={`cp-fs-dock ${small ? 'is-narrow' : ''}`}>
+                <div className="cp-fs-dock-in">
+                  {small && !starting && (
+                    <Button className="cp-fs-new" size="lg" variant="primary" aria-label="New work" onClick={handlers.onNewWork}>
+                      <Plus size={18} />
+                    </Button>
+                  )}
+                  <AskBar host={host} projects={projects} narrow={small} offline={paused || down} starting={starting} />
+                </div>
+              </div>
+            )}
+          </PageMain>
+        </PageBody>
+        {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
+        {newWorkView}
+        {linksProject && <CloudLinksDialog host={host} project={linksProject} onChanged={summary.refresh} onClose={() => setLinksOf(null)} />}
+      </PageShell>
+    </HeldProvider>
   )
 }
 

@@ -6,7 +6,6 @@
 
 import {
   Breadcrumb,
-  Button,
   Chip,
   EmptyState,
   type Host,
@@ -31,7 +30,8 @@ import { PAGE_ID } from './chat-slots'
 import { startedByOf } from './company'
 import { useQuestion } from './confirm-view'
 import { coresOf, coresText } from './cores'
-import { nameIn } from './model-work'
+import { Button, HeldNote, HeldProvider, useDown } from './held'
+import { actsOnMachine, nameIn } from './model-work'
 import { glyphIcon } from './glyphs'
 import { Lens } from './lens'
 import { useDetail, useRelations } from './live'
@@ -348,7 +348,7 @@ function DetailBody({
           headline="Watched"
           detail="iii can see this but doesn't manage it. Adopt it to be able to stop it from here."
           action={
-            <Button size="sm" variant="secondary" onClick={() => onPreview({ action: 'adopt', target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
+            <Button acts size="sm" variant="secondary" onClick={() => onPreview({ action: 'adopt', target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
               Adopt
             </Button>
           }
@@ -446,6 +446,7 @@ function DetailFooter({
       <footer className={`cp-ui-dt-foot ${narrow ? 'is-bar' : ''}`}>
         {asked.map((o, i) => (
           <Button
+            acts={actsOnMachine(o.id)}
             key={o.id}
             size={size}
             variant={i === 0 && o.id !== 'stop' ? 'secondary' : 'ghost'}
@@ -481,12 +482,13 @@ function DetailFooter({
         </>
       )}
       {actions.map((action) => (
-        <Button key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
+        <Button acts key={action} size={size} variant="secondary" onClick={() => onPreview({ action, target: { activity_id: activity.id }, title: activity.name, from: 'detail' })}>
           {actionButton(action)}
         </Button>
       ))}
       {orphan && (
         <Button
+          acts
           size={size}
           variant="secondary"
           onClick={async () => {
@@ -695,6 +697,7 @@ export function ActivityDetailPage({
       .catch(() => {})
   }, [host])
   const gone = live.error != null && NOT_FOUND.test(live.error)
+  const down = useDown(host)
 
   const header = (
     <PageHeader
@@ -713,64 +716,67 @@ export function ActivityDetailPage({
   )
 
   return (
-    <PageShell>
-      {header}
-      <PageBody side={pane.panelSide}>
-        <PageMain>
-          <div className="cp-ui-pane" ref={ref}>
-            {question.done}
-            {activityId == null ? (
-              <EmptyState icon={Activity} title="No activity open" description="Choose an activity in Work to see why it runs and what it uses." action={onBack ? { label: 'Back to Work', onClick: onBack } : undefined} />
-            ) : gone ? (
-              <EmptyState icon={Activity} title="This activity is no longer in the history." description="It finished and was cleared by the retention settings." action={onBack ? { label: 'Back to Work', onClick: onBack } : undefined} />
-            ) : live.loading && !detail ? (
-              <DetailLoading />
-            ) : live.error && !detail ? (
-              <StatusPanel
-                variant="alert"
-                role="alert"
-                headline="Couldn't load this activity"
-                detail={`${live.error} Your work keeps running.`}
-                action={
-                  <Button size="sm" variant="secondary" onClick={live.refresh}>
-                    <RefreshCw size={16} />
-                    Retry
-                  </Button>
-                }
-              />
-            ) : detail ? (
-              <DetailBody
-                host={host}
-                data={detail}
-                narrow={narrow}
-                cpuCount={cpuCount}
-                heavy={heavy}
-                handlers={{ onOpenChat, onRunAgain, onOpenLink, nameOf }}
-                onOpen={onOpen}
-                onPreview={question.ask}
-                line={question.request?.target.activity_id === activityId ? question.line : null}
-                onOpenHistory={() => onNavigate('history')}
-                onChanged={live.refresh}
-              />
-            ) : null}
-          </div>
-          <StatusBar>
-            {live.live && <StatusDot tone="accent" pulse />}
-            <span>{activity ? `Live · ${activity.label}` : 'Activity'}</span>
-          </StatusBar>
-        </PageMain>
-      </PageBody>
-      <PreviewHost
-        request={question.panel ? question.request : null}
-        controls={question.controls}
-        found={question.found}
-        known={question.known}
-        projects={projects}
-        onClose={() => question.ask(null)}
-        onOpenHistory={() => onNavigate('history')}
-        onOpenPolicies={() => onNavigate('policies')}
-        onOpenAttention={() => onNavigate('attention')}
-      />
-    </PageShell>
+    <HeldProvider held={down}>
+      <PageShell>
+        {header}
+        <PageBody side={pane.panelSide}>
+          <PageMain>
+            <div className={`cp-ui-pane ${down ? 'is-held' : ''}`} ref={ref}>
+              {down && <HeldNote />}
+              {question.done}
+              {activityId == null ? (
+                <EmptyState icon={Activity} title="No activity open" description="Choose an activity in Work to see why it runs and what it uses." action={onBack ? { label: 'Back to Work', onClick: onBack } : undefined} />
+              ) : gone ? (
+                <EmptyState icon={Activity} title="This activity is no longer in the history." description="It finished and was cleared by the retention settings." action={onBack ? { label: 'Back to Work', onClick: onBack } : undefined} />
+              ) : live.loading && !detail ? (
+                <DetailLoading />
+              ) : live.error && !detail ? (
+                <StatusPanel
+                  variant="alert"
+                  role="alert"
+                  headline="Couldn't load this activity"
+                  detail={`${live.error} Your work keeps running.`}
+                  action={
+                    <Button size="sm" variant="secondary" onClick={live.refresh}>
+                      <RefreshCw size={16} />
+                      Retry
+                    </Button>
+                  }
+                />
+              ) : detail ? (
+                <DetailBody
+                  host={host}
+                  data={detail}
+                  narrow={narrow}
+                  cpuCount={cpuCount}
+                  heavy={heavy}
+                  handlers={{ onOpenChat, onRunAgain, onOpenLink, nameOf }}
+                  onOpen={onOpen}
+                  onPreview={question.ask}
+                  line={question.request?.target.activity_id === activityId ? question.line : null}
+                  onOpenHistory={() => onNavigate('history')}
+                  onChanged={live.refresh}
+                />
+              ) : null}
+            </div>
+            <StatusBar>
+              {live.live && <StatusDot tone="accent" pulse />}
+              <span>{activity ? `${down ? 'Reconnecting…' : 'Live'} · ${activity.label}` : 'Activity'}</span>
+            </StatusBar>
+          </PageMain>
+        </PageBody>
+        <PreviewHost
+          request={question.panel ? question.request : null}
+          controls={question.controls}
+          found={question.found}
+          known={question.known}
+          projects={projects}
+          onClose={() => question.ask(null)}
+          onOpenHistory={() => onNavigate('history')}
+          onOpenPolicies={() => onNavigate('policies')}
+          onOpenAttention={() => onNavigate('attention')}
+        />
+      </PageShell>
+    </HeldProvider>
   )
 }

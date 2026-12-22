@@ -8,12 +8,13 @@
  * The text goes through the gateway: `commands::preview {action: "message"}` then `commands::execute`.
  */
 
-import { Button, Eyebrow, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
+import { Eyebrow, Input, StatusPanel } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { LoaderCircle, Send } from '@iii-workers/icons'
 import { useState } from 'react'
 import { sendMessage } from './api-company'
 import { messageRefusal } from './company'
+import { Button, IconButton } from './held'
 import type { Host } from '@iii-dev/console-ui'
 
 type Phase = { kind: 'rest' } | { kind: 'sending' } | { kind: 'sent' } | { kind: 'refused'; headline: string; detail: string }
@@ -59,7 +60,7 @@ export function MessageBox({ host, activityId, name, openLabel, note, onOpen }: 
         }}
       >
         <Input value={text} onChange={setText} disabled={sending} aria-label={`Message ${name}`} placeholder={`Message ${name}…`} />
-        <IconButton label={sending ? 'Sending' : 'Send message'} size="sm" variant="ghost" type="submit" disabled={!text.trim() || sending}>
+        <IconButton acts label={sending ? 'Sending' : 'Send message'} size="sm" variant="ghost" type="submit" disabled={!text.trim() || sending}>
           {sending ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Send size={16} />}
         </IconButton>
       </form>
@@ -76,7 +77,7 @@ export function MessageBox({ host, activityId, name, openLabel, note, onOpen }: 
           headline={phase.headline}
           detail={phase.detail}
           action={
-            <Button size="sm" variant="secondary" onClick={() => void send()}>
+            <Button acts size="sm" variant="secondary" onClick={() => void send()}>
               Try again
             </Button>
           }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asOf, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, type StateCounts } from './first'
+import { asOf, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, opens, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, type StateCounts } from './first'
 import type { QueueEntry } from './model'
 import type { MessageRowModel } from './model-messages'
 import type { ActivitySummary, AttentionItem, SummaryCounts, SummaryResponse } from './types'
@@ -170,6 +170,7 @@ describe('a row of Needs you', () => {
     const question = ask({ kind: 'question', actions: [{ id: 'answer', label: 'Answer', input: { type: 'choice', options: ['A', 'B', 'C'] } }] })
     expect(labels(question)).toEqual(['A', 'B', 'Answer…'])
     expect(rowButtons(question)[0]).toMatchObject({ input: 'A' })
+    expect(rowButtons(question).map(opens)).toEqual([false, false, false])
     expect(phoneButtons(question).map((b) => b.label)).toEqual(['Answer'])
   })
 

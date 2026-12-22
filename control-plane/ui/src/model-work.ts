@@ -297,6 +297,13 @@ export interface QuickAction {
   label: string
 }
 
+/** What only opens, shows or copies: it asks nothing of the machine. */
+const OPENS: ReadonlySet<string> = new Set(['details', 'uses', 'session', 'chat', 'open_worker', 'open_cloud', 'open_terminal', 'open_port', 'open_pane', 'open_ticket', 'copy_command', 'ask', 'message', 'assign'])
+
+export function actsOnMachine(id: string): boolean {
+  return !OPENS.has(id)
+}
+
 const QUICK_LABEL: Record<QuickId, string> = {
   pause: 'Pause',
   resume: 'Resume',

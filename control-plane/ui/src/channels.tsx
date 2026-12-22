@@ -13,7 +13,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import {
   Badge,
-  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -21,7 +20,6 @@ import {
   EmptyState,
   Skeleton,
   StatusPanel,
-  Switch,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
@@ -56,6 +54,7 @@ import {
   leavesFor,
   toggleChannelKind,
 } from './company'
+import { Button, Switch } from './held'
 import { useRead } from './live'
 import type { ChannelRow, Federation, FederationChange } from './types'
 
@@ -241,7 +240,7 @@ function ChannelItem({
             How to add it
           </Button>
         )}
-        <Switch checked={row?.enabled === true} disabled={!channelSwitchEnabled(state)} aria-label={`Send needs you to ${label}`} onChange={(e) => void run({ enabled: e.target.checked })} />
+        <Switch acts checked={row?.enabled === true} disabled={!channelSwitchEnabled(state)} aria-label={`Send needs you to ${label}`} onChange={(e) => void run({ enabled: e.target.checked })} />
       </div>
       {open && row && (
         <div className="cp-ch-body">
@@ -251,7 +250,7 @@ function ChannelItem({
             <div className="cp-ui-hrow">
               <span>{sendsTo(row)}</span>
               {row.sends_to && (
-                <Button size="sm" variant="ghost" onClick={() => void disconnect()}>
+                <Button acts size="sm" variant="ghost" onClick={() => void disconnect()}>
                   Disconnect
                 </Button>
               )}
@@ -289,7 +288,7 @@ function ChannelItem({
             </ul>
           </section>
           <div className="cp-ui-hrow">
-            <Button size="sm" variant="secondary" disabled={testing === 'busy' || state === 'disconnected' || !row.sends_to} onClick={() => void test()}>
+            <Button acts size="sm" variant="secondary" disabled={testing === 'busy' || state === 'disconnected' || !row.sends_to} onClick={() => void test()}>
               {testing === 'busy' ? 'Sending…' : 'Send a test'}
             </Button>
             <span className="cp-ui-meta" role="status">
@@ -456,7 +455,7 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
           <h3 className="cp-sh-h3">Chat from iii cloud</h3>
           <p className="cp-ui-meta">Browsers that can talk to this machine's agents</p>
         </div>
-        <Switch checked={state === 'on'} aria-label="Chat from iii cloud" onChange={(e) => void run({ chat: e.target.checked })} />
+        <Switch acts checked={state === 'on'} aria-label="Chat from iii cloud" onChange={(e) => void run({ chat: e.target.checked })} />
       </header>
       {live.length === 0 && blocked.length === 0 && (
         <p className="cp-ui-desc">No browser has a key yet. The first chat from iii cloud makes one and shows it here.</p>
@@ -475,7 +474,7 @@ export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; fede
               {k.blocked_at ? (
                 <Badge variant="default">Blocked</Badge>
               ) : (
-                <Button size="sm" variant="secondary" onClick={() => void revoke(k.id, k.label)}>
+                <Button acts size="sm" variant="secondary" onClick={() => void revoke(k.id, k.label)}>
                   <KeyRound size={16} />
                   Revoke
                 </Button>

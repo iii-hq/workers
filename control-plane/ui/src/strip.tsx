@@ -1,9 +1,10 @@
-import { Button, Chip, Skeleton, StatusDot, Toolbar } from '@iii-dev/console-ui'
+import { Chip, Skeleton, StatusDot, Toolbar } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
 import { ArrowDown, Gauge, Info, LoaderCircle } from '@iii-workers/icons'
 import { type ReactNode, useEffect } from 'react'
 import { CoreRuler } from './coreruler'
 import type { HeavyChip } from './heavy'
+import { Button } from './held'
 import type { StripView } from './model'
 import type { Heavy } from './types'
 import { MemBar, Slots } from './ui'
@@ -83,7 +84,7 @@ export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, so
       <Gauge size={16} aria-hidden="true" />
       <b>{heavy.title}</b>
       <span className="cp-hot-n">{heavy.amount}</span>
-      <Button size={phone ? 'lg' : 'sm'} variant="primary" onClick={() => (heavy.stop ? onStop(heavy.stop) : onShow(heavy.sort))}>
+      <Button acts={heavy.stop != null} size={phone ? 'lg' : 'sm'} variant="primary" onClick={() => (heavy.stop ? onStop(heavy.stop) : onShow(heavy.sort))}>
         {heavy.stop ? 'Stop' : 'Show'}
       </Button>
     </span>
@@ -112,8 +113,8 @@ export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, so
           </span>
         ) : (
           <span className="cp-ui-mi">
-            <StatusDot tone={view.tone} />
-            <span>{view.label}</span>
+            <StatusDot tone={old ? 'ghost' : view.tone} />
+            <span>{old ? 'Not answering' : view.label}</span>
           </span>
         ))}
       <button type="button" className="cp-ui-mi cp-ui-mib" aria-pressed={sorted} aria-label={`CPU ${view.cores != null && view.cpuCount ? `${view.cores.toFixed(1)} of ${view.cpuCount} cores` : 'not measured'}. Sort Work by CPU`} onClick={onSort}>

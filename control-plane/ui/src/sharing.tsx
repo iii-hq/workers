@@ -3,7 +3,6 @@
 import type { Host } from '@iii-dev/console-ui'
 import {
   Badge,
-  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -13,7 +12,6 @@ import {
   SegmentedControl,
   Skeleton,
   StatusPanel,
-  Switch,
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
@@ -31,6 +29,7 @@ import {
   setFederation,
 } from './api'
 import { ChannelsPanel, ChatFromCloudPanel } from './channels'
+import { Button, Switch } from './held'
 import { useRead } from './live'
 import {
   allowanceAgeMs,
@@ -164,7 +163,7 @@ function SignIn({ host, again, onDone }: { host: Host; again: boolean; onDone: (
       <h2 className="cp-sh-title">{again ? 'Signed out of iii cloud' : 'Sign in to iii cloud'}</h2>
       <p className="cp-sh-sub">{again ? 'Nothing leaves this machine until you sign in.' : 'Sharing is off until this machine is signed in.'}</p>
       {state === 'idle' && (
-        <Button variant="primary" onClick={start} disabled={busy}>
+        <Button acts variant="primary" onClick={start} disabled={busy}>
           <Key size={16} />
           {again ? 'Sign in again' : 'Sign in'}
         </Button>
@@ -185,7 +184,7 @@ function SignIn({ host, again, onDone }: { host: Host; again: boolean; onDone: (
           headline="The code expired"
           detail="Codes last a few minutes."
           action={
-            <Button size="sm" variant="secondary" onClick={start} disabled={busy}>
+            <Button acts size="sm" variant="secondary" onClick={start} disabled={busy}>
               Get a new code
             </Button>
           }
@@ -198,7 +197,7 @@ function SignIn({ host, again, onDone }: { host: Host; again: boolean; onDone: (
           headline="Sign-in didn't finish"
           detail={failure ?? connection?.error?.message ?? 'iii cloud refused it or the browser was closed.'}
           action={
-            <Button size="sm" variant="secondary" onClick={start} disabled={busy}>
+            <Button acts size="sm" variant="secondary" onClick={start} disabled={busy}>
               Try again
             </Button>
           }
@@ -363,7 +362,7 @@ function GrantRow({ title, effect, on, onChange, onOpen, disabled }: { title: st
           <ChevronRight size={16} />
         </Button>
       )}
-      <Switch checked={on} disabled={disabled} aria-label={title} onChange={(e) => onChange(e.target.checked)} />
+      <Switch acts checked={on} disabled={disabled} aria-label={title} onChange={(e) => onChange(e.target.checked)} />
     </li>
   )
 }
@@ -470,7 +469,7 @@ function TurnOn({ f, apply }: { f: Federation; apply: Apply }) {
         <StatusPanel variant="alert" role="alert" headline="Couldn't turn on" detail={`${error} Sharing stays off. Nothing was sent.`} action={<Retry onClick={() => void go()} />} />
       )}
       <div className="cp-sh-actions">
-        <Button variant="primary" disabled={!gate.ok || busy} onClick={() => void go()}>
+        <Button acts variant="primary" disabled={!gate.ok || busy} onClick={() => void go()}>
           <Share size={16} />
           Turn on sharing
         </Button>
@@ -634,7 +633,7 @@ function SyncHistory({ f, apply, onBack }: { f: Federation; apply: Apply; onBack
       {waiting && <StatusPanel variant="warn" headline="Offline: the deletion waits" detail="iii cloud deletes it once this machine is back online." />}
       {f.history_sync && (
         <div className="cp-sh-actions">
-          <Button variant="destructive" onClick={() => void history.set(false)}>
+          <Button acts variant="destructive" onClick={() => void history.set(false)}>
             Delete synced history
           </Button>
         </div>
@@ -689,7 +688,7 @@ function SharingOn({ host, f, apply, active, onOpen }: { host: Host; f: Federati
           <Button variant="secondary" onClick={() => setLeaves(true)}>
             What leaves this machine
           </Button>
-          <Button variant="destructive" onClick={() => void stop()}>
+          <Button acts variant="destructive" onClick={() => void stop()}>
             Stop sharing
           </Button>
         </div>

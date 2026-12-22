@@ -51,9 +51,9 @@ function swallow(event: SyntheticEvent) {
 
 /**
  * What the page shows, as it was at `at`: still there to read, and nothing in it answers a click or a key until it is
- * now again. The same element either way, so what the person had open stays open.
+ * now again. The same element either way, so what the person had open stays open. `note` is said over it otherwise.
  */
-export function Shown({ at, children }: { at: number | null; children: ReactNode }) {
+export function Shown({ at, note, children }: { at: number | null; note?: ReactNode; children: ReactNode }) {
   const old = at != null
   return (
     <div className={`cp-shown ${old ? 'is-old' : ''}`}>
@@ -65,6 +65,7 @@ export function Shown({ at, children }: { at: number | null; children: ReactNode
           </span>
         </div>
       )}
+      {!old && note}
       <div
         className="cp-shown-in"
         aria-disabled={old || undefined}

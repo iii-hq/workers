@@ -7,10 +7,8 @@
 
 import {
   Breadcrumb,
-  Button,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
@@ -33,6 +31,7 @@ import type { CloudView } from './cloud-line'
 import { channelWord } from './company'
 import type { ProjectChip } from './first'
 import { StateRing } from './first-view'
+import { Button, DropdownMenuItem, useHeld } from './held'
 import { useRead } from './live'
 import { useWidth } from './media'
 import { ChannelGlyph, PersonAvatar, ProjectPicker } from './messages'
@@ -225,10 +224,11 @@ function AnswerBox({
   const line = sendsAsLine(channel, t.reply_as, whereWords(channel, t.where), who)
   const answered = isAnswered(t.messages)
   const bar = state === 'agent_answering' || state === 'answered_by_agent' ? agentBar(state, who, channel) : null
-  const ok = canSend(state, text, sending)
+  const held = useHeld()
+  const ok = canSend(state, text, sending) && !held
   const words = refusal?.code ? refusalWords(refusal.code, channel) : null
   const send = (
-    <Button size={narrow ? 'lg' : 'sm'} className={narrow ? 'cp-wk-t44' : undefined} variant="primary" disabled={!ok} onClick={onSend}>
+    <Button acts size={narrow ? 'lg' : 'sm'} className={narrow ? 'cp-wk-t44' : undefined} variant="primary" disabled={!ok} onClick={onSend}>
       {sending ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Send size={16} />}
       Send
     </Button>
@@ -267,7 +267,7 @@ function AnswerBox({
                 Open in {channelName}
               </Button>
             ) : (
-              <Button size="sm" variant="secondary" disabled={!ok} onClick={onSend}>
+              <Button acts size="sm" variant="secondary" disabled={!ok} onClick={onSend}>
                 Try again
               </Button>
             )
@@ -280,7 +280,7 @@ function AnswerBox({
           headline="The agent couldn't write a draft"
           detail="Nothing was sent. Write the answer yourself, or ask for the draft again."
           action={
-            <Button size="sm" variant="secondary" onClick={onRetryDraft}>
+            <Button acts size="sm" variant="secondary" onClick={onRetryDraft}>
               Try again
             </Button>
           }
@@ -356,7 +356,7 @@ function AnswerBox({
               <Button size="sm" variant="ghost" onClick={onDiscard}>
                 Discard
               </Button>
-              <Button size="sm" variant="ghost" onClick={onDraft}>
+              <Button acts size="sm" variant="ghost" onClick={onDraft}>
                 <RefreshCw size={16} />
                 Redo
               </Button>
@@ -373,20 +373,20 @@ function AnswerBox({
             <>
               {narrow ? (
                 <>
-                  <Button size="lg" className="cp-wk-sq" variant="secondary" aria-label="Draft with agent" onClick={onDraft} disabled={!hasItem}>
+                  <Button acts size="lg" className="cp-wk-sq" variant="secondary" aria-label="Draft with agent" onClick={onDraft} disabled={!hasItem}>
                     <Sparkles size={16} />
                   </Button>
-                  <Button size="lg" className="cp-wk-sq" variant="secondary" aria-label="Let the agent answer" onClick={onAgent} disabled={!hasItem}>
+                  <Button acts size="lg" className="cp-wk-sq" variant="secondary" aria-label="Let the agent answer" onClick={onAgent} disabled={!hasItem}>
                     <Bot size={16} />
                   </Button>
                 </>
               ) : (
                 <>
-                  <Button size="sm" variant="ghost" onClick={onDraft} disabled={!hasItem}>
+                  <Button acts size="sm" variant="ghost" onClick={onDraft} disabled={!hasItem}>
                     <Sparkles size={16} />
                     Draft with agent
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={onAgent} disabled={!hasItem}>
+                  <Button acts size="sm" variant="ghost" onClick={onAgent} disabled={!hasItem}>
                     <Bot size={16} />
                     Let the agent answer
                   </Button>
@@ -510,6 +510,7 @@ function ProjectNow({
   onRetry: () => void
   moving: boolean
 }) {
+  const held = useHeld()
   const state = contextState(t)
   const project = t.project
   const rows = t.context ? nowRows(t.context, now, (live) => upWord(live, cloud, t.context)) : []
@@ -524,7 +525,7 @@ function ProjectNow({
           triggerLabel={project ? `${project.name} now. Change the project` : 'Pick a project'}
           triggerClass="cp-ms-change"
           onPick={onPick}
-          disabled={moving || t.item_id == null}
+          disabled={held || moving || t.item_id == null}
           trigger={
             <>
               <span className="cp-ui-trunc">{project ? `${project.name} now` : 'Not about a project'}</span>
@@ -791,12 +792,12 @@ export function MessageScreen(props: MessageScreenProps) {
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem disabled={!itemId || down} onSelect={() => void askAgent()}>
+        <DropdownMenuItem acts disabled={!itemId || down} onSelect={() => void askAgent()}>
           Let the agent answer
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => props.onOpenChannel(null)}>Open in {channel ? channelWord(channel) : 'the channel'}</DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled={!itemId} onSelect={() => void dismiss()}>
+        <DropdownMenuItem acts disabled={!itemId} onSelect={() => void dismiss()}>
           Dismiss
         </DropdownMenuItem>
       </DropdownMenuContent>

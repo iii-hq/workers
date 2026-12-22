@@ -1,11 +1,12 @@
-import { Badge, Button, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
+import { Badge, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
 import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
-import { failedStep, failureWords, nameOfWork, needRows, phoneButtons, type RowButton, rowButtons } from './first'
+import { failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
+import { Button } from './held'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
 import { previewOf, type QueueEntry, queueEntries } from './model'
@@ -119,7 +120,7 @@ function Expanded({
       {choices && (
         <div className="cp-ui-hrow" role="group" aria-label="Choices">
           {options.map((o) => (
-            <Button key={o} size="sm" variant="secondary" disabled={busy} onClick={() => onSend(o)}>
+            <Button acts key={o} size="sm" variant="secondary" disabled={busy} onClick={() => onSend(o)}>
               {o}
             </Button>
           ))}
@@ -133,7 +134,7 @@ function Expanded({
         }}
       >
         <Input aria-label={choices ? 'Or type another answer' : 'Your answer'} placeholder={choices ? 'Or type another answer' : 'Your answer'} value={text} onChange={setText} disabled={busy} />
-        <Button type="submit" size="sm" variant="secondary" disabled={busy || !text.trim()}>
+        <Button acts type="submit" size="sm" variant="secondary" disabled={busy || !text.trim()}>
           {busy ? (
             <>
               <LoaderCircle size={16} className="iii-ui-spin" />
@@ -288,7 +289,7 @@ export function NeedsYouRow({
         {done
           ? doneBadge
           : rowButtons(item).map((b, i) => (
-              <Button key={b.key} size="sm" className="cp-wk-need-b" variant={i === 0 || b.input != null ? 'secondary' : 'ghost'} disabled={busy} title={b.input} onClick={() => press(b)}>
+              <Button acts={!opens(b)} key={b.key} size="sm" className="cp-wk-need-b" variant={i === 0 || b.input != null ? 'secondary' : 'ghost'} disabled={busy} title={b.input} onClick={() => press(b)}>
                 {busy && i === 0 ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
                 <span className="cp-ui-trunc">{b.label}</span>
               </Button>
@@ -310,11 +311,11 @@ export function NeedsYouRow({
           ? doneBadge
           : phoneButtons(item).map((b) =>
               b.action.id === 'deny' || b.action.id === 'approve' ? (
-                <Button key={b.key} aria-label={b.label} size="lg" className="cp-wk-sq" variant={b.action.id === 'approve' ? 'primary' : 'secondary'} disabled={busy} onClick={() => press(b)}>
+                <Button acts key={b.key} aria-label={b.label} size="lg" className="cp-wk-sq" variant={b.action.id === 'approve' ? 'primary' : 'secondary'} disabled={busy} onClick={() => press(b)}>
                   {b.action.id === 'approve' ? <Check size={16} /> : <X size={16} />}
                 </Button>
               ) : (
-                <Button key={b.key} size="lg" className="cp-wk-t44" variant="secondary" disabled={busy} onClick={() => press(b)}>
+                <Button acts={!opens(b)} key={b.key} size="lg" className="cp-wk-t44" variant="secondary" disabled={busy} onClick={() => press(b)}>
                   {b.label}
                 </Button>
               ),

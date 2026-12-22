@@ -3,20 +3,18 @@
  * and who owns it; and the detail of one. Read from the cron worker.
  */
 
+import { Button, DropdownMenuItem, IconButton } from './held'
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   type Host,
-  IconButton,
   Input,
   ShadcnTextarea,
   Skeleton,
@@ -298,15 +296,15 @@ function Row({ row, all, lane, now, activities, projectName, selectedId, onSelec
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {activity && <DropdownMenuItem onSelect={() => onSelect(activity.id)}>Open details</DropdownMenuItem>}
-        {can('run') && <DropdownMenuItem onSelect={() => ask('run')}>Run now</DropdownMenuItem>}
-        {can('pause') && <DropdownMenuItem onSelect={() => ask('pause')}>Pause</DropdownMenuItem>}
-        {can('resume') && <DropdownMenuItem onSelect={() => ask('resume')}>Resume</DropdownMenuItem>}
+        {can('run') && <DropdownMenuItem acts onSelect={() => ask('run')}>Run now</DropdownMenuItem>}
+        {can('pause') && <DropdownMenuItem acts onSelect={() => ask('pause')}>Pause</DropdownMenuItem>}
+        {can('resume') && <DropdownMenuItem acts onSelect={() => ask('resume')}>Resume</DropdownMenuItem>}
         {row.owner.sessionId && <DropdownMenuItem onSelect={() => onOpenConversation(row.owner.sessionId as string)}>Open its chat</DropdownMenuItem>}
         {row.target?.kind === 'function' && <DropdownMenuItem onSelect={() => row.target?.kind === 'function' && void navigator.clipboard?.writeText(row.target.fn)}>Copy the function's name</DropdownMenuItem>}
         {can('stop') && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => ask('stop')}>Stop…</DropdownMenuItem>
+            <DropdownMenuItem acts onSelect={() => ask('stop')}>Stop…</DropdownMenuItem>
           </>
         )}
       </DropdownMenuContent>
@@ -343,19 +341,19 @@ function Row({ row, all, lane, now, activities, projectName, selectedId, onSelec
           </span>
           <span className="cp-sc-acts">
             {can('resume') ? (
-              <Button size="sm" variant="secondary" onClick={() => ask('resume')}>
+              <Button acts size="sm" variant="secondary" onClick={() => ask('resume')}>
                 <Play size={16} />
                 Resume
               </Button>
             ) : (
               <>
                 {can('run') && (
-                  <IconButton label={`Run ${name.name} now`} size="sm" variant="ghost" onClick={() => ask('run')}>
+                  <IconButton acts label={`Run ${name.name} now`} size="sm" variant="ghost" onClick={() => ask('run')}>
                     <Play size={16} />
                   </IconButton>
                 )}
                 {can('pause') && (
-                  <IconButton label={`Pause ${name.name}`} size="sm" variant="ghost" onClick={() => ask('pause')}>
+                  <IconButton acts label={`Pause ${name.name}`} size="sm" variant="ghost" onClick={() => ask('pause')}>
                     <Pause size={16} />
                   </IconButton>
                 )}
@@ -533,25 +531,25 @@ export function ScheduleDetail({
         (activity.capabilities.length > 0 || row.owner.sessionId) && (
           <footer className="cp-det-f">
             {can('run') && (
-              <Button size={size} variant="primary" onClick={() => ask('run')}>
+              <Button acts size={size} variant="primary" onClick={() => ask('run')}>
                 <Play size={16} />
                 Run now
               </Button>
             )}
             {can('pause') && (
-              <Button size={size} variant="secondary" onClick={() => ask('pause')}>
+              <Button acts size={size} variant="secondary" onClick={() => ask('pause')}>
                 <Pause size={16} />
                 Pause
               </Button>
             )}
             {can('resume') && (
-              <Button size={size} variant="secondary" onClick={() => ask('resume')}>
+              <Button acts size={size} variant="secondary" onClick={() => ask('resume')}>
                 <Play size={16} />
                 Resume
               </Button>
             )}
             {can('stop') && (
-              <Button size={size} variant="secondary" onClick={() => ask('stop')}>
+              <Button acts size={size} variant="secondary" onClick={() => ask('stop')}>
                 <CircleStop size={16} />
                 Stop
               </Button>
@@ -689,7 +687,7 @@ function EditSchedule({ host, row, clock, onClose, onSaved }: { host: Host; row:
           <Button variant="ghost" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => void save()} disabled={!ready || saving}>
+          <Button acts variant="primary" onClick={() => void save()} disabled={!ready || saving}>
             {saving && <LoaderCircle size={16} className="iii-ui-spin" />}
             Save
           </Button>

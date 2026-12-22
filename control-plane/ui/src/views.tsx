@@ -1,5 +1,5 @@
 import type { Host } from '@iii-dev/console-ui'
-import { Badge, Button, EmptyState, Select, SegmentedControl, Skeleton, StatusPanel } from '@iii-dev/console-ui'
+import { Badge, EmptyState, Select, SegmentedControl, Skeleton, StatusPanel } from '@iii-dev/console-ui'
 import { formatBytes, formatRelative } from '@iii-dev/console-ui/format'
 import { Activity, ArrowRight, Check, Minus, RefreshCw, Settings } from '@iii-workers/icons'
 import { useCallback, useMemo, useState } from 'react'
@@ -27,6 +27,7 @@ import {
 import { buildTimeline, type LaneBy } from './charts'
 import { ArcGauge, GuaranteeMarks, type Mark, NestedGauge, PortGraph, QueueTokens, queueLanes, Treemap, Trend } from './drawings'
 import { coresText, machineCores } from './cores'
+import { Button } from './held'
 import { useRead } from './live'
 import { useIsPhone } from './media'
 import { actionWord, attentionKindWord, glyphOf, kindWord } from './model'
@@ -247,7 +248,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
                 {a.rss_bytes != null ? formatBytes(a.rss_bytes) : '—'}
               </span>
               {a.capabilities.includes('stop') && (
-                <Button size="sm" variant="ghost" onClick={() => onStop(a)}>
+                <Button acts size="sm" variant="ghost" onClick={() => onStop(a)}>
                   {actionWord('stop')}
                 </Button>
               )}

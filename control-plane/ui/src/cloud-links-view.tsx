@@ -1,11 +1,12 @@
 /** The person corrects which projects of iii cloud a project of the machine is linked to (ARCHITECTURE-empresa 6.1.6). */
 
-import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, type Host, IconButton, Selector, StatusPanel } from '@iii-dev/console-ui'
+import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, type Host, Selector, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Plus, X } from '@iii-workers/icons'
 import { useCallback, useMemo, useState } from 'react'
 import { fetchCloudChoices, setFederation } from './api'
 import { type CloudChoice, choiceGroups, LINKS_MAX, type LinkRow, linkRows } from './cloud-links'
+import { IconButton } from './held'
 import { useRead } from './live'
 import { useIsPhone } from './media'
 import type { ProjectSummary } from './types'
@@ -52,7 +53,7 @@ export function CloudLinksDialog({ host, project, onChanged, onClose }: { host: 
               <li key={r.id}>
                 <b>{r.name}</b>
                 <span className="cp-ui-meta">{r.how}</span>
-                <IconButton label={`Unlink ${r.name}`} size={phone ? 'touch' : 'sm'} variant="ghost" disabled={busy != null} onClick={() => void change(r.id, r.name, 'remove')}>
+                <IconButton acts label={`Unlink ${r.name}`} size={phone ? 'touch' : 'sm'} variant="ghost" disabled={busy != null} onClick={() => void change(r.id, r.name, 'remove')}>
                   <X size={16} />
                 </IconButton>
               </li>

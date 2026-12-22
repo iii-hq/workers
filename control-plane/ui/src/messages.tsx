@@ -7,10 +7,8 @@
 
 import {
   Badge,
-  Button,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
@@ -28,6 +26,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import type { Host } from '@iii-dev/console-ui'
 import { fetchThread, respond } from './api'
 import { channelWord } from './company'
+import { Button, DropdownMenuItem } from './held'
 import {
   AGENT_ANSWER_NOTE,
   GROUP_BY,
@@ -283,14 +282,14 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="cp-ms-menu">
-        <DropdownMenuItem disabled={down} onSelect={() => void run('agent_reply')}>
+        <DropdownMenuItem acts disabled={down} onSelect={() => void run('agent_reply')}>
           <Bot size={16} />
           <span className="cp-ms-mi">
             <span>Let the agent answer</span>
             <span className="cp-ui-meta">{AGENT_ANSWER_NOTE}</span>
           </span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => document.querySelector<HTMLButtonElement>(`[data-picker="${row.itemId}"]`)?.click()}>
+        <DropdownMenuItem acts onSelect={() => document.querySelector<HTMLButtonElement>(`[data-picker="${row.itemId}"]`)?.click()}>
           <Folder size={16} />
           <span className="cp-ms-mi">
             <span>Change project</span>
@@ -305,7 +304,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void run('dismiss')}>
+        <DropdownMenuItem acts onSelect={() => void run('dismiss')}>
           <X size={16} />
           <span className="cp-ms-mi">
             <span>Dismiss</span>
@@ -332,7 +331,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
         {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Reply size={16} />}
         Reply
       </Button>
-      <Button size="sm" variant="ghost" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'draft')}>
+      <Button acts size="sm" variant="ghost" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'draft')}>
         <Sparkles size={16} />
         Draft
       </Button>

@@ -23,7 +23,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   type Host,
-  IconButton,
   Input,
   Kbd,
   type PageCommand,
@@ -49,6 +48,7 @@ import {
   useChatState,
 } from './chat-context'
 import { askPlaceholder, type ChatContext, contextBlock, MACHINE_CONTEXT } from './company'
+import { IconButton } from './held'
 import type { ProjectRow } from './types'
 
 export { PAGE_REF }
@@ -294,7 +294,7 @@ export function AskBar({ host, projects, narrow, offline, starting }: AskBarProp
           }}
         />
         {!narrow && <Kbd>⌘J</Kbd>}
-        <IconButton label="Send" size="sm" variant="ghost" type="submit" disabled={!text.trim() || busy || unavailable}>
+        <IconButton acts label="Send" size="sm" variant="ghost" type="submit" disabled={!text.trim() || busy || unavailable}>
           <Send size={16} />
         </IconButton>
       </form>

@@ -40,6 +40,7 @@ import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCap
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
 import { lineTitle, stopsWork } from './confirm'
+import { HELD, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, nothingToDoText, outcomeOf, previewView, sortQueue } from './model'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
@@ -175,6 +176,7 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
   const [problem, setProblem] = useState<string | null>(null)
   /** What a stop, a pause or a restart would do: the machine answers its preview, and it runs only from there. */
   const [asked, setAsked] = useState<Preview | null>(null)
+  const down = useDown(host)
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
   const who = activityWord(item, null) ?? 'Something'
   const terminal = isTerminalWait(item)
@@ -250,7 +252,7 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
           <Button size="sm" variant="ghost" disabled={phase === 'busy'} onClick={() => setAsked(null)}>
             Cancel
           </Button>
-          <Button size="sm" variant={stopsWork(asked.action) ? 'destructive' : 'primary'} disabled={phase === 'busy'} onClick={() => void confirm(asked)}>
+          <Button size="sm" variant={stopsWork(asked.action) ? 'destructive' : 'primary'} title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void confirm(asked)}>
             {phase === 'busy' && <LoaderCircle size={16} className="iii-ui-spin" />}
             {actionWord(asked.action)}
           </Button>
@@ -275,12 +277,12 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
           actions.map((a) =>
             a.input?.type === 'choice' && a.input.options ? (
               a.input.options.map((o) => (
-                <Button key={`${a.id}-${o}`} size="sm" variant="secondary" disabled={phase === 'busy'} onClick={() => void run(a, o)}>
+                <Button key={`${a.id}-${o}`} size="sm" variant="secondary" title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void run(a, o)}>
                   {o}
                 </Button>
               ))
             ) : a.input?.type === 'text' ? null : (
-              <Button key={a.id} size="sm" variant={a.id === 'deny' || a.style === 'ghost' ? 'ghost' : 'secondary'} disabled={phase === 'busy'} onClick={() => void run(a)}>
+              <Button key={a.id} size="sm" variant={a.id === 'deny' || a.style === 'ghost' ? 'ghost' : 'secondary'} title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void run(a)}>
                 {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
                 {a.label}
               </Button>

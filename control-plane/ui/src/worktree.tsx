@@ -1,12 +1,9 @@
 import {
   Badge,
-  Button,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  IconButton,
   StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
@@ -14,6 +11,7 @@ import { formatBytes } from '@iii-dev/console-ui/format'
 import { Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Folder, Hash, Link, ListOrdered, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
+import { Button, DropdownMenuItem, IconButton } from './held'
 import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
 import { projectLetter, ticketHasNoAgent } from './company'
 import { CoreRuler } from './coreruler'
@@ -22,6 +20,7 @@ import type { Mark } from './confirm'
 import { failedStep } from './first'
 import { KIND_ICON } from './kinds'
 import {
+  actsOnMachine,
   COLUMN,
   type ColumnId,
   columnsFor,
@@ -337,7 +336,7 @@ function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx
         {items.map((m, i) => (
           <span key={`${m.id}-${i}`}>
             {m.separatorBefore && <DropdownMenuSeparator />}
-            <DropdownMenuItem disabled={m.disabled} onSelect={() => !m.note && runMenu(m.id, a, ctx)}>
+            <DropdownMenuItem acts={actsOnMachine(m.id)} disabled={m.disabled} onSelect={() => !m.note && runMenu(m.id, a, ctx)}>
               {m.note ? (
                 <span className="cp-ui-faint cp-wk-note-line">
                   <Eye size={16} /> {m.label}
@@ -455,7 +454,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
     </span>
   )
   const stopNow = flat && heavy && (ctx.narrow || !ctx.tight) && heavy.capabilities.includes('stop') && (
-    <Button size={ctx.narrow ? 'lg' : 'sm'} variant="destructive" onClick={() => ctx.handlers.onPreview(previewFor(a, 'stop'))}>
+    <Button acts size={ctx.narrow ? 'lg' : 'sm'} variant="destructive" onClick={() => ctx.handlers.onPreview(previewFor(a, 'stop'))}>
       Stop
     </Button>
   )
@@ -466,7 +465,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
         quick.map((q) => {
           const QI = QUICK_ICON[q.id]
           return (
-            <IconButton key={q.id} label={q.label} size="sm" variant="ghost" onClick={() => runQuick(q.id, a, ctx)}>
+            <IconButton acts={actsOnMachine(q.id)} key={q.id} label={q.label} size="sm" variant="ghost" onClick={() => runQuick(q.id, a, ctx)}>
               <QI size={16} />
             </IconButton>
           )
@@ -686,8 +685,8 @@ export function ProjectPanel({
           <DropdownMenuContent align="end">
             {group.projectId && (
               <>
-                <DropdownMenuItem onSelect={() => h.onPreview({ action: 'pause', target: { project_id: group.projectId ?? '' }, title: group.title })}>Pause project…</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => h.onPreview({ action: 'stop', target: { project_id: group.projectId ?? '' }, title: group.title })}>Stop project…</DropdownMenuItem>
+                <DropdownMenuItem acts onSelect={() => h.onPreview({ action: 'pause', target: { project_id: group.projectId ?? '' }, title: group.title })}>Pause project…</DropdownMenuItem>
+                <DropdownMenuItem acts onSelect={() => h.onPreview({ action: 'stop', target: { project_id: group.projectId ?? '' }, title: group.title })}>Stop project…</DropdownMenuItem>
                 <DropdownMenuSeparator />
               </>
             )}

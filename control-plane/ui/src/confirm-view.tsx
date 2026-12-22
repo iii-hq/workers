@@ -1,9 +1,10 @@
 /** One line, in the row (review 2.3): the question where the click was, and what came of it. */
 
-import { Button, type Host, IconButton } from '@iii-dev/console-ui'
+import { type Host, IconButton } from '@iii-dev/console-ui'
 import { Check, LoaderCircle, Play, X } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { doneWords, type Found, foundFor, lineNote, lineTitle, type Mark, marksFor, placeFor, stopsWork } from './confirm'
+import { Button } from './held'
 import { ACTION_ICON } from './kinds'
 import { actionWord, failedResults, nothingToDoText, previewView } from './model'
 import { refusalCopy } from './model-detail'
@@ -68,7 +69,7 @@ function InlineConfirm({
       <>
         {close}
         {text.next === 'again' && (
-          <Button size={size} variant="secondary" onClick={controls.again}>
+          <Button acts size={size} variant="secondary" onClick={controls.again}>
             Ask again
           </Button>
         )}
@@ -115,7 +116,7 @@ function InlineConfirm({
       failedResults(state.command)[0]?.reason ?? 'It did not answer. Nothing changed.',
       <>
         {close}
-        <Button size={size} variant="secondary" onClick={controls.again}>
+        <Button acts size={size} variant="secondary" onClick={controls.again}>
           Try again
         </Button>
       </>,
@@ -133,7 +134,7 @@ function InlineConfirm({
       <Button size={size} variant={phone ? 'secondary' : 'ghost'} onClick={onClose} disabled={busy}>
         Cancel
       </Button>
-      <Button size={size} variant={stops ? 'destructive' : 'primary'} onClick={controls.confirm} disabled={state.phase !== 'ready'}>
+      <Button acts size={size} variant={stops ? 'destructive' : 'primary'} onClick={controls.confirm} disabled={state.phase !== 'ready'}>
         {busy && <LoaderCircle size={16} className="iii-ui-spin" />}
         {actionWord(action)}
       </Button>

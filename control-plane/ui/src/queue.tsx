@@ -1,5 +1,4 @@
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -22,6 +21,7 @@ import {
 import { useState } from 'react'
 import { respond } from './api'
 import { fixNote } from './company'
+import { Button } from './held'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
 import { PinMark } from './ui'
 import { previewOf } from './model'
@@ -99,7 +99,7 @@ function AnswerDialog({
           {action.input?.type === 'choice' && options.length > 0 ? (
             <div className="cp-ui-choices" role="group" aria-label="Choices">
               {options.map((option) => (
-                <Button key={option} variant="secondary" disabled={busy} onClick={() => void send(option)}>
+                <Button acts key={option} variant="secondary" disabled={busy} onClick={() => void send(option)}>
                   {option}
                 </Button>
               ))}
@@ -113,7 +113,7 @@ function AnswerDialog({
               }}
             >
               <Input aria-label="Your answer" value={text} onChange={setText} autoFocus />
-              <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
+              <Button acts type="submit" variant="primary" disabled={busy || !text.trim()}>
                 Send answer
               </Button>
             </form>
@@ -186,6 +186,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         <div className="cp-ui-qc-a">
           {actions.map((action, index) => (
             <Button
+              acts={!action.open && action.id !== 'open_chat'}
               key={action.id}
               size="sm"
               variant={big && index === primary ? 'primary' : action.style === 'danger' ? 'ghost' : 'secondary'}
