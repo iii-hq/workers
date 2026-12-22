@@ -16,6 +16,7 @@ import {
   Icon,
   Image,
   iii,
+  type JSX,
   ListRow,
   Match,
   Row,
@@ -376,8 +377,7 @@ function ArtifactBox(props: { at: Ref; artifact: ArtifactCard }) {
 
 // ── Its checks ──────────────────────────────────────────────────────────────
 
-/** `only` the ones that failed, where the rest would be in the way. */
-export function Checks(props: { item: Item; only?: boolean }) {
+export function Checks(props: { item: Item }) {
   const checks = createMemo(() => byOutcome(pullOf(props.item).checks))
   const steps = () =>
     checks().map((c) => ({
@@ -394,7 +394,6 @@ export function Checks(props: { item: Item; only?: boolean }) {
       <Column gap={16} testTag="checks">
         <For each={bad().slice(0, 5)}>{(c) => <Failed item={props.item} check={c} />}</For>
         <Steps
-          visible={!props.only}
           items={steps()}
           onSelect={(i) => {
             const link = checks()[i]?.link
@@ -406,8 +405,8 @@ export function Checks(props: { item: Item; only?: boolean }) {
   )
 }
 
-/** A check that failed: why, in its own words, and what to do about it. */
-export function Failed(props: { item: Item; check: Check }) {
+/** A check that failed: why, in its own words, and what to do about it (`brief`: elsewhere). */
+export function Failed(props: { item: Item; check: Check; brief?: boolean; children?: JSX.Element }) {
   const [shown, setShown] = createSignal(false)
   const at = (): Ref => props.item.card
   const log = useSlot(() => (props.check.run ? logSlot(at().repo, props.check.run) : null))
@@ -434,7 +433,11 @@ export function Failed(props: { item: Item; check: Check }) {
         <Text role="strong" weight={1} maxLines={2}>
           {`${checkName(props.check.name)} ${cancelled() ? 'was cancelled' : 'failed'}`}
         </Text>
-        <Timestamp at={props.check.completed} style="time" role="codeSmall" tone="muted" />
+        <Show when={props.brief} fallback={<Timestamp at={props.check.completed} style="time" role="codeSmall" tone="muted" />}>
+          <Text role="codeSmall" tone="muted">
+            {took(props.check.started, props.check.completed)}
+          </Text>
+        </Show>
       </Row>
       <Show when={error()}>{(e: Accessor<string>) => <Text selectable>{e()}</Text>}</Show>
       <Show when={props.check.run && !log.value() && !log.error()}>
@@ -449,7 +452,8 @@ export function Failed(props: { item: Item; check: Check }) {
           </Text>
         )}
       </Show>
-      <Row gap={8} wrap>
+      {props.children}
+      <Row gap={8} wrap visible={!props.brief}>
         <Button
           testTag="run-again"
           kind="outline"
@@ -762,7 +766,7 @@ export const pullMenu = (item: Item, reload: () => unknown): MenuItem[] => {
   const card = item.card
   const mine = pullOf(item).myReview
   const items: MenuItem[] = [
-    ['Give it to an agent', 'bot', () => giveToAgent(card, item.body, `Its branch: ${pullOf(item).head}, into ${pullOf(item).base}`)],
+    ['Give it to an agent', 'bot', () => giveToAgent(card, item.body, `${pullOf(item).head}, into ${pullOf(item).base}`)],
     ['Copy the link', 'link', () => copy(card.url, 'The link is')],
     ['Copy the branch', 'git-branch', () => copy(pullOf(item).head, 'The branch is')],
     ['Open on GitHub', 'external-link', () => iii.openUrl(card.url)],

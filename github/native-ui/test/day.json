@@ -51,6 +51,7 @@
         "path": null,
         "question": false,
         "reason": "assigned",
+        "side": null,
         "text": null,
         "who": null
       }
@@ -148,6 +149,7 @@
         "path": null,
         "question": false,
         "reason": "review",
+        "side": null,
         "text": null,
         "who": {
           "bot": false,
@@ -489,6 +491,7 @@
         "path": null,
         "question": false,
         "reason": "review",
+        "side": null,
         "text": null,
         "who": {
           "bot": false,
@@ -670,6 +673,7 @@
         "path": null,
         "question": false,
         "reason": "reply",
+        "side": null,
         "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
         "who": {
           "bot": false,
@@ -839,6 +843,7 @@
         "path": null,
         "question": false,
         "reason": "checks",
+        "side": null,
         "text": null,
         "who": null
       }
@@ -968,7 +973,7 @@
                 }
               }
             ],
-            "hunk": "   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
+            "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
             "line": 46,
             "more": 0,
             "original_line": 46,
@@ -1132,6 +1137,7 @@
         "path": null,
         "question": true,
         "reason": "reply",
+        "side": null,
         "text": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
         "who": {
           "bot": false,
@@ -1258,6 +1264,7 @@
         "path": "mailer/src/smtp.ts",
         "question": true,
         "reason": "reply",
+        "side": "RIGHT",
         "text": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
         "who": {
           "bot": false,
@@ -1525,6 +1532,7 @@
               "path": null,
               "question": false,
               "reason": "checks",
+              "side": null,
               "text": null,
               "who": null
             }
@@ -1587,6 +1595,7 @@
               "path": null,
               "question": false,
               "reason": "review",
+              "side": null,
               "text": null,
               "who": {
                 "bot": false,
@@ -1646,6 +1655,7 @@
               "path": null,
               "question": false,
               "reason": "reply",
+              "side": null,
               "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
               "who": {
                 "bot": false,
@@ -1727,6 +1737,7 @@
               "path": "mailer/src/smtp.ts",
               "question": true,
               "reason": "reply",
+              "side": "RIGHT",
               "text": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
               "who": {
                 "bot": false,
@@ -1774,6 +1785,7 @@
               "path": null,
               "question": true,
               "reason": "reply",
+              "side": null,
               "text": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
               "who": {
                 "bot": false,
@@ -1842,6 +1854,7 @@
               "path": null,
               "question": false,
               "reason": "review",
+              "side": null,
               "text": null,
               "who": {
                 "bot": false,
@@ -1891,6 +1904,7 @@
               "path": null,
               "question": false,
               "reason": "assigned",
+              "side": null,
               "text": null,
               "who": null
             }
@@ -2488,7 +2502,7 @@
             }
           }
         ],
-        "hunk": "   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
+        "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
         "line": 46,
         "more": 0,
         "original_line": 46,
@@ -2951,6 +2965,7 @@
           "path": null,
           "question": false,
           "reason": "assigned",
+          "side": null,
           "text": null,
           "who": null
         }
@@ -3104,6 +3119,7 @@
           "path": null,
           "question": false,
           "reason": "review",
+          "side": null,
           "text": null,
           "who": {
             "bot": false,
@@ -3427,6 +3443,7 @@
           "path": null,
           "question": true,
           "reason": "reply",
+          "side": null,
           "text": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
           "who": {
             "bot": false,
@@ -3597,6 +3614,7 @@
           "path": "mailer/src/smtp.ts",
           "question": true,
           "reason": "reply",
+          "side": "RIGHT",
           "text": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
           "who": {
             "bot": false,
@@ -3734,6 +3752,7 @@
           "path": null,
           "question": false,
           "reason": "reply",
+          "side": null,
           "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
           "who": {
             "bot": false,
@@ -3913,6 +3932,7 @@
           "path": null,
           "question": false,
           "reason": "checks",
+          "side": null,
           "text": null,
           "who": null
         }
@@ -3975,6 +3995,7 @@
           "path": null,
           "question": false,
           "reason": "review",
+          "side": null,
           "text": null,
           "who": {
             "bot": false,
@@ -4211,6 +4232,7 @@
           "path": null,
           "question": false,
           "reason": "reply",
+          "side": null,
           "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
           "who": {
             "bot": false,
@@ -4584,6 +4606,7 @@
           "path": null,
           "question": false,
           "reason": "checks",
+          "side": null,
           "text": null,
           "who": null
         }
@@ -4705,6 +4728,7 @@
           "path": null,
           "question": false,
           "reason": "review",
+          "side": null,
           "text": null,
           "who": {
             "bot": false,

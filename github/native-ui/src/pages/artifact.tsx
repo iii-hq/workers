@@ -128,7 +128,7 @@ export function Report(props: { at: Ref; artifact: Artifact }) {
 
 /** What is said about an artifact goes to the conversation, with its name and version. */
 export const sayAbout = (at: Ref, a: Artifact, words: string): Promise<boolean> =>
-  comment(at, 'pr', `About [${a.name.replace(/[[\]]/g, '')}](${a.url}), version ${a.version}:\n\n${words.trim()}`)
+  comment(at, 'pr', `About [${a.name.replace(/[[\]@]/g, '')}](${a.url}), version ${a.version}:\n\n${words.trim()}`)
 
 /** Asks whoever made it for one of the newest commit. The words are the person's to change. */
 export async function askAgain(at: Ref, a: Artifact, of: Version | undefined): Promise<void> {

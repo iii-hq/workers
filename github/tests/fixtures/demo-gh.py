@@ -373,7 +373,7 @@ class Day:
                           say(AGENT, at('13:46'), 'Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in the artifacts, version 3.'),
                           yes,
                           say('leo', at('14:10'), '2.4 waits for this, #481 and #470. The freeze starts at 16:00.')],
-                      threads=[self.thread('inventory/src/sync.ts', 46, review=too_long['fullDatabaseId'], hunk=FILES_482[3][2], said=[
+                      threads=[self.thread('inventory/src/sync.ts', 46, review=too_long['fullDatabaseId'], hunk=FILES_482[3][2].split('\n   }')[0], said=[
                           ('mira', at('12:31'), 'Adds up to 15 seconds. Is it not too long with somebody looking at the page?'),
                           (AGENT, at('12:40'), 'The page does not wait for it: they can go on to the payment. Only the sync waits.')])],
                       checks=self.checks(482001, at('13:48'), 'e2e phone', (('Lint', 18), ('Unit tests', 72), ('Integration', 160), ('Build', 65), ('e2e phone', 590))),

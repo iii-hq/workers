@@ -51,7 +51,7 @@ const attribute = (tag: string, name: string): string => {
 const DRESS =
   /<\/?(?:p|div|span|center|sub|sup|ins|section|article|picture|source|font|small|big|u|nobr|dl|dt|dd|figure|figcaption|table|thead|tbody|tr|td|th|summary|details)(?:\s[^<>]*)?\/?>/gi
 const inline = (line: string): string => {
-  if (!line.includes('<')) return line
+  if (!/<\/?[a-z]/i.test(line)) return line
   return line
     .replace(/<img(?:\s[^<>]*)?>/gi, (tag) => {
       const src = attribute(tag, 'src')
@@ -76,7 +76,7 @@ const inline = (line: string): string => {
 
 /** Applies `change` outside `code`. */
 const outsideCode = (line: string, change: (s: string) => string): string =>
-  line.includes('`')
+  line.indexOf('`') !== line.lastIndexOf('`')
     ? line
         .split(/(`+[^`]*`+)/)
         .map((part, i) => (i % 2 ? part : change(part)))
@@ -87,12 +87,12 @@ const ALERT = /^(\s*>\s*)\[!(note|tip|important|warning|caution)\]\s*$/i
 /** `#482` and `acme/mailer#96` as links of our own; what is a link already stays. */
 const references = (line: string): string =>
   line.includes('#')
-    ? line.replace(/(\[[^\]]*\]\([^)]*\))|(^|[\s(,;:"“>*_])((?:[\w.-]+\/[\w.-]+)?#\d{1,7})(?![\w-])/g, (all, link, lead, ref) =>
+    ? line.replace(/(\[[^[\]]{0,1000}\]\([^()\n]{0,2300}\))|(^|[\s(,;:"“>*_])((?:[\w.-]+\/[\w.-]+)?#\d{1,7})(?![\w-])/g, (all, link, lead, ref) =>
         link ? all : `${lead}[${ref}](ref:${ref})`,
       )
     : line
 
-const PICTURE = /!\[([^\]]*)\]\(\s*<?([^\s)>]+)>?[^)]*\)/
+const PICTURE = /!\[([^[\]]{0,1000})\]\(\s{0,9}<?([^\s()<>]{1,2000})(?=[\s)>])>?(?:\s[^()\n]{0,300})?\)/
 const PICTURES = new RegExp(PICTURE.source, 'g')
 /** A picture that can't be fetched is a link to it. */
 const faraway = (line: string): string =>
@@ -110,13 +110,20 @@ const shotOf = (cell: string): Shot | null => {
 }
 const plain = (s: string): string => s.replace(/[*_`]/g, '').trim()
 
+const SPECIAL = /[<|!#[]|https:/
+/** The most folds a text has, and how deep they go. */
+const [FOLDS, DEEP] = [60, 5]
+
 /** A text as the blocks a page draws, one under the other. */
 export function blocks(markdown: string): Block[] {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  const lines = markdown.replace(/\r\n?/g, '\n').replace(/\n{40,}/g, '\n\n').split('\n')
   const root: Block[] = []
   const open: { title: string; into: Block[] }[] = [{ title: '', into: root }]
   let kept: string[] = []
   let fence = ''
+  let folds = 0
+  // Folds that stand open, whose end is still to come.
+  let flat = 0
   const flush = () => {
     const text = kept.join('\n').trim()
     kept = []
@@ -140,6 +147,11 @@ export function blocks(markdown: string): Block[] {
       kept.push(line)
       continue
     }
+    // Most lines are only words.
+    if (!SPECIAL.test(line)) {
+      kept.push(line)
+      continue
+    }
     // Comments, over as many lines as they take; one never closed hides the rest, as on GitHub.
     for (let at = line.indexOf('<!--'); at >= 0; at = line.indexOf('<!--')) {
       let end = line.indexOf('-->', at + 4)
@@ -151,7 +163,13 @@ export function blocks(markdown: string): Block[] {
       line = line.slice(0, at) + (end < 0 ? '' : rest.slice(end + 3))
     }
     const details = /<details(?:\s[^<>]*)?>/i.exec(line)
-    if (details) {
+    if (details && (folds >= FOLDS || open.length > DEEP)) {
+      // Enough of them: the rest stand open, one under the other.
+      const all = line.split(/<details(?:\s[^<>]*)?>/i)
+      flat += all.length - 1
+      line = all.join('')
+    } else if (details) {
+      folds++
       if (line.slice(0, details.index).trim()) kept.push(line.slice(0, details.index))
       // Its title: here, or in the lines right under.
       let head = line.slice(details.index + details[0].length)
@@ -169,8 +187,11 @@ export function blocks(markdown: string): Block[] {
     const close = line.search(/<\/details>/i)
     if (close >= 0) {
       if (line.slice(0, close).trim()) kept.push(outsideCode(line.slice(0, close), inline))
-      flush()
-      if (open.length > 1) open.pop()
+      if (flat) flat--
+      else {
+        flush()
+        if (open.length > 1) open.pop()
+      }
       const rest = line.slice(close + 10)
       if (rest.trim()) lines.splice(n + 1, 0, rest)
       continue
@@ -256,7 +277,19 @@ export function quoted(words: string, max = 4000): string {
   const own = words.trim()
   const cut = own.length > max ? `${own.slice(0, max).trimEnd()}\n[…]` : own
   return cut
-    .split('\n')
+    // Every character that a reader may take for the end of a line.
+    .split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/)
     .map((l) => `> ${l}`.trimEnd())
     .join('\n')
 }
+
+/** The words of a text in one paragraph: no pictures, links by their name, no marks. */
+export const said = (md: string): string =>
+  blocks(md)
+    .flatMap((b) => (b.kind === 'text' ? [b.text] : []))
+    .join(' ')
+    .replace(/!?\[([^\]\n]*)\]\([^)\s]*\)/g, '$1')
+    .replace(/^ {0,3}(?:#{1,6} |> ?|[-*+] )/gm, '')
+    .replace(/[*`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()

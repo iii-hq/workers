@@ -91,6 +91,7 @@ export interface Waits {
   question: boolean
   path: string | null
   line: number | null
+  side: 'LEFT' | 'RIGHT'
   hunk: string | null
   comment: number | null
 }
@@ -156,6 +157,7 @@ function waits(v: unknown): Waits | null {
     question: yes(o.question),
     path: str(o.path),
     line: id(o.line),
+    side: o.side === 'LEFT' ? 'LEFT' : 'RIGHT',
     hunk: str(o.hunk),
     comment: id(o.comment_id),
   }

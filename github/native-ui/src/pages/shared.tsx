@@ -21,21 +21,23 @@ import { Switch as Choose } from 'solid-js'
 import { comment, reply } from '../actions'
 import { Body, type Place } from '../body'
 import { type Comment, type Entry, type Item, item as readItem, type Ref, type Thread } from '../model/api'
+import { numbersTo } from '../model/diff'
 import { count, eventText, fileName, nameOf, whoOf } from '../model/say'
 import { failOf, FN, type Reading, useSlot } from '../store'
-import { Who } from '../ui'
+import { isWide, Who } from '../ui'
 import { iii } from '@iii-dev/native-ui'
 
 /** The end of a piece of diff: what somebody spoke about is its last line. */
-export function Hunk(props: { hunk: string; path: string; line: number | null; most?: number }) {
+export function Hunk(props: { hunk: string; path: string; line: number | null; side?: 'LEFT' | 'RIGHT'; most?: number }) {
   const lines = () => props.hunk.split('\n').filter((l) => !l.startsWith('@@'))
   const shown = () => lines().slice(-(props.most ?? 6))
+  const numbers = () => numbersTo(shown(), props.line, props.side ?? 'RIGHT')
   return (
     <Column gap={6}>
       <Text role="codeSmall" tone="muted" maxLines={1} overflow="middle">
         {`${props.path}${props.line ? `, line ${props.line}` : ''}`}
       </Text>
-      <CodeView text={shown().join('\n')} language="diff" highlight={[shown().length]} />
+      <CodeView text={shown().join('\n')} language="diff" lineNumbers={!!numbers()} numbers={numbers() ?? undefined} highlight={[shown().length]} />
     </Column>
   )
 }
@@ -55,7 +57,7 @@ export function Said(props: { comment: Pick<Comment, 'who' | 'at' | 'body'>; at:
             {(b: Accessor<{ text: string; ok: boolean }>) => <Badge text={b().text} variant={b().ok ? 'ok' : 'warn'} />}
           </Show>
         </Row>
-        <Body text={props.comment.body} at={props.at} dense />
+        <Body text={props.comment.body} at={props.at} dense={isWide()} />
       </Column>
     </Row>
   )
@@ -67,7 +69,7 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
   return (
     <Column gap={10} testTag={`thread-${props.thread.comment}`}>
       <Show when={!props.bare && props.thread.hunk}>
-        <Hunk hunk={props.thread.hunk ?? ''} path={props.thread.path} line={props.thread.line} />
+        <Hunk hunk={props.thread.hunk ?? ''} path={props.thread.path} line={props.thread.line} side={props.thread.side} />
       </Show>
       <Row gap={6} visible={props.thread.resolved || props.thread.outdated}>
         <Badge text="Resolved" visible={props.thread.resolved} />

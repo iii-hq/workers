@@ -84,7 +84,7 @@ export function IssueHead(props: { item: Item; bare?: boolean }) {
       <Show when={!props.bare}>
         <IssueFacts item={props.item} pick={pick} />
       </Show>
-      <IssueSheets item={props.item} which={sheet()} onClose={() => setSheet('')} />
+      <IssueSheets testTag="issue-sheet" item={props.item} which={sheet()} onClose={() => setSheet('')} />
     </Column>
   )
 }
@@ -162,7 +162,7 @@ export function IssueSide(props: { item: Item }) {
         </Button>
       </Column>
       <IssueFacts item={props.item} pick={(w) => (props.item.can.triage ? () => setSheet(w) : undefined)} />
-      <IssueSheets item={props.item} which={sheet()} onClose={() => setSheet('')} />
+      <IssueSheets testTag="issue-sheet" item={props.item} which={sheet()} onClose={() => setSheet('')} />
     </Column>
   )
 }
@@ -222,16 +222,16 @@ export function IssueFooter(props: { item: Item }) {
           </Button>
         }
       />
-      <IssueSheets item={props.item} which={closing() ? 'close' : ''} onClose={() => setClosing(false)} />
+      <IssueSheets testTag="close-sheet" item={props.item} which={closing() ? 'close' : ''} onClose={() => setClosing(false)} />
     </Column>
   )
 }
 
-function IssueSheets(props: { item: Item; which: Which; onClose: () => void }) {
+function IssueSheets(props: { item: Item; which: Which; testTag: string; onClose: () => void }) {
   const title = () =>
     ({ '': undefined, labels: 'Labels', who: 'Who has it', when: 'When it goes out', close: `Close ${whole(props.item.card)}` })[props.which]
   return (
-    <Sheet testTag="issue-sheet" open={props.which !== ''} title={title()} onDismiss={props.onClose}>
+    <Sheet testTag={props.testTag} open={props.which !== ''} title={title()} onDismiss={props.onClose}>
       <Show when={props.which === 'labels'}>
         <PickLabels item={props.item} onDone={props.onClose} />
       </Show>

@@ -28,6 +28,14 @@ export function rowsOf(patch: string): Row[] {
     })
 }
 
+/** The numbers of the last rows of a hunk that ends at `line` of one side; the other side's are not known there. */
+export function numbersTo(rows: readonly string[], line: number | null, side: 'LEFT' | 'RIGHT'): (number | null)[] | null {
+  if (line === null) return null
+  const other = side === 'RIGHT' ? '-' : '+'
+  let at = line
+  return rows.map((_, i) => rows[rows.length - 1 - i]).map((r) => (r[0] === other || r[0] === '\\' || at < 1 ? null : at--)).reverse()
+}
+
 /** Where a comment on a row goes; null on a hunk's title. */
 export function placeOf(row: Row | undefined): { line: number; side: 'LEFT' | 'RIGHT' } | null {
   if (!row) return null

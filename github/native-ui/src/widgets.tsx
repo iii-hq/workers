@@ -435,7 +435,7 @@ function RepositoriesView() {
       (p?.repos ?? []).map((r) => {
         const first = r.items[0]
         const said = first ? why(first, p?.viewer as Person) : null
-        const which = first?.pr && said && said.tone !== 'default' ? ` on #${first.number}` : ''
+        const which = first?.pr && said?.tone === 'danger' ? ` on #${first.number}` : ''
         return { key: r.repo, why: said ? `${said.text}${which}` : 'quiet', tone: said?.tone ?? 'default', many: r.items.length ? String(r.items.length) : '' }
       }),
     )

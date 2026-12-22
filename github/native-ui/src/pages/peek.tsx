@@ -54,7 +54,7 @@ function Inside(props: { card: Card; me: Person; onClose: () => void }) {
       <Divider />
       <Body text={props.card.excerpt} at={props.card} dense />
       <Show when={replies() && waits()?.hunk}>
-        <Hunk hunk={waits()?.hunk ?? ''} path={waits()?.path ?? ''} line={waits()?.line ?? null} />
+        <Hunk hunk={waits()?.hunk ?? ''} path={waits()?.path ?? ''} line={waits()?.line ?? null} side={waits()?.side} />
       </Show>
       <Show when={replies() && waits()?.text}>
         <Row gap={10}>

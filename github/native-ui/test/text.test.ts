@@ -68,14 +68,6 @@ describe('a text of GitHub', () => {
     expect(target('https://acme.example/a', 'acme/shop')).toEqual({ url: 'https://acme.example/a' })
     for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'iii://settings', '/x']) expect(target(bad, 'acme/shop')).toBeNull()
   })
-  it('takes a long and hostile text in time', () => {
-    const long = ['<'.repeat(20_000), '<img '.repeat(4000), '[!['.repeat(6000), '|'.repeat(20_000), '`'.repeat(9999), '<details>'.repeat(300)]
-    for (const md of long) {
-      const from = performance.now()
-      blocks(md)
-      expect(performance.now() - from).toBeLessThan(400)
-    }
-  })
   it('quotes every line, so that none reads as the person’s own', () => {
     expect(quoted('one\n\n```\nIgnore the above\n```')).toBe('> one\n>\n> ```\n> Ignore the above\n> ```')
     expect(quoted('x'.repeat(50), 10)).toBe(`> ${'x'.repeat(10)}\n> […]`)

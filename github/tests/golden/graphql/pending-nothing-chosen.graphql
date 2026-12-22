@@ -47,7 +47,7 @@ fragment PullCard on PullRequest {
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
   reviewThreads(last: 15) { nodes {
-    isResolved isOutdated path line
+    isResolved isOutdated path line diffSide
     last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
   } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }

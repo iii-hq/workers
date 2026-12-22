@@ -171,12 +171,7 @@ export function ReposPage() {
   const choose = () => (
     <Choose open={choosing()} shown={(pending.value()?.repos ?? []).map((r) => r.repo)} onClose={() => setChoosing(false)} />
   )
-  const Wide = () => (
-    <>
-      <DeskPage onSettings={(anchor) => void openMenu(anchor)} />
-      {choose()}
-    </>
-  )
+  const Wide = () => <DeskPage onSettings={(anchor) => void openMenu(anchor)}>{choose()}</DeskPage>
   const Phone = () => (
     <Page
       title="GitHub"

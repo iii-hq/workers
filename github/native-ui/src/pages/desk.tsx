@@ -59,7 +59,7 @@ interface DeskRow {
 /** Everything open costs a reading per repository. */
 const MOST = 12
 
-export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void }) {
+export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; children?: JSX.Element }) {
   const pending = usePending()
   const [every, setEvery] = createSignal(false)
   const [query, setQuery] = createSignal('')
@@ -206,6 +206,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void }
           <NewIssue repo={now()?.repo ?? repos()[0]?.repo ?? ''} repos={repos().slice(0, MOST).map((r) => r.repo)} triage onDone={() => setWriting(false)} />
         </Show>
       </Sheet>
+      {props.children}
     </Page>
   )
 }

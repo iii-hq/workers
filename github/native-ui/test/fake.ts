@@ -104,7 +104,7 @@ export async function app(w: World = world(), options: Partial<TestHostOptions> 
 }
 
 /** Every text on screen, in order: what a person reads. */
-export function read(host: TestHost, target?: string): string[] {
+export function read(host: TestHost, target?: Parameters<TestHost['find']>[0]): string[] {
   const out: string[] = []
   const walk = (node: ReturnType<TestHost['find']> | null) => {
     if (!node || node.props?.visible === false) return
@@ -127,3 +127,6 @@ export const called = (host: TestHost, fn: string): Json[] =>
     .map((r) => r.args.payload as Json)
 export const shown = (host: TestHost, tag: string): boolean => host.findAll(tag).some((n) => n.props?.visible !== false)
 export const deck = (host: TestHost) => host.deck.map((c) => [c.name, c.params])
+
+/** What a wide window says it is. */
+export const WIDE = { env: { windowClass: 'wide', width: 1366, height: 860 } } as const

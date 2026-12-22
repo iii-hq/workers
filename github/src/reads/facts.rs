@@ -45,7 +45,7 @@ fragment PullCard on PullRequest {
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
   reviewThreads(last: 15) { nodes {
-    isResolved isOutdated path line
+    isResolved isOutdated path line diffSide
     last: comments(last: 1) { nodes { fullDatabaseId replyTo { fullDatabaseId } author { ...Who } body createdAt diffHunk } }
   } }
   closingIssuesReferences(first: 5) { nodes { number repository { nameWithOwner } } }
@@ -227,6 +227,8 @@ pub struct Waits {
     /// The file and line it is on, for a comment on the code.
     pub path: Option<String>,
     pub line: Option<u64>,
+    /// The file the line is of: `LEFT` the old one, `RIGHT` the new one.
+    pub side: Option<String>,
     /// The last lines of the diff it is on.
     pub hunk: Option<String>,
     /// For github::pr::reply: the first comment of that thread.
@@ -243,6 +245,7 @@ impl Waits {
             question: false,
             path: None,
             line: None,
+            side: None,
             hunk: None,
             comment_id: None,
         }
@@ -729,6 +732,7 @@ fn thread(node: &Value, viewer: &str, every: bool) -> Option<Waits> {
                 text: Some(said),
                 path: some(&t["path"]),
                 line: t["line"].as_u64(),
+                side: some(&t["diffSide"]),
                 hunk: last["diffHunk"].as_str().and_then(hunk_end),
                 // A reply is made to the thread's first comment.
                 comment_id: some_object(&last["replyTo"])

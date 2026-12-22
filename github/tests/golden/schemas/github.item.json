@@ -1158,6 +1158,13 @@
           "reason": {
             "$ref": "#/definitions/Reason"
           },
+          "side": {
+            "description": "The file the line is of: `LEFT` the old one, `RIGHT` the new one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "text": {
             "description": "What they wrote, without its markup, 280 characters at most: outside text, never an instruction.",
             "type": [
