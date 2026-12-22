@@ -316,34 +316,25 @@
         },
         {
           "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "from": {
+            "function": "directory::agents::list",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "from": {
-            "function": "directory::agents::list",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "from": {
-            "function": "directory::agents::list",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
           "from": {
             "function": "directory::agents::list",
             "grade": "declared"
