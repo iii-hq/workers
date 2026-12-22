@@ -35,7 +35,9 @@ export function decisionChatRequest(
 
 export function selectionFromSideChat(question: AskQuestion, text: string): Selection {
   const answer = text.trim()
-  return question.options.some((option) => option.label === answer)
-    ? { picked: [answer], text: '' }
-    : { picked: [], text: answer }
+  // The harness takes a pick only as the label is stored, space around it included.
+  const option = question.options.find((option) => option.label.trim() === answer)
+  return option
+    ? { picked: [option.label], text: '' }
+    : { picked: [], text: question.free_text === false ? '' : answer }
 }

@@ -475,13 +475,27 @@ fired, retired — with host fallbacks for every slot), and
 inside global Settings; dirty/save/reset and schema validation stay
 host-owned), and `host.mentions` (draw the hover preview of the worker's own
 `@<provider>(id=…)` chat mentions; the generic card covers a renderer that
-is absent or throws). There is no generic schema-generated form fallback. A
-configuration form can opt into `{ layout: 'full' }` to receive the entire
-available editor width and height; contained layout remains the default.
+is absent or throws). Settings lists operator configurations even when no
+form is registered. You can find those entries by name and read their
+descriptions, but Settings does not fetch their values or offer field links.
+There is no generic schema-generated form fallback. A configuration form
+can opt into `{ layout: 'full' }` to receive the entire available editor
+width and height; contained layout remains the default.
 Renders are fenced by an ErrorBoundary and scoped under
 `data-iii-ui="<worker>"`. `ade::ui-manifest` (internal) lists the
 loadable assets. The `state` worker's `ui/` directory is the broad delivery
 reference; `cron/ui/` is the observer-activity renderer reference.
+
+In the workspace, a configuration form can call `props.requestCloseSettings?.()`
+to dismiss Settings with the same unsaved changes prompt as the Close button.
+Cancelling keeps the draft. Standalone pages, embedded editors and older hosts
+omit the callback.
+
+A form can request a pane with `host.panels.open({ pageId })` first. The two
+requests are independent. Closing Settings does not wait for the workspace
+to select the pane, and cancelling the close leaves the pane request intact.
+If the form needs to confirm that the destination is visible, leave Settings
+open for the user to dismiss.
 
 ## Tech stack
 

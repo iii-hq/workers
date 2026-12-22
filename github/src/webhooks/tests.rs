@@ -337,6 +337,7 @@ pub(super) fn seed(s: &Service) {
                     generation: None,
                     create_started: false,
                     cleanup_attempts: 0,
+                    cleanup_blocked_http_status: None,
                     error: None,
                 },
             );

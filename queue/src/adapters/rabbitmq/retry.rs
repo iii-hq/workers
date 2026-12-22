@@ -11,6 +11,9 @@ use std::sync::Arc;
 use super::publisher::Publisher;
 use super::types::Job;
 
+/// One day.
+const MAX_RETRY_DELAY_MS: u64 = 86_400_000;
+
 pub type Result<T> = std::result::Result<T, RetryError>;
 
 #[derive(Debug)]
@@ -58,6 +61,7 @@ impl RetryHandler {
         job: &mut Job,
         error: &str,
         subscription_id: Option<&str>,
+        backoff_ms: u64,
     ) -> Result<()> {
         job.increment_attempts();
 
@@ -73,7 +77,14 @@ impl RetryHandler {
                 "Job exhausted retries, moved to DLQ"
             );
         } else {
-            self.publisher.requeue(topic, job, subscription_id).await?;
+            // `backoff_ms * 2^(attempts - 1)`: the first retry waits one base.
+            // Capped: RabbitMQ refuses an expiration past ~10 years and closes the channel.
+            let delay_ms = backoff_ms
+                .saturating_mul(2u64.saturating_pow(job.attempts_made.saturating_sub(1)))
+                .min(MAX_RETRY_DELAY_MS);
+            self.publisher
+                .requeue(topic, job, subscription_id, delay_ms)
+                .await?;
 
             tracing::debug!(
                 job_id = %job.id,

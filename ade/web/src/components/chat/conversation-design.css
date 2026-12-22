@@ -885,7 +885,7 @@
    choice stays in each trigger's accessible name. Order: memory, the ACP
    agent's mode and permissions first, then the judge (the judge worker
    folds its own picker at the same width, judge/ui/styles.css), then the
-   agent. */
+   agent and the harness. */
 @container (max-width: 40rem) {
   .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
@@ -922,6 +922,12 @@
   .composer-fold[data-fold="agent"] .composer-agent-trigger {
     justify-content: center;
     min-width: 32px;
+  }
+
+  /* The harness keeps its mark: its name took the room of the model's. */
+  .composer-desktop-toolbar [data-harness-trigger]
+    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+    display: none;
   }
 }
 
