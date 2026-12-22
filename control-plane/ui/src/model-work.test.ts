@@ -188,8 +188,10 @@ describe('grouping', () => {
     const done = act({ id: '5', project_id: 'A', observed_state: 'completed', finished_at: 5 })
     const w = act({ id: '6', kind: 'worker.instance', project_id: null })
     const loose = act({ id: '7', project_id: null })
-    const g = workGroups([a1, b1, c1, sched, w, loose], [done], [{ id: 'A', name: 'Alpha', active_count: 0, attention_count: 0 }, { id: 'C', name: 'Gamma', active_count: 0, attention_count: 1 }], [item({ project_id: 'C' })])
+    const g = workGroups([a1, b1, c1, sched, w, loose], [done], [{ id: 'A', name: 'Alpha', active_count: 0, attention_count: 0 }, { id: 'C', name: 'Gamma', active_count: 0, attention_count: 1 }], [item({ project_id: 'C', waits: true }), item({ id: 'o', kind: 'orphan', project_id: 'B', waits: false })])
     expect(g.projects.map((p) => p.title)).toEqual(['Gamma', 'B', 'Alpha'])
+    // A job with no owner is stuck: it waits for nobody.
+    expect(g.projects.map((p) => p.needYou)).toEqual([1, 0, 0])
     const alpha = g.projects.find((p) => p.title === 'Alpha')!
     expect(alpha.finished).toHaveLength(1)
     expect(alpha.rowCount).toBe(1)

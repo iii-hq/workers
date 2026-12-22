@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
 import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
-import { failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
+import { asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button } from './held'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
@@ -404,7 +404,7 @@ export function NeedsYouPanel({
   onOpenAttention: () => void
 }) {
   const reduced = useReducedMotion()
-  const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
+  const visible = items.filter((i) => asks(i) && !isMessageItem(i))
   const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total)
   const [closed, setClosed] = useState<{ item: AttentionItem; words: { text: string; chip: string }; leaving: boolean; at: number }[]>([])
   const [held, setHeld] = useState<{ entry: QueueEntry; at: number }[]>([])
@@ -473,7 +473,7 @@ export function NeedsYouPanel({
     <section className="cp-wk-needs is-waiting" aria-label="Needs you">
       <div className="cp-wk-needs-h">
         <span>Needs you</span>
-        <span className="cp-wk-needs-n">{total}</span>
+        {total > 0 && <span className="cp-wk-needs-n">{total}</span>}
         {more > 0 && (
           <Button className="cp-ui-sp" variant="ghost" size="sm" aria-label={`Show ${more} more in Attention`} onClick={onOpenAttention}>
             +{more} more

@@ -494,7 +494,7 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
   const orphans = new Set(attention.filter((i) => i.kind === 'orphan').map((i) => i.activity_id ?? ''))
   let needNone = 0
   for (const item of attention) {
-    if (item.kind === 'resource_warning') continue
+    if (!item.waits) continue
     if (item.project_id) needByProject.set(item.project_id, (needByProject.get(item.project_id) ?? 0) + 1)
     else needNone += 1
   }

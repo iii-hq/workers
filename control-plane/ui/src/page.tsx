@@ -370,7 +370,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     setFilters({ ...NO_FILTERS, scheduleSort: filters.scheduleSort, sort })
   }
 
-  const attentionCount = snapshot?.openAttention || snapshot?.attention.length || 0
+  const attentionCount = snapshot?.openAttention ?? 0
   const closeSide = () => {
     setSelectedId(null)
     ask(null)

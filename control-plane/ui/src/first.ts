@@ -202,23 +202,31 @@ export function briefingLine(summary: SummaryResponse, browsers: number): Briefi
 // --- Needs you --------------------------------------------------------------------------------------
 
 export const NEED_ROWS = 5
+/** What the panel lists: what waits, and what failed, which is stuck and not in the number. An orphan is a row of the tree. */
+export function asks(item: Pick<AttentionItem, 'kind' | 'waits'>): boolean {
+  return item.waits === true || item.kind === 'failure'
+}
+
 /** People first, and never so many that what an agent asks leaves the list. */
 const PEOPLE_ROWS = 3
 
 export interface NeedRows {
   people: PersonRow[]
   entries: QueueEntry[]
-  /** What waits and has no row here. */
+  /** What has no row here. */
   more: number
 }
 
 export function needRows(messages: readonly MessageRowModel[], entries: readonly QueueEntry[], total: number, cap = NEED_ROWS): NeedRows {
   const everyone = perPerson(messages)
   const people = everyone.slice(0, Math.max(PEOPLE_ROWS, cap - entries.length))
-  const rows = entries.slice(0, cap - people.length)
-  // A person's row stands for every message of theirs.
-  const shown = people.reduce((n, p) => n + p.all.length, 0) + rows.length
-  return { people, entries: rows, more: Math.max(0, total - shown) }
+  const waiting = entries.filter((e) => e.item.waits)
+  const failed = entries.filter((e) => !e.item.waits)
+  const room = cap - people.length
+  const rows = [...waiting, ...failed].slice(0, room)
+  // A person's row stands for every message of theirs; `total` is only what waits.
+  const shown = people.reduce((n, p) => n + p.all.length, 0) + Math.min(room, waiting.length)
+  return { people, entries: rows, more: Math.max(0, total - shown) + failed.length - (rows.length - Math.min(room, waiting.length)) }
 }
 
 /** The step a run failed at, when the page knows it. */

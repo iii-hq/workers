@@ -524,9 +524,10 @@ export function ticketColumnWord(status: string): string {
 
 /**
  * Q13 (a): a thread no project holds is not waiting. Nothing about it may count: it leaves the attention list and the
- * active rows (the "Other messages" fold keeps it, from the raw items), so no panel, tile, strip or briefing sees it.
+ * active rows (the "Other messages" fold keeps it, from the raw items), so no panel, tile, strip or briefing sees it. The
+ * machine's number is already without it.
  */
-export function settleUnlinked<T extends { active: ActivitySummary[]; attention: AttentionItem[]; openAttention: number }>(snap: T): T {
+export function settleUnlinked<T extends { active: ActivitySummary[]; attention: AttentionItem[]; }>(snap: T): T {
   if (UNLINKED_NEEDS_YOU) return snap
   const aside = (i: AttentionItem) => isMessageItem(i) && !i.project_id
   const dropped = snap.attention.filter(aside)
@@ -535,7 +536,6 @@ export function settleUnlinked<T extends { active: ActivitySummary[]; attention:
     ...snap,
     active: snap.active.filter((a) => !(a.kind === 'message.thread' && !a.project_id)),
     attention: snap.attention.filter((i) => !aside(i)),
-    openAttention: snap.openAttention ? Math.max(0, snap.openAttention - dropped.length) : 0,
   }
 }
 

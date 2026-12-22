@@ -84,6 +84,8 @@ export interface AttentionItem {
   source: string
   /** approval | question | failure | resource_warning | conflict | orphan | action_required */
   kind: string
+  /** It waits for the person's answer. The machine's one rule for the number of Needs you: a failure or an orphan is stuck instead. */
+  waits?: boolean
   /** info | warning | critical */
   severity: string
   title: string | null
@@ -112,6 +114,7 @@ export interface Delivery {
 
 export interface AttentionList {
   items: AttentionItem[]
+  /** The open items that wait: the number of Needs you. */
   open_count: number
 }
 

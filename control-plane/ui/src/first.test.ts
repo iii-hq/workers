@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { asOf, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, opens, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, type StateCounts } from './first'
+import { asks, asOf, briefingLine, chipsThatFit, countLine, countsOf, failedStep, failureWords, moreChips, nameOfWork, needRows, newBrowsers, opens, othersChip, phoneButtons, projectChip, projectChips, ringSegments, rowButtons, type StateCounts } from './first'
 import type { QueueEntry } from './model'
 import type { MessageRowModel } from './model-messages'
 import type { ActivitySummary, AttentionItem, SummaryCounts, SummaryResponse } from './types'
@@ -123,8 +123,8 @@ describe('the briefing in one line', () => {
 
 describe('the rows of Needs you', () => {
   const message = (who: string, at: number): MessageRowModel => ({ itemId: `${who}${at}`, threadId: 't', who, channel: 'slack', where: '#general', firstLine: 'x', project: { id: 'p', name: 'P' }, at, count: 1, risk: null })
-  const entry = (id: string) => ({ item: { id }, pin: 1, tone: 'warn', activity: null }) as unknown as QueueEntry
-  const entries = ['a', 'b', 'c', 'd'].map(entry)
+  const entry = (id: string, item: Partial<AttentionItem> = { waits: true }) => ({ item: { id, ...item }, pin: 1, tone: 'warn', activity: null }) as unknown as QueueEntry
+  const entries = ['a', 'b', 'c', 'd'].map((id) => entry(id))
   it('shows five at most: three people, then what agents ask', () => {
     const r = needRows(['A', 'B', 'C', 'D'].map((w, i) => message(w, 10 - i)), entries, 8)
     expect(r.people.map((p) => p.who)).toEqual(['A', 'B', 'C'])
@@ -140,6 +140,14 @@ describe('the rows of Needs you', () => {
     const r = needRows([message('A', 3), message('A', 2), message('B', 1)], entries.slice(0, 1), 4)
     expect(r.people.map((p) => p.who)).toEqual(['A', 'B'])
     expect(r.more).toBe(0)
+  })
+  it('what failed comes after what waits, and is not in the number; a job with no owner is not here', () => {
+    const failure = (id: string) => entry(id, { kind: 'failure', waits: false })
+    const r = needRows([], [failure('f1'), ...entries, failure('f2'), failure('f3')], 4)
+    expect(r.entries.map((e) => e.item.id)).toEqual(['a', 'b', 'c', 'd', 'f1'])
+    expect(r.more).toBe(2)
+    expect(needRows([], [failure('f1')], 0)).toMatchObject({ more: 0, entries: [{ item: { id: 'f1' } }] })
+    expect([{ kind: 'approval', waits: true }, { kind: 'failure', waits: false }, { kind: 'orphan', waits: false }, { kind: 'resource_warning', waits: false }].map(asks)).toEqual([true, true, false, false])
   })
 })
 

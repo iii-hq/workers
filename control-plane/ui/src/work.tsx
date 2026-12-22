@@ -18,7 +18,7 @@ import { machineCores } from './cores'
 import { countLine, countsOf } from './first'
 import { Counts, StripSkeleton } from './first-view'
 import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
-import { type GroupBy, isMessageItem, type MessageRowModel, splitMessages } from './model-messages'
+import { type GroupBy, type MessageRowModel, splitMessages } from './model-messages'
 import { outsideCount, outsideParts } from './model-outside'
 import { useWidth } from './media'
 import { toneOf, type Tone } from './model'
@@ -242,12 +242,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
   const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
   const groups = useMemo(() => workGroups(active, completed, projects, attention, order), [active, completed, projects, attention, order])
-  const needItems = useMemo(() => attention.filter((i) => i.kind !== 'resource_warning'), [attention])
   const { needs: needMessages, other: otherMessages } = useMemo(() => splitMessages(messageRows), [messageRows])
-  const messageItems = needItems.filter(isMessageItem).length
-  const agentNeed = snapshot.openAttention ? Math.max(0, snapshot.openAttention - messageItems) : needItems.length - messageItems
-  // A message no project holds is not waiting (Q13 a): it is out of the counts.
-  const needTotal = agentNeed + needMessages.length
   const filtering = isFiltered(filters)
   const matched = useMemo(() => filterWork(active, completed, filters, { byId, flags, projectName }), [active, completed, filters, byId, flags, projectName])
   const filtered = matched.active
@@ -341,10 +336,10 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
       {started}
       {beside !== 'preview' && !lens && (
         <NeedsYouPanel
-          items={project ? needItems.filter((i) => i.project_id === project) : needItems}
+          items={project ? attention.filter((i) => i.project_id === project) : attention}
           messages={project ? needMessages.filter((m) => m.project?.id === project) : needMessages}
           known={all}
-          total={project ? (summary ? counts.wait : needItems.filter((i) => i.project_id === project).length) : needTotal}
+          total={project ? (summary ? counts.wait : attention.filter((i) => i.waits && i.project_id === project).length) : snapshot.openAttention}
           handlers={full}
           messageHandlers={msg}
           narrow={narrow}
