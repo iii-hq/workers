@@ -130,12 +130,15 @@ export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
 
 export const isLooking = (c: Card): boolean => c.problem.status === 'investigating'
 
+/** Whether its agent stands still: it asked for something, and a person has to answer in the conversation. */
+export const asksYou = (c: Card): boolean => isLooking(c) && c.look?.status === 'running' && c.look.asks
+
 /** Whether a look ended and could not say why. */
 export const gaveNothing = (c: Card): boolean =>
   !c.found && (c.problem.brief !== null || c.look?.status === 'completed' || c.look?.status === 'open')
 
 export function needsYou(c: Card): boolean {
-  if (!isOpen(c.problem) || !c.problem.relevant || isLooking(c) || c.taken) return false
+  if (!isOpen(c.problem) || isLooking(c) || c.taken) return false
   if (c.back) return true
   if (c.found) return c.problem.brief?.hasFix === true
   return !gaveNothing(c)

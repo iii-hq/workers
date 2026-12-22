@@ -451,7 +451,8 @@ function pulse(): () => void {
     if (said) {
       const back = untrack(silentSince) !== null || untrack(loadError) !== ''
       heard(said)
-      if (back) {
+      // An agent that begins to wait for an answer rings no bell.
+      if (back || untrack(looks).some((l) => l.status === 'running')) {
         bump([''])
         void load()
       }

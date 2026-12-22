@@ -222,6 +222,22 @@ describe('an agent looking', () => {
     expect(read(host, 'actions')).toEqual(['Stop'])
   })
 
+  it('says that it waits for an answer, within a minute, and where to give it', async () => {
+    const w = working()
+    const host = await on('problem', smtp, w)
+    expect(host.prop('conversation', 'kind')).toBe('outline')
+    w.looks[0] = { ...w.looks[0], awaits_person: true }
+    await host.tick(61_000)
+    expect(steps(host, 'steps')[2]).toBe('The agent waits for your answer')
+    expect(host.prop('conversation', 'kind')).toBe('primary')
+    const first = await on('root', {}, w)
+    expect(read(first, 'looking:grp_smtp')[0]).toBe('Its agent waits for your answer')
+    // Answered: it reads on.
+    w.looks[0] = { ...w.looks[0], awaits_person: false }
+    await host.tick(61_000)
+    expect(steps(host, 'steps')[2]).toBe('An agent is reading both')
+  })
+
   it('stops when asked', async () => {
     const host = await on('problem', smtp, working())
     await host.press('stop')

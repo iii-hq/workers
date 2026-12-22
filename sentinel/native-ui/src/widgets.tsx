@@ -37,6 +37,7 @@ import { type Details, type Problem, readDetails } from './model/api'
 import { heatOf, hoursOf } from './model/hours'
 import { LANES, laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
 import {
+  asksYou,
   type Card,
   gaveNothing,
   isFound,
@@ -592,6 +593,7 @@ function StepView() {
   const busy = () => isActing(held())
   const say = (c: Card) => {
     const files = c.problem.brief
+    if (asksYou(c)) return 'Its agent waits for your answer in the conversation.'
     if (isLooking(c)) return 'An agent is reading the code and the last error.'
     if (c.found) return files?.hasFix ? 'The cause is found, with a fix.' : 'The cause is found.'
     return `${problemHero(c, clock(), now()).title}. ${lookedText(c)}.`

@@ -100,26 +100,27 @@ describe('an answer that comes after a newer one', () => {
   it('does not take its place, on a page that asks about one', async () => {
     const w = world()
     const host = await on('problem', { id: 'grp_smtp' }, w)
-    let release = () => {}
+    // Whoever asks before the change is read waits: the page, and what stands beside it.
+    const held: (() => void)[] = []
     let first = true
     w.hold = (fn) =>
       fn === 'sentinel::groups::get' && first
         ? new Promise((go) => {
-            release = go
+            held.push(go)
           })
         : undefined
-    fails(host, w, 'smtp')
     await changed(host, 'smtp')
     first = false
-    fails(host, w, 'smtp')
-    const last = w.groups.smtp.message
-    w.groups.smtp.message = () => 'the newest words of it'
+    expect(held.length).toBeGreaterThan(0)
+    expect(shown(host, 'why')).toBe(false)
+    const { CAUSES } = await import('./data')
+    w.groups.smtp.row = { ...w.groups.smtp.row, status: 'diagnosed', has_diagnosis: true }
+    w.causes.smtp = CAUSES.smtp
     await changed(host, 'smtp')
-    expect(text(host)).toContain('the newest words of it')
-    w.groups.smtp.message = last
-    release()
+    expect(shown(host, 'why')).toBe(true)
+    for (const release of held) release()
     await host.tick(500)
-    expect(text(host)).toContain('the newest words of it')
+    expect(shown(host, 'why')).toBe(true)
   })
 
   it('is shown while no newer one is there: errors that keep coming do not hide it', async () => {

@@ -26,7 +26,7 @@ import {
 import { close, findOut, openProblem, undo } from '../actions'
 import type { Problem } from '../model/api'
 import { dailyOf, hoursOf, lastHours, slotText, spread } from '../model/hours'
-import { isLooking, isOpen, type Card as ProblemCard } from '../model/problems'
+import { asksYou, isLooking, isOpen, type Card as ProblemCard } from '../model/problems'
 import { count, HOUR } from '../model/time'
 import { errorsText, lineOf, rowLine, upper } from '../model/words'
 import {
@@ -178,11 +178,16 @@ export function Need(props: {
 function Looking(props: { card: ProblemCard }) {
   const id = () => props.card.problem.id
   return (
-    <Card testTag={`looking:${id()}`} gap={4} onPress={() => openProblem(id())}>
+    <Card
+      testTag={`looking:${id()}`}
+      tone={asksYou(props.card) ? 'warning' : 'default'}
+      gap={4}
+      onPress={() => openProblem(id())}
+    >
       <Row gap={8} align="center">
-        <Icon name="search" size={16} />
+        <Icon name={asksYou(props.card) ? 'message-circle' : 'search'} size={16} />
         <Text role="smallStrong" weight={1} maxLines={1}>
-          An agent is looking
+          {asksYou(props.card) ? 'Its agent waits for your answer' : 'An agent is looking'}
         </Text>
         <Timestamp at={here(props.card.look?.startedAt)} style="elapsed" role="codeSmall" tone="muted" />
       </Row>

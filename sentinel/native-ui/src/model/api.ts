@@ -66,6 +66,8 @@ export interface Look {
   startedAt: number
   endedAt: number | null
   tookMs: number | null
+  /** It runs, and stands still until somebody answers in its conversation. */
+  asks: boolean
 }
 
 export interface Evidence {
@@ -304,6 +306,7 @@ export function readLook(v: unknown): Look | null {
     startedAt,
     endedAt,
     tookMs: num(o.duration_ms) ?? (endedAt === null ? null : Math.max(0, endedAt - startedAt)),
+    asks: o.awaits_person === true,
   }
 }
 

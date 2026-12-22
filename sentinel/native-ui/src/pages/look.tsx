@@ -20,7 +20,7 @@ import {
 import { openChat } from '../actions'
 import { type Hours, type Look as LookOf, readBundle, readNotes } from '../model/api'
 import { paceText, spread } from '../model/hours'
-import type { Card as ProblemCard } from '../model/problems'
+import { asksYou, type Card as ProblemCard } from '../model/problems'
 import { clockTime, count, HOUR, MINUTE } from '../model/time'
 import { sinceText, tookLine } from '../model/words'
 import { clock, FN, here, looks, now, useOf } from '../store'
@@ -66,11 +66,17 @@ export function Look(props: { subject: Subject }) {
             state: 'done',
           }
         : { title: 'No code to read', detail: `No repository is set for ${worker}`, state: 'skipped' },
-      {
-        title: l?.repository ? 'An agent is reading both' : 'An agent is reading it',
-        detail: 'It reads your code and your GitHub, and changes neither.',
-        state: 'active',
-      },
+      asksYou(c())
+        ? {
+            title: 'The agent waits for your answer',
+            detail: 'It asked to use something. It goes on once you answer in the conversation.',
+            state: 'active',
+          }
+        : {
+            title: l?.repository ? 'An agent is reading both' : 'An agent is reading it',
+            detail: 'It reads your code and your GitHub, and changes neither.',
+            state: 'active',
+          },
       {
         title: 'The cause, with its evidence',
         detail: 'It shows here, and you can send the fix',
@@ -115,7 +121,7 @@ export function Look(props: { subject: Subject }) {
           <Row padding={[0, 16]}>
             <Button
               testTag="conversation"
-              kind="outline"
+              kind={asksYou(c()) ? 'primary' : 'outline'}
               small
               icon="message-circle"
               onPress={() => void openChat(session())}

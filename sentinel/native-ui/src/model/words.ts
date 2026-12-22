@@ -3,7 +3,7 @@
 import type { Tone } from '@iii-dev/native-ui'
 import type { Health, Hours, Look, Problem, Rule } from './api'
 import { likeLastWeek, paceText } from './hours'
-import { type Card, gaveNothing, isLooking, isOpen, sawAll, silence, type Watch } from './problems'
+import { asksYou, type Card, gaveNothing, isLooking, isOpen, sawAll, silence, type Watch } from './problems'
 import {
   type Clock,
   clockTime,
@@ -125,6 +125,7 @@ export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: st
   const p = c.problem
   const said = [p.worker]
   if (c.taken) said.push(p.link ? 'its fix is linked' : 'its fix was sent to a chat')
+  else if (asksYou(c)) said.push('its agent waits for your answer')
   else if (isLooking(c)) said.push('an agent is looking')
   else if (daily) said.push(`${daily}${gaveNothing(c) ? ', no cause found' : ''}`)
   else if (gaveNothing(c)) said.push('no cause found')
@@ -323,6 +324,7 @@ export function problemHero(c: Card, clock: Clock, now: number): { title: string
 
 /** Whether an agent looked, for one that has no answer to show. */
 export function lookedText(c: Card): string {
+  if (asksYou(c)) return 'Its agent waits for your answer'
   if (isLooking(c)) return 'An agent is reading it now'
   if (c.look?.status === 'failed') return 'An agent began to look, and broke off'
   if (c.look?.status === 'cancelled') return 'The agent that looked was stopped'
