@@ -181,19 +181,27 @@ tell. New ids are kebab-case.
 `queue::options` and `queue::native-ui` are the iii app's own (internal).
 
 **`queue::overview`.** For each queue: `name`, `depth` (waiting), `running`,
-`running_since` (when the oldest of these was handed out, epoch ms, while some
-run), `dlq_depth`, `delivered` and `failed` since the store began, `config` (a named
-queue's rules), `internal` (only the engine itself listens to that topic),
+`running_since` (when the oldest of these began, epoch ms, while some run),
+`nobody_runs` (see below), `dlq_depth`, `delivered` and `failed` since the store
+began, `config` (a named queue's rules), `internal` (only the engine itself
+listens to that topic),
 `dlq_counted_at` (when `dlq_depth` was counted, only where that can't be done
 now: see RabbitMQ below; `queue::stats` has it too) and
 `recent`: what arrived, was done and gave up in the last five minutes, one
-count each 10 s, `until` the last. The counts are in memory: 31 a queue, for
-500 queues at most, a queue that is gone dropped with them, and a restart
-begins them again. `can` says what the adapter can do (`dead`, `totals`,
+count each 10 s, `until` the last, and `there_before`, how many were there when
+the first began. The counts are in memory: 31 a queue, for 500 queues at most,
+a queue that is gone dropped with them, and a restart begins them again. `can` says what the adapter can do (`dead`, `totals`,
 `waiting`, `replace`); a value it cannot tell is missing, never zero, and a
 transport that doesn't answer is an error. `clock` is the time zone asked for,
 with its offsets, and the worker's time: compare the times of a message with
 that one.
+
+A message of a named queue runs from when its function is called. Until then it
+waits, also when it was handed out: while nobody runs its function, or behind
+another one of its group. `nobody_runs` has the functions that messages wait
+for because no worker runs them now; they go on by themselves when one does.
+`queue::waiting` and `queue::stats` count the same way. One whose answer the
+store could not write counts as running until this worker restarts.
 
 A topic nobody listens to now, and a named queue that is not set up, are there
 too while the store holds something of them, with `no_listener`. What was for
@@ -206,8 +214,8 @@ a message by its id reach these; the older ids keep to who listens now.
 (`harness` for `harness-turn`). There is no list of names: a queue is another
 worker's when every function its messages go to is one that worker registered
 with `metadata: { "internal": true }`. For a topic these are its listeners'
-targets, for a named queue the functions it was asked to run since this worker
-started. It stays the worker's while that one is away, until this worker
+targets, for a named queue the functions that its messages, sent or handed out
+since this worker started, call. It stays the worker's while that one is away, until this worker
 restarts. A queue is told without it when one of the functions is not marked or
 is not there, and when there is none yet: what it is called proves nothing.
 
@@ -222,10 +230,13 @@ harness for up to 25 minutes) and hold the ones behind it, so it moves when
 - some wait and some run, unless the oldest that runs is known to run for over
   30 minutes.
 
-Some that wait while none runs and none was settled in five minutes stand
-still. `apart` is absent when one of these is not so, or can't be told: then the
-queue belongs among the others. RabbitMQ says neither how many run nor how many
-were settled, so there it is absent while some wait.
+Some that wait for five minutes (or since this worker started, when that is
+less) while none runs and none is settled stand still, as they do while the
+worker that keeps the queue is away. `apart` is absent when one of these is not
+so, or can't be told: then the queue belongs among the others. RabbitMQ says
+neither how many run nor how many were settled, so there it is absent while
+some wait. What a worker took there for a function that nobody runs is counted
+by that worker alone.
 
 **`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
 message at least, and the next page begins at `offset` plus as many as came.

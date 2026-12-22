@@ -83,7 +83,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::adapter::{
-    FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, TopicInfo,
+    FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
 use crate::store::{Job, Look, QueueStore, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
@@ -587,6 +587,20 @@ impl QueueAdapter for BuiltinAdapter {
 
     async fn note_failures(&self, _queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
         self.failures.lock().await.insert(delivery_id, failed);
+    }
+
+    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
+        let deliveries = self.function_deliveries.lock().await;
+        let Some(delivery) = deliveries.get(&delivery_id).cloned() else {
+            return;
+        };
+        drop(deliveries);
+        let _operation = delivery.operation.lock().await;
+        // Settled, the job may be another delivery's already.
+        if !delivery.settled.load(Ordering::Acquire) {
+            self.store
+                .runs(queue_name, &delivery.job.id, stage == Stage::Runs);
+        }
     }
 
     async fn abilities(&self) -> crate::adapter::Abilities {

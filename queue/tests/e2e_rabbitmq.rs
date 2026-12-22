@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use iii_queue::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter};
+use iii_queue::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, Stage};
 use iii_queue::adapters::rabbitmq::RabbitMQAdapter;
 use iii_queue::subscriber_config::SubscriberQueueConfig;
 use iii_queue::subscribers::{Invoker, Subscriber};
@@ -329,6 +329,65 @@ async fn function_queue_retry_then_dlq_then_redrive_connect_or_skip() {
         .await
         .expect("ack should succeed");
 
+    adapter.shutdown().await;
+}
+
+/// The broker counts no longer what a worker took. Of a queue whose function
+/// nobody runs these wait all the same, and the ones behind them too.
+#[tokio::test]
+#[serial]
+async fn what_waits_for_a_function_nobody_runs_is_counted_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let config = json!({"amqp_url": container.amqp_url()});
+    let adapter = RabbitMQAdapter::from_config(Some(&config), Arc::new(NoopInvoker))
+        .await
+        .expect("rabbitmq adapter should connect");
+    let queue = format!("e2e-rmq-held-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let mut taken = adapter
+        .consume_function_queue(&queue, 3)
+        .await
+        .expect("consume_function_queue should succeed");
+    for i in 0..4 {
+        let (id, data) = (format!("m-{i}"), json!({"n": i}));
+        adapter
+            .publish_to_function_queue(&queue, "nobody", data, &id, 1, 1, None, None, None, None)
+            .await
+            .expect("publish should succeed");
+    }
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let next = tokio::time::timeout(Duration::from_secs(5), taken.recv()).await;
+        ids.push(next.expect("in time").expect("open").delivery_id);
+    }
+    // One is in line at the broker, however it goes with the three taken.
+    let waits = async |all: u64| {
+        let depth = async || adapter.topic_stats(&queue).await.unwrap().depth;
+        wait_until(async || depth().await == all, Duration::from_secs(5)).await;
+        let topics = adapter.list_topics().await.unwrap();
+        let listed = topics.iter().find(|topic| topic.name == queue).unwrap();
+        assert_eq!(listed.depth, all);
+    };
+    waits(1).await;
+    adapter.note_stage(&queue, ids[0], Stage::Runs).await;
+    adapter.note_stage(&queue, ids[1], Stage::Behind).await;
+    waits(1).await;
+    adapter.note_stage(&queue, ids[2], Stage::Held).await;
+    waits(3).await;
+    adapter.note_stage(&queue, ids[2], Stage::Runs).await;
+    waits(1).await;
+    adapter.note_stage(&queue, ids[2], Stage::Held).await;
+    adapter
+        .nack_function_queue(&queue, ids[2], 1, 1)
+        .await
+        .expect("nack should succeed");
+    // It gave up, and the last one was taken in its place.
+    waits(0).await;
     adapter.shutdown().await;
 }
 

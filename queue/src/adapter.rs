@@ -57,6 +57,19 @@ pub struct QueueMessage {
     pub namespace: Option<String>,
 }
 
+/// Where a delivery is, from when [`QueueAdapter::consume_function_queue`]
+/// hands it out until it is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// It waits for the ones before it in its group.
+    Behind,
+    /// Nobody runs its function now: it waits until somebody does.
+    Held,
+    /// Its function is called. What a transport takes a delivery for that it
+    /// was told nothing about.
+    Runs,
+}
+
 pub const DEFAULT_FUNCTION_QUEUE_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
 
 /// Per-function-queue transport settings, passed to
@@ -377,6 +390,10 @@ pub trait QueueAdapter: Send + Sync + 'static {
     /// that settles it, for a transport that keeps it with the message.
     async fn note_failures(&self, _queue_name: &str, _delivery_id: u64, _failed: Vec<Try>) {}
 
+    /// Where a delivery is now, for a transport that counts what waits: one
+    /// that was handed out waits all the same until its function is called.
+    async fn note_stage(&self, _queue_name: &str, _delivery_id: u64, _stage: Stage) {}
+
     /// Count of messages currently in `topic`'s dead-letter queue.
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64>;
 
@@ -660,6 +677,13 @@ impl QueueAdapter for SwappableAdapter {
         self.current()
             .await
             .note_failures(queue_name, delivery_id, failed)
+            .await;
+    }
+
+    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
+        self.current()
+            .await
+            .note_stage(queue_name, delivery_id, stage)
             .await;
     }
 

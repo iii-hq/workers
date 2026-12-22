@@ -75,9 +75,10 @@ pub enum Look<'a> {
 /// What waits in a queue, and how many of its jobs run now.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Waiting {
-    /// The ids of the jobs handed out and not settled yet.
+    /// The ids of the jobs handed out and not settled yet, without the ones
+    /// that wait all the same (see [`QueueStore::runs`]).
     pub running: Vec<String>,
-    /// When the oldest of `running` was handed out, epoch ms.
+    /// When the oldest of `running` began, epoch ms.
     pub running_since: Option<u64>,
     pub waiting: u64,
     /// How many of `waiting` failed before and wait for their next try.
@@ -248,6 +249,10 @@ pub trait QueueStore: Send + Sync + 'static {
     async fn waiting(&self, _topic: &str, _look: Look<'_>) -> Option<Waiting> {
         None
     }
+    /// Whether a job handed out runs, as one does until this says otherwise,
+    /// or counts as waiting: its function is not called yet. Counts only: the
+    /// job stays handed out.
+    fn runs(&self, _topic: &str, _job_id: &str, _runs: bool) {}
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -335,9 +340,10 @@ struct SharedStore {
     /// on demand by a waiting consumer; an entry no consumer holds any more is
     /// dropped the next time its queue is signalled.
     signals: StdMutex<HashMap<String, Arc<Notify>>>,
-    /// When each job in flight was handed out, epoch ms, by its queue and its
-    /// id. In memory only: a restart puts them all back in line.
-    handed_out: StdMutex<HashMap<String, HashMap<String, u64>>>,
+    /// Since when each job in flight runs, epoch ms, by its queue and its id;
+    /// `None` for one that waits all the same. In memory only: a restart puts
+    /// them all back in line.
+    handed_out: StdMutex<HashMap<String, HashMap<String, Option<u64>>>>,
 }
 
 impl SharedStore {
@@ -356,7 +362,17 @@ impl SharedStore {
             .unwrap_or_else(PoisonError::into_inner)
             .entry(topic.to_string())
             .or_default()
-            .insert(job_id.to_string(), at);
+            .insert(job_id.to_string(), Some(at));
+    }
+
+    fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+        let mut all = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(since) = all.get_mut(topic).and_then(|jobs| jobs.get_mut(job_id)) {
+            *since = runs.then(|| since.unwrap_or_else(now_ms));
+        }
     }
 
     /// The job is settled, or back in line.
@@ -373,13 +389,13 @@ impl SharedStore {
         }
     }
 
-    /// When the oldest job of a queue in flight was handed out.
-    fn running_since(&self, topic: &str) -> Option<u64> {
+    /// The jobs of a queue in flight, with since when each one runs.
+    fn in_flight(&self, topic: &str) -> HashMap<String, Option<u64>> {
         let all = self
             .handed_out
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        all.get(topic)?.values().min().copied()
+        all.get(topic).cloned().unwrap_or_default()
     }
 
     fn ready_signal(&self, topic: &str) -> Arc<Notify> {
@@ -551,6 +567,10 @@ impl QueueStore for InMemoryStore {
     async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
         Some(waiting(&self.shared, topic, look).await)
     }
+
+    fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+        self.shared.runs(topic, job_id, runs);
+    }
 }
 
 #[async_trait]
@@ -652,6 +672,10 @@ impl QueueStore for FileStore {
 
     async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
         Some(waiting(&self.shared, topic, look).await)
+    }
+
+    fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+        self.shared.runs(topic, job_id, runs);
     }
 }
 
@@ -804,7 +828,9 @@ async fn list_topics(shared: &SharedStore) -> Vec<String> {
 async fn topic_stats(shared: &SharedStore, topic: &str) -> TopicStats {
     let data = shared.inner.lock().await;
     let mut stats = data.stats.get(topic).cloned().unwrap_or_default();
-    stats.depth = data.queues.get(topic).map_or(0, |q| q.len() as u64);
+    let held = shared.in_flight(topic);
+    let held = held.values().filter(|since| since.is_none()).count();
+    stats.depth = (data.queues.get(topic).map_or(0, VecDeque::len) + held) as u64;
     stats.dlq_depth = data.dlqs.get(topic).map_or(0, |q| q.len() as u64);
     stats
 }
@@ -1017,23 +1043,20 @@ async fn waiting(shared: &SharedStore, topic: &str, look: Look<'_>) -> Waiting {
         .into_iter()
         .flatten()
         .filter(|job| job.ready_at_ms <= now);
+    let since = shared.in_flight(topic);
+    let in_flight = data.inflight.get(topic).into_iter().flatten();
+    // Handed out before the ones in line: they go first.
+    let (held, running): (Vec<_>, Vec<_>) =
+        in_flight.partition(|job| since.get(&job.id) == Some(&None));
+    let line = || queue.into_iter().flatten().chain(held.iter().copied());
     Waiting {
-        running: data
-            .inflight
-            .get(topic)
-            .into_iter()
-            .flatten()
-            .map(|job| job.id.clone())
-            .collect(),
-        running_since: shared.running_since(topic),
-        waiting: queue.map_or(0, |jobs| jobs.len() as u64),
-        retrying: queue
-            .into_iter()
-            .flatten()
-            .filter(|job| job.attempts > 0)
-            .count() as u64,
+        running: running.iter().map(|job| job.id.clone()).collect(),
+        running_since: since.values().copied().flatten().min(),
+        waiting: line().count() as u64,
+        retrying: line().filter(|job| job.attempts > 0).count() as u64,
         jobs: later
             .into_iter()
+            .chain(held.iter().copied())
             .chain(ready)
             .filter(|job| ids.as_ref().is_none_or(|ids| ids.contains(&job.id)))
             .take(limit)
@@ -2304,6 +2327,55 @@ mod tests {
                 let job = store.dequeue("done").await.unwrap().unwrap();
                 store.ack("done", &job.id).await.unwrap();
                 assert_eq!(store.holding().await, ["demo", "line"]);
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn one_handed_out_that_does_not_run_yet_waits() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let all = || async { store.waiting("demo", Look::First(9)).await.unwrap() };
+                let depth = || async { store.topic_stats("demo").await.depth };
+                for payload in ["first", "second", "third"] {
+                    store.enqueue("demo", json!(payload)).await.unwrap();
+                }
+                let first = store.dequeue("demo").await.unwrap().unwrap();
+                let second = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!((all().await.waiting, depth().await), (1, 1));
+
+                // It keeps its place: before the ones not handed out.
+                store.runs("demo", &first.id, false);
+                let now = all().await;
+                assert_eq!(now.running, std::slice::from_ref(&second.id));
+                assert_eq!((now.waiting, depth().await), (2, 2));
+                let line: Vec<_> = now.jobs.iter().map(|job| job.payload.clone()).collect();
+                assert_eq!(line, ["first", "third"]);
+                store.runs("demo", &second.id, false);
+                assert_eq!((all().await.running_since, depth().await), (None, 3));
+
+                // It is nobody else's meanwhile, and runs from when it does.
+                let third = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!(third.payload, "third");
+                store.ack("demo", &third.id).await.unwrap();
+                let before = now_ms();
+                store.runs("demo", &first.id, true);
+                let since = all().await.running_since.unwrap();
+                assert!(since >= before);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                store.runs("demo", &first.id, true);
+                assert_eq!(all().await.running_since, Some(since));
+
+                // Settled or back in line, there is nothing to say of it.
+                store.ack("demo", &first.id).await.unwrap();
+                store.requeue("demo", second.clone()).await.unwrap();
+                store.runs("demo", &first.id, false);
+                store.runs("demo", &second.id, true);
+                let now = all().await;
+                assert_eq!((now.running.len(), now.waiting), (0, 1));
+                assert_eq!((now.running_since, depth().await), (None, 1));
                 store
             })
         })

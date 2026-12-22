@@ -408,7 +408,7 @@ pub struct WaitingMessage {
     /// The deliveries that failed so far.
     pub tries: u32,
     /// When it is handed out next, epoch ms: a past time means as soon as one
-    /// of the running ones ends.
+    /// of the running ones ends, or somebody runs its function.
     pub next_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<Value>,
@@ -420,7 +420,8 @@ pub struct WaitingMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct WaitingOutput {
     pub queue: String,
-    /// The ids of the ones handed out and not settled yet, at most 200.
+    /// The ids of the ones that run, at most 200: their function is called and
+    /// did not answer yet.
     pub running: Vec<String>,
     /// How many wait, also past `limit`.
     pub waiting: u64,

@@ -7,8 +7,8 @@
 //! queue whose messages go only to such functions is that worker's.
 //!
 //! A topic's functions are its listeners' targets. A named queue's are in its
-//! messages, so nothing tells them for one that was not used since this worker
-//! started. Then nobody is said to keep it: a name proves nothing, and neither
+//! messages, so nothing tells them for one that has none and got none since this
+//! worker started. Then nobody is said to keep it: a name proves nothing, and neither
 //! does a function that is not there.
 
 use std::collections::{BTreeSet, HashMap};
@@ -29,10 +29,32 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(2);
 /// so many is nobody's, as the next ones are not known.
 const MAX_FUNCTIONS: usize = 32;
 
-/// The functions each named queue was asked to run since the worker started.
+/// The functions each named queue was asked to run since the worker started:
+/// the ones its messages named when they were sent, or handed out.
 #[derive(Clone, Default)]
 pub struct Asked {
     by_queue: Arc<StdMutex<HashMap<String, BTreeSet<String>>>>,
+    /// How many messages wait for each function that nobody runs now, by
+    /// queue and function.
+    missed: Arc<StdMutex<HashMap<(String, String), usize>>>,
+}
+
+/// One message that waits for a function nobody runs now, until it is dropped.
+pub struct Missed {
+    all: Arc<StdMutex<HashMap<(String, String), usize>>>,
+    key: (String, String),
+}
+
+impl Drop for Missed {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(&self.key);
+            }
+        }
+    }
 }
 
 impl Asked {
@@ -50,7 +72,30 @@ impl Asked {
         }
     }
 
-    fn of(&self, queue: &str) -> BTreeSet<String> {
+    /// A message of `queue` waits for this function: nobody runs it now.
+    pub fn miss(&self, queue: &str, function_id: &str) -> Missed {
+        let key = (queue.to_string(), function_id.to_string());
+        let mut all = self.missed.lock().unwrap_or_else(PoisonError::into_inner);
+        *all.entry(key.clone()).or_default() += 1;
+        Missed {
+            all: self.missed.clone(),
+            key,
+        }
+    }
+
+    /// The functions that messages of `queue` wait for, by name.
+    pub fn missed(&self, queue: &str) -> Vec<String> {
+        let all = self.missed.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut functions: Vec<_> = all
+            .keys()
+            .filter(|(of, _)| of == queue)
+            .map(|(_, function)| function.clone())
+            .collect();
+        functions.sort();
+        functions
+    }
+
+    pub(crate) fn of(&self, queue: &str) -> BTreeSet<String> {
         let all = self.by_queue.lock().unwrap_or_else(PoisonError::into_inner);
         all.get(queue).cloned().unwrap_or_default()
     }

@@ -49,7 +49,7 @@ use std::{
     collections::{HashMap, HashSet},
     str::FromStr,
     sync::{
-        Arc, PoisonError,
+        Arc, Mutex as StdMutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -65,7 +65,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::adapter::{
-    Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, TopicInfo,
+    Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
 use crate::store::{Counted, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
@@ -300,6 +300,8 @@ struct FunctionQueueDelivery {
     consumer_id: u64,
     queue_name: String,
     delivery: Delivery,
+    /// `None` until the runtime tells.
+    stage: StdMutex<Option<Stage>>,
     operation: Mutex<()>,
     settled: AtomicBool,
 }
@@ -319,6 +321,29 @@ struct SubscriptionInfo {
 }
 
 impl RabbitMQAdapter {
+    /// The messages of a named queue that this worker took and that wait while
+    /// nobody runs the function of one of them: the broker counts them no more.
+    /// Any other one it took is on its way.
+    async fn held_here(&self, queue: &str) -> u64 {
+        let queue = queue.strip_prefix("__fn_queue::").unwrap_or(queue);
+        let deliveries = self.delivery_map.read().await;
+        let stages: Vec<_> = deliveries
+            .values()
+            .filter(|delivery| delivery.queue_name == queue)
+            .filter_map(|delivery| {
+                *delivery
+                    .stage
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            })
+            .filter(|stage| *stage != Stage::Runs)
+            .collect();
+        match stages.contains(&Stage::Held) {
+            true => stages.len() as u64,
+            false => 0,
+        }
+    }
+
     /// Resolve the DLQ queue name for a given topic. Handles both function
     /// queues (`__fn_queue::` prefix) and topic-based queues.
     fn resolve_dlq_name(topic: &str, is_function_queue: bool) -> (String, bool) {
@@ -2192,6 +2217,7 @@ impl QueueAdapter for RabbitMQAdapter {
                                 consumer_id,
                                 queue_name: task_queue_name.clone(),
                                 delivery,
+                                stage: StdMutex::default(),
                                 operation: Mutex::new(()),
                                 settled: AtomicBool::new(false),
                             }),
@@ -2329,6 +2355,15 @@ impl QueueAdapter for RabbitMQAdapter {
         delivery.settled.store(true, Ordering::Release);
         self.delivery_map.write().await.remove(&delivery_id);
         Ok(())
+    }
+
+    async fn note_stage(&self, _queue_name: &str, delivery_id: u64, stage: Stage) {
+        if let Some(delivery) = self.delivery_map.read().await.get(&delivery_id) {
+            *delivery
+                .stage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(stage);
+        }
     }
 
     async fn release_function_queue(
@@ -2533,6 +2568,9 @@ impl QueueAdapter for RabbitMQAdapter {
         for queue_name in &queues {
             depth += self.passive_queue_count(queue_name).await?.unwrap_or(0);
         }
+        if is_configured_function_queue || topic.starts_with("__fn_queue::") {
+            depth += self.held_here(topic).await;
+        }
         let dlq = self.dlq_depth_of(topic).await?;
         let (dlq_depth, dlq_counted) = dlq.unwrap_or((0, Counted::Now));
 
@@ -2569,7 +2607,7 @@ impl QueueAdapter for RabbitMQAdapter {
             {
                 let queue = FnQueueNames::new(&queue_name).queue();
                 let depth = self.passive_queue_count(&queue).await?;
-                entry.insert(depth.unwrap_or(0));
+                entry.insert(depth.unwrap_or(0) + self.held_here(&queue_name).await);
             }
         }
         Ok(topics

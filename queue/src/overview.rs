@@ -62,9 +62,12 @@ impl Reading {
     /// How many came in since `before`: the ones there now, and the ones that
     /// left meanwhile. One put back comes in too.
     fn arrived_since(&self, before: &Self) -> u64 {
-        let here = |reading: &Self| reading.depth + reading.running;
-        (here(self) + (self.delivered - before.delivered) + (self.failed - before.failed))
-            .saturating_sub(here(before))
+        (self.here() + (self.delivered - before.delivered) + (self.failed - before.failed))
+            .saturating_sub(before.here())
+    }
+
+    fn here(&self) -> u64 {
+        self.depth + self.running
     }
 }
 
@@ -80,6 +83,10 @@ pub struct Recent {
     pub arrived: Vec<u64>,
     pub done: Vec<u64>,
     pub gave_up: Vec<u64>,
+    /// How many were there when the first stretch began, waiting or running.
+    /// While none was done and none gave up since, these are still there.
+    #[serde(default)]
+    pub there_before: u64,
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +119,7 @@ impl Readings {
         let mut recent = Recent {
             until: self.until,
             every_ms: EVERY.as_millis() as u64,
+            there_before: readings.front().map_or(0, Reading::here),
             ..Recent::default()
         };
         for (before, after) in readings.iter().zip(readings.iter().skip(1)) {
@@ -231,13 +239,18 @@ pub struct OverviewQueue {
     /// Absent when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_behind: Option<LeftCounts>,
-    /// What waits, also for its next try. `null` when the transport doesn't
-    /// say (Redis).
+    /// What waits, also for its next try or for a function that nobody runs
+    /// now. `null` when the transport doesn't say (Redis).
     pub depth: Option<u64>,
-    /// Handed out and not settled yet; `null` when the transport doesn't say.
+    /// The functions that messages of this named queue wait for: nobody runs
+    /// them now. They go on when somebody does. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nobody_runs: Vec<String>,
+    /// How many run: their function is called and did not answer yet. `null`
+    /// when the transport doesn't say.
     pub running: Option<u64>,
-    /// When the oldest of the running ones was handed out, epoch ms. Absent
-    /// when none runs, and when the transport doesn't say.
+    /// When the oldest of the running ones began, epoch ms. Absent when none
+    /// runs, and when the transport doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running_since: Option<u64>,
     /// What gave up; `null` when the transport doesn't say.
@@ -271,14 +284,17 @@ impl OverviewQueue {
 
     /// Whether a queue another worker keeps goes on by itself. One step of its
     /// work may take long, and hold the ones behind it: it stands still only
-    /// when some wait, none was settled in the last minutes, and none runs or
-    /// the oldest that runs is known to run for longer than [`LONG`].
+    /// when some wait, none was settled in the last minutes though some were
+    /// there all that time, and none runs or the oldest that runs is known to
+    /// run for longer than [`LONG`].
     fn moves(&self, now: u64) -> bool {
-        let settled = |recent: &Recent| {
-            let mut all = recent.done.iter().chain(&recent.gave_up);
-            all.any(|n| *n > 0)
+        // Settled one, or has only what came in meanwhile: the worker that
+        // keeps it may be starting again.
+        let goes_on = |recent: &Recent| {
+            let mut settled = recent.done.iter().chain(&recent.gave_up);
+            recent.there_before == 0 || settled.any(|n| *n > 0)
         };
-        if self.depth == Some(0) || self.recent.as_ref().is_some_and(settled) {
+        if self.depth == Some(0) || self.recent.as_ref().is_some_and(goes_on) {
             return true;
         }
         let long = |since: u64| now.saturating_sub(since) > LONG.as_millis() as u64;
@@ -377,6 +393,7 @@ pub async fn overview(
             no_listener: false,
             left_behind: left,
             depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
+            nobody_runs: Vec::new(),
             running: running.map(|(count, _)| count),
             running_since: running.and_then(|(_, since)| since),
             dlq_depth: stats
@@ -401,6 +418,7 @@ pub async fn overview(
             no_listener: true,
             left_behind: Some(counts),
             depth: Some(counts.depth),
+            nobody_runs: Vec::new(),
             running: Some(0),
             running_since: None,
             dlq_depth: Some(counts.dlq_depth),
@@ -478,7 +496,9 @@ pub fn register(
                 overview(adapter, &config.queue_configs, &recorder, &own, input).await?;
             let listeners = targets(&subscribers).await;
             insiders.mark(&mut answer.queues, &listeners).await;
+            let asked = runtime.asked();
             for queue in &mut answer.queues {
+                queue.nobody_runs = asked.missed(&queue.name);
                 queue.apart = queue.is_apart(now_ms());
             }
             Ok::<_, Error>(answer)
@@ -559,6 +579,7 @@ mod tests {
     /// One inside another worker: what waits, what runs, and what arrived and
     /// was done in each of the last stretches.
     fn turns(depth: u64, running: u64, arrived: &[u64], done: &[u64]) -> OverviewQueue {
+        let left = |all: &[u64]| all.iter().sum::<u64>();
         let row = json!({
             "name": "harness-turn",
             "internal_to": "harness",
@@ -573,6 +594,7 @@ mod tests {
                 "arrived": arrived,
                 "done": done,
                 "gave_up": vec![0; done.len()],
+                "there_before": (depth + running + left(done)).saturating_sub(left(arrived)),
             },
         });
         serde_json::from_value(row).unwrap()
@@ -635,6 +657,9 @@ mod tests {
         assert!(one_hangs.is_apart(NOW));
         // Some wait, none runs and none is done: it stands still.
         assert!(!since(2, 0, None).is_apart(NOW));
+        // All that wait came in since: their worker may be starting again.
+        assert!(turns(4, 0, &[0, 0, 4, 0], &[0; 4]).is_apart(NOW));
+        assert!(!turns(4, 0, &[0, 0, 3, 0], &[0; 4]).is_apart(NOW));
         // Nothing tells how many run, or how fast it goes.
         let mut untold = since(2, 0, None);
         untold.running = None;
