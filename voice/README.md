@@ -455,7 +455,9 @@ speech:
   one. Otherwise, once any preset exists, it uses the preset of the call's
   `language`; with no `language` it detects the text's language among the
   configured languages that have a preset (character trigrams, no model
-  download). Text too short or mixed to tell reads with `default_language`'s
+  download). When several tags match a confidently detected language,
+  the default wins if it is one of those tags. Otherwise the first matching
+  tag in key order wins. Text too short or mixed to tell reads with `default_language`'s
   preset, or with the detector's best guess when there is no default; a
   `language` without a preset of its own reads with `default_language`'s. A
   call that names a `voice` and no preset, a record without presets, and text

@@ -75,13 +75,8 @@ pub fn resolve(
         .filter(|k| speaking.contains(k));
     let key = match language {
         Some(tag) => match_language(speaking.iter().copied(), tag),
-        None if speaking.len() > 1 => {
-            match crate::language::detect(text, speaking.iter().copied()) {
-                Some(found) if found.reliable => Some(found.language),
-                // A guess on short or mixed text yields to the default.
-                guess => default.or(guess.map(|found| found.language)),
-            }
-        }
+        None if speaking.len() > 1 => crate::language::detect(text, speaking.iter().copied())
+            .map(|found| found.preferred_tag(default)),
         None => speaking.first().copied(),
     }
     .or(default);
@@ -365,6 +360,32 @@ mod tests {
         assert_eq!(
             resolve(&s, ask, "x").unwrap(),
             resolved("deutsch", Some("de-AT"))
+        );
+    }
+
+    #[test]
+    fn a_regional_tie_does_not_change_a_reliably_detected_language() {
+        let mut s = settings();
+        let english = s.languages.remove("en").unwrap();
+        s.languages.insert("en-GB".into(), english.clone());
+        s.languages.insert("en-US".into(), english);
+        let text = "The children were playing in the garden when it started raining. \
+                    They came inside and asked their mother to read them a story about \
+                    the animals that live in the forest behind their house.";
+        s.default_language = Some("de".into());
+        assert_eq!(
+            resolve(&s, Ask::default(), text).unwrap(),
+            resolved("english", Some("en-GB"))
+        );
+        s.default_language = Some("en-US".into());
+        assert_eq!(
+            resolve(&s, Ask::default(), text).unwrap(),
+            resolved("english", Some("en-US"))
+        );
+        s.languages.remove("de");
+        assert_eq!(
+            resolve(&s, Ask::default(), "OK").unwrap(),
+            resolved("english", Some("en-US"))
         );
     }
 

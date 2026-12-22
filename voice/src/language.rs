@@ -95,8 +95,18 @@ fn lang_of(tag: &str) -> Option<Lang> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Detected<'a> {
     pub language: &'a str,
-    /// False for a guess on short or mixed text.
+    /// Confidence in the language, never in a regional variant.
     pub reliable: bool,
+}
+
+impl<'a> Detected<'a> {
+    /// A weak guess yields to any configured default. When the language
+    /// is clear, only a default in that language breaks a regional tie.
+    pub(crate) fn preferred_tag(self, default: Option<&'a str>) -> &'a str {
+        default
+            .filter(|tag| !self.reliable || lang_of(tag) == lang_of(self.language))
+            .unwrap_or(self.language)
+    }
 }
 
 /// The candidate `text` is most likely written in, or `None` when the text
@@ -145,13 +155,7 @@ pub fn detect<'a>(
                 .find(|(_, lang)| *lang == info.lang())
                 .map(|(tag, _)| Detected {
                     language: tag,
-                    reliable: complete
-                        && info.is_reliable()
-                        && known
-                            .iter()
-                            .filter(|(_, lang)| *lang == info.lang())
-                            .count()
-                            == 1,
+                    reliable: complete && info.is_reliable(),
                 })
         }
     }
@@ -210,12 +214,13 @@ mod tests {
     #[test]
     fn language_detection_cannot_distinguish_regional_variants() {
         assert!(!detect("OK", ["en-GB", "en-US"]).unwrap().reliable);
-        let found = detect(
-            "A long English message about this morning's weather.",
-            ["en-GB", "de", "en-US"],
-        )
-        .unwrap();
-        assert!(!found.reliable);
+        let english = Detected {
+            language: "en-GB",
+            reliable: true,
+        };
+        assert_eq!(english.preferred_tag(Some("en-US")), "en-US");
+        assert_eq!(english.preferred_tag(Some("de")), "en-GB");
+        assert_eq!(english.preferred_tag(None), "en-GB");
     }
 
     #[test]

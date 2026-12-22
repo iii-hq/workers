@@ -599,25 +599,37 @@ impl Default for OpenaiTtsConfig {
 }
 
 impl WorkerConfig {
-    /// Parse a seed config from YAML, expanding `${NAME}` against the process
-    /// env FIRST (the seed file is the only path that needs expansion — values
-    /// fetched from `configuration::get` are already env-expanded by the
-    /// configuration worker), then deserializing.
+    /// Expand deployment variables before deserializing the YAML seed.
+    /// Speech settings must be independent of the process environment.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
-        // Never copy an expanded environment value into a client-visible seed.
-        if yaml.contains("${") {
-            let raw: Value = serde_yaml_ng::from_str(yaml)
+        // A raw `${NAME}` cannot be parsed inside a YAML flow mapping.
+        // Mask references before checking the speech seed, so deployment
+        // fields keep their original expansion rules.
+        let speech_seed = if yaml.contains("${") {
+            let mask = uuid::Uuid::new_v4().simple().to_string();
+            let masked = substitute_env(yaml, |_| mask.clone());
+            let mut seed: Value = serde_yaml_ng::from_str(&masked)
                 .map_err(|_| "cannot check voice seed before environment expansion".to_string())?;
-            if raw
-                .get("speech")
-                .is_some_and(|s| s.to_string().contains("${"))
-            {
-                return Err("speech settings cannot reference environment variables".into());
-            }
-        }
+            let speech = match seed.get_mut("speech") {
+                Some(raw) if raw.to_string().contains(mask.as_str()) => {
+                    return Err("speech settings cannot reference environment variables".into());
+                }
+                Some(raw) => {
+                    serde_json::from_value::<crate::speech_settings::SpeechSettings>(raw.take())
+                        .map_err(|_| "invalid speech settings in voice seed".to_string())?
+                }
+                None => Default::default(),
+            };
+            Some(speech)
+        } else {
+            None
+        };
         let expanded = expand_env(yaml);
         let parsed: Self =
             serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        if speech_seed.is_some_and(|seed| seed != parsed.speech) {
+            return Err("speech settings cannot reference environment variables".into());
+        }
         parsed.validate()
     }
 
@@ -739,6 +751,20 @@ impl WorkerConfig {
 /// variable with no default expands to the empty string, matching the
 /// configuration worker's own expansion.
 fn expand_env(input: &str) -> String {
+    substitute_env(input, |spec| {
+        let (name, fallback) = spec
+            .split_once(':')
+            .map_or((spec, None), |(name, value)| (name, Some(value)));
+        std::env::var(name).unwrap_or_else(|_| {
+            if fallback.is_none() {
+                tracing::warn!(var = %name, "config references undefined env var");
+            }
+            fallback.unwrap_or_default().to_string()
+        })
+    })
+}
+
+fn substitute_env(input: &str, resolve: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -746,18 +772,7 @@ fn expand_env(input: &str) -> String {
         let after = &rest[start + 2..];
         match after.find('}') {
             Some(end) => {
-                let spec = &after[..end];
-                let (name, fallback) = match spec.split_once(':') {
-                    Some((n, d)) => (n, Some(d)),
-                    None => (spec, None),
-                };
-                match (std::env::var(name), fallback) {
-                    (Ok(v), _) => out.push_str(&v),
-                    (Err(_), Some(d)) => out.push_str(d),
-                    (Err(_), None) => {
-                        tracing::warn!(var = %name, "config references undefined env var")
-                    }
-                }
+                out.push_str(&resolve(&after[..end]));
                 rest = &after[end + 1..];
             }
             None => {
@@ -831,6 +846,19 @@ mod tests {
                 "speech:\n  presets:\n    demo:\n      chain:\n        - model: '${MODEL:example}'"
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn deployment_variables_still_expand_in_flow_mappings() {
+        let cfg = WorkerConfig::from_yaml(
+            "stt: { openai: { model: ${VOICE_TEST_FLOW_MODEL:example} } }\nspeech: { speed: 1.25 }",
+        )
+        .unwrap();
+        assert_eq!(cfg.stt.openai.model, "example");
+        assert_eq!(cfg.speech.speed, 1.25);
+        assert!(
+            WorkerConfig::from_yaml("speech: { speed: ${VOICE_TEST_FLOW_SPEED:1.25} }").is_err()
         );
     }
 
