@@ -24,6 +24,8 @@ const UNWRITTEN_SECS: f64 = 35.0;
 const CHECK_SECS: f64 = 10.0;
 /// Reading speed for a sound that does not say how long it is.
 const CHARS_A_SEC: f64 = 15.0;
+/// A report this close to the end of a sentence that ended is only late.
+const TAIL_SECS: f64 = 0.3;
 /// Most of the heard text a cut tells the agent, in characters: the end of
 /// it says where.
 const HEARD_CHARS: usize = 400;
@@ -305,7 +307,14 @@ impl Machine {
             self.noise();
             return;
         }
-        let from = self.hearing.take().unwrap_or(self.now);
+        let (from, secs) = match self.hearing.take() {
+            Some(from) => (from, (self.last_audible - from).max(0.0)),
+            // It came whole, with nobody heard before: about this long.
+            None => {
+                let secs = (text.chars().count() as f64 / CHARS_A_SEC).min(self.now);
+                (self.now - secs, secs)
+            }
+        };
         // Whoever goes on talking is heard with the next chunk.
         self.audible = false;
         let discard = self.outstanding();
@@ -319,7 +328,7 @@ impl Machine {
         self.turns.push(CallTurn {
             who: Who::You,
             at_secs: from,
-            duration_secs: (self.last_audible - from).max(0.0),
+            duration_secs: secs,
             text: text.to_string(),
             entry_id: entry_id.clone(),
             function_call_id: None,
@@ -672,6 +681,10 @@ impl Machine {
             return;
         };
         let ms = (playing.ms as f64 / 1000.0).min(self.said[at].secs);
+        // Its last word, told a moment after it: not worth going back for.
+        if self.said[at].ends() <= clock && self.said[at].secs - ms < TAIL_SECS {
+            return;
+        }
         self.said[at].starts = clock - ms;
         let mut ends = self.said[at].starts;
         for earlier in self.said[..at].iter_mut().rev() {
@@ -1132,6 +1145,30 @@ mod tests {
         let (_, effects) = call.step(8.0, |m| m.said("Wait"));
         assert_eq!(effects[1], send(2, "Wait", Some("The")));
         assert_eq!(call.machine.turns()[1].duration_secs, 1.0);
+    }
+
+    #[test]
+    fn a_sentence_nobody_heard_coming_has_a_length() {
+        let mut call = Call::new();
+        call.step(5.0, |m| m.said("Run the stock sync, please."));
+        let turn = &call.machine.turns()[0];
+        assert_eq!((turn.at_secs, turn.duration_secs), (3.2, 1.8));
+    }
+
+    #[test]
+    fn a_late_report_of_the_last_word_does_not_start_it_again() {
+        let mut call = speaking();
+        call.step(8.0, |m| m.turn_ended("t_1", None));
+        let at = |ms| Some(Playing { sentence: 0, ms });
+        call.step(8.9, |m| m.audio(false, at(3900)));
+        assert_eq!(call.machine.state(), CallState::Speaking);
+        call.step(9.05, |_| {});
+        assert_eq!(call.machine.state(), CallState::Listening);
+        let (events, _) = call.step(9.1, |m| m.audio(false, at(3900)));
+        assert!(events.is_empty(), "{events:?}");
+        // One that is really behind is believed.
+        call.step(9.2, |m| m.audio(false, at(3000)));
+        assert_eq!(call.machine.state(), CallState::Speaking);
     }
 
     #[test]

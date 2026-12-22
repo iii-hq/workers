@@ -127,6 +127,12 @@ impl Detector {
         spans
     }
 
+    /// Whatever was being said is accounted for elsewhere.
+    pub fn forget(&mut self) {
+        self.open = None;
+        self.recent = 0;
+    }
+
     /// No more audio: whatever was being said closes, however short, since
     /// the person ended it on purpose.
     pub fn finish(&mut self) -> Option<Span> {

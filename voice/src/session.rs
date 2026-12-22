@@ -40,6 +40,9 @@ const ONSET_PAD_SAMPLES: usize = 8_000;
 /// Audio a call keeps while the live model has heard no word: it needs up to
 /// a second to write the first one.
 const LIVE_ONSET_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * 2;
+/// How much later than the live model the volume closes a sentence that the
+/// model wrote nothing of.
+const MISSED_GRACE_SECS: f64 = 0.4;
 /// Loudest 20 ms a session needs for its audio to be written when the volume
 /// never opened an utterance: a quiet microphone, not an open one.
 const FAINT_SPEECH: f32 = 0.0015;
@@ -137,29 +140,82 @@ impl Refiner {
 /// What cuts a session's audio into utterances.
 enum Ears {
     /// The streaming model: words as they are said, and where they end.
-    Live(Stream),
+    Live(Stream, Option<Box<Missed>>),
     /// The volume alone, for a language the streaming model does not write.
     Volume(Box<Detector>),
+}
+
+/// Speech the live model writes nothing of. It misses a whole short sentence
+/// now and then, and nobody would know; the second pass writes it.
+struct Missed {
+    /// Hears only what was said since the model last had words.
+    detector: Detector,
+    /// Sentences committed here: they take their number among the model's.
+    found: u32,
+}
+
+impl Missed {
+    fn new(cfg: &WorkerConfig) -> Self {
+        let mut cfg = cfg.clone();
+        cfg.stt.silence_after_speech_secs += MISSED_GRACE_SECS;
+        Self {
+            detector: Detector::new(&cfg),
+            found: 0,
+        }
+    }
+
+    /// One push of audio, and whether the model has words now.
+    fn feed(&mut self, samples: &[f32], written: bool) -> Option<Span> {
+        let span = self.detector.feed(samples).pop();
+        if written {
+            self.detector.forget();
+            return None;
+        }
+        self.found += u32::from(span.is_some());
+        span
+    }
+
+    fn finish(&mut self) -> Option<Span> {
+        self.detector.speaking_since()?;
+        self.found += 1;
+        self.detector.finish()
+    }
 }
 
 impl Ears {
     fn fed_secs(&self) -> f32 {
         match self {
-            Ears::Live(stream) => stream.fed_secs(),
+            Ears::Live(stream, _) => stream.fed_secs(),
             Ears::Volume(detector) => detector.fed() as f32 / TARGET_SAMPLE_RATE as f32,
         }
     }
 
     fn segment(&self) -> u32 {
         match self {
-            Ears::Live(stream) => stream.segment(),
+            Ears::Live(stream, missed) => {
+                stream.segment() + missed.as_ref().map_or(0, |missed| missed.found)
+            }
             Ears::Volume(detector) => detector.closed(),
         }
     }
 
     fn feed(&mut self, samples: &[f32]) -> Step {
         match self {
-            Ears::Live(stream) => stream.feed(samples),
+            Ears::Live(stream, None) => stream.feed(samples),
+            Ears::Live(stream, Some(missed)) => {
+                let mut step = stream.feed(samples);
+                for segment in &mut step.finals {
+                    segment.segment += missed.found;
+                }
+                let written = !step.finals.is_empty() || stream.has_words();
+                let index = stream.segment() + missed.found;
+                if let Some(span) = missed.feed(samples, written) {
+                    // A word it still finds would be said twice.
+                    stream.forget();
+                    step.finals.push(unwritten((index, span)));
+                }
+                step
+            }
             Ears::Volume(detector) => {
                 let first = detector.closed();
                 let spans = detector.feed(samples);
@@ -175,7 +231,18 @@ impl Ears {
     /// volume never took for speech.
     fn finish(&mut self, faint: bool) -> Vec<Segment> {
         match self {
-            Ears::Live(stream) => stream.finish(),
+            Ears::Live(stream, None) => stream.finish(),
+            Ears::Live(stream, Some(missed)) => {
+                let mut segments = stream.finish();
+                for segment in &mut segments {
+                    segment.segment += missed.found;
+                }
+                if segments.is_empty() {
+                    let index = stream.segment() + missed.found;
+                    segments.extend(missed.finish().map(|span| unwritten((index, span))));
+                }
+                segments
+            }
             Ears::Volume(detector) => {
                 let index = detector.closed();
                 let whole = Span {
@@ -357,7 +424,7 @@ impl Session {
 
     /// Whether words arrive while they are said.
     pub fn live_words(&self) -> bool {
-        matches!(self.stream, Ears::Live(_))
+        matches!(self.stream, Ears::Live(..))
     }
 
     /// Why an utterance has no text, in a session without live words.
@@ -371,7 +438,7 @@ impl Session {
 
     fn speaking(&self) -> bool {
         match &self.stream {
-            Ears::Live(_) => !self.partial.trim().is_empty(),
+            Ears::Live(..) => !self.partial.trim().is_empty(),
             Ears::Volume(detector) => detector.speaking_since().is_some(),
         }
     }
@@ -384,15 +451,21 @@ impl Session {
             Ears::Volume(detector) => detector,
             // A call listens for minutes, and hears the agent meanwhile:
             // the second pass gets the words of the person alone.
-            Ears::Live(_)
+            Ears::Live(_, missed)
                 if matches!(self.output_function_id, Output::Reader(_))
                     && self.partial.is_empty() =>
             {
-                let excess = self.utterance.len().saturating_sub(LIVE_ONSET_SAMPLES);
+                let unwritten = missed.as_ref().map_or(0, |missed| {
+                    let detector = &missed.detector;
+                    let since = detector.open_since().unwrap_or(detector.fed());
+                    detector.fed() - since + ONSET_PAD_SAMPLES
+                });
+                let keep = unwritten.max(LIVE_ONSET_SAMPLES);
+                let excess = self.utterance.len().saturating_sub(keep);
                 self.utterance.drain(..excess);
                 return;
             }
-            Ears::Live(_) => return,
+            Ears::Live(..) => return,
         };
         let keep = match detector.open_since() {
             Some(start) => detector.fed() - start + ONSET_PAD_SAMPLES,
@@ -623,6 +696,10 @@ impl Sessions {
         .flatten()
         .collect::<Vec<_>>()
         .join("+");
+        // A caller that names no language gets the live model alone, as ever.
+        let missed = (refiner.is_some()
+            && (language.is_some() || matches!(output_function_id, Output::Reader(_))))
+        .then(|| Box::new(Missed::new(&cfg)));
         let id = format!("d_{}", uuid::Uuid::new_v4().simple());
         tracing::info!(session_id = %id, model = %model, output = %output_function_id, live_words = live, "dictation session started");
         let session = Session {
@@ -631,7 +708,7 @@ impl Sessions {
             model,
             language,
             stream: match &loaded {
-                Some(loaded) => Ears::Live(loaded.open_stream()),
+                Some(loaded) => Ears::Live(loaded.open_stream(), missed),
                 None => Ears::Volume(Box::new(Detector::new(&cfg))),
             },
             failure: (!live).then(Failure::default),
@@ -1044,6 +1121,30 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_sentence_the_live_model_missed_is_closed_by_its_volume() {
+        let mut missed = Missed::new(&WorkerConfig::default());
+        let mut feed = |audio: Vec<f32>, written: bool| {
+            let spans = audio.chunks(1_600).filter_map(|c| missed.feed(c, written));
+            spans.collect::<Vec<_>>()
+        };
+        assert!(feed(spoken(0.0, 1.0), false).is_empty());
+        // The model writes this one: nothing to do, then or later.
+        assert!(feed(spoken(1.0, 1.0), true).is_empty());
+        assert!(feed(spoken(0.0, 1.0), false).is_empty());
+        // Not this one, and the silence is a little longer than its own.
+        assert!(feed(spoken(1.0, 1.1), false).is_empty());
+        let spans = feed(spoken(0.0, 0.3), false);
+        assert_eq!(spans.len(), 1);
+        assert!((3.9..=4.1).contains(&spans[0].secs().0));
+        // A knock is not a sentence, and one that stop ends is.
+        assert!(feed(spoken(0.1, 1.5), false).is_empty());
+        assert!(feed(spoken(0.8, 0.0), false).is_empty());
+        assert!(missed.finish().is_some());
+        assert_eq!(missed.found, 2);
+        assert!(missed.finish().is_none());
     }
 
     #[cfg(unix)]

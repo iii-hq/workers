@@ -340,6 +340,17 @@ impl Stream {
         self.decode_ready()
     }
 
+    /// Words of the sentence in progress were written.
+    pub fn has_words(&self) -> bool {
+        !self.last_partial.trim().is_empty()
+    }
+
+    /// Drop the sentence in progress: somebody else writes it.
+    pub fn forget(&mut self) {
+        self.loaded.recognizer.reset(&self.inner);
+        self.last_partial.clear();
+    }
+
     /// Flush the stream: decode the tail and commit whatever is pending.
     pub fn finish(&mut self) -> Vec<Segment> {
         self.inner.input_finished();

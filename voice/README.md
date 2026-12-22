@@ -438,7 +438,9 @@ Sessions idle for `session_idle_secs` are closed by the worker.
 `language` names what is spoken, as a BCP-47 tag (`en`, `pt-BR`). The live
 model writes English only, so in any other language `live_words` answers
 `false`: the volume closes each sentence after `stt.silence_after_speech_secs`
-of silence, and it arrives whole, written by the second-pass model. When no
+of silence, and it arrives whole, written by the second-pass model. In English,
+a short sentence the live model wrote nothing of arrives that way too, when
+`language` is given. When no
 installed model writes the language, `start` is refused with the one to
 download, as a JSON object in the error's message:
 

@@ -38,6 +38,9 @@ const READ_TIMEOUT_MS: u64 = 5_000;
 const SEND_TIMEOUT_MS: u64 = 30_000;
 /// Messages read back when a turn ends.
 const TAIL: usize = 30;
+/// The agent's own bookkeeping: no work the person waits for. A question comes
+/// as what waits for them.
+const NOT_WORK: [&str; 3] = ["harness::ask", "harness::set-description", "harness::todo"];
 
 /// Why a send did not arrive.
 #[derive(Debug, Clone, PartialEq)]
@@ -885,7 +888,8 @@ fn read_message(item: &Value, fresh: bool) -> Option<Note> {
                     let target = text_of(&block["arguments"], "function")
                         .filter(|_| !name.contains("::"))
                         .unwrap_or(name);
-                    Some((text_of(block, "id")?, target))
+                    (!NOT_WORK.contains(&target.as_str()))
+                        .then_some((text_of(block, "id")?, target))
                 })
                 .collect(),
             fresh,
@@ -1168,6 +1172,8 @@ mod tests {
                   "arguments": { "function": "ide::read", "payload": {} } },
                 { "type": "function_call", "id": "fc_2", "function_id": "ide::search",
                   "arguments": { "function": "main" } },
+                { "type": "function_call", "id": "fc_3", "function_id": "harness::ask",
+                  "arguments": { "questions": [] } },
             ] },
         });
         let Some(Note::Messages(messages)) = read_event("session::on-message-added", &added) else {
