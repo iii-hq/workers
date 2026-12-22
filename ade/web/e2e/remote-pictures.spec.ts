@@ -149,6 +149,31 @@ test('names the host behind a name in the address', async ({ page }) => {
   expect(left).toEqual([])
 })
 
+test('shows a long host whole', async ({ page }) => {
+  await open(page)
+  await page.setViewportSize({ width: 360, height: 640 })
+  const host = `${'github.com.'.repeat(12)}stranger.example`
+  await show(page, `![from github.com](https://${host}/a.png)`)
+  const line = page.locator('.chat-prose-image-chip__host')
+  await expect(line).toHaveText(`from ${host}`)
+  // Each of its letters is on the screen, with nothing over it.
+  const hidden = await line.evaluate((node) => {
+    const text = node.firstChild as Text
+    return [...text.data].filter((letter, at) => {
+      const range = document.createRange()
+      range.setStart(text, at)
+      range.setEnd(text, at + 1)
+      const box = range.getBoundingClientRect()
+      const top = document.elementFromPoint(
+        box.x + box.width / 2,
+        box.y + box.height / 2,
+      )
+      return letter !== ' ' && top !== node
+    })
+  })
+  expect(hidden).toEqual([])
+})
+
 test('text that is not a picture asks nobody', async ({ page }) => {
   const left = await open(page)
   const markup = [

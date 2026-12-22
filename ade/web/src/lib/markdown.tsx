@@ -599,7 +599,8 @@ function takeFocus(node: HTMLElement | null) {
  *
  * A picture from another origin is held: fetching it would hand its host
  * whatever the text put in the address, so it is a chip that names the host
- * until the person asks for it. The answer is for this address only.
+ * until the person asks for it. The answer is for this address only, and is
+ * asked for once the reply is written: until then the address can still grow.
  */
 function MarkdownImage({
   src,
@@ -615,6 +616,7 @@ function MarkdownImage({
   const [asked, setAsked] = useState<string>()
   const [refused, setRefused] = useState<string>()
   const slot = useContext(PictureButtonSlot)
+  const writing = useContext(MermaidStreamingContext)
   const name = imageFileName(src, alt)
   const host = src ? remotePictureHost(src) : null
   if (src && host !== null && asked === src) {
@@ -659,7 +661,8 @@ function MarkdownImage({
       data-image-chip=""
       role="img"
       aria-label={from ? `${alt || name}, ${from}` : alt || name}
-      title={title ?? src ?? name}
+      // Its own address when it is held, not what the text calls it.
+      title={(from ? src : title) ?? src ?? name}
     >
       <ImageIcon aria-hidden className="size-4 shrink-0 text-ink-faint" />
       <span className="chat-prose-image-chip__name">{name}</span>
@@ -676,7 +679,7 @@ function MarkdownImage({
       <Button
         variant="secondary"
         size="xs"
-        className="ml-1.5 align-middle"
+        className="ml-1.5 h-auto min-h-control-xs max-w-full whitespace-normal wrap-anywhere align-middle"
         aria-label={`Show picture: ${alt || name}, ${from}`}
         ref={refused === src ? takeFocus : undefined}
         onClick={(event) => {
@@ -685,13 +688,18 @@ function MarkdownImage({
           setAsked(src)
         }}
       >
-        Show picture
+        {/* After a link, which can hold several, it says which one. */}
+        {slot === undefined ? 'Show picture' : `Show picture ${from}`}
       </Button>
     )
     return (
       <>
         {chip}
-        {slot === undefined ? button : slot && createPortal(button, slot)}
+        {writing
+          ? null
+          : slot === undefined
+            ? button
+            : slot && createPortal(button, slot)}
       </>
     )
   }

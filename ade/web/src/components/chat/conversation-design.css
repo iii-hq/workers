@@ -450,9 +450,12 @@
   white-space: nowrap;
 }
 
-/* Never cut short: the end of a host is the part that says whose it is. */
+/* Never cut short: the end of a host is the part that says whose it is. Set
+   off by a rule, which the name and the text beside it can't write. */
 .chat-prose-image-chip__host {
-  color: var(--color-ink-faint);
+  padding-left: 8px;
+  border-left: 2px solid var(--color-ink);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 

@@ -56,8 +56,9 @@
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
-  to that site. The picture is now the file chip with its host beside it and a "Show picture" button;
-  nothing is asked of the host before the tap, on hover neither, and the tap loads that picture only.
+  to that site. The picture is now the file chip with its host beside it and, once the reply is
+  written, a "Show picture" button; nothing is asked of the host before the tap, on hover neither, and
+  the tap loads that picture only.
   A picture of the ADE's own origin, `data:` and `blob:` show as before. The address decides, as the
   browser reads it: `//host`, `https:/host`, `name@host` and another port are other origins. A signed
   storage link is one too.
@@ -65,8 +66,8 @@
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
   its script and `data:` through; a diagram with a remote `img` shows its source instead.
-- The ADE's pages tell the browser not to look up the hosts of their links before a click
-  (`X-DNS-Prefetch-Control: off`).
+- The ADE's pages tell the browser not to look up the hosts of their links at rest
+  (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
