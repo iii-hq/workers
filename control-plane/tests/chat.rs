@@ -2281,6 +2281,9 @@ impl Rig {
             RegisterFunction::new(move |request: Value| {
                 sink.lock().unwrap().push(request.clone());
                 let account = *who.lock().unwrap();
+                if account == "silent" {
+                    return Err(Error::Handler("no answer this time".into()));
+                }
                 let folders: Vec<Value> = request["folders"]
                     .as_array()
                     .unwrap()
@@ -2768,6 +2771,23 @@ async fn a_fix_goes_to_the_worker_is_told_only_sealed_and_goes_live_once_when_th
     );
     assert!(entry.get("deploy").is_none(), "nobody asked yet: {entry}");
     answers.push(shown);
+
+    // A read the worker does not answer takes nothing away.
+    *linked.account.lock().unwrap() = "silent";
+    let reads = linked.asked.lock().unwrap().len();
+    w.moved().await;
+    until(10, || async {
+        (linked.asked.lock().unwrap().len() > reads).then_some(())
+    })
+    .await
+    .expect("it was asked");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let quiet = w.names(json!([])).await;
+    assert_eq!(quiet["machine"]["fixes"], true);
+    assert_eq!(told(&quiet).unwrap()[0]["state"], "ready");
+    let (_, answer) = deploy().await;
+    assert_eq!(reason(&answer), "unreachable");
+    *linked.account.lock().unwrap() = "connected";
 
     // The check grew old since the last read.
     let mut old = ready.clone();
