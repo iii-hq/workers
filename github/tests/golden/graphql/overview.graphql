@@ -42,7 +42,7 @@ fragment PullCard on PullRequest {
   autoMergeRequest { mergeMethod }
   comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
   reviewRequests(first: 10) { nodes { requestedReviewer {
-    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug name }
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug team: name }
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
   reviewThreads(last: 15) { nodes {

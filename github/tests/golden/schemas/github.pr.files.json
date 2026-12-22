@@ -188,7 +188,7 @@
             ]
           },
           "more": {
-            "description": "Comments past the first 30.",
+            "description": "Comments left out, after the last one here: past the first 30, or past what fits in the answer.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"

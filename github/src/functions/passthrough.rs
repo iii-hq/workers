@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{OK, ValueResponse, argv, expect_ok, push_opt};
+use crate::argv::{Part, Takes, of_api, parts};
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh;
@@ -69,7 +70,27 @@ pub fn api_args(r: &ApiRequest) -> Vec<String> {
     a
 }
 
-/// The verbs of gh that change nothing on GitHub, in any group.
+/// gh's own groups, where the same verbs change nothing on GitHub. Another
+/// first word is somebody's own command.
+const GROUPS: &[&str] = &[
+    "pr",
+    "issue",
+    "repo",
+    "run",
+    "workflow",
+    "release",
+    "label",
+    "cache",
+    "project",
+    "gist",
+    "org",
+    "ruleset",
+    "secret",
+    "variable",
+    "extension",
+    "alias",
+    "config",
+];
 const READS: &[&str] = &[
     "list", "view", "status", "diff", "checks", "watch", "download", "checkout",
 ];
@@ -77,63 +98,69 @@ const READS: &[&str] = &[
 /// Whether a gh command can change something on GitHub: every one that is not
 /// known to only read. An agent that looks around costs the screens nothing.
 fn writes(args: &[String]) -> bool {
+    if args.first().is_some_and(|w| w == "api") {
+        return api_writes(args);
+    }
     let mut words: Vec<&str> = Vec::new();
-    let mut rest = args.iter().map(String::as_str);
-    while let Some(arg) = rest.next() {
-        match arg {
-            "-R" | "--repo" => {
-                rest.next();
-            }
-            _ if arg.starts_with('-') => {}
-            _ => words.push(arg),
+    // Before the verb, gh takes the word after a flag for its value.
+    for part in parts(args, |_| Takes::Value) {
+        match part {
+            Part::Word(w) => words.push(w),
+            Part::Flag { .. } if words.len() >= 2 => break,
+            Part::Flag { .. } => {}
         }
     }
     match words.as_slice() {
         [] => false,
-        ["api", ..] => api_writes(args),
         [
             "search" | "status" | "browse" | "auth" | "help" | "version" | "completion",
             ..,
         ] => false,
         ["repo", "clone", ..] => false,
-        // The same words in every group.
-        [_, verb, ..] => !READS.contains(verb),
+        [group, verb, ..] => !(GROUPS.contains(group) && READS.contains(verb)),
         _ => true,
     }
 }
 
 /// `gh api` posts as soon as it has a field or a body, unless it is told the
-/// method. GraphQL is always a POST: what it is, its words say.
+/// method: anything but a GET may write. GraphQL is always a POST: there it is
+/// a read only when its words are here and none of them is `mutation`.
 fn api_writes(args: &[String]) -> bool {
     let mut method = None;
-    let mut fields = false;
-    let mut from_file = false;
-    let mut rest = args.iter().map(String::as_str);
-    while let Some(arg) = rest.next() {
-        let (flag, value) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
-            _ if arg.starts_with("-X") && arg.len() > 2 => ("-X", Some(&arg[2..])),
-            _ => (arg, None),
+    let mut sends = false;
+    let mut graphql = false;
+    let mut queries = Vec::new();
+    for part in parts(args, of_api) {
+        let (name, value) = match part {
+            Part::Word(w) => {
+                graphql |= w.trim_start_matches('/') == "graphql";
+                continue;
+            }
+            Part::Flag { name, value, .. } => (name, value.unwrap_or_default()),
         };
-        match flag {
-            "-X" | "--method" => method = value.or_else(|| rest.next()),
-            "--input" => (fields, from_file) = (true, true),
-            "-f" | "-F" | "--field" | "--raw-field" => {
-                fields = true;
-                let field = value.or_else(|| rest.next()).unwrap_or_default();
-                from_file |= field.contains("=@");
+        match name.as_str() {
+            "-X" | "--method" => method = Some(value),
+            "--input" => {
+                sends = true;
+                queries.push("mutation");
+            }
+            "-f" | "--raw-field" | "-F" | "--field" => {
+                sends = true;
+                if let Some(query) = value.strip_prefix("query=") {
+                    // `@` names a file.
+                    let away = query.starts_with('@');
+                    queries.push(if away { "mutation" } else { query });
+                }
             }
             _ => {}
         }
     }
-    if args.iter().any(|a| a.trim_start_matches('/') == "graphql") {
-        return from_file || args.iter().any(|a| a.contains("mutation"));
+    if graphql {
+        return queries.is_empty() || queries.iter().any(|q| q.contains("mutation"));
     }
-    match method.map(|m| m.trim_start_matches('=')) {
-        Some(method) => !["GET", "HEAD"]
-            .iter()
-            .any(|m| m.eq_ignore_ascii_case(method)),
-        None => fields,
+    match method {
+        Some(method) => !method.eq_ignore_ascii_case("GET"),
+        None => sends,
     }
 }
 
@@ -268,6 +295,11 @@ mod tests {
             "api -XGET repos/o/r/issues -f state=all",
             "api repos/o/r/issues --method=GET -f state=all",
             "api graphql -f query={viewer{login}}",
+            "api graphql -fquery={viewer{login}} -F n=@number.txt",
+            "api -iXGET repos/o/r/issues -fstate=all",
+            "api repos/o/r/issues -ftitle=x --method get",
+            "api repos/o/r -q -f",
+            "pr -Ro/r list",
             "repo clone o/r",
             "--version",
         ] {
@@ -291,6 +323,22 @@ mod tests {
             "api graphql -f query=mutation{x}",
             "api graphql --input -",
             "api graphql -F query=@write.graphql",
+            "api graphql -f=query=mutation{x}",
+            "api graphql -f owner=o",
+            "api repos/o/r/issues -ftitle=x",
+            "api repos/o/r/issues -Ftitle=x",
+            "api repos/o/r/issues -f=title=x",
+            "api repos/o/r/issues -if title=x",
+            "api repos/o/r/issues --field=title=x",
+            "api repos/o/r/issues --raw-field title=x",
+            "api repos/o/r/issues --input=body.json",
+            "api -iXPOST repos/o/r/issues",
+            "api -X=POST repos/o/r/issues",
+            "api repos/o/r/issues -t -XGET -f title=x",
+            // gh takes the word after a flag it doesn't know yet for its value.
+            "pr --title list edit 7",
+            // Somebody's own command.
+            "deploy list",
         ] {
             assert!(told(line), "{line}");
         }

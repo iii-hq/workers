@@ -1016,7 +1016,7 @@
             ]
           },
           "more": {
-            "description": "Comments past the first 30.",
+            "description": "Comments left out, after the last one here: past the first 30, or past what fits in the answer.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -1290,7 +1290,7 @@
         "type": "integer"
       },
       "talk": {
-        "description": "The conversation, the oldest first: its last 80 entries.",
+        "description": "The conversation, the oldest first: its last 80 entries, or as many of them as fit. The texts of an answer are 240,000 characters at most.",
         "items": {
           "$ref": "#/definitions/Entry"
         },

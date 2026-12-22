@@ -41,7 +41,7 @@ fragment PullCard on PullRequest {
   autoMergeRequest { mergeMethod }
   comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
   reviewRequests(first: 10) { nodes { requestedReviewer {
-    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug name }
+    __typename ... on User { login name } ... on Bot { login } ... on Mannequin { login } ... on Team { slug: combinedSlug team: name }
   } } }
   latestOpinionatedReviews(first: 10) { nodes { state submittedAt author { ...Who } } }
   reviewThreads(last: 15) { nodes {
@@ -607,7 +607,7 @@ fn pull(node: &Value) -> PullFacts {
                 }
                 some(&who["slug"]).map(|login| Person {
                     login,
-                    name: some(&who["name"]),
+                    name: some(&who["team"]),
                     bot: false,
                 })
             })
@@ -986,6 +986,25 @@ pub(crate) mod tests {
         answered["reviewThreads"] = json!({ "nodes": [open_thread("ana", "For all.")] });
         let w = waits(&pull_node(answered), "ana", false).unwrap();
         assert_eq!((w.reason, w.text), (Reason::Changes, None));
+    }
+
+    /// A `name` of a person may be null and one of a team never is: GraphQL
+    /// refuses the two under one name.
+    #[test]
+    fn a_team_that_is_asked_has_its_name() {
+        let node = pull_node(json!({ "reviewRequests": { "nodes": [
+            { "requestedReviewer": { "__typename": "Team", "slug": "acme/web", "team": "Web" } },
+            { "requestedReviewer": { "__typename": "User", "login": "leo", "name": "Leo" } }
+        ] } }));
+        let asked = card(&node).unwrap().pr.unwrap().waits_for;
+        let names: Vec<_> = asked
+            .iter()
+            .map(|p| (p.login.as_str(), p.name.as_deref()))
+            .collect();
+        assert_eq!(names, [("acme/web", Some("Web")), ("leo", Some("Leo"))]);
+        for (name, document) in crate::reads::documents() {
+            assert!(!document.contains("combinedSlug name"), "{name}");
+        }
     }
 
     #[test]

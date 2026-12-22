@@ -597,7 +597,7 @@ class Graph:
             mergeable='CONFLICTING' if i['conflicts'] else 'MERGEABLE' if i['state'] == 'OPEN' else 'UNKNOWN', mergeStateStatus=merge, reviewDecision=decision,
             autoMergeRequest={'mergeMethod': i['auto']} if i['auto'] else None, reviewRequests=[{'requestedReviewer': self.person(w)} for w in waits],
             latestOpinionatedReviews=opinions, reviewThreads=threads, closingIssuesReferences=lambda: [self.item(self.tie(r)) for r in i['closes']],
-            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName='main', isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
+            commits=self.commits(i, checks), headRefOid=oid, headRefName=i['head'], baseRefName=i.get('base', 'main'), isCrossRepository=False, isMergeQueueEnabled=False, isInMergeQueue=False,
             mergedAt=i['mergedAt'], mergedBy=self.person(i['mergedBy']) if i['mergedBy'] else None,
             mergeCommit={'abbreviatedOid': i.get('mergeSha')} if i.get('mergeSha') else None, viewerDidAuthor=mine, viewerCanEnableAutoMerge=merge == 'BLOCKED',
             viewerLatestReview=reviews[-1] if reviews else None, id=f'PR_{repo}_{number}',
@@ -731,7 +731,7 @@ def parse(text):
     return operation, fragments
 
 
-CONNECTION = {'nodes', 'totalCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
+CONNECTION = {'nodes', 'edges', 'totalCount', 'pageInfo', 'issueCount', 'checkRunCountsByState', 'statusContextCountsByState'}
 KINDS = {'Actor': {'User', 'Bot'}}
 
 
@@ -770,7 +770,7 @@ def carry_out(graph, query, variables):
             rows = rows[before:end]
         elif 'first' in args:
             rows = rows[:args['first']]
-        return {'nodes': rows, 'totalCount': total, 'issueCount': total,
+        return {'nodes': rows, 'edges': [{'cursor': str(before + n), 'node': r} for n, r in enumerate(rows)], 'totalCount': total, 'issueCount': total,
                 'pageInfo': {'hasPreviousPage': before > 0, 'startCursor': str(before), 'hasNextPage': 'first' in args and total > args['first'], 'endCursor': str(len(rows))},
                 'checkRunCountsByState': [{'state': k, 'count': v} for k, v in runs.items()], 'statusContextCountsByState': []}
 
@@ -892,6 +892,16 @@ def fail(say, code=1):
     sys.exit(code)
 
 
+def refuse(status, message, *errors):
+    """`gh api` 2.107 on a refusal: GitHub's body on stdout, `gh: message (HTTP nnn)` on stderr."""
+    print(json.dumps({'message': message, **({'errors': list(errors)} if errors else {}), 'documentation_url': 'https://docs.github.com/rest', 'status': str(status)}))
+    fail(f'gh: {message} (HTTP {status})')
+
+
+def unprocessable(*errors):
+    refuse(422, 'Unprocessable Entity', *errors)
+
+
 def comment(day, item, body, now, kind='IssueComment', **more):
     day['id'] += 1
     row = {'__typename': kind, 'fullDatabaseId': str(day['id']), 'author': day['login'], 'body': body, 'createdAt': iso(now),
@@ -936,15 +946,14 @@ def reviewed(state, item, kind, body, now, commit=None, comments=()):
     """Refuses what GitHub refuses, and keeps the review with its commit."""
     commits = [oid(item['sha'])] + [t['commit']['oid'] for t in item['talk'] if t['__typename'] == 'PullRequestCommit']
     changed = {p for p, _, _ in item['files']}
-    no = 'gh: Unprocessable Entity (HTTP 422)\n'
     if commit is not None and commit not in commits:
-        fail(no + 'commit_id is not part of the pull request')
+        unprocessable('The commit_id is not part of the pull request')
     if kind != 'COMMENTED' and item['author'] == state['login']:
-        fail(no + ('Review Can not approve your own pull request' if kind == 'APPROVED' else 'Review Can not request changes on your own pull request'))
+        unprocessable('Review Can not approve your own pull request' if kind == 'APPROVED' else 'Review Can not request changes on your own pull request')
     if not body and (kind == 'CHANGES_REQUESTED' or kind == 'COMMENTED' and not comments):
-        fail(no + 'Body can not be blank')
+        unprocessable('Body can not be blank')
     if any(c['path'] not in changed for c in comments):
-        fail(no + 'Pull request review thread path is invalid')
+        unprocessable('Pull request review thread path is invalid')
     return comment(state, item, body, now, 'PullRequestReview', state=kind, submittedAt=iso(now), commit={'oid': commit or commits[0]})
 
 
@@ -953,8 +962,14 @@ def rest(state, graph, now, args, stdin):
     path, method = plain[0].split('?')[0], f.get('-X', ['GET'])[0]
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)', path)
     if m and method == 'GET' and graph.find(m[1], int(m[2]), 'pr'):
-        head = {'sha': oid(graph.find(m[1], int(m[2]), 'pr')['sha'])}
-        print(head['sha'] if f.get('--jq') == ['.head.sha'] else json.dumps({'head': head}))
+        item = graph.find(m[1], int(m[2]), 'pr')
+        found = {'head': {'sha': oid(item['sha'])}, 'base': {'ref': item.get('base', 'main')}}
+        asked = f.get('--jq', [''])[0]
+        if asked in ('.head.sha', '.base.ref'):
+            _, side, field = asked.split('.')
+            print(found[side][field])
+        else:
+            print(json.dumps(found))
         return
     if path == 'user':
         print(state['login'])
@@ -962,7 +977,7 @@ def rest(state, graph, now, args, stdin):
     m = re.fullmatch(r'repos/acme/([\w-]+)/pulls/(\d+)/(.+)', path)
     item = m and graph.find(m[1], int(m[2]), 'pr')
     if not item:
-        fail('gh: Not Found (HTTP 404)')
+        refuse(404, 'Not Found')
     what = m[3]
     url = f"https://github.com/acme/{item['repo']}/pull/{item['number']}"
     if what == 'files':
@@ -978,7 +993,7 @@ def rest(state, graph, now, args, stdin):
             return
         a = next((a for a in item['artifacts'] if a['number'] == int(what[10:])), None)
         if a is None:
-            fail('gh: Not Found (HTTP 404)')
+            refuse(404, 'Not Found')
         print(json.dumps({'artifact': card(a, a['versions'][-1]), 'has_next_page': False, 'versions': [
             {'version': n + 1, 'name': a['name'], 'body': v[2], 'commit_oid': v[1] + '0' * 33, 'created_at': v[0], 'actor': {'login': a['by']}}
             for n, v in reversed(list(enumerate(a['versions'])))]}))
@@ -993,7 +1008,9 @@ def rest(state, graph, now, args, stdin):
                                     'diffSide': c.get('side', 'RIGHT'), 'comments': [{'fullDatabaseId': str(state['id']), 'author': state['login'], 'body': c['body'],
                                                                                      'createdAt': iso(now), 'diffHunk': '', 'pullRequestReview': {'fullDatabaseId': item['talk'][-1]['fullDatabaseId']}}]})
     elif re.fullmatch(r'reviews/\d+/dismissals', what) and method == 'PUT':
-        review = next(t for t in item['talk'] if t.get('fullDatabaseId') == what.split('/')[1])
+        review = next((t for t in item['talk'] if t.get('fullDatabaseId') == what.split('/')[1]), None)
+        if review is None:
+            refuse(404, 'Not Found')
         review['state'] = 'DISMISSED'
         print(url)
     elif re.fullmatch(r'comments/\d+/replies', what) and method == 'POST':
@@ -1005,9 +1022,9 @@ def rest(state, graph, now, args, stdin):
                 item['updatedAt'] = iso(now)
                 print(url)
                 return
-        fail('gh: Not Found (HTTP 404)')
+        refuse(404, 'Not Found')
     else:
-        fail('gh: Not Found (HTTP 404)')
+        refuse(404, 'Not Found')
 
 
 def command(state, graph, now, argv, stdin):
@@ -1132,6 +1149,9 @@ def main():
         try:
             down = state.get('fails')
             if down:
+                said = re.match(r'gh: (.*) \(HTTP (\d+)\)', down)
+                if said and argv[0] == 'api':
+                    print(json.dumps({'message': said[1], 'status': said[2]}))
                 fail(down)
             command(state, graph, now, argv, stdin)
         except Missing as e:

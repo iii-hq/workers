@@ -94,20 +94,21 @@ pub struct DiffResponse {
 /// Lift a completed invocation into "the gh operation succeeded": a timeout
 /// becomes `Error::Remote("timeout")`; an exit code outside `ok_codes` becomes
 /// `Error::Handler` carrying gh's stderr (that's where gh explains auth
-/// failures, 404s, and validation errors).
+/// failures and 404s), and GitHub's reason, which `gh api` leaves on stdout.
 fn expect_ok(id: &str, out: GhOutcome, ok_codes: &[i32]) -> Result<GhOutcome, Error> {
     if out.timed_out {
         return Err(GhError::timeout(out.duration_ms).into());
     }
+    let why = || match crate::reads::gh::reason(&out) {
+        Some(reason) => format!("{}: {reason}", out.stderr.trim()),
+        None => out.stderr.trim().to_string(),
+    };
     match out.exit_code {
         Some(code) if ok_codes.contains(&code) => Ok(out),
         Some(_) if out.stderr.contains("Head branch was modified") => {
             Err(GhError::new(writes::HEAD_MOVED, out.stderr.trim()).into())
         }
-        Some(code) => Err(Error::Handler(format!(
-            "{id}: gh exited {code}: {}",
-            out.stderr.trim()
-        ))),
+        Some(code) => Err(Error::Handler(format!("{id}: gh exited {code}: {}", why()))),
         None => Err(Error::Handler(format!(
             "{id}: gh was killed before exiting: {}",
             out.stderr.trim()
@@ -291,6 +292,45 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
     );
 }
 
+/// `github::pr::merge` is hand-registered: what the caller saw, the commit and
+/// the branch it goes into, is looked at before gh runs.
+fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        pr::MERGE_ID,
+        RegisterFunction::new_async(move |mut req: pr::MergeRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args = pr::merge_args(&req);
+                let args_summary = events::summarize_args(&args);
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(
+                    &emitter,
+                    pr::MERGE_ID,
+                    args_summary,
+                    repo,
+                    true,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
+                        writes::same_base(&cfg, &req).await?;
+                        let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
+                            .await
+                            .map_err(Error::from)?;
+                        crate::reads::forget();
+                        let out = expect_ok(pr::MERGE_ID, out, OK)?;
+                        Ok::<_, Error>(TextResponse::of(&out))
+                    },
+                )
+                .await
+            }
+        })
+        .description(pr::MERGE_DESC),
+    );
+}
+
 /// `github::pr::review` is hand-registered: with a commit or comments on lines
 /// it is a REST call with a JSON body, without them `gh pr review` as before.
 fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
@@ -412,14 +452,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::EDIT_DESC,
         pr::edit_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::MERGE_ID,
-        pr::MERGE_DESC,
-        pr::merge_args,
-    );
+    register_merge(iii, cell, emitter);
     register_text(
         iii,
         cell,

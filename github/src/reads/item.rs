@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::facts::{
     self, Card, Check, FRAGMENTS, Kind, Person, id, nodes, some, some_object, text,
 };
-use super::gh::{Problem, Rate, Repo, failure, graphql};
+use super::gh::{Problem, Rate, Repo, TOO_BIG, failure, graphql};
 use super::kept::Kept;
 use super::overview::{MILESTONE, Milestone, can_triage, can_write, milestone};
 use super::who::answered;
@@ -24,10 +24,42 @@ pub const ITEM_DESC: &str = "Read-only. One pull request or issue whole, by its 
 
 /// A text past this is cut; GitHub's own limit is 65,536.
 const BODY_CHARS: usize = 20_000;
-/// All the texts of a conversation, or of the threads on the code: past this,
-/// the ones that count least keep their start.
-const TALK_CHARS: usize = 240_000;
+/// All the texts of one answer: its own, the conversation and the threads on
+/// the code. What came before waits for `before`.
+pub(crate) const ANSWER_CHARS: usize = 240_000;
+/// In a thread that doesn't fit whole, a text keeps this much of its start.
 const START_CHARS: usize = 1_000;
+
+/// How much one read asks GitHub for: entries of the conversation, and
+/// comments of each thread.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ask {
+    entries: usize,
+    pub comments: usize,
+}
+/// The usual one, and the one for texts so long that the usual one doesn't fit
+/// in an answer of gh's: 10 entries and the first word of 100 threads do.
+pub(crate) const ASKS: [Ask; 2] = [
+    Ask {
+        entries: 80,
+        comments: 30,
+    },
+    Ask {
+        entries: 10,
+        comments: 1,
+    },
+];
+
+/// Reads with the usual ask, and with the small one when that was too much.
+pub(crate) async fn asked<T, Fut>(read: impl Fn(Ask) -> Fut) -> Result<T, Error>
+where
+    Fut: std::future::Future<Output = Result<T, Error>>,
+{
+    match read(ASKS[0]).await {
+        Err(Error::Remote { code, .. }) if code == TOO_BIG => read(ASKS[1]).await,
+        found => found,
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ItemRequest {
@@ -67,7 +99,8 @@ pub struct ItemResponse {
     pub milestone: Option<Milestone>,
     /// The issues it closes, or the pull requests that close it.
     pub ties: Vec<Tie>,
-    /// The conversation, the oldest first: its last 80 entries.
+    /// The conversation, the oldest first: its last 80 entries, or as many of
+    /// them as fit. The texts of an answer are 240,000 characters at most.
     pub talk: Vec<Entry>,
     /// For `before`: there is an earlier part. Null when this is the start.
     pub earlier: Option<String>,
@@ -239,7 +272,8 @@ pub struct Thread {
     /// The last lines of the diff it was written on.
     pub hunk: Option<String>,
     pub comments: Vec<ThreadComment>,
-    /// Comments past the first 30.
+    /// Comments left out, after the last one here: past the first 30, or past
+    /// what fits in the answer.
     pub more: u64,
 }
 
@@ -256,15 +290,20 @@ pub struct ThreadComment {
     pub cut: bool,
 }
 
-pub(crate) const THREADS: &str = "
-fragment Threads on PullRequestReviewThreadConnection { nodes {
+/// The fragment `Threads`, with so many comments of each.
+pub(crate) fn threads_of(comments: usize) -> String {
+    format!(
+        "
+fragment Threads on PullRequestReviewThreadConnection {{ nodes {{
   isResolved isOutdated path line startLine originalLine diffSide
-  comments(first: 30) { totalCount nodes {
-    fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
-  } }
-} }";
+  comments(first: {comments}) {{ totalCount nodes {{
+    fullDatabaseId author {{ ...Who }} body createdAt diffHunk pullRequestReview {{ fullDatabaseId }}
+  }} }}
+}} }}"
+    )
+}
 
-const TALK: &str = "pageInfo { hasPreviousPage startCursor } nodes {
+const TALK: &str = "pageInfo { hasPreviousPage } edges { cursor node {
       __typename
       ... on IssueComment { fullDatabaseId url author { ...Who } body createdAt isMinimized minimizedReason }
       ... on AssignedEvent { createdAt actor { ...Who } assignee { ... on User { __typename login name } ... on Bot { __typename login } } }
@@ -286,7 +325,9 @@ const PULL_TALK: &str = "
       ... on AutoMergeEnabledEvent { createdAt actor { ...Who } }
       ... on ReviewDismissedEvent { createdAt actor { ...Who } dismissalMessage review { author { ...Who } } }";
 
-pub(crate) fn query() -> String {
+pub(crate) fn query(ask: Ask) -> String {
+    let Ask { entries, comments } = ask;
+    let threads = threads_of(comments);
     format!(
         "query($owner: String!, $name: String!, $number: Int!, $before: String) {{
   viewer {{ ...Who }}
@@ -303,20 +344,20 @@ pub(crate) fn query() -> String {
         viewerLatestReview {{ fullDatabaseId state commit {{ oid }} }}
         ties: closingIssuesReferences(first: 10) {{ nodes {{ __typename number title issueState: state repository {{ nameWithOwner }} }} }}
         threads: reviewThreads(first: 100) {{ ...Threads }}
-        talk: timelineItems(last: 80, before: $before, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, AUTO_MERGE_ENABLED_EVENT, REVIEW_DISMISSED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}{PULL_TALK}
-        }} }}
+        talk: timelineItems(last: {entries}, before: $before, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, AUTO_MERGE_ENABLED_EVENT, REVIEW_DISMISSED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}{PULL_TALK}
+        }} }} }}
       }}
       ... on Issue {{
         ...IssueCard body closedAt viewerCanClose viewerCanReopen
         due: milestone {{ ...Progress }}
         ties: closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {{ nodes {{ ...Tied }} }}
-        talk: timelineItems(last: 80, before: $before, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}
-        }} }}
+        talk: timelineItems(last: {entries}, before: $before, itemTypes: [ISSUE_COMMENT, CLOSED_EVENT, REOPENED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT, DEMILESTONED_EVENT, CROSS_REFERENCED_EVENT]) {{ {TALK}
+        }} }} }}
       }}
     }}
   }}
 }}
-fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{THREADS}{MILESTONE}{FRAGMENTS}"
+fragment Tied on PullRequest {{ __typename number title state repository {{ nameWithOwner }} }}{threads}{MILESTONE}{FRAGMENTS}"
     )
 }
 
@@ -332,16 +373,60 @@ fn start(s: &str, most: usize) -> (String, bool) {
     }
 }
 
-/// Keeps the texts whole while they fit together, the first ones first.
-fn fit<'a>(texts: impl Iterator<Item = (&'a mut String, &'a mut bool)>) {
-    let mut left = TALK_CHARS;
-    for (text, was_cut) in texts {
-        let chars = text.chars().count();
-        if chars > left && chars > START_CHARS {
-            *text = start(text, START_CHARS).0;
-            *was_cut = true;
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+impl Thread {
+    fn weight(&self) -> usize {
+        let said: usize = self.comments.iter().map(|c| chars(&c.body)).sum();
+        said + self.hunk.as_deref().map_or(0, chars)
+    }
+}
+
+impl Entry {
+    fn weight(&self) -> usize {
+        let threads: usize = self.threads.iter().map(Thread::weight).sum();
+        threads + self.body.as_deref().map_or(0, chars)
+    }
+}
+
+/// Makes the threads fit together in `left` characters. Each keeps what it is
+/// about and the start of its first comment; what is over goes to the ones
+/// nobody resolved first. A comment that doesn't fit keeps its start, and
+/// where not even that does, the thread ends and says how many are missing.
+pub(crate) fn fit(threads: &mut [Thread], mut left: usize) {
+    if threads.iter().map(Thread::weight).sum::<usize>() <= left {
+        return;
+    }
+    let first = |t: &Thread| t.comments.first().map_or(0, |c| chars(&c.body));
+    for t in threads.iter() {
+        let hunk = t.hunk.as_deref().map_or(0, chars);
+        left = left.saturating_sub(hunk + first(t).min(START_CHARS));
+    }
+    let mut all: Vec<&mut Thread> = threads.iter_mut().collect();
+    all.sort_by_key(|t| t.resolved);
+    for t in all {
+        let mut whole = t.comments.len();
+        for (n, c) in t.comments.iter_mut().enumerate() {
+            let size = chars(&c.body);
+            // Of the first one the start is paid.
+            let paid = if n == 0 { size.min(START_CHARS) } else { 0 };
+            if size - paid <= left {
+                left -= size - paid;
+                continue;
+            }
+            let start_is = START_CHARS.min(size) - paid;
+            if start_is > left {
+                whole = n;
+                break;
+            }
+            left -= start_is;
+            c.body = start(&c.body, START_CHARS).0;
+            c.cut = true;
         }
-        left = left.saturating_sub(chars);
+        t.more += (t.comments.len() - whole) as u64;
+        t.comments.truncate(whole);
     }
 }
 
@@ -361,7 +446,7 @@ fn tie(node: &Value) -> Option<Tie> {
 
 /// The threads, each with the id of the review that opened it.
 pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
-    let mut threads: Vec<_> = nodes(connection)
+    nodes(connection)
         .iter()
         .filter_map(|t| {
             let comments = nodes(&t["comments"]);
@@ -397,13 +482,7 @@ pub(crate) fn threads(connection: &Value) -> Vec<(Option<u64>, Thread)> {
                 },
             ))
         })
-        .collect();
-    // The ones nobody resolved first.
-    let mut all: Vec<&mut Thread> = threads.iter_mut().map(|(_, t)| t).collect();
-    all.sort_by_key(|t| t.resolved);
-    let comments = all.into_iter().flat_map(|t| &mut t.comments);
-    fit(comments.map(|c| (&mut c.body, &mut c.cut)));
-    threads
+        .collect()
 }
 
 fn entry(node: &Value) -> Option<Entry> {
@@ -508,7 +587,8 @@ fn entry(node: &Value) -> Option<Entry> {
         "AutoMergeEnabledEvent" => EntryKind::AutoMerge,
         "ReviewDismissedEvent" => {
             e.target = some_object(&node["review"]["author"]).map(Person::read);
-            e.body = some(&node["dismissalMessage"]);
+            let (why, cut) = body(&node["dismissalMessage"]);
+            (e.body, e.cut) = ((!why.is_empty()).then_some(why), cut);
             EntryKind::Dismissed
         }
         "CrossReferencedEvent" => {
@@ -522,20 +602,46 @@ fn entry(node: &Value) -> Option<Entry> {
 
 /// The conversation: commits in a row as one entry, each review with the
 /// threads it opened, and nothing for a review that only answered in threads
-/// other reviews opened.
-fn talk(node: &Value, mut threads: Vec<(Option<u64>, Thread)>) -> Vec<Entry> {
-    let mut out: Vec<Entry> = Vec::new();
-    for mut e in nodes(&node["talk"]).iter().filter_map(entry) {
-        if e.kind == EntryKind::Review {
+/// other reviews opened. The newest entries that fit together in `left`
+/// characters, whole; and the cursor of the oldest one when others are before
+/// it.
+fn talk(
+    connection: &Value,
+    mut threads: Vec<(Option<u64>, Thread)>,
+    mut left: usize,
+) -> (Vec<Entry>, Option<String>) {
+    let edges = connection["edges"].as_array().map_or(&[][..], |e| e);
+    let mut begins = edges.len();
+    let mut kept: Vec<Entry> = Vec::new();
+    for (at, edge) in edges.iter().enumerate().rev() {
+        let mut found = entry(&edge["node"]);
+        if let Some(e) = found.as_mut().filter(|e| e.kind == EntryKind::Review) {
             let (own, others) = threads
                 .into_iter()
                 .partition(|(review, _)| review.is_some() && *review == e.id);
             threads = others;
             e.threads = own.into_iter().map(|(_, t)| t).collect();
             if e.state.as_deref() == Some("COMMENTED") && e.body.is_none() && e.threads.is_empty() {
-                continue;
+                found = None;
             }
         }
+        if let Some(mut e) = found {
+            if e.weight() > left {
+                // It comes whole with the part before this one, or, when it is
+                // too much by itself, as much of it as there is room for.
+                if !kept.is_empty() {
+                    break;
+                }
+                let own = e.body.as_deref().map_or(0, chars);
+                fit(&mut e.threads, left.saturating_sub(own));
+            }
+            left = left.saturating_sub(e.weight());
+            kept.push(e);
+        }
+        begins = at;
+    }
+    let mut out: Vec<Entry> = Vec::new();
+    for mut e in kept.into_iter().rev() {
         match out.last_mut() {
             Some(last)
                 if e.kind == EntryKind::Commits
@@ -548,13 +654,9 @@ fn talk(node: &Value, mut threads: Vec<(Option<u64>, Thread)>) -> Vec<Entry> {
             _ => out.push(e),
         }
     }
-    // The newest first: the page starts there.
-    let said = out
-        .iter_mut()
-        .rev()
-        .filter_map(|e| Some((e.body.as_mut()?, &mut e.cut)));
-    fit(said);
-    out
+    let more = begins > 0 || connection["pageInfo"]["hasPreviousPage"] == true;
+    let oldest = edges.get(begins).and_then(|e| some(&e["cursor"]));
+    (out, oldest.filter(|_| more))
 }
 
 pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
@@ -627,8 +729,8 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
         Kind::Pr => facts::pull_waits(node, &card, &viewer.login, false),
         Kind::Issue => facts::issue_waits(node, &card, &viewer.login),
     };
-    let page = &node["talk"]["pageInfo"];
     let (said, cut) = body(&node["body"]);
+    let (talk, earlier) = talk(&node["talk"], threads, ANSWER_CHARS - chars(&said));
     let rate = Rate::read(data);
     Some(ItemResponse {
         viewer,
@@ -641,8 +743,8 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
         pull,
         milestone: milestone(&node["due"]),
         ties: nodes(&node["ties"]).iter().filter_map(tie).collect(),
-        talk: talk(node, threads),
-        earlier: some(&page["startCursor"]).filter(|_| page["hasPreviousPage"] == true),
+        talk,
+        earlier,
         can,
         problems: Vec::new(),
         card,
@@ -656,10 +758,13 @@ pub(crate) async fn item(cfg: &Config, r: &ItemRequest) -> Result<ItemResponse, 
     let host = repo.host.as_deref();
     let of = json!([repo.full(), r.number, r.before]);
     let got = answered(&KEPT, cfg, host, &of, r.fresh == Some(true), || async {
-        let vars = json!({
-            "owner": repo.owner, "name": repo.name, "number": r.number, "before": r.before,
-        });
-        let answer = graphql(cfg, host, &query(), vars).await?;
+        let answer = asked(|ask| {
+            let vars = json!({
+                "owner": repo.owner, "name": repo.name, "number": r.number, "before": r.before,
+            });
+            async move { graphql(cfg, host, &query(ask), vars).await }
+        })
+        .await?;
         let mut found = assess(&answer.data)
             .ok_or_else(|| failure("not_found", format!("{} has no #{}", repo.full(), r.number)))?;
         found.problems = answer.problems;
@@ -688,6 +793,18 @@ mod tests {
             "committedDate": "2026-12-18T16:00:00Z", "author": { "name": "acme-agent", "user": null } } })
     }
 
+    /// A connection as GitHub pages it: the cursor of each is its number.
+    fn paged(nodes: Value, before: usize) -> Value {
+        let edges: Vec<Value> = nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(n, node)| json!({ "cursor": format!("c{}", before + n), "node": node }))
+            .collect();
+        json!({ "pageInfo": { "hasPreviousPage": before > 0 }, "edges": edges })
+    }
+
     fn data() -> Value {
         let node = pull_node(json!({
             "body": "Now it waits.", "closedAt": null, "mergedAt": null, "mergedBy": null, "mergeCommit": null,
@@ -701,7 +818,7 @@ mod tests {
                 { "isResolved": false, "isOutdated": false, "path": "a.ts", "line": 31, "startLine": null, "originalLine": 31, "diffSide": "RIGHT",
                   "comments": { "totalCount": 32, "nodes": [comment(1, "leo", "Why 4?", 700), comment(2, "ana", "For all.", 701)] } }
             ] },
-            "talk": { "pageInfo": { "hasPreviousPage": true, "startCursor": "abc" }, "nodes": [
+            "talk": paged(json!([
                 pushed("41d0e7c"), pushed("a7733e1"),
                 { "__typename": "PullRequestReview", "fullDatabaseId": "700", "author": user("leo"), "body": "", "submittedAt": "2026-12-18T17:05:00Z", "createdAt": "x", "state": "CHANGES_REQUESTED", "isMinimized": false },
                 { "__typename": "PullRequestReview", "fullDatabaseId": "701", "author": user("ana"), "body": "", "submittedAt": "2026-12-18T17:06:00Z", "createdAt": "x", "state": "COMMENTED", "isMinimized": false },
@@ -710,7 +827,7 @@ mod tests {
                 { "__typename": "ReviewRequestedEvent", "createdAt": "2026-12-18T17:08:00Z", "actor": user("leo"), "requestedReviewer": null },
                 { "__typename": "SomethingNew" },
                 pushed("9f2c1ab")
-            ] }
+            ]), 7)
         }));
         json!({
             "viewer": { "__typename": "User", "login": "ana", "name": "Ana" },
@@ -735,9 +852,19 @@ mod tests {
         assert_eq!((pull.checks.len(), pull.open_threads), (1, 1));
         assert_eq!((r.ties[0].number, r.ties[0].state.as_str()), (478, "OPEN"));
         assert_eq!(r.milestone.unwrap().closed, 11);
-        assert_eq!(r.earlier.as_deref(), Some("abc"));
+        assert_eq!(r.earlier.as_deref(), Some("c7"));
         assert!(r.can.review && r.can.merge && r.can.write && !r.can.reopen);
         assert!(!r.cut);
+    }
+
+    fn said(id: u64, body: &str) -> Value {
+        json!({ "__typename": "IssueComment", "fullDatabaseId": id.to_string(), "url": "u", "author": user("leo"),
+            "body": body, "createdAt": "2026-12-18T17:07:00Z", "isMinimized": false })
+    }
+
+    /// Every text of an answer, in characters.
+    fn texts(r: &ItemResponse) -> usize {
+        chars(&r.body) + r.talk.iter().map(Entry::weight).sum::<usize>()
     }
 
     /// GitHub takes 65,536 characters a text, from anybody.
@@ -748,24 +875,95 @@ mod tests {
         let node = &mut data["repository"]["issueOrPullRequest"];
         node["body"] = json!(long);
         node["threads"]["nodes"][0]["comments"]["nodes"][1]["body"] = json!(long);
-        let said: Vec<Value> = (0..80)
-            .map(|n| json!({ "__typename": "IssueComment", "fullDatabaseId": n.to_string(), "url": "u", "author": user("leo"),
-                "body": if n == 79 { "Short." } else { &long }, "createdAt": "2026-12-18T17:07:00Z", "isMinimized": false }))
-            .collect();
-        node["talk"]["nodes"] = json!(said);
+        node["talk"] = paged(json!([said(1, &long), said(2, "Short.")]), 0);
         let r = assess(&data).unwrap();
         assert!(r.cut && r.body.chars().count() == 20_000);
         let chars = |e: &Entry| (e.body.as_ref().unwrap().chars().count(), e.cut);
-        assert_eq!(chars(&r.talk[79]), (6, false));
-        // The newest are the longest, and the whole has an end.
-        assert_eq!(chars(&r.talk[78]), (20_000, true));
-        assert_eq!(chars(&r.talk[0]), (1_000, true));
-        let all: usize = r.talk.iter().map(|e| chars(e).0).sum();
-        assert!(all <= 320_000, "{all}");
+        assert_eq!(
+            [chars(&r.talk[0]), chars(&r.talk[1])],
+            [(20_000, true), (6, false)]
+        );
+        assert_eq!(r.earlier, None);
         let threads = threads(&data["repository"]["issueOrPullRequest"]["threads"]);
         let comments = &threads[0].1.comments;
         assert_eq!((comments[0].cut, comments[1].cut), (false, true));
         assert_eq!(comments[1].body.chars().count(), 20_000);
+    }
+
+    /// Eighty of them, page by page: each comes once, and as whole as one
+    /// alone does.
+    #[test]
+    fn what_does_not_fit_waits_for_the_part_before() {
+        let long = "é".repeat(65_536);
+        let mut data = data();
+        let node = &mut data["repository"]["issueOrPullRequest"];
+        node["body"] = json!(long);
+        let mut ids = Vec::new();
+        let (mut end, mut pages) = (80, 0);
+        while end > 0 {
+            let all: Vec<Value> = (0..end).map(|n| said(n as u64 + 1, &long)).collect();
+            data["repository"]["issueOrPullRequest"]["talk"] = paged(json!(all), 0);
+            let r = assess(&data).unwrap();
+            assert!(texts(&r) <= 240_000, "{}", texts(&r));
+            for e in r.talk.iter().rev() {
+                assert_eq!(e.weight(), 20_000);
+                ids.push(e.id.unwrap());
+            }
+            end = r.earlier.map_or(0, |c| c[1..].parse().unwrap());
+            pages += 1;
+        }
+        assert_eq!(ids, (1..=80).rev().collect::<Vec<u64>>());
+        assert_eq!(pages, 8);
+    }
+
+    /// A review of a hundred threads, thirty comments each: more by itself
+    /// than one answer takes.
+    #[test]
+    fn one_review_is_never_more_than_an_answer() {
+        let long = "é".repeat(65_536);
+        let mut data = data();
+        let thread = |n: u64| {
+            let mut comments: Vec<Value> = (0..30)
+                .map(|c| comment(n * 100 + c, "leo", &long, 700))
+                .collect();
+            comments[0]["diffHunk"] =
+                json!(format!("@@ -1 +1 @@\n{}", format!("+{long}\n").repeat(5)));
+            json!({ "isResolved": n > 1, "isOutdated": false, "path": "a.ts", "line": n, "startLine": null, "originalLine": n, "diffSide": "RIGHT",
+                "comments": { "totalCount": 31, "nodes": comments } })
+        };
+        let node = &mut data["repository"]["issueOrPullRequest"];
+        node["body"] = json!(long);
+        node["threads"]["nodes"] = json!((1..=100).map(thread).collect::<Vec<_>>());
+        let review = json!({ "__typename": "PullRequestReview", "fullDatabaseId": "700", "author": user("leo"), "body": long, "submittedAt": "2026-12-18T17:05:00Z",
+            "createdAt": "x", "state": "CHANGES_REQUESTED", "isMinimized": false });
+        node["talk"] = paged(json!([said(1, "First."), review, pushed("41d0e7c")]), 0);
+        let r = assess(&data).unwrap();
+        assert!(texts(&r) <= 240_000, "{}", texts(&r));
+        assert_eq!(r.earlier.as_deref(), Some("c2"));
+        // Asked again, it is the newest one, and nothing of it is lost
+        // without a word.
+        let node = &mut data["repository"]["issueOrPullRequest"];
+        node["talk"]["edges"].as_array_mut().unwrap().pop();
+        let r = assess(&data).unwrap();
+        assert!(texts(&r) <= 240_000, "{}", texts(&r));
+        let threads = &r.talk.last().unwrap().threads;
+        assert_eq!(threads.len(), 100);
+        for t in threads {
+            assert_eq!(t.comments.len() as u64 + t.more, 31);
+            assert!(t.comments[0].body.chars().count() >= 1_000);
+        }
+        // The one nobody resolved has the most of it.
+        assert!(threads[0].weight() > threads[1].weight());
+        // A word still fits before it.
+        assert_eq!((r.talk.len(), r.earlier), (2, None));
+        // The list of the files has the same threads, and the same end.
+        let mut all: Vec<Thread> =
+            super::threads(&data["repository"]["issueOrPullRequest"]["threads"])
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect();
+        fit(&mut all, ANSWER_CHARS);
+        assert!(all.iter().map(Thread::weight).sum::<usize>() <= 240_000);
     }
 
     #[test]

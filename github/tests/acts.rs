@@ -142,6 +142,157 @@ async fn what_is_approved_is_the_commit_that_was_read() {
     assert_eq!(day.item(482).await["card"]["state"], "OPEN");
 }
 
+/// gh merges whatever is there when it is given an empty commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_commit_that_is_not_whole_is_refused() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    let before = day.runs().len();
+    for sha in ["", "9f2c1ab", "HEAD"] {
+        for (function, more) in [
+            (
+                "github::pr::merge",
+                json!({ "method": "squash", "head_sha": sha }),
+            ),
+            (
+                "github::pr::review",
+                json!({ "event": "approve", "commit_sha": sha }),
+            ),
+            (
+                "github::pr::review",
+                json!({ "event": "comment", "body": "x", "commit_sha": sha }),
+            ),
+        ] {
+            let mut data = json!({ "repo": "acme/shop", "number": 482 });
+            data.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let (code, words) = day.refused(function, data).await;
+            assert_eq!(code, "invalid_commit", "{function} {sha}: {words}");
+        }
+    }
+    assert_eq!(day.runs().len(), before, "gh was asked: {:?}", day.runs());
+}
+
+/// Its author sends it to another branch while somebody reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merge_goes_into_the_branch_that_was_read() {
+    let day = Day::new(json!({})).await;
+    let item = day.item(482).await;
+    assert_eq!(item["pull"]["base"], "main");
+    day.change(|s| the(s, 482)["base"] = json!("production"));
+    let merge = |base: &str| json!({ "repo": "acme/shop", "number": 482, "method": "squash", "auto": true, "head_sha": HEAD, "base": base });
+    let (code, words) = day.refused("github::pr::merge", merge("main")).await;
+    assert_eq!(code, "base_moved");
+    assert!(
+        words.contains("acme/shop#482") && words.contains("production"),
+        "{words}"
+    );
+    assert!(
+        !day.runs().iter().any(|r| r[1] == "merge"),
+        "{:?}",
+        day.runs()
+    );
+    day.call("github::pr::merge", merge("production")).await;
+    assert_eq!(day.item(482).await["pull"]["auto_method"], "squash");
+}
+
+/// Everything as long as GitHub takes it: more than one answer of gh may have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_longest_conversation_is_still_read() {
+    let day = Day::new(json!({})).await;
+    day.item(478).await;
+    let long = "w".repeat(65_536);
+    day.change(|s| {
+        let item = the(s, 482);
+        let said = |n: usize| {
+            json!({ "__typename": "IssueComment", "fullDatabaseId": (9_000 + n).to_string(), "author": "leo", "body": long,
+                "createdAt": "2026-12-18T17:07:00Z", "isMinimized": false, "minimizedReason": null })
+        };
+        item["talk"] = json!((0..80).map(said).collect::<Vec<_>>());
+        let thread = item["threads"][0].clone();
+        let of = |n: usize| {
+            let mut t = thread.clone();
+            let one = t["comments"][0].clone();
+            t["comments"] = json!((0..30).map(|c| {
+                let mut one = one.clone();
+                one["fullDatabaseId"] = json!((20_000 + n * 100 + c).to_string());
+                one["body"] = json!(long);
+                one
+            }).collect::<Vec<_>>());
+            t
+        };
+        item["threads"] = json!((0..10).map(of).collect::<Vec<_>>());
+    });
+    let ask = |more: Value| {
+        let mut data = json!({ "repo": "acme/shop", "number": 482, "fresh": true });
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        data
+    };
+    let mut before = json!({});
+    let mut found = Vec::new();
+    loop {
+        let item = day.call("github::item", ask(before)).await;
+        assert_eq!(item["card"]["number"], 482);
+        for e in item["talk"].as_array().unwrap().iter().rev() {
+            found.extend(e["id"].as_u64().filter(|_| e["kind"] == "comment"));
+        }
+        if item["earlier"].is_null() {
+            break;
+        }
+        before = json!({ "before": item["earlier"] });
+    }
+    assert_eq!(found, (9_000..9_080).rev().collect::<Vec<u64>>());
+    // The threads on the code: the start of each, and how many are left out.
+    let files = day
+        .call("github::pr::files", ask(json!({ "patches": true })))
+        .await;
+    let threads = files["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 10);
+    let mut texts = 0;
+    for t in threads {
+        let comments = t["comments"].as_array().unwrap();
+        assert!(comments[0]["body"].as_str().unwrap().len() >= 1_000);
+        assert_eq!(comments.len() as u64 + t["more"].as_u64().unwrap(), 30);
+        texts += comments
+            .iter()
+            .map(|c| c["body"].as_str().unwrap().len())
+            .sum::<usize>();
+    }
+    assert!(texts <= 240_000, "{texts}");
+}
+
+/// GitHub's body is on stdout, and gh's own line has no reason in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_comes_with_githubs_reason() {
+    let day = Day::new(json!({})).await;
+    day.item(482).await;
+    day.change(|s| the(s, 482)["author"] = json!("ana"));
+    for (event, reason) in [
+        (
+            json!({ "event": "approve" }),
+            "Can not approve your own pull request",
+        ),
+        (
+            json!({ "event": "comment", "comments": [{ "path": "no/such.ts", "line": 1, "body": "x" }] }),
+            "Pull request review thread path is invalid",
+        ),
+    ] {
+        let mut data = json!({ "repo": "acme/shop", "number": 482, "commit_sha": HEAD });
+        data.as_object_mut()
+            .unwrap()
+            .extend(event.as_object().unwrap().clone());
+        let (_, words) = day.refused("github::pr::review", data).await;
+        assert!(words.contains(reason), "{words}");
+    }
+    let dismiss =
+        json!({ "repo": "acme/shop", "number": 482, "review_id": 1, "message": "No longer" });
+    let (_, words) = day.refused("github::pr::dismiss-review", dismiss).await;
+    assert!(words.contains("Not Found"), "{words}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repository_that_is_not_there_is_said_in_its_place() {
     let day = Day::new(json!({})).await;

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::facts::{nodes, some, text};
 use super::gh::{Problem, Repo, args, classify, failure, graphql, rest, run};
-use super::item::{THREADS, Thread, threads};
+use super::item::{ANSWER_CHARS, Ask, Thread, asked, fit, threads, threads_of};
 use super::kept::Kept;
 use super::who::answered;
 use crate::config::Config;
@@ -84,7 +84,8 @@ pub struct FileRow {
     pub no_patch: Option<String>,
 }
 
-pub(crate) fn query() -> String {
+pub(crate) fn query(ask: Ask) -> String {
+    let threads = threads_of(ask.comments);
     format!(
         "query($owner: String!, $name: String!, $number: Int!) {{
   repository(owner: $owner, name: $name) {{ pullRequest(number: $number) {{
@@ -93,7 +94,7 @@ pub(crate) fn query() -> String {
     reviewThreads(first: 100) {{ ...Threads }}
   }} }}
 }}
-fragment Who on Actor {{ __typename login ... on User {{ name }} }}{THREADS}"
+fragment Who on Actor {{ __typename login ... on User {{ name }} }}{threads}"
     )
 }
 
@@ -113,10 +114,11 @@ pub(crate) struct Whole {
 }
 
 pub(crate) fn assess(pull: &Value, viewed: &[Value], rows: &[Value]) -> Whole {
-    let threads: Vec<Thread> = threads(&pull["reviewThreads"])
+    let mut threads: Vec<Thread> = threads(&pull["reviewThreads"])
         .into_iter()
         .map(|(_, t)| t)
         .collect();
+    fit(&mut threads, ANSWER_CHARS);
     let files = rows
         .iter()
         .filter_map(|f| {
@@ -198,7 +200,11 @@ pub(crate) static KEPT: LazyLock<Kept<Whole>> = LazyLock::new(Kept::new);
 async fn read(cfg: &Config, repo: &Repo, number: u64) -> Result<Whole, Error> {
     let host = repo.host.as_deref();
     let vars = json!({ "owner": repo.owner, "name": repo.name, "number": number });
-    let found = graphql(cfg, host, &query(), vars.clone()).await?;
+    let found = asked(|ask| {
+        let vars = vars.clone();
+        async move { graphql(cfg, host, &query(ask), vars).await }
+    })
+    .await?;
     let pull = found.data["repository"]["pullRequest"].clone();
     if !pull.is_object() {
         return Err(failure(

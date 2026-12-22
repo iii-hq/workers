@@ -172,6 +172,9 @@ pub(crate) async fn rest(cfg: &Config, host: Option<&str>, path: &str) -> Result
         .map_err(|e| failure("github_error", format!("GitHub sent no JSON: {e}")))
 }
 
+/// The error of an answer that is over `READ_BYTES`.
+pub(crate) const TOO_BIG: &str = "too_big";
+
 /// A gh run for a read: a wider capture, and a timeout that is an error.
 pub(crate) async fn run(
     cfg: &Config,
@@ -187,7 +190,7 @@ pub(crate) async fn run(
         return Err(GhError::timeout(out.duration_ms).into());
     }
     if out.stdout_truncated {
-        return Err(failure("too_big", "GitHub's answer is over 24 MB"));
+        return Err(failure(TOO_BIG, "GitHub's answer is over 24 MB"));
     }
     Ok(out)
 }
@@ -200,22 +203,47 @@ pub(crate) fn push_host(args: &mut Vec<String>, host: Option<&str>) {
     crate::functions::push_opt(args, "--hostname", host);
 }
 
+/// Why GitHub refused a `gh api` call. gh prints GitHub's body on stdout, and
+/// on stderr only its `message`: "Unprocessable Entity" for an approval of
+/// one's own pull request. The reason is in `errors`: texts, or objects.
+pub(crate) fn reason(out: &GhOutcome) -> Option<String> {
+    let body: Value = serde_json::from_str(out.stdout.trim()).ok()?;
+    let one = |e: &Value| -> Option<String> {
+        if let Some(said) = e.as_str().or_else(|| e["message"].as_str()) {
+            return Some(said.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        let about = [&e["resource"], &e["field"]];
+        let about: Vec<&str> = about.iter().filter_map(|v| v.as_str()).collect();
+        let what = e["code"].as_str()?.replace('_', " ");
+        Some(format!("{}: {what}", about.join(" ")))
+    };
+    let said: Vec<String> = match &body["errors"] {
+        Value::Array(all) => all.iter().filter_map(one).collect(),
+        other => one(other).into_iter().collect(),
+    };
+    (!said.is_empty()).then(|| said.join(". ").chars().take(600).collect())
+}
+
 /// What a failed gh run was: `not_signed_in`, `bad_token`, `missing_scope`
 /// (the message names it), `saml`, `rate_limited`, `forbidden`, `not_found`,
-/// `offline` or `github_error`, with gh's words.
+/// `offline` or `github_error`, with GitHub's reason, or gh's words.
 pub(crate) fn classify(out: &GhOutcome) -> Error {
     let said = [out.stderr.trim(), out.stdout.trim()]
         .into_iter()
         .find(|s| !s.is_empty())
         .unwrap_or("gh failed without saying why");
-    let message: String = said.chars().take(600).collect();
+    let words: String = said.chars().take(600).collect();
+    let reason = reason(out);
     // gh keeps exit code 4 for "sign in first".
     let code = if out.exit_code == Some(4) {
         "not_signed_in"
     } else {
-        text_code(&message)
+        match (text_code(&words), &reason) {
+            ("github_error", Some(reason)) => text_code(reason),
+            (code, _) => code,
+        }
     };
-    failure(code, message)
+    failure(code, reason.unwrap_or(words))
 }
 
 fn text_code(message: &str) -> &'static str {
@@ -363,6 +391,51 @@ mod tests {
             (1, "something else", "github_error"),
         ] {
             assert_eq!(code(classify(&failed(exit, stderr))), wants, "{stderr}");
+        }
+    }
+
+    /// What gh 2.107 prints for a refused `gh api`: GitHub's body on stdout,
+    /// and one line on stderr, which has no reason in it.
+    #[test]
+    fn a_refusal_says_githubs_reason() {
+        for (stderr, stdout, wants, words) in [
+            (
+                "gh: Unprocessable Entity (HTTP 422)",
+                r#"{"message":"Unprocessable Entity","errors":["Review Can not approve your own pull request"],"documentation_url":"https://docs.github.com/rest","status":"422"}"#,
+                "github_error",
+                "Review Can not approve your own pull request",
+            ),
+            (
+                "gh: Validation Failed (HTTP 422)",
+                r#"{"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","code":"custom","field":"line","message":"line must be part of the diff"},{"resource":"Label","field":"name","code":"already_exists"}]}"#,
+                "github_error",
+                "line must be part of the diff. Label name: already exists",
+            ),
+            (
+                "gh: Something is off (Unprocessable Entity)",
+                r#"{"message":"Unprocessable Entity","errors":"Something is off"}"#,
+                "github_error",
+                "Something is off",
+            ),
+            (
+                "gh: Not Found (HTTP 404)\ngh: This API operation needs the \"repo\" scope.",
+                r#"{"message":"Not Found","status":"404"}"#,
+                "missing_scope",
+                "gh: Not Found (HTTP 404)\ngh: This API operation needs the \"repo\" scope.",
+            ),
+            (
+                "gh: broken pipe",
+                "half an answ",
+                "github_error",
+                "gh: broken pipe",
+            ),
+        ] {
+            let mut out = failed(1, stderr);
+            out.stdout = stdout.into();
+            let Error::Remote { code, message, .. } = classify(&out) else {
+                panic!("{stderr}");
+            };
+            assert_eq!((code.as_str(), message.as_str()), (wants, words));
         }
     }
 

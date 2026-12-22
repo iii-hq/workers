@@ -4,6 +4,7 @@
 //! escape hatches. The binary is a thin wiring shim; all logic lives here so
 //! `tests/` can exercise the contract.
 
+pub(crate) mod argv;
 pub mod config;
 pub mod configuration;
 pub mod events;

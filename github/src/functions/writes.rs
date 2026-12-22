@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::pr::{ReviewEvent, ReviewRequest};
+use super::pr::{MergeRequest, ReviewEvent, ReviewRequest};
 use super::{argv, attention, push_bool, push_opt};
 use crate::config::Config;
 use crate::reads::gh::{Repo, classify, failure, graphql, push_host, run};
@@ -55,24 +55,65 @@ pub enum Side {
 /// newest.
 pub(crate) const HEAD_MOVED: &str = "head_moved";
 
+/// The error of a merge that was meant for another branch.
+pub(crate) const BASE_MOVED: &str = "base_moved";
+
+/// The commit a write is meant for, by its whole id. gh takes an empty one
+/// for none and merges whatever is there.
+pub(crate) fn whole_commit(field: &str, sha: Option<&str>) -> Result<Option<String>, Error> {
+    let Some(sha) = sha else {
+        return Ok(None);
+    };
+    if ![40, 64].contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(failure(
+            "invalid_commit",
+            format!(
+                "`{field}` takes the whole id of a commit, 40 or 64 hexadecimal characters. Nothing was sent."
+            ),
+        ));
+    }
+    Ok(Some(sha.to_ascii_lowercase()))
+}
+
+/// One field of a pull request, through REST, which costs no points.
+async fn of_pull(cfg: &Config, repo: &Repo, number: u64, field: &str) -> Result<String, Error> {
+    let mut args = argv(["api", &repo.path(&format!("pulls/{number}")), "--jq", field]);
+    push_host(&mut args, repo.host.as_deref());
+    printed(cfg, &args, None).await
+}
+
+/// Stops a merge into another branch than the one that was read. GitHub ties a
+/// merge to a commit and has nothing like it for the branch, so the worker
+/// looks right before: what changes in between, a moment, still goes in.
+pub(crate) async fn same_base(cfg: &Config, r: &MergeRequest) -> Result<(), Error> {
+    let Some(read) = r.base.as_deref() else {
+        return Ok(());
+    };
+    let repo = Repo::parse(&r.repo)?;
+    let now = of_pull(cfg, &repo, r.number, ".base.ref").await?;
+    if now != read {
+        return Err(failure(
+            BASE_MOVED,
+            format!(
+                "{}#{} goes into {now} now, not into {read}. Nothing was merged.",
+                repo.full(),
+                r.number,
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// A review of the commit that was read. GitHub takes an approval of an older
 /// one and counts it as one of the pull request: here it stops instead.
 pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Error> {
     let repo = Repo::parse(&r.repo)?;
-    let mut commit = r.commit_sha.clone();
-    if let Some(read) = commit.as_mut()
+    let commit = whole_commit("commit_sha", r.commit_sha.as_deref())?;
+    if let Some(read) = commit.as_deref()
         && !matches!(r.event, ReviewEvent::Comment)
     {
-        let mut args = argv([
-            "api",
-            &repo.path(&format!("pulls/{}", r.number)),
-            "--jq",
-            ".head.sha",
-        ]);
-        push_host(&mut args, repo.host.as_deref());
-        let newest = printed(cfg, &args, None).await?;
-        // A short one names it as well.
-        if read.len() < 7 || !newest.starts_with(&read.to_ascii_lowercase()) {
+        let newest = of_pull(cfg, &repo, r.number, ".head.sha").await?;
+        if newest != read {
             return Err(failure(
                 HEAD_MOVED,
                 format!(
@@ -83,7 +124,6 @@ pub(crate) async fn review(cfg: &Config, r: &ReviewRequest) -> Result<String, Er
                 ),
             ));
         }
-        *read = newest;
     }
     let (args, stdin) = review_with_comments(
         &repo,
@@ -274,6 +314,25 @@ pub(crate) async fn printed(
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn a_commit_is_named_whole() {
+        assert_eq!(whole_commit("head_sha", None).unwrap(), None);
+        for whole in ["9F2c1ab000".repeat(4), "0a".repeat(32)] {
+            let read = whole_commit("head_sha", Some(&whole)).unwrap();
+            assert_eq!(read, Some(whole.to_lowercase()));
+        }
+        let long = "a".repeat(41);
+        let other = "g".repeat(40);
+        for part in ["", " ", "9f2c1ab", "HEAD", &long, &other] {
+            let Err(Error::Remote { code, message, .. }) = whole_commit("head_sha", Some(part))
+            else {
+                panic!("{part} was taken");
+            };
+            assert_eq!(code, "invalid_commit");
+            assert!(message.contains("head_sha"), "{message}");
+        }
+    }
 
     #[test]
     fn a_review_with_comments_is_one_rest_call() {

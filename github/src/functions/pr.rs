@@ -24,7 +24,7 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved and nothing is merged.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha is the commit that was read: with a newer one the call fails with head_moved, and with another branch than base with base_moved, and nothing is merged.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
@@ -239,9 +239,12 @@ pub struct MergeRequest {
     pub delete_branch: Option<bool>,
     /// Enable auto-merge: merge automatically once requirements pass.
     pub auto: Option<bool>,
-    /// The newest commit the caller saw, whole: with a newer one the call fails
-    /// with the code `head_moved` and nothing is merged.
+    /// The newest commit the caller saw, by its whole id: with a newer one the
+    /// call fails with the code `head_moved` and nothing is merged.
     pub head_sha: Option<String>,
+    /// The branch the caller saw it go into: when it goes into another one by
+    /// now, the call fails with the code `base_moved` and nothing is merged.
+    pub base: Option<String>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {
@@ -293,7 +296,7 @@ pub struct ReviewRequest {
     pub body: Option<String>,
     /// Comments on lines of the diff, sent with the review as one.
     pub comments: Option<Vec<LineComment>>,
-    /// The commit that was read (default: the newest one). `approve` and
+    /// The commit that was read, by its whole id (default: the newest one). `approve` and
     /// `request-changes` fail with the code `head_moved` when a newer one
     /// arrived, and nothing is sent. A `comment` stays on this one.
     pub commit_sha: Option<String>,

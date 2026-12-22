@@ -86,7 +86,7 @@
         ]
       },
       "commit_sha": {
-        "description": "The commit that was read (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one.",
+        "description": "The commit that was read, by its whole id (default: the newest one). `approve` and `request-changes` fail with the code `head_moved` when a newer one arrived, and nothing is sent. A `comment` stays on this one.",
         "type": [
           "string",
           "null"
