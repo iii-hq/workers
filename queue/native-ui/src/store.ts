@@ -388,6 +388,9 @@ async function readNew(queue: string, d: Dead): Promise<void> {
   keep(queue, letters, read.more, d.whole, q, take)
 }
 
+/** Oldest first: by when each was sent, or, where nothing says that, by when it gave up. */
+const inTime = (a: Letter, b: Letter): number => (a.sentAt ?? a.failedAt ?? 0) - (b.sentAt ?? b.failedAt ?? 0)
+
 /** What was read is what there is, less what was taken out since `take`: the reading may be from before. */
 function keep(
   queue: string,
@@ -398,7 +401,7 @@ function keep(
   take: number,
 ): void {
   const since = taken.get(queue)
-  const all = read.filter((l) => (since?.get(l.id) ?? 0) <= take).sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))
+  const all = read.filter((l) => (since?.get(l.id) ?? 0) <= take).sort(inTime)
   const before = untrack(deads).get(queue)?.letters
   // The same ones: what was computed from them holds.
   const letters = before?.length === all.length && before.every((l, i) => l === all[i]) ? before : all

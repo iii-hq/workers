@@ -226,6 +226,10 @@ pub struct OverviewQueue {
     pub running: Option<u64>,
     /// What gave up; `null` when the transport doesn't say.
     pub dlq_depth: Option<u64>,
+    /// When `dlq_depth` was counted, epoch ms, where it can't be counted now:
+    /// on RabbitMQ, while something goes through the dead letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlq_counted_at: Option<u64>,
     /// Totals since the store began; `null` when the transport doesn't count,
     /// and for a topic nobody listens to.
     pub delivered: Option<u64>,
@@ -321,7 +325,11 @@ pub async fn overview(
             left_behind: left,
             depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
             running: running(adapter.as_ref(), &topic.name).await,
-            dlq_depth: stats.as_ref().map(|stats| stats.dlq_depth + gone.dlq_depth),
+            dlq_depth: stats
+                .as_ref()
+                .and_then(TopicStats::known_dlq_depth)
+                .map(|here| here + gone.dlq_depth),
+            dlq_counted_at: stats.as_ref().and_then(TopicStats::dlq_counted_at),
             delivered: total(|stats| stats.delivered),
             failed: total(|stats| stats.failed),
             config: config.and_then(|config| serde_json::to_value(config).ok()),
@@ -339,6 +347,7 @@ pub async fn overview(
             depth: Some(counts.depth),
             running: Some(0),
             dlq_depth: Some(counts.dlq_depth),
+            dlq_counted_at: None,
             delivered: None,
             failed: None,
             config: None,

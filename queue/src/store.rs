@@ -91,6 +91,36 @@ pub struct TopicStats {
     pub dlq_depth: u64,
     pub delivered: u64,
     pub failed: u64,
+    /// When `dlq_depth` was counted.
+    #[serde(default)]
+    pub dlq_counted: Counted,
+}
+
+impl TopicStats {
+    /// How many dead letters there are, or were at the last count; `None` when
+    /// they can't be counted now and never were.
+    pub fn known_dlq_depth(&self) -> Option<u64> {
+        (self.dlq_counted != Counted::Never).then_some(self.dlq_depth)
+    }
+
+    /// When they were counted, epoch ms; `None` when it was just now.
+    pub fn dlq_counted_at(&self) -> Option<u64> {
+        match self.dlq_counted {
+            Counted::At(at) => Some(at),
+            Counted::Now | Counted::Never => None,
+        }
+    }
+}
+
+/// When something was counted, where that can't always be done at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Counted {
+    #[default]
+    Now,
+    /// Epoch ms: it can't be counted now, and this is the last count.
+    At(u64),
+    /// It can't be counted now, and never was.
+    Never,
 }
 
 /// Makes a dead letter's new payload of the one it has. An error refuses, and

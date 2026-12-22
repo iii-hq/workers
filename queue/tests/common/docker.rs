@@ -152,6 +152,33 @@ impl RabbitMqContainer {
         );
     }
 
+    fn ctl(&self, args: &[&str]) {
+        let output = Command::new("docker")
+            .args(["exec", &self.container_id, "rabbitmqctl"])
+            .args(args)
+            .output()
+            .expect("run rabbitmqctl in the broker container");
+        assert!(
+            output.status.success(),
+            "rabbitmqctl {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The memory alarm: while it is on the broker takes no message from
+    /// whoever publishes, and confirms none.
+    pub fn alarm(&self, on: bool) {
+        self.ctl(&["set_vm_memory_high_watermark", if on { "0" } else { "0.6" }]);
+    }
+
+    /// A vhost of its own where queues are quorum queues unless they say
+    /// otherwise.
+    pub fn quorum_url(&self) -> String {
+        self.ctl(&["add_vhost", "quorum", "--default-queue-type", "quorum"]);
+        self.ctl(&["set_permissions", "-p", "quorum", "guest", ".*", ".*", ".*"]);
+        format!("amqp://127.0.0.1:{}/quorum", self.host_port)
+    }
+
     /// Caps the default vhost at `max` client connections; the broker
     /// refuses any connection past it.
     pub fn limit_connections(&self, max: u32) {
@@ -189,13 +216,18 @@ impl Drop for RabbitMqContainer {
 /// the container fails to start/become ready within the deadline.
 #[cfg(feature = "rabbitmq")]
 pub async fn start_rabbitmq() -> Option<RabbitMqContainer> {
+    start_rabbitmq_image("rabbitmq:3-alpine").await
+}
+
+#[cfg(feature = "rabbitmq")]
+pub async fn start_rabbitmq_image(image: &str) -> Option<RabbitMqContainer> {
     if !docker_available() {
         eprintln!("[skip] docker not reachable — skipping rabbitmq adapter e2e test");
         return None;
     }
 
     let run_output = Command::new("docker")
-        .args(["run", "-d", "--rm", "-p", "0:5672", "rabbitmq:3-alpine"])
+        .args(["run", "-d", "--rm", "-p", "0:5672", image])
         .output()
         .ok()?;
 

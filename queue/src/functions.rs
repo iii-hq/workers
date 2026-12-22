@@ -145,6 +145,10 @@ pub struct TopicStatsOutput {
     pub depth: u64,
     pub consumer_count: u64,
     pub dlq_depth: u64,
+    /// When `dlq_depth` was counted, epoch ms, where it can't be counted now:
+    /// on RabbitMQ, while something goes through the dead letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlq_counted_at: Option<u64>,
     pub delivered: u64,
     pub failed: u64,
     /// The rules of a named queue (`queue::define`'s `config`, whole). `null`
@@ -852,10 +856,16 @@ pub async fn topic_stats(
         .topic_stats(&input.topic)
         .await
         .map_err(|e| Error::Handler(e.to_string()))?;
+    let dlq_depth = stats.known_dlq_depth().ok_or_else(|| {
+        Error::Handler(
+            "the dead letters are being gone through and can't be counted now".to_string(),
+        )
+    })?;
     Ok(TopicStatsOutput {
         depth: stats.depth,
         consumer_count: 0,
-        dlq_depth: stats.dlq_depth,
+        dlq_depth,
+        dlq_counted_at: stats.dlq_counted_at(),
         delivered: stats.delivered,
         failed: stats.failed,
         config: config.and_then(|config| serde_json::to_value(config).ok()),
@@ -1154,7 +1164,7 @@ fn dlq_message_from_job(job: Job) -> DlqMessage {
 mod tests {
     use super::*;
     use crate::adapter::TopicInfo as AdapterTopicInfo;
-    use crate::store::TopicStats;
+    use crate::store::{Counted, TopicStats};
     use crate::subscriber_config::SubscriberQueueConfig;
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
@@ -1468,6 +1478,7 @@ mod tests {
             dlq_depth: 1,
             delivered: 2,
             failed: 1,
+            ..TopicStats::default()
         }));
         let demo = || TopicStatsInput {
             topic: "demo".to_string(),
@@ -1479,6 +1490,21 @@ mod tests {
         assert_eq!(stats.failed, 1);
         // A topic's rules are in its subscribers' code.
         assert_eq!(stats.config, None);
+        assert_eq!(stats.dlq_counted_at, None);
+
+        // Counted before, or never: a number says which, or there is none.
+        let counted = |dlq_counted| {
+            Some(Ok(TopicStats {
+                dlq_depth: 7,
+                dlq_counted,
+                ..TopicStats::default()
+            }))
+        };
+        *_mock.topic_stats_result.lock().unwrap() = counted(Counted::At(1_000));
+        let stats = topic_stats(adapter.clone(), None, demo()).await.unwrap();
+        assert_eq!((stats.dlq_depth, stats.dlq_counted_at), (7, Some(1_000)));
+        *_mock.topic_stats_result.lock().unwrap() = counted(Counted::Never);
+        assert!(topic_stats(adapter.clone(), None, demo()).await.is_err());
     }
 
     /// `queue::define` sets every field: what the stats say can be sent back

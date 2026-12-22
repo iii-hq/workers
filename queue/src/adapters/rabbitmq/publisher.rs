@@ -11,6 +11,7 @@ use std::sync::Arc;
 use lapin::{
     Channel,
     options::*,
+    publisher_confirm::Confirmation,
     types::{AMQPValue, FieldTable},
 };
 
@@ -22,6 +23,8 @@ pub type Result<T> = std::result::Result<T, PublisherError>;
 #[derive(Debug)]
 pub enum PublisherError {
     Lapin(lapin::Error),
+    /// The broker answered that it did not take the message.
+    Refused,
     Serialization(serde_json::Error),
 }
 
@@ -29,6 +32,7 @@ impl std::fmt::Display for PublisherError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PublisherError::Lapin(e) => write!(f, "RabbitMQ error: {}", e),
+            PublisherError::Refused => write!(f, "RabbitMQ did not take the message"),
             PublisherError::Serialization(e) => write!(f, "Serialization error: {}", e),
         }
     }
@@ -45,6 +49,13 @@ impl From<lapin::Error> for PublisherError {
 impl From<serde_json::Error> for PublisherError {
     fn from(err: serde_json::Error) -> Self {
         PublisherError::Serialization(err)
+    }
+}
+
+fn taken(confirmation: &Confirmation) -> Result<()> {
+    match confirmation {
+        Confirmation::Nack(_) => Err(PublisherError::Refused),
+        Confirmation::Ack(_) | Confirmation::NotRequested => Ok(()),
     }
 }
 
@@ -110,7 +121,8 @@ impl Publisher {
             .with_content_type("application/json".into())
             .with_delivery_mode(2);
 
-        self.channel
+        let confirmation = self
+            .channel
             .basic_publish(
                 "",
                 &dlq_name,
@@ -121,7 +133,7 @@ impl Publisher {
             .await?
             .await?;
 
-        Ok(())
+        taken(&confirmation)
     }
 
     async fn publish_to_exchange(
@@ -144,7 +156,8 @@ impl Publisher {
             properties = properties.with_priority(p);
         }
 
-        self.channel
+        let confirmation = self
+            .channel
             .basic_publish(
                 exchange,
                 routing_key,
@@ -155,7 +168,7 @@ impl Publisher {
             .await?
             .await?;
 
-        Ok(())
+        taken(&confirmation)
     }
 
     fn build_headers(&self, job: &Job) -> FieldTable {

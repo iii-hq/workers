@@ -155,8 +155,8 @@ tell. New ids are kebab-case.
 | `queue::overview` | `{ "time_zone"? }` | every queue at once: `{ adapter, can, clock, queues }` (below) |
 | `queue::topics` | `{}` | as `engine::queue::list_topics` |
 | `queue::stats` | `{ "topic" \| "queue" }` | as `engine::queue::topic_stats` |
-| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"?, "message_ids"?, "max_bytes"?, "payloads"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries? }]`, oldest first (below) |
-| `queue::waiting` | `{ "topic" \| "queue", "limit"?, "message_ids"?, "payloads"? }` (50, at most 200) | `{ queue, running, waiting, retrying, messages: [{ id, sent_at, tries, next_at, payload? }] }`; the payloads only with `payloads: true`. With `message_ids` (at most 300) `running` and `messages` have only those, wherever they are in the line |
+| `queue::dead` | `{ "topic" \| "queue", "offset"?, "limit"?, "message_ids"?, "max_bytes"?, "payloads"?, "shorten"? }` (50) | `[{ id, payload, error, failed_at, retries, size_bytes, sent_at?, tries?, cut? }]`, oldest first (below) |
+| `queue::waiting` | `{ "topic" \| "queue", "limit"?, "message_ids"?, "payloads"?, "shorten"? }` (50, at most 200) | `{ queue, running, waiting, retrying, messages: [{ id, sent_at, tries, next_at, payload?, cut? }] }`; the payloads only with `payloads: true`. With `message_ids` (at most 300) `running` and `messages` have only those, wherever they are in the line |
 | `queue::redrive` | `{ "topic" \| "queue" }` | `{ queue, redriven }` |
 | `queue::redrive-message` | `{ "topic" \| "queue", "message_id" }` | `{ queue, message_id, redriven }`: 1, or 0 when it was not there |
 | `queue::redrive-messages` | `{ "topic" \| "queue", "message_ids" }` (1 to 300) | `{ queue, redriven, gone }`: the ids that went back, in the order they went, and the ones that were not there |
@@ -170,7 +170,9 @@ tell. New ids are kebab-case.
 
 **`queue::overview`.** For each queue: `name`, `depth` (waiting), `running`,
 `dlq_depth`, `delivered` and `failed` since the store began, `config` (a named
-queue's rules), `internal` (only the engine itself listens to that topic) and
+queue's rules), `internal` (only the engine itself listens to that topic),
+`dlq_counted_at` (when `dlq_depth` was counted, only where that can't be done
+now: see RabbitMQ below; `queue::stats` has it too) and
 `recent`: what arrived, was done and gave up in the last five minutes, one
 count each 10 s, `until` the last. The counts are in memory: 31 a queue, for
 500 queues at most, a queue that is gone dropped with them, and a restart
@@ -193,6 +195,14 @@ is larger, after one message at least, and the next page begins at `offset`
 plus as many as came. `payloads: false` leaves out what each one holds; of a
 named queue's message `function_id` is there instead.
 
+**Large messages.** With `shorten: true` a payload comes as its start: at most
+2,000 values and 64 KiB of it, and 200 items of a list that doesn't fit.
+`cut` then says where, how much is there and how much there is, as in
+`[{ "path": ["rows"], "kept": 200, "of": 10000 }]`: items of a list, fields of
+an object or characters of a text. `size_bytes` stays the whole one's, and
+`max_bytes` counts what is sent. A message of a megabyte is a few tenths of a
+second of work for whoever arranges it, which can be too much for a screen.
+
 **Why each try failed.** The builtin adapter keeps, with a message, `sent_at`
 and one entry a try, `{ at, took_ms, error }`: the last 20, each error cut at
 500 characters. A message stored by an earlier version has none of them, and
@@ -214,15 +224,26 @@ environment keeps both out of the traces for all of its functions.
 | What gave up, putting back, discarding | yes | no | named queues only; a topic's subscribers not (see Known Gaps) |
 | How many wait | yes | no | named queues only |
 | How many run now | yes | no | no |
-| Why each try failed | yes | no | no (only when it was sent) |
+| Why each try failed | yes | no | no (only when it gave up) |
 | `queue::waiting`, `queue::replace` | yes | no | no |
 | Totals since the store began, and the last five minutes | yes | no | no |
 
 RabbitMQ gives a queue's messages from its head only. To read or take one by
 its id the worker takes the ones before it, holds them, and hands them back
-together, in their places. Meanwhile they are in no count but this worker's:
-within one worker such passes take turns, and two workers on one broker can
-each miss what the other holds at that moment.
+together, in their places. (A quorum queue, if that is the broker's default,
+puts what was looked at behind the rest instead: they answer in the order they
+gave up in, but which are the first of many can change.) Within one worker the passes over a queue's dead
+letters take turns, and whoever asks for a count meanwhile gets the last one
+from before, at once, with its time in `dlq_counted_at`. Two workers on one
+broker can each miss what the other holds at that moment: an id in `gone` was
+not in the queue then, which is not to say that it is gone for good.
+
+RabbitMQ confirms a message that goes back within milliseconds, or, while it
+is low on memory or disk, not before it has some again. After 5 s without a
+confirm the pass ends with the error `the broker didn't confirm; it may still
+go back`: the dead letter is then in no list until the broker's word comes, and
+goes back once or returns to the dead letters. While the broker says that it
+takes no messages, nothing more is sent, and the error says that.
 
 ### Namespace connections
 
@@ -485,15 +506,23 @@ it needs a newer one.
 
 With an adapter that cannot tell something, the app leaves it out and says
 so. It reads while it is on screen: there is no event to follow. Of one queue
-it reads the first 300 that gave up, or about 3 MB of them, and says when
-there are more; putting all of them back takes these others too. What they
-hold is read only where it shows, and only the new ones after that.
+it reads the first 300 that gave up, or about 2.5 MB of them, shared by the
+queues on the screen, and says when there are more; putting all of them back
+takes these others too. What they hold is read only where it shows, and only
+the new ones after that. A message too long to arrange (see `shorten`) shows as
+the start of its JSON, with how much there is: it can be put back or thrown
+away, and only its fields that are whole can be changed.
 
 The lists change while someone reads them. A button acts, by id, on the
-messages that were on the screen a second before the tap, and a question or a
-sheet on the ones it opened with. One that gives up after that is left where it
-is, and the app says so. Putting back more than it reads is the exception: it
-asks first, then takes everything there is.
+messages that have been on the screen for a second, and its words count the
+same ones; a question or a sheet is about the ones it opened with. One that
+gives up after that is left where it is, and the app says so. Where a view
+changes by itself, to another queue or to other buttons, it waits for that
+second, but for the page a person has just opened. A filter and a pick stay
+until the person clears them, also when nothing is left in them. Putting back
+more than it reads is the exception: it asks first, then takes everything there
+is. A widget can't ask: there a tap only puts back what it shows, with an Undo,
+and the rest is for the page.
 
 For hot reload, run `pnpm --dir queue/native-ui watch` and start the worker
 with `III_QUEUE_NATIVE_UI_WATCH=1`. Its tests (`pnpm --dir queue/native-ui
