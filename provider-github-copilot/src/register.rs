@@ -242,6 +242,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
         );
     }
 
+    {
+        let (iii_status, http_status) = (iii.clone(), http.clone());
+        iii.register_function(
+            surface::AUTH_STATUS_ID,
+            RegisterFunction::new_async(move |_: crate::profile::AuthStatusRequest| {
+                let (iii, http) = (iii_status.clone(), http_status.clone());
+                async move { Ok::<_, Error>(crate::profile::read_status(&iii, &http).await) }
+            })
+            .description(surface::AUTH_STATUS_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
+
     // Re-declare whenever the router starts: this handler is the target of
     // the worker's observer of router::on-ready (observed below).
     {

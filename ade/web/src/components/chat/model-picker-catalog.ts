@@ -16,8 +16,8 @@ import {
 import type { ModelOption } from '@/types/chat'
 import {
   formatModelLabel,
-  formatProviderLabel,
   providerForModel,
+  providerName,
 } from './model-picker-presentation'
 
 export interface ProviderGroup {
@@ -45,7 +45,7 @@ export function providerDisplayName(
   provider: ProviderListEntry | undefined,
   id: string,
 ): string {
-  return provider?.display_name ?? formatProviderLabel(id) ?? id
+  return providerName(id, provider?.display_name) ?? id
 }
 
 /** Every word of the filter appears in the model's name, id or provider. */
@@ -228,4 +228,44 @@ export function modellessCandidates(
     .filter((provider) => provider.configured === true)
     .map((provider) => provider.id)
     .filter((id) => !grouped.has(id))
+}
+
+/** One row of a search: a model, a provider to set up, or xAI's discovery notice. */
+export type SearchRow =
+  | { kind: 'model'; option: ModelOption }
+  | { kind: 'configure'; providerId: string }
+  | { kind: 'notice'; providerId: string }
+
+/**
+ * Search results as one flat list, no provider headings: every row names
+ * its provider itself. Models a provider can serve come as rows; a match
+ * under a provider that still needs setup becomes one Configure row for it;
+ * xAI's discovery notice keeps its place while its name is typed.
+ */
+export function flattenSearchGroups(
+  groups: readonly ProviderGroup[],
+  providers: readonly ProviderListEntry[],
+): SearchRow[] {
+  const providerById = new Map(providers.map((p) => [p.id, p]))
+  return groups.flatMap((group): SearchRow[] => {
+    const provider = providerById.get(group.label)
+    const state = providerGroupState(group, provider)
+    const notice: SearchRow[] =
+      group.label === 'xai' && provider?.discovery
+        ? [{ kind: 'notice', providerId: group.label }]
+        : []
+    if (state.catalogIsUsable) {
+      return [
+        ...notice,
+        ...group.options.map(
+          (option): SearchRow => ({ kind: 'model', option }),
+        ),
+      ]
+    }
+    // The notice's own actions re-check and open xAI's console; setting the
+    // key up locally is still the Configure row's.
+    return group.options.length > 0
+      ? [...notice, { kind: 'configure', providerId: group.label }]
+      : notice
+  })
 }

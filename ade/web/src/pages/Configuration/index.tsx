@@ -474,7 +474,7 @@ export function Configuration({
                   title="Could not load worker settings"
                   description={
                     (configurationsQuery.error as Error | null)?.message ??
-                    'The configuration service did not return the registered workers.'
+                    'The configuration worker did not return the registered workers.'
                   }
                 />
               ) : selectedEntry ? (

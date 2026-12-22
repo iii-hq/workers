@@ -7,7 +7,6 @@
         "type": "string"
       },
       "delete_files": {
-        "default": null,
         "description": "Delete its folder too.",
         "type": [
           "boolean",

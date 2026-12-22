@@ -3378,7 +3378,7 @@ mod child_reports {
     use crate::child_report::{ChildEnded, Mode};
 
     /// A report `owner` holds on `child`, stored and counted like a spawn's.
-    async fn arm_report(stack: &Stack, id: &str, owner: &str, child: &str, mode: Mode) {
+    async fn observe_report(stack: &Stack, id: &str, owner: &str, child: &str, mode: Mode) {
         let mut b = report_binding(id, owner, child, mode);
         b.created_at = AgentMessage::now_ms();
         b.lifecycle.expires_at = Some(b.created_at + crate::child_report::EXPIRY_MS);
@@ -3390,8 +3390,8 @@ mod child_reports {
         assert!(matches!(outcome, crate::bindings::ReserveOutcome::Reserved));
     }
 
-    /// The owner's own once wake on a state change, which parks it.
-    async fn arm_own_wake(stack: &Stack, id: &str, owner: &str) {
+    /// The owner's own once observer on a state change, which notifies and parks it.
+    async fn observe_own_session(stack: &Stack, id: &str, owner: &str) {
         let mut b = report_binding(id, owner, "unused", Mode::All);
         b.source = Some(crate::bindings::SourceSpec {
             function_id: crate::bindings::STATE_ON_CHANGED_FN.into(),
@@ -3405,7 +3405,7 @@ mod child_reports {
         reserve(stack, b).await;
     }
 
-    /// A finished turn of `session` that parks on its wakes.
+    /// A finished turn of `session` that parks on its observers.
     async fn park(stack: &Stack, session: &str) {
         stack.reset(session, TurnStatus::Completed).await;
     }
@@ -3510,7 +3510,7 @@ mod child_reports {
         r
     }
 
-    /// The wake messages `session` got, once `n` came or after 8 s.
+    /// The notifications `session` got, once `n` came or after 8 s.
     async fn fires_after_retry(stack: &Stack, session: &str, n: usize) -> Vec<(String, String)> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         while fires(stack, session).len() < n && tokio::time::Instant::now() < deadline {
@@ -3526,7 +3526,7 @@ mod child_reports {
             .to_string()
     }
 
-    /// The wake messages a session got, by entry id.
+    /// The notifications a session got, by entry id.
     fn fires(stack: &Stack, session: &str) -> Vec<(String, String)> {
         stack
             .data
@@ -3577,10 +3577,10 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_finished_child_wakes_its_parked_parent_with_the_reply() {
+    async fn a_finished_child_notifies_its_parked_parent_with_the_reply() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3600,7 +3600,7 @@ mod child_reports {
     async fn a_redelivered_child_end_reports_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         assert!(
@@ -3617,12 +3617,12 @@ mod child_reports {
     async fn a_retasked_child_reports_on_a_new_entry() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "one").await;
         observe_end(&stack, &c).await;
-        // The woken turn ran and parked again before the re-task.
+        // The notified turn ran and parked again before the re-task.
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "two").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3633,13 +3633,13 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_retask_armed_after_the_child_ended_is_left_for_its_own_turn() {
+    async fn a_retask_observed_after_the_child_ended_is_left_for_its_own_turn() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::Failures).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::Failures).await;
         let first = store_end(&stack, "p", "c", "completed", "one").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t2_call-2", "p", "c", Mode::All).await;
         observe_end(&stack, &first).await;
         assert!(fires(&stack, "p").is_empty());
         assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
@@ -3651,7 +3651,7 @@ mod child_reports {
     async fn a_retask_merged_into_a_display_child_still_reports() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         // A direct spawn that names `p` runs with no parent link of its own.
         let mut c = crate::types::turn::tests::record();
         c.session_id = "c".into();
@@ -3670,9 +3670,9 @@ mod child_reports {
     async fn a_merged_retask_is_reported_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3686,7 +3686,7 @@ mod child_reports {
     async fn a_cancelled_childs_report_closes_its_parked_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "cancelled", "").await;
         observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
@@ -3698,20 +3698,20 @@ mod child_reports {
     async fn a_cancelled_child_whose_parent_cannot_be_read_leaves_the_report_to_expire() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_turn_gets.insert("p".into());
         let c = store_end(&stack, "p", "c", "cancelled", "").await;
         observe_end(&stack, &c).await;
-        // Its expiry still wakes or closes the parent; a silent retirement would strand it.
+        // Its expiry still notifies or closes the parent; a silent retirement would strand it.
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_cancelled_child_leaves_a_parent_with_other_wakes_parked() {
+    async fn a_cancelled_child_leaves_a_parent_with_other_observers_parked() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c1", Mode::All).await;
-        arm_report(&stack, "cr_t_call-2", "p", "c2", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c1", Mode::All).await;
+        observe_report(&stack, "cr_t_call-2", "p", "c2", Mode::All).await;
         let c = store_end(&stack, "p", "c1", "cancelled", "").await;
         observe_end(&stack, &c).await;
         let record = stored(&stack, "p").await;
@@ -3727,7 +3727,7 @@ mod child_reports {
         let mut record = stored(&stack, "p").await;
         record.abort = true;
         put(&stack, &record).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
@@ -3740,7 +3740,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         let before = stored(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         let ids = entry_ids(&stack, "p");
@@ -3758,8 +3758,8 @@ mod child_reports {
     async fn a_failures_only_failure_reaches_a_waiting_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_own_wake(&stack, "w_own", "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        observe_own_session(&stack, "w_own", "p").await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
         let c = store_end(&stack, "p", "c", "failed", "").await;
         observe_end(&stack, &c).await;
         let fired = fires(&stack, "p");
@@ -3780,7 +3780,7 @@ mod child_reports {
         let mut record = stored(&stack, "p").await;
         record.exchange_finished = true;
         put(&stack, &record).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::Failures).await;
         let c = store_end(&stack, "p", "c", "failed", "").await;
         observe_end(&stack, &c).await;
         assert!(entry_ids(&stack, "p").is_empty());
@@ -3791,7 +3791,7 @@ mod child_reports {
     async fn a_fired_report_payload_is_capped() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let reply = "y".repeat(50_000);
         let c = store_end(&stack, "p", "c", "completed", &reply).await;
         observe_end(&stack, &c).await;
@@ -3834,7 +3834,7 @@ mod child_reports {
         assert!(
             fired[0]
                 .1
-                .ends_with("one\n[Still running: Beta. Each wakes you when it ends.]"),
+                .ends_with("one\n[Still running: Beta. Each notifies you when it ends.]"),
             "{}",
             fired[0].1
         );
@@ -3851,7 +3851,7 @@ mod child_reports {
     async fn a_stopped_running_parent_completes_once_and_terminal() {
         let stack = Stack::new().await;
         stack.reset("p", TurnStatus::Running).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         // A cancel that skips `harness::stop` (a fired token, a deletion): no drop ran first.
         let mut record = stored(&stack, "p").await;
         let session = stack.deps.session().await;
@@ -3876,7 +3876,7 @@ mod child_reports {
             .insert("p".into(), vec!["c".into()]);
         park(&stack, "p").await;
         stack.reset("c", TurnStatus::Running).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         crate::functions::stop::handle(
             &stack.deps,
             crate::functions::stop::StopRequest {
@@ -3905,8 +3905,8 @@ mod child_reports {
             .insert("p".into(), vec!["c".into()]);
         park(&stack, "p").await;
         park(&stack, "c").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
-        arm_own_wake(&stack, "w_c", "c").await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_own_session(&stack, "w_c", "c").await;
         crate::functions::stop::handle(
             &stack.deps,
             crate::functions::stop::StopRequest {
@@ -3934,7 +3934,7 @@ mod child_reports {
             .insert("p".into(), vec!["c".into()]);
         park(&stack, "p").await;
         stack.reset("c", TurnStatus::Running).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
         let result = crate::functions::stop::handle(
             &stack.deps,
@@ -3954,10 +3954,10 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_child_wake_read_that_fails_once_is_retried_after_delivery() {
+    async fn a_child_observer_read_that_fails_once_is_retried_after_delivery() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_lists = 1;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
@@ -3968,10 +3968,10 @@ mod child_reports {
     async fn a_report_lookup_that_fails_once_is_retried_in_the_gate() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         {
-            // The child wake read passes; the report lookup after it fails once.
+            // The child observer read passes; the report lookup after it fails once.
             let mut data = stack.data.lock().unwrap();
             data.pass_lists = 1;
             data.fail_lists = 1;
@@ -3986,7 +3986,7 @@ mod child_reports {
     async fn a_report_read_that_fails_once_at_delivery_still_delivers() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_binding_gets = 1;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
@@ -3997,11 +3997,11 @@ mod child_reports {
     async fn a_report_claim_that_fails_once_still_delivers() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         stack.data.lock().unwrap().fail_binding_cas = 1;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
-        // The claim-failure notice wakes the parent, so the retried report is queued to
+        // The claim-failure notice notifies the parent, so the retried report is queued to
         // its running turn: its fired record's `delivered` outcome is the proof.
         let fired = "e_obsfired_cr_t_call-1_1".to_string();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -4030,7 +4030,7 @@ mod child_reports {
     async fn a_retired_report_disposes_its_observer() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "cancelled", "").await;
         observe_end(&stack, &c).await;
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
@@ -4050,11 +4050,11 @@ mod child_reports {
     async fn a_failed_parked_parent_closed_by_a_cancelled_child_reports_failed() {
         let stack = Stack::new().await;
         park(&stack, "r").await;
-        arm_report(&stack, "cr_r_call-1", "r", "m", Mode::All).await;
+        observe_report(&stack, "cr_r_call-1", "r", "m", Mode::All).await;
         stack.reset("m", TurnStatus::Failed).await;
         let mut m = stored(&stack, "m").await;
         m.result_error = Some("boom".into());
-        // It failed after its own parent armed the report on it.
+        // It failed after its own parent added the report on it.
         m.updated_at = AgentMessage::now_ms();
         m.parent = Some(crate::types::turn::ParentLink {
             session_id: "r".into(),
@@ -4062,7 +4062,7 @@ mod child_reports {
             function_call_id: "call-1".into(),
         });
         put(&stack, &m).await;
-        arm_report(&stack, "cr_m_call-1", "m", "g", Mode::All).await;
+        observe_report(&stack, "cr_m_call-1", "m", "g", Mode::All).await;
         let c = store_end(&stack, "m", "g", "cancelled", "").await;
         observe_end(&stack, &c).await;
         let m = stored(&stack, "m").await;
@@ -4086,19 +4086,19 @@ mod child_reports {
     async fn a_deleted_parked_child_releases_its_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         crate::child_report::child_gone(&stack.deps, "c").await;
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
         assert_closed_cancelled(&stack, "p").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_report_armed_after_the_ending_waits_for_the_next() {
+    async fn a_report_added_after_the_ending_waits_for_the_next() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
         assert_eq!(result.gate.as_deref(), Some("child-report"), "{result:?}");
@@ -4113,9 +4113,9 @@ mod child_reports {
     async fn a_non_leader_activation_retires_itself_and_delivers_its_leader() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-1", "p", "c", Mode::All).await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t1_call-2", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         // Only the non-leader's activation comes: the leader's observer may be refused.
@@ -4140,7 +4140,7 @@ mod child_reports {
         let stack = Stack::new().await;
         park(&stack, "p").await;
         for id in ["cr_t1_call-1", "cr_t1_call-2", "cr_t1_call-3"] {
-            arm_report(&stack, id, "p", "c", Mode::All).await;
+            observe_report(&stack, id, "p", "c", Mode::All).await;
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let c = store_end(&stack, "p", "c", "completed", "42").await;
@@ -4163,7 +4163,7 @@ mod child_reports {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_claim_on_a_report_moved_to_another_child_finds_it_gone() {
         let stack = Stack::new().await;
-        arm_report(&stack, "cr_t_call-1", "p", "a", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "a", Mode::All).await;
         let sent = stored_binding(&stack, "cr_t_call-1").await.unwrap();
         let mut moved = sent.clone();
         moved.source = Some(crate::child_report::source("b", "p", "Reader", Mode::All));
@@ -4184,7 +4184,7 @@ mod child_reports {
     async fn concurrent_activations_report_once() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         futures_util::future::join_all(
@@ -4198,7 +4198,7 @@ mod child_reports {
     async fn an_ending_for_another_parent_is_refused() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "q", "c", "completed", "42").await;
         let event = json!(crate::child_report::ended(&c, true).unwrap());
         let result = deliver_one(&stack, "cr_t_call-1", "p", event).await;
@@ -4214,7 +4214,7 @@ mod child_reports {
     async fn a_forged_ending_does_not_reach_the_parent() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         // Another ending than the stored one.
         let mut forged = crate::child_report::ended(&c, true).unwrap();
@@ -4244,7 +4244,7 @@ mod child_reports {
     async fn catch_up_delivers_a_child_that_ended_while_unobserved() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
         assert!(result.unwrap().delivered);
@@ -4257,7 +4257,7 @@ mod child_reports {
         park(&stack, "p").await;
         store_end(&stack, "p", "c", "completed", "42").await;
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         assert!(
             crate::child_report::catch_up(&stack.deps, "cr_t_call-1")
                 .await
@@ -4270,7 +4270,7 @@ mod child_reports {
     async fn catch_up_delivers_an_ending_whose_finished_mark_was_lost() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         // Its best-effort `exchange_finished` write failed, or a restart cut it.
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         c.exchange_finished = false;
@@ -4284,7 +4284,7 @@ mod child_reports {
     async fn catch_up_skips_a_child_that_continues() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let mut c = store_end(&stack, "p", "c", "completed", "42").await;
         c.exchange_finished = false;
         c.continues = true;
@@ -4303,7 +4303,7 @@ mod child_reports {
         // `retry` keeps going only on a store stop: `None` would end it.
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         stack.data.lock().unwrap().fail_binding_gets = 1;
         let r = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
@@ -4331,7 +4331,7 @@ mod child_reports {
     async fn an_observer_added_after_the_end_catches_it_up() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         list_report_observer(&stack, "cr_t_call-1", "c");
         crate::child_report::register(&stack.deps.iii, &stack.deps);
@@ -4344,7 +4344,7 @@ mod child_reports {
     async fn a_catch_up_on_activation_that_hits_the_store_is_retried() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
         // Longer than the child read's own 1 s and 2 s retries.
         stack.data.lock().unwrap().fail_turn_gets.insert("c".into());
@@ -4361,9 +4361,9 @@ mod child_reports {
     async fn catch_up_skips_a_parked_child() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         store_end(&stack, "p", "c", "completed", "42").await;
-        arm_own_wake(&stack, "w_c", "c").await;
+        observe_own_session(&stack, "w_c", "c").await;
         let result = crate::child_report::catch_up(&stack.deps, "cr_t_call-1").await;
         assert!(!result.is_some_and(|r| r.delivered));
         assert!(fires(&stack, "p").is_empty());
@@ -4377,7 +4377,7 @@ mod child_reports {
     async fn catch_up_after_a_live_fire_is_a_no_op() {
         let stack = Stack::new().await;
         park(&stack, "p").await;
-        arm_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
         let c = store_end(&stack, "p", "c", "completed", "42").await;
         observe_end(&stack, &c).await;
         assert_eq!(fires(&stack, "p").len(), 1);
@@ -4462,7 +4462,7 @@ mod child_reports {
         assert_eq!(b.observer_id.as_deref(), Some("cr_t_p_call-1"));
 
         let calls = stack.data.lock().unwrap().calls.clone();
-        let armed = calls
+        let added = calls
             .iter()
             .position(|(f, p)| {
                 f == "harness::state::compare-and-set"
@@ -4479,8 +4479,8 @@ mod child_reports {
             })
             .unwrap();
         assert!(
-            armed < seeded,
-            "report at {armed}, child seeded at {seeded}"
+            added < seeded,
+            "report at {added}, child seeded at {seeded}"
         );
 
         let rows = crate::functions::observers_list::list(
@@ -4528,9 +4528,9 @@ mod child_reports {
     }
 
     // Prevents: an agent outside any iii turn (one another harness runs, through the
-    // CLI) that names itself as the parent and is never woken when the child ends.
+    // CLI) that names itself as the parent and is never notified when the child ends.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_direct_spawn_naming_a_parent_wakes_it_once_with_the_reply() {
+    async fn a_direct_spawn_naming_a_parent_notifies_it_once_with_the_reply() {
         let stack = Stack::new().await;
         park(&stack, "parent").await;
         let child = direct_spawn(
@@ -4579,7 +4579,7 @@ mod child_reports {
         assert!(report_keys(&stack).is_empty());
     }
 
-    // A session another harness runs has no iii turn, and a wake still starts one there.
+    // A session another harness runs has no iii turn, and a notification still starts one there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_direct_spawn_reports_to_a_parent_another_harness_runs() {
         let stack = Stack::new().await;
@@ -4597,11 +4597,11 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_direct_spawn_reports_nothing_without_a_parent_that_takes_a_wake() {
+    async fn a_direct_spawn_reports_nothing_without_a_parent_that_takes_a_notification() {
         let stack = Stack::new().await;
         let child = direct_spawn(&stack, json!({"task": "say hi", "model": "m"})).await;
         assert_eq!(child.report, crate::child_report::Report::Off);
-        // An iii session that never ran a turn has no model to run a wake on.
+        // An iii session that never ran a turn has no model to run a notification on.
         let child = direct_spawn(
             &stack,
             json!({"task": "say hi", "model": "m", "parent_session_id": "never-ran"}),
@@ -4626,7 +4626,7 @@ mod child_reports {
     }
 
     // Prevents: a task merged into another parent's running turn, whose end never reports
-    // to the parent the spawn named, leaving a report armed until its expiry.
+    // to the parent the spawn named, leaving a report observer active until its expiry.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_direct_spawn_merged_into_a_running_turn_of_another_parent_reports_nothing() {
         let stack = Stack::new().await;
@@ -4644,7 +4644,7 @@ mod child_reports {
     }
 
     // Prevents: a report kept on an unreadable running turn that may never send it,
-    // parking the named parent with `expects_wake` until the report expires.
+    // parking the named parent with `observing` until the report expires.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_direct_spawn_merged_reports_off_when_the_running_turn_is_unreadable() {
         async fn merged(fail_last_read: bool) -> (Stack, crate::subagent::ChildIds) {
@@ -4731,7 +4731,7 @@ mod child_reports {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
         // The first run created another child session, then died before seeding it.
-        arm_report(&stack, "cr_t_p_call-1", "parent", "s_first", Mode::All).await;
+        observe_report(&stack, "cr_t_p_call-1", "parent", "s_first", Mode::All).await;
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
             .await
             .unwrap();
@@ -4751,10 +4751,10 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_spawn_after_an_own_wake_reports_failures_only() {
+    async fn a_spawn_after_an_own_observer_reports_failures_only() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
-        arm_own_wake(&stack, "w_own", "parent").await;
+        observe_own_session(&stack, "w_own", "parent").await;
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
             .await
             .unwrap();
@@ -4771,7 +4771,7 @@ mod child_reports {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
         for i in 0..crate::bindings::MAX_BINDINGS_PER_SESSION {
-            arm_own_wake(&stack, &format!("w_{i}"), "parent").await;
+            observe_own_session(&stack, &format!("w_{i}"), "parent").await;
         }
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))
             .await
@@ -4781,7 +4781,7 @@ mod child_reports {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_own_wake_armed_after_a_spawn_makes_its_report_failures_only() {
+    async fn an_own_observer_added_after_a_spawn_makes_its_report_failures_only() {
         let stack = Stack::new().await;
         let parent = spawning_parent(&stack).await;
         let child = spawn(&stack, &parent, json!({"task": "say hi", "model": "m"}))

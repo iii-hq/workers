@@ -140,9 +140,9 @@ pub fn requested_once(arguments: &Value) -> bool {
             == Some(true)
 }
 
-/// The agent's observe tool.
+/// The agent's observe function.
 pub const OBSERVE: &str = "harness::observe";
-/// The agent's tool that removes an observer it created.
+/// The agent's function that removes an observer it created.
 pub const UNOBSERVE: &str = "harness::unobserve";
 
 /// Whether `call` is a `harness::observe` of `function_id`.
@@ -156,9 +156,9 @@ pub fn filter_eq<'a>(arguments: &'a Value, path: &str) -> Option<&'a Value> {
     arguments.get("filters")?.get(path)?.get("$eq")
 }
 
-/// Whether an observe is a wake: no target, so the event notifies the
+/// Whether an observe notifies its session: no target, so the event notifies the
 /// observing session.
-pub fn is_wake_registration(arguments: &Value) -> bool {
+pub fn is_notify_registration(arguments: &Value) -> bool {
     arguments.get("target").is_none_or(|target| {
         target.is_null()
             || target.get("function_id").and_then(Value::as_str) == Some("harness::send")

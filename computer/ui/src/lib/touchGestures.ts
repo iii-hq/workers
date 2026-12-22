@@ -3,11 +3,14 @@
  * wheel, so the viewport feeds its touch and pen pointers through this
  * recognizer and gets back the mouse actions `computer::act` takes:
  *
- * - tap: click; a second tap on the same spot soon after: double click
+ * - tap: click, at once; a second tap on the same spot soon after clicks
+ *   on the first one's spot again (`repeat`), so the desktop reads a double
+ *   click
  * - press and hold, or a quick two-finger tap: right click
  * - one finger moved: drag, from where it went down to where it lifted
  * - two fingers moved together: scroll, the content following the fingers
- * - two fingers pinching or turning: nothing (neither a tap nor a scroll)
+ * - two fingers pinching: zoom the picture (the page's view, never the
+ *   desktop); keeping them down and moving them looks around
  *
  * Points are client pixels in and out; the viewport maps them into desktop
  * pixels. The clock is injectable so the tests run on a fake one.
@@ -19,12 +22,21 @@ export interface Point {
 }
 
 export type TouchGesture =
-  | { kind: 'click'; at: Point }
-  | { kind: 'double_click'; at: Point }
+  /**
+   * `repeat`: a quick second (or third) tap on the same spot. A desktop that
+   * counts clicks by their timing joins it with the one before; a macOS
+   * desktop, whose posted clicks carry their own count, needs to be told.
+   */
+  | { kind: 'click'; at: Point; repeat?: true }
   | { kind: 'right_click'; at: Point }
   | { kind: 'drag'; from: Point; to: Point }
   /** Positive notches scroll down: the fingers moved up. */
   | { kind: 'scroll'; at: Point; notches: number }
+  /**
+   * The picture scales by `factor`, and what was under `from` moves to `to`:
+   * one step of a pinch, relative to the step before.
+   */
+  | { kind: 'zoom'; from: Point; to: Point; factor: number }
 
 export interface Clock {
   set(fn: () => void, ms: number): unknown
@@ -35,7 +47,10 @@ export interface Clock {
 /** Movement under this is still a tap (a finger is never perfectly still). */
 export const TAP_SLOP_PX = 10
 export const LONG_PRESS_MS = 500
-/** A first tap waits this long for a second one to make a double click. */
+/**
+ * A second tap this soon after the first, and near it, clicks where the first
+ * did: the desktop joins the two clicks into a double click.
+ */
 export const DOUBLE_TAP_MS = 300
 export const DOUBLE_TAP_SLOP_PX = 30
 /**
@@ -45,7 +60,7 @@ export const DOUBLE_TAP_SLOP_PX = 30
 export const SECOND_FINGER_MS = 150
 /** A two-finger tap lifts within this. */
 export const TWO_FINGER_TAP_MS = 350
-/** A resting pair whose spread changes by more than this is pinching. */
+/** A pair whose spread changes by more than this, before it moved together, is pinching. */
 export const PINCH_SLOP_PX = 40
 /** Finger travel per scroll notch handed to `act`. */
 export const SCROLL_PX_PER_NOTCH = 40
@@ -97,23 +112,18 @@ export function createTouchRecognizer(
   let pairSpread = 0
   /** The pair is scrolling: both fingers moved the same way. */
   let pairMoved = false
-  /** The pair moved some other way (a pinch, a turn): it sends nothing. */
-  let pairStrayed = false
+  /** The pair is pinching: it zooms the picture and never acts. */
+  let pinching = false
+  /** Where the last zoom step left the fingers: their spread and middle. */
+  let zoomSpread = 0
+  let zoomAt: Point = { x: 0, y: 0 }
   let scrollCarry = 0
-  let pendingTap: { at: Point; timer: unknown } | null = null
+  /** The last tap, so a second one soon after lands on the same spot. */
+  let lastTap: { at: Point; time: number } | null = null
 
   const clearHold = () => {
     if (holdTimer !== undefined) clock.clear(holdTimer)
     holdTimer = undefined
-  }
-
-  /** A waiting first tap is a plain click once something else starts. */
-  const flushPendingTap = () => {
-    if (!pendingTap) return
-    clock.clear(pendingTap.timer)
-    const { at } = pendingTap
-    pendingTap = null
-    emit({ kind: 'click', at })
   }
 
   const pairPoints = (): [Point, Point] | null => {
@@ -152,24 +162,40 @@ export function createTouchRecognizer(
     if (points.size === 0) phase = 'idle'
   }
 
+  /** One pinch step: the spread's change since the last one, and the move. */
+  const zoomStep = (centroid: Point) => {
+    const both = pairPoints()
+    if (!both) return
+    const spread = distance(both[0], both[1])
+    if (zoomSpread > 0 && spread > 0) {
+      emit({
+        kind: 'zoom',
+        from: zoomAt,
+        to: centroid,
+        factor: spread / zoomSpread,
+      })
+    }
+    zoomSpread = spread
+    zoomAt = centroid
+  }
+
+  // A click goes out the moment the finger lifts: waiting to see whether a
+  // second tap follows would hold every single click back. A follow-up tap
+  // lands on the first one's spot, close enough in time and place for the
+  // desktop to read the pair (or a third) as a double (or triple) click.
   const tap = (at: Point) => {
-    if (pendingTap && distance(pendingTap.at, at) <= DOUBLE_TAP_SLOP_PX) {
-      clock.clear(pendingTap.timer)
-      const first = pendingTap.at
-      pendingTap = null
-      emit({ kind: 'double_click', at: first })
-      return
-    }
-    flushPendingTap()
-    const waiting = {
-      at,
-      timer: clock.set(() => {
-        if (pendingTap !== waiting) return
-        pendingTap = null
-        emit({ kind: 'click', at })
-      }, DOUBLE_TAP_MS),
-    }
-    pendingTap = waiting
+    const now = clock.now()
+    const repeat =
+      lastTap !== null &&
+      now - lastTap.time <= DOUBLE_TAP_MS &&
+      distance(lastTap.at, at) <= DOUBLE_TAP_SLOP_PX
+    const spot = repeat && lastTap ? lastTap.at : at
+    lastTap = { at: spot, time: now }
+    emit(
+      repeat
+        ? { kind: 'click', at: spot, repeat }
+        : { kind: 'click', at: spot },
+    )
   }
 
   return {
@@ -183,9 +209,6 @@ export function createTouchRecognizer(
       }
       points.set(id, at)
       if (phase === 'idle') {
-        if (pendingTap && distance(pendingTap.at, at) > DOUBLE_TAP_SLOP_PX) {
-          flushPendingTap()
-        }
         phase = 'press'
         primary = id
         start = at
@@ -194,7 +217,7 @@ export function createTouchRecognizer(
           holdTimer = undefined
           if (phase !== 'press') return
           phase = 'held'
-          flushPendingTap()
+          lastTap = null
           emit({ kind: 'right_click', at: start })
         }, LONG_PRESS_MS)
         return
@@ -205,7 +228,7 @@ export function createTouchRecognizer(
           (phase === 'drag' && clock.now() - startedAt <= SECOND_FINGER_MS))
       if (!secondFinger) return
       clearHold()
-      flushPendingTap()
+      lastTap = null
       phase = 'two'
       pair = [primary, id]
       const [a, b] = pairPoints() ?? [at, at]
@@ -215,7 +238,7 @@ export function createTouchRecognizer(
       pairLast = pairStart
       pairAt = clock.now()
       pairMoved = false
-      pairStrayed = false
+      pinching = false
       scrollCarry = 0
     },
 
@@ -225,16 +248,24 @@ export function createTouchRecognizer(
       if (phase === 'press' && id === primary) {
         if (distance(at, start) <= TAP_SLOP_PX) return
         clearHold()
-        flushPendingTap()
+        lastTap = null
         phase = 'drag'
         return
       }
       if (phase !== 'two' || (id !== pair[0] && id !== pair[1])) return
       const centroid = pairCentroid()
+      if (pinching) {
+        zoomStep(centroid)
+        return
+      }
       if (!pairMoved) {
-        if (pairStrayed) return
         if (spreadChange() > PINCH_SLOP_PX) {
-          pairStrayed = true
+          // A pinch: the travel that gave it away counts too, so the zoom
+          // starts from where the fingers first rested.
+          pinching = true
+          zoomSpread = pairSpread
+          zoomAt = pairStart
+          zoomStep(centroid)
           return
         }
         // Each finger's move arrives on its own, so one finger ahead of
@@ -264,7 +295,7 @@ export function createTouchRecognizer(
       } else if (phase === 'two' && (id === pair[0] || id === pair[1])) {
         const quickTap =
           !pairMoved &&
-          !pairStrayed &&
+          !pinching &&
           spreadChange() <= PINCH_SLOP_PX &&
           distance(pairCentroid(), pairStart) <= TAP_SLOP_PX &&
           clock.now() - pairAt <= TWO_FINGER_TAP_MS
@@ -286,8 +317,7 @@ export function createTouchRecognizer(
 
     dispose() {
       clearHold()
-      if (pendingTap) clock.clear(pendingTap.timer)
-      pendingTap = null
+      lastTap = null
       points.clear()
       phase = 'idle'
     },

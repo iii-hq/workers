@@ -100,7 +100,7 @@ async function askFastLLM(worker, { q, blocks, model }) {
 }
 
 // Seed the agent with the pages we already retrieved so it can answer even if it
-// never makes a tool call, and spell out the EXACT function signatures — agents
+// never makes a function call, and spell out the EXACT function signatures — agents
 // otherwise guess wiki_id/query/path and every call fails.
 function deepAskMessage(id, q, blocks) {
   const context = (blocks || [])

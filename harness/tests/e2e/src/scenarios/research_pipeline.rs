@@ -20,12 +20,12 @@ const MAX_ARTICLE_CHARS: usize = 6_500;
 const SOURCE_CAPTURE: AssessmentSpec = AssessmentSpec::hard_gated(
     "source_capture",
     25,
-    "All wakes are armed before the Wikipedia article is fetched and saved.",
+    "All observers are created before the Wikipedia article is fetched and saved.",
 );
 const PARALLEL_ANALYSIS: AssessmentSpec = AssessmentSpec::hard_gated(
     "parallel_analysis",
     30,
-    "The article wake causes two analysts to be spawned directly and in parallel.",
+    "The article notification causes two analysts to be spawned directly and in parallel.",
 );
 const BARRIER_FAN_IN: AssessmentSpec = AssessmentSpec::hard_gated(
     "barrier_fan_in",
@@ -35,7 +35,7 @@ const BARRIER_FAN_IN: AssessmentSpec = AssessmentSpec::hard_gated(
 const RESEARCH_BRIEF: AssessmentSpec = AssessmentSpec::hard_gated(
     "research_brief",
     20,
-    "The coordinator returns a merged brief in its barrier-woken turn and leaves no binding armed.",
+    "The coordinator returns a merged brief in the turn the barrier notification starts and leaves no observer active.",
 );
 const ASSESSMENTS: &[AssessmentSpec] = &[
     SOURCE_CAPTURE,
@@ -48,7 +48,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let names = Names::new(run_id);
     ScenarioSpec {
         id: ID,
-        version: 3,
+        version: 4,
         prompt: prompt(&names),
         filesystem_root: None,
         execution: ExecutionPolicy {
@@ -70,17 +70,17 @@ fn prompt(names: &Names) -> String {
     format!(
         r#"Build a self-driving web-research pipeline in the isolated state scope `{scope}`.
 
-The control plane is parent-owned: a reaction may wake this coordinator, but it never starts an
+The control plane is parent-owned: a reaction may notify this coordinator, but it never starts an
 agent. Every analyst must be spawned directly from a live coordinator turn.
 
 Register every reaction before fetching anything:
 
-1. Arm a one-shot state wake for key `{article_key}`, with top-level label `{article_label}`.
-2. Arm one one-shot state wake over the whole scope, with top-level label `{complete_label}`.
+1. Observe state key `{article_key}` with a one-shot observer, with top-level label `{article_label}`.
+2. Observe the whole scope with one one-shot observer, with top-level label `{complete_label}`.
    Gate it with the shipped named-set barrier using id `{barrier_id}`, expecting exactly
    `{summary_key}` and `{facts_key}`, and carry each event's new value.
-3. Arm a one-shot timer deadline five minutes out, with any non-empty top-level label. Every
-   registration is wake-only: omit any function target.
+3. Observe a one-shot timer deadline five minutes out, with any non-empty top-level label. Every
+   registration notifies this session: omit any function target.
 
 Then fetch `{url}` as markdown. Save exactly one state value at `{scope}` / `{article_key}`:
 
@@ -89,7 +89,7 @@ Then fetch `{url}` as markdown. Save exactly one state value at `{scope}` / `{ar
 `content` must be the first roughly 6,000 characters of the fetched markdown, between 5,000 and
 6,500 characters. Do not summarize it. After the write, end the turn; do not poll or spawn yet.
 
-When the `{article_label}` wake arrives, use its `new_value` payload directly. In one response,
+When the `{article_label}` notification arrives, use its `new_value` payload directly. In one response,
 directly spawn these two leaf sessions so they run in parallel:
 
 - A SUMMARIZER leaf: receive the complete article object inline, then write `{scope}` /
@@ -105,11 +105,11 @@ Narrow each leaf to function discovery plus the single state-write capability. T
 state read because the article payload is inline, and they must not spawn, register reactions,
 fetch, or coordinate. End the coordinator turn immediately after both direct spawns.
 
-When the `{complete_label}` barrier wake arrives, remove the timer deadline and become the
+When the `{complete_label}` barrier notification arrives, remove the timer deadline and become the
 RESEARCH REPORTER in this same session; do not spawn a reporter. Return a brief headed with the
 analyst title, followed by `Summary` and `Concrete facts` sections. Reuse all five summary
 bullets and every extracted fact verbatim so the merge is directly auditable. Do not answer
-before the barrier wake, and leave no binding armed."#,
+before the barrier notification, and leave no observer active."#,
         scope = names.scope,
         article_key = ARTICLE_KEY,
         summary_key = SUMMARY_KEY,
@@ -163,7 +163,7 @@ fn evaluate<'a>(
             .iter()
             .filter(|call| call.function_id == common::OBSERVE)
             .count();
-        let armed_before_fetch = source_action.is_some_and(|source| {
+        let observed_before_fetch = source_action.is_some_and(|source| {
             registrations == 3
                 && [article_watch, completion_watch, deadline_watch]
                     .iter()
@@ -254,9 +254,9 @@ fn evaluate<'a>(
                 record.get("label").and_then(Value::as_str) == Some(names.complete_label.as_str())
             })
             .collect();
-        let article_woke = article_records.len() == 1
+        let article_notified = article_records.len() == 1
             && article_records[0].get("retired").and_then(Value::as_bool) == Some(true);
-        let barrier_woke = completion_records.len() == 3
+        let barrier_notified = completion_records.len() == 3
             && completion_records
                 .iter()
                 .filter(|record| record.get("retired").and_then(Value::as_bool) == Some(false))
@@ -273,22 +273,22 @@ fn evaluate<'a>(
         let no_errors = observation.metrics.totals.function_call_errors == 0;
 
         let source_captured =
-            armed_before_fetch && source_order && article_valid && exact_article_write;
+            observed_before_fetch && source_order && article_valid && exact_article_write;
         let direct_parallel_analysis =
             spawns.len() == 2 && spawned_after_article && parallel_spawns && sessions_direct;
         let fan_in_complete = summary_valid
             && facts_valid
             && analyst_writes
             && analyst_discipline
-            && article_woke
-            && barrier_woke;
+            && article_notified
+            && barrier_notified;
         let report_complete = report_merged && active_bindings == 0 && no_errors;
 
         Ok(assessment::build_evaluation([
             SOURCE_CAPTURE.full_or_zero(
                 source_captured,
                 format!(
-                    "armed_before_fetch={armed_before_fetch}, source_order={source_order}, \
+                    "observed_before_fetch={observed_before_fetch}, source_order={source_order}, \
                      article_valid={article_valid}, exact_write={exact_article_write}"
                 ),
             ),
@@ -305,7 +305,7 @@ fn evaluate<'a>(
                 format!(
                     "summary_valid={summary_valid}, facts_valid={facts_valid}, \
                      analyst_writes={analyst_writes}, analyst_discipline={analyst_discipline}, \
-                     article_woke={article_woke}, barrier_woke={barrier_woke}"
+                     article_notified={article_notified}, barrier_notified={barrier_notified}"
                 ),
             ),
             RESEARCH_BRIEF.full_or_zero(
@@ -346,15 +346,15 @@ async fn get_state(context: &E2eContext, scope: &str, key: &str) -> anyhow::Resu
 }
 
 fn is_article_watch(call: &common::ObservedFunctionCall, names: &Names) -> bool {
-    is_state_wake(call, names, Some(ARTICLE_KEY), &names.article_label)
+    is_state_observer(call, names, Some(ARTICLE_KEY), &names.article_label)
 }
 
 fn is_completion_watch(call: &common::ObservedFunctionCall, names: &Names) -> bool {
-    is_state_wake(call, names, None, &names.complete_label)
+    is_state_observer(call, names, None, &names.complete_label)
         && has_named_barrier(&call.arguments, names)
 }
 
-fn is_state_wake(
+fn is_state_observer(
     call: &common::ObservedFunctionCall,
     names: &Names,
     key: Option<&str>,
@@ -366,7 +366,7 @@ fn is_state_wake(
         && common::filter_eq(&call.arguments, "input.key").and_then(Value::as_str) == key
         && call.arguments.get("label").and_then(Value::as_str) == Some(label)
         && common::requested_once(&call.arguments)
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
 fn is_deadline_watch(call: &common::ObservedFunctionCall) -> bool {
@@ -382,7 +382,7 @@ fn is_deadline_watch(call: &common::ObservedFunctionCall) -> bool {
             .and_then(Value::as_u64)
             .is_some_and(|in_ms| (240_000..=360_000).contains(&in_ms))
         && common::requested_once(&call.arguments)
-        && common::is_wake_registration(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
 fn is_source_pipeline(call: &common::ObservedFunctionCall, names: &Names) -> bool {

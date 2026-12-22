@@ -329,26 +329,44 @@ pub async fn get_record(
 
 pub async fn list_records(deps: &Deps) -> Result<Vec<ExtTurnRecord>, HarnessError> {
     let timeout = deps.cfg().await.session_timeout_ms;
-    let reading = conversations::reading(&deps.iii);
     let rows: Vec<Value> = crate::state::list_values(&deps.iii, SCOPE, timeout).await?;
     let mut records = Vec::with_capacity(rows.len());
     let mut turns = Vec::with_capacity(rows.len());
     for row in rows.iter().filter(|row| !row.is_null()) {
-        match ExtTurnRecord::deserialize(row) {
-            Ok(record) => {
-                turns.push(conversations::Turn::from(&record));
-                records.push(record);
-            }
-            Err(error) => {
-                let session_id = row["session_id"].as_str().unwrap_or_default();
-                tracing::warn!(session_id, %error, "skipping an unparseable {SCOPE} row");
-                let kind = conversations::Kind::Foreign;
-                turns.push(conversations::Turn::unparsed(kind, session_id, row));
-            }
+        let session_id = row["session_id"].as_str().unwrap_or_default();
+        let (record, turn) = read_row(session_id, row);
+        records.extend(record);
+        turns.push(turn);
+    }
+    conversations::all(&deps.iii, conversations::Kind::Foreign, turns.into_iter());
+    Ok(records)
+}
+
+/// A stored row, `None` when it doesn't parse here, and what counts of it
+/// for its account all the same.
+fn read_row(session_id: &str, row: &Value) -> (Option<ExtTurnRecord>, conversations::Turn) {
+    match ExtTurnRecord::deserialize(row) {
+        Ok(record) => {
+            let turn = conversations::Turn::from(&record);
+            (Some(record), turn)
+        }
+        Err(error) => {
+            tracing::warn!(session_id, %error, "skipping an unparseable {SCOPE} row");
+            let kind = conversations::Kind::Foreign;
+            let turn = conversations::Turn::unparsed(kind, session_id, row);
+            (None, turn)
         }
     }
-    reading.done(conversations::Kind::Foreign, turns.into_iter());
-    Ok(records)
+}
+
+/// The stored record of a session, in what counts for its account.
+pub(crate) async fn stored_turn(
+    deps: &Deps,
+    session_id: &str,
+) -> Result<Option<conversations::Turn>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let row = crate::state::state_get(&deps.iii, SCOPE, session_id, timeout).await?;
+    Ok((!row.is_null()).then(|| read_row(session_id, &row).1))
 }
 
 /// Replace `before` with `after` only if the row still holds `before`
@@ -641,7 +659,7 @@ pub async fn send(
     Ok(response)
 }
 
-/// A notification (an observer's wake, a harness notice) for a session
+/// A notification (from an observer, or a harness notice) for a session
 /// another harness runs: queued behind its running turn, or behind a turn
 /// that holds the queue ([`wait_behind`]), else a new turn in its worker with
 /// the last turn's inputs. A fixed `entry_id` is one message: a repeat
@@ -773,7 +791,7 @@ pub(crate) async fn delegate(
                 "child_waits_on_person",
                 format!(
                     "{} in session {session_id} waits on the person's answer to {open} question(s); \
-                     only the person answers them. Its end wakes you: spawn into it again after that.",
+                     only the person answers them. Its end notifies you: spawn into it again after that.",
                     target.name
                 ),
                 json!({ "session_id": session_id, "harness": target.harness, "open_asks": open }),
@@ -988,6 +1006,7 @@ async fn launch(
     opts: TurnOpts,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
+    let given = conversations::giving(&deps.iii);
     let (account, mut refused) = turn_account(deps, target, session_id).await;
     let previous = get_record(deps, session_id).await?;
     let mut opts = opts;
@@ -1049,9 +1068,10 @@ async fn launch(
     }
     if refused.is_none()
         && let Some(account) = &account
-        && conversations::being_removed(&deps.iii, &account.id)
+        && let Some(removal) = given.removal(&account.id)
     {
-        refused = Some(accounts_unavailable(crate::accounts::BEING_REMOVED.into()));
+        let why = crate::accounts::being_removed(removal);
+        refused = Some(accounts_unavailable(why.into()));
     }
     let waiting = format!("waiting for {}", target.name);
     if let Err(error) = deps
@@ -1591,8 +1611,8 @@ async fn settle(
             None,
         )
         .await;
-    // A sub-agent's end for good wakes its parent (chat-harnesses H32); a
-    // failure held for its retry wakes it when the retry ends.
+    // A sub-agent's end for good notifies its parent (chat-harnesses H32); a
+    // failure held for its retry notifies it when the retry ends.
     crate::child_report::on_foreign_completed(deps, &done, terminal);
     Ok(Some((done, queued)))
 }
@@ -1878,7 +1898,7 @@ pub(crate) async fn stop_with_deadline(
     };
     let timer = stop_timer_id(session_id);
     if record.stopping {
-        // A deadline lost with a restarted process is armed again; a pending
+        // A deadline lost with a restarted process is scheduled again; a pending
         // one is never moved.
         if !deps.ext_turns.stop_timers.is_armed(&timer) {
             arm_stop_deadline(deps, &record, deadline_ms);
@@ -1957,7 +1977,7 @@ pub struct LivenessPass {
 }
 
 /// End each running foreign turn whose turn function has been out of the
-/// registry for `grace_ms`, arm again a Stop deadline a restart lost, and
+/// registry for `grace_ms`, schedule again a Stop deadline a restart lost, and
 /// settle each `working` foreign session that has no running record. With
 /// no running record it reads no registry.
 pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessPass {
@@ -2149,8 +2169,10 @@ pub async fn status(
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
+        observing: false,
         expects_wake: false,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
+        observers: None,
         armed_wakes: None,
         queued,
         result: None,

@@ -230,6 +230,10 @@ impl S3Backend {
             .clone()
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let etag = resp.e_tag.clone().unwrap_or_default();
+        let headers = Some(ObjectHeaders {
+            cache_control: resp.cache_control.clone(),
+            metadata: resp.metadata.clone().unwrap_or_default(),
+        });
         let bytes = resp
             .body
             .collect()
@@ -248,6 +252,7 @@ impl S3Backend {
             last_modified,
             size,
             offset: start,
+            headers,
         })
     }
 
@@ -273,6 +278,10 @@ impl S3Backend {
             last_modified: head.last_modified,
             size: head.size,
             offset: start,
+            headers: Some(ObjectHeaders {
+                cache_control: head.cache_control,
+                metadata: head.metadata.unwrap_or_default(),
+            }),
         })
     }
 }
@@ -472,6 +481,10 @@ impl Backend for S3Backend {
             .clone()
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let etag = resp.e_tag.clone().unwrap_or_default();
+        let headers = Some(ObjectHeaders {
+            cache_control: resp.cache_control.clone(),
+            metadata: resp.metadata.clone().unwrap_or_default(),
+        });
         // Reject BEFORE consuming the body stream — content_length comes back in
         // headers, so this avoids buffering an oversized object into worker memory.
         // When max_inline_bytes is set we MUST know the size up front; some
@@ -516,6 +529,7 @@ impl Backend for S3Backend {
             last_modified,
             size,
             offset: 0,
+            headers,
         })
     }
 
@@ -760,6 +774,7 @@ impl Backend for S3Backend {
             checksum_sha256: resp.checksum_sha256.clone(),
             checksum_type,
             content_type,
+            cache_control: resp.cache_control,
             etag,
             last_modified,
             size,
@@ -1002,7 +1017,7 @@ impl Backend for S3Backend {
                 resp.version_id,
             )
         };
-        let source = self.remove_if_unchanged(&req.source_key, &from.etag).await;
+        let source = self.remove_if_unchanged(&req.source_key, &from).await;
         Ok(Some(MoveResp {
             etag,
             size: from.size,
@@ -1288,24 +1303,28 @@ impl S3RelayUpload {
 
 #[async_trait]
 impl RelayUpload for S3RelayUpload {
-    /// A part, plus the write that completes it (the whole object, when
-    /// it is smaller).
+    /// A part (the whole object, when it is smaller).
     fn buffer_bytes(&self) -> u64 {
-        self.declared.min(self.part_size as u64 + RELAY_WRITE_MAX)
+        self.declared.min(self.part_size as u64)
     }
 
-    async fn write(&mut self, bytes: &[u8]) -> Result<(), BackendError> {
-        // Reserved at its most (`buffer_bytes`) once per part, never grown
-        // by doubling; a sent part takes the allocation with it (handed to
-        // the SDK without a copy), so one part is held at a time.
-        if self.buffer.capacity() < self.buffer.len() + bytes.len() {
-            self.buffer
-                .reserve_exact(self.buffer_bytes() as usize - self.buffer.len());
-        }
-        self.buffer.extend_from_slice(bytes);
-        self.size += bytes.len() as u64;
-        if self.buffer.len() >= self.part_size {
-            self.send_part().await?;
+    /// Every part but the last is exactly `part_size` bytes: R2 refuses to
+    /// complete an upload whose other parts differ in size.
+    async fn write(&mut self, mut bytes: &[u8]) -> Result<(), BackendError> {
+        while !bytes.is_empty() {
+            let (now, later) = bytes.split_at(bytes.len().min(self.part_size - self.buffer.len()));
+            let sent = self.size - self.buffer.len() as u64;
+            fill_piece(
+                &mut self.buffer,
+                now,
+                self.part_size,
+                self.declared.saturating_sub(sent),
+            );
+            self.size += now.len() as u64;
+            bytes = later;
+            if self.buffer.len() == self.part_size {
+                self.send_part().await?;
+            }
         }
         Ok(())
     }
@@ -1371,20 +1390,31 @@ impl RelayUpload for S3RelayUpload {
         })
     }
 
-    async fn abort(&mut self) {
+    async fn abort(&mut self) -> Result<(), BackendError> {
         self.buffer = Vec::new();
-        if let Some(upload_id) = self.upload_id.take()
-            && let Err(error) = self
+        self.parts = Vec::new();
+        if let Some(upload_id) = &self.upload_id {
+            let answer = self
                 .client
                 .abort_multipart_upload()
                 .bucket(&self.bucket)
                 .key(&self.key)
                 .upload_id(upload_id)
                 .send()
-                .await
-        {
-            tracing::warn!(error = %describe_sdk_error(&error), "abort relay multipart upload");
+                .await;
+            match answer {
+                Ok(_) => {}
+                // Already gone: completed, aborted by a call whose answer was
+                // lost, or deleted with its bucket.
+                Err(error)
+                    if error
+                        .raw_response()
+                        .is_some_and(|r| r.status().as_u16() == 404) => {}
+                Err(error) => return Err(map_s3_error(error)),
+            }
+            self.upload_id = None;
         }
+        Ok(())
     }
 }
 
@@ -1402,6 +1432,7 @@ impl S3Backend {
             .map_err(map_s3_error)?;
         Ok(CopySource {
             etag: resp.e_tag.unwrap_or_default(),
+            version_id: resp.version_id,
             size: resp.content_length.unwrap_or(0).max(0) as u64,
             content_type: resp
                 .content_type
@@ -1430,8 +1461,12 @@ impl S3Backend {
         if_none_match: bool,
     ) -> Result<(String, Option<String>), BackendError> {
         if from.size == 0 {
-            // No byte to copy part by part: an empty conditional PutObject
-            // (the source's ETag is the empty object's whatever its version).
+            // No byte to copy part by part: an empty conditional PutObject.
+            // The HEAD that said the source is empty read all there is of
+            // it, so this copies the source as it was then and no replacement
+            // of it can mix in: there is no `SOURCE_CHANGED` to answer (and
+            // none to undo, which could remove another writer's object). A
+            // move still leaves a source replaced since in place.
             let mut put = self
                 .client
                 .put_object()
@@ -1563,34 +1598,37 @@ impl S3Backend {
         Ok((resp.e_tag.unwrap_or_default(), resp.version_id))
     }
 
-    /// Remove a moved object's source while its ETag is still `etag`.
+    /// Remove a moved object's source while it is still the object `from`
+    /// describes.
     ///
-    /// A HEAD compares first. Where the provider honours `If-Match` on
-    /// DeleteObject (probed once per bucket), the delete carries it and the
-    /// check is atomic; elsewhere (MinIO) the delete follows the HEAD
-    /// unconditionally and the answer says so (`SourceCheck::Head`).
-    async fn remove_if_unchanged(&self, key: &str, etag: &str) -> SourceRemoval {
-        let conditional = !etag.is_empty() && self.delete_honours_if_match().await;
+    /// A HEAD compares the ETag and, on a versioned bucket, the version id
+    /// first. Where the provider honours `If-Match` on DeleteObject (probed
+    /// once per bucket), the delete carries the ETag and that check is
+    /// atomic; elsewhere (MinIO) the delete follows the HEAD unconditionally
+    /// and the answer says so (`SourceCheck::Head`). No provider takes a
+    /// version in the condition: an overwrite with the same bytes between the
+    /// HEAD and the delete goes behind the delete marker, as a noncurrent
+    /// version.
+    async fn remove_if_unchanged(&self, key: &str, from: &CopySource) -> SourceRemoval {
+        let conditional = !from.etag.is_empty() && self.delete_honours_if_match().await;
         let check = if conditional {
             SourceCheck::Conditional
         } else {
             SourceCheck::Head
         };
-        match self
-            .head(HeadReq {
-                key: key.to_string(),
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(current) if current.etag != etag => return SourceRemoval::changed(check),
+        match self.copy_source_head(key).await {
+            Ok(current)
+                if (&current.etag, &current.version_id) != (&from.etag, &from.version_id) =>
+            {
+                return SourceRemoval::changed(check);
+            }
             Ok(_) => {}
             Err(BackendError::NotFound) => return SourceRemoval::deleted(check),
             Err(error) => return SourceRemoval::failed(check, error),
         }
         let mut delete = self.client.delete_object().bucket(&self.bucket).key(key);
         if conditional {
-            delete = delete.if_match(etag);
+            delete = delete.if_match(&from.etag);
         }
         match delete.send().await {
             Ok(_) => SourceRemoval::deleted(check),
@@ -1646,43 +1684,56 @@ impl S3Backend {
             .if_match("\"00000000000000000000000000000000\"")
             .send()
             .await;
-        let honoured = matches!(&wrong, Err(error) if precondition_failed(error));
-        // Leave nothing behind: on a versioned bucket the probe's version
-        // and the delete marker a refused condition did not stop, by id.
-        let mut versions: Vec<Option<String>> = Vec::new();
-        match put
-            .version_id()
-            .filter(|id| !id.is_empty() && *id != "null")
-        {
-            Some(version) => {
-                versions.push(Some(version.to_string()));
-                if let Ok(deleted) = &wrong
-                    && let Some(marker) = deleted.version_id().filter(|id| !id.is_empty())
-                {
-                    versions.push(Some(marker.to_string()));
-                }
+        // Only a delete that went through shows the condition ignored, and
+        // only a 412 that it is honoured: a timeout or a 5xx says neither.
+        let honoured = match &wrong {
+            Ok(_) => Some(false),
+            Err(error) if precondition_failed(error) => Some(true),
+            Err(_) => None,
+        };
+        // Leave nothing behind: on a versioned bucket what is there goes by
+        // id ("null" on a suspended one), since a plain delete would only add
+        // a marker.
+        let mut versions: Vec<String> = put.version_id().map(str::to_string).into_iter().collect();
+        if let Ok(deleted) = &wrong {
+            versions.extend(deleted.version_id().map(str::to_string));
+        } else if versions.is_empty() {
+            let deleted = self
+                .client
+                .delete_object()
+                .bucket(&self.bucket)
+                .key(&key)
+                .send()
+                .await;
+            // A versioned bucket that did not name the probe's version.
+            if let Ok(deleted) = deleted
+                && deleted.delete_marker() == Some(true)
+            {
+                versions.extend(deleted.version_id().map(str::to_string));
             }
-            None if wrong.is_err() => versions.push(None),
-            None => {}
         }
+        versions.retain(|id| !id.is_empty());
+        versions.dedup();
         for version in versions {
             let _ = self
                 .client
                 .delete_object()
                 .bucket(&self.bucket)
                 .key(&key)
-                .set_version_id(version)
+                .version_id(version)
                 .send()
                 .await;
         }
-        tracing::debug!(bucket = %self.bucket, honoured, "probed If-Match on DeleteObject");
-        Some(honoured)
+        tracing::debug!(bucket = %self.bucket, ?honoured, "probed If-Match on DeleteObject");
+        honoured
     }
 }
 
 /// The source of a server-side copy, as one HEAD read it.
 struct CopySource {
     etag: String,
+    /// On a versioned bucket: two versions of the same bytes share an ETag.
+    version_id: Option<String>,
     size: u64,
     content_type: String,
     cache_control: Option<String>,
@@ -1856,6 +1907,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::fake::{FakeProvider, Seen, reply};
 
     async fn r2(access_key_id: &str) -> S3Backend {
         S3Backend::build(
@@ -1893,6 +1945,227 @@ mod tests {
         if let Some(earlier) = now.checked_sub(PROBE_RETRY + std::time::Duration::from_secs(1)) {
             assert_eq!(DeleteProbe::Failed(earlier).cached(), None, "probed again");
         }
+    }
+
+    async fn on(provider: &FakeProvider) -> S3Backend {
+        S3Backend::build(
+            S3BackendOpts {
+                region: "us-east-1",
+                credentials: Some(S3StaticCreds {
+                    access_key_id: "k".into(),
+                    secret_access_key: "s".into(),
+                    session_token: None,
+                }),
+                endpoint_url: Some(provider.url.clone()),
+                force_path_style: true,
+                provider_tag: "s3",
+                fast_fail: true,
+            },
+            "bucket".into(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_relay_upload_s3_did_not_abort_can_be_aborted_again() {
+        const MIB: usize = 1024 * 1024;
+        const GONE: &str = "<Error><Code>NoSuchUpload</Code><Message>gone</Message></Error>";
+        for (status, body) in [(204, ""), (404, GONE)] {
+            let provider = FakeProvider::start(move |before, now| match now.method.as_str() {
+                "POST" => reply(
+                    200,
+                    &[],
+                    "<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>",
+                ),
+                "PUT" => reply(200, &[("etag", "\"part\"")], ""),
+                _ if before.iter().any(|seen| seen.method == "DELETE") => reply(status, &[], body),
+                _ => reply(403, &[], "<Error><Code>AccessDenied</Code></Error>"),
+            })
+            .await;
+            let mut upload = on(&provider)
+                .await
+                .begin_relay_upload(RelayUploadReq {
+                    key: "big.bin".into(),
+                    content_type: "application/octet-stream".into(),
+                    size: 9 * MIB as u64,
+                    if_none_match: false,
+                })
+                .await
+                .unwrap();
+            upload.write(&vec![0; 8 * MIB + 1]).await.unwrap();
+            let error = upload.abort().await.unwrap_err();
+            assert!(matches!(error, BackendError::AuthFailed(_)), "{error}");
+            upload.abort().await.unwrap();
+            // Done: nothing more is asked.
+            upload.abort().await.unwrap();
+            let seen = provider.seen();
+            let aborts = seen.iter().filter(|seen| seen.method == "DELETE");
+            assert_eq!(
+                aborts
+                    .map(|seen| seen.query["uploadId"].as_str())
+                    .collect::<Vec<_>>(),
+                ["u"; 2]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_relay_part_but_the_last_has_the_same_size() {
+        const MIB: usize = 1024 * 1024;
+        let provider = FakeProvider::start(|_, now| match now.method.as_str() {
+            "POST" if now.query.contains_key("uploads") => reply(
+                200,
+                &[],
+                "<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>",
+            ),
+            "POST" => reply(
+                200,
+                &[],
+                "<CompleteMultipartUploadResult><ETag>&quot;e-3&quot;</ETag></CompleteMultipartUploadResult>",
+            ),
+            _ => reply(200, &[("etag", "\"part\"")], ""),
+        })
+        .await;
+        let body: Vec<u8> = (0..20 * MIB).map(|i| (i % 251) as u8).collect();
+        let mut upload = on(&provider)
+            .await
+            .begin_relay_upload(RelayUploadReq {
+                key: "big.bin".into(),
+                content_type: "application/octet-stream".into(),
+                size: body.len() as u64,
+                if_none_match: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(upload.buffer_bytes(), 8 * MIB as u64, "one part");
+        for chunk in body.chunks(5 * MIB + 1) {
+            upload.write(chunk).await.unwrap();
+        }
+        upload.prepare_finish().await.unwrap();
+        let done = upload.finish().await.unwrap();
+        assert_eq!(done.size, body.len() as u64);
+        let parts: Vec<Seen> = provider
+            .seen()
+            .into_iter()
+            .filter(|seen| seen.method == "PUT")
+            .collect();
+        let sizes: Vec<usize> = parts.iter().map(|part| part.body.len()).collect();
+        assert_eq!(sizes, [8 * MIB, 8 * MIB, 4 * MIB]);
+        let sent: Vec<u8> = parts.into_iter().flat_map(|part| part.body).collect();
+        assert!(sent == body);
+    }
+
+    #[tokio::test]
+    async fn a_move_leaves_a_source_overwritten_with_the_same_bytes() {
+        // (the source's version after the copy, whether it is removed)
+        for (after, removed) in [("v2", false), ("v1", true)] {
+            let provider = FakeProvider::start(move |before, now| {
+                let source = now.path == "/bucket/from.txt";
+                match now.method.as_str() {
+                    "HEAD" => {
+                        let copied = before.iter().any(|seen| seen.path == "/bucket/to.txt");
+                        let version = if copied { after } else { "v1" };
+                        // The same bytes, so the same ETag.
+                        let headers = [("etag", "\"same\""), ("x-amz-version-id", version)];
+                        reply(200, &headers, "")
+                    }
+                    "PUT" if !source => reply(
+                        200,
+                        &[],
+                        "<CopyObjectResult><ETag>&quot;same&quot;</ETag></CopyObjectResult>",
+                    ),
+                    _ => reply(200, &[], ""),
+                }
+            })
+            .await;
+            let moved = on(&provider)
+                .await
+                .move_object(&MoveReq {
+                    source_key: "from.txt".into(),
+                    key: "to.txt".into(),
+                    if_none_match: false,
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(moved.source.deleted, removed, "{after}");
+            let deleted = provider
+                .seen()
+                .iter()
+                .any(|seen| seen.method == "DELETE" && seen.path == "/bucket/from.txt");
+            assert_eq!(deleted, removed, "{after}");
+        }
+    }
+
+    /// Probes a bucket whose PUT answers `version` and whose DELETE with a
+    /// condition answers `wrong`: what the probe learned, and the versions it
+    /// deleted afterwards (`None`: a plain delete).
+    async fn probed(
+        version: Option<&'static str>,
+        wrong: (u16, Option<&'static str>),
+        plain: Option<&'static str>,
+    ) -> (Option<bool>, Vec<Option<String>>) {
+        fn versioned(status: u16, version: Option<&str>, marker: bool) -> axum::response::Response {
+            let mut headers = Vec::new();
+            if let Some(version) = version {
+                headers.push(("x-amz-version-id", version));
+                if marker {
+                    headers.push(("x-amz-delete-marker", "true"));
+                }
+            }
+            reply(status, &headers, "")
+        }
+        let provider = FakeProvider::start(move |_, now| match now.method.as_str() {
+            "PUT" => versioned(200, version, false),
+            _ if now.headers.contains_key("if-match") => versioned(wrong.0, wrong.1, true),
+            _ if now.query.contains_key("versionId") => reply(204, &[], ""),
+            _ => versioned(204, plain, true),
+        })
+        .await;
+        let learned = on(&provider).await.probe_delete_if_match().await;
+        let cleaned = provider
+            .seen()
+            .iter()
+            .filter(|seen| seen.method == "DELETE" && !seen.headers.contains_key("if-match"))
+            .map(|seen| seen.query.get("versionId").cloned())
+            .collect();
+        (learned, cleaned)
+    }
+
+    #[tokio::test]
+    async fn the_delete_probe_learns_only_from_a_clear_answer_and_leaves_nothing() {
+        let id = |id: &str| Some(id.to_string());
+        // Honoured: the object is still there, and goes by its version.
+        assert_eq!(
+            probed(None, (412, None), None).await,
+            (Some(true), vec![None])
+        );
+        assert_eq!(
+            probed(Some("v1"), (412, None), None).await,
+            (Some(true), vec![id("v1")])
+        );
+        assert_eq!(
+            probed(Some("null"), (412, None), None).await,
+            (Some(true), vec![id("null")]),
+            "a suspended bucket: a plain delete would leave a marker"
+        );
+        // A version the PUT did not name: the marker the delete left goes.
+        assert_eq!(
+            probed(None, (412, None), Some("null")).await,
+            (Some(true), vec![None, id("null")])
+        );
+        // Ignored: the delete went through.
+        assert_eq!(probed(None, (204, None), None).await, (Some(false), vec![]));
+        assert_eq!(
+            probed(Some("v1"), (204, Some("m1")), None).await,
+            (Some(false), vec![id("v1"), id("m1")])
+        );
+        // Neither: nothing is learned, and the probe runs again later.
+        assert_eq!(
+            probed(Some("v1"), (503, None), None).await,
+            (None, vec![id("v1")])
+        );
     }
 
     #[test]

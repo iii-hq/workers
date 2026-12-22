@@ -1,6 +1,6 @@
 //! `harness::switch`: move a started chat from one agent harness to another
 //! between turns. Every check that could make the move lose something (a
-//! running turn, a queued message, an open card, an armed wake, a working
+//! running turn, a queued message, an open card, an active observer, a working
 //! sub-agent) runs under the session lock, before anything is released or
 //! written.
 
@@ -25,11 +25,17 @@ use crate::types::message::AgentMessage;
 use crate::types::turn::TurnStatus;
 
 pub const SWITCH_ID: &str = "harness::switch";
-pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level and speed, and a harness_switch entry marks the transcript. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness.";
+pub const SWITCH_DESC: &str = "Internal control-plane: move a started chat to another harness between turns, { session_id, harness } -> { session_id, from, to }. Only between agent-worker harnesses that advertise switch_from / switch_to. The old agent's worker releases the chat (<namespace>::harness::release, 15 s), its turn record is dropped, session::set-harness stores the new harness and clears model, thinking_level, speed and account_in_use, and a harness_switch entry marks the transcript. Refused with target_unavailable, target_cannot_switch, or switch_refused and a reason; every refusal but release_failed comes before anything changes, and after release_failed the chat is still on the old harness.";
 
 const RELEASE_TIMEOUT_MS: u64 = 15_000;
-/// The per-chat model settings the ADE writes: the new harness has its own.
-const CLEARED_META_KEYS: [&str; 3] = ["model", "thinking_level", "speed"];
+/// The per-chat model settings the ADE writes, and the account the old
+/// harness's agent ran on (P156): the new harness has its own.
+const CLEARED_META_KEYS: [&str; 4] = [
+    "model",
+    "thinking_level",
+    "speed",
+    crate::accounts::IN_USE_KEY,
+];
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SwitchRequest {
@@ -274,10 +280,10 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
         ));
     }
     let now = AgentMessage::now_ms();
-    // A spent wake still stored may be claimed and waiting on this lock to
+    // A spent observer still stored may be claimed and waiting on this lock to
     // deliver. So may an expired one: its fire was claimed before the
     // deadline, and the delivery marks it in flight until it is retired.
-    let mut wakes: Vec<_> = deps
+    let mut observers: Vec<_> = deps
         .bindings()
         .await
         .list_for_owner(id)
@@ -289,9 +295,9 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
                     || !matches!(b.lifecycle.expires_at, Some(at) if now >= at))
         })
         .collect();
-    if !wakes.is_empty() {
-        wakes.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        let mut labels = wakes
+    if !observers.is_empty() {
+        observers.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        let mut labels = observers
             .iter()
             .take(3)
             .map(|b| {
@@ -301,13 +307,13 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if wakes.len() > 3 {
-            labels.push_str(&format!(" and {} more", wakes.len() - 3));
+        if observers.len() > 3 {
+            labels.push_str(&format!(" and {} more", observers.len() - 3));
         }
         return Err(refuse(
-            "armed_wake",
+            "observing",
             format!(
-                "This chat has observers that would wake it: {labels}. Remove them in the chat's observers panel, then switch."
+                "This chat has observers that would notify it: {labels}. Remove them in the chat's observers panel, then switch."
             ),
         ));
     }

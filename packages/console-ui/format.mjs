@@ -71,7 +71,7 @@ export function formatBytes(n) {
 /* ── harness envelope ───────────────────────────────────────────────── */
 
 /**
- * The harness wraps every tool result in `{ content: ContentBlock[],
+ * The harness wraps every function result in `{ content: ContentBlock[],
  * details, terminate }` before relaying it; the console sees the same
  * shape on the function_call output stream. This peels the wrapper so a
  * renderer works on the flat response. Idempotent: an already-flat payload

@@ -1212,7 +1212,13 @@ mod tests {
     #[test]
     fn a_user_message_with_its_own_origin_is_never_in_scope() {
         let entries = transcript(&[
-            ("u1", None, "user", Some("a"), "wake: the walrus task"),
+            (
+                "u1",
+                None,
+                "user",
+                Some("a"),
+                "notification: the walrus task",
+            ),
             ("v1", Some("u1"), "assistant", Some("a"), "on it"),
         ]);
         assert_eq!(scoped_hit(&entries, "walrus", "a"), None);

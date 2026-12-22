@@ -1,14 +1,14 @@
-//! INT-014 — the database medium drives the SAME generic wake path state
+//! INT-014 — the database medium drives the SAME generic notify path state
 //! does: a `database::on-row-changed` observer notifies its owner when a row
 //! lands, with no database-specific anything in delivery.
 //!
 //! Together with INT-005/INT-006 (state) and INT-013 (timer) this pins the
 //! medium-agnostic claim: the parent picks the shared mechanism — here a
-//! SQLite table — observes ONE wake on its change stream, and the identical
-//! deliver → notify hop wakes it. The stack runs the real `database` worker
+//! SQLite table — creates ONE observer on its change stream, and the identical
+//! deliver → notify hop notifies it. The stack runs the real `database` worker
 //! (see `stack/config.rs`); the probe's `executeBatch` creates the table and
 //! inserts the row, and only the INSERT emits (row events are op-classified,
-//! not CDC). The INSERT's `RETURNING` rows ride the wake as parseable JSON —
+//! not CDC). The INSERT's `RETURNING` rows ride the notification as parseable JSON —
 //! the row-data path MOT-4778 bounds structurally instead of cutting.
 //!
 //! Same standing + `max_fires: 1` shape as INT-006, for the same reason: the
@@ -48,8 +48,8 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "database-row-wake",
-        "A database::on-row-changed wake notifies the owner through the same generic delivery \
+        "database-row-observer",
+        "A database::on-row-changed observer notifies the owner through the same generic delivery \
          path the state medium uses.",
         ScenarioDriver::Direct,
         model.clone(),
@@ -67,7 +67,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     .scenario_timeout_ms(60_000)
     .terminal_turn_statuses(["completed", "completed"])
     // One transaction: DDL + the INSERT. The row event flushes post-commit,
-    // fires the binding, and wakes the idle session.
+    // fires the binding, and notifies the idle session.
     .probe_after(
         1,
         "database::executeBatch",
@@ -90,7 +90,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 register_args,
                 8,
@@ -106,9 +106,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_exact_after_controls([OBSERVE, TODO], [record.tool()]),
@@ -167,24 +167,24 @@ pub(super) fn scenario() -> ScenarioFixture {
                 text.contains("[notification]").then_some(text)
             })
             .next()
-            .ok_or_else(|| anyhow::anyhow!("no [notification] wake in the transcript"))?;
+            .ok_or_else(|| anyhow::anyhow!("no [notification] in the transcript"))?;
         anyhow::ensure!(
             notification.contains(TABLE),
-            "the wake must name the changed table: {notification}"
+            "the notification must name the changed table: {notification}"
         );
         anyhow::ensure!(
             notification.contains("affected_rows"),
-            "the wake must carry the row event: {notification}"
+            "the notification must carry the row event: {notification}"
         );
-        // The writer's RETURNING rows ride the wake, and the wake is JSON the
+        // The writer's RETURNING rows ride the notification, and it is JSON the
         // model can parse — never a fragment cut mid-structure.
         let json = &notification[notification
             .find('{')
-            .ok_or_else(|| anyhow::anyhow!("no JSON in wake: {notification}"))?..];
+            .ok_or_else(|| anyhow::anyhow!("no JSON in notification: {notification}"))?..];
         let event: Value = serde_json::from_str(json)?;
         anyhow::ensure!(
             event["returning"][0]["name"] == "widget",
-            "RETURNING rows must ride the wake: {notification}"
+            "RETURNING rows must ride the notification: {notification}"
         );
 
         let retired = run.transcript.iter().any(|item| {
@@ -213,7 +213,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixture_mirrors_the_state_wake_shape_over_the_database_medium() {
+    fn fixture_mirrors_the_state_observer_shape_over_the_database_medium() {
         let fixture = scenario();
         fixture.validate().unwrap();
         assert_eq!(fixture.expected_terminal_turns, 2);

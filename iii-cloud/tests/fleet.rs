@@ -385,7 +385,7 @@ async fn the_view_goes_by_revision_and_every_keepalive() {
 }
 
 #[tokio::test]
-async fn the_task_reconciles_when_woken() {
+async fn the_task_reconciles_when_notified() {
     let server = MockServer::start().await;
     let (h, cp) = setup(&server);
     enroll_ok(&server, 0).await;

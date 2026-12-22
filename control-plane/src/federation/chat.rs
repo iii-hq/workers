@@ -1779,12 +1779,12 @@ fn approval_ids(attention_id: &str) -> Option<(String, String)> {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct MessageAdded {}
 
-/// The wake's answer: nothing.
+/// The notification's answer: nothing.
 #[derive(Debug, Default, Serialize, JsonSchema)]
-pub struct Woken {}
+pub struct Notified {}
 
 /// `control-plane::federation::chat_keys`, `control-plane::on-chat-frames` and the private
-/// target of the observer that wakes the watcher.
+/// target of the observer that notifies the watcher.
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
     register_async(
         iii,
@@ -1803,7 +1803,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         WAKE,
         RegisterFunction::new(move |_: MessageAdded| {
             wake.chat.wake();
-            Ok::<_, Error>(Woken {})
+            Ok::<_, Error>(Notified {})
         })
         .description("A message was added to a session someone watches.")
         .private(),

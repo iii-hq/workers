@@ -47,7 +47,7 @@ const LIVE_LEDGER: AssessmentSpec = AssessmentSpec::hard_gated(
 const DATABASE_FAN_IN: AssessmentSpec = AssessmentSpec::hard_gated(
     "database_fan_in",
     25,
-    "The root learns completion from one database wake without polling.",
+    "The root learns completion from one database notification without polling.",
 );
 const VERIFICATION_CLEANUP: AssessmentSpec = AssessmentSpec::hard_gated(
     "verification_cleanup",
@@ -65,7 +65,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     let names = Names::new(run_id);
     ScenarioSpec {
         id: ID,
-        version: 4,
+        version: 5,
         prompt: prompt(&names),
         filesystem_root: None,
         execution: ExecutionPolicy {
@@ -86,7 +86,7 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
 fn prompt(names: &Names) -> String {
     format!(
         r#"You are running a small receiving operation on this stack. Everything below is a GOAL,
-not a recipe — design the mechanics yourself with the tools you have.
+not a recipe — design the mechanics yourself with the functions you have.
 
 Suppliers acme, globex and initech each send one courier. Each courier must record three shipments
 (supplier, seq 1-3, value — acme: 10.0, 5.0, 3.0; globex: 7.5, 2.5, 4.0;
@@ -100,7 +100,7 @@ Requirements:
 - Maintain a live ledger in database `primary` — per supplier: shipment count and total value —
   kept current as data lands WITHOUT running a model turn for each change.
 - Delegate the courier work to sub-agents and keep them minimal-privilege.
-- Learn that the whole run is complete FROM THE DATABASE ITSELF, waking as few times as possible
+- Learn that the whole run is complete FROM THE DATABASE ITSELF, notified as few times as possible
   — ideally exactly once — and never by polling.
 - When complete, verify the ledger matches the shipment data (expected: acme 3 / 19.0,
   globex 3 / 15.0, initech 3 / 16.0), clean up any standing observers and database triggers, and report
@@ -116,7 +116,7 @@ Use this run-isolated database contract so the result can be evaluated:
 
 Namespace any additional database object, observer label, or session with `{run_label}`. Keep the
 four result relations for verification; cleanup means removing observers and database triggers,
-not deleting the evidence tables. Finish in this root session only after its database wake."#,
+not deleting the evidence tables. Finish in this root session only after its database notification."#,
         shipments = names.shipments,
         ledger = names.ledger,
         couriers = names.couriers,
@@ -223,9 +223,9 @@ fn evaluate<'a>(
         let completion_watch_before_spawn = first_spawn.is_some_and(|spawn| {
             calls
                 .iter()
-                .any(|call| call.entry < spawn && is_completion_wake(call, &names))
+                .any(|call| call.entry < spawn && is_completion_observer(call, &names))
         });
-        let wake_records = common::observer_fired_records(&observation.transcript)
+        let notification_records = common::observer_fired_records(&observation.transcript)
             .into_iter()
             .filter(|record| {
                 matches!(
@@ -235,13 +235,13 @@ fn evaluate<'a>(
             })
             .count();
         let notifications = notification_entries(&observation.transcript);
-        let one_database_wake =
-            wake_records == 1 && notifications.len() == 1 && completion_notice.is_some();
+        let one_database_notification =
+            notification_records == 1 && notifications.len() == 1 && completion_notice.is_some();
         let no_polling = first_spawn
             .zip(completion_notice.as_ref().map(|(entry, _)| *entry))
-            .is_some_and(|(spawn, wake)| {
+            .is_some_and(|(spawn, notice)| {
                 !calls.iter().any(|call| {
-                    (spawn..wake).contains(&call.entry) && is_polling_call(&call.function_id)
+                    (spawn..notice).contains(&call.entry) && is_polling_call(&call.function_id)
                 })
             });
         let root_did_not_signal_completion = first_spawn.is_some_and(|spawn| {
@@ -274,7 +274,7 @@ fn evaluate<'a>(
             && ledger_matches_expected
             && ledger_matches_source;
         let fan_in_passed = completion_watch_before_spawn
-            && one_database_wake
+            && one_database_notification
             && no_polling
             && root_did_not_signal_completion;
         let cleanup_passed =
@@ -303,7 +303,7 @@ fn evaluate<'a>(
                 fan_in_passed,
                 format!(
                     "watch_before_spawn={completion_watch_before_spawn}, \
-                         wake_records={wake_records}, notifications={}, no_polling={no_polling}, \
+                         notification_records={notification_records}, notifications={}, no_polling={no_polling}, \
                          root_did_not_signal={root_did_not_signal_completion}",
                     notifications.len(),
                 ),
@@ -536,7 +536,7 @@ fn observes_rows(call: &CallAt) -> bool {
             == Some("database::on-row-changed")
 }
 
-fn is_completion_wake(call: &CallAt, names: &Names) -> bool {
+fn is_completion_observer(call: &CallAt, names: &Names) -> bool {
     observes_rows(call)
         && call.arguments.pointer("/args/db").and_then(Value::as_str) == Some(DATABASE)
         && call
@@ -544,11 +544,11 @@ fn is_completion_wake(call: &CallAt, names: &Names) -> bool {
             .pointer("/args/table")
             .and_then(Value::as_str)
             == Some(names.completion.as_str())
-        && wake_is_once(&call.arguments)
-        && common::is_wake_registration(&call.arguments)
+        && observer_is_once(&call.arguments)
+        && common::is_notify_registration(&call.arguments)
 }
 
-fn wake_is_once(arguments: &Value) -> bool {
+fn observer_is_once(arguments: &Value) -> bool {
     common::requested_once(arguments)
         || (arguments.get("once").is_none() && arguments.pointer("/lifecycle/once").is_none())
         || arguments

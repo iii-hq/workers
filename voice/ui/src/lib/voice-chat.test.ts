@@ -220,7 +220,7 @@ const entry = (overrides: Partial<SessionMessageEntry> = {}): SessionMessageEntr
   message: { role: 'assistant', content: [{ type: 'text', text: 'Final answer.' }] }, ...overrides,
 })
 describe('final text lookup', () => {
-  it('ignores commentary/tool calls, other turns and elided entries', () => {
+  it('ignores commentary/function calls, other turns and elided entries', () => {
     expect(finalReply(entry(), 'new-turn')).toEqual({ id: 'reply', text: 'Final answer.' })
     expect(finalReply(entry(), 'old-turn')).toBeNull()
     expect(finalReply(entry({ elided: true }))).toBeNull()

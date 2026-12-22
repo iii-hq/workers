@@ -308,7 +308,7 @@ pub struct CheckRequest {
     #[serde(default)]
     pub force: Option<bool>,
     /// The page's own: a check the person started on the page. When the hand-off's agent
-    /// waits on a wake, it hears what is left for it. Agents never send it.
+    /// is observing, it hears what is left for it. Agents never send it.
     #[serde(default)]
     pub from_page: bool,
 }
@@ -683,11 +683,11 @@ pub enum FeedRole {
 /// One compact line of the agent's chat, secrets redacted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FeedLine {
-    /// The chat entry's id (a tool line: its call's id); the page keeps the newest it has seen.
+    /// The chat entry's id (a call line: its call's id); the page keeps the newest it has seen.
     pub id: String,
     pub role: FeedRole,
     pub text: String,
-    /// A tool line's file (the call's `path`), as the agent named it: the page opens it in the IDE.
+    /// A call line's file (the call's `path`), as the agent named it: the page opens it in the IDE.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
@@ -846,8 +846,8 @@ pub enum AgentPhase {
     Starting,
     Working,
     WaitingForYou,
-    /// The turn ended on a wake the agent armed (an observer that notifies its
-    /// chat, unfired and unexpired): it waits on an event, not on the person.
+    /// The turn ended while the agent is observing (an active observer that notifies
+    /// its chat, unfired and unexpired): it waits on an event, not on the person.
     Waiting,
     Stalled,
     Done,
@@ -855,7 +855,7 @@ pub enum AgentPhase {
 }
 
 /// What the agent is doing for a hand-off, as the worker sees it. Descriptions
-/// only: no message body, tool input or result is ever copied here.
+/// only: no message body, call input or result is ever copied here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentState {
     pub handoff_id: String,
@@ -975,7 +975,7 @@ pub struct Handoff {
     /// Text to send into the chat once it is found (a double click before it started).
     #[serde(default)]
     pub pending_text: Option<String>,
-    /// Where this hand-off works: the agent's tools follow it, not the global selection.
+    /// Where this hand-off works: the agent's calls follow it, not the global selection.
     #[serde(default)]
     pub workspace_path: String,
     #[serde(default)]
@@ -1009,14 +1009,14 @@ pub struct Handoff {
     #[serde(default)]
     pub waited_run: Option<String>,
     /// A check the person started on this hand-off's worktree ended while the agent
-    /// waited on a wake: the poll judges it once (`person_check_told` is the last
+    /// was observing: the poll judges it once (`person_check_told` is the last
     /// one it did), and sends the agent what it owns.
     #[serde(default)]
     pub person_check: Option<String>,
     #[serde(default)]
     pub person_check_told: Option<String>,
     /// The check `person_check_told` names, when the agent was really sent a message for it
-    /// (told without a send: the agent was working, the cap was reached, a wake was armed).
+    /// (told without a send: the agent was working, the cap was reached, the session was observing).
     #[serde(default)]
     pub person_check_sent: Option<String>,
     /// The chat the page opened for this hand-off (`handoff::bind`): the session it is, once it exists.

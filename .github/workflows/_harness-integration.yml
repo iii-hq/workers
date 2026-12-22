@@ -3,11 +3,11 @@ name: Harness integration
 on:
   workflow_call:
     inputs:
-      save-cache:
-        description: Save build caches from this trusted invocation
-        type: boolean
+      profile:
+        description: "Build profile of the stack: `ci` (no LTO, fast) or `release` (what ships)"
+        type: string
         required: false
-        default: false
+        default: release
       coverage:
         description: Instrument the harness stack and produce an LLVM coverage report
         type: boolean
@@ -28,11 +28,19 @@ on:
         type: string
         required: false
         default: ubuntu-latest
-      cache-key-suffix:
-        description: Cache cohort used to isolate comparable warm and cold runs
-        type: string
+      use-cache:
+        description: Reuse prebuilt binaries and compiled crates (false measures a cold build)
+        type: boolean
         required: false
-        default: ''
+        default: true
+    # Absent on a fork's pull request: everything compiles, nothing is stored.
+    secrets:
+      CI_CACHE_ENDPOINT:
+        required: false
+      CI_CACHE_ACCESS_KEY_ID:
+        required: false
+      CI_CACHE_SECRET_ACCESS_KEY:
+        required: false
 
 jobs:
   validate:
@@ -48,6 +56,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # 1.97.1
         with:
           toolchain: 1.97.1
+
+      - uses: ./.github/actions/sccache
+        if: inputs.use-cache
+        with:
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
 
       # The integration crate links the harness (for its response-language
       # detector); these tests never serve the harness UI, so a stub bundle
@@ -79,36 +95,6 @@ jobs:
         id: source
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # 1.97.1
-        with:
-          toolchain: 1.97.1
-          components: ${{ inputs.coverage && 'llvm-tools' || '' }}
-
-      # rust-cache hashes every installed toolchain into its key, and the
-      # larger-runner image ships a different preinstalled stable than
-      # ubuntu-latest. Leaving those extras in place gave the trusted main
-      # build and the PR builds different keys, so PRs never restored the
-      # cache main published. Keep only the pinned toolchain before the key
-      # is computed.
-      - name: Keep only the pinned Rust toolchain
-        run: |
-          set -euo pipefail
-          active="$(rustup show active-toolchain | awk '{print $1}')"
-          rustup toolchain list --quiet \
-            | { grep -vxF "$active" || true; } \
-            | xargs -r -n1 rustup toolchain uninstall
-          rustup toolchain list
-
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
-        with:
-          version: 11.13.1
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          # setup-node v5 auto-caches when package.json declares packageManager.
-          # This step never cached; the repository is already over its cache budget.
-          node-version: 22
-
       - name: Install verified iii RC
         id: engine
         env:
@@ -132,46 +118,21 @@ jobs:
           echo "III_ENGINE_VERSION=$version" >> "$GITHUB_ENV"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
 
-      - name: Restore integration Rust cache
-        id: stack-cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          # Instrumented builds have different fingerprints; keep them on their
-          # own key so coverage runs never poison the normal cache.
-          shared-key: ${{ inputs.coverage && 'harness-integration-coverage' || 'harness-integration' }}${{ inputs.cache-key-suffix && format('-{0}', inputs.cache-key-suffix) || '' }}
-          save-if: ${{ inputs.save-cache || inputs.coverage }}
-          cache-directories: target/integration-build
-          workspaces: |
-            harness -> target
-            queue -> target
-            session-manager -> target
-            context-manager -> target
-            cron -> target
-            iii-directory -> target
-            state -> target
-            ade -> target
-            database -> target
-
+      # One entry per binary, keyed by the content it is built from: a change
+      # to one worker recompiles that worker and the ones that depend on it.
       - name: Build integration stack once
-        env:
-          RUSTFLAGS: ${{ inputs.coverage && '-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' || '' }}
-        run: make -C harness integration-build CARGO_BUILD_FLAGS="--locked --timings"
-
-      - name: Install Console web dependencies
-        working-directory: ade/web
-        run: pnpm install --frozen-lockfile
-
-      - name: Build Console web app
-        working-directory: ade/web
-        run: pnpm build
-
-      - name: Build ADE worker
-        env:
-          RUSTFLAGS: ${{ inputs.coverage && '-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' || '' }}
-        run: >-
-          cargo build --locked --release --timings
-          --target-dir "$GITHUB_WORKSPACE/target/integration-build"
-          --manifest-path ade/Cargo.toml
+        id: stack
+        uses: ./.github/actions/harness-stack
+        with:
+          profile: ${{ inputs.profile }}
+          bin-dir: target/harness-stack-bin
+          rustflags: ${{ inputs.coverage && '-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' || '' }}
+          components: ${{ inputs.coverage && 'llvm-tools' || '' }}
+          compile-cache: ${{ inputs.use-cache }}
+          endpoint: ${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}
+          bucket: ${{ vars.CI_CACHE_BUCKET }}
+          access-key-id: ${{ inputs.use-cache && secrets.CI_CACHE_ACCESS_KEY_ID || '' }}
+          secret-access-key: ${{ inputs.use-cache && secrets.CI_CACHE_SECRET_ACCESS_KEY || '' }}
 
       - name: Package immutable stack bundle
         run: |
@@ -180,7 +141,7 @@ jobs:
             --source-sha "${{ steps.source.outputs.sha }}" \
             --engine-version "$III_ENGINE_VERSION" \
             --engine-bin "${{ steps.engine.outputs.bin }}" \
-            --bin-dir "$GITHUB_WORKSPACE/target/integration-build/release"
+            --bin-dir "$GITHUB_WORKSPACE/target/harness-stack-bin"
 
       - name: Upload stack bundle
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -191,40 +152,30 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-      - name: Write cache summary
+      - name: Write build summary
         if: always()
         env:
-          STACK_HIT: ${{ steps.stack-cache.outputs.cache-hit }}
-          SAVE_CACHE: ${{ inputs.save-cache }}
           RUNNER_LABEL: ${{ inputs.runner }}
-          CACHE_COHORT: ${{ inputs.cache-key-suffix || 'stable' }}
         run: |
           {
-            echo "### Harness stack build"
             echo
-            echo "| Runner label | Runner name | Cache cohort |"
-            echo "| --- | --- | --- |"
-            echo "| $RUNNER_LABEL | $RUNNER_NAME | $CACHE_COHORT |"
+            echo "Built on $RUNNER_LABEL ($RUNNER_NAME, $(nproc) cores)."
             echo
             echo "The iii engine was resolved from the latest @rc channel: $III_ENGINE_VERSION."
-            echo
-            echo "| Cache | Hit | Save enabled |"
-            echo "| --- | --- | --- |"
-            echo "| integration Rust | ${STACK_HIT:-false} | $SAVE_CACHE |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Rust build timings
-        if: always()
+        if: always() && steps.stack.outputs.built != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: harness-integration-rust-timings
-          path: target/integration-build/cargo-timings/*.html
+          path: target/integration-build/**/cargo-timings/*.html
           retention-days: 14
           if-no-files-found: ignore
 
   integration:
     name: run harness integration
-    needs: [validate, build]
+    needs: build
     runs-on: ${{ inputs.execution-runner }}
     timeout-minutes: 20
     steps:
@@ -259,6 +210,7 @@ jobs:
           make -C harness integration-run
           III_BIN="$STACK_BIN_DIR/iii"
           INTEGRATION_BIN_DIR="$STACK_BIN_DIR"
+          INTEGRATION_JOBS="$(nproc)"
 
       - name: Verify integration report links
         run: |
@@ -312,10 +264,14 @@ jobs:
           if-no-files-found: ignore
 
   playwright:
-    name: run Console Playwright
-    needs: [validate, build]
+    name: run Console Playwright (${{ matrix.shard }}/3)
+    needs: build
     runs-on: ${{ inputs.execution-runner }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -377,13 +333,13 @@ jobs:
           DATABASE_BIN: ${{ github.workspace }}/target/harness-stack/bin/database
           CONSOLE_E2E_ARTIFACTS_DIR: ${{ github.workspace }}/target/console-e2e
           LLVM_PROFILE_FILE: ${{ inputs.coverage && format('{0}/target/coverage/profraw/%m_%p%c.profraw', github.workspace) || '' }}
-        run: pnpm test:e2e
+        run: pnpm test:e2e --shard=${{ matrix.shard }}/3
 
       - name: Upload Playwright coverage profiles
         if: always() && inputs.coverage
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: harness-playwright-profraw
+          name: harness-playwright-${{ matrix.shard }}-profraw
           path: target/coverage/profraw/
           retention-days: 3
           include-hidden-files: true
@@ -393,7 +349,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: console-e2e-artifacts
+          name: console-e2e-artifacts-${{ matrix.shard }}
           path: target/console-e2e/
           retention-days: 14
           if-no-files-found: ignore
@@ -402,9 +358,13 @@ jobs:
   # in-memory backend (ade/web/e2e/workers-harness), so it needs no stack
   # bundle and runs alongside the build instead of after it.
   workers-settings:
-    name: run Workers settings Playwright
+    name: run Workers settings Playwright (${{ matrix.shard }}/2)
     runs-on: ${{ inputs.execution-runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -429,13 +389,13 @@ jobs:
 
       - name: Run Workers settings Playwright scenarios
         working-directory: ade/web
-        run: pnpm test:e2e:workers
+        run: pnpm test:e2e:workers --shard=${{ matrix.shard }}/2
 
       - name: Upload Workers settings artifacts
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: workers-settings-e2e-artifacts
+          name: workers-settings-e2e-artifacts-${{ matrix.shard }}
           path: target/workers-settings-e2e/
           retention-days: 14
           if-no-files-found: ignore

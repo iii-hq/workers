@@ -1214,3 +1214,31 @@ async fn the_chat_says_the_person_stopped_it() {
         ["Background command \"longsleep\" was stopped from the Chat."]
     );
 }
+
+// Prevents: a command whose description reads like Claude Code's resume
+// note ("Check whether the previous session ended cleanly") taken for one,
+// its end then opening no turn: only the note's own words, after the
+// quoted description, count.
+#[test]
+fn only_the_resume_notes_own_words_say_a_restart_left_a_task() {
+    let note = |status: &str, summary: &str| {
+        format!(
+            "<task-notification>\n<task-id>bk2y7q1zd</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>"
+        )
+    };
+    for summary in [
+        "Background shell command \"Wait for the review\" didn't finish before the previous session ended",
+        "Background agent \"Look around\" was restarted after the previous session ended. It is running in the background again.",
+        "Background shell command didn't finish before the previous session ended",
+    ] {
+        assert!(left_by_a_restart(&note("stopped", summary)), "{summary}");
+    }
+    for summary in [
+        "Background command \"Check whether the previous session ended cleanly\" completed (exit code 0)",
+        "Background command \"Say the previous session ended\" failed with exit code 1",
+        "the previous session ended",
+        "Background command \"Tell me\" completed: the previous session ended",
+    ] {
+        assert!(!left_by_a_restart(&note("completed", summary)), "{summary}");
+    }
+}

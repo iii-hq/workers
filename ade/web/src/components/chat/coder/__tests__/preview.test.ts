@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { FunctionCallMessage } from '@/types/chat'
-import { CoderToolView } from '../index'
+import { CoderFunctionView } from '../index'
 
 function pending(input: unknown): FunctionCallMessage {
   return {
@@ -10,10 +10,10 @@ function pending(input: unknown): FunctionCallMessage {
   } as unknown as FunctionCallMessage
 }
 
-describe('CoderToolView.tryRenderPreview', () => {
+describe('CoderFunctionView.tryRenderPreview', () => {
   it('returns null for a request the preview cannot parse, so the raw request shows', () => {
     expect(
-      CoderToolView.tryRenderPreview(
+      CoderFunctionView.tryRenderPreview(
         pending({
           files: [
             {
@@ -25,13 +25,13 @@ describe('CoderToolView.tryRenderPreview', () => {
       ),
     ).toBeNull()
     expect(
-      CoderToolView.tryRenderPreview(pending({ path: 'a', ops: [] })),
+      CoderFunctionView.tryRenderPreview(pending({ path: 'a', ops: [] })),
     ).toBeNull()
   })
 
   it('renders the preview for an op whose missing `op` the worker infers', () => {
     expect(
-      CoderToolView.tryRenderPreview(
+      CoderFunctionView.tryRenderPreview(
         pending({
           files: [{ path: 'a', ops: [{ from_line: 1, to_line: 40 }] }],
         }),

@@ -974,7 +974,7 @@ pub fn selected(ctx: &Ctx) -> Res<Selected> {
     })
 }
 
-/// The environment, worktree and team an agent tool acts on: the hand-off the
+/// The environment, worktree and team an agent's call acts on: the hand-off the
 /// caller names (its own, whatever the page has selected now), else the global
 /// selection. A hand-off whose worktree is on another branch is `WRONG_WORKTREE`.
 pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> {
@@ -1942,7 +1942,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 Ok(run) => run,
                 Err(e) => {
                     // A gate's refusal (a value is missing) still ended the check:
-                    // an agent that waits on a wake hears of what it found.
+                    // an agent that is observing hears of what it found.
                     if request.from_page && request.handoff_id.is_none() {
                         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
                     }
@@ -2056,7 +2056,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             check = c;
         }
     }
-    // A check the person started on a hand-off's worktree: an agent that waits on a wake hears of it.
+    // A check the person started on a hand-off's worktree: an agent that is observing hears of it.
     if request.from_page && request.handoff_id.is_none() {
         crate::handoff::person_check_ended(ctx, &check, &sel.workspace);
     }

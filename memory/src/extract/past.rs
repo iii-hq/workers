@@ -688,7 +688,7 @@ mod tests {
         let replies = [
             (
                 "e1",
-                entry("e1", "user", "woken: ferry harbor", stamped("blog")),
+                entry("e1", "user", "notified: ferry harbor", stamped("blog")),
             ),
             (
                 "e2",

@@ -850,11 +850,11 @@ const CASES: &[Case] = &[
         &[],
     ),
     // Harness messages stored as user lines, which `parse_entry` reads as
-    // `notice`: a wake (`[notification] …`), a resume or validation nudge, a
+    // `notice`: an observer's notification (`[notification] …`), a resume or validation nudge, a
     // subtree deletion notice (by their origin), a workflow's reply (by its
     // entry id).
     case(
-        "cron-wake",
+        "cron-notification",
         "notices",
         &[
             (
@@ -869,7 +869,7 @@ const CASES: &[Case] = &[
         &[],
     ),
     case(
-        "state-wake",
+        "state-notification",
         "notices",
         &[
             (
@@ -975,7 +975,7 @@ const CASES: &[Case] = &[
         &[],
     ),
     case(
-        "wake-beside-fact",
+        "notification-beside-fact",
         "notices",
         &[
             (

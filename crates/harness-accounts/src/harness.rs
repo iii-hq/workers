@@ -74,6 +74,10 @@ pub struct Identity {
     pub held: Held,
     pub email: Option<String>,
     pub organization: Option<String>,
+    /// Which of the person's workspaces it is, where the CLI has no more than
+    /// an id for it. Nobody is told; the same e-mail in another one is another
+    /// sign-in, with another plan and another usage.
+    pub workspace: Option<String>,
     pub plan: Option<String>,
     pub tier: Option<String>,
     /// Its access token expired and is renewed on its next use.
@@ -178,15 +182,22 @@ pub trait Harness: Send + Sync + 'static {
     /// ended ([`Printed::exit`]). Look for how it ended before the page, which
     /// stays in the text. After its end `Nothing` means what the exit status
     /// means: `0` is `Done`, else it failed with its last line. `Done` is
-    /// checked against [`Harness::identity`]. Under endless output it is
+    /// checked against [`Harness::cli_identity`]. Under endless output it is
     /// asked a few times a second. It looks at `printed` and nothing else: it
     /// must not block, no file and no network, as the sign-in waits for it.
     fn read(&self, shape: Shape, printed: &Printed) -> Said;
 
-    /// The CLI says it signed `place` in, or the account got a sign-in it had
-    /// not: for an adapter that writes something down about that. When the CLI
-    /// says so it comes before [`Harness::identity`] tells who it is now. One
-    /// that takes too long is dropped where it is.
+    /// What the CLI itself keeps at `place`, by which a sign-in is measured:
+    /// [`Harness::identity`], unless an account can also run as somebody who
+    /// did not sign in to the CLI.
+    fn cli_identity(&self, place: &Place) -> impl Future<Output = Identity> + Send {
+        self.identity(place)
+    }
+
+    /// A sign-in on `place` is done ([`Harness::cli_identity`] says so too),
+    /// and nobody heard of it yet: for an adapter that writes something down
+    /// about that. One that failed or was cancelled is never told. One that
+    /// takes too long is dropped where it is.
     fn signed_in(&self, _place: &Place) -> impl Future<Output = ()> + Send {
         async {}
     }

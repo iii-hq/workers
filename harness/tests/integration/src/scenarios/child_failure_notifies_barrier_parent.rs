@@ -1,7 +1,7 @@
-//! INT-053 — a parent that armed its own wake before spawning gets a
-//! failures-only report: the child's failure still wakes it, as
+//! INT-053 — a parent that observed for itself before spawning gets a
+//! failures-only report: the child's failure still notifies it, as
 //! `[notification] child ended: … status=failed`, and the parent keeps waiting
-//! on its own wake, which then ends the run.
+//! on its own observer, which then ends the run.
 
 use serde_json::{Value, json};
 
@@ -22,9 +22,9 @@ pub(super) fn scenario() -> ScenarioFixture {
 
     Scenario::new(
         ID,
-        "child-failure-wakes-barrier-parent",
-        "A parent waiting on its own wake hears only its child's failure, then ends on its \
-         own wake.",
+        "child-failure-notifies-barrier-parent",
+        "A parent waiting on its own observer hears only its child's failure, then ends on \
+         its own observer's notification.",
         ScenarioDriver::Direct,
         model.clone(),
     )
@@ -39,7 +39,7 @@ pub(super) fn scenario() -> ScenarioFixture {
     )
     .match_any_dispatch()
     .expects_child_failure()
-    // Turn 1 parks on its own wake, turn 2 (the failure report) parks again,
+    // Turn 1 parks on its own observer, turn 2 (the failure report) parks again,
     // and turn 3 (the verdict) is the terminal one.
     .terminal_turn_statuses(["completed", "completed", "completed"])
     .parked_completions(2)
@@ -60,7 +60,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .tools_subset([]),
             )
             .respond(Response::function_call_raw(
-                "call-arm",
+                "call-observe",
                 OBSERVE,
                 json!({
                     "function_id": "state::on-changed",
@@ -85,9 +85,9 @@ pub(super) fn scenario() -> ScenarioFixture {
                     .messages_subset([
                         json!({ "role": "user" }),
                         json!({ "role": "assistant", "content": [
-                            { "type": "function_call", "id": "call-arm", "function_id": OBSERVE }
+                            { "type": "function_call", "id": "call-observe", "function_id": OBSERVE }
                         ] }),
-                        json!({ "role": "function_result", "function_call_id": "call-arm",
+                        json!({ "role": "function_result", "function_call_id": "call-observe",
                                 "is_error": false }),
                     ])
                     .tools_subset([]),
@@ -122,7 +122,7 @@ pub(super) fn scenario() -> ScenarioFixture {
                     ])
                     .tools_subset([]),
             )
-            .respond(Response::text("armed and spawned", 10, 2)),
+            .respond(Response::text("observing and spawned", 10, 2)),
     )
     .generation(
         Generation::new(4)
@@ -138,39 +138,39 @@ pub(super) fn scenario() -> ScenarioFixture {
             .gate("verifier-hold")
             .fails("scripted child failure"),
     )
-    // Woken by the failure report; its own wake still holds the turn open.
+    // Notified by the failure report; its own observer still holds the turn open.
     .generation(
         Generation::new(5)
             .expect(
                 Request::new()
                     .turn_request_step(0)
                     .system_prompt_sha256("{{system_prompt_sha256}}")
-                    .messages_subset(woken_history(7))
+                    .messages_subset(notified_history(7))
                     .tools_subset([]),
             )
             .respond(Response::text("child failed; still waiting", 10, 2)),
     )
-    // Woken by its own wake on the verdict.
+    // Notified by its own observer on the verdict.
     .generation(
         Generation::new(6)
             .expect(
                 Request::new()
                     .turn_request_step(0)
                     .system_prompt_sha256("{{system_prompt_sha256}}")
-                    .messages_subset(woken_history(9))
+                    .messages_subset(notified_history(9))
                     .tools_subset([]),
             )
             .respond(Response::text("done", 4, 1)),
     )
     .verify(|run| {
-        run.expect_assistant_texts(["armed and spawned", "child failed; still waiting", "done"])?;
+        run.expect_assistant_texts(["observing and spawned", "child failed; still waiting", "done"])?;
         let notifications = run.notifications();
         anyhow::ensure!(
             notifications.len() == 2
                 && notifications[0].starts_with("[notification] child ended: session ")
                 && notifications[0].contains("status=failed")
                 && notifications[1].contains("verdict"),
-            "the failure report, then the parent's own wake: {notifications:?}"
+            "the failure report, then the parent's own observer: {notifications:?}"
         );
         let spawned =
             Value::Array(run.function_results(SPAWN).into_iter().cloned().collect()).to_string();
@@ -179,8 +179,8 @@ pub(super) fn scenario() -> ScenarioFixture {
             "the spawn result must say only a failure reports: {spawned}"
         );
         anyhow::ensure!(
-            run.status.get("expects_wake").and_then(Value::as_bool) == Some(false),
-            "no wake may be left once the verdict arrived: {}",
+            run.status.get("observing").and_then(Value::as_bool) == Some(false),
+            "no observer may be left once the verdict arrived: {}",
             run.status
         );
         run.expect_no_duplicate_messages()
@@ -188,9 +188,9 @@ pub(super) fn scenario() -> ScenarioFixture {
     .build()
 }
 
-/// The parent's history when woken: three steps of turn 1, then alternating
+/// The parent's history when notified: three steps of turn 1, then alternating
 /// replies and notifications.
-fn woken_history(len: usize) -> Vec<Value> {
+fn notified_history(len: usize) -> Vec<Value> {
     (0..len)
         .map(|i| match i {
             0 | 6 | 8 => json!({ "role": "user" }),
