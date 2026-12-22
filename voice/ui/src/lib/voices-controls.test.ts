@@ -58,10 +58,13 @@ it('locks the entire pending preset draft, including provider choices', () => {
   for (const { props } of inputs) expect(props.disabled).toBe(true)
 })
 
-it('refreshes on a worker reconnect and removes the listener on unmount', () => {
+it('refreshes on the browser reconnecting to the engine and removes the listener on unmount', () => {
   const reload = vi.fn()
   const off = vi.fn()
-  const connect = vi.fn((_fn: (state: unknown) => void) => off)
+  const connect = vi.fn((fn: (state: unknown) => void) => {
+    fn('connected')
+    return off
+  })
   useSettingsChanged({ iii: { on: () => vi.fn(), observe: () => vi.fn(), addConnectionStateListener: connect } } as unknown as Host, reload)
   const dispose = hooks.effects[0]()
   const change = connect.mock.calls[0][0]

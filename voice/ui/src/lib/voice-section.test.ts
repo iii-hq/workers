@@ -46,6 +46,26 @@ describe('overlapping settings reads', () => {
     expect(reads.succeeded(reads.begin(), 10).accept).toBe(true)
   })
 
+  it('lets Refresh adopt a restored version and ignores reads started before it', () => {
+    const reads = new SettingsReads()
+    reads.succeeded(reads.begin(), 9)
+    expect(reads.succeeded(reads.begin(), 4).accept).toBe(false)
+    const late = reads.begin()
+    const manual = reads.begin(true)
+    expect(reads.succeeded(manual, 4).accept).toBe(true)
+    expect(reads.succeeded(late, 10)).toEqual({ accept: false, clearError: false })
+    expect(reads.failed(late)).toBe(false)
+    expect(reads.succeeded(reads.begin(), 5).accept).toBe(true)
+  })
+
+  it('does not let a slow manual refresh replace a newer accepted read', () => {
+    const reads = new SettingsReads()
+    reads.succeeded(reads.begin(), 9)
+    const manual = reads.begin(true)
+    reads.succeeded(reads.begin(), 6)
+    expect(reads.succeeded(manual, 4).accept).toBe(false)
+  })
+
   it('takes the very first read whatever its version', () => {
     const reads = new SettingsReads()
     expect(reads.succeeded(reads.begin(), 0).accept).toBe(true)

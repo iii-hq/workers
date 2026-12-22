@@ -9,26 +9,33 @@ import type { SpeakResponse } from './types'
 import type { SpeechSettings } from './speech-settings'
 
 /**
- * Orders overlapping `voice::settings::get` reads. A read is accepted only
- * when its version is not older than the one shown, and the record and the
+ * Orders overlapping `voice::settings::get` reads. Within one refresh cycle,
+ * versions can only advance. Manual Refresh starts a new cycle in case
+ * the worker restarted with a restored record. The record and the
  * speed draft take the same accepted read. An error shows only when no read
  * started after it has succeeded, and a success clears only errors of reads
  * started before it.
  */
 export class SettingsReads {
   private started = 0
+  private first = 0
   private accepted: number | null = null
   private lastSuccess = 0
   private lastError = 0
 
   /** A new read; pass its token to `succeeded` or `failed`. */
-  begin(): number {
+  begin(manual = false): number {
     this.started += 1
+    if (manual) {
+      this.first = this.started
+      this.accepted = null
+    }
     return this.started
   }
 
   /** `accept`: show this record (and sync the speed draft); `clearError`: drop the shown error. */
   succeeded(read: number, version: number): { accept: boolean; clearError: boolean } {
+    if (read < this.first) return { accept: false, clearError: false }
     const accept = this.accepted === null || version >= this.accepted
     if (accept) this.accepted = version
     this.lastSuccess = Math.max(this.lastSuccess, read)
@@ -37,7 +44,7 @@ export class SettingsReads {
 
   /** Whether this read's error should show. */
   failed(read: number): boolean {
-    if (read < this.lastSuccess) return false
+    if (read < this.first || read < this.lastSuccess) return false
     this.lastError = Math.max(this.lastError, read)
     return true
   }

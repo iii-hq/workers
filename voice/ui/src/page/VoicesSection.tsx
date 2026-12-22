@@ -92,13 +92,12 @@ export function VoicesSection({
   const playback = useBrowserPlayback()
 
   /** Read the record again; `false` (with the reason in `loadError`) when that failed. */
-  const load = useCallback(async (minimum = 0) => {
-    const read = reads.current.begin()
+  const load = useCallback(async (minimum = 0, manual = false) => {
+    const read = reads.current.begin(manual)
     try {
       const next = await speechSettings(host.iii)
       if (next.version < minimum) throw new Error('The saved revision is not available yet. Refresh to try again.')
-      // Reads can finish out of order; an older record never replaces a newer
-      // one, and the speed field follows the same read the record does.
+      // The speed field follows the same accepted read as the record.
       const { accept, clearError } = reads.current.succeeded(read, next.version)
       if (accept) {
         setSettings(next)
@@ -113,7 +112,7 @@ export function VoicesSection({
   }, [host])
 
   useEffect(() => {
-    void load()
+    void load(0, true)
   }, [load, refreshSignal])
 
   useEffect(() => {
@@ -129,7 +128,10 @@ export function VoicesSection({
   // the editor to the new version; one that changed it is pointed out.
   const editingPreset = editing && editing.id !== null ? (settings?.presets[editing.id] ?? null) : undefined
   const editingStale =
-    editing !== null && editingPreset !== undefined && JSON.stringify(editingPreset) !== JSON.stringify(editing.preset)
+    editing !== null && settings !== null && (
+      settings.version < editing.version ||
+      (editingPreset !== undefined && JSON.stringify(editingPreset) !== JSON.stringify(editing.preset))
+    )
   useEffect(() => {
     if (!editing || !settings || editingStale || settings.version <= editing.version) return
     setEditing({ ...editing, version: settings.version })
