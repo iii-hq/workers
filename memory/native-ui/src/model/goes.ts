@@ -89,8 +89,14 @@ export const told = (words: string): string => {
   return /[.!?…]$/.test(whole) ? whole : `${whole}.`
 }
 
-/** What chats become while nobody learns from them: dropped where only a model there may, and learnt later where one is down. */
-const UNLEARNT = { blocked: 'New chats teach it nothing', unavailable: 'New chats wait to be learnt from' } as const
+/** While nobody learns from chats: they are stepped past where only a model there may, and not where one is down (`MISSED`). */
+const UNLEARNT = {
+  blocked: 'New chats teach it nothing',
+  unavailable: 'It is not learning from new chats now',
+} as const
+/** The Queue tries a chat three times in some seconds, and then keeps it aside. */
+export const MISSED =
+  'A chat that ends meanwhile is learnt from with its next message, or once its message is put back in the Queue.'
 
 /** What does not work of it now, in a line, and under it why; null: all of it does, or it is set so. */
 export function wrong({ learning, meaning }: Sends): { said: string; why: string } | null {
@@ -149,6 +155,12 @@ function bound(g: Goes): string | null {
   return stopped(g) ? 'the first provider that can do it' : now
 }
 
+/** One of the two that goes to a model there: free to use any, it is another's as soon as the router picks another. */
+const stays = (what: string, g: Goes): string =>
+  g.state === 'ready' && !leaves(g)
+    ? `${what} stay on ${THERE} as things are, but from then on any provider this engine has may get them.`
+    : ''
+
 /** What would leave once anything may be used, and to whom: read before it is let go. */
 export function leaving({ learning, meaning }: Sends): string {
   const [learns, compares] = [bound(learning), bound(meaning)]
@@ -161,5 +173,7 @@ export function leaving({ learning, meaning }: Sends): string {
   ].filter(Boolean)
   if (!said.length)
     return `Nothing leaves ${THERE} as things are, but from then on any provider this engine has may get it.`
-  return said.join(' ')
+  return [...said, stays('New chats', learning), stays('Memories, and what chats ask,', meaning)]
+    .filter(Boolean)
+    .join(' ')
 }

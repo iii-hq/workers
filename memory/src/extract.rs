@@ -4040,6 +4040,8 @@ pub(crate) async fn pick_model(
 
 /// The names of the signed-in providers that are down and that an automatic
 /// pick tries first once they are back: the ones `before` that id, or all.
+/// One that was removed is among them: the router keeps it, and the engine
+/// says "not connected" of both.
 fn awaited(providers: &[Value], before: Option<&str>) -> Vec<String> {
     let mut down: Vec<(&str, &str)> = providers
         .iter()

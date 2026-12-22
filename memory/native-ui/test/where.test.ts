@@ -78,11 +78,11 @@ describe('what is wrong with it, over the first page', () => {
   it('an empty one does not say it learns as you chat', async () => {
     const empty = { banks: [{ name: YOU, description: '' }], records: { [YOU]: [] }, rules: {} }
     await book(world({ ...empty, only: true }))
-    expect(read(host, 'empty')[1]).toBe('It is not learning from chats now. You can tell it something here.')
+    expect(read(host, 'empty')[1]).toBe('It is not learning from new chats now. You can tell it something here.')
     expect([shown(host, 'amiss'), shown(host, 'goings')]).toEqual([true, false])
     host.dispose()
     await book(goes(world(empty), DOWN, LOCAL))
-    expect(read(host, 'empty')[1]).toBe('Your chats wait to be learnt from. You can tell it something here.')
+    expect(read(host, 'empty')[1]).toBe('It is not learning from new chats now. You can tell it something here.')
     host.dispose()
     await book(world({ ...empty, broken: { 'memory::providers': new HostError('timeout', 'x') } }))
     expect(read(host, 'empty')[1]).toMatch(/^It can’t tell whether it learns/)
@@ -98,9 +98,14 @@ describe('what is wrong with it, over the first page', () => {
     // One that is down gets those chats once it is back; one that may not be asked, never.
     await book(goes(world(), DOWN, LOCAL))
     expect(read(host, 'amiss').slice(0, 2)).toEqual([
-      'New chats wait to be learnt from',
+      'It is not learning from new chats now',
       'Waiting for ollama, which is down or restarting.',
     ])
+    await host.press('amiss')
+    const back =
+      'A chat that ends meanwhile is learnt from with its next message, or once its message is put back in the Queue.'
+    expect(read(host, 'learning').at(-1)).toBe(back)
+    expect(read(host, 'meaning')).not.toContain(back)
     host.dispose()
     const pinned = {
       ...HELD,
@@ -247,6 +252,10 @@ describe('who gets it', () => {
     host.dispose()
     await book(goes(world(), DOWN, DOWN))
     expect(read(host, 'goes')[0]).toBe('To no model, for now')
+    await host.press('goes')
+    // Of chats alone: a memory waits for nobody to put it back.
+    expect(read(host, 'learning').at(-1)).toMatch(/^A chat that ends meanwhile/)
+    expect(read(host, 'meaning').at(-1)).toBe('Waiting for ollama, which is down or restarting.')
   })
 
   it('the router does not say who: it leaves, and is no fault', async () => {
@@ -375,12 +384,22 @@ describe('only on the engine’s computer', () => {
     expect(await line(down('Anthropic'), w.goes.meaning[0])).toBe(
       `${chats} Anthropic once it answers again, to learn from. ${all} OpenAI, to compare by meaning.`,
     )
+    const later =
+      'stay on the engine’s computer as things are, but from then on any provider this engine has may get them.'
     expect(await line({ ...LOCAL, waiting: ['Anthropic', 'Gemini'] }, down())).toBe(
-      `${chats} Anthropic or Gemini once it answers again, to learn from. ${all} the first provider that can do it, to compare by meaning.`,
+      `${chats} Anthropic or Gemini once it answers again, to learn from. ${all} the first provider that can do it, to compare by meaning. New chats ${later}`,
     )
     expect(await line({ ...ready('custom', 'Custom', 'remote'), waiting: ['Anthropic'] }, UNTOLD)).toBe(
       `${chats} Custom, or Anthropic once it answers again, to learn from. ${all} a provider it can’t name, to compare by meaning.`,
     )
+    // One of the two there today, which another may do tomorrow.
+    expect(await line(ready('anthropic', 'Anthropic', 'remote'), LOCAL)).toBe(
+      `${chats} Anthropic, to learn from. Memories, and what chats ask, ${later}`,
+    )
+    expect(await line(LOCAL, ready('openai', 'OpenAI', 'remote'))).toBe(
+      `Turn it off, and every memory, and what chats ask, goes to OpenAI, to compare by meaning. New chats ${later}`,
+    )
+    expect(await line(ready('anthropic', 'Anthropic', 'remote'), OFF)).toBe(`${chats} Anthropic, to learn from.`)
     expect(await line(LOCAL, OFF)).toBe(
       'Turn it off, and nothing leaves the engine’s computer as things are, but from then on any provider this engine has may get it.',
     )

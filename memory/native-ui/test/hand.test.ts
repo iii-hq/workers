@@ -401,74 +401,46 @@ describe('two taps are one answer', () => {
     expect(wrote()).toEqual(['delete y4@1'])
     await host.tick(700)
     await host.shortcut('delete')
-    await host.tick(100)
-    await host.shortcut('delete')
     expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
   })
 
-  for (const [key, first] of [
-    ['delete', 'delete y4@1'],
-    ['y', 'update y4@1'],
-  ]) {
-    // How long until it tells it again, how often then, and how many times. The last: let go right after the first.
-    for (const [after, every, times] of [
-      [660, 33, 90],
-      [800, 33, 40],
-      [300, 300, 9],
-      [500, 500, 6],
-      [660, 33, 1],
-    ]) {
-      it(`the key held down, in an app that tells it again after ${after} ms, ${times} times: ${key}`, async () => {
-        const w = world()
-        await wide(w)
-        await host.tick(200)
-        await host.shortcut(key)
-        await host.tick(after)
-        for (let i = 0; i < times; i++) {
-          await host.shortcut(key)
-          await host.tick(every)
-        }
-        await host.tick(800)
-        expect(wrote()).toEqual([first])
-        await host.tick(1000)
-        await host.shortcut(key)
-        expect(wrote()).toHaveLength(2)
-      })
-    }
-  }
-
-  it('the key pressed again soon is meant, when no other comes with it', async () => {
+  it('by the keys each press is a decision, however fast: the app tells a key held down once', async () => {
     const w = world()
     await wide(w)
     await host.tick(200)
+    const seen: string[] = []
+    for (const key of ['y', 'delete', 'y', 'y']) {
+      seen.push(...read(host, 'pane-text'))
+      await host.shortcut(key)
+      await host.tick(30)
+    }
+    expect(wrote()).toEqual(['update y4@1', 'delete s3@1', 'update s10@1', 'update s1@3'])
+    // Each is about the one that was beside the table then.
+    expect(seen).toEqual([YOU, SHOP, SHOP, SHOP].map((bank, i) => find(w, bank, ['y4', 's3', 's10', 's1'][i]).text))
+    await host.env({ online: false })
     await host.shortcut('delete')
-    await host.tick(700)
-    await host.shortcut('delete')
-    await host.tick(700)
-    expect(wrote()).toEqual(['delete y4@1', 'delete s3@1'])
+    expect(wrote()).toHaveLength(4)
+    // As the buttons, which rest then: it does nothing, and says no more.
+    expect(host.toasts.map((t) => t.text)).not.toContain('The engine is not connected')
   })
 
-  it('the key pressed again soon is about what was picked then, and not when it is offline by now', async () => {
+  it('a key pressed again while the first is on its way is about the same one', async () => {
     const w = world()
-    const again = async () => {
-      await host.tick(1000)
-      await host.shortcut('delete')
-      await host.tick(700)
-      await host.shortcut('delete')
-    }
+    const { hold, open } = gate()
+    w.wait = (fn) => (fn === 'memory::delete' ? hold : undefined)
     await wide(w)
-    await again()
-    await host.select('table', `${SHOP}/s7`)
-    await host.tick(700)
+    await host.tick(200)
+    await host.shortcut('delete')
+    await host.shortcut('delete')
+    open()
+    await host.tick(30)
     expect(wrote()).toEqual(['delete y4@1'])
-    expect(read(host, 'pane-text')).toEqual(['Releases leave on Fridays, before 16:00.'])
+    await host.shortcut('y')
+    expect(wrote()).toEqual(['delete y4@1', 'update s3@1'])
+  })
 
-    await again()
-    await host.env({ online: false })
-    await host.tick(700)
-    expect(wrote()).toEqual(['delete y4@1', 'delete s7@3'])
-    // As with any key while it is offline: it does nothing, and says no more than the buttons do.
-    expect(host.toasts.map((t) => t.text)).not.toContain('The engine is not connected')
+  it('an app older than that, which may tell it again and again, does not open these screens', async () => {
+    await expect(app(world(), { catalog: 5 })).rejects.toThrow('needs catalog 6')
   })
 
   it('the next one by the keys is the person’s own choice: it is answered at once', async () => {

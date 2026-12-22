@@ -139,12 +139,9 @@ export function Nothing() {
     if (!settings().learns) return 'It is set not to learn from chats, so it knows only what you tell it here.'
     const learning = sends()?.learning
     if (untold()) return 'It can’t tell whether it learns from chats now. You can tell it something here.'
-    if (!learning || !stopped(learning)) {
-      return 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
-    }
-    return learning.state === 'blocked'
-      ? 'It is not learning from chats now. You can tell it something here.'
-      : 'Your chats wait to be learnt from. You can tell it something here.'
+    return learning && stopped(learning)
+      ? 'It is not learning from new chats now. You can tell it something here.'
+      : 'As you chat, it keeps what you say about yourself and your work. You can also tell it something here.'
   }
   return (
     <>

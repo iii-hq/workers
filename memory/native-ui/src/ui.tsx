@@ -310,14 +310,15 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
 const doing = new Set<string>()
 
 /** Does one thing to `about`, unless something is being done to it. */
-export async function once(about: string | undefined, act: () => unknown): Promise<void> {
+export async function once(about: string | undefined, act: () => unknown, byKey = false): Promise<void> {
   if (about && doing.has(about)) return
   if (about) doing.add(about)
   try {
     await act()
   } finally {
     if (about) doing.delete(about)
-    acted()
+    // A key is not under a finger that may land on what came in its place.
+    if (!byKey) acted()
   }
 }
 

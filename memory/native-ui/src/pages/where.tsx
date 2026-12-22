@@ -17,7 +17,19 @@ import {
   Switch,
   Text,
 } from '@iii-dev/native-ui'
-import { beyond, type Goes, goings, leaving, modelName, NAMELESS, type Sends, THERE, told, wrong } from '../model/goes'
+import {
+  beyond,
+  type Goes,
+  goings,
+  leaving,
+  MISSED,
+  modelName,
+  NAMELESS,
+  type Sends,
+  THERE,
+  told,
+  wrong,
+} from '../model/goes'
 import { capital } from '../model/words'
 import { onlyThere, readWhere, ready, sends, settings, untold, wouldSend } from '../store'
 import { Busy, Heading, isWide, once } from '../ui'
@@ -77,7 +89,7 @@ export function Goings() {
 }
 
 /** One of the two things it calls a model for, and who does it. */
-function Who(props: { testTag: string; what: string; off: string; goes: Goes }) {
+function Who(props: { testTag: string; what: string; off: string; goes: Goes; missed?: boolean }) {
   const g = () => props.goes
   const who = () => {
     if (g().state === 'off') return props.off
@@ -108,6 +120,7 @@ function Who(props: { testTag: string; what: string; off: string; goes: Goes }) 
         text={`${g().waiting.join(' or ')} gets it instead once it answers again.`}
       />
       <Text role="small" tone="warning" visible={!!amiss()} text={amiss() ? told(amiss() as string) : ''} />
+      <Text role="small" tone="secondary" visible={!!props.missed && g().state === 'unavailable'} text={MISSED} />
     </Column>
   )
 }
@@ -188,6 +201,7 @@ export function WhereItGoes() {
               what="New chats, with the memories and rules near them, to learn from"
               off="Nobody. It is set not to learn from chats."
               goes={s().learning}
+              missed
             />
             <Who
               testTag="meaning"

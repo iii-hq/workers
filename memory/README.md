@@ -40,14 +40,14 @@ Two features call a model, each with its own switch:
 | Extraction (`extraction_enabled`) | The new messages of a turn, related memories, learned lines and the hand-written rules, with known secret shapes redacted | After each finished turn, through `router::complete` |
 | Embeddings (`embeddings_enabled`) | The text of each memory, and each recall query | On save, edit and backfill, and on each turn's recall, through `router::embed` |
 
-A remote provider can charge for every one of these calls. `memory::providers` says, for the live configuration or a draft of it, which provider and model each feature uses, why that one, whether it is `local`, `remote` or `unknown`, what blocks it, who gets the calls once back (`waiting`) and its latest failure. With `local_only` off, a router that does not say who embeds or learns stops no call: the feature is then `ready` with locality `unknown`, `detail` says why, and it is to be taken as leaving. `other_senders` names a connected `memory-consolidate`, or says that the engine can't tell. It calls no provider. The settings form shows the same answer above the fields, before you save, and the [native app](#native-app) shows it with a switch for `local_only`.
+A remote provider can charge for every one of these calls. `memory::providers` says, for the live configuration or a draft of it, which provider and model each feature uses, why that one, whether it is `local`, `remote` or `unknown`, what blocks it, who gets the calls once back (`waiting`; for extraction also a provider that was removed, which neither llm-router nor the engine tells from one that is down) and its latest failure. With `local_only` off, a router that does not say who embeds or learns stops no call: the feature is then `ready` with locality `unknown`, `detail` says why, and it is to be taken as leaving. `other_senders` names a connected `memory-consolidate`, or says that the engine can't tell. It calls no provider. The settings form shows the same answer above the fields, before you save, and the [native app](#native-app) shows it with a switch for `local_only`.
 
 Whether a provider is local is llm-router's word (`locality`, see its README): a loopback endpoint or an in-process model. A provider on the local network is remote, and one that does not say is treated as remote.
 
 **`local_only`** keeps every one of these calls on this machine: extraction, recall queries, vector backfill and the doctor probe. It covers pinned choices and automatic ones, and is read again before each call, so turning it on stops a pass that is already running at its next call.
 
 - No local chat model: nothing is captured. Finished turns are stepped past, as with extraction off, so turning the mode off later never sends what was said meanwhile. Turns that finished before and still wait in the queue are stepped past too. `memory::doctor` and the Memory page say so.
-- A local provider that is registered but down: the pass fails and the queue retries it, as for any provider. Turn the mode off before it returns, and those turns go to the model chosen then.
+- A local provider that is registered but down: the pass fails and the queue retries it, as for any provider: three times, some seconds apart, and then it keeps the job as a dead letter. The turns are learnt from with the session's next one, or once the job is put back. Turn the mode off before it returns, and those turns go to the model chosen then.
 - No local embedding provider: recall is lexical-only.
 - An llm-router too old to report localities: everything is blocked.
 
@@ -309,9 +309,9 @@ it needs a newer one.
   compares by meaning, as `memory::providers` says, and a switch that keeps
   both on the engine's computer. Turning it off names who would get what, now
   or once back, and asks, before anything leaves. The first page says in one
-  line when chats teach it nothing, or wait to be learnt from, or memories
-  come up by their words alone. It is read again every half a minute while a
-  page is open. When nobody can tell, it says that, and to take the text as
+  line when chats teach it nothing, or it is not learning from new ones, or
+  memories come up by their words alone. It is read again every half a minute
+  while a page is open. When nobody can tell, it says that, and to take the text as
   leaving. It names `memory-consolidate`, which the switch does not cover,
   when that worker is connected. A worker without that function: nothing is
   said of it.

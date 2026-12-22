@@ -6,6 +6,7 @@
 
 import {
   Button,
+  batch,
   Chip,
   Column,
   createEffect,
@@ -67,11 +68,13 @@ const [sort, setSort] = createSignal<Sort>({ id: 'last', dir: 'desc' })
 const [times, setTimes] = createSignal<number | null>(null)
 /** The one beside the table; '': the first one there is, once there is one. */
 const [picked, setPicked] = createSignal('')
-/** Changes with each pick of the person's: an answer that goes on to the next one is none. */
+/** Changes with each pick of the person's, an answer that goes on to the next one included. */
 const [picks, setPicks] = createSignal(0)
 const pick = (key: string): void => {
-  setPicks((n) => n + 1)
-  setPicked(key)
+  batch(() => {
+    setPicks((n) => n + 1)
+    setPicked(key)
+  })
 }
 
 export { query, setQuery }
@@ -164,7 +167,7 @@ export function useSweep() {
   }
   const opened = useOpened('', (m) => {
     opened.leave()
-    setPicked(beside(m.key, 1) ?? beside(m.key, -1) ?? '')
+    pick(beside(m.key, 1) ?? beside(m.key, -1) ?? '')
   })
   const step = (by: number) => {
     const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
@@ -192,40 +195,18 @@ export const SHORTCUTS = [
   { id: 'forget', keys: 'delete', label: 'Forget it' },
 ]
 
-/** An older app tells a key held down again: first within `HELD`, and then every `REPEAT` at most. */
-const HELD = 1000
-const REPEAT = 700
-let [pressed, presses] = [Number.NEGATIVE_INFINITY, 0]
-/**
- * Whether a key was pressed now, and not held since before. One that comes
- * soon after another is none: the next memory has not been read by then. One
- * a little later waits to see if more do, for then it is held.
- */
-async function anew(): Promise<boolean> {
-  const [ago, mine] = [Date.now() - pressed, ++presses]
-  pressed = Date.now()
-  if (ago < 0 || ago >= HELD) return true
-  if (ago < REPEAT) return false
-  await new Promise<void>((go) => setTimeout(go, REPEAT))
-  return mine === presses
-}
-
+/** Each press is a decision about the memory on screen, however fast: the app tells a key held down once. */
 export async function shortcut(id: string, sweep: Sweeping): Promise<void> {
   if (id === 'next') return sweep.step(1)
   if (id === 'before') return sweep.step(-1)
   const m = sweep.one()
-  const ready = () => {
-    const now = sweep.one()
-    return !!now && now.gone === null && iii.env.online && !sweep.shown.news() && sweep.steady()
-  }
-  // What writes goes to the next one by itself: a key held down would answer that one too.
-  const meant = id === 'change' || anew()
-  if (!m || !ready() || !(await meant) || !ready() || sweep.one() !== m) return
+  if (!m || m.gone !== null || !iii.env.online || sweep.shown.news() || !sweep.steady()) return
   if (id === 'change') return sweep.opened.edit(m)
   if (sweep.opened.editing()) return
-  await once(mark(m), async () => {
+  const answer = async () => {
     if (await (id === 'right' ? right(m) : forget(m))) sweep.opened.settled(m, id === 'right')
-  })
+  }
+  await once(mark(m), answer, true)
 }
 
 export function Sweep(props: { sweep: Sweeping }) {
