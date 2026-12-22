@@ -61,6 +61,25 @@
 
 ### Fixed
 
+- **A pasted message can't end its own paste.** The marker that ends a paste
+  was taken out of the text once, so one inside another was put together
+  again, and Claude Code read the rest as keys: a line that starts with `!`
+  runs in the shell without a permission question. Every control character
+  but a newline and a tab is left out now, in the one place that types. An
+  agent's message to its sub-agent was refused already when it had one.
+
+- **A character nobody sees no longer leaves a turn waiting.** Claude Code
+  takes such characters out at the Enter and then may wait for a second one
+  ("review your prompt"): any of them in 2.1.277 to 2.1.315, the marks around
+  a phone number copied on a phone in 2.1.355. The worker takes them out
+  before it types. An emoji made of several, a flag, and the joiners of
+  Persian, Hindi and other scripts are typed as they are. A `/` or a `!`
+  behind such a character counts as the start of the text, so an agent's
+  message to its sub-agent is refused there too.
+
+- **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
+  Claude Code.** It is typed with a full stop, and the model answers it.
+
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as

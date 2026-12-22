@@ -136,12 +136,12 @@ impl Pane {
         Ok(())
     }
 
-    /// Pastes `text` as one bracketed paste, then presses Enter, unless
-    /// `stopped` says the turn was stopped while the paste settled: the
-    /// draft is erased instead. Answers whether Enter was pressed.
+    /// Pastes `text` as one bracketed paste, as [`typed_text`] has it, then
+    /// presses Enter, unless `stopped` says the turn was stopped while the
+    /// paste settled: the draft is erased instead. Answers whether Enter was
+    /// pressed.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
-        // The terminal must not read the end-of-paste marker inside the text.
-        let text = text.replace("\u{1b}[201~", "");
+        let text = typed_text(text);
         let mut bytes = b"\x1b[200~".to_vec();
         bytes.extend_from_slice(text.as_bytes());
         bytes.extend_from_slice(b"\x1b[201~");
@@ -184,6 +184,113 @@ fn screen_text(screen: &vt100::Screen) -> String {
         .map(|row| row.trim_end().to_string())
         .collect();
     rows.join("\n")
+}
+
+/// What Claude Code closes on, when it is the whole message.
+const CLOSING_WORDS: [&str; 6] = ["exit", "quit", ":q", ":q!", ":wq", ":wq!"];
+
+/// `text` as it is typed into Claude Code: without what the terminal reads as
+/// keys, and without the characters nobody sees that Claude Code takes out
+/// itself. The same text again gives the same.
+///
+/// - Every control character but a newline and a tab goes: an Escape begins
+///   the marker that ends the paste, and what follows it is typed as keys.
+///   All go at once, so what is left never makes up another marker.
+/// - What draws nothing goes too, such as the marks around a phone number
+///   copied on a phone. Claude Code drops it at the Enter and then may wait
+///   for a second one ("review your prompt"), which never comes: 2.1.355 for
+///   a mark that sets a direction and in a command, 2.1.277 to 2.1.315 for
+///   any of them. In front of a `/` or a `!` it would also hide a command
+///   from whoever looks for one here.
+/// - It stays where it shapes what is beside it ([`shapes`]): 👩‍🚀 is whole.
+/// - Unicode's own line and paragraph ends become newlines, as Claude Code
+///   makes them.
+/// - One of the [`CLOSING_WORDS`] alone gets a full stop: the model reads the
+///   word, and Claude Code doesn't close.
+pub fn typed_text(text: &str) -> String {
+    let mut typed = String::with_capacity(text.len());
+    let mut unseen = Vec::new();
+    let mut before = None;
+    let lines = text.replace(['\u{2028}', '\u{2029}'], "\n");
+    for after in lines.chars().map(Some).chain([None]) {
+        if let Some(c) = after.filter(|c| !draws(*c)) {
+            unseen.push(c);
+            continue;
+        }
+        typed.extend(unseen.drain(..).filter(|c| shapes(*c, before, after)));
+        typed.extend(after);
+        before = after;
+    }
+    if CLOSING_WORDS.contains(&typed.trim()) {
+        typed.truncate(typed.trim_end().len());
+        typed.push('.');
+    }
+    typed
+}
+
+/// Whether `c` shows: neither a control character, but for a newline and a
+/// tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark of a
+/// note between lines (U+FFF9 to U+FFFB).
+fn draws(c: char) -> bool {
+    match c {
+        '\n' | '\t' | '\r' => true,
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'..='\u{1160}'
+        | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}' => false,
+        _ => !c.is_control(),
+    }
+}
+
+/// Whether `c`, which draws nothing, shapes what is `before` or `after` it,
+/// where Claude Code leaves it too.
+fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
+    let beside = |script: fn(char) -> bool| before.is_some_and(script) || after.is_some_and(script);
+    match c {
+        // Between the emoji of one, and between letters that join: Arabic
+        // and Persian, the scripts of India, Khmer, Mongolian.
+        '\u{200d}' if before.is_some_and(emoji) && after.is_some_and(emoji) => true,
+        '\u{200c}' | '\u{200d}' => beside(|c| {
+            matches!(c, '\u{600}'..='\u{dff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{18af}'
+                | '\u{a800}'..='\u{abff}' | '\u{10a00}'..='\u{1e95f}')
+        }),
+        // An emoji drawn as one, or as text; a keycap.
+        '\u{fe0e}' | '\u{fe0f}' => before.is_some_and(emoji) || after == Some('\u{20e3}'),
+        // A flag's letters.
+        '\u{e0020}'..='\u{e007f}' => before == Some('\u{1f3f4}'),
+        // Which way a text written from right to left goes on.
+        '\u{61c}' | '\u{200e}' | '\u{200f}' => beside(|c| {
+            matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+                | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
+        }),
+        // Where a word ends: Thai, Lao, Burmese and Khmer have no space there.
+        '\u{200b}' => beside(
+            |c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'),
+        ),
+        '\u{17b4}' | '\u{17b5}' => beside(|c| matches!(c, '\u{1780}'..='\u{17ff}')),
+        '\u{180b}'..='\u{180f}' => beside(|c| matches!(c, '\u{1800}'..='\u{18af}')),
+        _ => false,
+    }
+}
+
+/// Whether `c` can be an emoji.
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
+        | '\u{2190}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
+        | '\u{1f000}'..='\u{1faff}')
 }
 
 /// The Backspaces that erase a pasted draft: one per character, eight per
@@ -758,6 +865,128 @@ pub(crate) mod tests {
             Some("Status   Config\n\nVersion: 2.1.346\nModel: Opus")
         );
         assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
+    }
+
+    // Prevents: a pasted text that ends its own paste, whose rest is typed as
+    // keys, by a marker put together again once the one inside it is taken out.
+    #[test]
+    fn a_pasted_text_never_ends_its_own_paste() {
+        for text in [
+            "fix\u{1b}[201~\r!touch pwned\r",
+            "fix\u{1b}[20\u{1b}[201~1~\r!touch pwned\r",
+            "fix\u{1b}\u{1b}[201~[201~\r!touch pwned\r",
+            "fix\u{9b}201~\r!touch pwned\r",
+        ] {
+            let typed = typed_text(text);
+            assert!(!typed.contains(['\u{1b}', '\u{9b}']), "{typed:?}");
+        }
+        assert_eq!(typed_text("a\u{0}b\u{7}\u{7f}\u{85}\tc\r\nd"), "ab\tc\r\nd");
+    }
+
+    // Prevents: a turn that never begins, because Claude Code took an unseen
+    // character out of the prompt and waits for a second Enter.
+    #[test]
+    fn what_nobody_sees_is_not_typed() {
+        for (text, typed) in [
+            // A phone number as a phone's contacts copy it.
+            (
+                "Call \u{202a}+55 11 5555-0100\u{202c} today",
+                "Call +55 11 5555-0100 today",
+            ),
+            ("see \u{2068}Mira\u{2069} now", "see Mira now"),
+            ("\u{feff}Hello\u{200b} world", "Hello world"),
+            ("Do\u{ad}nau 10\u{2060}km", "Donau 10km"),
+            ("a\u{200d}b auf\u{200c}lage shop\u{fe0f}", "ab auflage shop"),
+            ("Hi\u{e0061}\u{e0062} there\u{3164}", "Hi there"),
+            // Beside what it doesn't shape.
+            ("Shipped 🎉\u{200b} by Mira", "Shipped 🎉 by Mira"),
+            ("🎉\u{200d} café\u{200d} да\u{200c}м", "🎉 café дам"),
+            ("ok —\u{200f} 日本\u{200b}語 é\u{fe0f}", "ok — 日本語 é"),
+            ("ש\u{34f}ל \u{1100}\u{1160}", "של \u{1100}"),
+            ("Mira\u{fff9}shop\u{fffb}", "Mirashop"),
+            ("one\u{2028}two\u{2029}three", "one\ntwo\nthree"),
+            // A command shows as one, to Claude Code and to who looks for it.
+            ("\u{200b}/cost", "/cost"),
+            ("\u{200d}\u{fe0f}!ls", "!ls"),
+            ("/co\u{ad}st", "/cost"),
+            ("\u{200b}\u{2060}", ""),
+        ] {
+            assert_eq!(typed_text(text), typed, "{text:?}");
+        }
+    }
+
+    // Prevents: an emoji taken apart, or a word that reads as another.
+    #[test]
+    fn what_shapes_an_emoji_or_a_word_is_typed() {
+        for text in [
+            "👩‍🚀 👨‍👩‍👧 ❤️‍🔥 ✍🏽 1️⃣ #️⃣ ©️ 🏴‍☠️",
+            "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} won",
+            "می\u{200c}خواهم PDF\u{200c}ها را ببینم",
+            "क\u{94d}\u{200d}ष क\u{94d}\u{200c}ष",
+            "ශ්\u{200d}\u{dbb}ී",
+            "abc \u{200f}שלום\u{200f} 5\u{200f}שח",
+            "ᠪ\u{180b}ᠠ ᠨ\u{180e}ᠠ",
+            "ก\u{200b}ข",
+            "olá, ação — “ok” … \u{a0}日本",
+        ] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    // Prevents: a message that closes the person's Claude Code.
+    #[test]
+    fn a_word_that_closes_claude_code_is_typed_as_a_sentence() {
+        for word in CLOSING_WORDS {
+            assert_eq!(typed_text(word), format!("{word}."));
+            assert_eq!(
+                typed_text(&format!(" {word}\u{200b}\n")),
+                format!(" {word}.")
+            );
+        }
+        for text in ["exit now", "Exit", "please quit", "exit.", "/exit", "q"] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    #[test]
+    fn typing_a_text_again_changes_nothing() {
+        let parts = [
+            "a",
+            "é",
+            "日",
+            "👩",
+            "🏴",
+            " ",
+            "\n",
+            "/",
+            "!",
+            "1",
+            "\u{20e3}",
+            "\u{200b}",
+            "\u{200d}",
+            "\u{fe0f}",
+            "\u{202a}",
+            "\u{2060}",
+            "\u{e0067}",
+            "\u{e007f}",
+            "\u{1b}",
+            "[201~",
+            "\u{ad}",
+            "ก",
+            "ک",
+            "exit",
+            ":q",
+        ];
+        let mut seed = 20_261_222u64;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text.push_str(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            let typed = typed_text(&text);
+            assert_eq!(typed_text(&typed), typed, "{text:?}");
+        }
     }
 
     #[test]

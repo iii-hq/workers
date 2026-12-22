@@ -123,7 +123,7 @@ impl Worker {
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
     async fn type_steer(self: &Arc<Self>, id: &str, entry_id: &str, message: &Value) {
-        let text = self.prompt_for(id, message).await;
+        let text = pane::typed_text(&self.prompt_for(id, message).await);
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -387,6 +387,7 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
+    let words = pane::typed_text(&words);
     let words = words.trim();
     let attached = blocks
         .iter()
@@ -629,6 +630,14 @@ mod tests {
         );
         assert_eq!(
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"  "}]})),
+            Some("the message is empty")
+        );
+        assert_eq!(
+            message_refusal(&json!("\u{200b}/compact")),
+            Some("a slash command runs as a turn of its own")
+        );
+        assert_eq!(
+            message_refusal(&json!("\u{200b}")),
             Some("the message is empty")
         );
         assert_eq!(message_refusal(&json!("end with BANANA")), None);
