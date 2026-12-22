@@ -406,7 +406,7 @@ export function ProjectView({
             ) : null}
           </CardHeader>
           {packages.length === 0 ? null : (
-            <CardContent className="px-0!">
+            <CardContent className="@container px-0!">
               <Table className="wk-table">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
@@ -467,29 +467,32 @@ export function ProjectView({
                           )}
                         </TableCell>
                         <TableCell className="pr-3 text-right">
-                          {note ? (
-                            <span className="mr-2 inline-block max-w-64 whitespace-normal break-words text-left font-inter text-xs text-muted-foreground">
-                              {note.reason}{' '}
-                              <time
-                                dateTime={note.checkedAt}
-                                title={note.checkedAt}
-                              >
-                                ({new Date(note.checkedAt).toLocaleString()})
-                              </time>
-                            </span>
-                          ) : null}
                           {newer ? (
-                            <Button
-                              variant="ghost"
-                              className="wk-press"
-                              disabled={busy}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                void update([c.name])
-                              }}
-                            >
-                              Update
-                            </Button>
+                            <div className="flex items-center justify-end gap-2 py-1">
+                              {note ? (
+                                <span className="wk-update-note min-w-0 max-w-64 whitespace-normal wrap-anywhere text-left font-inter text-xs text-muted-foreground">
+                                  {note.reason}{' '}
+                                  <time
+                                    dateTime={note.checkedAt}
+                                    title={note.checkedAt}
+                                  >
+                                    ({new Date(note.checkedAt).toLocaleString()}
+                                    )
+                                  </time>
+                                </span>
+                              ) : null}
+                              <Button
+                                variant="ghost"
+                                className="wk-press"
+                                disabled={busy}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  void update([c.name])
+                                }}
+                              >
+                                Update
+                              </Button>
+                            </div>
                           ) : null}
                         </TableCell>
                       </TableRow>

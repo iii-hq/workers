@@ -322,6 +322,36 @@ async function paintedTextLines(locator: Locator) {
   })
 }
 
+for (const width of [1280, 390]) {
+  test(`registry notes keep Update inside the card at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const reason = width === 390 ? 'x'.repeat(500) : 'Waiting for review'
+    await page.goto(
+      `${fixture}?package=provider-openai&updateReason=${encodeURIComponent(reason)}`,
+    )
+    await page
+      .locator('[aria-current="page"]')
+      .filter({ hasText: 'Project' })
+      .click()
+    const table = page.getByRole('table')
+    await expect(table).toContainText(reason)
+    await page.evaluate(() => document.fonts.ready)
+    await table.scrollIntoViewIfNeeded()
+    const update = table.getByRole('button', { name: 'Update', exact: true })
+    await expect(update).toBeInViewport({ ratio: 1 })
+    const scroller = page.locator('[data-slot="table-container"]')
+    expect(
+      await scroller.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0)
+    await update.click()
+    await expect(
+      page.getByText('Update provider-openai to 1.3.0?'),
+    ).toBeVisible()
+  })
+}
+
 test('keeps the engine namespace readable at normal-text AA contrast in both themes', async ({
   page,
 }) => {

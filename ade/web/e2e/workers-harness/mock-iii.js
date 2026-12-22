@@ -17,6 +17,8 @@ if (parameters.has('specialWorkers'))
   names.push('constructor', 'toString', '__proto__')
 const file = '/home/developer/iii/worker-compose.yaml'
 const packageWorker = parameters.get('package')
+const updateReason = parameters.get('updateReason')
+if (updateReason) names.push('package-updates')
 const configurationSchemas = [
   {
     id: 'actual-ade-config',
@@ -347,7 +349,21 @@ async function call(functionId, payload = {}, options) {
         container: payload.container,
         reference: payload.container,
         declared: null,
-        versions: [],
+        versions: updateReason
+          ? [{ version: '1.3.0', tags: ['latest'], created_at: null }]
+          : [],
+      }
+    case 'package-updates::status':
+      return {
+        checkedAt: '2026-06-05T08:00:00Z',
+        packages: [
+          {
+            name: packageWorker,
+            current: '1.2.0',
+            latest: '1.3.0',
+            reason: updateReason,
+          },
+        ],
       }
     case 'ade::compose::edit': {
       if (harness.saveDelay)
