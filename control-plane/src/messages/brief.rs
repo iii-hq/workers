@@ -332,6 +332,15 @@ fn asked_of(result: &Value, commits: &[Pointable], sent: &[String]) -> Option<Va
     Some(json!({ "about": cut_words(about, ABOUT_MAX), "commit": commit, "replies": replies }))
 }
 
+/// The reply that says `answer`, of the ones the agent wrote; null when none does: nobody can
+/// tell, or the brief is from before the agent wrote one for each.
+fn reply_for(asked: &Value, answer: &Value) -> Value {
+    answer
+        .as_str()
+        .and_then(|answer| asked["replies"].get(answer).cloned())
+        .unwrap_or_default()
+}
+
 /// The brief as the screens read it: what is live is checked now, against what production runs,
 /// and the reply is the one that says it. When nobody can tell, no reply is suggested.
 pub fn said(ctx: &Ctx, thread: &Thread) -> Option<Value> {
@@ -343,10 +352,7 @@ pub fn said(ctx: &Ctx, thread: &Thread) -> Option<Value> {
             .filter_map(|(id, _)| cloud::of(ctx, id))
             .collect();
         let live = live::answer(&statuses, &brief["live"]);
-        brief["reply"] = live["answer"]
-            .as_str()
-            .and_then(|answer| brief["live"]["replies"].get(answer).cloned())
-            .unwrap_or_default();
+        brief["reply"] = reply_for(&brief["live"], &live["answer"]);
         brief["live"] = live;
     }
     Some(brief)
@@ -1553,6 +1559,21 @@ mod tests {
         let before = format!("{SESSION_PREFIX}{}", thread::hash16("msg_1"));
         assert_ne!(session_of("msg_1"), before);
         assert_eq!(session_of("msg_1"), session_of("msg_1"));
+    }
+
+    #[test]
+    fn the_reply_is_the_one_of_the_answer_and_a_brief_from_before_has_none() {
+        let asked = json!({ "about": "the coupons", "commit": null,
+            "replies": { "live": "It is up.", "not_live": "Not yet." } });
+        let reply = |asked: &Value, answer: &str| reply_for(asked, &json!(answer));
+        assert_eq!(reply(&asked, "live"), "It is up.");
+        assert_eq!(reply(&asked, "not_live"), "Not yet.");
+        assert_eq!(reply(&asked, "moving"), Value::Null, "the agent wrote none");
+        assert_eq!(reply(&asked, "unknown"), Value::Null);
+        let before = json!({ "about": "the coupons", "commit": null });
+        for answer in ["live", "moving", "not_live", "unknown"] {
+            assert_eq!(reply(&before, answer), Value::Null);
+        }
     }
 
     #[test]
