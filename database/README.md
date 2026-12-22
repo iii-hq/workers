@@ -134,7 +134,7 @@ containers:
 - Without `journal`, a read passes in a sealed run, and each write fails with `unable to open database file`.
 - `journal` must be the path of the database plus `-journal`. For another value, the connection gets no pool, and its error gives the correct value. The key is also refused for a Postgres or MySQL entry and for a database in memory: they have no journal.
 - The two files must be in the folder of the compose file. The file of the database must exist before the sealed start. An empty file is sufficient. Compose makes a missing journal. A Compose without this rule refuses the start and names the file: then make an empty file with that name.
-- With `journal`, the worker keeps the journal file between writes (`PRAGMA journal_mode = PERSIST`) and does not delete it. The key has no other effect, also with no seal.
+- With `journal`, the worker keeps the journal file between writes (`PRAGMA journal_mode = PERSIST`) and does not delete it, also with no seal. For this it reads the database when it connects. So a file that is not a SQLite database is an error at the start, and not at the first call. When another program holds the database at the start, the worker connects later.
 - When a run stops inside a transaction, the next start of the worker uses the journal to put the old rows back.
 - A database in WAL mode uses other files, and a sealed run cannot open it. Change the mode on the host before the start: `PRAGMA journal_mode = DELETE`. The worker does not change the mode of a WAL database.
 - While the sealed run is up, a program of the host cannot open the database: `database is locked`. So `capture: native` reports only the writes of this worker. It gets no file events there, and looks for new rows every 2 seconds.

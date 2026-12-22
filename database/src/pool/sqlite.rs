@@ -118,6 +118,7 @@ impl SqlitePool {
     /// `journal`: the entry has one, see [`keep_journal`].
     pub fn open(url: &str, pool_cfg: &PoolConfig, journal: bool) -> Result<Self, DbError> {
         let path = url.strip_prefix("sqlite:").unwrap_or(url);
+        let mut locked = false;
         let manager = if path == ":memory:" || path.starts_with(":memory:") {
             SqliteConnectionManager::memory()
         } else {
@@ -146,14 +147,21 @@ impl SqlitePool {
                 // two of them cannot roll back the same journal, and a
                 // failure here is reported now, not at the end of the pool's
                 // own retries.
-                rusqlite::Connection::open(path)
+                let first = rusqlite::Connection::open(path)
                     .and_then(|c| keep_journal(&c))
                     .fx::<Write<SqliteFile>>()
                     .fx::<Write<SqliteUrlFile>>()
-                    .fx::<Write<SqliteJournal>>()
-                    .map_err(|e| DbError::ConfigError {
+                    .fx::<Write<SqliteJournal>>();
+                match first {
+                    // Another program has the database: it is there again
+                    // later, as for an entry with no journal.
+                    Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                        locked = true;
+                    }
+                    first => first.map_err(|e| DbError::ConfigError {
                         message: format!("sqlite: could not keep the journal file: {e}"),
-                    })?;
+                    })?,
+                }
             }
             SqliteConnectionManager::file(path)
         };
@@ -176,10 +184,14 @@ impl SqlitePool {
             }
             Ok(())
         });
-        let inner = R2Pool::builder()
+        let builder = R2Pool::builder()
             .max_size(pool_cfg.max)
-            .idle_timeout(Some(Duration::from_millis(pool_cfg.idle_timeout_ms)))
-            .build(manager)
+            .idle_timeout(Some(Duration::from_millis(pool_cfg.idle_timeout_ms)));
+        let build = |manager| match locked {
+            true => Ok(builder.build_unchecked(manager)), // connects later
+            false => builder.build(manager),
+        };
+        let inner = build(manager)
             .fx::<Write<SqliteFile>>()
             .fx::<Write<SqliteUrlFile>>()
             .fx::<Write<SqliteJournal>>() // opens the file, and creates it
@@ -695,6 +707,31 @@ mod tests {
         let err = kept.pool(true).err().unwrap().to_string();
         assert!(err.contains("could not keep the journal file"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(3), "{err}");
+    }
+
+    /// A program that holds the database at the start delays the pool, and
+    /// does not end it: with no journal in the entry it is the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_database_that_is_locked_at_the_start_is_used_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("app.db");
+        let other = rusqlite::Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let url = format!("sqlite:{}", db.display());
+        let cfg = PoolConfig {
+            acquire_timeout_ms: 100,
+            ..PoolConfig::default()
+        };
+        let pool = SqlitePool::open(&url, &cfg, true).unwrap();
+        assert!(pool.acquire().await.is_err());
+        other.execute_batch("COMMIT").unwrap();
+        for _ in 0..200 {
+            if pool.acquire().await.is_ok() {
+                break;
+            }
+        }
+        sql(&pool, "CREATE TABLE t (a INT)").await.unwrap();
+        assert!(dir.path().join("app.db-journal").exists());
     }
 
     /// The journal key is for the rollback journal: a database in WAL mode
