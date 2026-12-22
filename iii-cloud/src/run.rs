@@ -511,6 +511,8 @@ struct Exec {
     iii_bin: String,
     manifest_rel: Option<String>,
     workspace: PathBuf,
+    /// The person's folder of the project.
+    checkout: PathBuf,
     env: EnvironmentInfo,
     settings: Value,
     /// The environment's console config (`ConfigView`), `Null` when iii cloud did not give it.
@@ -970,6 +972,7 @@ async fn prepare(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         }),
+        checkout: sel.checkout(),
         workspace: sel.workspace,
         env: sel.env,
         settings: env_body.get("settings").cloned().unwrap_or(Value::Null),
@@ -1342,18 +1345,13 @@ impl Exec {
         let mut run_env = crate::local::worktree_env(&self.workspace, &manifest);
         // What the run's `.env` lacks, from the person's folder's env files:
         // into the run's environment only, and known to redaction.
-        let checkout = self
-            .ctx
-            .store
-            .read(|s| s.project.as_ref().map(|p| PathBuf::from(&p.path)))
-            .unwrap_or_else(|| self.workspace.clone());
         // The same plan the check read, saved with it: what iii cloud will resolve.
         let plan = std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
         let cloud_set = crate::values::cloud_has(&self.ctx, &self.env.id, plan.as_ref());
         let filled = crate::values::here_values(
-            &checkout,
+            &self.checkout,
             &self.workspace,
             self.manifest_rel.as_deref(),
             &self.env,

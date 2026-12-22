@@ -483,6 +483,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "respond" => respond(&asked).await,
         "names" => names(&asked),
         "link" => link(&asked).await,
+        "deploy_fix" => deploy_fix(&asked).await,
         _ => refuse("invalid_input"),
     };
     answer(ctx, command, &key, msg_id, &op, done).await
@@ -530,6 +531,7 @@ async fn answer(
             | "respond"
             | "names"
             | "link"
+            | "deploy_fix"
     )
     .then_some(op);
     (target, audited(outcome, op))
@@ -1165,6 +1167,26 @@ async fn link(asked: &Asked<'_>) -> Done {
             Done::refused(target, code)
         }
         Err(_) => Done::new(target, failed("failed")),
+    }
+}
+
+// --- deploy_fix --------------------------------------------------------------------------------------
+
+/// The person puts a fix that is ready live (§6.2.6). It takes a merge and a push, longer than
+/// they wait for an answer: how it went is in the names (`fixes[…].deploy`).
+async fn deploy_fix(asked: &Asked<'_>) -> Done {
+    let ctx = asked.ctx;
+    let activity = asked.request["activity_id"].as_str().unwrap_or_default();
+    // It acts on this machine, as an answer to an approval does.
+    if asked.grants.remote_commands < Control::Respond {
+        return Done::refused(activity, "grant_off");
+    }
+    if !super::remote::in_shared_project(ctx, activity) {
+        return Done::refused(activity, "project_not_shared");
+    }
+    match super::fixes::deploy(ctx, activity, asked.request["environment_id"].as_str()).await {
+        Ok(()) => Done::new(activity, ok()),
+        Err(code) => Done::refused(activity, &code),
     }
 }
 

@@ -300,6 +300,15 @@ struct Origin {
     project_name: Option<String>,
 }
 
+/// The project of a hand-off with its own target, by one of its environments.
+pub fn own_project<'a>(s: &'a crate::store::State, environment_id: &str) -> Option<&'a Project> {
+    s.handoffs
+        .iter()
+        .filter_map(|h| h.fix.as_ref())
+        .map(|f| &f.project)
+        .find(|p| p.environments.iter().any(|e| e.id == environment_id))
+}
+
 fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
     if let Some(p) = &s.project
         && let Some(c) = p
@@ -324,6 +333,13 @@ fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
         });
     }
     // ponytail: a recent project keeps only its last-used environment, so another one of it can't be placed here.
+    if let Some(p) = own_project(s, environment_id) {
+        return Some(Origin {
+            path: p.path.clone(),
+            cloud_project_id: p.cloud_project.as_ref().map(|c| c.id.clone()),
+            project_name: p.cloud_project.as_ref().map(|c| c.name.clone()),
+        });
+    }
     if let Some(r) = s
         .recent_projects
         .iter()
@@ -432,7 +448,8 @@ async fn read_environment(
                 h.env = Some(fresh.clone());
             }
         }
-        if let Some(p) = s.project.as_mut() {
+        let own = s.handoffs.iter_mut().filter_map(|h| h.fix.as_mut());
+        for p in own.map(|f| &mut f.project).chain(s.project.as_mut()) {
             for e in p.environments.iter_mut().filter(|e| e.id == fresh.id) {
                 e.name = fresh.name.clone();
                 e.branch = fresh.branch.clone();

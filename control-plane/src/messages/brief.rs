@@ -17,7 +17,9 @@ use super::link::{ask, kanban_projects, ticket_keys};
 use super::thread::{self, Thread};
 use super::{cut_words, unsigned};
 use crate::ctx::Ctx;
+use crate::federation::cloud::{self, Status};
 use crate::federation::names::RISKS;
+use crate::live;
 
 /// The sessions of this module are named so the observer can filter them.
 pub const SESSION_PREFIX: &str = "cpmsg-";
@@ -209,6 +211,8 @@ fn brief_of(result: &Value, received: &[String], sent: &[String]) -> Option<Valu
         .into_iter()
         .flatten()
         .filter(|f| f["label"].is_string() && f["ref"].is_string())
+        // What is live is the code's to say.
+        .filter(|f| f["kind"] != "deploy")
         .map(|f| json!({ "kind": f["kind"], "ref": f["ref"], "label": f["label"] }))
         .take(12)
         .collect();
@@ -262,11 +266,19 @@ fn repeats(text: &str, sent: &[String]) -> bool {
 
 async fn apply_brief(ctx: &Arc<Ctx>, thread: &Thread, result: Option<Value>) {
     let result = object_of(result).unwrap_or(Value::Null);
-    let Some(brief) = brief_of(&result, &received(ctx, thread), &sent(ctx, thread)) else {
+    let Some(mut brief) = brief_of(&result, &received(ctx, thread), &sent(ctx, thread)) else {
         set(ctx, &thread.id, "brief_state = 'failed'", params![]);
         refresh(ctx, &thread.id).await;
         return;
     };
+    // From the context the agent read, so the facts and its words say the same.
+    let mut facts = thread
+        .context
+        .as_ref()
+        .map(|context| live::facts(&context["cloud"]))
+        .unwrap_or_default();
+    facts.extend(brief["facts"].as_array().cloned().unwrap_or_default());
+    brief["facts"] = json!(facts);
     set(
         ctx,
         &thread.id,
@@ -602,6 +614,46 @@ The messages with role person or agent were already sent: do not suggest again w
 leave reply null when they already answer. Say nothing of your own work: not what you read, nor what \
 you could not read.";
 
+/// How to read what iii cloud runs (6.5.1), when the machine has its worker.
+const CLOUD_RULES: &str = "What iii cloud runs of the project is in cloud, as of read_at: live is \
+what people use now, moving is on its way, last_failed did not go live, and not_live are changes \
+that are not up yet. In changes, live names the deployment that has that work, and false says it is \
+not up. Say that something is live, or that it is not, only when one of these says so. When unread \
+has \"cloud\", or none of them speaks of what was asked, you do not know it: never guess, and let the \
+reply say that it will be checked. Do not say why a deployment failed.\n\n";
+
+/// [`CLOUD_RULES`], for a context that speaks of iii cloud; nothing without its worker.
+fn cloud_rules(context: &Value) -> &'static str {
+    let unread = context["unread"].as_array();
+    if context.get("cloud").is_some() || unread.is_some_and(|u| u.contains(&json!("cloud"))) {
+        CLOUD_RULES
+    } else {
+        ""
+    }
+}
+
+/// The context as the agent reads it: what is there for the person's screen, or for the next
+/// reading, stays here.
+fn for_agent(context: &Value) -> Value {
+    let mut context = context.clone();
+    for (list, own) in [
+        ("cloud", "page"),
+        ("changes", "head"),
+        ("changes", "merged"),
+    ] {
+        for item in context
+            .get_mut(list)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            item.remove(own);
+        }
+    }
+    context
+}
+
 /// Said last: the instructions and the context are in English, and weigh more than the message.
 const LANGUAGE_RULE: &str = "Write every sentence in the language of the messages received, whatever \
 the language of these instructions and of the context.";
@@ -627,11 +679,13 @@ async fn brief_message(ctx: &Arc<Ctx>, thread: &Thread) -> String {
         (None, Some(_)) => "none: the person said it is not about a project".to_owned(),
         (None, None) => "none yet: say which project it is about, if one".to_owned(),
     };
+    let context = thread.context.clone().unwrap_or(Value::Null);
+    let cloud = cloud_rules(&context);
     format!(
-        "A message came to the person on {} ({}).\n\nProjects on this machine:\n{list}\nProject of this conversation: {linked}\n\nWhat the machine knows of the project now (JSON):\n{}\n\nThe conversation:\n{}\n\n{BRIEF_RULES}\n\nSet project_id to the id of the project the conversation is about, among those listed, or null. Read with your functions when the context is not enough.\n\n{LANGUAGE_RULE}",
+        "A message came to the person on {} ({}).\n\nProjects on this machine:\n{list}\nProject of this conversation: {linked}\n\nWhat the machine knows of the project now (JSON):\n{}\n\nThe conversation:\n{}\n\n{BRIEF_RULES}\n\n{cloud}Set project_id to the id of the project the conversation is about, among those listed, or null. Read with your functions when the context is not enough.\n\n{LANGUAGE_RULE}",
         thread.channel_label,
         thread.why.as_deref().unwrap_or("addressed to them"),
-        thread.context.clone().unwrap_or(Value::Null),
+        for_agent(&context),
         conversation(ctx, thread),
     )
 }
@@ -649,8 +703,23 @@ pub async fn start_draft(ctx: &Arc<Ctx>, thread: &Thread, mode: &str, by: &Autho
     } else {
         ""
     };
+    // What is live may have changed since the brief.
+    let mut context = json!({
+        "changes": thread.context.as_ref().map_or(Value::Null, |c| c["changes"].clone()),
+        "unread": [],
+    });
+    if let Some(cloud) = cloud_now(ctx, thread).await {
+        put_cloud(ctx, &mut context, cloud);
+    }
+    let cloud = match cloud_rules(&context) {
+        "" => String::new(),
+        rules => format!(
+            "What iii cloud runs of the project now (JSON):\n{}\n\n{rules}",
+            for_agent(&context)
+        ),
+    };
     let message = format!(
-        "The conversation:\n{}\n\n{DRAFT_RULES}{again}\n\n{LANGUAGE_RULE}",
+        "The conversation:\n{}\n\n{cloud}{DRAFT_RULES}{again}\n\n{LANGUAGE_RULE}",
         conversation(ctx, thread)
     );
     let key = format!("cp-draft:{}:{}:{}", thread.id, thread.last_at, now_ms());
@@ -908,6 +977,7 @@ async fn build_context(ctx: &Arc<Ctx>, thread: &Thread) -> Value {
             }
         }
     }
+    let cloud = cloud_now(ctx, thread).await;
     // Worktrees under the project's folders, with how far each is from its base.
     if let Some(project) = &thread.project_id {
         let folders = crate::federation::folders_of(ctx, project).await;
@@ -923,18 +993,113 @@ async fn build_context(ctx: &Arc<Ctx>, thread: &Thread) -> Value {
                             tree["status"]["ahead"].as_u64().unwrap_or(0),
                             tree["status"]["behind"].as_u64().unwrap_or(0),
                         );
-                        changes.push(json!({
+                        let mut change = json!({
                             "kind": "worktree",
                             "ref": tree["worktree_id"],
                             "label": format!("{} (ahead {ahead}, behind {behind})", tree["branch"].as_str().unwrap_or("")),
-                        }));
+                        });
+                        // The commit it is at, when it has commits of its own.
+                        let head = &tree["status"]["head_sha"];
+                        if cloud.is_some() && head.is_string() && *head != tree["base_sha"] {
+                            change["head"] = head.clone();
+                            change["merged"] = tree["status"]["integrated"].clone();
+                        }
+                        changes.push(change);
                     }
                 }
                 None => unread.push("worktree"),
             }
         }
     }
-    json!({ "running": running, "tickets": tickets, "changes": changes, "unread": unread })
+    let mut context =
+        json!({ "running": running, "tickets": tickets, "changes": changes, "unread": unread });
+    if let Some(cloud) = cloud {
+        put_cloud(ctx, &mut context, cloud);
+    }
+    context
+}
+
+/// How long a message waits for the memory of iii cloud to be read again: with sharing off and
+/// the page closed nobody keeps it fresh, and asking for it is what brings the next read.
+const CLOUD_WAIT: Duration = Duration::from_secs(5);
+
+/// What iii cloud runs of the thread's project now, with the address of iii cloud; inside,
+/// `None` when it can't be told: no account, no answer in the last ten minutes. The outer `None`
+/// is a machine without the `iii-cloud` worker, or a message about no project.
+async fn cloud_now(ctx: &Arc<Ctx>, thread: &Thread) -> Option<Option<(Status, Option<String>)>> {
+    let project = thread.project_id.as_deref()?;
+    let link = crate::federation::link(ctx).await;
+    if link.state == "worker_missing" {
+        return None;
+    }
+    let until = std::time::Instant::now() + CLOUD_WAIT;
+    loop {
+        let status = cloud::of(ctx, project);
+        let account = status.as_ref().map(|s| s.account.clone());
+        let read_at = status.as_ref().and_then(|s| s.read_at.clone());
+        let read_at = read_at.and_then(|at| {
+            let read = ctx.store.with_conn(|c| live::moment(c, &at));
+            read.ok().flatten()
+        });
+        if read_at.is_some_and(|at| now_ms() - at < live::FRESH_MS) {
+            return Some(status.map(|status| (status, link.url)));
+        }
+        // Without an account, waiting brings nothing.
+        if matches!(account.as_deref(), Some("signed_out" | "api_key"))
+            || std::time::Instant::now() >= until
+        {
+            return Some(None);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Puts `cloud` in a message's context, and in each recent change whether it is `live`; or says
+/// that `cloud` could not be read.
+fn put_cloud(ctx: &Ctx, context: &mut Value, known: Option<(Status, Option<String>)>) {
+    let known = known
+        .and_then(|(status, base)| Some((live::for_message(&status, base.as_deref())?, status)));
+    for change in context["changes"].as_array_mut().into_iter().flatten() {
+        let commits = match (&known, change["kind"].as_str(), change["ref"].as_str()) {
+            (Some(_), Some("activity"), Some(id)) => commits_of(ctx, id),
+            (Some(_), Some("worktree"), _) => change["head"]
+                .as_str()
+                .map(|head| vec![(head.to_owned(), 0)])
+                .unwrap_or_default(),
+            _ => vec![],
+        };
+        let live = known
+            .as_ref()
+            .and_then(|(_, status)| live::has(status, &commits))
+            // A branch that was merged may have gone up in a squash nobody knows any more.
+            .filter(|live| live.is_object() || change["merged"] != json!(true));
+        if let Some(change) = change.as_object_mut() {
+            change.remove("live");
+            change.extend(live.map(|live| ("live".to_owned(), live)));
+        }
+    }
+    match known {
+        Some((cloud, _)) => context["cloud"] = json!(cloud),
+        None => {
+            if let Some(unread) = context["unread"].as_array_mut() {
+                unread.push(json!("cloud"));
+            }
+        }
+    }
+}
+
+/// The commits an activity made and when, with the ones of the work under it.
+fn commits_of(ctx: &Ctx, activity: &str) -> Vec<(String, i64)> {
+    ctx.store
+        .with_conn(|c| {
+            c.prepare_cached(
+                "SELECT m.sha, m.at FROM commit_made m JOIN activities a ON a.id = m.activity_id
+                 WHERE a.id = ?1 OR a.root_id = ?1",
+            )?
+            .query_map([activity], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

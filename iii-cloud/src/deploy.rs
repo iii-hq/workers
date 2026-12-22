@@ -809,9 +809,10 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
             "The checked commit does not contain the base it was checked against. Check again.",
         ));
     }
-    let repo = ctx
-        .store
-        .read(|s| s.project.as_ref().map(|p| p.repository.clone()))
+    let repo = sel
+        .project
+        .as_ref()
+        .map(|p| p.repository.clone())
         .ok_or_else(CloudError::no_project)?;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
@@ -1114,16 +1115,14 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
                 // to the stored default only for an environment that already follows a
                 // branch of its own that no other environment follows: that needs no
                 // decision about the default branch.
-                let (default, live) = match crate::project::live_default_branch(&sel.workspace)
-                    .await
-                {
-                    Ok(d) => (Some(d), true),
-                    Err(_) => (
-                        ctx.store
-                            .read(|s| s.project.as_ref().and_then(|p| p.default_branch.clone())),
-                        false,
-                    ),
-                };
+                let (default, live) =
+                    match crate::project::live_default_branch(&sel.workspace).await {
+                        Ok(d) => (Some(d), true),
+                        Err(_) => (
+                            sel.project.as_ref().and_then(|p| p.default_branch.clone()),
+                            false,
+                        ),
+                    };
                 default_now = default.clone();
                 let others: Vec<(String, String)> = envs
                     .iter()
@@ -1458,14 +1457,7 @@ async fn send(ctx: &Arc<Ctx>, request: DeployRequest, mut sel: Selected) -> Res<
 
     // 7. Record and follow.
     let release = !plan.pointer("/settings/release").is_none_or(Value::is_null);
-    let (team, project) = ctx.store.read(|s| {
-        let p = s.project.as_ref();
-        (
-            p.and_then(|p| p.team.as_ref()).map(|t| t.slug.clone()),
-            p.and_then(|p| p.cloud_project.as_ref())
-                .map(|c| c.slug.clone()),
-        )
-    });
+    let (team, project) = sel.slugs();
     let mut record_ = to_deploy(
         &cfg.cloud_url,
         (team.as_deref(), project.as_deref(), &sel.env.name),
@@ -1526,7 +1518,8 @@ async fn push_env_branch(ws: &Path, branch: &str, commit: &str, expected: Option
     let refspec = format!("{commit}:refs/heads/{branch}");
     let out = tool::run(
         "git",
-        &["push", "origin", &refspec],
+        // The person's deploy is the one push a fix's worktree lets through to this branch.
+        &["-c", crate::fix::DEPLOYS, "push", "origin", &refspec],
         Some(ws),
         None,
         "TOOL_MISSING",

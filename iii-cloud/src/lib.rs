@@ -17,6 +17,7 @@ pub mod create;
 pub mod ctx;
 pub mod deploy;
 pub mod error;
+pub mod fix;
 pub mod fleet;
 pub mod follow;
 pub mod functions;

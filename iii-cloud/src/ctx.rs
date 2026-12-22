@@ -46,6 +46,15 @@ pub trait Platform: Send + Sync {
     fn push(&self, function: &'static str, payload: Value);
     /// Call another function on the engine (the session and harness reads of a hand-off).
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>>;
+    /// `call` for a function that may take longer than a read.
+    fn call_within<'a>(
+        &'a self,
+        function: &'a str,
+        payload: Value,
+        _timeout_ms: u64,
+    ) -> Fut<'a, Res<Value>> {
+        self.call(function, payload)
+    }
 }
 
 pub struct IiiPlatform {
@@ -107,9 +116,18 @@ impl Platform for IiiPlatform {
     }
 
     fn call<'a>(&'a self, function: &'a str, payload: Value) -> Fut<'a, Res<Value>> {
+        self.call_within(function, payload, 10_000)
+    }
+
+    fn call_within<'a>(
+        &'a self,
+        function: &'a str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> Fut<'a, Res<Value>> {
         Box::pin(async move {
             let request = CallRequest {
-                timeout_ms: Some(10_000),
+                timeout_ms: Some(timeout_ms),
                 ..CallRequest::new(function, payload)
             };
             self.iii.call(request).await.map_err(|e| match e {

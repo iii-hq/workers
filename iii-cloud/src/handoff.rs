@@ -115,6 +115,32 @@ pub fn env_values(ctx: &Ctx) -> Vec<String> {
     env_pairs(ctx).into_iter().map(|(_, v)| v).collect()
 }
 
+/// `env_values`, with the ones of the folder `sel` works in, whatever the page shows.
+pub(crate) fn values_at(ctx: &Ctx, sel: &crate::check::Selected) -> Vec<String> {
+    let mut out = env_values(ctx);
+    for dir in env_dirs(sel) {
+        if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
+            out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
+        }
+    }
+    out
+}
+
+/// Where a selection's `.env` files are: its folder, and the one of its compose file.
+fn env_dirs(sel: &crate::check::Selected) -> Vec<PathBuf> {
+    vec![
+        sel.workspace.clone(),
+        folder_of(&sel.workspace, sel.env.manifest.as_deref()),
+    ]
+}
+
+fn folder_of(root: &Path, manifest: Option<&str>) -> PathBuf {
+    match manifest.and_then(|m| Path::new(m).parent()) {
+        Some(dir) => root.join(dir),
+        None => root.to_path_buf(),
+    }
+}
+
 /// `env_values` with the variable each value came from (None for one only the worker holds):
 /// the names that a kept copy shows in place of a value.
 pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
@@ -128,25 +154,30 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         );
     };
     let mut out = Vec::new();
-    let Ok(sel) = selected(ctx) else {
-        known(&mut out);
-        return out;
-    };
-    let checked = ctx
-        .store
-        .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
-    let dir_of = |m: Option<&str>| {
-        sel.workspace.join(
-            m.and_then(|m| std::path::Path::new(m).parent())
-                .unwrap_or(std::path::Path::new("")),
-        )
-    };
-    let mut dirs = vec![sel.workspace.clone(), dir_of(sel.env.manifest.as_deref())];
-    // The latest check's file may sit in another folder, with its own `.env`.
-    let other = dir_of(checked.as_deref());
-    if !dirs.contains(&other) {
-        dirs.push(other);
+    let mut dirs = vec![];
+    if let Ok(sel) = selected(ctx) {
+        let checked = ctx
+            .store
+            .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
+        dirs = env_dirs(&sel);
+        // The latest check's file may sit in another folder, with its own `.env`.
+        dirs.push(folder_of(&sel.workspace, checked.as_deref()));
     }
+    // A fix works in another project than the page's, maybe.
+    ctx.store.read(|s| {
+        for h in &s.handoffs {
+            if let Some(fix) = &h.fix {
+                let manifest = h.env.as_ref().and_then(|e| e.manifest.as_deref());
+                dirs.extend(
+                    [&fix.project.path, &h.workspace_path]
+                        .map(|root| folder_of(Path::new(root), manifest)),
+                );
+                dirs.extend([&fix.project.path, &h.workspace_path].map(PathBuf::from));
+            }
+        }
+    });
+    let mut read = HashSet::new();
+    dirs.retain(|d| read.insert(d.clone()));
     for dir in dirs {
         if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
             out.extend(
@@ -255,6 +286,7 @@ pub async fn read_diagnosis(
     team: &str,
     env: &str,
     deployment_id: &str,
+    secrets: &[String],
 ) -> Option<Diagnosis> {
     let body = ctx
         .call(&Req::get(format!(
@@ -267,10 +299,9 @@ pub async fn read_diagnosis(
     if result.get("kind").and_then(Value::as_str) != Some("likely_cause") {
         return None;
     }
-    let secrets = env_values(ctx);
     let clean = |t: &str, max: usize| {
         cut(
-            &crate::run::redact(&crate::run::redact_urls(t), &secrets),
+            &crate::run::redact(&crate::run::redact_urls(t), secrets),
             max,
         )
     };
@@ -324,6 +355,22 @@ pub async fn read_diagnosis(
 }
 
 /// The names (never values) of the environment's variables and secrets.
+/// The variable whose lack made the deployment fail, as its diagnosis says.
+pub(crate) async fn missing_value(
+    ctx: &Ctx,
+    team: &str,
+    env: &str,
+    d: &Diagnosis,
+) -> Option<String> {
+    let names = variable_names(ctx, team, env).await;
+    let logs: Vec<String> = d
+        .evidence
+        .iter()
+        .filter_map(|l| l.strip_prefix("log: ").map(str::to_string))
+        .collect();
+    crate::problems::missing_variable(&d.cause, &logs, &names)
+}
+
 async fn variable_names(ctx: &Ctx, team: &str, env: &str) -> Vec<String> {
     let body = ctx
         .call(&Req::get(format!(
@@ -470,6 +517,9 @@ async fn join_active(
 }
 
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
+    if request.target.is_some() || request.kind == HandoffKind::LiveFix {
+        return crate::fix::create(ctx, request).await;
+    }
     let sel = selected(ctx)?;
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
@@ -546,15 +596,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // person's alone to set: no hand-off is made for it.
     if request.kind == HandoffKind::DeployFix
         && let Some(id) = request.deployment_id.as_deref()
-        && let Some(d) = read_diagnosis(ctx, &sel.team_id, &sel.env.id, id).await
+        && let Some(d) = read_diagnosis(ctx, &sel.team_id, &sel.env.id, id, &env_values(ctx)).await
     {
-        let names = variable_names(ctx, &sel.team_id, &sel.env.id).await;
-        let logs: Vec<String> = d
-            .evidence
-            .iter()
-            .filter_map(|l| l.strip_prefix("log: ").map(str::to_string))
-            .collect();
-        if let Some(name) = crate::problems::missing_variable(&d.cause, &logs, &names) {
+        if let Some(name) = missing_value(ctx, &sel.team_id, &sel.env.id, &d).await {
             return Err(CloudError::invalid(format!(
                 "{name} is not set in {}. Only the person sets variables: the agent never sets or reads their values.",
                 sel.env.name
@@ -769,59 +813,24 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         (workspace_path, branch, worktree_note) = (wt.path, wt.branch, wt.conflict);
     }
     let id = new_id();
-    let marker = format!("iii-cloud hand-off {}", &id[..8]);
-    let asked = now_ms();
+    let empty = fresh(id.clone(), &sel, request.kind);
+    let marker = empty.marker.clone();
     let handoff = Handoff {
-        id: id.clone(),
-        marker: marker.clone(),
-        environment_id: sel.env.id.clone(),
         check_id,
-        kind: request.kind,
         deployment_id: request.deployment_id,
         mode: request.mode,
-        asked_at_ms: asked,
         agent: AgentState {
-            handoff_id: id.clone(),
-            kind: Some(request.kind),
-            session_id: None,
-            state: AgentPhase::Starting,
-            started_at: rfc3339(asked),
-            last_activity_at: None,
-            steps: 0,
-            current: None,
-            question: None,
-            working_on: vec![],
-            note: None,
-            waiting_for: None,
-            question_source: None,
             problem_ids: request.problem_ids.clone().unwrap_or_default(),
             draft: request.draft == Some(true),
-            unreachable: false,
-            chat_unsupported: false,
-            pr_open: None,
-            environment_id: Some(sel.env.id.clone()),
-            path: None,
-            cloud_project_id: None,
             intent,
             context: request.context.clone().map(kept_context),
+            ..empty.agent
         },
-        checked: false,
-        pending_text: None,
         workspace_path,
         branch,
-        team_id: sel.team_id.clone(),
-        env: Some(sel.env.clone()),
         candidate: request.candidate == Some(true),
         worktree_note,
-        continues: 0,
-        continue_at_ms: None,
-        continue_refused: false,
-        check_failures: 0,
-        waited_run: None,
-        person_check: None,
-        person_check_told: None,
-        person_check_sent: None,
-        bound_session: None,
+        ..empty
     };
     // A follow-up goes into the chat the previous hand-off used, when it is still
     // there: the console's composer would only keep the text as a draft while
@@ -895,11 +904,75 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     })
 }
 
+/// The first line of a hand-off's messages, which says which one it is.
+pub(crate) fn marker_of(id: &str) -> String {
+    format!("iii-cloud hand-off {}", &id[..8])
+}
+
+/// A hand-off that begins now, with nothing said of what it covers yet.
+pub(crate) fn fresh(id: String, sel: &crate::check::Selected, kind: HandoffKind) -> Handoff {
+    let asked = now_ms();
+    Handoff {
+        marker: marker_of(&id),
+        environment_id: sel.env.id.clone(),
+        check_id: None,
+        kind,
+        deployment_id: None,
+        mode: None,
+        asked_at_ms: asked,
+        agent: AgentState {
+            handoff_id: id.clone(),
+            kind: Some(kind),
+            session_id: None,
+            state: AgentPhase::Starting,
+            started_at: rfc3339(asked),
+            last_activity_at: None,
+            steps: 0,
+            current: None,
+            question: None,
+            working_on: vec![],
+            note: None,
+            waiting_for: None,
+            question_source: None,
+            problem_ids: vec![],
+            draft: false,
+            unreachable: false,
+            chat_unsupported: false,
+            pr_open: None,
+            environment_id: Some(sel.env.id.clone()),
+            path: None,
+            cloud_project_id: None,
+            intent: Intent::Fix,
+            context: None,
+        },
+        id,
+        checked: false,
+        pending_text: None,
+        workspace_path: String::new(),
+        branch: String::new(),
+        team_id: sel.team_id.clone(),
+        env: Some(sel.env.clone()),
+        candidate: false,
+        worktree_note: None,
+        continues: 0,
+        continue_at_ms: None,
+        continue_refused: false,
+        check_failures: 0,
+        waited_run: None,
+        person_check: None,
+        person_check_told: None,
+        person_check_sent: None,
+        bound_session: None,
+        fix: None,
+        next: None,
+    }
+}
+
 /// The hand-off may change things: a fix kind, and the person has not paused it with a question.
 pub(crate) fn fixing(h: &Handoff) -> bool {
     matches!(
         h.kind,
-        HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::Auto
+        HandoffKind::Ready | HandoffKind::DeployFix | HandoffKind::LiveFix | HandoffKind::Auto
     ) && h.agent.intent == Intent::Fix
 }
 
@@ -1429,7 +1502,7 @@ pub async fn bind(ctx: &Arc<Ctx>, request: HandoffBindRequest) -> Res<AgentSent>
 
 /// The console's own floor (ade `FALLBACK_FUNCTION_POLICY`), and `fp::*` for a read-only turn: its
 /// steps run with the worker's authority, past the turn's deny list.
-const DENY: [&str; 36] = [
+const DENY: [&str; 38] = [
     "approval::*",
     "configuration::register",
     "configuration::ensure",
@@ -1466,6 +1539,9 @@ const DENY: [&str; 36] = [
     "iii-cloud::state::reset::dismiss",
     "iii-cloud::on-log",
     "iii-cloud::on-stream",
+    // What puts code in production is the person's, by whatever road.
+    "github::pr::merge",
+    "worktree::land",
 ];
 /// What a question may call: the worker's records, the agent's brief, and asking the person.
 const ASK_READS: [&str; 6] = [
@@ -1520,23 +1596,50 @@ pub(crate) async fn deliver(
     folder: &str,
     intent: Intent,
 ) -> bool {
-    let Ok(meta) = ctx
+    let turn = Turn {
+        message: message.to_string(),
+        key: handoff_id.to_string(),
+        functions: function_policy(intent),
+        output: None,
+    };
+    deliver_turn(ctx, session, folder, &turn).await.is_some()
+}
+
+/// A turn the worker asks for.
+pub(crate) struct Turn {
+    pub message: String,
+    /// Sent once by this key.
+    pub key: String,
+    /// The function policy of the turn.
+    pub functions: Value,
+    /// The shape of its answer, when the worker reads it.
+    pub output: Option<Value>,
+}
+
+/// `deliver` with the turn's own policy and answer. `Some`: it was sent, with the turn's id when
+/// the harness says it.
+pub(crate) async fn deliver_turn(
+    ctx: &Ctx,
+    session: &str,
+    folder: &str,
+    turn: &Turn,
+) -> Option<Option<String>> {
+    let meta = ctx
         .plat
         .call("session::get", json!({ "session_id": session }))
         .await
-    else {
-        return false;
-    };
-    let Some(meta) = meta.get("meta").filter(|m| !m.is_null()) else {
-        return false;
-    };
+        .ok()?;
+    let meta = meta.get("meta").filter(|m| !m.is_null())?;
     let metadata = meta.get("metadata");
     let mut request = json!({
         "session_id": session,
-        "message": message,
-        "idempotency_key": format!("iii-cloud-handoff-{handoff_id}"),
-        "options": { "functions": function_policy(intent) },
+        "message": turn.message,
+        "idempotency_key": format!("iii-cloud-handoff-{}", turn.key),
+        "options": { "functions": turn.functions },
     });
+    if let Some(output) = &turn.output {
+        request["options"]["output"] = output.clone();
+    }
     // The session's model, `provider::model`; absent, the harness uses its last turn's.
     if let Some((provider, model)) = metadata
         .and_then(|m| m.get("model"))
@@ -1559,10 +1662,11 @@ pub(crate) async fn deliver(
     if let Some(root) = root {
         request["options"]["metadata"] = json!({ "fs_scope": { "root": root } });
     }
-    ctx.plat.call("harness::send", request).await.is_ok()
+    let out = ctx.plat.call("harness::send", request).await.ok()?;
+    Some(out["turn_id"].as_str().map(str::to_owned))
 }
 
-fn emit(ctx: &Ctx, agent: &AgentState) {
+pub(crate) fn emit(ctx: &Ctx, agent: &AgentState) {
     // Every event says which environment it is for: the page drops another environment's.
     let mut tagged = agent.clone();
     if matches!(tagged.state, AgentPhase::Done | AgentPhase::Stopped) {
@@ -1597,6 +1701,17 @@ fn emit(ctx: &Ctx, agent: &AgentState) {
 /// `iii-cloud::handoff::stop`: stop the session's running turn with the
 /// harness's own `harness::stop`.
 pub async fn stop(ctx: &Arc<Ctx>, request: HandoffStopRequest) -> Res<HandoffStopResponse> {
+    // A fix that still waits for the agent has nothing to stop.
+    if ctx.store.update(|s| {
+        s.handoffs
+            .iter_mut()
+            .any(|h| h.next.take_if(|n| n.id == request.id).is_some())
+    }) {
+        return Ok(HandoffStopResponse {
+            id: request.id,
+            stopping: false,
+        });
+    }
     let handoff = ctx
         .store
         .read(|s| s.handoffs.iter().find(|h| h.id == request.id).cloned())
@@ -1745,7 +1860,9 @@ pub fn resume(ctx: &Arc<Ctx>) {
             .iter()
             // Done is provisional: a hand-off is followed while its chat exists.
             .filter(|h| {
-                (h.agent.state != AgentPhase::Stopped || awaiting_late_chat(h)) && !retired(ctx, h)
+                h.next.is_some()
+                    || (h.agent.state != AgentPhase::Stopped || awaiting_late_chat(h))
+                        && !retired(ctx, h)
             })
             .map(|h| h.id.clone())
             .collect()
@@ -1764,7 +1881,9 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
     tokio::spawn(async move {
         let mut local = Local::default();
         loop {
-            match poll(&ctx, &id, &mut local).await {
+            let polled = poll(&ctx, &id, &mut local).await;
+            crate::fix::start_next(&ctx, &id).await;
+            match polled {
                 Poll::Continue => {}
                 Poll::Finished => break,
             }
@@ -1812,6 +1931,8 @@ struct Local {
     idle_checked: bool,
     /// Stalled on a fast check that kept failing: the next try waits until then.
     retry_check_at: Option<std::time::Instant>,
+    /// The pull request of a fix that is done was not found: it is looked for again then.
+    look_for_pull_at: Option<std::time::Instant>,
 }
 
 /// A retry of the failed deployment's own commit went live: the failure was not in the code, and a
@@ -2079,13 +2200,18 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         // The key makes it once per hand-off, across restarts too.
         let key = format!("{}-retried-live", handoff.id);
         let marked = format!("{}\n{text}", handoff.marker);
+        // One that only reads yet gets no more than that to say it.
+        let intent = match crate::fix::studying(&handoff) {
+            true => handoff.agent.intent,
+            false => Intent::Fix,
+        };
         if deliver(
             ctx,
             &session,
             &marked,
             &key,
             &handoff.workspace_path,
-            Intent::Fix,
+            intent,
         )
         .await
         {
@@ -2127,7 +2253,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             h.agent.state = AgentPhase::Stopped;
             h.agent.unreachable = false;
             h.agent.working_on.clear();
-            h.agent.note = Some("The agent's chat is gone.".into());
+            h.agent.note = Some(CHAT_GONE_TEXT.into());
             Some(h.agent.clone())
         });
         if let Some(agent) = ended {
@@ -2283,6 +2409,51 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     };
     let mut question = obs.question.clone();
     let mut phase = phase;
+    // A fix asked for with a target has turns of its own before the rules below apply.
+    if phase == AgentPhase::Done {
+        use crate::fix::Step;
+        let (state, text, source) = match crate::fix::step(ctx, &handoff, &session).await {
+            Step::Usual => (phase, None, None),
+            Step::Wait => return Poll::Continue,
+            Step::Working => (AgentPhase::Working, None, None),
+            Step::Asks(text) => (
+                AgentPhase::WaitingForYou,
+                Some(text),
+                Some(QuestionSource::Agent),
+            ),
+            Step::Failed(text) => (AgentPhase::Stalled, Some(text), Some(QuestionSource::Check)),
+            Step::Stopped => (AgentPhase::Stopped, None, None),
+        };
+        if state != phase {
+            let told = ctx.store.update(|s| {
+                let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+                // A stop that landed meanwhile stays.
+                if h.agent.state == AgentPhase::Stopped {
+                    return None;
+                }
+                let before = h.agent.clone();
+                h.agent.state = state;
+                h.agent.session_id = agent.session_id.clone();
+                h.agent.unreachable = false;
+                h.agent.current = None;
+                h.agent.waiting_for = None;
+                h.agent.question = text.map(|q| crate::run::redact(&q, &secrets));
+                h.agent.question_source = source;
+                if state == AgentPhase::Stopped {
+                    h.agent.working_on.clear();
+                    h.agent.note = None;
+                }
+                (h.agent != before).then(|| h.agent.clone())
+            });
+            if let Some(agent) = told {
+                emit(ctx, &agent);
+            }
+            return match state {
+                AgentPhase::Stopped => Poll::Finished,
+                _ => Poll::Continue,
+            };
+        }
+    }
     // A turn that ended (or went quiet) while the agent is observing waits on an
     // event, not on the person; once the observer fires or expires the rules below apply.
     let mut waiting_for = None;
@@ -2546,9 +2717,21 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     &open_value_names(ctx, &handoff),
                 ));
             } else if run_scoped && !passed_run_here(ctx, &handoff) {
-                // Done is a ready check and a run here that passed for its commit.
-                phase = AgentPhase::WaitingForYou;
-                question = Some(NO_RUN_TEXT.to_string());
+                // Done is a ready check and a run here that passed for its commit. Nobody is at
+                // the page of a fix with a target: its agent is told to run it.
+                let run_it = [(
+                    "NOT_RUN_HERE".to_string(),
+                    "This commit was not run on this machine yet: call `iii-cloud::check {run: true}` with your handoff_id.".to_string(),
+                )];
+                let told = handoff.fix.is_some()
+                    && send_continue(ctx, &handoff, &session, &run_it, &secrets, None).await
+                        == Continue::Sent;
+                if told {
+                    phase = AgentPhase::Working;
+                } else {
+                    phase = AgentPhase::WaitingForYou;
+                    question = Some(NO_RUN_TEXT.to_string());
+                }
             }
         }
     }
@@ -2621,7 +2804,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         agent.unreachable,
         agent.chat_unsupported,
     );
-    if changed {
+    let found = agent.state == AgentPhase::Done
+        && crate::fix::note_pull(ctx, &handoff, &mut local.look_for_pull_at).await;
+    if changed || found {
         emit(ctx, &agent);
     }
     Poll::Continue
@@ -2630,7 +2815,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
 const NO_SESSION_SECONDS: u64 = 90;
 /// How long a message left in a chat for the person to send keeps the hand-off starting.
 const DRAFT_SECONDS: u64 = 30 * 60;
-const NO_CHAT_TEXT: &str = "The chat didn't start. Hand it off again from the page.";
+pub(crate) const CHAT_GONE_TEXT: &str = "The agent's chat is gone.";
+pub(crate) const NO_CHAT_TEXT: &str = "The chat didn't start. Hand it off again from the page.";
 /// How long a hand-off that ended with no chat keeps looking for one.
 const LATE_CHAT_SECONDS: i64 = 30 * 60;
 
@@ -2644,7 +2830,7 @@ fn awaiting_late_chat(h: &Handoff) -> bool {
 const CONFIRM_TEXT: &str =
     "Confirm the worktree folder in the chat (Use for chat), then the agent continues.";
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
-const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
+pub(crate) const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
 
 /// What the session's active observer waits for, from `harness::observers::list`.
@@ -2815,7 +3001,7 @@ fn open_problems(ctx: &Ctx, handoff: &Handoff, owner: Owner) -> Vec<(String, Str
 }
 
 /// The hand-off's chat still answers and its worktree is still there.
-async fn hand_off_alive(ctx: &Ctx, h: &Handoff) -> bool {
+pub(crate) async fn hand_off_alive(ctx: &Ctx, h: &Handoff) -> bool {
     let Some(session) = h.agent.session_id.as_deref() else {
         return false;
     };
@@ -3445,7 +3631,10 @@ pub(crate) fn check_baseline(
 
 /// What the agent needs for a hand-off, from the stored state. Redacted.
 pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> HandoffBrief {
-    let project = s.project.as_ref();
+    let project = match &h.fix {
+        Some(fix) => Some(&fix.project),
+        None => s.project.as_ref(),
+    };
     // An import from the add-project steps is of the folder being added; a
     // candidate left from an add the person cancelled is not.
     // Any other hand-off is of an environment: the page's project only when that environment is
@@ -3520,8 +3709,10 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
                 .as_ref()
                 .map(|f| clean(&f.hint, 400))
                 .or_else(|| d.error.as_ref().map(|e| clean(&e.hint, 400))),
-            // The failing stage's own log when we have it, else the deploy's last lines.
+            // The failing stage's own log when we have it, else the deploy's last lines. A fix
+            // that began with its evidence says it there, once.
             log_tail: match &d.failure {
+                _ if h.fix.as_ref().is_some_and(|f| !f.evidence.is_empty()) => vec![],
                 Some(f) if !f.log_tail.is_empty() => {
                     f.log_tail.iter().map(|l| clean(l, 400)).collect()
                 }
@@ -3539,6 +3730,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let next_step = match h.kind {
         HandoffKind::Ready => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request.",
         HandoffKind::DeployFix => "Read the failure, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
+        HandoffKind::LiveFix => "What is live is not well: read `evidence` (the health, then the error lines), find the cause in the code, fix it in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open a new pull request.",
         HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.",
         HandoffKind::PullRequest => "Push the worktree's branch and open the pull request with `gh pr create`, using the ready check's report as the body.",
         // The whole way, from an imported environment: Ready's work, and on a non-production
@@ -3639,8 +3831,16 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         )
     };
     // A question, or a fix the person paused to ask one: what the turn may do, whatever the kind says.
+    // Whoever reads the pull request may not be of this person's machine.
+    let next_step = match h.fix {
+        Some(_) => format!(
+            "{next_step} Name no machine, chat or folder of the person's in a commit or a pull request."
+        ),
+        None => next_step,
+    };
     let next_step = match (h.kind, h.agent.intent) {
         (_, Intent::Fix) => next_step,
+        _ if crate::fix::studying(h) => crate::fix::STUDY_STEP.to_string(),
         (HandoffKind::Ask, i) => question_step(i),
         (_, i) => format!(
             "The person paused the fix to ask something. {} The fix goes on when they say so.",
@@ -3710,6 +3910,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         },
         problem_ids: h.agent.problem_ids.clone(),
         deploy,
+        evidence: crate::fix::brief_evidence(h),
         intent: h.agent.intent,
         context: h
             .agent

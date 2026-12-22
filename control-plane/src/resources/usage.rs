@@ -7,6 +7,8 @@ use std::collections::HashMap;
 
 use iii_activity::{ActivityRecord, Usage};
 use rusqlite::{Connection, OptionalExtension, params};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 const DAY_MS: i64 = 86_400_000;
 /// An activity first seen this long after it was created counts from what it
@@ -130,6 +132,48 @@ pub fn by_project(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<Str
         .collect()
 }
 
+/// What a project spent in a month, said beside what iii cloud cost in the same one (§6.6.2).
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
+pub struct Month {
+    /// `YYYY-MM`, in UTC as iii cloud counts it.
+    pub month: String,
+    /// `null` when something ran and nothing said what it cost: never zero for that.
+    pub month_usd: Option<f64>,
+}
+
+/// The month of now, with what each project spent in it.
+pub struct Months {
+    month: String,
+    spent: HashMap<String, Totals>,
+}
+
+impl Months {
+    pub fn read(conn: &Connection, now: i64) -> rusqlite::Result<Self> {
+        let (month, start) = month(conn, now)?;
+        Ok(Self {
+            month,
+            spent: by_project(conn, start)?,
+        })
+    }
+
+    pub fn of(&self, project: &str) -> Month {
+        Month {
+            month: self.month.clone(),
+            month_usd: self.spent.get(project).copied().unwrap_or_default().cost(),
+        }
+    }
+}
+
+/// The month of `now` in UTC, `YYYY-MM`, and when it began.
+pub fn month(conn: &Connection, now: i64) -> rusqlite::Result<(String, i64)> {
+    conn.query_row(
+        "SELECT strftime('%Y-%m', ?1, 'unixepoch'),
+                CAST(strftime('%s', ?1, 'unixepoch', 'start of month') AS INTEGER) * 1000",
+        [now.div_euclid(1000)],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +219,44 @@ mod tests {
             "a counter that went back counts nothing"
         );
         assert_eq!(delta(&usage(0, 0, None), &usage(7, 0, None)), (7, 0, None));
+    }
+
+    #[test]
+    fn the_month_turns_in_utc_and_an_unknown_cost_is_not_zero() {
+        // 2027-01-01T00:00:00Z.
+        const TURN: i64 = 1_798_761_600_000;
+        let store = Store::open_in_memory().unwrap();
+        let read = |now: i64| store.with_conn(|c| Months::read(c, now)).unwrap();
+        store
+            .with_conn(|c| {
+                c.execute_batch(&format!(
+                    "INSERT INTO usage_events VALUES ('a','p',{},1,1,1000000);
+                     INSERT INTO usage_events VALUES ('b','p',{},1,1,2000000);
+                     INSERT INTO usage_events VALUES ('c','p',{TURN},1,1,4000000);
+                     INSERT INTO usage_events VALUES ('d','quiet',{TURN},1,1,NULL);",
+                    TURN - 31 * DAY_MS,
+                    TURN - 1,
+                ))
+            })
+            .unwrap();
+        let said = |now: i64, project: &str| {
+            let month = read(now).of(project);
+            (month.month, month.month_usd)
+        };
+        assert_eq!(said(TURN - 1, "p"), ("2026-12".into(), Some(7.0)));
+        assert_eq!(said(TURN, "p"), ("2027-01".into(), Some(4.0)));
+        assert_eq!(said(TURN, "quiet"), ("2027-01".into(), None));
+        assert_eq!(said(TURN, "idle"), ("2027-01".into(), Some(0.0)));
+        // February of a leap year, and its last instant.
+        let leap = |now: i64| store.with_conn(|c| month(c, now)).unwrap();
+        assert_eq!(
+            leap(1_835_481_599_999),
+            ("2028-02".into(), 1_832_976_000_000)
+        );
+        assert_eq!(
+            leap(1_835_481_600_000),
+            ("2028-03".into(), 1_835_481_600_000)
+        );
     }
 
     #[test]

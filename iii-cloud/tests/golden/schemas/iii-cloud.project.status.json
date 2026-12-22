@@ -181,8 +181,29 @@
       "FixStatus": {
         "description": "A fix one of this worker's agents has in hand.",
         "properties": {
+          "about": {
+            "default": "",
+            "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
+            "type": "string"
+          },
+          "check_id": {
+            "default": null,
+            "description": "When `ready`, what `iii-cloud::deploy` takes: the check that passed, and the pull request (none on an environment that is not production).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "checked_at": {
             "description": "When the fix's commit last passed the check.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "default": null,
+            "description": "When `ready`, the commit that passed.",
             "type": [
               "string",
               "null"
@@ -214,7 +235,24 @@
               "null"
             ]
           },
+          "pull_request": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "pull_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk": {
+            "default": null,
+            "description": "Why it asks before it fixes: `prompt_injection`, `asks_for_secrets` or `destructive`.",
             "type": [
               "string",
               "null"
@@ -473,6 +511,18 @@
           "id": {
             "type": "string"
           },
+          "made": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MadeHere"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Of production: which of the folder's `commits` it runs. Null when the folder does not have what is live, or its git did not answer."
+          },
           "number": {
             "format": "uint32",
             "minimum": 0.0,
@@ -497,6 +547,30 @@
           "commits",
           "id",
           "number"
+        ],
+        "type": "object"
+      },
+      "MadeHere": {
+        "description": "The commits made on this machine, in any worktree, against what is live. One in neither list was amended, rebased or left behind with its branch, and says nothing.",
+        "properties": {
+          "live": {
+            "description": "What is live has them, itself or through the pull request that GitHub squashed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_live": {
+            "description": "It does not, and a branch still does.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "live",
+          "not_live"
         ],
         "type": "object"
       },
@@ -588,7 +662,7 @@
             "type": "integer"
           },
           "served": {
-            "description": "The commit the environment serves, which the count starts from.",
+            "description": "The commit the environment serves, which the count starts from. The commits of the pull request that GitHub squashed into it are live too.",
             "type": "string"
           }
         },

@@ -884,7 +884,9 @@ async fn a_refusal_keeps_its_reason_and_the_sealed_input_is_relayed_untouched() 
     }
     fleet::reconcile(&h.ctx).await;
     for _ in 0..500 {
-        if count(&server, "POST", &format!("{MACHINE}/commands/c2/result")).await == 1 {
+        if count(&server, "POST", &format!("{MACHINE}/commands/c1/result")).await == 1
+            && count(&server, "POST", &format!("{MACHINE}/commands/c2/result")).await == 1
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -894,11 +896,13 @@ async fn a_refusal_keeps_its_reason_and_the_sealed_input_is_relayed_untouched() 
         vec![json!({"status": "refused", "reason": "grant_off"})]
     );
     // The sealed input is relayed untouched and never appears in what the worker logs or answers.
+    // An order for work may take long, so what comes after it does not wait for it.
     let executed = calls(&h, "control-plane::remote::execute");
-    assert_eq!(
-        executed[0]["command"]["payload"]["sealed"]["ct"],
-        "SEALED-CT"
-    );
+    let offer = executed
+        .iter()
+        .find(|c| c["command"]["id"] == "c1")
+        .unwrap();
+    assert_eq!(offer["command"]["payload"]["sealed"]["ct"], "SEALED-CT");
 }
 
 #[test]
