@@ -247,6 +247,13 @@ pub(super) fn main_record() -> TurnRecord {
     record.turn_id = "t_main".into();
     record.status = TurnStatus::Completed;
     record.step = 3;
+    record.sends = vec![crate::types::turn::IdemRecord {
+        session_id: MAIN.into(),
+        turn_id: "t_main".into(),
+        entry_id: "e_idem_main".into(),
+        ts: 1,
+        person: true,
+    }];
     record.options.model = "claude-opus-5-5".into();
     record.options.provider = Some("anthropic".into());
     record.options.thinking_level = Some(ThinkingLevel::High);
@@ -535,6 +542,10 @@ async fn open_forks_at_the_last_reply_and_locks_the_conversations_turn() {
     assert_eq!(seeded.options.functions, parent.options.functions);
     assert!(seeded.skills_started);
     assert!(seeded.parent.is_none(), "a side chat is a root of its own");
+    assert!(
+        seeded.sends.is_empty(),
+        "they were sent to the conversation"
+    );
     assert!(
         parent.account.is_some() && seeded.account.is_none(),
         "the account is the conversation turn's"

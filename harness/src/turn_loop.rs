@@ -3797,13 +3797,6 @@ async fn reseed_after_finalize_drain(
     // session continuing, so its depth still counts against the spawn budget
     // and its console nesting must not flatten.
     let lineage = crate::functions::send::TurnLineage::continuing(record);
-    // A stop that only ended the turn's compaction (D158) is spent: it is not
-    // about the messages that waited for it.
-    let spent = |at| match record.compaction_stopped {
-        true => deps.cancels.tick(None),
-        false => at,
-    };
-    let written_at = record.written_at.map(spent);
     if let Err(e) = crate::functions::send::seed_new(
         deps,
         &cfg,
@@ -3811,7 +3804,7 @@ async fn reseed_after_finalize_drain(
         record.options.clone(),
         Some(&*record),
         crate::functions::send::Opening {
-            written_at,
+            written_at: record.written_at,
             ..Default::default()
         },
         &lineage,

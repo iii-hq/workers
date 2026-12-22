@@ -1,9 +1,10 @@
-//! Who may resolve a value.
+//! Who may resolve a value, and whose secret it is.
 //!
-//! The engine overwrites `_caller_worker_id` on every invocation with the id
-//! of the connection that made it, so a caller cannot claim another worker's
-//! identity. That id maps to a worker name through `engine::workers::list`
-//! (cached; refreshed on a miss, since a new connection means a new id). A
+//! The engine names the connection that made a call in the invocation's
+//! `caller`, outside the payload, so a caller cannot claim another worker's
+//! identity; an id in the payload itself is ignored. The connection's id maps
+//! to a worker name through `engine::workers::list` (cached; refreshed on a
+//! miss, since a new connection means a new id). A
 //! caller registered in another namespace than this worker never matches: a
 //! second Compose project on the same engine with its own `llm-router` does
 //! not get this project's keys.
@@ -28,6 +29,12 @@ pub fn is_authorized(consumers: &[String], caller: Option<&str>) -> bool {
         Some(caller) if !caller.is_empty() => consumers.iter().any(|consumer| consumer == caller),
         _ => false,
     }
+}
+
+/// Whether `caller` is a secret's only consumer: without the manager token
+/// ([`crate::manager`]), a worker may delete such a secret and no other.
+pub fn sole_consumer(consumers: &[String], caller: Option<&str>) -> bool {
+    consumers.len() == 1 && is_authorized(consumers, caller)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +164,18 @@ mod tests {
         assert!(!is_authorized(&consumers, Some("llm-router ")));
         assert!(!is_authorized(&consumers, Some("")));
         assert!(!is_authorized(&consumers, None));
+    }
+
+    #[test]
+    fn only_the_sole_consumer_owns_a_secret() {
+        assert!(sole_consumer(&names(&["llm-router"]), Some("llm-router")));
+        assert!(!sole_consumer(
+            &names(&["llm-router", "judge"]),
+            Some("judge")
+        ));
+        assert!(!sole_consumer(&names(&["llm-router"]), Some("judge")));
+        assert!(!sole_consumer(&names(&["llm-router"]), None));
+        assert!(!sole_consumer(&[], Some("llm-router")));
     }
 
     #[test]

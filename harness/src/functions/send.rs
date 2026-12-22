@@ -3309,9 +3309,14 @@ pub(crate) async fn seed_new(
         ..send
     });
     let sends = sends.collect();
+    // The stop that only ended the compaction after the turn before is not
+    // about this one: what came before it counts as written with it.
+    let spent = prior.filter(|prior| prior.compaction_stopped);
+    let spent = spent.and_then(|prior| prior.written_at);
+    let written_at = opening.written_at.map(|at| spent.map_or(at, |s| s.max(at)));
     // A stop that came after the message is about its turn too, also when it
     // came too early to find one: the turn starts stopped.
-    let stopped_since = || deps.cancels.stopped_since(session_id, opening.written_at);
+    let stopped_since = || deps.cancels.stopped_since(session_id, written_at);
     let stopped_at = stopped_since();
     let record = TurnRecord {
         turn_id: turn_id.clone(),
@@ -3357,8 +3362,8 @@ pub(crate) async fn seed_new(
         compacting: None,
         compaction_stopped: false,
         stopped_at,
-        written_at: opening.written_at,
-        opened_at: opening.written_at,
+        written_at,
+        opened_at: written_at,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),

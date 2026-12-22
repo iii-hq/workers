@@ -893,6 +893,7 @@ dependencies = [
  "clap",
  "crossterm",
  "iii-sdk",
+ "iii-secrets-manager",
  "image",
  "merman-ascii",
  "merman-core",
@@ -1236,6 +1237,13 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-secrets-manager"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
