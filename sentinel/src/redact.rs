@@ -53,6 +53,8 @@ enum Rule {
     /// A value known by the name it is assigned to; `always` are the names
     /// whose value goes even in the middle of a sentence.
     Named { assignment: Regex, always: Regex },
+    /// What an older version left standing after its own mark.
+    LeftBehind,
 }
 
 /// One thing to take out of a text, and what is written in its place.
@@ -66,21 +68,43 @@ impl Rule {
             Self::Shape {
                 pattern,
                 replacement,
-            } => pattern
-                .captures_iter(text)
-                .map(|found| {
-                    let mut written = String::new();
-                    found.expand(replacement, &mut written);
-                    (found.get(0).expect("the whole match").range(), written)
-                })
-                // A mark an earlier pass left can match its own shape again.
-                .filter(|(range, written)| &text[range.clone()] != written)
-                .collect(),
+            } => {
+                let marks = marks(text);
+                pattern
+                    .captures_iter(text)
+                    .map(|found| {
+                        let mut written = String::new();
+                        found.expand(replacement, &mut written);
+                        (found.get(0).expect("the whole match").range(), written)
+                    })
+                    // A mark an earlier pass left can match its own shape
+                    // again, and hold a match of an operator's: `[0-9]+` is in
+                    // `[redacted:custom:0]`.
+                    .filter(|(range, written)| {
+                        let mark = marks.partition_point(|mark| mark.end < range.end);
+                        &text[range.clone()] != written
+                            && marks.get(mark).is_none_or(|mark| mark.start > range.start)
+                    })
+                    .collect()
+            }
             Self::Named { assignment, always } => {
                 named_values(assignment, prose.then_some(always), text)
             }
+            Self::LeftBehind => left_behind(text),
         }
     }
+}
+
+/// Where the marks of earlier rules and passes stand.
+fn marks(text: &str) -> Vec<Range<usize>> {
+    const LONGEST: usize = 40;
+    let end = |at: usize| {
+        let mut bytes = text.as_bytes()[at..].iter().take(LONGEST);
+        bytes.position(|byte| *byte == b']')
+    };
+    text.match_indices("[redacted:")
+        .filter_map(|(at, _)| Some(at..at + end(at)? + 1))
+        .collect()
 }
 
 fn rewrite(text: &str, finds: Vec<Find>) -> String {
@@ -136,6 +160,14 @@ impl Redactor {
             });
         }
         Ok(Self { rules })
+    }
+
+    /// The same, for what an older version stored: a value it took only the
+    /// beginning of goes whole.
+    pub fn for_stored(extra_patterns: &[String]) -> Result<Self, String> {
+        let mut redactor = Self::new(extra_patterns)?;
+        redactor.rules.insert(0, Rule::LeftBehind);
+        Ok(redactor)
     }
 
     /// Redact one string, reporting how many values were rewritten.
@@ -524,6 +556,177 @@ fn looks_like_a_secret(word: &str) -> bool {
         .any(|(length, humps)| length >= 24 && humps == 1 || length >= 8 && length < humps * 3)
 }
 
+const MARK: &str = "[redacted:key_value]";
+
+/// What stands after a mark and belongs to the value it was left for. The
+/// older redactor took a value up to its first space, comma or quote, with
+/// its name, so all there is to go by is how the rest looks.
+fn left_behind(text: &str) -> Vec<Find> {
+    let mut finds = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(MARK) {
+        let at = from + at;
+        let after = at + MARK.len();
+        from = after;
+        let line = at - text[..at].bytes().rev().take_while(|b| *b != b'\n').count();
+        let (before, rest) = (&text[line..at], &text[after..]);
+        let rest = rest.split(['\r', '\n']).next().unwrap_or_default();
+        // One cookie of several: with a name again, the list goes whole.
+        if rest.starts_with(';') && before.trim_end().to_ascii_lowercase().ends_with("cookie:") {
+            finds.push((at..after, "token=x".to_string()));
+            continue;
+        }
+        let length = rest_of_the_value(before, rest);
+        // `Authorization: Basic …==` keeps its name today, and a failure has to
+        // read the same to be the same.
+        if let Some(length) = basic(rest).filter(|basic| {
+            let more = rest.get(*basic..length).unwrap_or_default();
+            !more.contains(char::is_alphanumeric)
+        }) {
+            let written = if before.trim_end().ends_with(['{', ',']) {
+                r#""authorization":"[redacted:basic]"#
+            } else {
+                "Authorization: [redacted:basic]"
+            };
+            from = after + length;
+            finds.push((at..from, written.to_string()));
+            continue;
+        }
+        if length > 0 {
+            from = after + length;
+            finds.push((at..from, MARK.to_string()));
+        }
+    }
+    finds
+}
+
+/// How long the credentials are of a `Basic` whose name went.
+fn basic(rest: &str) -> Option<usize> {
+    let word = rest
+        .strip_prefix(' ')?
+        .split([' ', '\t', '"', '\'', '\\', ',', ';'])
+        .next()?
+        .trim_end_matches('.');
+    padded(word).then_some(1 + word.len())
+}
+
+/// How much of `rest`, the line after a mark, is still the value.
+fn rest_of_the_value(before: &str, rest: &str) -> usize {
+    let quote = rest.find('"');
+    let inside = rest[..quote.unwrap_or(rest.len())].trim_end_matches('\\');
+    let after = quote.map_or("", |quote| &rest[quote + 1..]);
+    // It went up to the quote that opens the value: `Some("…")`, `=>"…"`, and
+    // `\"…\"` in a JSON text.
+    if rest.starts_with(char::is_alphanumeric) {
+        let wrapped = after.starts_with(')') && !inside.contains(' ');
+        let phrase = inside.matches('-').count() > 1;
+        return match quote {
+            // `token: Ident("foo")` reads like that today as well.
+            Some(quote) if !wrapped || phrase || looks_like_a_secret(inside) => {
+                quote + 1 + usize::from(wrapped && inside.len() == quote)
+            }
+            _ => 0,
+        };
+    }
+    // A quote that closes here and opened nowhere: `"correct horse"`.
+    if let Some(quote) = quote
+        && opened_with_the_value(before, quote - inside.len())
+        && inside
+            .chars()
+            .last()
+            .is_some_and(|c| !c.is_whitespace() && !",:([{".contains(c))
+        && (!inside.ends_with('=') || padded(inside))
+        && after
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || ",;)]}\\\"".contains(c))
+    {
+        return quote + 1;
+    }
+    // `a,b` is one value, and `a, b` two, as `a,"b"` is.
+    let next = rest.chars().nth(1).unwrap_or(' ');
+    if rest.starts_with([',', ';', '&', '[', '\'']) && !"\"\\".contains(next) {
+        return unquoted_end(rest, 0, false);
+    }
+    let word = rest.trim_start_matches([' ', '\t']);
+    let gap = rest.len() - word.len();
+    if gap == 0 {
+        return 0;
+    }
+    // `Authorization: Digest username="…", …`: the scheme went, its list not.
+    let name = word.split('=').next().unwrap_or_default();
+    if word.len() > name.len() && SIGNED_WITH.iter().any(|one| name.eq_ignore_ascii_case(one)) {
+        return gap + unquoted_end(word, 0, true);
+    }
+    // `Authorization: token …`.
+    let word = &word[..unquoted_end(word, 0, false)];
+    let word = word.split(['"', '\\']).next().unwrap_or_default();
+    let assigns = word
+        .split_once(['=', ':'])
+        .is_some_and(|(_, value)| !value.trim_matches('=').is_empty());
+    let dated = word.len() > 9
+        && word.bytes().zip(*b"0000-00-00").all(|(c, like)| {
+            if like == b'0' {
+                c.is_ascii_digit()
+            } else {
+                c == like
+            }
+        });
+    let version = word
+        .strip_prefix('v')
+        .unwrap_or(word)
+        .chars()
+        .all(|c| c == '.' || c.is_ascii_digit());
+    if !assigns && !dated && !version && looks_like_a_secret(word) {
+        return gap + word.len();
+    }
+    0
+}
+
+/// Whether the `=` at the end pads a value, and names none: `user="…"`.
+fn padded(text: &str) -> bool {
+    let word = text.rsplit([' ', ',', ';']).next().unwrap_or_default();
+    word.strip_suffix('=')
+        .is_some_and(|value| value.ends_with('=') || value.len() > 14 && looks_like_a_secret(value))
+}
+
+/// Whether a quote behind this many backslashes is closed `before` a mark, so
+/// that the next one closes the value. The mark also took the quote before
+/// the name, which in `{"error":"password: …"}` opened the text around it.
+fn opened_with_the_value(before: &str, escapes: usize) -> bool {
+    let run = |text: &str| text.len() - text.trim_end_matches('\\').len();
+    let quotes = before
+        .match_indices('"')
+        .filter(|(at, _)| run(&before[..*at]) == escapes)
+        .count();
+    let named = before.trim_end_matches('\\').trim_end();
+    let around = match named.strip_suffix(':').map(str::trim_end) {
+        // Only a key of a document: `refused by "norte": password=…` is prose.
+        Some(key) => key.strip_suffix('"').is_some_and(|key| {
+            let opens = key.rfind('"').map_or("", |at| &key[..at]);
+            run(key) == escapes
+                && opens
+                    .trim_end_matches('\\')
+                    .trim_end()
+                    .ends_with(['{', ','])
+        }),
+        None => named.ends_with('=') && run(before) == escapes,
+    };
+    (quotes + usize::from(around)).is_multiple_of(2)
+}
+
+/// The parameters such a list begins with.
+const SIGNED_WITH: [&str; 8] = [
+    "username",
+    "realm",
+    "nonce",
+    "credential",
+    "keyid",
+    "algorithm",
+    "signature",
+    "response",
+];
+
 /// Schemes of an `Authorization` header that carry a list of parameters.
 const SIGNED_SCHEMES: [&str; 4] = ["digest", "aws4-hmac-sha256", "hmac", "signature"];
 
@@ -686,7 +889,7 @@ fn builtin_rules() -> Vec<(&'static str, &'static str, &'static str)> {
         ),
         (
             NAMED,
-            r#"(?:\\*["'`])?(?P<name>[A-Za-z0-9_\-]+)(?:\\*["'`])?\]?\s*(?P<sign>=>|:=|[:=])\s*"#,
+            r#"(?:\\*["'`])?(?P<name>[A-Za-z0-9_\-]+)(?:\\*["'`])?\]?\s*(?P<sign>=>|:=|[:=])(?:\s|\\+[rn]\s)*"#,
             "[redacted:key_value]",
         ),
         (

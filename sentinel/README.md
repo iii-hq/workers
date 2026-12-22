@@ -288,9 +288,14 @@ value, so there most names lose only what is quoted or looks made up:
 does a password that is one plain word. It is a list, and what is not on it
 passes: a secret after a command's flag (`--password x`), in a sentence, in a
 shape nobody knows, or under a name that says nothing. Add its pattern to
-`redaction.patterns`. `status.ingest.redactions` shows it working. An update
-that teaches it a shape does not touch what is already stored; retention
-removes that.
+`redaction.patterns`. `status.ingest.redactions` shows it working.
+
+What is already stored goes through the redactor again after each start and once
+a day, so a shape or a pattern added later reaches it too; a problem keeps its
+place and its history. Version 0.2.10 and older took only the beginning of some
+values (`[redacted:key_value] dXNlcjpw…`): the rest goes when it is quoted or
+looks made up, and a second plain word of a password stays until retention
+removes it.
 
 What a failure says is somebody else's text, and an investigation reads it.
 The message it opens with begins with a sentence of Sentinel's and quotes the

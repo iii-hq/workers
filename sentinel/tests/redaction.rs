@@ -76,6 +76,7 @@ hides! {
     a_pass_in_single_quotes: "{ user: 'mira', pass: 'correct horse' }" => "correct horse";
     a_pass_in_a_header_by_index: "options.smtpPass = 'correct horse'" => "correct horse";
     a_pgp_key: "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQVYBGN0123abc\n=ab12\n-----END PGP PRIVATE KEY BLOCK-----" => "lQVYBGN0123abc";
+    a_password_on_the_line_below: "password:\n  hunter2horse\n" => "hunter2horse";
     a_password_after_an_error_with_its_name: "PasswordError: 401, DB_PASSWORD: hunter2horse" => "hunter2horse";
 }
 
@@ -192,6 +193,7 @@ fn after_a_colon_only_what_looks_like_a_secret_goes() {
         "may not read arn:aws:secretsmanager:us-east-1:0123:secret:db-main-a1b2c3",
         "tests: pass: 12, fail: 3",
         "pass=14 fail=2, bypass=on, compass=north",
+        "suite done: pass=1204 fail=2, strict pass=yes",
         "Invalid signature: expected 12 parts",
         "for (;;) { sig=run(a) }",
     ] {
@@ -345,4 +347,44 @@ fn a_live_trace_loses_the_values_whose_names_are_secret() {
         assert!(shown.contains(kept), "{kept} is gone: {shown}");
     }
     assert_eq!(trace["total_tokens"], 12);
+}
+
+/// What is stored goes through it again, so a mark has to be left alone.
+#[test]
+fn a_second_time_takes_nothing_more() {
+    let ordinary: Vec<(String, String)> =
+        serde_json::from_str(include_str!("fixtures/redact/ordinary.json")).unwrap();
+    let texts = ordinary.into_iter().map(|(text, _)| text).chain(
+        shapes::hidden()
+            .into_iter()
+            .chain(shapes::not_hidden())
+            .map(|(_, text)| text),
+    );
+    let (now, stored) = (Redactor::default(), Redactor::for_stored(&[]).unwrap());
+    for text in texts {
+        let once = now.redact(&text).0;
+        assert_eq!(now.redact(&once), (once.clone(), 0));
+        assert_eq!(stored.redact(&once), (once.clone(), 0));
+    }
+}
+
+/// Evidence keeps a call's answer as the text of a JSON document, where a
+/// quote is `\"` and version 0.2.10 took a value up to the next one.
+#[test]
+fn what_an_older_version_left_in_a_document_goes_as_well() {
+    let kept: Vec<String> =
+        serde_json::from_str(include_str!("fixtures/redact/left_behind_in_json.json")).unwrap();
+    assert!(kept.len() >= 37);
+    let stored = Redactor::for_stored(&[]).unwrap();
+    for text in kept {
+        let (safe, hits) = stored.redact(&text);
+        for left in [
+            "S3cr3t", "dXNlcjp", "9f86d08", "6629fae", "horse", "hunter2", "session=",
+        ] {
+            assert!(!safe.contains(left), "{left} of {text}: {safe}");
+        }
+        assert!(hits > 0, "{text}");
+        assert_eq!(stored.redact(&safe), (safe.clone(), 0), "a second pass");
+        assert!(safe.starts_with("{\"error\":"), "{safe}");
+    }
 }
