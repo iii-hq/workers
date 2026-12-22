@@ -38,12 +38,22 @@ pub const RUNTIME_CONTEXT: &str = "runtime_context";
 
 /// The aid of the first [`RUNTIME_CONTEXT`] entry on the path, if any.
 pub fn frozen_runtime_context(entries: &[LoadedEntry]) -> Option<String> {
+    frozen(entries, "aid")
+}
+
+/// The dispatch policy that entry was written under, as the model would be
+/// told it. `None` in a session frozen before it was kept.
+pub fn frozen_policy(entries: &[LoadedEntry]) -> Option<String> {
+    frozen(entries, "policy")
+}
+
+fn frozen(entries: &[LoadedEntry], field: &str) -> Option<String> {
     entries
         .iter()
         .filter_map(|e| e.custom.as_ref())
         .find(|c| c.custom_type == RUNTIME_CONTEXT)?
         .data
-        .get("aid")?
+        .get(field)?
         .as_str()
         .map(str::to_string)
 }

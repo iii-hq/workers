@@ -478,6 +478,15 @@ reports it as `context.prompt_surface_digest`, or
 (a `pre_generate` hook replaced the prompt head — the hook's prompt still
 wins, it just shares nothing).
 
+The policy a session starts under is frozen with that context. When a later
+turn runs under another one, wider or narrower, the model gets a notice at the
+end of the conversation: the earlier list no longer holds, and this is the
+list now (for `allow: ["*"]`, everything except what is denied). It comes once
+per change and touches nothing already sent, so the cached prefix stays. It
+only informs: what a call may do is decided by the policy at dispatch, never
+by this text. A session that runs in another harness (Claude Code, Codex, an
+ACP agent) gets neither the list nor the notice: its own permissions decide.
+
 ### Agent profiles
 
 `options.agent` on a session-creating `harness::send` names a directory agent
