@@ -103,7 +103,9 @@ pub async fn handle_test(
             .unwrap_or(DEFAULT_TIMEOUT_MS)
             .clamp(1, MAX_TIMEOUT_MS),
     );
-    let mut resp = run(state, runtime, &req, budget).await;
+    // One deadline for the whole test, the configuration reads too.
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut resp = run(state, runtime, &req, budget, deadline).await;
     resp.latency_ms = started.elapsed().as_millis() as u64;
     Ok(resp)
 }
@@ -113,6 +115,7 @@ async fn run(
     runtime: &StorageRuntime,
     req: &TestBucketReq,
     budget: Duration,
+    deadline: tokio::time::Instant,
 ) -> TestBucketResp {
     if req.bucket.is_none() && req.credentials.as_ref().is_some_and(|c| !c.is_null()) {
         return TestBucketResp::failed(
@@ -125,7 +128,17 @@ async fn run(
     // Every stored entry, as written and as the configuration worker expands
     // it (parsed or not: an entry that does not parse still binds its
     // references).
-    let (raw_buckets, expanded_buckets) = stored_buckets_both(runtime).await;
+    let stored = tokio::time::timeout_at(deadline, stored_buckets_both(runtime)).await;
+    let Ok((raw_buckets, expanded_buckets)) = stored else {
+        return TestBucketResp::failed(
+            "unknown",
+            Stage::Config,
+            format!(
+                "timed out after {}ms reading the stored configuration",
+                budget.as_millis()
+            ),
+        );
+    };
     let stored = req.name.as_ref().and_then(|n| raw_buckets.get(n).cloned());
     let stored_expanded = req
         .name
@@ -243,7 +256,7 @@ async fn run(
         .config
         .clone()
         .fx::<Read<LiveBuckets>>();
-    match tokio::time::timeout(budget, probe(state, &label, &bucket, &snapshot)).await {
+    match tokio::time::timeout_at(deadline, probe(state, &label, &bucket, &snapshot)).await {
         Ok(resp) => resp,
         Err(_) => TestBucketResp::failed(
             provider,
@@ -408,6 +421,23 @@ mod tests {
             }
         });
         (port, got)
+    }
+
+    #[tokio::test]
+    async fn the_deadline_also_ends_a_slow_configuration_read() {
+        let f = fixture(json!({ "buckets": {} })).await;
+        *f.store.delay.lock().unwrap() = Some(Duration::from_secs(60));
+        let started = Instant::now();
+        let resp = handle_test(
+            &f.state,
+            &f.runtime,
+            req(json!({ "name": "prod", "timeout_ms": 100 })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.stage, Some(Stage::Config));
+        assert!(resp.message.unwrap().contains("timed out after 100ms"));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]

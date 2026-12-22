@@ -653,11 +653,17 @@ pub(crate) mod tests {
         /// What `get(raw: false)` answers when set (the configuration
         /// worker's expansion); else the stored value.
         pub expanded: Mutex<Option<Value>>,
+        /// Each read answers after this.
+        pub delay: Mutex<Option<std::time::Duration>>,
     }
 
     #[async_trait]
     impl ConfigStore for MemoryStore {
         async fn read_entry(&self, raw: bool) -> Result<Value, String> {
+            let delay = *self.delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             if !raw && let Some(expanded) = self.expanded.lock().unwrap().clone() {
                 return Ok(expanded);
             }
@@ -703,6 +709,7 @@ pub(crate) mod tests {
             sets: Mutex::new(Vec::new()),
             interleave: Mutex::new(None),
             expanded: Mutex::new(None),
+            delay: Mutex::new(None),
         });
         let runtime = StorageRuntime::with_store(
             Arc::new(EngineDispatcher::new(iii_sdk::IIIClient::new(
