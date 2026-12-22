@@ -170,6 +170,7 @@ impl Hub {
         if usage_due || facts.usage.is_none() {
             facts.usage = usage_of(deps, session_id).await.or(facts.usage);
         }
+        learn_asked(deps, session_id, &mut facts).await;
         lock(&self.inner.facts).insert(session_id.to_owned(), facts.clone());
         if facts.status != "working" {
             self.release_lease(deps, &facts).await;
@@ -314,6 +315,7 @@ async fn facts_of(summary: SessionSummary) -> Facts {
     let metadata = summary.metadata.unwrap_or_default();
     Facts {
         title: summary.title,
+        asked: None,
         harness: summary.harness,
         status: summary.status.unwrap_or_else(|| "idle".into()),
         status_reason: summary.status_reason,
@@ -322,6 +324,18 @@ async fn facts_of(summary: SessionSummary) -> Facts {
         created_at: summary.created_at,
         updated_at: summary.updated_at,
         usage: None,
+    }
+}
+
+/// Reads what was asked of a session with no title, once: the first message a person or an agent
+/// sent it. While there is none yet, the next change of the session looks again.
+pub(crate) async fn learn_asked(deps: &Deps, session_id: &str, facts: &mut Facts) {
+    if !facts.untitled() || facts.asked.is_some() {
+        return;
+    }
+    match deps.session().await.first_message(session_id).await {
+        Ok(asked) => facts.asked = asked.map(|text| record::start_of(&text)),
+        Err(error) => tracing::debug!(session_id, %error, "could not read what was asked"),
     }
 }
 
@@ -599,7 +613,7 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
     let built = futures_util::stream::iter(page.into_iter().map(|summary| async move {
         let id = summary.session_id.clone();
         let known = lock(&deps.activity.inner.facts).get(&id).cloned();
-        let facts = match known {
+        let mut facts = match known {
             Some(facts) => facts,
             None => {
                 let mut facts = facts_of(summary).await;
@@ -607,6 +621,7 @@ async fn snapshot(deps: &Deps, request: SnapshotRequest) -> Result<SnapshotPage,
                 facts
             }
         };
+        learn_asked(deps, &id, &mut facts).await;
         (id, facts)
     }))
     .buffered(USAGE_CONCURRENCY)

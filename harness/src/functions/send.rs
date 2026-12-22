@@ -1113,7 +1113,6 @@ async fn start_with_delivery_lock(
     .await?;
 
     // Normalise the incoming message and validate its role.
-    let asked = message_text(&req.message);
     let message = normalize_message(req.message)?;
     tag_send_span_with_message(&message);
     let settings = send_metadata(existing_metadata.as_ref(), req.session.as_ref());
@@ -1159,9 +1158,6 @@ async fn start_with_delivery_lock(
         &iii_activity::ExecutionContext::current(),
     );
     let metadata = session_metadata_with_mirror(metadata, &mirror);
-    // It is called something from the start, not after its first turn.
-    let (title, metadata) =
-        crate::titles::named_by_request(title, metadata, kind.as_deref(), &asked);
     let topology = deps.topology.lock().await;
     if let Some(parent) = metadata
         .as_ref()

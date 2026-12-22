@@ -1500,8 +1500,7 @@ answers `{ title, description }`. One `session::patch-meta` writes the title
 (60 characters at most) with `title_by: "harness"`, and the description (200
 at most, `description_by: "agent"`) when `descriptions.agent_writes` is on and
 the conversation has none. It acts only while the title is empty or
-`title_by` is `"client"` (a client's provisional title: also the one a
-conversation created with no title has until then, the start of what was asked), never over
+`title_by` is `"client"` (a client's provisional title), never over
 `title_manual`, the agent's title or its own; the stored title is read again
 before the write. The call's cost goes into the conversation's daily usage row
 ([Usage over a window](#usage-over-a-window)); a call that reports no usage
@@ -2997,8 +2996,9 @@ when something observes it.
 | `failed` | the last turn failed (`reason: turn_failed`, never the error text) |
 | `stopped` | cancelled (`reason: stopped`), or deleted (`reason: deleted`) |
 
-* `name` is the session's title on one line (80 characters at most); until the
-  first turn ends, that is the start of what was asked. `usage` is the session's own cumulative `{input_tokens, output_tokens,
+* `name` is the session's title on one line (80 characters at most). While it
+  has none, it is the start of what was asked: the first line with words of
+  its first message, up to 60 characters, cut between two of them. `usage` is the session's own cumulative `{input_tokens, output_tokens,
   cost_usd?}`. `attributes`: `harness`; on root sessions `workspace_key` (first
   16 hex characters of the SHA-256 of the canonical working folder) and
   `workspace_ancestors` (the same for the folders above it, nearest first, at

@@ -3139,6 +3139,52 @@ async fn a_stop_that_cannot_end_the_exchange_leaves_its_completion_owed() {
     }
 }
 
+/// D-78: what was asked of a session with no title is read once, whoever created the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_asked_names_a_session_with_no_title_and_is_read_once() {
+    use crate::activity::{learn_asked, record::Facts};
+    for (messages, asked) in [
+        (json!([]), None),
+        (
+            json!([{ "entry_id": "e1", "message": { "role": "user", "timestamp": 1,
+                "content": [{ "type": "text", "text": "Read the README\nand say what it is" }] } }]),
+            Some("Read the README"),
+        ),
+    ] {
+        let hooks = json!({ "session::messages": { "messages": messages } });
+        let (known, calls, _) =
+            run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
+                let mut untitled = Facts::default();
+                let mut titled = Facts {
+                    title: "README summary".into(),
+                    ..Facts::default()
+                };
+                learn_asked(&deps, "s", &mut titled).await;
+                for _ in 0..2 {
+                    learn_asked(&deps, "s", &mut untitled).await;
+                }
+                assert_eq!(titled.asked, None);
+                untitled.asked
+            })
+            .await;
+        assert_eq!(known.as_deref(), asked);
+        let reads: Vec<&Value> = calls
+            .iter()
+            .filter(|(function, data)| {
+                function == "session::messages" && data["roles"] == json!(["user"])
+            })
+            .map(|(_, data)| data)
+            .collect();
+        // With nothing asked yet it looks again.
+        assert_eq!(
+            reads.len(),
+            if asked.is_some() { 1 } else { 2 },
+            "{reads:?}"
+        );
+        assert_eq!(reads[0]["limit"], 1);
+    }
+}
+
 /// On the live finalize path the reseed holds the session lock with the
 /// terminal write, so a stop that read the finished turn first finds the turn
 /// it seeded once it gets the lock: that turn is the one it came for.

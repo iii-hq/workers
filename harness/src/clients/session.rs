@@ -953,6 +953,19 @@ impl SessionClient {
         Ok(resp["entry"]["revision"].as_u64().unwrap_or(0))
     }
 
+    /// The text of the first message sent to the session; `None` when there is none yet.
+    pub async fn first_message(&self, session_id: &str) -> Result<Option<String>, HarnessError> {
+        let payload = json!({ "session_id": session_id, "roles": ["user"], "limit": 1 });
+        let page = self.call("session::messages", payload).await?;
+        let first = page["messages"].get(0).cloned();
+        Ok(first
+            .and_then(|entry| serde_json::from_value::<LoadedEntry>(entry).ok())
+            .and_then(|entry| match entry.message {
+                Some(AgentMessage::User(user)) => Some(ContentBlock::join_text(&user.content)),
+                _ => None,
+            }))
+    }
+
     /// Load the **entire** active path, oldest first. `include_custom`
     /// interleaves `kind: custom` entries (where the compaction record lives).
     ///

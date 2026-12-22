@@ -77,59 +77,6 @@ fn who_named_it_decides() {
     )));
 }
 
-/// D-78: new work read "Agent session" until its first turn ended.
-#[test]
-fn until_it_has_a_title_a_conversation_is_called_by_the_start_of_what_was_asked() {
-    for (asked, name) in [
-        (
-            "\n  Read the   README\nand say what it is",
-            "Read the README",
-        ),
-        (
-            "Read the README of this project and say, in three short topics, what it does",
-            "Read the README of this project and say, in three short…",
-        ),
-        (
-            "Leia o README.md deste projeto e diga, em três tópicos curtos, o que falta",
-            "Leia o README.md deste projeto e diga, em três tópicos…",
-        ),
-        (
-            "<iii-context scope=\"project\" project=\"p1\">\nRead it with x.\n</iii-context>\n\nFix the build",
-            "Fix the build",
-        ),
-        (" \n\t", ""),
-    ] {
-        assert_eq!(start_of(asked), name);
-    }
-    // Characters, not bytes: an accent or an emoji is never cut in two.
-    for one in ["x", "é", "🚢"] {
-        assert_eq!(start_of(&one.repeat(80)), format!("{}…", one.repeat(60)));
-        assert_eq!(start_of(&one.repeat(60)), one.repeat(60));
-    }
-
-    let named = |title: Option<&str>, metadata: Value, kind: Option<&str>, asked: &str| {
-        named_by_request(title.map(str::to_owned), Some(metadata), kind, asked)
-    };
-    let (title, metadata) = named(None, json!({ "project_id": "p1" }), None, "Fix the build");
-    assert_eq!(title.as_deref(), Some("Fix the build"));
-    let metadata = metadata.unwrap();
-    assert_eq!(
-        metadata,
-        json!({ "project_id": "p1", "title_by": "client" })
-    );
-    // The harness still names it after the first turn.
-    assert!(wants_title(&summary("Fix the build", metadata)));
-    // One that has a name keeps it, and one the harness never names is left as it was.
-    let kept = |title: Option<&str>, metadata: Value, kind: Option<&str>, asked: &str| {
-        let (said, after) = named(title, metadata.clone(), kind, asked);
-        assert_eq!((said.as_deref(), after), (title, Some(metadata)));
-    };
-    kept(Some("Build"), json!({}), None, "Fix it");
-    kept(None, json!({}), Some("automation"), "You are a node");
-    kept(None, json!({ "parent_session_id": "s_0" }), None, "Fix it");
-    kept(None, json!({}), None, "  ");
-}
-
 #[test]
 fn the_first_exchange_is_only_the_first_turn() {
     let first = entries(&[

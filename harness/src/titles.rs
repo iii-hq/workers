@@ -6,9 +6,7 @@
 //! is written with `title_by: "harness"`; a title the person typed
 //! (`title_manual`), the agent's own (`title_by: "agent"`) or an earlier
 //! harness one is never replaced, and a client's provisional title
-//! (`title_by: "client"`) is replaced this once. Until then a conversation
-//! created with no title is called by the start of what was asked
-//! ([`named_by_request`]), as a client's provisional one. The description is written
+//! (`title_by: "client"`) is replaced this once. The description is written
 //! too when agents keep descriptions (`descriptions.agent_writes`) and the
 //! conversation has none. The call's cost goes into the conversation's daily
 //! usage row (`harness::metrics::usage`; a call that reports no usage adds
@@ -125,61 +123,6 @@ pub fn wants_title(summary: &SessionSummary) -> bool {
         Some(by) => by.as_str() == Some(CLIENT),
         None => summary.title.trim().is_empty(),
     }
-}
-
-/// The longest provisional title, in characters.
-const START_CHARS: usize = 60;
-
-/// The start of what was asked, for a conversation nobody named: its first line with words, cut
-/// between two of them. The context block a client puts on top (`<iii-context …>`) was not asked.
-/// Empty when there are no words.
-pub fn start_of(text: &str) -> String {
-    let text = text.trim_start();
-    let asked = match text.starts_with("<iii-context") {
-        true => text
-            .split_once("</iii-context>")
-            .map_or("", |(_, rest)| rest),
-        false => text,
-    };
-    let line = asked
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    let Some((end, _)) = line.char_indices().nth(START_CHARS) else {
-        return line;
-    };
-    let cut = &line[..end];
-    // A single word longer than half of it is cut inside.
-    let cut = match cut.rsplit_once(' ') {
-        Some((words, _)) if words.chars().count() > START_CHARS / 2 => words,
-        _ => cut,
-    };
-    let cut = cut.trim_end_matches(|c: char| c.is_whitespace() || ",.;:".contains(c));
-    format!("{cut}…")
-}
-
-/// The title and metadata a conversation is created with: named by `asked` until its first turn
-/// ends, when it is one the harness will name then ([`wants_title`]) and nobody named it.
-pub fn named_by_request(
-    title: Option<String>,
-    metadata: Option<Value>,
-    kind: Option<&str>,
-    asked: &str,
-) -> (Option<String>, Option<Value>) {
-    let unnamed = SessionSummary {
-        title: title.clone().unwrap_or_default(),
-        metadata: metadata.as_ref().and_then(Value::as_object).cloned(),
-        kind: kind.map(str::to_owned),
-        ..SessionSummary::default()
-    };
-    let start = start_of(asked);
-    if start.is_empty() || !unnamed.title.trim().is_empty() || !wants_title(&unnamed) {
-        return (title, metadata);
-    }
-    let mut metadata = unnamed.metadata.unwrap_or_default();
-    metadata.insert("title_by".into(), json!(CLIENT));
-    (Some(start), Some(Value::Object(metadata)))
 }
 
 fn cut(text: &str) -> String {

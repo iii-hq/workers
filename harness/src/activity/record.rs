@@ -5,8 +5,8 @@
 //! tested without an engine. What goes in a record is limited by construction
 //! (§1.6): the session's title is its name, and nothing else of the
 //! conversation (no prompt, message, path, argument or error text) is read.
-//! Until the first turn ends that title is the start of what the person asked
-//! (`titles::start_of`).
+//! Until it has a title, its name is the start of what was asked
+//! ([`start_of`]).
 
 use std::collections::BTreeMap;
 
@@ -46,6 +46,9 @@ pub fn kind_manifest() -> KindManifest {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
     pub title: String,
+    /// The start of what was asked ([`start_of`]), read while there is no title. `None` until
+    /// something was asked.
+    pub asked: Option<String>,
     /// The harness that runs the session, as stored (`iii` when absent).
     pub harness: Option<String>,
     /// `working`, `done`, `error` or `idle`.
@@ -160,6 +163,51 @@ pub fn observed(
     }
 }
 
+/// The longest start of what was asked, in characters.
+const START_CHARS: usize = 60;
+
+/// The start of what was asked: its first line with words, cut between two of them. The context
+/// block a client puts on top (`<iii-context …>`) was not asked. Empty when there are no words.
+pub fn start_of(text: &str) -> String {
+    let text = text.trim_start();
+    let asked = match text.starts_with("<iii-context") {
+        true => text
+            .split_once("</iii-context>")
+            .map_or("", |(_, rest)| rest),
+        false => text,
+    };
+    let line = asked
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let Some((end, _)) = line.char_indices().nth(START_CHARS) else {
+        return line;
+    };
+    let cut = &line[..end];
+    // A single word longer than half of it is cut inside.
+    let cut = match cut.rsplit_once(' ') {
+        Some((words, _)) if words.chars().count() > START_CHARS / 2 => words,
+        _ => cut,
+    };
+    let cut = cut.trim_end_matches(|c: char| c.is_whitespace() || ",.;:".contains(c));
+    format!("{cut}…")
+}
+
+impl Facts {
+    pub fn untitled(&self) -> bool {
+        self.title.trim().is_empty()
+    }
+
+    /// What the session is called: its title wins as soon as it has one.
+    fn name(&self) -> String {
+        match &self.asked {
+            Some(asked) if self.untitled() => display_name(asked),
+            _ => display_name(&self.title),
+        }
+    }
+}
+
 /// The session's title as a name: one line, trimmed, at most [`NAME_MAX`]
 /// characters; "Agent session" when it has none.
 pub fn display_name(title: &str) -> String {
@@ -177,13 +225,7 @@ pub fn display_name(title: &str) -> String {
 /// The record of a session. `revision` and `instance_id` are the runtime's.
 pub fn build_record(session_id: &str, facts: &Facts, waiting: Waiting) -> ActivityRecord {
     let namespace = crate::clients::engine::own_namespace();
-    let mut record = ActivityRecord::new(
-        &namespace,
-        PROVIDER,
-        KIND,
-        session_id,
-        display_name(&facts.title),
-    );
+    let mut record = ActivityRecord::new(&namespace, PROVIDER, KIND, session_id, facts.name());
     let creator = context::stored(&facts.metadata);
     let lineage = context::lineage(session_id, &creator);
     // An activity id is `<namespace>:<provider>:<kind>:<external id>`.
@@ -299,6 +341,54 @@ mod tests {
 
     fn state(status: &str, reason: Option<&str>, waiting: Waiting) -> ObservedState {
         observed(status, reason, waiting).0
+    }
+
+    /// D-78: new work read "Agent session" until its first turn ended.
+    #[test]
+    fn until_it_has_a_title_a_session_is_called_by_the_start_of_what_was_asked() {
+        for (asked, name) in [
+            (
+                "\n  Read the   README\nand say what it is",
+                "Read the README",
+            ),
+            (
+                "Read the README of this project and say, in three short topics, what it does",
+                "Read the README of this project and say, in three short…",
+            ),
+            (
+                "Leia o README.md deste projeto e diga, em três tópicos curtos, o que falta",
+                "Leia o README.md deste projeto e diga, em três tópicos…",
+            ),
+            (
+                "<iii-context scope=\"project\" project=\"p1\">\nRead it with x.\n</iii-context>\n\nFix the build",
+                "Fix the build",
+            ),
+            (" \n\t", ""),
+        ] {
+            assert_eq!(start_of(asked), name);
+        }
+        // Characters, not bytes: an accent or an emoji is never cut in two.
+        for one in ["x", "é", "🚢"] {
+            assert_eq!(start_of(&one.repeat(80)), format!("{}…", one.repeat(60)));
+            assert_eq!(start_of(&one.repeat(60)), one.repeat(60));
+        }
+
+        let name = |title: &str, asked: Option<&str>| {
+            let facts = Facts {
+                title: title.into(),
+                asked: asked.map(str::to_owned),
+                ..facts("working", None)
+            };
+            build_record("s_1", &facts, Waiting::default()).name
+        };
+        assert_eq!(name("", Some("Read the README")), "Read the README");
+        assert_eq!(name(" ", Some("Read the README")), "Read the README");
+        assert_eq!(
+            name("README summary", Some("Read the README")),
+            "README summary"
+        );
+        assert_eq!(name("", None), LABEL, "nothing was asked yet");
+        assert_eq!(name("", Some("")), LABEL, "an image and no words");
     }
 
     #[test]
