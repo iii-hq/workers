@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { ICONS } from '../src/generated/catalog'
 import { regionAround } from '../src/region'
 import { createTestHost, HostError, type TestHost, type TestHostOptions, VmFailure } from '../src/testing/index.mjs'
 import { fixture, mounted, opsSince, pkg } from './helpers'
@@ -11,6 +12,26 @@ const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
 const media = (options: Partial<TestHostOptions> = {}) => mounted('media', options)
 const step = (h: TestHost, name: string) => h.emitObserved('demo::on-step', name)
 const log = (h: TestHost) => (h.prop('log', 'text') as string | undefined) ?? ''
+
+describe('the icons', () => {
+  it('has the ten names catalogue 6 added, and says which in the list’s doc', () => {
+    const added = [
+      'arrow-down-to-line',
+      'audio-lines',
+      'book-open',
+      'chart-no-axes-column-increasing',
+      'folder-x',
+      'message-circle-question-mark',
+      'message-square-plus',
+      'mic',
+      'pen-line',
+      'wrench',
+    ]
+    expect(ICONS).toEqual(expect.arrayContaining(added))
+    expect(catalog.icons.doc).toContain(`Catalogue 6 added ${added.slice(0, -1).join(', ')} and wrench.`)
+    expect(ICONS.length).toBe(298)
+  })
+})
 
 describe('the version an app declares', () => {
   it('names what catalogue 6 added: types, props, a kind and the app functions', async () => {

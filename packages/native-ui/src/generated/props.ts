@@ -119,9 +119,9 @@ export interface ScrollProps extends CommonProps {
   gap?: Prop<number>
   axis?: Prop<Axis>
   refreshing?: Prop<boolean>
-  /** Catalogue 6: where a drag or a fling comes to rest. none: anywhere. start: with a child's start edge at the Scroll's own (after its padding). center: with a child's middle at the Scroll's middle. The last children, which can't reach it, rest at the end of the content. A fling may pass several. On a computer, with the pointer over a horizontal Scroll that snaps, a round 32 dp button at each side that has more goes one child back or on. Ignored in a widget and in a Scroll inside another on the same axis (a plain stack there). */
+  /** Catalogue 6: where a drag or a fling comes to rest. none: anywhere. start: with a child's start edge at the Scroll's own (after its padding). center: with a child's middle at the Scroll's middle. The last children, which can't reach it, rest at the end of the content. A fling may pass several. On a computer, with the pointer over a horizontal Scroll that snaps, a round 32 dp button at each side that has more goes back or on to the nearest child that rests somewhere else. Ignored in a widget and in a Scroll inside another on the same axis (a plain stack there). */
   snap?: Prop<SnapAlign>
-  /** Catalogue 6, with snap: the child to be at, from 0. The first one of a new node is there at once. A new value moves there in 250 ms (at once with reduced motion); while a finger is down it waits for it to let go. The same value again, null, or the child the last select said moves nothing, so the person's own drag stays until the script asks for another. Past the last = the last. */
+  /** Catalogue 6, with snap: the child to be at, from 0. The first one of a new node is there at once. A new value moves there in 250 ms (at once with reduced motion); while a finger is down it waits for it to let go. The same value again, null, or the child the last select said moves nothing, so the person's own drag stays until the script asks for another. An at that moved it forgets the last select: after select 1 and at 3, at 1 moves back to 1. Past the last = the last. */
   at?: Prop<number>
   onRefresh?: (item?: any) => void
   onSelect?: (index: number) => void

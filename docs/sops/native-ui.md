@@ -25,6 +25,7 @@ functions (`<ns>::…`).
 | A small complete app | `packages/native-ui/examples/hello` |
 | Catalogue 2 (Markdown, Lanes, drag and drop, `listFill`, hues), one page each | `packages/native-ui/examples/catalog2` |
 | Catalogue 5 (time and data: `Countdown`, `Timeline`, `ValueView`, `DataGrid`, …), a page per piece | `packages/native-ui/examples/catalog5`; the rules they share: `catalog.json` › `timeAndData` |
+| Catalogue 6 (`Video`, `HtmlView`, pictures by file and region, held buttons, the Chat, the microphone, …), a page per piece, with the functions that serve it | `packages/native-ui/examples/catalog6`; the rules they share: `catalog.json` › `media` |
 | Home widgets (catalogue 4): the design, sizes, parameters, the protocol | `tech-specs/2026-11-worker-widgets/README.md`; the SDK in `packages/native-ui/README.md` (Home widgets) |
 | Three widgets with every parameter kind | `packages/native-ui/examples/widgets` |
 
@@ -149,8 +150,9 @@ first line:
   and `createStore` from `solid-js/store`, come from `@iii-dev/native-ui`.
 - Stop what costs only while visible when `iii.env.visible` turns false
   (`useObserve` takes `enabled`).
-- Frames, video and anything streaming never go through the script: a
-  high-level component (`RemoteScreen`) takes them natively.
+- Frames, pictures, video, sound and anything streaming never go through
+  the script: a component (`RemoteScreen`, `Image` with `file`, `Video`,
+  `HtmlView`) or `iii.mic` moves them between the app and the worker (§8).
 
 ### Pitfalls
 
@@ -286,8 +288,9 @@ pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
   same number as the app's `defineApp({ catalog })`, which goes in its
   `ready`. Raise both only when the bundle uses what that version added
   (catalogue 2: `Markdown`, `Lanes`, `hue`, `dragGroup`, `listFill`;
-  catalogue 5: the time and data pieces); an iii
-  app with an older catalogue then shows "Needs a newer iii app" in the hub
+  catalogue 5: the time and data pieces; catalogue 6: media, held buttons,
+  marked rows, `iii.chat`, `iii.mic`); an iii app with an older catalogue
+  then shows "Needs a newer iii app" in the hub
   (from the descriptor) and on opening (from `ready`).
 
 ### Workers in TypeScript or Python
@@ -423,6 +426,41 @@ Keep a widget cheap: it is mounted whenever its cell is on screen, and
 several can be on Home at once. Observe what it shows rather than polling,
 and send at most one update a second.
 
+## 8. Files and sound
+
+With catalogue 6 the iii app itself calls two kinds of functions of the
+worker, that the script only names. Both are plain functions of its
+namespace; register them `internal`, as nobody else should be offered them.
+
+- **A file** (`Image`, `Video`, `HtmlView`, a `Markdown`'s pictures:
+  `{ fn, payload?, key? }`) is asked for in parts: `payload`'s fields plus
+  `offset` and `length` (at most 768 KiB), answered with
+  `{ data, size, mime }`: `data` the base64 of at most `length` bytes from
+  `offset`, `size` the whole file's, `mime` its type.
+  - Parts come in any order, two at a time, and one that failed again: keep
+    nothing between calls. Seek and read the part; don't load a recording of
+    80 MB for each.
+  - `size` is the same in every answer. A file that may change is named by
+    its version in `payload` (a commit, an artifact's id).
+  - `payload` comes from a device: look the file up by an id the worker
+    gave, or resolve the path and check that it is still inside its folder.
+  - `key` promises that the bytes never change: a hash, or a commit and a
+    path. The app keeps them on the device and doesn't ask again.
+  - The limits are the app's: 8 MiB for a picture, 100 MiB for a file.
+- **Sound** (`iii.mic`) arrives at the function in `to`, with `args` filled
+  in: 16-bit little endian mono PCM at 16,000 samples a second, in base64.
+  - One call at a time, in order, `$seq` from 0; what waited while the
+    network was slow comes joined, up to 2 s a call. A call that failed is
+    sent once more: drop a `$seq` already taken.
+  - `$last` is true in the last one, which may be empty. When a device goes
+    away it never comes: drop a session that has been quiet for a while.
+  - Answer when the chunk is stored or queued, not when it is transcribed.
+
+Test the first with the harness's `host.readFile(target)`, which asks as the
+app does and throws at an answer it could not use, and the second with
+`host.speak(ms)` and `host.recordings`. `packages/native-ui/examples/catalog6/fixtures.mjs`
+has both sides without an engine.
+
 ## Checklist
 
 - `<worker>/native-ui/` builds clean (`pnpm build`: types, size, smoke run),
@@ -442,3 +480,5 @@ and send at most one update a second.
   app within a few seconds.
 - With widgets: `build.rs` lists `dist/native.widgets.json`, the builder
   calls `.widgets(…)`, and each `param.from` function answers `{ options }`.
+- With files (§8): the function answers any part alone, and refuses a
+  `payload` that leaves its folder.
