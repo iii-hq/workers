@@ -5,9 +5,6 @@
 //! entries under `databases` of its configuration, each with a name that the
 //! user chooses: a key says it as `databases.*.<field>`, `*` for that name.
 //!
-//! UNTESTED until iii 0.28.0-alpha.4: a `*` key that expands over the entries,
-//! and an unset key with no default that is no ERROR.
-//!
 //! Known limit of the sealed start: [`SqliteFile`] is one file, and SQLite
 //! writes `-journal`, `-wal` and `-shm` files beside it.
 

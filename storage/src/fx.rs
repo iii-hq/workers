@@ -94,9 +94,6 @@ impl Host for Gcs {
 
 /// The JSON key file of a `gcs` bucket: the path in its `credentials_file`,
 /// with no default.
-///
-/// UNTESTED until iii 0.28.0-alpha.4: a `*` key that expands over the buckets,
-/// and an unset key with no default that is no ERROR.
 pub struct GcsKeyFile;
 
 impl Resource for GcsKeyFile {
