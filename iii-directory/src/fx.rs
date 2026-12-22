@@ -148,6 +148,15 @@ impl Host for Registry {
     };
 }
 
+/// The sessions that the `pre-generate` hook already hinted, in memory.
+pub struct HintSessions;
+
+impl Resource for HintSessions {
+    const PLACE: Place = Place::Memory {
+        name: "hinted sessions",
+    };
+}
+
 /// The host of the search model files.
 pub struct ModelHub;
 
