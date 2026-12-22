@@ -289,7 +289,7 @@ function Ahead(props: {
         to={range().to}
         now
         zone={clock().timezone}
-        labelWidth={84}
+        labelWidth={0}
         tracks={[{ id: 'it', label: props.card.problem.worker, hue: hueOf(props.card.problem.worker), marks: marks() }]}
         highlights={[{ at: now(), for: Math.max(0, until() - now()), tone: 'muted', label: 'silent' }]}
       />

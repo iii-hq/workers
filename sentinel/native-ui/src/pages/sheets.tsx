@@ -36,10 +36,10 @@ export function Choice(props: { testTag: string; on: boolean; label: string; say
   )
 }
 
-/** Cancel, and what the sheet is for. */
+/** Cancel, and what the sheet is for. A sheet brings its own margins, here and below. */
 function Buttons(props: { testTag: string; act: string; busy: boolean; onCancel: () => void; onAct: () => void }) {
   return (
-    <Row gap={8} padding={[12, 16, 16, 16]}>
+    <Row gap={8} padding={[12, 0, 16, 0]}>
       <Button testTag={`${props.testTag}-cancel`} kind="outline" weight={1} onPress={props.onCancel}>
         Cancel
       </Button>
@@ -104,7 +104,7 @@ export function SolvedSheet(props: {
           )}
         </Show>
         <Show when={n()}>
-          <Row gap={12} padding={[12, 16]} align="center">
+          <Row gap={12} padding={[12, 0]} align="center">
             <Text weight={1}>
               {n() === 1 ? 'Close the one with the same cause too' : `Close the ${n()} with the same cause too`}
             </Text>
@@ -150,7 +150,7 @@ export function FixSheet(props: {
   }
   return (
     <Sheet testTag="fix-sheet" open={props.open} title="Ask an agent to fix it" onDismiss={props.onClose}>
-      <Column gap={12} padding={[0, 16, 16, 16]}>
+      <Column gap={12} padding={[0, 0, 16, 0]}>
         <Text role="small" tone="muted">
           {`This goes to a new chat${props.repository ? `: choose ${props.repository} there` : ''}. Change what you like.`}
         </Text>
@@ -238,7 +238,7 @@ export function LookAgainSheet(props: {
         </Show>
         <TextField
           testTag="again-hint"
-          padding={[12, 16, 0, 16]}
+          padding={[12, 0, 0, 0]}
           value={hint()}
           onChange={setHint}
           placeholder="Something you know about it"

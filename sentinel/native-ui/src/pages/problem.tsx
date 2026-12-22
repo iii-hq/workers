@@ -341,7 +341,7 @@ function ByDay(props: { subject: Subject; often: string }) {
         to={midnight(clock(), now(), 1)}
         now
         zone={clock().timezone}
-        labelWidth={84}
+        labelWidth={0}
         tracks={[
           {
             id: 'it',

@@ -259,7 +259,7 @@ export function SilenceSheet(props: { of: Problem | null; onClose: () => void; o
       <Show when={it()}>
         {(c: Accessor<Card>) => (
           <Column padding={[0, 0, 12, 0]}>
-            <Text role="small" tone="muted" padding={[0, 16, 8, 16]}>
+            <Text role="small" tone="muted" padding={[0, 0, 8, 0]}>
               {`${c().problem.title}. It is still counted.`}
             </Text>
             {choices(c()).map((way) => (

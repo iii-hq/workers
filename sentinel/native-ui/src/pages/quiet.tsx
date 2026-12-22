@@ -125,9 +125,10 @@ function Watching(props: { open?: boolean }) {
   )
 }
 
+/** In a sheet, which brings its own margins. */
 function Watched(props: { health: Health }) {
   const Line = (line: { name: string; on?: boolean; value: string; what: string }) => (
-    <Row gap={12} padding={[6, 16]}>
+    <Row gap={12} padding={[6, 0]}>
       <Text role="code" tone="muted" width={76}>
         {line.name}
       </Text>
@@ -145,7 +146,7 @@ function Watched(props: { health: Health }) {
   const h = () => props.health
   return (
     <Column gap={4} padding={[0, 0, 24, 0]} testTag="watched">
-      <Text role="small" tone="muted" padding={[0, 16, 8, 16]}>
+      <Text role="small" tone="muted" padding={[0, 0, 8, 0]}>
         {h().unread.length
           ? `Every worker of this engine that sends traces or logs, but for ${listText(h().unread)}.`
           : 'Every worker of this engine that sends traces or logs.'}
@@ -154,33 +155,36 @@ function Watched(props: { health: Health }) {
       <Line name="logs" on={h().logs} value={h().logs ? 'on' : 'off'} what="level ERROR" />
       <Line name="secrets" value={h().hidden ? `${grouped(h().hidden)} hidden` : 'none seen'} what="before saving" />
       <Line name="lost" value={h().lost ? grouped(h().lost) : 'none'} what="gone before it read" />
-      <Section title="CODE AN AGENT CAN READ" testTag="repositories" rows>
-        <Show
-          when={h().repositories.length}
+      <Column gap={12} padding={[16, 0, 0, 0]} testTag="repositories">
+        <Text role="micro" tone="muted">
+          CODE AN AGENT CAN READ
+        </Text>
+        <For
+          each={h().repositories}
           fallback={
-            <Text role="small" tone="muted" padding={[0, 16]}>
+            <Text role="small" tone="muted">
               None is set in its configuration: an agent then reads the errors, not the code.
             </Text>
           }
         >
-          <Column>
-            <For each={h().repositories}>
-              {(r) => (
-                <ListRow
-                  icon={r.exists ? 'folder-git-2' : 'folder-x'}
-                  title={r.id}
-                  subtitle={r.exists ? listText(r.workers) || null : 'The folder is not on this machine'}
-                  trailing={
-                    <Text role="small" tone={r.exists ? 'muted' : 'warning'}>
-                      {r.exists ? 'found' : 'missing'}
-                    </Text>
-                  }
-                />
-              )}
-            </For>
-          </Column>
-        </Show>
-      </Section>
+          {(r) => (
+            <Row gap={12} align="center">
+              <Icon name={r.exists ? 'folder-git-2' : 'folder-x'} size={20} tone={r.exists ? 'secondary' : 'warning'} />
+              <Column weight={1}>
+                <Text role="strong" maxLines={1}>
+                  {r.id}
+                </Text>
+                <Text role="small" tone="secondary" visible={!r.exists || r.workers.length > 0}>
+                  {r.exists ? listText(r.workers) : 'The folder is not on this machine'}
+                </Text>
+              </Column>
+              <Text role="small" tone={r.exists ? 'muted' : 'warning'}>
+                {r.exists ? 'found' : 'missing'}
+              </Text>
+            </Row>
+          )}
+        </For>
+      </Column>
     </Column>
   )
 }
