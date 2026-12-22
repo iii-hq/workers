@@ -981,7 +981,17 @@ pub async fn remote_transcribe(
         .await
         .map_err(|e| format!("read {url}: {e}"))?;
     if !status.is_success() {
-        return Err(crate::refusal::service_error(&url, status, body.as_bytes()));
+        let settings = format!(
+            "stt.openai.base_url and stt.openai.model (`{}`)",
+            remote.model
+        );
+        return Err(crate::refusal::service_error(
+            &url,
+            status,
+            body.as_bytes(),
+            "",
+            &settings,
+        ));
     }
     parse_remote_transcript(&body, duration_secs)
 }
@@ -1039,6 +1049,48 @@ mod tests {
         assert_eq!(normalize(" THE QUICK BROWN FOX"), "The quick brown fox");
         assert_eq!(normalize("Already fine"), "Already fine");
         assert_eq!(normalize("   "), "");
+    }
+
+    /// A service that says the words it heard as it refuses them.
+    #[tokio::test]
+    async fn the_words_a_service_heard_are_not_in_its_error() {
+        use serde_json::json;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const WORDS: &str = "Zanzibar marmalade";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.openai.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        cfg.stt.openai.model = "whisper-1".into();
+        let bodies = [
+            json!({ "error": { "message": format!("not allowed: {WORDS}"), "code": "Zanzibar",
+                    "type": "content_policy", "param": "file" } }),
+            json!({ "detail": WORDS }),
+        ];
+        let answers = bodies.map(|body| body.to_string());
+        tokio::spawn(async move {
+            for body in answers {
+                let (mut tcp, _) = listener.accept().await.unwrap();
+                let mut asked = Vec::new();
+                // The last field of the form is the shape of the answer.
+                while !String::from_utf8_lossy(&asked).contains("verbose_json") {
+                    let mut part = [0; 4096];
+                    let read = tcp.read(&mut part).await.unwrap();
+                    asked.extend_from_slice(&part[..read]);
+                }
+                let head = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length:";
+                let answer = format!("{head} {}\r\n\r\n{body}", body.len());
+                tcp.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        for says in [
+            "400 Bad Request (content_policy, file);",
+            "; check stt.openai.base_url and stt.openai.model (`whisper-1`)",
+        ] {
+            let error = remote_transcribe(&cfg, &[0.1; 1_600], None).await;
+            let error = error.expect_err("it was refused");
+            assert!(error.contains(says), "{error}");
+            assert!(!error.contains("Zanzibar"), "{error}");
+        }
     }
 
     #[test]

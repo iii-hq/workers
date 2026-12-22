@@ -98,13 +98,24 @@ fn file_output_args(kind: HostKind, output: &std::path::Path) -> Vec<std::ffi::O
     }
 }
 
+/// Where the voice of a reading comes from, for an error that must not repeat
+/// what was `asked`.
+fn voice_setting(asked: Option<&str>, name: &str, kept: &str) -> String {
+    match (asked, kept.trim()) {
+        (Some(_), _) => "the `voice` of the request".to_string(),
+        (None, "") => format!("{name} (not set)"),
+        (None, kept) => format!("{name} (`{kept}`)"),
+    }
+}
+
 async fn local_speech(
     command: &HostCommand,
     text: &str,
     voice: &str,
     rate: u32,
+    setting: &str,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav(command.program, text, voice, |path| {
+    synthesize_wav(command.program, text, voice, setting, |path| {
         let mut args = file_output_args(command.kind, path);
         args.extend(
             host_args(command.kind, voice, rate)
@@ -176,15 +187,17 @@ async fn synthesize_wav(
     program: impl AsRef<std::ffi::OsStr>,
     text: &str,
     voice: &str,
+    setting: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav_with_timeout(program, text, voice, args, SYNTHESIS_TIMEOUT).await
+    synthesize_wav_with_timeout(program, text, voice, setting, args, SYNTHESIS_TIMEOUT).await
 }
 
 async fn synthesize_wav_with_timeout(
     program: impl AsRef<std::ffi::OsStr>,
     text: &str,
     voice: &str,
+    setting: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
@@ -192,6 +205,7 @@ async fn synthesize_wav_with_timeout(
     // on success, error, timeout or cancellation.
     let dir = tempfile::tempdir().map_err(|e| format!("create speech directory: {e}"))?;
     let path = dir.path().join("speech.wav");
+    let program = program.as_ref();
     let mut child = Command::new(program)
         .args(args(&path))
         .stdin(std::process::Stdio::piped())
@@ -215,7 +229,12 @@ async fn synthesize_wav_with_timeout(
             return Err(format!(
                 "speech synthesizer failed ({}): {}",
                 output.status,
-                crate::refusal::printed(&output.stderr, &[text, voice])
+                crate::refusal::printed(
+                    &output.stderr,
+                    &[text, voice],
+                    &program.to_string_lossy(),
+                    setting,
+                )
             ));
         }
         let size = tokio::fs::metadata(&path)
@@ -312,9 +331,10 @@ impl Speaker {
                         "no `espeak-ng` or `espeak` command on PATH; install one or set tts.backend to openai".to_string()
                     }
                 })?;
+                let setting = voice_setting(voice, "tts.voice", &cfg.tts.voice);
                 let voice = voice.unwrap_or(&cfg.tts.voice);
                 let rate = rate_wpm.unwrap_or(cfg.tts.rate_wpm);
-                let audio = local_speech(&command, &text, voice, rate).await?;
+                let audio = local_speech(&command, &text, voice, rate, &setting).await?;
                 Ok(Spoken {
                     duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "host".into(),
@@ -327,15 +347,18 @@ impl Speaker {
             }
             TtsBackend::Piper => {
                 let (command, model) = piper_paths(cfg)?;
+                let setting = format!("tts.piper.model (`{}`)", cfg.tts.piper.model);
                 let audio = piper_with_fallback(cfg.tts.piper.device, |cuda, timeout| {
                     let command = &command;
                     let model = &model;
                     let text = &text;
+                    let setting = &setting;
                     async move {
                         synthesize_wav_with_timeout(
                             command,
                             text,
                             "",
+                            setting,
                             |path| piper_args(model, path, cuda),
                             timeout,
                         )
@@ -396,10 +419,8 @@ async fn remote_speech(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
-    let voice = voice
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(remote.voice.as_str());
+    let asked = voice.map(str::trim).filter(|v| !v.is_empty());
+    let voice = asked.unwrap_or(remote.voice.as_str());
     let body = serde_json::json!({
         "model": remote.model,
         "input": text,
@@ -431,7 +452,14 @@ async fn remote_speech(
         .await
         .map_err(|e| format!("read {url}: {e}"))?;
     if !status.is_success() {
-        return Err(crate::refusal::service_error(&url, status, &bytes));
+        let settings = format!(
+            "tts.openai.base_url, tts.openai.model (`{}`) and {}",
+            remote.model,
+            voice_setting(asked, "tts.openai.voice", &remote.voice)
+        );
+        return Err(crate::refusal::service_error(
+            &url, status, &bytes, text, &settings,
+        ));
     }
     Ok((bytes.to_vec(), mime))
 }
@@ -506,6 +534,45 @@ mod tests {
         }
         assert_eq!(speaker.playing().await, 0);
         assert_eq!(speaker.stop(None).await, 0);
+    }
+
+    /// A command that prints the text it reads, as a real one may.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_text_a_command_prints_is_not_in_its_error() {
+        let fails = async |script: &str, voice: &str, setting: &str| {
+            let args = |_: &std::path::Path| vec!["-c".into(), script.into()];
+            let text = "Refund the order of Norte deliveries";
+            let spoken = synthesize_wav("sh", text, voice, setting, args);
+            spoken.await.expect_err("it failed")
+        };
+        let settings = [
+            voice_setting(None, "tts.voice", " Mira "),
+            voice_setting(Some("Mira"), "tts.voice", "Ana"),
+        ];
+        assert_eq!(settings[0], "tts.voice (`Mira`)");
+        assert_eq!(settings[1], "the `voice` of the request");
+        for script in [
+            "cat >&2; exit 1",
+            "read a b c d rest; echo \"unknown word: $c\" >&2; exit 1",
+        ] {
+            let error = fails(script, "", &settings[0]).await;
+            assert!(
+                !error.contains("Norte") && !error.contains("order"),
+                "{error}"
+            );
+            assert!(error.contains("Check tts.voice (`Mira`); "), "{error}");
+            assert!(error.contains("run `sh` by hand"), "{error}");
+        }
+        let script = "echo \"no voice Mira\" >&2; exit 1";
+        let error = fails(script, "Mira", &settings[1]).await;
+        assert!(!error.contains("Mira"), "{error}");
+        assert!(
+            error.contains("Check the `voice` of the request; "),
+            "{error}"
+        );
+        let error = fails("echo no sound library >&2; exit 1", "", &settings[0]).await;
+        assert!(error.ends_with(": no sound library"), "{error}");
     }
 
     #[test]

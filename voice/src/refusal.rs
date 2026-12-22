@@ -72,33 +72,57 @@ impl Sent {
 }
 
 /// What a speech service says of a request it refuses. Its message may repeat
-/// the text to read; in OpenAI's shape these three name what to mend.
-pub fn service_error(url: &str, status: reqwest::StatusCode, body: &[u8]) -> String {
+/// the `text` to read; in OpenAI's shape these three name what to mend, and
+/// without them it is one of the `settings`.
+pub fn service_error(
+    url: &str,
+    status: reqwest::StatusCode,
+    body: &[u8],
+    text: &str,
+    settings: &str,
+) -> String {
+    /// What this worker names in its requests.
+    const FIELDS: [&str; 6] = [
+        "file",
+        "input",
+        "language",
+        "model",
+        "response_format",
+        "voice",
+    ];
     let body: Value = serde_json::from_slice(body).unwrap_or_default();
     let names: Vec<&str> = ["type", "code", "param"]
         .iter()
         .filter_map(|key| body["error"][*key].as_str())
         .filter(|name| {
             let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-[]".contains(&byte);
-            name.len() <= 64 && name.bytes().all(plain)
+            // A single word may be one of the text.
+            let code = name.contains(['_', '.', '-']) && !text.contains(*name);
+            name.len() <= 64 && name.bytes().all(plain) && (FIELDS.contains(name) || code)
         })
         .collect();
-    let names = match names.as_slice() {
-        [] => String::new(),
-        names => format!(" ({})", names.join(", ")),
+    let (names, check) = match names.as_slice() {
+        [] => (String::new(), format!("; check {settings}")),
+        names => (format!(" ({})", names.join(", ")), String::new()),
     };
-    format!("{url} answered {status}{names}; its message may repeat the request, so it is not here")
+    format!(
+        "{url} answered {status}{names}; its message may repeat the request, so it is not here{check}"
+    )
 }
 
 /// The start of what a command printed, unless a part of something it was
-/// `given` is anywhere in it. All of `output`: cut before, it could end in a
-/// part too short to find.
-pub fn printed(output: &[u8], given: &[&str]) -> String {
+/// `given` is anywhere in it: then the `setting` it ran with, and where to see
+/// the rest. All of `output`: cut before, it could end in a part too short to
+/// find.
+pub fn printed(output: &[u8], given: &[&str], program: &str, setting: &str) -> String {
     /// Characters of it that are worth keeping.
     const KEPT: usize = 600;
     let output = String::from_utf8_lossy(output);
     if given.iter().any(|given| repeats(&output, given)) {
-        return "what it printed may repeat its input, so it is not here".to_string();
+        return format!(
+            "what it printed may repeat its input, so it is neither here nor in the worker's log. \
+             Check {setting}; to see it, run `{program}` by hand on the worker's computer"
+        );
     }
     output.trim().chars().take(KEPT).collect()
 }
@@ -107,23 +131,27 @@ pub fn printed(output: &[u8], given: &[&str]) -> String {
 fn repeats(output: &str, given: &str) -> bool {
     /// Letters in a row that both have by more than chance.
     const RUN: usize = 12;
-    /// Fewer are part of other words, and are looked for as whole words.
+    /// Letters of a word that says something by itself.
     const LEAST: usize = 4;
     let letters = |text: &str| -> Vec<char> {
         let letters = text.chars().filter(|c| c.is_alphanumeric());
         letters.flat_map(char::to_lowercase).collect()
     };
+    let words = |text: &str| -> Vec<Vec<char>> {
+        let words = text.split(|c: char| !c.is_alphanumeric()).map(letters);
+        words.filter(|word| !word.is_empty()).collect()
+    };
     let sent = letters(given);
     if sent.is_empty() {
         return false;
     }
+    let (said, given) = (words(output), words(given));
     if sent.len() < LEAST {
-        let words = |text: &str| -> Vec<Vec<char>> {
-            let words = text.split(|c: char| !c.is_alphanumeric()).map(letters);
-            words.filter(|word| !word.is_empty()).collect()
-        };
-        let given = words(given);
-        return words(output).windows(given.len()).any(|part| part == given);
+        return said.windows(given.len()).any(|part| part == given);
+    }
+    let long = given.iter().filter(|word| word.len() >= LEAST);
+    if long.into_iter().any(|word| said.contains(word)) {
+        return true;
     }
     let run = sent.len().min(RUN);
     let parts: std::collections::HashSet<&[char]> = sent.windows(run).collect();
@@ -233,7 +261,14 @@ mod tests {
     fn a_service_that_repeats_the_text_leaves_only_names() {
         let refused = |body: Value| {
             let status = reqwest::StatusCode::BAD_REQUEST;
-            service_error("https://s/v1", status, body.to_string().as_bytes())
+            let settings = "tts.openai.model (`tts-1`)";
+            service_error(
+                "https://s/v1",
+                status,
+                body.to_string().as_bytes(),
+                WORDS,
+                settings,
+            )
         };
         let error = refused(json!({ "error": {
             "message": format!("cannot read: {WORDS}"), "type": "invalid_request_error",
@@ -246,15 +281,30 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("Norte"), "{error}");
-        for body in [json!({ "detail": WORDS }), json!(WORDS), json!(null)] {
+        assert!(!error.contains("check"), "{error}");
+        // One word of it is as good as a code, and says no less.
+        let one = json!({ "error": { "type": "Norte", "code": "Refund", "param": "voice" } });
+        let error = refused(one);
+        assert!(error.contains(" 400 Bad Request (voice);"), "{error}");
+        for body in [
+            json!({ "detail": WORDS }),
+            json!(WORDS),
+            json!(null),
+            json!({ "error": { "code": "Norte" } }),
+        ] {
             let error = refused(body);
             assert!(!error.contains("Norte"), "{error}");
+            assert!(
+                error.ends_with("; check tts.openai.model (`tts-1`)"),
+                "{error}"
+            );
         }
     }
 
     #[test]
     fn a_command_that_repeats_its_input_is_not_quoted() {
-        let shown = |output: &str, given: &str| printed(output.as_bytes(), &["", given]) == output;
+        let print = |output: &[u8], given| printed(output, &["", given], "say", "tts.voice");
+        let shown = |output: &str, given| print(output.as_bytes(), given) == output;
         let missing = "piper: error while loading shared libraries: libonnxruntime.so.1";
         assert!(shown(missing, WORDS));
         assert!(shown(missing, ""));
@@ -264,6 +314,10 @@ mod tests {
         assert!(!shown("Voice `Mira' not found.", "Mira"));
         let accents = "São Tomé e Príncipe";
         assert!(!shown("não sei ler \"são tomé e príncipe\"", accents));
+        // A single word of it.
+        assert!(!shown("unknown word: Norte", WORDS));
+        assert!(shown("unknown word: the", WORDS));
+        assert!(shown("he reordered it", WORDS));
         // Too short to be looked for in the middle of a word.
         assert!(!shown("cannot say: HIV", "HIV"));
         assert!(shown("no archive here", "HIV"));
@@ -272,7 +326,12 @@ mod tests {
         // Kept to a length once it is known to be clean, not before.
         let long = format!("{}HIVpositive test result", "!".repeat(289));
         assert!(!shown(&long, "HIVpositive test result"));
-        assert_eq!(printed(&[b'x'; 900], &[WORDS]).len(), 600);
+        assert_eq!(print(&[b'x'; 900], WORDS).len(), 600);
+        // What to look at instead.
+        let hidden = print(b"Voice `Mira' not found.", "Mira");
+        assert!(hidden.contains("Check tts.voice; "), "{hidden}");
+        assert!(hidden.contains("run `say` by hand"), "{hidden}");
+        assert!(!hidden.contains("Mira"), "{hidden}");
     }
 
     #[test]

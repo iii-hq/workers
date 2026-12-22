@@ -95,19 +95,10 @@ pub async fn polish(
             timeout_ms: Some(remaining.as_millis() as u64),
         })
         .await
-        .map_err(|e| match &e {
-            // Its message may repeat the transcript, and this goes to the log.
-            Error::Remote { code, .. } if !code.eq_ignore_ascii_case("function_not_found") => {
-                format!("router::complete: {code}")
-            }
-            _ => describe(&e),
-        })?;
+        .map_err(|e| failed(&e))?;
     let message = &reply["message"];
-    if message["stop_reason"] == "error" {
-        return Err(format!(
-            "router::complete: provider error {}",
-            message["error_kind"].as_str().unwrap_or("unknown"),
-        ));
+    if let Some(error) = provider_error(message) {
+        return Err(error);
     }
     let text = extract_text(&content_text(message.get("content")));
     let text = accept(raw, &text).ok_or_else(|| {
@@ -260,6 +251,25 @@ pub fn default_model_from(reply: &Value) -> Option<String> {
         })
 }
 
+/// Why the call to the model failed. Its message may repeat the transcript,
+/// and this goes to the log.
+fn failed(err: &Error) -> String {
+    match err {
+        Error::Remote { code, .. } if !code.eq_ignore_ascii_case("function_not_found") => {
+            format!("router::complete: {code}")
+        }
+        _ => describe(err),
+    }
+}
+
+/// The error a provider answered with, if any, without its message: it may
+/// repeat the transcript too.
+fn provider_error(message: &Value) -> Option<String> {
+    let kind = || message["error_kind"].as_str().unwrap_or("unknown");
+    (message["stop_reason"] == "error")
+        .then(|| format!("router::complete: provider error {}", kind()))
+}
+
 fn describe(err: &Error) -> String {
     match err {
         Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
@@ -273,6 +283,34 @@ fn describe(err: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_does_not_repeat_the_transcript() {
+        const WORDS: &str = "Refund the order of Norte deliveries";
+        let remote = |code: &str| {
+            failed(&Error::Remote {
+                code: code.into(),
+                message: format!("cannot clean up: {WORDS}"),
+                stacktrace: None,
+            })
+        };
+        assert_eq!(
+            remote("invocation_failed"),
+            "router::complete: invocation_failed"
+        );
+        assert_eq!(remote("FUNCTION_NOT_FOUND"), "llm-router is not running");
+        let answered = |message: Value| provider_error(&message);
+        assert_eq!(
+            answered(json!({ "stop_reason": "error", "error_kind": "rate_limit",
+                "error_message": WORDS, "content": [{ "type": "text", "text": WORDS }] })),
+            Some("router::complete: provider error rate_limit".into())
+        );
+        assert_eq!(
+            answered(json!({ "stop_reason": "error", "error_message": WORDS })),
+            Some("router::complete: provider error unknown".into())
+        );
+        assert_eq!(answered(json!({ "stop_reason": "end" })), None);
+    }
 
     #[test]
     fn the_prompt_carries_the_operators_guidance() {

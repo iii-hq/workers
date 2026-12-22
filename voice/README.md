@@ -624,7 +624,9 @@ says otherwise. This worker never records them, whatever
 `III_DISABLE_TRACE_PAYLOADS` says. Its spans keep names, times and errors, so an
 error names the field it refuses instead of repeating it, and of a speech
 service's error it keeps the status, type, code and field, not the message,
-which may repeat the text.
+which may repeat the text. What a speech command prints is left out as soon as a
+word of its input is in it; the error then names the setting it ran with
+(`voice`, the model) and the command to run by hand on this machine.
 
 Other workers still record what this one sends them. `voice::doctor` says what
 that comes to for a dictation, as the worker is configured now:

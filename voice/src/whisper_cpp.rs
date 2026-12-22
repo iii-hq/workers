@@ -667,7 +667,15 @@ async fn transcribe_cli(
         return Err(format!(
             "whisper.cpp exited with {}: {}",
             output.status,
-            crate::refusal::printed(&output.stderr, &[language])
+            crate::refusal::printed(
+                &output.stderr,
+                &[language],
+                &command.to_string_lossy(),
+                &format!(
+                    "the language and stt.whisper_cpp.model (`{}`)",
+                    model.display()
+                ),
+            )
         ));
     }
 
