@@ -20,7 +20,7 @@
 //! extraction effect appends its records and its source receipt line (never a
 //! memory) in one write, so a redelivered job adds no second revision.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -270,11 +270,12 @@ struct VectorLine<'a> {
     v: &'a [f32],
 }
 
-/// Serializes every vector sidecar rewrite with every append. During a
+/// By folder, serializes the rewrites of a vector sidecar with its appends. During a
 /// `data_dir` swap the OLD store's banks can still append while the NEW
 /// store's bank rewrites the same file: an append landing on the inode the
 /// rename replaces would be lost.
-static SIDECAR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static SIDECARS: std::sync::Mutex<BTreeMap<PathBuf, &'static std::sync::Mutex<()>>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// How long after a change the words it left leave the sidecar: a run of
 /// changes (a sweep of old memories) is one rewrite.
@@ -295,7 +296,14 @@ struct Sidecar {
 
 /// Waits for the sidecar in `dir`, which can take as long as a rewrite.
 fn sidecar_lock(dir: &Path) -> Sidecar {
-    let here = SIDECAR.lock().unwrap_or_else(|e| e.into_inner());
+    // One a folder, so that no bank waits for the rewrite of another.
+    // ponytail: never dropped; a few bytes for each bank this process opened.
+    let own: &'static std::sync::Mutex<()> = SIDECARS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| Box::leak(Box::default()));
+    let here = own.lock().unwrap_or_else(|e| e.into_inner());
     // Best effort: a file system without locks has the one above alone.
     let file = std::fs::File::create(dir.join(VECTORS_LOCK)).ok();
     Sidecar {
@@ -3289,6 +3297,31 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn nobody_who_reads_waits_for_a_rewrite_on_one_thread() {
         a_slow_rewrite().await;
+    }
+
+    #[tokio::test]
+    async fn a_bank_does_not_wait_for_the_rewrite_of_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, bank, _) = embedded(dir.path()).await;
+        let (held, wait) = std::sync::mpsc::channel();
+        let (release, until) = std::sync::mpsc::channel::<()>();
+        let slow = std::thread::spawn({
+            let dir = bank.dir().to_path_buf();
+            move || {
+                let _alone = sidecar_lock(&dir);
+                held.send(()).unwrap();
+                let _ = until.recv();
+            }
+        });
+        wait.recv().unwrap();
+        let (other, _) = store.ensure_bank("other", None).await.unwrap();
+        let m = memory("echo");
+        other.commit(m.clone()).await.unwrap();
+        let vector = other.set_vector(&m.id, "m", &m.text, vec![1.0]);
+        let kept = tokio::time::timeout(std::time::Duration::from_secs(10), vector).await;
+        drop(release);
+        slow.join().unwrap();
+        assert!(kept.expect("it waited for the other bank").unwrap());
     }
 
     #[tokio::test]
