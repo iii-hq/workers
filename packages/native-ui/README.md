@@ -785,19 +785,20 @@ by default); in `args`, `$seq` is the call's number, `$pcm` its base64,
 `$last` true in the last one. `start` works only within 5 s of a touch of the
 person: a press, a hold, a long press, a choice or a Page's shortcut that the
 script got as an event. A choice is what they leave chosen, told once at the
-end: a Slider let go, a time taken, something dropped. Typing in a field, its
-submit, a scroll, a focus, the end of a hold and an answer to `confirm` are no
-touch. One touch starts one recording: a script that starts again when one
-ends gets `forbidden`, and so it does after the app's own Stop, or on another
-page than the one that was touched, `iii.nav.push` included. The app asks them
-once per environment and worker, before the first recording, with no default
-button (Return doesn't answer it): `start` rejects with `denied` when they or
-the system say no (the next `start` asks again), and with `busy` when a
-recording runs already. Without `to`, the app keeps up to 10 s until `sendTo`
-says where it goes, which covers a worker that has to open a session first.
-`done` always resolves, with `reason`: `stopped`, `limit`, `left`,
-`interrupted` or `failed`. The app shows the person that the microphone is on,
-with a Stop of its own.
+end: a Slider let go, a time taken, something dropped. A yes to `confirm` and
+an item taken from `actionMenu` are touches too, from when they are given.
+Typing in a field, its submit, a `prompt`'s answer, a scroll, a focus and the
+end of a hold are none. One touch starts one recording: a script that starts
+again when one ends gets `forbidden`, and so it does after the app's own Stop,
+or on another page than the one that was touched, `iii.nav.push` included. The
+app asks them once per environment and worker, before the first recording,
+with no default button (Return doesn't answer it): `start` rejects with
+`denied` when they or the system say no (the next `start` asks again), and
+with `busy` when a recording runs already. Without `to`, the app keeps up to
+10 s until `sendTo` says where it goes, which covers a worker that has to open
+a session first. `done` always resolves, with `reason`: `stopped`, `limit`,
+`left`, `interrupted` or `failed`. The app shows the person that the
+microphone is on, with a Stop of its own.
 
 ### Home widgets (catalogue 4)
 
@@ -1081,7 +1082,7 @@ for it:
   page, takes the touch back. A `start` in an effect, after a submit, when
   another recording ends or as a pushed page opens is `forbidden`: push the
   page first and have the person press there, or start and then push. The
-  harness is laxer (Test harness, below), so a test doesn't show it.
+  harness refuses them as a device does (Test harness, below).
 - **A question doesn't take the tap that is on its way.** `confirm`, `prompt`,
   `actionMenu`, `openUrl`, `share`, `saveFile` (which asks on a computer only)
   and the microphone's question listen once 500 ms have gone by with no press
@@ -1305,16 +1306,22 @@ are on screen: with a page open, `iii.nav.push` and `iii.chat` pass there
 without a touch, and a device whose page was left behind Home refuses them.
 Test a widget with no page open.
 
-`iii.mic.start` needs a touch of the last 5 s there too, but the harness is
-laxer about what one is than the app (above): typing and a submit count, one
-touch starts any number of recordings, and neither a Stop nor a change of page
-takes it back. A `start` outside a press's own handler can pass here and be
-`forbidden` on a device. It asks `ui.mic(args)` until it says yes, which the
-host remembers (false: `denied`; throw `new HostError('unsupported', …)` for
-no microphone). As on a device, the question ends a hold with `cancel`: the
-first hold only asks, the second records. A test about something else starts
-with the yes given, `createTestHost({ micAllowed: true })`. The recording runs
-on the fake clock:
+The harness counts touches as the app does (`iii.mic`, above): with
+`iii.mic.start` after a submit, in a page just pushed, twice from one press or
+more than 5 s after it, a test sees the `forbidden` a device gives, and in a
+widget the same goes for `iii.chat` and `iii.nav.push`, which the end of a
+hold lets through as well. `host.press`, `hold`, `toggle` and the like are the
+person's touch, and so are a `ui.confirm` that says yes and a `ui.actionMenu`
+that takes an item. `host.type`, `submit`, a `select` of `Lanes` or a `Scroll`
+and a timer aren't. `host.endRecording()` is the app's own Stop: no touch
+before it starts another recording.
+
+`iii.mic.start` asks `ui.mic(args)` until it says yes, which the host
+remembers (false: `denied`; throw `new HostError('unsupported', …)` for no
+microphone). As on a device, the question ends a hold with `cancel`: the first
+hold only asks, the second records. A test about something else starts with
+the yes given, `createTestHost({ micAllowed: true })`. The recording runs on
+the fake clock:
 
 ```ts
 await host.hold('talk', 'start')                   // the question: the handler gets start, then cancel

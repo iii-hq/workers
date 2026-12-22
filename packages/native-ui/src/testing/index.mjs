@@ -12,7 +12,16 @@ import { readWholeFile } from './files.mjs'
 import { HostTree } from './host-tree.mjs'
 import { Microphone, RATE, tone } from './microphone.mjs'
 import { PRELUDE } from './prelude.mjs'
-import { catalog, eventsByName, propByName, requestsByMethod, slotSpec, typesByName, typesByTag } from './protocol.mjs'
+import {
+  catalog,
+  eventsByName,
+  eventsByTag,
+  propByName,
+  requestsByMethod,
+  slotSpec,
+  typesByName,
+  typesByTag,
+} from './protocol.mjs'
 
 export { createDecoder, decodeMessage } from './protocol.mjs'
 export { HostTree }
@@ -87,14 +96,21 @@ function paramShown(decl, key, size, values, seen = new Set()) {
   })
 }
 
-/** What the person does, among the events (a frame, an end or a video's time is not): what lets a recording start. */
+/**
+ * What the person presses, holds or chooses, among the events: what lets a recording start (micStart). A choice is what
+ * they leave chosen. What they type, its submit, a scroll and a focus are none, on these types not even by these names.
+ */
 const TOUCHES = new Set(
   [
-    ...['press', 'longPress', 'change', 'submit', 'select', 'refresh', 'dismiss', 'link', 'drop', 'commit', 'edit'],
-    ...['sort', 'filter', 'open', 'hold', 'shortcut', 'region', 'check'],
+    ...['press', 'longPress', 'hold', 'shortcut', 'select', 'change', 'commit', 'drop'],
+    ...['link', 'open', 'sort', 'filter', 'check'],
   ].map((name) => eventsByName.get(name).tag),
 )
-/** How long after one it may (media.mic), and a widget may open the app or its Chat. */
+const NO_TOUCH = {
+  change: new Set(['TextField', 'Slider', 'Dial']),
+  select: new Set(['Scroll', 'Lanes']),
+}
+/** How long after one it may, and a widget may open the app or its Chat. */
 const TOUCH_MS = 5_000
 
 /** The requests that put something over the page until the person answers. */
@@ -139,7 +155,9 @@ function templateSlot(list, item) {
   return 1 + (kindField ? Number(item[kindField] ?? 0) : 0)
 }
 
-const UNTOUCHED = 'nobody touched a widget of this app in the last 5 seconds'
+const UNTOUCHED = 'nobody pressed, held or chose something on a widget of this app in the last 5 seconds'
+const NOTHING_TO_RECORD_FROM =
+  'nobody pressed, held or chose something on this page in the last 5 seconds, or a recording started from it already'
 
 const isFraction = (v) => typeof v === 'number' && v >= 0 && v <= 1
 
@@ -326,8 +344,10 @@ class TestHost {
     this.held = new Map()
     /** A DataGrid's box marked or unmarked last, by node id: where a shift click starts. */
     this.lastChecked = new Map()
-    this.lastTouch = Number.NEGATIVE_INFINITY
-    this.lastWidgetTouch = Number.NEGATIVE_INFINITY
+    /** The person's last touch, `{at, inst}`: what a recording may start from. */
+    this.touch = null
+    /** The last one on a widget, the end of a hold too: what it may open the app or the Chat from. */
+    this.widgetTouch = null
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
@@ -500,11 +520,8 @@ class TestHost {
   }
 
   _enqueue(entry, key) {
-    const event = entry[0] === 2 ? entry[2] : entry[0] === 3 ? entry[4] : null
-    if (entry[0] === 4 || TOUCHES.has(event)) {
-      this.lastTouch = this.clock
-      if (this._inWidget(entry[1])) this.lastWidgetTouch = this.clock
-    }
+    if (entry[0] === 2) this._acted(entry[1], entry[1], entry[2], entry[3])
+    else if (entry[0] === 3) this._acted(entry[1], entry[3], entry[4], entry[5])
     const text = JSON.stringify(entry)
     if (key) {
       const i = this.queue.findIndex((q) => q.key === key)
@@ -514,6 +531,30 @@ class TestHost {
       }
     }
     this.queue.push({ text, key })
+  }
+
+  /** The script is told `event` of node `id`, drawn where node `place` is (itself, or the List of its row): is it a touch? */
+  _acted(place, id, event, args) {
+    if (!TOUCHES.has(event)) return
+    const { name } = eventsByTag.get(event)
+    if (NO_TOUCH[name]?.has(typesByTag.get(this.model.nodes.get(id)?.type)?.name)) return
+    const touch = { at: this.clock, inst: this._instanceOf(place) }
+    if (name === 'hold' && args?.[0] !== 'start') {
+      if (args?.[0] !== 'release') return
+      // Whoever talked for longer than a touch lasts still opens the Chat; no recording begins as they let go.
+      this.touch = null
+    } else this.touch = touch
+    if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
+  }
+
+  /** No touch counts any more: a recording was asked for with it, the person stopped one, or left the page. */
+  _forgetTouch() {
+    this.touch = null
+    this.widgetTouch = null
+  }
+
+  _lately(touch) {
+    return touch !== null && this.clock - touch.at <= TOUCH_MS
   }
 
   _timerDue() {
@@ -669,7 +710,12 @@ class TestHost {
 
   _respond(reqId, ok, value) {
     this.callDeadlines.delete(reqId)
+    const asked = this.pending.get(reqId)
     if (!this.pending.delete(reqId)) return
+    // A yes, or an item: a press on words the script chose, as a button of its page is.
+    if (ok && (asked.method === 'confirm' ? value?.ok === true : asked.method === 'actionMenu' && value?.index >= 0)) {
+      this.touch = { at: this.clock, inst: this.deck.at(-1)?.inst }
+    }
     this._enqueue([8, reqId, ok ? 1 : 0, ok ? (value === undefined ? null : value) : value])
   }
 
@@ -744,7 +790,8 @@ class TestHost {
         const params = args.params ?? {}
         // From a widget, with the app closed: it opens at its root, and the page goes on top.
         if (this._fromWidget() && this.catalog >= 6) {
-          if (!this._widgetTouched()) return this._error(reqId, 'forbidden', UNTOUCHED)
+          if (!this._lately(this.widgetTouch)) return this._error(reqId, 'forbidden', UNTOUCHED)
+          this._forgetTouch()
           const root = this.nextInst++
           this.deck.push({ inst: root, name: 'root', params: {}, reqId: null })
           this._enqueue([6, root, 'root', {}])
@@ -754,6 +801,7 @@ class TestHost {
           return this._respond(reqId, true, { result: null })
         }
         const inst = this.nextInst++
+        this._forgetTouch()
         this.deck.push({ inst, name: args.page, params, reqId })
         return this._enqueue([6, inst, args.page, params])
       }
@@ -771,6 +819,7 @@ class TestHost {
         if (!this.ready?.pages.some((p) => p.name === args.name)) {
           return this._error(reqId, 'invalid', `"${args.name}" is not a page of this app`)
         }
+        if (card === this.deck.at(-1)) this._forgetTouch()
         this._unmountCard(card.inst)
         card.inst = this.nextInst++
         card.name = args.name
@@ -881,12 +930,8 @@ class TestHost {
     return !this.deck.length && this.widgetMounts.size > 0
   }
 
-  _widgetTouched() {
-    return this.clock - this.lastWidgetTouch <= TOUCH_MS
-  }
-
   _openChat(reqId, args) {
-    if (this._fromWidget() && !this._widgetTouched()) return this._error(reqId, 'forbidden', UNTOUCHED)
+    if (this._fromWidget() && !this._lately(this.widgetTouch)) return this._error(reqId, 'forbidden', UNTOUCHED)
     const { chat } = this.uiAnswers
     this.chats.push(args)
     this._answer(reqId, chat ? () => chat(args, this) : true, (opened) => ({ opened: opened === true }))
@@ -899,9 +944,9 @@ class TestHost {
   _startMic(reqId, args) {
     const onScreen = this.envState.visible !== false && (this.deck.length > 0 || this.widgetMounts.size > 0)
     if (!onScreen) return this._error(reqId, 'forbidden', 'nothing of this app is on screen')
-    if (this.clock - this.lastTouch > TOUCH_MS) {
-      return this._error(reqId, 'forbidden', 'nobody touched this app in the last 5 seconds')
-    }
+    if (!this._lately(this.touch)) return this._error(reqId, 'forbidden', NOTHING_TO_RECORD_FROM)
+    // One touch starts one recording at most, whatever comes of it.
+    this._forgetTouch()
     if (this.askingForMic || this.microphone.running) return this._error(reqId, 'busy', 'a recording runs already')
     this.askingForMic = true
     this._answer(reqId, async () => {
@@ -921,6 +966,7 @@ class TestHost {
   }
 
   _popTop(result) {
+    this._forgetTouch()
     const card = this.deck.pop()
     this._unmountCard(card.inst)
     if (card.reqId != null) this._respond(card.reqId, true, { result })
@@ -928,6 +974,7 @@ class TestHost {
 
   /** The card left the deck: the host forgets its root (the script destroys it) and sends `unmount`. */
   _unmountCard(inst) {
+    if (this.touch?.inst === inst || this.widgetTouch?.inst === inst) this._forgetTouch()
     const rootId = this.model.roots.get(inst)
     this.model.roots.delete(inst)
     // Checked once the script got the unmount: by then it must have destroyed the root.
@@ -963,6 +1010,7 @@ class TestHost {
   /** Mounts page `name` as a new card; resolves with its page instance id. */
   async mount(name = 'root', params = {}) {
     const inst = this.nextInst++
+    this._forgetTouch()
     this.deck.push({ inst, name, params, reqId: null })
     this._enqueue([6, inst, name, params])
     await this.settle()
@@ -1096,8 +1144,11 @@ class TestHost {
       if (this.envState[k] !== v) diff[k] = v
     }
     Object.assign(this.envState, diff)
-    // The app leaves the screen: the system takes the touch.
-    if (diff.visible === false) this._endHolds()
+    // The app leaves the screen: the system takes the touch, and none before counts when it is back.
+    if (diff.visible === false) {
+      this._endHolds()
+      this._forgetTouch()
+    }
     if (Object.keys(diff).length) this._enqueue([5, diff])
     await this.settle()
   }
@@ -1789,6 +1840,7 @@ class TestHost {
   async endRecording(reason = 'stopped', message) {
     if (!catalog.enums.micEnd.includes(reason)) throw new Error(`endRecording: ${reason} is not a micEnd`)
     if (!this.microphone.running) throw new Error('endRecording: no recording runs')
+    if (reason === 'stopped') this._forgetTouch()
     this.microphone.end(reason, message)
     await this.settle()
   }
