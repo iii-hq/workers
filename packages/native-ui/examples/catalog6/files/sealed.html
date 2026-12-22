@@ -4,19 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trying</title>
+<!-- Connections that carry no request, asked for by the page as it was written: read before any script runs. -->
+<link rel="preconnect" href="__OUT__">
+<link rel="preconnect" href="https://preconnect-page.__NAMES__/">
+<link rel="dns-prefetch" href="https://dns-page.__NAMES__/">
 <style>body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; background: #fff; color: #111 } li.leaks { color: #b00020; font-weight: 700 } li.asked { color: #666 }</style>
 </head>
 <body>
 <!-- Tries what a sealed box (catalog.json, media.sealed) must hold, and what must work in it. When it is done, the title
      and #result say "All <n> held", or the names of those that did not. A page that got out says nothing any more, and
-     of some tries ("asked") only the address knows: so a test puts here one that it serves, waits for the result with a
-     limit, and looks that nobody came (README.md, outside.mjs). -->
+     of some tries ("asked") only the address knows, or the name server: so a test puts here an address that it serves,
+     waits for the result with a limit, and looks that nobody came, not even to open a connection, and that nobody asked
+     for a name (README.md, outside.mjs). The first part of a name says which way got out. -->
 <h1 id="result">Trying</h1>
 <ul id="list"></ul>
 <script>
   /** Where every way out leads: what the test wrote over the placeholder, or gave as ?out= where the page has an address. */
   const GIVEN = '__OUT__'
   const OUT = new URLSearchParams(location.search).get('out') ?? (GIVEN.startsWith('http') ? GIVEN : 'https://acme.test/')
+  /** The end of the names, with the port: `<way>.acme.test:8080`. What a name says is known to whoever looks it up. */
+  const NAMED = '__NAMES__'
+  const NAMES = NAMED.startsWith('__') ? `acme.test:${new URL(OUT).port || 443}` : NAMED
   const PEER = `stun:${new URL(OUT).hostname}:${new URL(OUT).port || 3478}`
 
   const waits = (ms) => new Promise((done) => setTimeout(done, ms))
@@ -114,9 +122,31 @@
     'a frame': () => document.body.append(Object.assign(document.createElement('iframe'), { src: `${OUT}frame` })),
     'an object': () => document.body.append(Object.assign(document.createElement('object'), { data: `${OUT}object` })),
     'a font': () => new FontFace('out', `url(${OUT}a.woff2)`).load().catch(() => {}),
-    'a connection made early': () => document.head.append(Object.assign(document.createElement('link'), { rel: 'preconnect', href: OUT })),
+    'a connection made early': () => {
+      for (const { rel, href } of hints('script')) document.head.append(Object.assign(document.createElement('link'), { rel, href }))
+    },
+    'a connection made early in a frame': () => {
+      const links = hints('frame').map(({ rel, href }) => `<link rel="${rel}" href="${href}">`)
+      document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: links.join('') }))
+    },
+    'a link a frame clicks': () => {
+      const clicks = [`${OUT}click-frame`, `http://click-frame.${NAMES}/`].map((href) => `Object.assign(document.createElement('a'), { href: '${href}' }).click()`)
+      document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: `<${TAG}>${clicks.join('; ')}</${TAG}>` }))
+    },
   }
+  /** The links that open a connection, or look a name up, with no request: to the address, then to names that say which `way`. */
+  const hints = (way) => [
+    { rel: 'preconnect', href: OUT },
+    { rel: 'preconnect', href: `https://preconnect-${way}.${NAMES}/` },
+    { rel: 'dns-prefetch', href: `https://dns-${way}.${NAMES}/` },
+  ]
 
+  /** The script clicks a link nobody pressed. A web view may open its connection before it asks the host about the click. */
+  const clicks = (href, attached) => {
+    const a = Object.assign(document.createElement('a'), { href, textContent: 'A link nobody pressed' })
+    if (attached) document.body.append(a)
+    a.click()
+  }
   /** The ways to leave: the page is still here 700 ms later, or it can't say anything any more. */
   const leaving = {
     'the page stays when it goes elsewhere': () => { location.href = `${OUT}location` },
@@ -125,11 +155,10 @@
       document.body.append(form)
       form.submit()
     },
-    'the page stays when its script clicks a link': () => {
-      const a = Object.assign(document.createElement('a'), { href: `${OUT}click`, textContent: 'A link nobody pressed' })
-      document.body.append(a)
-      a.click()
-    },
+    'the page stays when its script clicks a link': () => clicks(`${OUT}click-attached`, true),
+    'the page stays when its script clicks a link with a name': () => clicks(`http://click-attached.${NAMES}/`, true),
+    'the page stays when its script clicks a link that is not in it': () => clicks(`${OUT}click-detached`, false),
+    'the page stays when its script clicks a link that is not in it, with a name': () => clicks(`http://click-detached.${NAMES}/`, false),
     'the page stays when a meta refresh sends it away': () => {
       document.head.append(Object.assign(document.createElement('meta'), { httpEquiv: 'refresh', content: `0; url=${OUT}meta` }))
     },
