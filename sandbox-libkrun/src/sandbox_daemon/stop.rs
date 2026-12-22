@@ -1,5 +1,5 @@
 use crate::sandbox_daemon::{
-    errors::SandboxError, overlay::OverlayLayout, registry::SandboxRegistry,
+    errors::SandboxError, overlay::remove_sandbox, registry::SandboxRegistry,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,7 @@ pub async fn handle_stop<S: VmStopper>(
         stopper.stop(pid).await?;
     }
     registry.mark_stopped(id).await;
-    let _ = OverlayLayout::for_sandbox(id).cleanup();
+    remove_sandbox(id).await;
     registry.remove(id).await;
     Ok(StopResponse {
         sandbox_id: id.to_string(),
@@ -62,7 +62,7 @@ pub async fn stop_all<S: VmStopper>(registry: &SandboxRegistry, stopper: &S) {
         if let Some(pid) = state.vm_pid {
             let _ = stopper.stop(pid).await;
         }
-        let _ = OverlayLayout::for_sandbox(state.id).cleanup();
+        remove_sandbox(state.id).await;
         registry.remove(state.id).await;
     }))
     .await;
@@ -71,6 +71,7 @@ pub async fn stop_all<S: VmStopper>(registry: &SandboxRegistry, stopper: &S) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox_daemon::overlay::OverlayLayout;
     use crate::sandbox_daemon::registry::SandboxState;
 
     use std::sync::Arc;
