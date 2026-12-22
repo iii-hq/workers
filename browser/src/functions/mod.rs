@@ -301,7 +301,8 @@ pub const HISTORY_LIST_DESC: &str = "List the pages this session visited, newest
 pub const CLEAR_DATA_ID: &str = "browser::clear-data";
 pub const CLEAR_DATA_DESC: &str = "Clear the browsing data of the site the tab is on: its cookies, its storage, and the \
      shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep \
-     their logins; browser::clear-browser-data wipes everything.";
+     their logins, except on Obscura, where the whole profile's cookies go. \
+     browser::clear-browser-data wipes everything.";
 pub const CLEAR_BROWSER_DATA_ID: &str = "browser::clear-browser-data";
 pub const CLEAR_BROWSER_DATA_DESC: &str = "Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile \
      (every site's cookies, logins, storage, cache) and the downloads on disk. Tabs stay and \
@@ -324,15 +325,17 @@ pub const RESIZE_DESC: &str = "Set the session's live viewport size (CSS pixels)
      1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a \
      phone (touch input, an Android Chrome user agent); reload once when mode_changed.";
 pub const COOKIES_LIST_ID: &str = "browser::cookies::list";
-pub const COOKIES_LIST_DESC: &str = "List the cookies on the session's current page (name, value, domain, path, flags). Cookie \
-     values are credentials (logged-in sessions), so the function is not observable.";
+pub const COOKIES_LIST_DESC: &str = "List the cookies the current page and its frames would send, or with urls those a request to \
+     each URL would send. On Obscura it always lists the whole profile. Cookie values are \
+     credentials, so this function is not observable.";
 pub const COOKIES_SET_ID: &str = "browser::cookies::set";
 pub const COOKIES_SET_DESC: &str = "Set cookies on the session, like importing a cookie file. A cookie without a domain is \
      scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are \
      credentials (logged-in sessions), so the function is not observable.";
 pub const COOKIES_CLEAR_ID: &str = "browser::cookies::clear";
-pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep \
-     theirs; browser::clear-browser-data removes everything.";
+pub const COOKIES_CLEAR_DESC: &str = "Delete the cookies the current page and its frames would send, or with urls those a request to \
+     each URL would send. On Obscura it always deletes the whole profile's. \
+     browser::clear-browser-data removes everything.";
 
 /// One wire-surface entry: everything the golden schema test pins.
 pub struct FunctionSpec {
@@ -2947,15 +2950,10 @@ fn register_cookies_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesListInput| {
             let sx = sx.clone();
             async move {
+                let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
-                let result = session
-                    .page
-                    .execute(cdp_network::GetCookiesParams::default())
-                    .await
-                    .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-                let cookies = result
-                    .result
-                    .cookies
+                let cookies = get_cookies(&session, urls)
+                    .await?
                     .iter()
                     .map(|c| cookies::CookieSpec {
                         name: c.name.clone(),
@@ -3030,20 +3028,31 @@ fn register_cookies_set(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     );
 }
 
-/// Delete the cookies the tab's current page can see, one by one: the
-/// profile is shared by every regular tab, so the browser-wide
-/// `Network.clearBrowserCookies` would sign every other site out too.
-async fn delete_site_cookies(session: &Session) -> Result<usize, Error> {
+/// The cookies a request to `urls` would send, or the engine's default set.
+/// `urls` must have passed [`cookies::check_urls`], which holds them to the
+/// session's navigation policy.
+async fn get_cookies(
+    session: &Session,
+    urls: Option<Vec<String>>,
+) -> Result<Vec<cdp_network::Cookie>, Error> {
+    cookies::check_engine(session.engine(), urls.as_deref()).map_err(handler_err)?;
     let result = session
         .page
-        .execute(cdp_network::GetCookiesParams::default())
+        .execute(cdp_network::GetCookiesParams { urls })
         .await
         .map_err(|e| handler_err(format!("get cookies failed: {e}")))?;
-    let cookies = &result.result.cookies;
-    for cookie in cookies {
+    Ok(result.result.cookies)
+}
+
+/// Delete only the cookies returned by `get_cookies`. Regular tabs share a
+/// profile, so `Network.clearBrowserCookies` would sign every site out.
+async fn delete_site_cookies(session: &Session, urls: Option<Vec<String>>) -> Result<usize, Error> {
+    let cookies = get_cookies(session, urls).await?;
+    for cookie in &cookies {
         let mut params = cdp_network::DeleteCookiesParams::new(cookie.name.clone());
         params.domain = Some(cookie.domain.clone());
         params.path = Some(cookie.path.clone());
+        params.partition_key = cookie.partition_key.clone();
         session
             .page
             .execute(params)
@@ -3060,10 +3069,11 @@ fn register_cookies_clear(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: cookies::CookiesClearInput| {
             let sx = sx.clone();
             async move {
+                let urls = cookies::check_urls(&sx.config.load(), req.urls).map_err(handler_err)?;
                 let session = get_session(&sx, &req.session_id).await?;
                 ensure_writable(&session, "browser::cookies::clear")?;
                 session.touch();
-                delete_site_cookies(&session).await?;
+                delete_site_cookies(&session, urls).await?;
                 Ok::<_, Error>(cookies::CookiesClearOutput { ok: true })
             }
         })
@@ -3173,7 +3183,7 @@ fn register_clear_data(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 let mut cleared = Vec::new();
                 if req.cookies.unwrap_or(true) {
-                    delete_site_cookies(&session).await?;
+                    delete_site_cookies(&session, None).await?;
                     cleared.push("cookies".to_string());
                 }
                 if req.cache.unwrap_or(true) {

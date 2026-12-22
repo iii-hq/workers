@@ -1,10 +1,12 @@
 //! `browser::cookies::list` / `set` / `clear` — the session's cookies, the
 //! way a browser's cookie manager and "import cookies" work. Import accepts a
-//! parsed list (the console reads a JSON or Netscape file into it); list reads
-//! the cookies visible to the current page; clear drops them all.
+//! parsed list (the console reads a JSON or Netscape file into it). List and
+//! clear use the same scope, either the engine's default or explicit URLs.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::config::{BrowserEngine, WorkerConfig, origin_policy_config_key_for, origin_policy_for};
 
 /// One cookie as read from or written to the session. A subset of the CDP
 /// cookie shape: what a person setting a cookie actually provides.
@@ -28,9 +30,21 @@ pub struct CookieSpec {
     pub same_site: Option<String>,
 }
 
+/// Most URLs one `urls` list may name.
+pub const MAX_URLS: usize = 32;
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CookiesListInput {
     pub session_id: String,
+    /// The http(s) URLs whose cookies to list: every cookie a request to one
+    /// of them would send. Any URL the session could navigate to, on this
+    /// site (another path or host) or another one (a sign-in provider).
+    /// Partitioned cookies only in the current page's partition. Chromium
+    /// only. Omitted: the cookies of the current page and its frames. At most
+    /// 32; no credentials in them.
+    #[serde(default, deserialize_with = "url_list")]
+    #[schemars(length(min = 1, max = 32))]
+    pub urls: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -56,9 +70,258 @@ pub struct CookiesSetOutput {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CookiesClearInput {
     pub session_id: String,
+    /// The http(s) URLs whose cookies to delete, as in
+    /// `browser::cookies::list`: every cookie a request to one of them would
+    /// send, on whichever site. Partitioned cookies only in the current
+    /// page's partition. Chromium only. Omitted: the cookies of the current
+    /// page and its frames. At most 32; no credentials in them.
+    #[serde(default, deserialize_with = "url_list")]
+    #[schemars(length(min = 1, max = 32))]
+    pub urls: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CookiesClearOutput {
     pub ok: bool,
+}
+
+/// Serde's type error can repeat a URL containing a token.
+fn url_list<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Option::<Vec<String>>::deserialize(deserializer)
+        .map_err(|_| serde::de::Error::custom("urls must be a list of strings"))
+}
+
+/// Check a caller's `urls` before they reach `Network.getCookies`: a
+/// non-empty list of at most [`MAX_URLS`] absolute http(s) URLs with a host
+/// and no userinfo, each one a URL the session could navigate to
+/// (`allowed_schemes`, and the origin policy's `access`), so `urls` reaches
+/// no cookie a page of the session could not. Errors name the entry by index
+/// with a fixed reason and never repeat any part of it, since a URL can carry
+/// a token.
+pub fn check_urls(
+    config: &WorkerConfig,
+    urls: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(urls) = urls else {
+        return Ok(None);
+    };
+    if urls.is_empty() {
+        return Err("urls must contain at least one URL".to_string());
+    }
+    if urls.len() > MAX_URLS {
+        return Err(format!(
+            "urls names {} URLs; at most {MAX_URLS} are accepted",
+            urls.len()
+        ));
+    }
+    urls.iter()
+        .enumerate()
+        .map(|(i, raw)| check_url(config, raw).map_err(|reason| format!("urls[{i}]: {reason}")))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// The reasons are fixed text (and a config key name), never the URL's. The
+/// `url` crate refuses an http(s) URL without a host, so a passing URL has one.
+fn check_url(config: &WorkerConfig, raw: &str) -> Result<String, String> {
+    let url = url::Url::parse(raw).map_err(|_| "not an absolute URL".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("not an http(s) URL".to_string());
+    }
+    if !config.allowed_schemes.iter().any(|s| s == url.scheme()) {
+        return Err("its scheme is not in allowed_schemes".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("credentials in a URL are not accepted".to_string());
+    }
+    if !origin_policy_for(config, url.as_str()).access {
+        return Err(format!(
+            "its origin is denied by {} (access)",
+            origin_policy_config_key_for(config, url.as_str())
+        ));
+    }
+    Ok(url.into())
+}
+
+/// `urls` needs Chromium. Obscura ignores the filter and answers with the
+/// whole profile, so a clear for one URL would delete every cookie in it.
+/// Lightpanda's cookies lack fields the CDP client requires.
+pub fn check_engine(engine: BrowserEngine, urls: Option<&[String]>) -> Result<(), String> {
+    if urls.is_none() || engine == BrowserEngine::Chromium {
+        return Ok(());
+    }
+    Err(format!(
+        "urls needs the chromium engine; this browser runs {}",
+        engine.as_str()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::config::{OriginPolicy, OriginPolicyDecision};
+
+    fn urls(list: &[&str]) -> Option<Vec<String>> {
+        Some(list.iter().map(|s| s.to_string()).collect())
+    }
+
+    fn check(list: Option<Vec<String>>) -> Result<Option<Vec<String>>, String> {
+        check_urls(&WorkerConfig::default(), list)
+    }
+
+    #[test]
+    fn wrong_url_shapes_are_refused_without_their_values() {
+        let url = "https://example.com/?token=hunter2";
+        for raw in [
+            serde_json::json!({ "session_id": "s", "urls": url }),
+            serde_json::json!({ "session_id": "s", "urls": [url, 7] }),
+        ] {
+            for error in [
+                serde_json::from_value::<CookiesListInput>(raw.clone()).unwrap_err(),
+                serde_json::from_value::<CookiesClearInput>(raw).unwrap_err(),
+            ] {
+                assert_eq!(error.to_string(), "urls must be a list of strings");
+            }
+        }
+    }
+
+    #[test]
+    fn list_and_clear_decode_optional_urls() {
+        let url = "https://example.com/auth";
+        for (raw, expected) in [
+            (serde_json::json!({ "session_id": "s" }), None),
+            (serde_json::json!({ "session_id": "s", "urls": null }), None),
+            (
+                serde_json::json!({ "session_id": "s", "urls": [url] }),
+                urls(&[url]),
+            ),
+        ] {
+            let list: CookiesListInput = serde_json::from_value(raw.clone()).unwrap();
+            let clear: CookiesClearInput = serde_json::from_value(raw).unwrap();
+            assert_eq!(list.urls, expected);
+            assert_eq!(clear.urls, expected);
+        }
+    }
+
+    #[test]
+    fn omitted_urls_mean_the_current_page() {
+        assert_eq!(check(None), Ok(None));
+    }
+
+    #[test]
+    fn http_and_https_urls_pass() {
+        let checked = check(urls(&[
+            "https://example.com/auth/refresh",
+            "http://127.0.0.1:8080/",
+            "https://api.example.com",
+        ]))
+        .expect("valid");
+        assert_eq!(
+            checked,
+            urls(&[
+                "https://example.com/auth/refresh",
+                "http://127.0.0.1:8080/",
+                "https://api.example.com/",
+            ])
+        );
+    }
+
+    #[test]
+    fn an_empty_or_oversized_list_is_refused() {
+        assert!(check(Some(Vec::new())).is_err());
+        let many = vec!["https://example.com/".to_string(); MAX_URLS + 1];
+        assert!(check(Some(many)).is_err());
+        let most = vec!["https://example.com/".to_string(); MAX_URLS];
+        assert!(check(Some(most)).is_ok());
+    }
+
+    #[test]
+    fn only_chromium_takes_urls() {
+        let url = ["https://example.com/?token=hunter2".to_string()];
+        assert_eq!(check_engine(BrowserEngine::Chromium, Some(&url)), Ok(()));
+        for engine in [BrowserEngine::Obscura, BrowserEngine::Lightpanda] {
+            assert_eq!(check_engine(engine, None), Ok(()));
+            let error = check_engine(engine, Some(&url)).expect_err(engine.as_str());
+            assert!(error.contains(engine.as_str()), "{error}");
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+    }
+
+    /// The schema's `maxItems` is a literal (schemars takes no constant);
+    /// keep it on [`MAX_URLS`].
+    #[test]
+    fn the_schema_bound_is_max_urls() {
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(CookiesListInput)),
+            serde_json::to_value(schemars::schema_for!(CookiesClearInput)),
+        ] {
+            let schema = schema.expect("schema");
+            assert_eq!(
+                schema["properties"]["urls"]["maxItems"], MAX_URLS,
+                "{schema}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_schemes_and_bad_urls_are_refused() {
+        for bad in [
+            "file:///etc/passwd",
+            "chrome://settings",
+            "javascript:alert(1)",
+            "data:text/plain,x",
+            "/relative/path",
+            "not a url",
+        ] {
+            assert!(check(urls(&[bad])).is_err(), "{bad} passed");
+        }
+    }
+
+    /// Errors name the entry, never any of its text: a URL can carry a token,
+    /// and a scheme-less `user:token@host` parses with `user` as its scheme.
+    #[test]
+    fn errors_never_repeat_the_url() {
+        for bad in [
+            "https://user:hunter2@example.com/",
+            "https://hunter2@example.com/",
+            "ftp://example.com/hunter2",
+            "hunter2:pw@example.com",
+            "https://[hunter2/",
+        ] {
+            let err = check(urls(&["https://example.com/", bad])).expect_err(bad);
+            assert!(err.starts_with("urls[1]: "), "{err}");
+            assert!(!err.contains("hunter2"), "{err}");
+        }
+    }
+
+    /// A URL the session may not navigate to is refused.
+    #[test]
+    fn the_navigation_policy_applies() {
+        let deny = OriginPolicy {
+            access: Some(OriginPolicyDecision::Deny),
+            ..OriginPolicy::default()
+        };
+        let config = WorkerConfig {
+            origin_policies: Some(BTreeMap::from([("accounts.example.com".to_string(), deny)])),
+            ..WorkerConfig::default()
+        };
+        assert!(check_urls(&config, urls(&["https://app.example.com/"])).is_ok());
+        let err = check_urls(&config, urls(&["https://accounts.example.com/x"]))
+            .expect_err("denied origin");
+        assert_eq!(
+            err,
+            "urls[0]: its origin is denied by origin_policies (access)"
+        );
+
+        let https_only = WorkerConfig {
+            allowed_schemes: vec!["https".to_string()],
+            ..WorkerConfig::default()
+        };
+        assert!(check_urls(&https_only, urls(&["https://example.com/"])).is_ok());
+        assert!(check_urls(&https_only, urls(&["http://example.com/"])).is_err());
+    }
 }
