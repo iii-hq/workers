@@ -166,16 +166,10 @@ impl TurnCancels {
         }
     }
 
-    /// The stops of `turn_id` only ended the compaction after its answer: they
-    /// are not about the messages that came before them.
-    pub fn spend_stops(&self, session_id: &str, turn_id: &str) {
-        let Some(last) = self.stopped_at(turn_id) else {
-            return;
-        };
-        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(stops) = asked.get_mut(session_id) {
-            stops.retain(|at| *at > last);
-        }
+    /// When `session_id` was first asked to stop since `began`.
+    pub fn first_stop_since(&self, session_id: &str, began: i64) -> Option<i64> {
+        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        asked.get(session_id)?.range(began..).next().copied()
     }
 
     /// When `session_id` was last asked to stop, if that came after a message
@@ -262,17 +256,12 @@ mod tests {
         assert_eq!(cancels.stopped_since("s", Some(9)), None);
         assert_eq!(cancels.stopped_since("s", Some(7)), Some(8));
         cancels.note_stop("s", 10);
-        // They ended a compaction, and one more came since.
-        cancels.spend_stops("s", "t");
-        assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
-        cancels.stop("t", 10);
-        cancels.note_stop("s", 12);
-        cancels.spend_stops("s", "t");
-        assert_eq!(cancels.stopped_since("s", Some(9)), Some(12));
-        cancels.stop("t", 12);
-        cancels.spend_stops("s", "t");
-        assert_eq!(cancels.stopped_since("s", Some(7)), None);
         cancels.note_stop("s", 10);
+        cancels.note_stop("s", 12);
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(12));
+        assert_eq!(cancels.first_stop_since("s", 9), Some(10));
+        assert_eq!(cancels.first_stop_since("s", 13), None);
+        cancels.forget_stop("s", 12);
         // One of another session long after lets it go.
         cancels.note_stop("other", 10 + STOP_KEPT_MS);
         assert_eq!(cancels.stopped_since("s", Some(9)), None);

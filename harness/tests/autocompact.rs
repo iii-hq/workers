@@ -1020,12 +1020,6 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
         .unwrap();
     let stopped = stopping.await.unwrap().expect("the stop is accepted");
     assert!(stopped.stopping);
-    let cancels = &stack.deps.cancels;
-    assert_eq!(
-        cancels.stopped_since(S, Some(written_at)),
-        None,
-        "the message gets its turn"
-    );
     let done = stack.completions(1).await;
     stack.turn_completed().await;
     stack.release();
@@ -1040,7 +1034,10 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
         notice["data"]["message"],
         "Auto-compact stopped. The conversation goes on and compacts again after a later turn."
     );
-    assert_eq!(turn_record(&store, S)["status"], "completed");
+    let turn = turn_record(&store, S);
+    assert_eq!(turn["status"], "completed");
+    // The message counts as written with that stop, and gets its turn.
+    assert!(turn["written_at"].as_i64() > Some(written_at), "{turn}");
     // No back-off: a later turn's end compacts at the threshold again (the
     // next one may find context-manager still finishing this summary).
     assert!(store.get(autocompact::BACKOFF_SCOPE, S).is_null());
@@ -1048,8 +1045,16 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
 
 /// A Stop that lands while the turn only compacts stops the compaction only:
 /// the reply is final, and a message queued during the summary gets its turn.
+/// Two Stops, both there before the first one ended the compaction, stop that
+/// turn as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_the_summary_leaves_the_queued_message_its_turn() {
+    for twice in [false, true] {
+        stop_during_the_summary(twice).await;
+    }
+}
+
+async fn stop_during_the_summary(twice: bool) {
     let mut store = ended_world(150_000, 12_000, 916_000);
     store.hold = Some("context::compact");
     let stack = Arc::new(Stack::new(store, projects(), global(None)).await);
@@ -1058,20 +1063,27 @@ async fn a_stop_during_the_summary_leaves_the_queued_message_its_turn() {
         async move { stack.run(S, 3).await }
     });
     stack.held("context::compact").await;
-    let sent = harness::functions::send::handle(
+    let message = json!({ "session_id": S, "message": "next question", "idempotency_key": "k" });
+    let sent = harness::functions::send::handle_call(
         &stack.deps,
-        serde_json::from_value(json!({ "session_id": S, "message": "next question" })).unwrap(),
+        serde_json::from_value(message).unwrap(),
     )
     .await
     .expect("the send is accepted");
     assert_eq!(sent.queued, Some(true));
-    let stopped = harness::functions::stop::handle(
-        &stack.deps,
-        serde_json::from_value(json!({ "session_id": S })).unwrap(),
-    )
-    .await
-    .expect("the stop is accepted");
+    let stop = || {
+        let request = serde_json::from_value(json!({ "session_id": S })).unwrap();
+        harness::functions::stop::handle(&stack.deps, request)
+    };
+    let (stopped, again) = tokio::join!(stop(), async {
+        match twice {
+            true => Some(stop().await),
+            false => None,
+        }
+    });
+    let stopped = stopped.expect("the stop is accepted");
     assert!(stopped.stopping, "the stop stopped the compaction");
+    assert!(again.is_none_or(|again| again.is_ok()));
     tokio::time::timeout(Duration::from_secs(10), running)
         .await
         .expect("the stop ends the wait for the summary")
@@ -1087,10 +1099,14 @@ async fn a_stop_during_the_summary_leaves_the_queued_message_its_turn() {
         "the queued message has its turn"
     );
     assert_eq!(next_turn["status"], "running");
-    assert!(
-        next_turn.get("abort").is_none_or(|abort| abort == false),
-        "{next_turn}"
-    );
+    let signalled = |turn: &Value| {
+        stack
+            .deps
+            .cancels
+            .is_fired(turn["turn_id"].as_str().unwrap())
+    };
+    let next_stopped = next_turn["abort"] == true || signalled(&next_turn);
+    assert_eq!(next_stopped, twice, "{next_turn}");
     assert!(
         store.calls.iter().any(|(f, data, action)| {
             f == "harness::turn"

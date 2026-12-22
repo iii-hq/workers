@@ -235,7 +235,8 @@
   that came in that moment found nothing to stop, and the reply was written all the same. Now the
   turn starts stopped: the message is in the chat, marked as stopped, and the model is not asked.
   Two stops are not about that message: one that was refused, because the session or its sub-agents
-  could not be read, and one that only ended the compaction at the end of the turn before.
+  could not be read, and the one that only ended the compaction at the end of the turn before (a
+  second stop is).
 - A client that sends a queued message again, because the harness died before it answered the first
   time, gets `deduplicated` and no second answer. The key was noted only when the send returned; now
   it is also noted before the message leaves the queue.

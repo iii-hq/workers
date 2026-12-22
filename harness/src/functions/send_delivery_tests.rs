@@ -32,6 +32,8 @@ struct Data {
     fail_turn_gets: std::collections::BTreeSet<String>,
     /// Reads of `fail_turn_gets` sessions that pass before they fail.
     pass_turn_gets: usize,
+    /// The next read of a turn record fails, and no other.
+    fail_turn_get: bool,
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
@@ -93,6 +95,10 @@ impl Data {
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
+        let gets_turn = function == "state::get" && scope == crate::state::TURN_SCOPE;
+        if gets_turn && std::mem::take(&mut self.fail_turn_get) {
+            return Err("turn read unavailable".into());
+        }
         match function {
             "state::get" | "harness::state::get"
                 if scope == crate::state::TURN_SCOPE && self.fail_turn_gets.contains(key) =>
@@ -4173,7 +4179,12 @@ mod child_reports {
                 .delivered
         );
         assert_eq!(fires(&stack, "p").len(), 1);
-        assert!(stored_binding(&stack, "cr_t1_call-1").await.is_none());
+        // The retry removes it once its message has landed.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while stored_binding(&stack, "cr_t1_call-1").await.is_some() {
+            assert!(tokio::time::Instant::now() < deadline, "it stays");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5148,27 +5159,46 @@ mod after_a_stop {
     }
 
     /// But a stop that ended the compaction after a turn ended nothing else:
-    /// what waited for it gets its turn. Any other stop is about that too.
+    /// what waited for it gets its turn, and so does what was on its way. Any
+    /// other stop is about that too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_of_the_compaction_leaves_what_waited_for_it() {
-        for compaction_stopped in [true, false] {
-            let stack = running().await;
-            let mut record = turn(&stack).await;
-            record.status = TurnStatus::Completed;
-            record.continues = true;
-            record.compaction_stopped = compaction_stopped;
-            record.written_at = Some(stack.deps.cancels.tick(None));
-            crate::state::put_turn(&stack.deps.iii, &record, 1000)
-                .await
-                .unwrap();
-            let asked_at = stack.deps.cancels.tick(None);
-            stack.deps.cancels.note_stop("s", asked_at);
-            step(&stack, FIRST).await;
-            let next = turn(&stack).await;
-            assert_eq!(started(&stack), [next.turn_id.as_str()]);
-            assert_eq!(next.abort, !compaction_stopped);
-            let fired = stack.deps.cancels.is_fired(&next.turn_id);
-            assert_eq!(fired, !compaction_stopped);
+        for waits in [true, false] {
+            for (compaction_stopped, again) in [(true, false), (true, true), (false, false)] {
+                let stack = running().await;
+                let cancels = &stack.deps.cancels;
+                let at = cancels.tick(None);
+                let asked_at = cancels.tick(None);
+                cancels.note_stop("s", asked_at);
+                if again {
+                    cancels.note_stop("s", cancels.tick(None));
+                }
+                let mut record = turn(&stack).await;
+                record.status = TurnStatus::Completed;
+                record.compaction_stopped = compaction_stopped;
+                // As the end of the compaction left it.
+                let answered = if compaction_stopped { asked_at } else { at };
+                record.written_at = Some(answered);
+                record.continues = waits;
+                crate::state::put_turn(&stack.deps.iii, &record, 1000)
+                    .await
+                    .unwrap();
+                if waits {
+                    step(&stack, FIRST).await;
+                } else {
+                    arrives_late(&stack, "What is left?", at).await;
+                }
+                let next = turn(&stack).await;
+                assert_eq!(started(&stack), [next.turn_id.as_str()]);
+                let stopped = again || !compaction_stopped;
+                assert_eq!(next.abort, stopped, "{waits} {again}");
+                assert_eq!(cancels.is_fired(&next.turn_id), stopped);
+                if !stopped {
+                    // The same stop, that looks again once the turn began.
+                    assert!(!stop_from(&stack, asked_at).await);
+                    assert!(!turn(&stack).await.abort);
+                }
+            }
         }
     }
 
@@ -5200,17 +5230,25 @@ mod after_a_stop {
             assert!(!turn(&stack).await.abort, "{down}");
         }
 
-        // One that reached its turn counts, whatever failed after that.
-        let stack = running().await;
-        let at = stack.deps.cancels.tick(None);
-        stack.data.lock().unwrap().down = Some("state::set");
-        let req = StopRequest {
-            session_id: "s".into(),
-            ..Default::default()
-        };
-        assert!(Box::pin(stop::handle(&stack.deps, req)).await.is_err());
-        assert!(stack.deps.cancels.is_fired(FIRST));
-        assert!(stack.deps.cancels.stopped_since("s", Some(at)).is_some());
+        // One that reached its turn counts, whatever failed: the write after
+        // that, or the first look at the turn as well.
+        for looks_twice in [false, true] {
+            let stack = running().await;
+            let at = stack.deps.cancels.tick(None);
+            let fails = move |data: &mut Data| {
+                data.down = Some("state::set");
+                data.fail_turn_get = looks_twice;
+            };
+            stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
+            let req = StopRequest {
+                session_id: "s".into(),
+                ..Default::default()
+            };
+            assert!(Box::pin(stop::handle(&stack.deps, req)).await.is_err());
+            assert!(!stack.data.lock().unwrap().fail_turn_get);
+            assert!(stack.deps.cancels.is_fired(FIRST));
+            assert!(stack.deps.cancels.stopped_since("s", Some(at)).is_some());
+        }
     }
 
     /// It comes when the turn is being written, and finds the one before.
@@ -5616,6 +5654,22 @@ mod sent_again_after_a_crash {
         forget_key(&stack);
         set(&stack, |record| record.status = TurnStatus::Completed).await;
         assert_known(&stack, &first, 0).await;
+    }
+
+    /// It joined a turn that was stopped by then: the next one answers it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_turn_with_one_after_it_knows_it() {
+        let stack = in_a_function().await;
+        assert!(stop(&stack).await);
+        let first = person_says(&stack, TEXT).await;
+        assert_eq!(first.merged, Some(true));
+        // While it ends, and once the next one took the record.
+        forget_key(&stack);
+        assert_known(&stack, &first, 0).await;
+        forget_key(&stack);
+        step(&stack, FIRST).await;
+        assert_ne!(turn(&stack).await.turn_id, FIRST);
+        assert_known(&stack, &first, 1).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

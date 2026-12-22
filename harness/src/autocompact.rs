@@ -748,8 +748,11 @@ pub async fn at_turn_end(deps: &Deps, session: &SessionClient, record: &mut Turn
     // completes and keeps its continuation (written with the terminal record).
     record.compaction_stopped = outcome.status == crate::compaction::Status::Cancelled;
     if record.compaction_stopped {
-        deps.cancels
-            .spend_stops(&record.session_id, &record.turn_id);
+        // The turn answered all that came before that Stop; `seed_new` reads
+        // it, for a message that waits or is still on its way.
+        let session_id = &record.session_id;
+        let stopped_at = deps.cancels.first_stop_since(session_id, record.created_at);
+        record.written_at = record.written_at.max(stopped_at);
     }
     if outcome.status == crate::compaction::Status::Ok {
         match crate::context_snapshot::get(&deps.iii, &record.session_id, cfg.session_timeout_ms)

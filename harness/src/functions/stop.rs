@@ -114,6 +114,19 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 }
             }
         }
+        if !found
+            && let Err(error) = crate::state::get_turn_unhydrated(
+                &deps.iii,
+                &node.session_id,
+                cfg.session_timeout_ms,
+            )
+            .await
+        {
+            // Its turn can't be read now either: nothing of it is stopped.
+            deps.cancels.forget_stop(&node.session_id, noted_at);
+            errors.push(error.to_string());
+            continue;
+        }
         match stop_one_at(
             deps,
             StopRequest {
@@ -132,13 +145,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                     tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
                 }
             }
-            Err(error) => {
-                // Its turn could not be read at all: nothing was stopped.
-                if !found {
-                    deps.cancels.forget_stop(&node.session_id, noted_at);
-                }
-                errors.push(error.to_string());
-            }
+            Err(error) => errors.push(error.to_string()),
         }
     }
     for (session_id, reports) in &dropped {
