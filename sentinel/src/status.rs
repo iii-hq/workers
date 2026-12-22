@@ -209,6 +209,7 @@ impl Counters {
                     workers: repository.workers.clone(),
                 })
                 .collect(),
+            ignore_services: config.ignore_services.clone(),
             config_error,
         }
     }
@@ -250,6 +251,7 @@ mod tests {
         counters.mark_ready();
         let config = WorkerConfig {
             enabled: false,
+            ignore_services: vec!["sandbox".into()],
             ..WorkerConfig::default()
         };
         let status = counters.snapshot(
@@ -260,6 +262,7 @@ mod tests {
             None,
         );
         assert!(!status.enabled);
+        assert_eq!(status.ignore_services, ["sandbox"]);
     }
 
     #[test]

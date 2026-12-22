@@ -1143,6 +1143,88 @@ async fn a_pass_that_recorded_leaves_the_group_diagnosed_and_the_cost_on_the_rec
 }
 
 #[tokio::test]
+async fn notes_are_the_running_investigations_own_few_and_redacted() {
+    let fixture = fixture(MODEL).await;
+    let (investigation_id, session_id) = open(&fixture).await;
+    let note = |session: Option<&str>, text: &str| {
+        fixture.investigations.note(
+            Caller {
+                session_id: session.map(str::to_string),
+                turn_id: Some("turn-1".into()),
+            },
+            sentinel::DiagnosisNoteRequestV1 {
+                text: text.into(),
+                ..Default::default()
+            },
+        )
+    };
+    let own = Some(session_id.as_str());
+
+    for stranger in [None, Some("s_chat"), Some("sentinel-inv-inv_nope")] {
+        let error = note(stranger, "hello").await.expect_err("not its session");
+        assert_eq!(error.code(), "no_investigation");
+    }
+    for text in ["  \n ", &"a".repeat(301)] {
+        let error = note(own, text).await.expect_err("not a sentence");
+        assert_eq!(error.code(), "invalid_request");
+    }
+
+    let first = note(
+        own,
+        "Not the mail server:\n  postgres://admin:hunter2@db:5432/app answers.",
+    )
+    .await
+    .expect("noted");
+    assert_eq!(first.value.left, 19);
+    assert!(matches!(
+        first.events.as_slice(),
+        [Announcement::Investigation(event)]
+            if event.op == sentinel::InvestigationChangedOpV1::Noted
+    ));
+    for n in 2..=20 {
+        assert_eq!(
+            note(own, &format!("note {n}"))
+                .await
+                .expect("noted")
+                .value
+                .left,
+            20 - n
+        );
+    }
+    let error = note(own, "one more").await.expect_err("it has 20");
+    assert!(error.to_string().contains("go on without more"), "{error}");
+
+    let read = || {
+        fixture
+            .investigations
+            .get(sentinel::InvestigationGetRequestV1 {
+                investigation_id: investigation_id.clone(),
+                _caller_worker_id: None,
+            })
+    };
+    let notes = read().await.expect("read").notes;
+    assert_eq!(notes.len(), 20);
+    assert!(notes[0].text.starts_with("Not the mail server: "));
+    assert!(!notes[0].text.contains("hunter2"), "{}", notes[0].text);
+    assert_eq!(notes[19].text, "note 20");
+
+    fixture
+        .harness
+        .set_status("completed", None, Some("turn-1"));
+    fixture
+        .investigations
+        .cancel(sentinel::InvestigationCancelRequestV1 {
+            investigation_id: investigation_id.clone(),
+            _caller_worker_id: None,
+        })
+        .await
+        .expect("cancelled");
+    let error = note(own, "too late").await.expect_err("it ended");
+    assert_eq!(error.code(), "no_investigation");
+    assert_eq!(read().await.expect("read").notes.len(), 20);
+}
+
+#[tokio::test]
 async fn a_list_carries_the_diagnosis_in_short_when_it_is_asked_to() {
     let fixture = fixture(MODEL).await;
     let (_, session_id) = open(&fixture).await;

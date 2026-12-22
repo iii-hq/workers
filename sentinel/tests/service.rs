@@ -10,9 +10,9 @@ use db::TestDb;
 use sentinel::service::TraceAvailability;
 use sentinel::store::Db;
 use sentinel::{
-    ErrorSourceV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1, GroupStatusV1,
-    GroupsListRequestV1, IgnoreRequestV1, IgnoreRuleV1, OccurrenceWrite, OccurrencesListRequestV1,
-    RecordOutcome, ResolveRequestV1, Service, Store,
+    ErrorSourceV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1,
+    GroupLinkRequestV1, GroupStatusV1, GroupsListRequestV1, IgnoreRequestV1, IgnoreRuleV1,
+    OccurrenceWrite, OccurrencesListRequestV1, RecordOutcome, ResolveRequestV1, Service, Store,
 };
 use serde_json::{Value, json};
 
@@ -524,6 +524,197 @@ async fn resolving_again_with_another_scope_is_saved() {
         decision(&store, &group).await["until_version_change"],
         json!(0)
     );
+}
+
+/// Everything a decision may change on a group's row.
+async fn whole(store: &Store<TestDb>, group_id: &str) -> Value {
+    let rows = store
+        .db()
+        .query(
+            "SELECT status, previous_status, ignore_rule, ignore_baseline, resolved_at_ms, \
+             resolved_version, resolve_until_version_change, regressed_at_ms \
+             FROM sentinel_groups WHERE id = ?",
+            vec![json!(group_id)],
+        )
+        .await
+        .expect("query");
+    Value::Object(
+        rows[0]
+            .iter()
+            .map(|(column, value)| (column.clone(), db::plain(value.clone())))
+            .collect(),
+    )
+}
+
+/// A group that was resolved on one version and came back.
+async fn came_back(store: &Store<TestDb>, service: &Service<TestDb>) -> String {
+    let group = create(store, &write("fp", "a", "queue", NOW)).await;
+    service
+        .resolve(ResolveRequestV1 {
+            group_id: group.clone(),
+            ..Default::default()
+        })
+        .await
+        .expect("resolve");
+    store
+        .record_occurrence(&write("fp", "back", "queue", NOW + 1))
+        .await
+        .expect("record");
+    group
+}
+
+#[tokio::test]
+async fn undo_puts_back_exactly_what_the_last_decision_changed() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = came_back(&store, &service).await;
+    // A version that looks like a number stays a text.
+    set_status(&store, &group, "resolved_version = '7'").await;
+    let regressed = whole(&store, &group).await;
+    assert_eq!(regressed["status"], json!("regressed"));
+    let undo = || service.undo(GroupActionRequestV1::new(&group));
+
+    // Each decision a page offers an Undo after, from the state it finds.
+    service
+        .resolve(ResolveRequestV1 {
+            group_id: group.clone(),
+            until_version_change: true,
+            ..Default::default()
+        })
+        .await
+        .expect("resolve");
+    let undone = undo().await.expect("undo");
+    assert_eq!(undone.status, GroupStatusV1::Regressed);
+    assert_eq!(undone.reason, Some(GroupChangeReasonV1::Undone));
+    assert_eq!(whole(&store, &group).await, regressed);
+
+    service
+        .ignore(ignore(&group, IgnoreRuleV1::Occurrences { count: 50 }))
+        .await
+        .expect("ignore");
+    let silenced = whole(&store, &group).await;
+    // Counting is not a move: an error meanwhile takes nothing from an undo.
+    store
+        .record_occurrence(&write("fp", "meanwhile", "queue", NOW + 2))
+        .await
+        .expect("record");
+    service
+        .ignore(ignore(&group, IgnoreRuleV1::Forever))
+        .await
+        .expect("another rule");
+    undo().await.expect("undo the change");
+    assert_eq!(whole(&store, &group).await, silenced);
+
+    service
+        .unignore(GroupActionRequestV1::new(&group))
+        .await
+        .expect("hear it again");
+    undo().await.expect("undo");
+    assert_eq!(whole(&store, &group).await, silenced);
+}
+
+#[tokio::test]
+async fn undo_is_refused_once_anything_else_happened() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    let resolve = || {
+        service.resolve(ResolveRequestV1 {
+            group_id: group.clone(),
+            ..Default::default()
+        })
+    };
+    let undo = || service.undo(GroupActionRequestV1::new(&group));
+    let refused = |error: sentinel::SentinelError| {
+        assert_eq!(error.code(), "invalid_request");
+        assert!(error.to_string().contains("nothing to undo"), "{error}");
+    };
+
+    refused(undo().await.expect_err("no decision yet"));
+
+    // The failure came back: at a moment before the decision, as a late
+    // capture does.
+    resolve().await.expect("resolve");
+    store
+        .record_occurrence(&write("fp", "late", "queue", NOW - 5))
+        .await
+        .expect("record");
+    refused(undo().await.expect_err("it came back meanwhile"));
+
+    // An undo asked twice, as a retry does, does not bring the decision back.
+    resolve().await.expect("resolve");
+    undo().await.expect("once");
+    let after = whole(&store, &group).await;
+    refused(undo().await.expect_err("twice"));
+    assert_eq!(whole(&store, &group).await, after);
+
+    // A diagnosis landed on the resolved group.
+    resolve().await.expect("resolve");
+    set_status(&store, &group, "diagnosis_id = 'dgn_late'").await;
+    refused(undo().await.expect_err("a diagnosis landed"));
+
+    let missing = service
+        .undo(GroupActionRequestV1::new("grp_nope"))
+        .await
+        .expect_err("no such group");
+    assert_eq!(missing.code(), "not_found");
+}
+
+#[tokio::test]
+async fn a_link_goes_on_a_group_is_replaced_and_comes_off() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    let link = |url: Option<&str>, title: Option<&str>| GroupLinkRequestV1 {
+        group_id: group.clone(),
+        url: url.map(str::to_string),
+        title: title.map(str::to_string),
+        ..Default::default()
+    };
+
+    service
+        .link(link(Some("https://github.com/acme/shop/pull/40"), None))
+        .await
+        .expect("link");
+    let linked = service
+        .link(link(
+            Some(" https://github.com/acme/shop/pull/41 "),
+            Some("Try twice before giving up"),
+        ))
+        .await
+        .expect("replace")
+        .link
+        .expect("a link");
+    assert_eq!(linked.url, "https://github.com/acme/shop/pull/41");
+    assert_eq!(linked.title, "Try twice before giving up");
+
+    let listed = service
+        .list(GroupsListRequestV1::default())
+        .await
+        .expect("list");
+    assert_eq!(listed.groups[0].link.as_ref(), Some(&linked));
+    let got = service
+        .get(GroupGetRequestV1::new(&group))
+        .await
+        .expect("get");
+    assert_eq!(got.group.link, Some(linked));
+    assert_eq!(got.group.status, GroupStatusV1::New, "it resolves nothing");
+
+    for bad in [
+        "javascript:alert(1)",
+        "https://",
+        "https://github.com@evil.example/pull/41",
+        "https://github.com/a b",
+        "file:///etc/passwd",
+    ] {
+        let error = service.link(link(Some(bad), None)).await.expect_err(bad);
+        assert_eq!(error.code(), "invalid_request", "{bad}");
+    }
+
+    let off = service.link(link(None, None)).await.expect("off");
+    assert_eq!(off.link, None);
+    let got = service
+        .get(GroupGetRequestV1::new(&group))
+        .await
+        .expect("get");
+    assert_eq!(got.group.link, None);
 }
 
 #[tokio::test]

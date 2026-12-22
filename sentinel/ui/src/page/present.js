@@ -147,6 +147,7 @@ export function transitionSentence(row) {
     ignored: 'ignored',
     diagnosed: 'a diagnosis was recorded',
     reopened: 'reopened',
+    undone: 'the last decision was undone',
     investigating: 'an investigation started',
   }[row.reason ?? '']
   if (reason) return reason

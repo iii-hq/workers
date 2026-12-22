@@ -246,6 +246,29 @@
           }
         ]
       },
+      "GroupLinkV1": {
+        "additionalProperties": false,
+        "description": "The fix of a group: a pull request, an issue, a page.",
+        "properties": {
+          "at_ms": {
+            "description": "When it was linked.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "title",
+          "url"
+        ],
+        "type": "object"
+      },
       "GroupStatusV1": {
         "description": "The lifecycle of a group. `resolved` and `ignored` are human decisions; `regressed` is the one the ingest makes on its own, and the reason the worker exists.",
         "oneOf": [
@@ -350,6 +373,17 @@
               "string",
               "null"
             ]
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GroupLinkV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where its fix is, once somebody linked one."
           },
           "namespace": {
             "type": "string"

@@ -117,6 +117,8 @@ pub enum GroupChangeReasonV1 {
     Diagnosed,
     Reopened,
     Investigating,
+    /// A person took their last decision back.
+    Undone,
 }
 
 /// What kind of failure a group is, as triage reads it.
@@ -235,10 +237,23 @@ pub struct GroupSummaryV1 {
     pub triage: Option<GroupTriageV1>,
     /// Whether the default list shows it; see [`RelevanceV1::Relevant`].
     pub relevant: bool,
+    /// Where its fix is, once somebody linked one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<GroupLinkV1>,
     /// The diagnosis in force, in short: only when the request asked for it
     /// with `with_diagnosis`. The whole of it is in `sentinel::groups::get`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnosis: Option<DiagnosisBriefV1>,
+}
+
+/// The fix of a group: a pull request, an issue, a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLinkV1 {
+    pub url: String,
+    pub title: String,
+    /// When it was linked.
+    pub at_ms: i64,
 }
 
 /// What a list needs of a diagnosis: whether there is a cause, how sure the
@@ -527,6 +542,36 @@ impl GroupActionRequestV1 {
     }
 }
 
+/// Puts a link to its fix on a group, in place of the one it had. Without
+/// `url` it takes the link off.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLinkRequestV1 {
+    pub group_id: String,
+    /// An http or https address, at most 2000 bytes.
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    pub url: Option<String>,
+    /// What to call it, at most 200 characters. The address when absent.
+    #[serde(default)]
+    #[schemars(length(max = 200))]
+    pub title: Option<String>,
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupLinkResponseV1 {
+    pub group_id: String,
+    /// The link the group has now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<GroupLinkV1>,
+}
+
 /// The state a group was left in, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -673,6 +718,8 @@ pub struct StatusResponseV1 {
     pub groups: GroupCountsV1,
     pub investigations: InvestigationCountsV1,
     pub repositories: Vec<RepositoryStatusV1>,
+    /// Workers whose failures are never read, as configured.
+    pub ignore_services: Vec<String>,
     /// Why the stored configuration was refused, when it was. The worker runs
     /// on shipped defaults and stays disabled until a valid value arrives, so
     /// a typo reads as a named field here instead of a silent idle worker.
@@ -1112,6 +1159,39 @@ pub struct InvestigationGetResponseV1 {
     pub investigation: InvestigationSummaryV1,
     /// Newest first.
     pub diagnoses: Vec<DiagnosisRecordV1>,
+    /// What the agent noted while it worked, oldest first. Its own words, and
+    /// nothing anybody checked.
+    pub notes: Vec<InvestigationNoteV1>,
+}
+
+/// One line an investigating agent left for whoever is waiting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationNoteV1 {
+    pub at_ms: i64,
+    pub text: String,
+}
+
+/// Like the diagnosis, it names no investigation: that comes from the
+/// invocation's baggage.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisNoteRequestV1 {
+    /// One short sentence, at most 300 characters.
+    #[schemars(length(min = 1, max = 300))]
+    pub text: String,
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisNoteResponseV1 {
+    /// How many more notes this investigation takes.
+    pub left: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -1171,6 +1251,8 @@ pub enum InvestigationChangedOpV1 {
     /// A diagnosis was recorded in it.
     Recorded,
     Finished,
+    /// The agent left a note.
+    Noted,
 }
 
 /// The harness doorbell. Only a wake-up: the truth is re-read from

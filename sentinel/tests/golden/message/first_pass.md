@@ -74,3 +74,5 @@ The code of `compose` is most likely under `/home/dev/workers/compose/`. The who
 Call `sentinel::diagnosis::record` with `group_id: "grp_0199f1a2b3c44d5e8f9a0b1c2d3e4f50"` and a diagnosis. Record again whenever the conclusion changes. If the evidence runs out first, record with `confidence: "low"` and list what was missing.
 
 The live engine is reachable through `sentinel::trace::get` and `sentinel::logs::list` if the trace is still there; the frozen bundle is `sentinel::evidence::get` with `occurrence_id: "occ_0199f1a2b3c44d5e8f9a0b1c2d3e4f51"`.
+
+The person waiting sees only that you are working. When you rule something out or find something, tell them in one short sentence with `sentinel::diagnosis::note` (`text`, at most 300 characters). A handful is right, 20 is the most, and none may hold a secret.

@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use super::{Db, Statement, Store, integer, is_conflict, number, text};
 use crate::{
     DiagnosisRecordV1, DiagnosisSourceV1, DiagnosisV1, GroupStatusV1, InvestigationCountsV1,
-    InvestigationModeV1, InvestigationStatusV1, InvestigationSummaryV1, NamedRow, SentinelError,
-    ids, lifecycle,
+    InvestigationModeV1, InvestigationNoteV1, InvestigationStatusV1, InvestigationSummaryV1,
+    NamedRow, SentinelError, ids, lifecycle,
 };
 
 /// A new investigation, before the harness has been told anything.
@@ -294,6 +294,69 @@ impl<D: Db> Store<D> {
             )
             .await?;
         Ok((rows.iter().map(diagnosis_record).collect(), total))
+    }
+
+    /// Append a note to an investigation, unless it has `most` already. How
+    /// many it has then.
+    pub async fn add_note(
+        &self,
+        investigation_id: &str,
+        text: &str,
+        most: u32,
+    ) -> Result<Option<u32>, SentinelError> {
+        let steps = self
+            .db()
+            .transaction(&[
+                Statement::new(
+                    "INSERT INTO sentinel_notes (id, investigation_id, text, at_ms) \
+                     SELECT ?, ?, ?, ? WHERE \
+                     (SELECT COUNT(*) FROM sentinel_notes WHERE investigation_id = ?) < ? \
+                     RETURNING id",
+                    vec![
+                        json!(ids::note_id()),
+                        json!(investigation_id),
+                        json!(text),
+                        json!(ids::now_ms()),
+                        json!(investigation_id),
+                        json!(most),
+                    ],
+                ),
+                Statement::new(
+                    "SELECT COUNT(*) FROM sentinel_notes WHERE investigation_id = ?",
+                    vec![json!(investigation_id)],
+                ),
+            ])
+            .await?;
+        let written = steps
+            .first()
+            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty());
+        let total = steps
+            .get(1)
+            .and_then(|step| step.rows.first())
+            .and_then(|row| row.first())
+            .and_then(integer)
+            .unwrap_or(0);
+        Ok(written.then_some(total.max(0) as u32))
+    }
+
+    /// The notes of an investigation, oldest first.
+    pub async fn notes(
+        &self,
+        investigation_id: &str,
+    ) -> Result<Vec<InvestigationNoteV1>, SentinelError> {
+        Ok(self
+            .db()
+            .query(
+                "SELECT text, at_ms FROM sentinel_notes WHERE investigation_id = ? ORDER BY id",
+                vec![json!(investigation_id)],
+            )
+            .await?
+            .iter()
+            .map(|row| InvestigationNoteV1 {
+                at_ms: number(row, "at_ms").unwrap_or_default(),
+                text: text(row, "text").unwrap_or_default(),
+            })
+            .collect())
     }
 
     pub async fn diagnoses_for_investigation(

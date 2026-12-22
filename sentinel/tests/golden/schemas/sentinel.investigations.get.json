@@ -281,6 +281,24 @@
           }
         ]
       },
+      "InvestigationNoteV1": {
+        "additionalProperties": false,
+        "description": "One line an investigating agent left for whoever is waiting.",
+        "properties": {
+          "at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "text"
+        ],
+        "type": "object"
+      },
       "InvestigationStatusV1": {
         "oneOf": [
           {
@@ -491,11 +509,19 @@
       },
       "investigation": {
         "$ref": "#/definitions/InvestigationSummaryV1"
+      },
+      "notes": {
+        "description": "What the agent noted while it worked, oldest first. Its own words, and nothing anybody checked.",
+        "items": {
+          "$ref": "#/definitions/InvestigationNoteV1"
+        },
+        "type": "array"
       }
     },
     "required": [
       "diagnoses",
-      "investigation"
+      "investigation",
+      "notes"
     ],
     "title": "InvestigationGetResponseV1",
     "type": "object"

@@ -17,11 +17,11 @@ use crate::{
     DiagnosesListRequestV1, DiagnosesListResponseV1, DiagnosisBriefV1, DiagnosisV1, ErrorSourceV1,
     EvidenceGetRequestV1, EvidenceGetResponseV1, GroupActionRequestV1, GroupChangeReasonV1,
     GroupGetRequestV1, GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1,
-    GroupState, GroupStateResponseV1, GroupStatusV1, GroupSummaryV1, GroupTriageV1,
-    GroupsListRequestV1, GroupsListResponseV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1,
-    NamedRow, OccurrenceSummaryV1, OccurrencesListRequestV1, OccurrencesListResponseV1,
-    RelevanceV1, ResolveRequestV1, SentinelError, Transition, evidence::EvidenceBundleV1, ids,
-    lifecycle,
+    GroupLinkRequestV1, GroupLinkResponseV1, GroupLinkV1, GroupState, GroupStateResponseV1,
+    GroupStatusV1, GroupSummaryV1, GroupTriageV1, GroupsListRequestV1, GroupsListResponseV1,
+    IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1, NamedRow, OccurrenceSummaryV1,
+    OccurrencesListRequestV1, OccurrencesListResponseV1, RelevanceV1, ResolveRequestV1,
+    SentinelError, Transition, evidence::EvidenceBundleV1, ids, lifecycle,
 };
 
 const DEFAULT_LIMIT: u32 = 50;
@@ -30,6 +30,20 @@ const SPARKLINE_HOURS: i64 = 24;
 const HOUR_MS: i64 = 3_600_000;
 /// Of a diagnosis' summary, in a list.
 const BRIEF_CHARS: usize = 400;
+const LINK_TITLE_CHARS: usize = 200;
+const LINK_URL_BYTES: usize = 2000;
+const DECISION_ATTEMPTS: usize = 5;
+/// The columns a person's decision replaces: what an undo puts back.
+const RESTORED: [&str; 8] = [
+    "status",
+    "previous_status",
+    "ignore_rule",
+    "ignore_baseline",
+    "resolved_at_ms",
+    "resolved_version",
+    "resolve_until_version_change",
+    "regressed_at_ms",
+];
 /// A decision taken again with another scope keeps where the group was before
 /// the first one. Its one parameter is the status being written.
 const PREVIOUS_STATUS: &str =
@@ -39,6 +53,32 @@ const PREVIOUS_STATUS: &str =
 #[async_trait::async_trait]
 pub trait TraceAvailability: Send + Sync {
     async fn trace_exists(&self, trace_id: &str) -> bool;
+}
+
+/// What a decision writes on a group's row, and the move it is.
+struct Decision {
+    from: GroupStatusV1,
+    to: GroupStatusV1,
+    reason: Option<GroupChangeReasonV1>,
+    /// The assignments of the UPDATE, without `updated_ms`.
+    set: String,
+    values: Vec<Value>,
+}
+
+fn moved_every_time() -> SentinelError {
+    SentinelError::dependency("the group changed under every attempt to apply the decision")
+}
+
+/// An address a reader can open: a scheme, a host, and nothing that could
+/// hide where it goes.
+fn is_web_address(url: &str) -> bool {
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default());
+    url.len() <= LINK_URL_BYTES
+        && !url.contains(|c: char| c.is_whitespace() || c.is_control())
+        && host.is_some_and(|host| !host.is_empty() && !host.contains('@'))
 }
 
 pub struct Service<D: Db> {
@@ -156,6 +196,7 @@ impl<D: Db> Service<D> {
         let ids: Vec<String> = rows.iter().filter_map(|row| text(row, "id")).collect();
         let sessions = self.sessions_by_group(&ids).await?;
         let sparklines = self.sparklines_by_group(&ids).await?;
+        let mut links = self.links(&ids).await?;
         let mut diagnoses = if request.with_diagnosis {
             self.diagnoses_in_short(&rows).await?
         } else {
@@ -167,6 +208,7 @@ impl<D: Db> Service<D> {
                 let id = text(row, "id").unwrap_or_default();
                 GroupSummaryV1 {
                     diagnosis: diagnoses.remove(&id),
+                    link: links.remove(&id),
                     ..summary(
                         row,
                         sessions.get(&id).copied().unwrap_or(0),
@@ -188,11 +230,17 @@ impl<D: Db> Service<D> {
         request: GroupGetRequestV1,
     ) -> Result<GroupGetResponseV1, SentinelError> {
         let row = self.group_row(&request.group_id).await?;
-        let group = summary(
-            &row,
-            self.sessions_affected(&request.group_id).await?,
-            self.sparkline(&request.group_id).await?,
-        );
+        let group = GroupSummaryV1 {
+            link: self
+                .links(std::slice::from_ref(&request.group_id))
+                .await?
+                .remove(&request.group_id),
+            ..summary(
+                &row,
+                self.sessions_affected(&request.group_id).await?,
+                self.sparkline(&request.group_id).await?,
+            )
+        };
         let latest = self.latest_occurrence(&request.group_id).await?;
         let trace_available = match latest.as_ref().and_then(|o| o.trace_id.as_deref()) {
             Some(trace_id) => self.traces.trace_exists(trace_id).await,
@@ -350,21 +398,20 @@ impl<D: Db> Service<D> {
     ) -> Result<GroupStateResponseV1, SentinelError> {
         let until = request.until_version_change;
         let decide = |state: &GroupState| lifecycle::resolve(state, until);
-        self.mutate(&request.group_id, decide, |row, transition| {
+        self.mutate(&request.group_id, decide, |row, transition, now| {
             let version = text(row, "last_version");
             (
                 format!(
                     "status = ?, {PREVIOUS_STATUS}, resolved_at_ms = ?, resolved_version = ?, \
                      resolve_until_version_change = ?, regressed_at_ms = NULL, \
-                     ignore_rule = NULL, ignore_baseline = NULL, updated_ms = ?"
+                     ignore_rule = NULL, ignore_baseline = NULL"
                 ),
                 vec![
                     json!(transition.status.as_str()),
                     json!(transition.status.as_str()),
-                    json!(ids::now_ms()),
+                    json!(now),
                     json!(version),
-                    json!(i64::from(request.until_version_change)),
-                    json!(ids::now_ms()),
+                    json!(i64::from(until)),
                 ],
             )
         })
@@ -376,7 +423,7 @@ impl<D: Db> Service<D> {
         request: IgnoreRequestV1,
     ) -> Result<GroupStateResponseV1, SentinelError> {
         let decide = |state: &GroupState| lifecycle::ignore(state, &request.rule);
-        self.mutate(&request.group_id, decide, |row, transition| {
+        self.mutate(&request.group_id, decide, |row, transition, _now| {
             // The baseline is captured now: "50 more occurrences" counts from
             // the moment somebody said it, not from the group's first one.
             let baseline = IgnoreBaselineV1 {
@@ -384,16 +431,12 @@ impl<D: Db> Service<D> {
                 worker_version: text(row, "last_version"),
             };
             (
-                format!(
-                    "status = ?, {PREVIOUS_STATUS}, ignore_rule = ?, ignore_baseline = ?, \
-                     updated_ms = ?"
-                ),
+                format!("status = ?, {PREVIOUS_STATUS}, ignore_rule = ?, ignore_baseline = ?"),
                 vec![
                     json!(transition.status.as_str()),
                     json!(transition.status.as_str()),
                     json!(serde_json::to_string(&request.rule).unwrap_or_default()),
                     json!(serde_json::to_string(&baseline).unwrap_or_default()),
-                    json!(ids::now_ms()),
                 ],
             )
         })
@@ -420,16 +463,89 @@ impl<D: Db> Service<D> {
         group_id: &str,
         decide: fn(&crate::GroupState) -> Result<Transition, SentinelError>,
     ) -> Result<GroupStateResponseV1, SentinelError> {
-        self.mutate(group_id, decide, |_row, transition| {
+        self.mutate(group_id, decide, |_row, transition, _now| {
             (
                 "status = ?, previous_status = status, ignore_rule = NULL, \
                  ignore_baseline = NULL, resolved_at_ms = NULL, resolved_version = NULL, \
-                 resolve_until_version_change = 0, regressed_at_ms = NULL, updated_ms = ?"
+                 resolve_until_version_change = 0, regressed_at_ms = NULL"
                     .to_string(),
-                vec![json!(transition.status.as_str()), json!(ids::now_ms())],
+                vec![json!(transition.status.as_str())],
             )
         })
         .await
+    }
+
+    /// Take the last decision back: every column it replaced returns to what
+    /// it was, so a group that had come back is one that came back again, and
+    /// not a new one. Refused once anything else moved the group or a new
+    /// diagnosis landed, since what is saved would no longer be its past.
+    pub async fn undo(
+        &self,
+        request: GroupActionRequestV1,
+    ) -> Result<GroupStateResponseV1, SentinelError> {
+        let group_id = request.group_id.as_str();
+        for _ in 0..DECISION_ATTEMPTS {
+            let row = self.group_row(group_id).await?;
+            let from = status_of(text(&row, "status").as_deref());
+            let Some(saved) = self.undoable(&row, group_id).await? else {
+                return Err(SentinelError::invalid(
+                    "nothing to undo: something else happened to this group since",
+                ));
+            };
+            let to = status_of(saved.get("status").and_then(Value::as_str));
+            let set = RESTORED.map(|column| format!("{column} = ?")).join(", ");
+            let values = RESTORED
+                .iter()
+                .map(|column| saved.get(*column).cloned().unwrap_or(Value::Null))
+                .collect();
+            let write = Decision {
+                from,
+                to,
+                reason: Some(GroupChangeReasonV1::Undone),
+                set,
+                values,
+            };
+            if self.write_decision(&row, group_id, write).await? {
+                return Ok(GroupStateResponseV1 {
+                    group_id: group_id.to_string(),
+                    status: to,
+                    reason: Some(GroupChangeReasonV1::Undone),
+                });
+            }
+        }
+        Err(moved_every_time())
+    }
+
+    /// The columns the last decision replaced, while it is still the last
+    /// thing that happened to the group.
+    async fn undoable(
+        &self,
+        group: &NamedRow,
+        group_id: &str,
+    ) -> Result<Option<serde_json::Map<String, Value>>, SentinelError> {
+        let rows = self
+            .store
+            .db()
+            .query(
+                // Ids are in the order they were written; `at_ms` is not: an
+                // occurrence moves the group at the time it happened.
+                "SELECT u.transition_id, u.diagnosis_id, u.restores, \
+                 (SELECT t.id FROM sentinel_transitions t WHERE t.group_id = u.group_id \
+                  ORDER BY t.id DESC LIMIT 1) AS newest \
+                 FROM sentinel_undo u WHERE u.group_id = ?",
+                vec![json!(group_id)],
+            )
+            .await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let untouched = text(row, "transition_id") == text(row, "newest")
+            && text(row, "diagnosis_id") == text(group, "diagnosis_id")
+            && !flag(group, "archived");
+        if !untouched {
+            return Ok(None);
+        }
+        Ok(text(row, "restores").and_then(|json| serde_json::from_str(&json).ok()))
     }
 
     /// Read, decide, write under compare-and-set, retrying when the row moved.
@@ -441,15 +557,18 @@ impl<D: Db> Service<D> {
     ) -> Result<GroupStateResponseV1, SentinelError>
     where
         F: Fn(&crate::GroupState) -> Result<Transition, SentinelError>,
-        S: Fn(&NamedRow, &Transition) -> (String, Vec<Value>),
+        S: Fn(&NamedRow, &Transition, i64) -> (String, Vec<Value>),
     {
-        for _ in 0..5 {
+        for _ in 0..DECISION_ATTEMPTS {
             let row = self.group_row(group_id).await?;
             let current = self
                 .store
                 .group_by_id(group_id)
                 .await?
                 .ok_or_else(|| SentinelError::NotFound(format!("group {group_id}")))?;
+            if number(&row, "updated_ms") != Some(current.updated_ms) {
+                continue;
+            }
             let transition = decide(&current.state)?;
             if transition.reason.is_none() && transition.status == current.state.status {
                 // Nothing to do: the decision was already taken.
@@ -459,34 +578,15 @@ impl<D: Db> Service<D> {
                     reason: None,
                 });
             }
-            let (set_sql, mut params) = statement(&row, &transition);
-            params.push(json!(group_id));
-            params.push(json!(current.updated_ms));
-            let results = self
-                .store
-                .db()
-                .transaction(&[
-                    Statement::new(
-                        format!(
-                            "UPDATE sentinel_groups SET {set_sql} WHERE id = ? AND \
-                             updated_ms = ? RETURNING id"
-                        ),
-                        params,
-                    ),
-                    crate::store::transition_statement(
-                        group_id,
-                        Some(current.state.status),
-                        transition.status,
-                        transition.reason,
-                        crate::store::Actor::Console,
-                        ids::now_ms(),
-                    ),
-                ])
-                .await?;
-            let applied = results
-                .first()
-                .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty());
-            if applied {
+            let (set, values) = statement(&row, &transition, ids::now_ms());
+            let write = Decision {
+                from: current.state.status,
+                to: transition.status,
+                reason: transition.reason,
+                set,
+                values,
+            };
+            if self.write_decision(&row, group_id, write).await? {
                 return Ok(GroupStateResponseV1 {
                     group_id: group_id.to_string(),
                     status: transition.status,
@@ -494,9 +594,187 @@ impl<D: Db> Service<D> {
                 });
             }
         }
-        Err(SentinelError::dependency(
-            "the group changed under every attempt to apply the decision",
-        ))
+        Err(moved_every_time())
+    }
+
+    /// One decision, whole or not at all: the group's columns while it is
+    /// still as `row` read it, the move in its history, and what an undo
+    /// needs. False when the group had moved, and then nothing is written.
+    async fn write_decision(
+        &self,
+        row: &NamedRow,
+        group_id: &str,
+        decision: Decision,
+    ) -> Result<bool, SentinelError> {
+        let seen = number(row, "updated_ms").unwrap_or_default();
+        let now = ids::now_ms();
+        // Later than what it replaces, so the two statements below can tell
+        // this write from the one that got there first.
+        let updated_ms = now.max(seen + 1);
+        let transition_id = ids::transition_id();
+        const APPLIED: &str =
+            "WHERE EXISTS (SELECT 1 FROM sentinel_groups WHERE id = ? AND updated_ms = ?)";
+
+        let mut group = decision.values;
+        group.extend([json!(updated_ms), json!(group_id), json!(seen)]);
+        let restores: serde_json::Map<String, Value> = RESTORED
+            .iter()
+            .map(|column| {
+                // A Postgres BIGINT reads as a decimal string, and a version
+                // may look like a number: the column says which one it is.
+                let value = match *column {
+                    "resolved_at_ms" | "resolve_until_version_change" | "regressed_at_ms" => {
+                        json!(number(row, column))
+                    }
+                    _ => row.get(*column).cloned().unwrap_or(Value::Null),
+                };
+                (column.to_string(), value)
+            })
+            .collect();
+        // An undo leaves nothing to undo: asking twice, as a retry does, must
+        // not bring the decision back.
+        let remember = if decision.reason == Some(GroupChangeReasonV1::Undone) {
+            Statement::new(
+                format!("DELETE FROM sentinel_undo {APPLIED} AND group_id = ?"),
+                vec![json!(group_id), json!(updated_ms), json!(group_id)],
+            )
+        } else {
+            Statement::new(
+                format!(
+                    "INSERT INTO sentinel_undo (group_id, transition_id, diagnosis_id, restores) \
+                     SELECT ?, ?, ?, ? {APPLIED} ON CONFLICT (group_id) DO UPDATE SET \
+                     transition_id = excluded.transition_id, \
+                     diagnosis_id = excluded.diagnosis_id, restores = excluded.restores"
+                ),
+                vec![
+                    json!(group_id),
+                    json!(transition_id),
+                    json!(text(row, "diagnosis_id")),
+                    json!(serde_json::to_string(&restores).unwrap_or_default()),
+                    json!(group_id),
+                    json!(updated_ms),
+                ],
+            )
+        };
+        let results = self
+            .store
+            .db()
+            .transaction(&[
+                Statement::new(
+                    format!(
+                        "UPDATE sentinel_groups SET {}, updated_ms = ? WHERE id = ? AND \
+                         updated_ms = ? RETURNING id",
+                        decision.set
+                    ),
+                    group,
+                ),
+                Statement::new(
+                    format!(
+                        "INSERT INTO sentinel_transitions \
+                         (id, group_id, from_status, to_status, reason, actor, at_ms) \
+                         SELECT ?, ?, ?, ?, ?, ?, ? {APPLIED}"
+                    ),
+                    vec![
+                        json!(transition_id),
+                        json!(group_id),
+                        json!(decision.from.as_str()),
+                        json!(decision.to.as_str()),
+                        json!(decision.reason),
+                        json!(crate::store::Actor::Console.as_str()),
+                        json!(now),
+                        json!(group_id),
+                        json!(updated_ms),
+                    ],
+                ),
+                remember,
+            ])
+            .await?;
+        Ok(results
+            .first()
+            .is_some_and(|step| step.affected_rows > 0 || !step.rows.is_empty()))
+    }
+
+    /// Put a link to its fix on a group, or take it off.
+    pub async fn link(
+        &self,
+        request: GroupLinkRequestV1,
+    ) -> Result<GroupLinkResponseV1, SentinelError> {
+        self.group_row(&request.group_id).await?;
+        let Some(url) = request.url.as_deref().map(str::trim) else {
+            self.store
+                .db()
+                .execute(
+                    "DELETE FROM sentinel_links WHERE group_id = ?",
+                    vec![json!(request.group_id)],
+                )
+                .await?;
+            return Ok(GroupLinkResponseV1 {
+                group_id: request.group_id,
+                link: None,
+            });
+        };
+        if !is_web_address(url) {
+            return Err(SentinelError::invalid(
+                "url must be an http or https address of at most 2000 bytes",
+            ));
+        }
+        let title = request
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(url);
+        let link = GroupLinkV1 {
+            url: url.to_string(),
+            title: cut(title, LINK_TITLE_CHARS),
+            at_ms: ids::now_ms(),
+        };
+        self.store
+            .db()
+            .execute(
+                "INSERT INTO sentinel_links (group_id, url, title, created_ms) \
+                 VALUES (?, ?, ?, ?) ON CONFLICT (group_id) DO UPDATE SET \
+                 url = excluded.url, title = excluded.title, created_ms = excluded.created_ms",
+                vec![
+                    json!(request.group_id),
+                    json!(link.url),
+                    json!(link.title),
+                    json!(link.at_ms),
+                ],
+            )
+            .await?;
+        Ok(GroupLinkResponseV1 {
+            group_id: request.group_id,
+            link: Some(link),
+        })
+    }
+
+    /// The links of a page of groups, in one query.
+    async fn links(&self, ids: &[String]) -> Result<HashMap<String, GroupLinkV1>, SentinelError> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let slots = vec!["?"; ids.len()].join(", ");
+        Ok(self
+            .store
+            .db()
+            .query(
+                &format!("SELECT * FROM sentinel_links WHERE group_id IN ({slots})"),
+                ids.iter().map(|id| json!(id)).collect(),
+            )
+            .await?
+            .iter()
+            .filter_map(|row| {
+                Some((
+                    text(row, "group_id")?,
+                    GroupLinkV1 {
+                        url: text(row, "url")?,
+                        title: text(row, "title")?,
+                        at_ms: number(row, "created_ms").unwrap_or_default(),
+                    },
+                ))
+            })
+            .collect())
     }
 
     async fn group_row(&self, group_id: &str) -> Result<NamedRow, SentinelError> {
@@ -781,6 +1059,7 @@ fn summary(row: &NamedRow, sessions_affected: u64, sparkline: Vec<u64>) -> Group
             first_seen_ms,
             last_seen_ms,
         ),
+        link: None,
         diagnosis: None,
     }
 }

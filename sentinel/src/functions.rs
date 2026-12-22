@@ -25,10 +25,11 @@ use crate::service::Service;
 use crate::store::Store;
 use crate::{
     ActivityRequestV1, ActivityResponseV1, Counters, DiagnosesListRequestV1,
-    DiagnosesListResponseV1, DiagnosisRecordRequestV1, DiagnosisRecordResponseV1,
-    DoorbellResponseV1, EvidenceGetRequestV1, EvidenceGetResponseV1, GroupActionRequestV1,
-    GroupChangedEventV1, GroupChangedOpV1, GroupGetRequestV1, GroupGetResponseV1,
-    GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1, GroupsListRequestV1,
+    DiagnosesListResponseV1, DiagnosisNoteRequestV1, DiagnosisNoteResponseV1,
+    DiagnosisRecordRequestV1, DiagnosisRecordResponseV1, DoorbellResponseV1, EvidenceGetRequestV1,
+    EvidenceGetResponseV1, GroupActionRequestV1, GroupChangedEventV1, GroupChangedOpV1,
+    GroupGetRequestV1, GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1,
+    GroupLinkRequestV1, GroupLinkResponseV1, GroupStateResponseV1, GroupsListRequestV1,
     GroupsListResponseV1, IgnoreRequestV1, InvestigateRequestV1, InvestigateResponseV1,
     InvestigationCancelRequestV1, InvestigationChangedEventV1, InvestigationGetRequestV1,
     InvestigationGetResponseV1, InvestigationSummaryV1, InvestigationsListRequestV1,
@@ -108,6 +109,13 @@ pub use crate::configuration::{CONFIG_CHANGE_DESC, CONFIG_CHANGE_ID};
 
 pub const GROUPS_ACTIVITY_ID: &str = "sentinel::groups::activity";
 pub const GROUPS_ACTIVITY_DESC: &str = "When the errors came: the count of every hour that had any, per group, for up to the 30 days the counts are kept, and with `times` the moment of each error still on record. Says where the range begins when it had to be cut, and carries the clock of `viewer_timezone` so the reader can write local times. Reads only.";
+
+pub const GROUPS_UNDO_ID: &str = "sentinel::groups::undo";
+pub const GROUPS_UNDO_DESC: &str = "Take back the last decision a person made on a group (resolve, ignore, unignore, reopen): everything it changed returns to what it was. Refused once anything else moved the group since.";
+pub const GROUPS_LINK_ID: &str = "sentinel::groups::link";
+pub const GROUPS_LINK_DESC: &str = "Write on a group where its fix is: the http or https address of a pull request, an issue or a page, and what to call it. It replaces the link the group had; without `url` it takes it off. It resolves nothing.";
+pub const DIAGNOSIS_NOTE_ID: &str = "sentinel::diagnosis::note";
+pub const DIAGNOSIS_NOTE_DESC: &str = "Leave one short sentence for the person waiting on an investigation: what was just ruled out, or found. Called by the agent from inside its own investigation while its first pass runs; the session's identity comes from the invocation, never from the payload. At most 20 per investigation.";
 
 /// The `observability::on-span` event, delivered as output: trace ids only,
 /// coalesced.
@@ -306,6 +314,34 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
 
     let current = deps.clone();
     iii.register_function(
+        GROUPS_UNDO_ID,
+        RegisterFunction::new_async(move |request: GroupActionRequestV1| {
+            let deps = current.clone();
+            async move {
+                let response = deps.service.undo(request).await?;
+                announce(&deps, &response).await;
+                Ok::<_, iii_sdk::errors::Error>(response)
+            }
+        })
+        .description(GROUPS_UNDO_DESC),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        GROUPS_LINK_ID,
+        RegisterFunction::new_async(move |request: GroupLinkRequestV1| {
+            let deps = current.clone();
+            async move {
+                let response = deps.service.link(request).await?;
+                announce_link(&deps, &response.group_id).await;
+                Ok::<_, iii_sdk::errors::Error>(response)
+            }
+        })
+        .description(GROUPS_LINK_DESC),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
         OCCURRENCES_LIST_ID,
         RegisterFunction::new_async(move |request: OccurrencesListRequestV1| {
             let deps = current.clone();
@@ -437,7 +473,7 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
         .description(INVESTIGATIONS_CANCEL_DESC),
     );
 
-    // The agent's one write. Its identity comes from the invocation's
+    // The agent's record. Its identity comes from the invocation's
     // baggage — and *where* that is read is load-bearing. The SDK evaluates
     // `handler(request)` and only then wraps the future it returned with the
     // invocation's OTel context (`iii-sdk-0.23.0/src/iii.rs:2327`), so the
@@ -460,6 +496,25 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             }
         })
         .description(DIAGNOSIS_RECORD_DESC),
+    );
+
+    // The baggage is read inside the async block, for the reason above.
+    let current = deps.clone();
+    iii.register_function(
+        DIAGNOSIS_NOTE_ID,
+        RegisterFunction::new_async(move |request: DiagnosisNoteRequestV1| {
+            let deps = current.clone();
+            async move {
+                let caller = Caller {
+                    session_id: iii_helpers::observability::get_baggage_entry("iii.session.id"),
+                    turn_id: iii_helpers::observability::get_baggage_entry("iii.message.id"),
+                };
+                let outcome = deps.investigations.note(caller, request).await?;
+                broadcast(&deps, outcome.events).await;
+                Ok::<DiagnosisNoteResponseV1, iii_sdk::errors::Error>(outcome.value)
+            }
+        })
+        .description(DIAGNOSIS_NOTE_DESC),
     );
 
     let current = deps.clone();
@@ -753,6 +808,22 @@ async fn announce<E: EngineRegistry>(deps: &Arc<Deps<E>>, response: &GroupStateR
         .await;
 }
 
+/// A link changes what a group shows and not where it is: the event says the
+/// status it has, without a reason.
+async fn announce_link<E: EngineRegistry>(deps: &Arc<Deps<E>>, group_id: &str) {
+    if let Ok(Some(group)) = deps.store.group_by_id(group_id).await {
+        deps.emitter
+            .group_changed(crate::events::group_event(
+                GroupChangedOpV1::Status,
+                group_id,
+                group.state.status,
+                group.state.occurrence_count,
+                None,
+            ))
+            .await;
+    }
+}
+
 async fn occurrence_count<E: EngineRegistry>(deps: &Deps<E>, group_id: &str) -> u64 {
     deps.store
         .group_by_id(group_id)
@@ -803,6 +874,8 @@ pub fn catalog() -> Vec<FunctionSpec> {
             GROUPS_UNIGNORE_DESC,
         ),
         spec::<GroupActionRequestV1, GroupStateResponseV1>(GROUPS_REOPEN_ID, GROUPS_REOPEN_DESC),
+        spec::<GroupActionRequestV1, GroupStateResponseV1>(GROUPS_UNDO_ID, GROUPS_UNDO_DESC),
+        spec::<GroupLinkRequestV1, GroupLinkResponseV1>(GROUPS_LINK_ID, GROUPS_LINK_DESC),
         spec::<OccurrencesListRequestV1, OccurrencesListResponseV1>(
             OCCURRENCES_LIST_ID,
             OCCURRENCES_LIST_DESC,
@@ -841,6 +914,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             DIAGNOSIS_RECORD_ID,
             DIAGNOSIS_RECORD_DESC,
         ),
+        spec::<DiagnosisNoteRequestV1, DiagnosisNoteResponseV1>(
+            DIAGNOSIS_NOTE_ID,
+            DIAGNOSIS_NOTE_DESC,
+        ),
         spec::<TraceGetRequestV1, TraceGetResponseV1>(TRACE_GET_ID, TRACE_GET_DESC),
         spec::<LogsListRequestV1, LogsListResponseV1>(LOGS_LIST_ID, LOGS_LIST_DESC),
         spec::<ObservedEventV1<TraceActivityEventV1>, QueuedResponseV1>(
@@ -871,14 +948,14 @@ pub fn catalog() -> Vec<FunctionSpec> {
 
 /// Function ids an investigation session may call. There is no approval gate
 /// in this design, so this list is the whole permission model: it holds the
-/// reads an investigation needs, this worker's own record of the diagnosis,
-/// and GitHub and the web. Those two are reached on purpose — an issue, a PR
+/// reads an investigation needs, this worker's own record of the diagnosis
+/// and of the notes on the way to it, and GitHub and the web. Those two are reached on purpose — an issue, a PR
 /// or a page can explain a failure — and they are the one place the
 /// read-only rule does not hold: `github::*` can merge and create, and
 /// `web::fetch` can POST.
 pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 
-pub const INVESTIGATION_ALLOW: [&str; 13] = [
+pub const INVESTIGATION_ALLOW: [&str; 14] = [
     "coder::info",
     "coder::read-file",
     "coder::search",
@@ -890,6 +967,7 @@ pub const INVESTIGATION_ALLOW: [&str; 13] = [
     TRACE_GET_ID,
     LOGS_LIST_ID,
     DIAGNOSIS_RECORD_ID,
+    DIAGNOSIS_NOTE_ID,
     "github::*",
     "web::*",
 ];
@@ -992,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn the_only_write_an_investigation_can_make_is_its_own_diagnosis() {
+    fn the_only_writes_an_investigation_can_make_are_its_diagnosis_and_its_notes() {
         let own: Vec<&str> = INVESTIGATION_ALLOW
             .iter()
             .copied()
@@ -1004,9 +1082,11 @@ mod tests {
                 EVIDENCE_GET_ID,
                 TRACE_GET_ID,
                 LOGS_LIST_ID,
-                DIAGNOSIS_RECORD_ID
+                DIAGNOSIS_RECORD_ID,
+                DIAGNOSIS_NOTE_ID
             ],
-            "three reads and one write — nothing else of this worker's surface"
+            "three reads and what it writes about its own work, nothing else of this worker's \
+             surface"
         );
         assert!(
             !INVESTIGATION_ALLOW

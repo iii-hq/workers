@@ -289,6 +289,13 @@
       "groups": {
         "$ref": "#/definitions/GroupCountsV1"
       },
+      "ignore_services": {
+        "description": "Workers whose failures are never read, as configured.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "ingest": {
         "$ref": "#/definitions/IngestStatusV1"
       },
@@ -309,6 +316,7 @@
       "enabled",
       "engine",
       "groups",
+      "ignore_services",
       "ingest",
       "investigations",
       "repositories",

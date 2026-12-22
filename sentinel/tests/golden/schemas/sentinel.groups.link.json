@@ -1,0 +1,87 @@
+{
+  "description": "Write on a group where its fix is: the http or https address of a pull request, an issue or a page, and what to call it. It replaces the link the group had; without `url` it takes it off. It resolves nothing.",
+  "function_id": "sentinel::groups::link",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "Puts a link to its fix on a group, in place of the one it had. Without `url` it takes the link off.",
+    "properties": {
+      "group_id": {
+        "type": "string"
+      },
+      "title": {
+        "default": null,
+        "description": "What to call it, at most 200 characters. The address when absent.",
+        "maxLength": 200,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "url": {
+        "default": null,
+        "description": "An http or https address, at most 2000 bytes.",
+        "maxLength": 2000,
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "group_id"
+    ],
+    "title": "GroupLinkRequestV1",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "GroupLinkV1": {
+        "additionalProperties": false,
+        "description": "The fix of a group: a pull request, an issue, a page.",
+        "properties": {
+          "at_ms": {
+            "description": "When it was linked.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at_ms",
+          "title",
+          "url"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "group_id": {
+        "type": "string"
+      },
+      "link": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/GroupLinkV1"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The link the group has now."
+      }
+    },
+    "required": [
+      "group_id"
+    ],
+    "title": "GroupLinkResponseV1",
+    "type": "object"
+  }
+}

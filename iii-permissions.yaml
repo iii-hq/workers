@@ -388,7 +388,7 @@ rules:
   - '!security-scan::on-turn-completed'
   - '!security-scan::on-schedule'
   # sentinel: observer and queue targets only. The console drives grouping
-  # through the read surface; the investigation session gets the four
+  # through the read surface; the investigation session gets the five
   # functions below and nothing else.
   - '!sentinel::ingest'
   - '!sentinel::on-trace-activity'
@@ -397,10 +397,12 @@ rules:
   - '!sentinel::on-schedule'
   - '!sentinel::on-config-change'
   - '!sentinel::ui-content'
+  - '!sentinel::native-ui'
   - 'sentinel::evidence::get'
   - 'sentinel::trace::get'
   - 'sentinel::logs::list'
   - 'sentinel::diagnosis::record'
+  - 'sentinel::diagnosis::note'
   - '!context::on-config-change'
   - '!approval::on-config-change'
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are

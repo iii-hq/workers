@@ -47,9 +47,9 @@ fn deny_wins_over_allow_so_nothing_allowed_may_also_be_denied() {
 }
 
 #[test]
-fn the_allow_list_is_reads_the_diagnosis_and_the_deliberate_external_reach() {
+fn the_allow_list_is_reads_its_own_record_and_the_deliberate_external_reach() {
     // Everything an investigation may call is a read, this worker's own
-    // record of the diagnosis, or GitHub and the web — allowed on purpose,
+    // record of the diagnosis and of the notes on the way, or GitHub and the web — allowed on purpose,
     // writes included, so a new entry has to be one of these on purpose too.
     for id in INVESTIGATION_ALLOW {
         let is_read = id.starts_with("coder::")
@@ -59,8 +59,11 @@ fn the_allow_list_is_reads_the_diagnosis_and_the_deliberate_external_reach() {
             || id == "sentinel::logs::list";
         let external = id == "github::*" || id == "web::*";
         assert!(
-            is_read || external || id == "sentinel::diagnosis::record",
-            "{id} is neither a read, the diagnosis, nor the external reach"
+            is_read
+                || external
+                || id == "sentinel::diagnosis::record"
+                || id == "sentinel::diagnosis::note",
+            "{id} is neither a read, its own record, nor the external reach"
         );
     }
 }

@@ -432,9 +432,11 @@ impl<D: Db> Investigations<D> {
             .store
             .diagnoses_for_investigation(&request.investigation_id)
             .await?;
+        let notes = self.store.notes(&request.investigation_id).await?;
         Ok(InvestigationGetResponseV1 {
             investigation,
             diagnoses,
+            notes,
         })
     }
 
