@@ -111,6 +111,8 @@ cloud:
 
 Native keys and both transports' archives persist through the database worker. Give each WhatsApp process a distinct `data_dir` and configuration identity; keep that identity and its namespace stable across upgrades. Limits and timeouts apply live; `database`, `data_dir`, `device_name`, `device_platform`, and `max_events` require a restart. `device_name` and `device_platform` reach WhatsApp only when a device pairs: an already linked device keeps its name and icon until it is unlinked and its QR code is scanned again. Before downgrading to a version without these keys, remove them from the configuration entry, since older versions reject unknown keys. Invalid reloads keep the last valid settings; `whatsapp::config-status` reports the outcome and pending restart fields. Changing the database target does not migrate existing data.
 
+At startup the worker waits up to 10 minutes for a process that still holds the `data_dir`, such as the previous version during a rolling deploy, before failing with `data_dir is already in use by another WhatsApp Go worker`. It stays connected to the engine while it waits, and its functions register only once it holds the `data_dir`. The startup database check is retried for up to a minute while the database worker is unavailable.
+
 Other fields and defaults are documented in the [configuration schema](https://github.com/iii-hq/workers/blob/main/whatsapp/config.schema.json).
 
 ### Configure Meta credentials
