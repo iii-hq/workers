@@ -1,0 +1,137 @@
+/*
+ * The text roles and the few utility classes. styles.css and the plain parts' parts.css both import this file, so
+ * a part has its type without tokens.css or base.css.
+ */
+
+/* ── Text roles (TextStyles: Body, BodyMedium, BodyLarge, Small, SmallMedium, Micro, Heading, Title, Display,
+   Code, CodeSmall, Id, IdSmall) ─────────────────────────────────────────────────────────────────────────── */
+
+.nui-root .nui-t-body,
+.nui-root .nui-t-strong,
+.nui-root .nui-t-large,
+.nui-root .nui-t-small,
+.nui-root .nui-t-smallStrong,
+.nui-root .nui-t-heading,
+.nui-root .nui-t-title,
+.nui-root .nui-t-display {
+  font-family: var(--nui-font-sans);
+  font-feature-settings: "cv11", "ss01";
+}
+.nui-root .nui-t-body {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--font-weight-normal);
+}
+.nui-root .nui-t-strong {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--font-weight-medium);
+}
+.nui-root .nui-t-large {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: var(--font-weight-normal);
+}
+.nui-root .nui-t-small {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: var(--font-weight-normal);
+}
+.nui-root .nui-t-smallStrong {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: var(--font-weight-medium);
+}
+.nui-root .nui-t-micro {
+  font-family: var(--nui-font-ui-mono);
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+.nui-root .nui-t-heading {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+}
+.nui-root .nui-t-title {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+}
+.nui-root .nui-t-display {
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.02em;
+}
+.nui-root .nui-t-code,
+.nui-root .nui-t-codeSmall {
+  font-family: var(--nui-font-mono);
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+.nui-root .nui-t-code {
+  font-size: 12px;
+  line-height: 18px;
+}
+.nui-root .nui-t-codeSmall {
+  font-size: 11px;
+  line-height: 16px;
+}
+.nui-root .nui-t-id,
+.nui-root .nui-t-idSmall {
+  font-family: var(--nui-font-ui-mono);
+  font-feature-settings:
+    "liga" 0,
+    "calt" 0;
+}
+.nui-root .nui-t-id {
+  font-size: 12px;
+  line-height: 18px;
+}
+.nui-root .nui-t-idSmall {
+  font-size: 11px;
+  line-height: 16px;
+}
+.nui-root .nui-tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Micro's metrics without the uppercase (the app's Micro keeps the script's case). */
+.nui-root .nui-t-micro.nui-keepcase {
+  text-transform: none;
+}
+
+.nui-root .nui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.nui-root .nui-dot8,
+.nui-root .nui-dot6 {
+  flex: none;
+  border-radius: 50%;
+}
+.nui-root .nui-dot8 {
+  width: 8px;
+  height: 8px;
+}
+.nui-root .nui-dot6 {
+  width: 6px;
+  height: 6px;
+}

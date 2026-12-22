@@ -1,0 +1,6 @@
+/*
+ * @iii-dev/native-ui-web/parts.css: the styles of the plain components of `./parts`, without the host's tokens and
+ * base rules. Everything is scoped under .nui-root and reads --nui-* variables the surface sets.
+ */
+@import "./render/type.css";
+@import "./render/parts.css";
