@@ -5176,8 +5176,13 @@ mod after_a_stop {
                 let mut record = turn(&stack).await;
                 record.status = TurnStatus::Completed;
                 record.compaction_stopped = compaction_stopped;
-                // As the end of the compaction left it.
-                let answered = if compaction_stopped { asked_at } else { at };
+                let answered = match (compaction_stopped, waits) {
+                    // As the end of the compaction left it.
+                    (true, _) => asked_at,
+                    (false, true) => at,
+                    // What it answered was written after that stop.
+                    (false, false) => cancels.tick(None),
+                };
                 record.written_at = Some(answered);
                 record.continues = waits;
                 crate::state::put_turn(&stack.deps.iii, &record, 1000)
@@ -5200,6 +5205,28 @@ mod after_a_stop {
                 }
             }
         }
+    }
+
+    /// A message written after a second stop of the compaction is not about it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_after_the_stops_of_the_compaction_gets_its_turn() {
+        let stack = running().await;
+        let cancels = &stack.deps.cancels;
+        let mut record = turn(&stack).await;
+        record.status = TurnStatus::Completed;
+        record.compaction_stopped = true;
+        record.written_at = Some(cancels.tick(None));
+        crate::state::put_turn(&stack.deps.iii, &record, 1000)
+            .await
+            .unwrap();
+        cancels.note_stop("s", record.written_at.unwrap());
+        cancels.note_stop("s", cancels.tick(None));
+        let at = cancels.tick(None);
+        arrives_late(&stack, "What is left?", at).await;
+        let next = turn(&stack).await;
+        assert_eq!(started(&stack), [next.turn_id.as_str()]);
+        assert!(!next.abort);
+        assert_eq!(next.written_at, Some(at));
     }
 
     /// A stop that was refused stopped nothing: the turn goes on, and so does
