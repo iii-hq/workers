@@ -47,7 +47,17 @@ import {
   silence as silenceOf,
 } from './model/problems'
 import { count, grouped } from './model/time'
-import { errorsText, firstSentence, heroOf, labelOf, problemHero, SURE, sinceText, upper } from './model/words'
+import {
+  errorsText,
+  firstSentence,
+  heroOf,
+  labelOf,
+  lookedText,
+  problemHero,
+  SURE,
+  sinceText,
+  upper,
+} from './model/words'
 import { sinceBars } from './pages/look'
 import { useLastDay } from './pages/today'
 import {
@@ -59,6 +69,7 @@ import {
   done,
   FN,
   health,
+  hoursError,
   hueOf,
   loadError,
   month,
@@ -101,6 +112,9 @@ const Nothing = (props: { text: string }) => (
     </Text>
   </Column>
 )
+
+/** The hours could not be read: that is not the same as none. */
+const NoHours = () => <Nothing text={`The hours are missing: ${hoursError()}`} />
 
 /** `still going`, `came back`: where one stands, in the badge's few words. */
 const standing = (c: Card): string => labelOf(c, clock(), now()).word.toLowerCase()
@@ -504,7 +518,7 @@ function StepView() {
     const files = c.problem.brief
     if (isLooking(c)) return 'An agent is reading the code and the last error.'
     if (c.found) return files?.hasFix ? 'The cause is found, with a fix.' : 'The cause is found.'
-    return `${problemHero(c, clock(), now()).title}. Nobody looked yet.`
+    return `${problemHero(c, clock(), now()).title}. ${lookedText(c)}.`
   }
   const act = async (c: Card) => {
     if (busy()) return
@@ -594,27 +608,33 @@ function HoursView() {
     return `${first.c.problem.title} ${first.n}${more ? `, ${more} more` : ''}`
   }
   return (
-    <Widget testTag="hours" badge={reading() ? (total() ? count(total(), 'error') : 'No errors') : null} open="today">
+    <Widget
+      testTag="hours"
+      badge={reading() && !hoursError() ? (total() ? count(total(), 'error') : 'No errors') : null}
+      open="today"
+    >
       <Ready>
-        <Column weight={1} gap={8}>
-          <Chart
-            testTag="hours-bars"
-            weight={1}
-            kind="bar"
-            min={0}
-            series={bars().map((b) => b.n)}
-            tones={bars().map((b) => b.tone)}
-            labels={bars().map((b) => b.slot.label)}
-            selected={total() ? selected() : undefined}
-            onSelect={(i: number) => pick(i)}
-          />
-          <Row gap={8} testTag="hours-says">
-            <Text role="codeSmall">{total() ? (it()?.slot.label ?? '') : ''}</Text>
-            <Text role="small" tone="secondary" maxLines={1} weight={1}>
-              {total() ? said() : 'A bar for each hour with errors'}
-            </Text>
-          </Row>
-        </Column>
+        <Show when={!hoursError()} fallback={<NoHours />}>
+          <Column weight={1} gap={8}>
+            <Chart
+              testTag="hours-bars"
+              weight={1}
+              kind="bar"
+              min={0}
+              series={bars().map((b) => b.n)}
+              tones={bars().map((b) => b.tone)}
+              labels={bars().map((b) => b.slot.label)}
+              selected={total() ? selected() : undefined}
+              onSelect={(i: number) => pick(i)}
+            />
+            <Row gap={8} testTag="hours-says">
+              <Text role="codeSmall">{total() ? (it()?.slot.label ?? '') : ''}</Text>
+              <Text role="small" tone="secondary" maxLines={1} weight={1}>
+                {total() ? said() : 'A bar for each hour with errors'}
+              </Text>
+            </Row>
+          </Column>
+        </Show>
       </Ready>
     </Widget>
   )
@@ -793,7 +813,7 @@ function TodayView() {
   return (
     <Widget testTag="today" open="day">
       <Ready>
-        <Show when={tracks().length} fallback={<Nothing text="No errors today" />}>
+        <Show when={tracks().length} fallback={hoursError() ? <NoHours /> : <Nothing text="No errors today" />}>
           <Column weight={1} gap={8}>
             <Timeline
               testTag="today-lanes"

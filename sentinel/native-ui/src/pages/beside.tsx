@@ -26,7 +26,7 @@ import type { Occurrence } from '../model/api'
 import { apart, isSame, shapeOf } from '../model/error'
 import type { Card as ProblemCard } from '../model/problems'
 import { daysAway } from '../model/time'
-import { dayName } from '../model/words'
+import { dayName, lookedText } from '../model/words'
 import { clock, now } from '../store'
 import { useErrors, useKept } from './error'
 import { PieceCard, piecesOf, type Subject, usePast } from './problem'
@@ -64,7 +64,7 @@ export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) 
                   <EmptyState
                     testTag="no-evidence"
                     icon="search"
-                    title="Nobody looked yet"
+                    title={lookedText(c())}
                     description="An agent reads the last error and the code, and writes down the cause with what proves it."
                   />
                 }

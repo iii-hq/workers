@@ -252,6 +252,14 @@ export function problemHero(c: Card, clock: Clock, now: number): { title: string
   return { title: count(p.count, 'error'), line: `Since ${dayName(clock, p.first, now)}. ${quiet}` }
 }
 
+/** Whether an agent looked, for one that has no answer to show. */
+export function lookedText(c: Card): string {
+  if (isLooking(c)) return 'An agent is reading it now'
+  if (c.look?.status === 'failed') return 'An agent began to look, and broke off'
+  if (c.look?.status === 'cancelled') return 'The agent that looked was stopped'
+  return c.look || c.problem.brief ? 'An agent looked, and found no cause' : 'Nobody looked yet'
+}
+
 export const SURE = { high: 'sure', medium: 'fairly sure', low: 'not sure' } as const
 
 /** What a problem's history says happened. */

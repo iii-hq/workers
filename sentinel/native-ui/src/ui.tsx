@@ -131,7 +131,10 @@ export function Notice() {
     const h = health()
     if (h?.problem) return { headline: 'Its configuration was refused', detail: h.problem }
     if (h && !h.on) {
-      return { headline: 'It is not watching', detail: 'New errors are not read until it is turned on, or ready.' }
+      return {
+        headline: 'It is not watching',
+        detail: 'New errors are not read until it is on and has traces or logs to read.',
+      }
     }
     if (h?.pausedUntil && h.pausedUntil > now()) {
       return {
