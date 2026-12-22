@@ -238,6 +238,26 @@ test('an embed loads from the host it names', async () => {
   assert.equal(new URL(loaded).host, named)
 })
 
+test("an element's link opens in a tab, and the page stays", async () => {
+  const { page, asked } = await openBoard('')
+  const here = page.url()
+  const link = `${STRANGER}/?${here}`
+  await page.evaluate(
+    (s) => window.updateCanvas(s),
+    scene([place('shape', 300, { type: 'rectangle', y: 200, link })]),
+  )
+  await settle(page)
+  const board = await page.locator('canvas.interactive').boundingBox()
+  const tab = page.context().waitForEvent('page')
+  // The mark is above the element's right corner.
+  await page.mouse.move(board.x + 568, board.y + 192)
+  await page.mouse.down()
+  await page.mouse.up()
+  assert.equal(await (await tab).evaluate(() => window.opener), null)
+  assert.deepEqual(asked, [link])
+  assert.equal(page.url(), here)
+})
+
 test("a scene leaves the editor as the person's", async () => {
   const appState = {
     viewModeEnabled: true,

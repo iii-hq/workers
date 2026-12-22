@@ -486,6 +486,15 @@ function FreeformEditor({
     return true
   }, [])
 
+  // Excalidraw follows some links in this very tab, where the ADE is.
+  const openLink = useCallback(
+    (element: { link: string | null }, event: Event) => {
+      event.preventDefault()
+      openInATab(element.link ?? '')
+    },
+    [],
+  )
+
   const Excalidraw = bundle.Excalidraw
   // ParsedScene is structurally a subset of ExcalidrawInitialDataState;
   // excalidraw runs every initialData through its own restore(), which is
@@ -525,12 +534,17 @@ function FreeformEditor({
           initialData={excalidrawInitialData}
           theme={theme}
           onChange={handleChange}
+          onLinkOpen={openLink}
           onPaste={tellLeftOut}
           renderEmbeddable={renderEmbeddable}
         />
       </div>
     </div>
   )
+}
+
+function openInATab(link: string): void {
+  window.open(link, '_blank', 'noopener,noreferrer')
 }
 
 const LEFT_OUT = 'A picture from another site is not pasted. Copy the picture itself to add it.'
@@ -555,7 +569,7 @@ function HeldEmbed({ link, onShow }: { link: string; onShow: () => void }) {
           variant="secondary"
           size="sm"
           title={`open ${host} in a new tab`}
-          onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}
+          onClick={() => openInATab(link)}
         >
           Open
         </Button>
