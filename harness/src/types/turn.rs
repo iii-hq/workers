@@ -1401,6 +1401,12 @@ pub(crate) mod tests {
         assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/other" }))));
         assert_eq!(running.filesystem_root(), Some("/other"));
         assert!(running.keeps_to_folder());
+
+        // One that names no folder holds the turn to the one it has.
+        let mut running = scoped(json!({ "root": "/repo" }));
+        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "boundary": "workspace" }))));
+        assert_eq!(running.filesystem_root(), Some("/repo"));
+        assert!(running.keeps_to_folder());
     }
 
     #[test]
