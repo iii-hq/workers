@@ -1,3 +1,97 @@
 # state-blood
 
-Experiment: the iii `state` worker written in [Blood](https://blood-lang.org/) 0.0.19. Not for production.
+Experiment: the iii `state` worker written in [Blood](https://blood-lang.org/) 0.0.19, to see how the
+language does on a real worker. **Not for production.** Point it at test data or at a copy of a real
+data directory, never at the original.
+
+It serves the same eight functions as `state`, with the same replies, and it reads and writes the
+same files:
+
+`state::set`, `state::get`, `state::delete`, `state::update`, `state::list`, `state::list_keys`,
+`state::list_groups`, `state::compare-and-set`
+
+## Build
+
+Needs Clang 16 or later on Linux.
+
+```bash
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.19/tools/install/install.sh
+sh install.sh --version 0.0.19 --no-default   # installs to ~/.blood only
+export BLOOD=~/.blood/toolchains/v0.0.19/blood
+
+cd state-blood
+mkdir -p dist
+$BLOOD build --release state_blood.main -o dist/state-blood
+```
+
+## Run
+
+```bash
+dist/state-blood --url ws://127.0.0.1:49134 --namespace blood
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--url` | `III_URL`, then `ws://127.0.0.1:49134` | Engine address |
+| `--namespace` | `III_NAMESPACE`, then none | Where the functions are registered. Use one if `state` runs on the same engine |
+| `--data-dir` | `data/state-blood` | One `.bin` file per scope |
+| `--save-interval-ms` | `5000` | Time between saves, at least 100. It also saves on Ctrl+C and SIGTERM |
+
+A crash or `kill -9` loses the changes since the last save, as in `state`.
+
+## Test
+
+```bash
+$BLOOD test                                   # unit tests
+cargo build --release --manifest-path ../state/Cargo.toml
+cd parity && npm install && npm test          # against a real engine and the Rust worker
+```
+
+The second suite starts its own engine (`iii` on the `PATH`, or `III_BIN`) on a free port with
+temporary directories. `STATE_BLOOD_BIN` and `STATE_RUST_BIN` replace the two worker binaries.
+
+## Layout
+
+| File | Role |
+|---|---|
+| `src/main.blood` | Options, signals and the one loop: answer, save, reconnect |
+| `src/session.blood` | One engine connection. Knows the protocol, nothing about state |
+| `src/wire.blood` | Protocol messages as text |
+| `src/handlers.blood` | The eight functions |
+| `src/store.blood` | Scopes in memory |
+| `src/update_ops.blood` | The operations of `state::update` |
+| `src/disk.blood`, `src/rkyv.blood` | File names and file format |
+| `src/canon.blood` | JSON in the form serde_json gives it |
+
+## What differs from `state`
+
+- Not here: `state::on-changed`, `state::barrier`, `state::claim-namespace`, the console page, the
+  `configuration` worker and the Redis adapter. Scopes that `state` keeps private are visible.
+- Bad input fails with the same code, but the message text is different.
+- `state` also accepts the fields by position (`["scope", "key"]`), a side effect of serde. This
+  worker accepts only objects.
+- `state` writes the scope with the empty name to `.bin` and skips it on the next start. This
+  worker loads it.
+
+## Notes on Blood
+
+What helped:
+
+- No compiler or standard library bug got in the way.
+- Most compiler errors name the fix, and `blood map` and `blood guide` work offline.
+- Effects in the signature (`needs { std.sys.Fs }`) let a test swap the real disk for one in memory,
+  or for one that always fails, with no mocks in the code.
+- `pkg/http` has a complete WebSocket client.
+
+What cost time:
+
+- There are no imports. A module calls its sibling by the full name, and a local variable with the
+  name of a module hides it.
+- A value inside an enum cannot be changed in place. The code takes it out, changes it and puts it
+  back.
+- `.clone()` of a view is still a view; `.to_owned()` makes the copy.
+- `WsConn.next_event` reports the end of the wait as a `Timeout` failure, and `None` means that the
+  connection is closed. Reading that the other way made the worker drop its own idle connection.
+- `blood test` repeats a compile error once per test. Run `blood check` first.
+- The build entry names a function, so `state_blood.main` is `fn main` in `namespace state_blood`.
+- `namespace` is a reserved word, which this protocol uses often.

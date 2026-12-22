@@ -160,6 +160,39 @@ export function client(url) {
   }
 }
 
+/** A number as this exact JSON text, such as 1.0 or an integer beyond 2^53. */
+export const num = (text) => JSON.rawJSON(text)
+
+/** Parses JSON and keeps what JS numbers lose: 1 is not 1.0, and large integers stay exact. */
+export const exact = (text) =>
+  JSON.parse(text, (_, value, context) => {
+    if (typeof value !== 'number') return value
+    return /[.eE]/.test(context.source) ? 'float ' + Number(context.source) : 'int ' + context.source
+  })
+
+/** A client below the SDK, so that replies can be compared with exact(). */
+export async function exactClient(url) {
+  const ws = new WebSocket(url)
+  await new Promise((done, failed) => ((ws.onopen = done), (ws.onerror = failed)))
+  const waiting = new Map()
+  ws.onmessage = ({ data }) => {
+    const message = JSON.parse(data)
+    const done = waiting.get(message.invocation_id)
+    if (message.type !== 'invocationresult' || !done) return
+    waiting.delete(message.invocation_id)
+    done(message.error ? { error: message.error.code } : { result: exact(data).result })
+  }
+  let last = 0
+  const call = (functionId, payload, namespace) =>
+    new Promise((done, failed) => {
+      const invocation_id = '00000000-0000-4000-8000-' + String(++last).padStart(12, '0')
+      const timer = setTimeout(() => failed(new Error('no reply to ' + functionId + ' in ' + namespace)), 5000)
+      waiting.set(invocation_id, (reply) => (clearTimeout(timer), done(reply)))
+      ws.send(JSON.stringify({ type: 'invokefunction', invocation_id, function_id: functionId, data: payload, namespace }))
+    })
+  return { call, close: () => ws.close() }
+}
+
 /** Resolves when the worker in this namespace answers. */
 export const ready = (c, namespace, ms = 10000) =>
   waitFor(async () => (await c.call('state::list_groups', {}, namespace)).groups !== undefined, ms)
