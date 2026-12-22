@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock};
 use base64::Engine as _;
 use regex::Regex;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::cli::util::{now_ms, random_hex};
 use crate::cli::worker::{Worker, slug_for};
@@ -27,15 +28,33 @@ fn extension_for(mime: Option<&str>) -> &'static str {
     }
 }
 
+/// The bytes a saved file's name keeps of the one the Chat gave: a disk takes
+/// 255, with the time and the number before it.
+const NAME_BYTES: usize = 200;
+
 /// A file name the Chat gave, safe for the disk (letters, digits, `.`, `_`, `-`).
-/// Without Korean's letters that fill an empty place: nobody sees them, and
-/// the prompt that names the file has none (`pane::typed_text`).
+/// The prompt that names the file has it as Claude Code writes a prompt: with
+/// a letter and its marks as one character (NFC; a Mac names a file with them
+/// apart), and without Korean's letters that fill an empty place, which
+/// nobody sees (`pane::typed_text`). A long one is cut before its extension,
+/// by which Claude Code tells a PDF or a picture from text.
 fn safe_name(name: &str) -> String {
     static UNSAFE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:[^\p{L}\p{N}._-]|[\x{115F}\x{1160}\x{3164}\x{FFA0}])+").unwrap()
     });
-    let cleaned = UNSAFE.replace_all(name, "-");
-    cleaned.trim_matches('-').chars().take(80).collect()
+    let name: String = name.nfc().collect();
+    let cleaned = UNSAFE.replace_all(&name, "-");
+    let cleaned = cleaned.trim_matches('-');
+    if cleaned.len() <= NAME_BYTES {
+        return cleaned.to_string();
+    }
+    let extension = cleaned
+        .rfind('.')
+        .map(|at| &cleaned[at..])
+        .filter(|e| e.len() <= 16)
+        .unwrap_or_default();
+    let stem = &cleaned[..cleaned.floor_char_boundary(NAME_BYTES - extension.len())];
+    format!("{stem}{extension}")
 }
 
 /// How an attachment is named in the prompt and in the Chat: its name on one
@@ -280,6 +299,7 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::worker::tests_support;
 
     #[test]
     fn names_are_made_safe() {
@@ -288,6 +308,62 @@ mod tests {
         // Prevents: a path in the prompt that is not the file's.
         assert_eq!(safe_name("a\u{3164}b\u{ffa0}.txt"), "a-b-.txt");
         assert_eq!(extension_for(Some("IMAGE/PNG")), ".png");
+    }
+
+    // Prevents: a file with a long name that the disk refuses (255 bytes,
+    // three for a letter in Korean or Japanese), or a PDF that Read shows as
+    // its raw source, its extension cut off.
+    #[test]
+    fn a_long_name_fits_the_disk_and_keeps_its_extension() {
+        let long = "a".repeat(200);
+        assert_eq!(safe_name(&long), long);
+        assert_eq!(
+            safe_name(&format!("{long}.pdf")),
+            format!("{}.pdf", "a".repeat(196))
+        );
+        // Whole letters, of three bytes each.
+        assert_eq!(
+            safe_name(&format!("{}.pdf", "한".repeat(90))),
+            format!("{}.pdf", "한".repeat(65))
+        );
+        // What follows its last dot is a sentence, not an extension.
+        assert_eq!(safe_name(&format!("v1.{long}")).len(), NAME_BYTES);
+    }
+
+    // Prevents: an attachment Read can't open: Claude Code writes the prompt
+    // in NFC, the path in it too, and the file kept the name it was sent with.
+    #[tokio::test]
+    async fn a_saved_file_opens_by_the_path_claude_code_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        tests_support::reply(
+            &w,
+            "session::get-attachment",
+            |_| json!({ "data": "aGVsbG8=", "attachment": {} }),
+        );
+        for name in [
+            "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt",
+            "\u{95c}\u{93e}.txt",
+            "\u{212b}.txt",
+            "\u{f900}.txt",
+            "cafe\u{301}.txt",
+            "a\u{1100}\u{1160}b.txt",
+            "report (1).txt",
+            &format!("{}.pdf", "\u{1112}\u{1161}\u{11ab}".repeat(90)),
+            &"\u{65e5}".repeat(300),
+        ] {
+            let message = json!({ "role": "user", "content": [
+                { "type": "file", "attachment_id": "a1", "name": name }] });
+            let typed = crate::cli::pane::typed_text(&w.prompt_for("s1", &message).await);
+            let written: String = typed.nfc().collect();
+            let path = written.trim_end().rsplit("\n- ").next().unwrap();
+            assert_eq!(
+                std::fs::read(path).ok().as_deref(),
+                Some(&b"hello"[..]),
+                "{path}"
+            );
+        }
     }
 
     #[test]
