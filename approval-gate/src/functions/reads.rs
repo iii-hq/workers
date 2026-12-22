@@ -5,6 +5,10 @@
 //! - What the machine has to offer and where iii cloud stands ([`OPEN`]), in
 //!   any conversation. `iii-cloud::status` with `refresh` reads GitHub and iii
 //!   cloud again and keeps the answer; it changes nothing in either.
+//!   `iii-cloud::check::read` may return a file that a check left (`left`):
+//!   one with a closed name asks.
+//! - `fp`'s transforms ([`TRANSFORMS`]): each computes its answer from its
+//!   arguments, calls nothing and keeps nothing.
 //! - The files of the conversation's own project ([`project_read`]). A search
 //!   there runs with `open_files_only`, so that `coder::search` looks into the
 //!   same files that a read would open; with an `ide` worker that does not know
@@ -12,6 +16,7 @@
 //! - An `fp::batch` or `fp::pipe` in which every step would pass alone, by this
 //!   module or by what the ladder says of it.
 
+use iii_open_files::path_is_open;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
@@ -22,13 +27,50 @@ use crate::policy::{CONTRACT_LOOKUP_BUDGET_MS, PolicyClient};
 use crate::project_read;
 use crate::types::ApprovalSettings;
 
-const OPEN: [&str; 6] = [
+const OPEN: [&str; 11] = [
     "engine::functions::info",
+    "engine::functions::list",
+    "directory::skills::index",
     "directory::skills::list",
     "directory::skills::get",
     "directory::search_functions",
+    "coder::info",
     "iii-cloud::status",
     "iii-cloud::machine::status",
+    "iii-cloud::alerts",
+    "iii-cloud::check::get",
+];
+const CHECK_READ: &str = "iii-cloud::check::read";
+
+/// Every transform of the `fp` worker; a test of `fp` keeps the two the same.
+pub const TRANSFORMS: [&str; 27] = [
+    "fp::get",
+    "fp::pick",
+    "fp::omit",
+    "fp::take",
+    "fp::drop",
+    "fp::map",
+    "fp::filter",
+    "fp::split",
+    "fp::join",
+    "fp::uniq",
+    "fp::uniqBy",
+    "fp::differenceBy",
+    "fp::coverage",
+    "fp::size",
+    "fp::compact",
+    "fp::nth",
+    "fp::getOr",
+    "fp::flatten",
+    "fp::sortBy",
+    "fp::reverse",
+    "fp::sum",
+    "fp::mean",
+    "fp::min",
+    "fp::max",
+    "fp::groupBy",
+    "fp::countBy",
+    "fp::when",
 ];
 
 /// How a call that needs no person runs.
@@ -72,8 +114,15 @@ struct Place<'a> {
 
 impl Place<'_> {
     async fn read(&self, call: &CallView<'_>) -> Option<Runs> {
-        if OPEN.contains(&call.function_id) {
+        if OPEN.contains(&call.function_id) || TRANSFORMS.contains(&call.function_id) {
             return Some(Runs::AsSent);
+        }
+        if call.function_id == CHECK_READ {
+            let open = match &call.arguments["left"] {
+                Value::Null => true,
+                left => left.as_str().is_some_and(|path| path_is_open("", path)),
+            };
+            return open.then_some(Runs::AsSent);
         }
         if !project_read::is_open(call)
             || !*self

@@ -28,8 +28,16 @@ const LIST: [&str; 4] = [
 pub const SEARCH: &str = "coder::search";
 /// The argument that keeps a search out of the closed files.
 pub const OPEN_FILES_ONLY: &str = "open_files_only";
-/// The arguments this module judges a call by.
-const JUDGED: [&str; 5] = ["path", "paths", "target", "fs_scope", OPEN_FILES_ONLY];
+/// The arguments a call that only reads is judged by; `left` is the file that
+/// `iii-cloud::check::read` returns.
+const JUDGED: [&str; 6] = [
+    "path",
+    "paths",
+    "target",
+    "fs_scope",
+    "left",
+    OPEN_FILES_ONLY,
+];
 
 /// Whether `argument` may hold anything and the call still be open.
 pub fn is_free(argument: &str) -> bool {

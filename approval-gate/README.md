@@ -118,11 +118,18 @@ implementation):
 **What only reads does not ask**, with no rule and no `policy` that decides
 it, in every mode, for a call in the conversation's own namespace.
 
-In any conversation, what the machine has to offer and where iii cloud
-stands: `engine::functions::info`, `directory::skills::list` and `get`,
-`directory::search_functions`, `iii-cloud::status` (`refresh: true` reads
-GitHub and iii cloud again and changes nothing in either) and
-`iii-cloud::machine::status`.
+In any conversation:
+
+- what the machine has to offer: `engine::functions::info` and `list`,
+  `directory::skills::index`, `list` and `get`, `directory::search_functions`
+  and `coder::info`;
+- where iii cloud stands: `iii-cloud::status` (`refresh: true` reads GitHub
+  and iii cloud again and changes nothing in either),
+  `iii-cloud::machine::status`, `iii-cloud::alerts`, `iii-cloud::check::get`
+  and `iii-cloud::check::read`, unless `left` names a file that is closed by
+  the list below;
+- `fp`'s transforms (`fp::get`, `fp::pick`, `fp::when`, …), which only work
+  out a value.
 
 In a conversation of a project, the files of its folder, since the person
 sent the agent to work there: `coder::read-file`, `shell::fs::read`, the
@@ -148,7 +155,8 @@ older than that argument, a search asks.
 An `fp::batch` or `fp::pipe` passes when each of its steps would pass alone,
 by the ladder or by the above. One that would not makes the whole ask; so
 does a pipe's step that gets the answer of the step before as a path, or
-that a rule judges by its arguments.
+that a rule judges by its arguments. So a pipe that reads and picks a few
+fields passes, and one that ends in a write asks.
 
 The gate goes by the names; the `ide` worker resolves links, refuses what
 leaves the folder and keeps its own list of protected files. To be asked

@@ -8,6 +8,7 @@ use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use approval_gate::config::{PolicyConfig, WorkerConfig};
+use approval_gate::functions::reads::TRANSFORMS;
 use approval_gate::testkit::{
     BootOpts, NO_PROJECT_SESSION_ID, PROJECT_SESSION_ID, TestStack, call, hook_input, log_snapshot,
     settle, wait_for, with_stack,
@@ -370,6 +371,8 @@ fn search_that_keeps_out() -> Value {
 async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
     let reads = [
         ("engine::functions::info", json!({ "function_id": "x::y" })),
+        ("engine::functions::list", json!({ "search": "files" })),
+        ("directory::skills::index", json!({})),
         ("directory::skills::list", json!({})),
         ("directory::skills::get", json!({ "id": "ide" })),
         (
@@ -378,6 +381,17 @@ async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
         ),
         ("iii-cloud::status", json!({ "refresh": true })),
         ("iii-cloud::machine::status", json!({})),
+        ("iii-cloud::alerts", json!({})),
+        ("iii-cloud::check::get", json!({ "id": "chk_1" })),
+        (
+            "iii-cloud::check::read",
+            json!({ "id": "chk_1", "log": {} }),
+        ),
+        (
+            "iii-cloud::check::read",
+            json!({ "id": "chk_1", "left": "src/routes.json" }),
+        ),
+        ("coder::info", json!({})),
     ];
     with_stack(BootOpts::needs_approval(), |stack| async move {
         for (function_id, args) in &reads {
@@ -392,14 +406,33 @@ async fn what_the_machine_offers_and_where_iii_cloud_stands_do_not_ask() {
         for function_id in [
             "directory::skills::update",
             "directory::skills::download",
-            "engine::functions::list",
+            "iii-cloud::alerts::dismiss",
             "iii-cloud::check",
             "iii-cloud::deploy",
             "iii-cloud::project::status",
+            "iii-cloud::values",
+            "shell::fs::grep",
         ] {
+            for session in ["s_1", PROJECT_SESSION_ID] {
+                assert!(
+                    !passes(&stack, session, function_id, json!({})).await,
+                    "{function_id}"
+                );
+            }
+        }
+        // A file that a check left may hold a key, as any other file.
+        for left in [
+            json!(".env"),
+            json!("certs/prod.pem"),
+            json!("data/state.json"),
+            json!("/etc/passwd"),
+            json!("../x"),
+            json!(["src/a.json"]),
+        ] {
+            let args = json!({ "id": "chk_1", "left": left });
             assert!(
-                !passes(&stack, "s_1", function_id, json!({})).await,
-                "{function_id}"
+                !passes(&stack, PROJECT_SESSION_ID, "iii-cloud::check::read", args).await,
+                "{left}"
             );
         }
         // Another namespace is another machine.
@@ -601,6 +634,76 @@ async fn a_batch_or_a_pipe_passes_when_each_step_would() {
             batch(vec![status(), read("README.md")]).await["decision"],
             "hold"
         );
+    })
+    .await;
+}
+
+/// `fp`'s transforms only compute, so a pipe is judged by its other steps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transform_does_not_ask_and_leaves_the_other_steps_to_be_judged() {
+    let step = |function: &str, payload: Value| json!({ "function": function, "payload": payload });
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        for function_id in TRANSFORMS {
+            let alone = passes(&stack, "s_1", function_id, json!({ "value": [1] })).await;
+            assert!(alone, "{function_id}");
+        }
+        for function_id in [
+            "fp::condition",
+            "fp::inject-guidance",
+            "fp::on-config-change",
+        ] {
+            let alone = passes(&stack, "s_1", function_id, json!({ "value": [1] })).await;
+            assert!(!alone, "{function_id}");
+        }
+
+        let pipe = |through: Vec<Value>| {
+            let args = json!({ "through": through });
+            passes(&stack, PROJECT_SESSION_ID, "fp::pipe", args)
+        };
+        let batch = |calls: Vec<Value>| {
+            let args = json!({ "calls": calls });
+            passes(&stack, PROJECT_SESSION_ID, "fp::batch", args)
+        };
+        let status = || step("iii-cloud::status", json!({ "refresh": true }));
+        // An agent that fixed a deployment sent this one.
+        let pick = || {
+            step(
+                "fp::pick",
+                json!({ "paths": ["refreshed_at", "refresh_error"] }),
+            )
+        };
+        assert!(pipe(vec![status(), pick()]).await);
+        let first = || step("fp::take", json!({ "value": [1, 2], "n": 1 }));
+        assert!(batch(vec![status(), first()]).await);
+
+        // What writes asks, wherever the value it writes comes from.
+        let write = || {
+            json!({ "function": "coder::create-file", "into": "/content",
+                "payload": { "path": "status.json" } })
+        };
+        for writes in [
+            write(),
+            step("state::set", json!({ "scope": "s", "key": "k" })),
+            step("iii-cloud::check", json!({})),
+        ] {
+            assert!(
+                !pipe(vec![status(), pick(), writes.clone()]).await,
+                "{writes}"
+            );
+            assert!(
+                !batch(vec![status(), first(), writes.clone()]).await,
+                "{writes}"
+            );
+        }
+        // A value worked out in the pipe may not become the file that is read.
+        for (function_id, into) in [
+            ("coder::read-file", "/path"),
+            ("iii-cloud::check::read", "/left"),
+        ] {
+            let read = json!({ "function": function_id, "into": into,
+                "payload": { "id": "chk_1", "path": "README.md" } });
+            assert!(!pipe(vec![first(), read.clone()]).await, "{read}");
+        }
     })
     .await;
 }
