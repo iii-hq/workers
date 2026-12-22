@@ -473,15 +473,20 @@ fn runs_adapter(raw: &RawConfig, row: &Builtin, declared: &[PathBuf]) -> bool {
 }
 
 /// True when `arg` names the package `name`, with or without a version: as
-/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), or as a
-/// folder in a path (`…/node_modules/<name>/dist/index.js`).
+/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), under a
+/// scope (`@you/<name>@1`), or as a folder in a path
+/// (`…/node_modules/<name>/dist/index.js`).
 pub(crate) fn names_package(arg: &str, name: &str) -> bool {
     let spec = arg.rsplit_once('=').map_or(arg, |(_, v)| v);
     let spec = spec.rsplit_once("npm:").map_or(spec, |(_, v)| v);
     let named = spec
         .strip_prefix(name)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
-    named || arg.contains(&format!("/{name}/")) || arg.ends_with(&format!("/{name}"))
+    named
+        || arg.ends_with(&format!("/{name}"))
+        || ["/", "@"]
+            .iter()
+            .any(|end| arg.contains(&format!("/{name}{end}")))
 }
 
 fn absolute_dirs(agent_path: Option<&str>) -> Vec<PathBuf> {
@@ -1386,6 +1391,28 @@ mod tests {
         let moved = merged_with(false);
         assert_eq!(moved.command, adapter.path().join("npx").to_str().unwrap());
         assert!(fallback_of(BUILTINS, &moved).is_some());
+    }
+
+    /// A fork under a scope names the adapter too, with or without a version.
+    #[test]
+    fn a_scoped_fork_names_the_adapter() {
+        let forks = [
+            "@you/pi-acp",
+            "@you/pi-acp@1.0.0",
+            "--package=@you/pi-acp@1.0.0",
+            "npm:@you/pi-acp@1",
+        ];
+        for arg in forks {
+            assert!(names_package(arg, "pi-acp"), "{arg}");
+        }
+        let others = [
+            "@you/pi-acp-extra@1.0.0",
+            "pi-acp-extra",
+            "@you/my-pi-acp@1.0.0",
+        ];
+        for arg in others {
+            assert!(!names_package(arg, "pi-acp"), "{arg}");
+        }
     }
 
     #[test]

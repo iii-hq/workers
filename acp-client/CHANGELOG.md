@@ -14,7 +14,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   and neither `pi-acp` nor `npx`, pi shows as `soon`, with a `detail` that
   says to install the adapter. pi did not show without `pi-acp` before.
   Through `npx` the adapter is told which `pi` to run: the file the worker
-  found. To
+  found. An entry that runs a fork of the adapter under a scope, such as
+  `@you/pi-acp@1.0.0`, hides the built-in as `pi-acp` does. To
   avoid the download, install `pi-acp`, set
   `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`.
 - **A level between allowing everything and asking for everything.**
