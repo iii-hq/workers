@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "provider-anthropic"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "clap",
  "futures",
