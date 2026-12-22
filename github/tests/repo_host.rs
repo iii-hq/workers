@@ -547,8 +547,7 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     // And it gets to the end of every function: one that agents may call
     // without asking writes nothing, any other did write.
     let mut texts = Vec::new();
-    for (id, schema) in worker.of_others() {
-        let mut full = sample(&schema, &schema, true);
+    let real = |id: &str, mut full: Value| {
         for (name, like) in [
             ("repo", "acme/shop"),
             ("head", "feat/x"),
@@ -571,11 +570,17 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             // Not the one that was read for `pr::artifact`, which it would lend.
             own.insert("artifact".into(), json!(3));
         }
-        match id.as_str() {
+        match id {
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
         }
+        full
+    };
+    for (id, schema) in worker.of_others() {
+        let full = real(&id, sample(&schema, &schema, true));
+        // With no more than it must have, some go another way.
+        let bare = real(&id, least(&schema, &schema));
         let said = worker.call(&id, full.clone()).await;
         let asked = internet.asked();
         if asked.is_empty() {
@@ -594,12 +599,15 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
                 if !name.starts_with("repo")
                     && let Some(value) = filled(of, &schema, &text)
                 {
-                    let mut payload = full.clone();
-                    if name == "url" {
-                        payload.as_object_mut().unwrap().remove("artifact");
+                    let mut both = vec![full.clone(), bare.clone()];
+                    for payload in &mut both {
+                        if name == "url" {
+                            payload.as_object_mut().unwrap().remove("artifact");
+                        }
+                        payload[name] = value.clone();
                     }
-                    payload[name] = value;
-                    texts.push((id.clone(), name.clone(), payload));
+                    both.dedup();
+                    texts.extend(both.into_iter().map(|p| (id.clone(), name.clone(), p)));
                 }
             }
         }
@@ -624,14 +632,15 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         // Which ones: again, one at a time.
         for (id, name, payload) in texts {
             let _ = worker.call(&id, payload.clone()).await;
-            if hosts(&internet.asked()).len() > 1 {
+            let asked = internet.asked();
+            if hosts(&asked).iter().any(|h| *h != "api.github.com") {
                 wrong.push(format!("{name} of {id}: {}", payload[&name]));
             }
         }
     }
     println!("{tried} calls, {} requests", asked.len());
     assert!(
-        tried > 1100 && asked.len() > tried && wrong.is_empty(),
+        tried > 2000 && asked.len() > tried && wrong.is_empty(),
         "{tried} calls, {} requests of {:?}, by\n{}",
         asked.len(),
         hosts(&asked),
