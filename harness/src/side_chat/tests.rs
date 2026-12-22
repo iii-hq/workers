@@ -1507,6 +1507,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             skills_explicit: false,
             inherits_prompt: true,
             budget_ledger: None,
+            written_at: None,
             voice: Some(&voice),
         },
     )

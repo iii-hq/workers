@@ -5358,21 +5358,37 @@ mod after_a_stop {
     /// its key: the client heard nothing and sends it again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_sent_again_after_that_is_known() {
-        let stack = running().await;
-        stop(&stack).await;
-        let first = person_says(&stack, "What is left?").await;
-        let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
-        let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
-        step(&stack, FIRST).await;
-        let again = person_says(&stack, "What is left?").await;
-        assert_eq!(again.deduplicated, Some(true));
-        assert_eq!(again.turn_id, first.turn_id);
-        assert_eq!(started(&stack).len(), 1);
-        assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
-        // As the send itself would have noted it.
-        let kept = stack.data.lock().unwrap().state[&key].clone();
-        for field in ["session_id", "turn_id", "entry_id", "person"] {
-            assert_eq!(kept[field], noted[field], "{field}");
+        // Typed, and said aloud to a side chat: that one gets its turn too, but
+        // answers no card.
+        for voice in [None, Some(json!({}))] {
+            let stack = running().await;
+            if voice.is_some() {
+                let side_chat = json!({"side_chat_question": "original/q"});
+                stack.data.lock().unwrap().metadata = side_chat;
+            }
+            stop(&stack).await;
+            let says = async || {
+                let text = "What is left?";
+                let mut req = request("s", text, Some(text), None);
+                let spoken = voice.clone().map(|v| serde_json::from_value(v).unwrap());
+                req.options.get_or_insert_default().voice = spoken;
+                Box::pin(handle_call(&stack.deps, req)).await.unwrap()
+            };
+            let first = says().await;
+            let key = (crate::state::IDEM_SCOPE.to_string(), "What is left?".into());
+            let noted = stack.data.lock().unwrap().state.remove(&key).unwrap();
+            step(&stack, FIRST).await;
+            let again = says().await;
+            assert_eq!(again.deduplicated, Some(true));
+            assert_eq!(again.turn_id, first.turn_id);
+            assert_eq!(started(&stack).len(), 1);
+            assert_eq!(transcript(&stack), ["(stopped)", "What is left?"]);
+            // As the send itself would have noted it.
+            let kept = stack.data.lock().unwrap().state[&key].clone();
+            for field in ["session_id", "turn_id", "entry_id", "person"] {
+                assert_eq!(kept[field], noted[field], "{field}");
+            }
+            assert_eq!(kept["person"].as_bool(), voice.is_none().then_some(true));
         }
     }
 

@@ -5295,13 +5295,18 @@ mod tests {
     fn a_command_said_aloud_is_plain_words() {
         let send = |options: Value| -> SendRequest {
             serde_json::from_value(json!({
-                "session_id": "s_1", "message": "/compact keep the ids", "options": options
+                "session_id": "s_1", "message": "/compact keep the ids", "options": options,
+                "idempotency_key": "msg-1"
             }))
             .unwrap()
         };
         assert!(command_of(&send(json!({}))).is_some());
         assert!(command_of(&send(json!({ "voice": {} }))).is_none());
         assert!(command_of(&send(json!({ "voice": { "heard": "" } }))).is_none());
+        // A person's words all the same, but no answer to a card.
+        let spoken = send(json!({ "voice": {} }));
+        assert!(is_person(None, &spoken) && !is_person(None, &send(json!({}))));
+        assert_eq!(person_text(true, &spoken), None);
     }
 
     /// chat-ux W3.5: `/compact` is a command, not a turn, so a `parallel`
