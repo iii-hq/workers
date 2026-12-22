@@ -27,6 +27,7 @@ import {
   waitingMessages,
   whereWords,
   isAnswered,
+  messageThreadOf,
   settleUnlinked,
 } from './model-messages'
 import type { ActivitySummary, AttentionItem, ThreadAnswer } from './types'
@@ -246,5 +247,22 @@ describe('Q13 (a): nothing unlinked counts', () => {
     expect(isAnswered([{ role: 'contact' }])).toBe(false)
     expect(isAnswered([{ role: 'contact' }, { role: 'person' }])).toBe(true)
     expect(isAnswered([{ role: 'person' }, { role: 'contact' }])).toBe(false)
+  })
+})
+
+describe('opening a row of the Work tree', () => {
+  const rows = [
+    { id: 'default:messages:message.thread:slack:0f3a', kind: 'message.thread' },
+    { id: 'a2', kind: 'agent.session' },
+  ] as ActivitySummary[]
+  it('takes a message thread to the message screen, as Needs you does', () => {
+    const id = 'default:messages:message.thread:slack:0f3a'
+    expect(messageThreadOf(id, rows)).toBe(id)
+    expect(messageThreadOf(id, rows)).toBe(threadIdOf({ id: `control-plane:message:${id}:4`, activity_id: id }))
+  })
+  it('leaves everything else to the activity detail', () => {
+    expect(messageThreadOf('a2', rows)).toBeNull()
+    expect(messageThreadOf('not-loaded', rows)).toBeNull()
+    expect(messageThreadOf(null, rows)).toBeNull()
   })
 })

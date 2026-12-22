@@ -31,7 +31,7 @@ import { useMarkSeen } from './live-company'
 import { useMachine, useRead, useWork } from './live'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
-import { channelDown, settleUnlinked, type GroupBy, isMessageItem, splitMessages, threadIdOf } from './model-messages'
+import { channelDown, settleUnlinked, type GroupBy, isMessageItem, messageThreadOf, splitMessages, threadIdOf } from './model-messages'
 import { openInTerminal, StopOutsidePopover } from './outside'
 import { useIsPhone, useWidth } from './media'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
@@ -163,8 +163,29 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     }
   }, [host])
 
+  // A message thread has no activity detail: the row, a click or Enter, opens the message screen.
+  const openThread = useCallback(
+    (id: string | null) => {
+      const threadId = messageThreadOf(id, [...(raw?.active ?? []), ...(raw?.completed ?? [])])
+      if (!threadId) return false
+      setRequest(null)
+      setSelectedId(null)
+      setView('work')
+      setMessage({ threadId, draft: false, key: Date.now() })
+      return true
+    },
+    [raw, setView],
+  )
+  const onSelect = useCallback(
+    (id: string | null) => {
+      if (!openThread(id)) setSelectedId(id)
+    },
+    [openThread],
+  )
+
   const onOpen = useCallback(
     (id: string) => {
+      if (openThread(id)) return
       if (view !== 'work') {
         if (!openActivity(host, id)) setInline(id)
         return
@@ -172,7 +193,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       setRequest(null)
       setSelectedId(id)
     },
-    [host, view],
+    [host, view, openThread],
   )
 
   const openLink = useCallback(
@@ -228,7 +249,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       focusAskBar()
     },
     onMessage: (a) => {
-      setSelectedId(a.id)
+      onSelect(a.id)
     },
     onOpenChat: openChatOf,
     onOpenTicket: (t) => openPane({ activity: t }),
@@ -453,7 +474,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           filters={filters}
           onFilters={setFilters}
           selectedId={selectedId}
-          onSelect={setSelectedId}
+          onSelect={onSelect}
           onOpenAttention={() => setView('attention')}
           columns={sideOpen ? 'detail' : 'full'}
           result={

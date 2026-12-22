@@ -44,6 +44,14 @@ export function threadIdOf(item: Pick<AttentionItem, 'id' | 'activity_id'>): str
   return ITEM_ID.exec(item.id)?.[1] ?? item.activity_id
 }
 
+/**
+ * The thread a row of the tree opens: a message thread's activity is its thread, and it opens the message screen,
+ * not the activity detail. `null` for any other row.
+ */
+export function messageThreadOf(id: string | null, rows: readonly Pick<ActivitySummary, 'id' | 'kind'>[]): string | null {
+  return rows.find((r) => r.id === id)?.kind === 'message.thread' ? id : null
+}
+
 export function toMs(at: number | string | null | undefined): number | null {
   if (at == null) return null
   if (typeof at === 'number') return at
