@@ -320,7 +320,9 @@ when it ended, and what its tree spent. The list is a table (`started_work`), so
 up to 60 KiB; `null` while it runs), how long it took, and the cost and tokens of the tree (`null` when nothing was
 measured). What the agent said comes from the provider's `transcript` with `last: true` on each read; only the first
 line of an answer that ended stays in memory. `activities::list` takes `filter.started_from_ref`: the runs of a
-schedule are the activities whose origin is its activity id.
+schedule are the activities whose origin is its activity id. A schedule a chat made says which one in `chat`
+(`{activity_id, session_id, name}`), in the list and in `activities::get`: the name is the chat's now, and
+`activity_id` and `name` are `null` once its session is no longer here. A `stop` removes it, from the chat too.
 
 **Conversations with a scope** (`chat::open`): `company`, a `project` or an `activity`. The scope is written
 before the session starts and says what the conversation is about; it limits nothing. The conversation acts as

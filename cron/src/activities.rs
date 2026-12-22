@@ -12,6 +12,10 @@
 //! - No actions on an observer: it belongs to whoever registered it. No
 //!   Execution Context: nothing here is called on behalf of an activity, and
 //!   the control plane makes the owner a `worker`.
+//! - One a chat made (its target is the harness's delivery) is that chat's:
+//!   `session_id` names it, and it takes `stop`, which removes it as the chat
+//!   itself would (`harness::observers::dispose`). The harness is asked whose
+//!   it is, a moment after: it keeps the observer once the engine took it.
 //!
 //! - `next_run_at` (attribute, ms since the epoch) is the schedule's next fire,
 //!   from the agenda. It is refreshed after each fire. A schedule that fires
@@ -42,10 +46,11 @@ use iii_activity::{
     ActivityRecord, CommandRequest, CommandResponse, DesiredState, ExecutionContext, Handlers,
     Health, KindManifest, ObservedState, ProviderManifest, ProviderRuntime, SnapshotPage, now_ms,
 };
-use iii_sdk::IIIClient;
+use iii_sdk::{CallRequest, IIIClient};
 use serde_json::json;
 
 use crate::keeper::Keeper;
+use crate::schedules::{HARNESS_DELIVER_FN, whose};
 
 pub const PROVIDER: &str = "cron";
 pub const KIND: &str = "schedule";
@@ -64,6 +69,10 @@ const SAVED: &str = "saved:";
 
 /// The actions a saved schedule takes, in the order the manifest lists them.
 pub const ACTIONS: [&str; 4] = ["pause", "resume", "run", "stop"];
+
+/// Removes an observer of a chat: from the engine, and from what the harness keeps of it.
+const HARNESS_DISPOSE_FN: &str = "harness::observers::dispose";
+const DISPOSE_TIMEOUT_MS: u64 = 10_000;
 
 /// The answer to an action nothing here takes.
 const NOT_SUPPORTED: &str = "not_supported";
@@ -278,6 +287,20 @@ pub fn record_of(
     record
 }
 
+/// Whether an observer was made by a chat.
+fn of_a_chat(record: &ActivityRecord) -> bool {
+    record.attributes.get("target") == Some(&json!(HARNESS_DELIVER_FN))
+}
+
+/// Says that the chat `session_id` made this schedule.
+fn made_by(record: &mut ActivityRecord, session_id: &str) {
+    record.context.session_id = Some(session_id.to_owned());
+    record.capabilities = vec!["stop".to_owned()];
+}
+
+/// How long to wait before each time the harness is asked whose a schedule is.
+const WHOSE_WAITS_MS: [u64; 6] = [250, 1_000, 3_000, 10_000, 30_000, 60_000];
+
 /// What the provider knows of each observer, by observer id.
 type Records = BTreeMap<String, ActivityRecord>;
 
@@ -289,14 +312,23 @@ pub struct Provider {
     records: Arc<tokio::sync::Mutex<Records>>,
     /// What carries out an action on a saved schedule, once the worker made it.
     keeper: Arc<std::sync::OnceLock<Arc<Keeper>>>,
+    iii: IIIClient,
+    /// The harness is being asked whose the chats' schedules are.
+    asking: std::sync::atomic::AtomicBool,
 }
 
 impl Provider {
     /// The observer is active: its job is retained.
-    pub async fn scheduled(&self, observer_id: &str, expression: &str, target: &str) {
+    pub async fn scheduled(self: &Arc<Self>, observer_id: &str, expression: &str, target: &str) {
         let mut records = self.records.lock().await;
         let mut record = record_of(&self.namespace, observer_id, expression, target);
-        if let Some(previous) = records.get(observer_id) {
+        let previous = records.get(observer_id);
+        match previous.and_then(|p| p.context.session_id.as_deref()) {
+            Some(session_id) => made_by(&mut record, session_id),
+            None if of_a_chat(&record) => self.ask_whose(),
+            None => {}
+        }
+        if let Some(previous) = previous {
             if !previous.observed_state.is_terminal() && same_schedule(previous, &record) {
                 return;
             }
@@ -306,6 +338,52 @@ impl Provider {
         record.revision = self.runtime.emit_upsert(record.clone()).await;
         record.instance_id = self.runtime.instance_id().to_string();
         records.insert(observer_id.to_string(), record);
+    }
+
+    /// Asks the harness whose the chats' schedules are, until it said it of each. Called with
+    /// the records held, as [`Self::learn_whose`] ends it, so none is left out in between.
+    fn ask_whose(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.asking.swap(true, SeqCst) {
+            return;
+        }
+        let provider = self.clone();
+        tokio::spawn(async move {
+            for wait in WHOSE_WAITS_MS {
+                tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                if provider.learn_whose().await {
+                    return;
+                }
+            }
+            provider.asking.store(false, SeqCst);
+        });
+    }
+
+    /// Puts its chat on each schedule the harness names one for; `true` when none is left.
+    async fn learn_whose(&self) -> bool {
+        let chats = whose(&self.iii).await.unwrap_or_default();
+        let mut records = self.records.lock().await;
+        let mut left = false;
+        for (observer_id, record) in records.iter_mut() {
+            if !of_a_chat(record)
+                || record.observed_state.is_terminal()
+                || record.context.session_id.is_some()
+            {
+                continue;
+            }
+            let Some(chat) = chats.get(observer_id) else {
+                left = true;
+                continue;
+            };
+            made_by(record, &chat.session_id);
+            record.revision = self.runtime.emit_upsert(record.clone()).await;
+            record.instance_id = self.runtime.instance_id().to_string();
+        }
+        if !left {
+            self.asking
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        !left
     }
 
     /// The activity id a fire of `expression` is made on behalf of: the one
@@ -362,6 +440,7 @@ impl Provider {
         record.desired_state = DesiredState::Stopped;
         record.health = Health::Unknown;
         record.reason = Some("removed".into());
+        record.capabilities.clear();
         record.finished_at = Some(now_ms());
         record.last_seen_at = now_ms();
         record.revision = self.runtime.emit_upsert(record.clone()).await;
@@ -423,7 +502,7 @@ impl Provider {
 
     /// `cron::activities::command`, as the control plane calls it.
     pub async fn command(&self, request: CommandRequest) -> CommandResponse {
-        command(&self.records, self.keeper.get(), request).await
+        command(&self.iii, &self.records, self.keeper.get(), request).await
     }
 
     /// The Execution Context a run of the saved schedule `id` is made in:
@@ -494,16 +573,50 @@ fn prune(records: &mut Records) {
     }
 }
 
+/// Removes the observer of a chat, as the chat itself would.
+async fn remove_from_chat(iii: &IIIClient, observer_id: &str) -> CommandResponse {
+    let Some(chats) = whose(iii).await else {
+        return CommandResponse::failed("harness_unavailable", "the harness did not answer");
+    };
+    let chat = chats.get(observer_id);
+    let Some((chat, kept_as)) = chat.and_then(|c| Some((c, c.observer_id.as_ref()?))) else {
+        return CommandResponse::failed("not_found", "the harness has no such observer");
+    };
+    let payload = json!({ "session_id": chat.session_id, "observer_id": kept_as });
+    let removed = iii
+        .call(CallRequest {
+            timeout_ms: Some(DISPOSE_TIMEOUT_MS),
+            ..CallRequest::new(HARNESS_DISPOSE_FN, payload)
+        })
+        .await;
+    match removed {
+        Ok(_) => CommandResponse::completed(),
+        Err(error) => CommandResponse::failed("not_removed", &error.to_string()),
+    }
+}
+
 /// What a saved schedule takes: the keeper call `cron::schedules::pause`,
 /// `resume`, `run` or `delete` makes, as the person makes it (the control
-/// plane decided who may). An observer of `cron::on-tick` takes nothing.
+/// plane decided who may). An observer a chat made takes `stop`; any other
+/// observer of `cron::on-tick` takes nothing.
 async fn command(
+    iii: &IIIClient,
     records: &tokio::sync::Mutex<Records>,
     keeper: Option<&Arc<Keeper>>,
     request: CommandRequest,
 ) -> CommandResponse {
     let id = request.external_id.as_str();
-    if !records.lock().await.contains_key(&format!("{SAVED}{id}")) {
+    let (saved, of_chat) = {
+        let records = records.lock().await;
+        (
+            records.contains_key(&format!("{SAVED}{id}")),
+            records.get(id).is_some_and(of_a_chat),
+        )
+    };
+    if of_chat && request.action == "stop" {
+        return remove_from_chat(iii, id).await;
+    }
+    if !saved {
         return CommandResponse::refused(
             NOT_SUPPORTED,
             "only a saved schedule takes an action: an observer of cron::on-tick belongs to \
@@ -538,7 +651,7 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
     let namespace = iii.namespace().unwrap_or_else(|| "default".to_string());
     let records: Arc<tokio::sync::Mutex<Records>> = Arc::default();
     let keeper: Arc<std::sync::OnceLock<Arc<Keeper>>> = Arc::default();
-    let (commanded, controls) = (records.clone(), keeper.clone());
+    let (commanded, controls, asks) = (records.clone(), keeper.clone(), iii.clone());
     let shown = records.clone();
     let instance = Arc::new(std::sync::OnceLock::<String>::new());
     let stamp = instance.clone();
@@ -568,8 +681,8 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
         }
     })
     .command(move |request: CommandRequest| {
-        let (records, keeper) = (commanded.clone(), controls.clone());
-        async move { Ok(command(&records, keeper.get(), request).await) }
+        let (records, keeper, iii) = (commanded.clone(), controls.clone(), asks.clone());
+        async move { Ok(command(&iii, &records, keeper.get(), request).await) }
     });
     let runtime = ProviderRuntime::register(iii, manifest(), handlers);
     let _ = instance.set(runtime.instance_id().to_string());
@@ -578,6 +691,8 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
         namespace,
         records,
         keeper,
+        iii: iii.clone(),
+        asking: std::sync::atomic::AtomicBool::new(false),
     })
 }
 

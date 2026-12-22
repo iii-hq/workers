@@ -81,7 +81,7 @@ const ANY_SCHEDULE: &str = "any";
 const MAX_OPTIONS: usize = 64;
 
 /// The harness's delivery hop, the target of every observer an agent makes.
-const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
+pub(crate) const HARNESS_DELIVER_FN: &str = "harness::observer::deliver";
 
 const OBSERVERS_LIST_FN: &str = "engine::observers::list";
 const ENGINE_TIMEOUT_MS: u64 = 10_000;
@@ -632,8 +632,10 @@ struct ObserverInfo {
 
 /// The chat an observer belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Chat {
-    session_id: String,
+pub(crate) struct Chat {
+    pub(crate) session_id: String,
+    /// What the harness calls the observer.
+    pub(crate) observer_id: Option<String>,
     title: Option<String>,
     /// What the agent called this observer.
     label: Option<String>,
@@ -655,12 +657,31 @@ fn chats(listing: &Value) -> HashMap<String, Chat> {
         .filter_map(|row| {
             let chat = Chat {
                 session_id: text(row, "session_id")?,
+                observer_id: text(row, "observer_id"),
                 title: text(row, "title"),
                 label: text(row, "label"),
             };
             Some((text(row, "engine_observer_id")?, chat))
         })
         .collect()
+}
+
+/// Whose each chat's schedule is, by the engine's id of its observer. `None` with a harness that
+/// does not say, or takes too long.
+pub(crate) async fn whose(iii: &IIIClient) -> Option<HashMap<String, Chat>> {
+    let asked = iii
+        .call(CallRequest {
+            timeout_ms: Some(HARNESS_TIMEOUT_MS),
+            ..CallRequest::new(HARNESS_LIST_FN, json!({ "function_id": ON_TICK_FN }))
+        })
+        .await;
+    match asked {
+        Ok(listing) => Some(chats(&listing)),
+        Err(error) => {
+            tracing::debug!(%error, "the harness did not say whose its schedules are");
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1165,31 +1186,12 @@ impl Schedules {
             .flatten()
             .any(|row| row["target"]["function_id"] == json!(HARNESS_DELIVER_FN));
         let chats = if from_chats {
-            self.chats().await
+            whose(&self.iii).await.unwrap_or_default()
         } else {
             HashMap::new()
         };
         let (saved, store) = (self.keeper.all(), self.keeper.store());
         Ok(plan((saved, store), &listing, &running, &chats, now))
-    }
-
-    /// Whose each chat's schedule is. Empty with a harness that does not say,
-    /// or takes too long.
-    async fn chats(&self) -> HashMap<String, Chat> {
-        let asked = self
-            .iii
-            .call(CallRequest {
-                timeout_ms: Some(HARNESS_TIMEOUT_MS),
-                ..CallRequest::new(HARNESS_LIST_FN, json!({ "function_id": ON_TICK_FN }))
-            })
-            .await;
-        match asked {
-            Ok(listing) => chats(&listing),
-            Err(error) => {
-                tracing::debug!(%error, "the harness did not say whose its schedules are");
-                HashMap::new()
-            }
-        }
     }
 
     /// The answer about one saved schedule, with what it is called with.

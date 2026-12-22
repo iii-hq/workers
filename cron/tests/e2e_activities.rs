@@ -105,6 +105,14 @@ async fn an_observer_is_a_schedule_until_it_is_removed() {
 
     changes.dispose().await.unwrap();
     boot.shutdown().await;
+    leave([owner, client]).await;
+}
+
+/// Ends the connections of a test: the next one has a cron worker of its own.
+async fn leave(clients: [Arc<iii_sdk::IIIClient>; 2]) {
+    for client in clients {
+        client.shutdown_async().await;
+    }
 }
 
 async fn call(iii: &iii_sdk::IIIClient, function_id: &str, payload: Value) -> Value {
@@ -133,4 +141,137 @@ async fn wait_for(events: &Arc<Mutex<Vec<Value>>>, accepts: impl Fn(&Value) -> b
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("no such event in {:?}", events.lock().unwrap());
+}
+
+/// D-77: the harness says whose the schedule of a chat is, a moment after the engine took its
+/// observer; and the schedule is removed as the chat would remove it.
+#[tokio::test]
+#[serial]
+async fn a_chats_schedule_says_whose_it_is_and_can_be_removed() {
+    const POLL: &str = "0 */5 * * * *";
+    const OTHER: &str = "0 0 7 * * *";
+    let Some(owner) = engine::connect_fresh_named("cron-e2e-chat-owner").await else {
+        return;
+    };
+    let Some(harness) = engine::connect_fresh_named("cron-e2e-chat-harness").await else {
+        return;
+    };
+    let boot = iii_cron::boot::start(owner.clone());
+    harness.register_function(
+        "harness::observer::deliver",
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::Error>(json!({}))),
+    );
+    // Only the control plane may send a command: this connection is it too.
+    harness.register_function(
+        "control-plane::status",
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::Error>(json!({ "status": "ready" }))),
+    );
+    // What the harness keeps of its observers, and what it was asked to remove.
+    let kept = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let removed = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listed = kept.clone();
+    harness.register_function(
+        "harness::observers::list",
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, iii_sdk::Error>(json!({ "observers": *listed.lock().unwrap() }))
+        }),
+    );
+    let observe = |expression: &str| {
+        harness.observe(
+            Source::function("cron::on-tick").args(json!({ "expression": expression })),
+            "harness::observer::deliver",
+        )
+    };
+    let poll = Arc::new(observe(POLL));
+    let other = observe(OTHER);
+    for observer in [&*poll, &other] {
+        let ready = tokio::time::timeout(Duration::from_secs(10), observer.ready()).await;
+        ready.expect("observer settled").expect("observer accepted");
+    }
+    let (asked, disposed) = (removed.clone(), poll.clone());
+    harness.register_function(
+        "harness::observers::dispose",
+        RegisterFunction::new_async(move |request: Value| {
+            let (asked, disposed) = (asked.clone(), disposed.clone());
+            async move {
+                asked.lock().unwrap().push(request);
+                disposed.dispose().await?;
+                Ok::<_, iii_sdk::Error>(json!({ "removed": true }))
+            }
+        }),
+    );
+    // The schedule of an expression, once it is `accepts`.
+    let until = async |expression: &str, accepts: fn(&Value) -> bool| {
+        let mut last = Value::Null;
+        for _ in 0..100 {
+            let snapshot = call(
+                &harness,
+                "cron::activities::snapshot",
+                json!({ "since_ms": 0 }),
+            )
+            .await;
+            let all = snapshot["activities"].as_array().unwrap();
+            if let Some(found) = all.iter().find(|a| a["name"] == expression) {
+                if accepts(found) {
+                    return found.clone();
+                }
+                last = found.clone();
+            } else {
+                last = snapshot.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{expression} is still {last}");
+    };
+    let id_of = |schedule: &Value| schedule["external_id"].as_str().unwrap().to_owned();
+    let known = until(POLL, |_| true).await;
+    assert_eq!(
+        known["capabilities"],
+        json!([]),
+        "whose it is not known yet"
+    );
+    let (poll_id, other_id) = (id_of(&known), id_of(&until(OTHER, |_| true).await));
+    kept.lock().unwrap().push(json!({
+        "observer_id": "obs_1", "engine_observer_id": poll_id, "session_id": "s_build",
+        "title": "Build orchestrator",
+    }));
+    let known = until(POLL, |a| a["context"]["session_id"] == "s_build").await;
+    assert_eq!(known["capabilities"], json!(["stop"]), "{known}");
+    // One the harness says nothing of stays as it was, and is not removed by a guess.
+    let unknown = until(OTHER, |_| true).await;
+    assert_eq!(unknown["capabilities"], json!([]), "{unknown}");
+    let command = async |id: &str, action: &str| {
+        let request = json!({
+            "command_id": "c1", "activity_id": format!("default:cron:schedule:{id}"),
+            "external_id": id, "kind": "schedule", "action": action,
+            "authority": iii_activity::Authority::local_user(),
+        });
+        call(&harness, "cron::activities::command", request).await
+    };
+    let refused = command(&other_id, "stop").await;
+    assert_eq!(refused["status"], "failed", "{refused}");
+    assert_eq!(command(&poll_id, "pause").await["status"], "refused");
+    assert!(removed.lock().unwrap().is_empty());
+
+    let done = command(&poll_id, "stop").await;
+    assert_eq!(done["status"], "completed", "{done}");
+    {
+        let removed = removed.lock().unwrap();
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        assert_eq!(removed[0]["session_id"], "s_build");
+        assert_eq!(removed[0]["observer_id"], "obs_1");
+    }
+    let gone = until(POLL, |a| a["observed_state"] == "stopped").await;
+    assert_eq!(
+        (&gone["reason"], &gone["capabilities"]),
+        (&json!("removed"), &json!([]))
+    );
+    assert_eq!(
+        gone["context"]["session_id"], "s_build",
+        "it still says whose"
+    );
+
+    other.dispose().await.unwrap();
+    boot.shutdown().await;
+    leave([owner, harness]).await;
 }

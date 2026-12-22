@@ -60,6 +60,13 @@ pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Valu
         if let Some(object) = row.as_object_mut() {
             object.remove("started_from_ref");
         }
+        // The chat that made a schedule, as the list says it (D-77).
+        if row["kind"] == "schedule" {
+            let summary = summaries(conn, &BTreeSet::from([id.to_owned()]), None)?;
+            if let Some(chat) = summary.into_iter().find_map(|s| s.chat) {
+                row["chat"] = json!(chat);
+            }
+        }
         row["chat_scope"] = json!(
             conn.query_row("SELECT scope FROM chat_scopes WHERE activity_id = ?1", [id], |r| {
                 r.get::<_, String>(0)
@@ -734,6 +741,48 @@ mod tests {
         assert_eq!(json!(row.next_run_at), got["activity"]["next_run_at"]);
         let job = get(&store, "job", None).unwrap().unwrap();
         assert_eq!(job["activity"]["next_run_at"], Value::Null);
+    }
+
+    /// D-77: a schedule a chat made says which chat, in the list and in the detail.
+    #[test]
+    fn a_schedule_of_a_chat_says_which_one() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["chat", "poll", "gone", "mine"] {
+            put(&store, id, id, None, "waiting", r#"["stop"]"#, "{}");
+        }
+        store
+            .with_conn(|c| {
+                c.execute_batch(
+                    "UPDATE activities SET kind = 'agent.session', external_id = 's1', name = 'Build orchestrator'
+                       WHERE id = 'chat';
+                     UPDATE activities SET kind = 'schedule' WHERE id != 'chat';
+                     UPDATE activities SET session_id = 's1' WHERE id = 'poll';
+                     UPDATE activities SET session_id = 's2' WHERE id = 'gone';",
+                )
+            })
+            .unwrap();
+        let (listed, _) = store
+            .list_activities(
+                &crate::types::ActivityFilter::default(),
+                crate::types::ListOrder::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        let named =
+            json!({ "activity_id": "chat", "session_id": "s1", "name": "Build orchestrator" });
+        let gone = json!({ "activity_id": null, "session_id": "s2", "name": null });
+        for (id, chat) in [
+            ("poll", named),
+            ("gone", gone),
+            ("mine", Value::Null),
+            ("chat", Value::Null),
+        ] {
+            let row = json!(listed.iter().find(|a| a.id == id).unwrap());
+            assert_eq!(row["chat"], chat, "{id}");
+            let got = get(&store, id, None).unwrap().unwrap();
+            assert_eq!(got["activity"]["chat"], chat, "{id}");
+        }
     }
 
     #[test]

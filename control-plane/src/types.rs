@@ -126,6 +126,19 @@ pub struct ActivitySummary {
     /// Console groups and names it (D-48): its compose project, its state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributes: Option<Value>,
+    /// The chat that made a schedule; absent on one a person or a worker made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ScheduleChat>,
+}
+
+/// The chat a schedule belongs to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleChat {
+    /// The activity of its session; `null` when it is no longer here.
+    pub activity_id: Option<String>,
+    pub session_id: String,
+    /// What that session is called.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

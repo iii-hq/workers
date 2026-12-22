@@ -51,7 +51,13 @@ pub const SUMMARY_COLUMNS: &str =
              started_from),
     (SELECT c.scope FROM chat_scopes c WHERE c.activity_id = activities.id),
     CASE WHEN kind IN ('process.listener', 'process.outside', 'container', 'terminal.agent')
-      THEN attributes END";
+      THEN attributes END,
+    CASE WHEN kind = 'schedule' AND session_id IS NOT NULL THEN json_object(
+      'activity_id', (SELECT s.id FROM activities s WHERE s.kind = 'agent.session'
+                        AND s.external_id = activities.session_id),
+      'session_id', session_id,
+      'name', (SELECT s.name FROM activities s WHERE s.kind = 'agent.session'
+                 AND s.external_id = activities.session_id)) END";
 
 /// The ports an activity targets that an activity it uses listens on.
 fn used_ports(targets: Option<String>, listened: Option<String>) -> Option<Vec<u16>> {
@@ -117,6 +123,9 @@ pub fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySummary>
         chat_scope: row.get(32)?,
         attributes: row
             .get::<_, Option<String>>(33)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
+        chat: row
+            .get::<_, Option<String>>(34)?
             .and_then(|text| serde_json::from_str(&text).ok()),
     })
 }

@@ -465,7 +465,14 @@ registers `cron::activities::snapshot` and the private event function
 - The attribute `next_run_at` (ms since the epoch) is the schedule's next fire,
   refreshed after each fire. A schedule that fires more often than every 30 s
   carries none.
-- No actions (a schedule belongs to whoever registered the observer) and no
+- One a chat made (`harness::observe`, whose target is
+  `harness::observer::deliver`) carries that chat's `session_id`, and takes
+  `stop`, which removes it as the chat itself would
+  (`harness::observers::dispose`). The harness is asked whose it is
+  (`harness::observers::list { function_id }`) right after it appears, for up
+  to two minutes; with a harness that does not say, it is as any other.
+- No actions on any other (a schedule belongs to whoever registered the
+  observer) and no
   parent Execution Context: the control plane makes the owner a `worker`. The
   call each fire makes carries `iii.started_from = cron`, with the schedule's
   activity id as `iii.started_from.ref` when one schedule holds the expression
@@ -490,8 +497,7 @@ same kind:
   and `stop`, a paused one `resume`, `run` and `stop`, and one that ended or
   was deleted takes nothing. The control plane asks
   `cron::activities::command`, which makes the calls `cron::schedules::pause`,
-  `resume`, `run` and `delete` make; `stop` deletes it. An observer of
-  `cron::on-tick` takes no action.
+  `resume`, `run` and `delete` make; `stop` deletes it.
 - It is in the project of the call that made it (`iii.project_id`, which an
   agent's chat sends): only a schedule in a project the person shares reaches
   iii cloud.
