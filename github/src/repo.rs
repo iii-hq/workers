@@ -22,8 +22,16 @@ use serde::Deserialize;
 /// it is read, before its handler has the configuration.
 static ALLOWED: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
-/// Called with each configuration that is put in force.
+/// Called with each configuration that is put in force. An entry that is no
+/// host lets nothing in; to refuse the whole configuration for it would run gh
+/// with the defaults, and so maybe with another sign-in.
 pub(crate) fn allow_hosts(hosts: &[String]) {
+    if !hosts.iter().all(|host| is_host(host)) {
+        tracing::warn!(
+            "allowed_hosts of the configuration has an entry that is not a host, \
+             like ghe.example.com or ghe.example.com:8443: that entry allows nothing"
+        );
+    }
     *ALLOWED.write().unwrap_or_else(PoisonError::into_inner) = hosts.to_vec();
 }
 
@@ -131,7 +139,7 @@ fn is_repo(text: &str, hosts: &[String]) -> bool {
 }
 
 /// A host as gh takes it: a name with its dots, and maybe a port.
-pub(crate) fn is_host(text: &str) -> bool {
+fn is_host(text: &str) -> bool {
     let (name, port) = text.split_once(':').unwrap_or((text, "443"));
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name

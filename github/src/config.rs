@@ -107,9 +107,6 @@ impl Config {
         if config.webhooks.orphan_grace_minutes > crate::webhooks::MAX_ORPHAN_GRACE_MINUTES {
             anyhow::bail!("webhooks.orphan_grace_minutes must be 0..=1440");
         }
-        if !config.allowed_hosts.iter().all(|h| crate::repo::is_host(h)) {
-            anyhow::bail!("allowed_hosts takes hosts like ghe.example.com or ghe.example.com:8443");
-        }
         Ok(config)
     }
 }

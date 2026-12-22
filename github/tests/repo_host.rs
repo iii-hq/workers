@@ -392,7 +392,10 @@ async fn a_host_that_a_person_listed_is_called_and_no_other() {
             .await
             .is_err()
     );
-    worker.list_hosts(json!([ours.host])).await;
+    // An entry that is no host allows nothing, and stops nothing else.
+    worker
+        .list_hosts(json!(["https://ghe.example.com", ours.host]))
+        .await;
     worker
         .call("github::pr::view", view(&ours.host))
         .await
