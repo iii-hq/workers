@@ -30,8 +30,8 @@ import type {
 import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { uiClasses } from '@iii-dev/console-ui/ui-classes'
 
-import { displaySvg, svgUrl } from '../lib/draw'
-import { loadMermaid, mermaidInitConfig } from '../lib/loaders'
+import { displaySvg, svgName, svgUrl } from '../lib/draw'
+import { initMermaid, loadMermaid } from '../lib/loaders'
 import { CANVAS_FUNCTION_IDS } from '../lib/types'
 import {
   CANVAS_PREFIX,
@@ -426,7 +426,7 @@ function MermaidDiagram({
   const theme = host.useTheme()
   const [state, setState] = useState<
     | { status: 'loading' }
-    | { status: 'done'; picture: string }
+    | { status: 'done'; picture: { src: string; name: string } }
     | { status: 'error'; message: string }
   >({ status: 'loading' })
 
@@ -435,12 +435,13 @@ function MermaidDiagram({
     setState({ status: 'loading' })
     loadMermaid()
       .then(async ({ mermaid }) => {
-        mermaid.initialize(mermaidInitConfig(theme))
+        initMermaid(mermaid, theme)
         const { svg } = await mermaid.render(
           `canvas-call-${++renderSeq}`,
           source,
         )
-        const picture = svgUrl(displaySvg(svg))
+        const shown = displaySvg(svg)
+        const picture = { src: svgUrl(shown), name: svgName(shown) }
         if (alive) setState({ status: 'done', picture })
       })
       .catch((error: unknown) => {
@@ -475,7 +476,10 @@ function MermaidDiagram({
       title="open in canvas"
       onClick={() => openCanvasPage(host, canvasId)}
     >
-      <img src={state.picture} alt={name || 'diagram'} />
+      <img
+        src={state.picture.src}
+        alt={name ? `${name}: ${state.picture.name}` : state.picture.name}
+      />
     </button>
   )
 }

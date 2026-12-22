@@ -3,6 +3,9 @@
  * worker's own Mermaid bundle and `data:` through. A worker's page can't
  * import from the ADE, so this is a small copy of
  * ade/web/src/lib/mermaid-frame.ts: change both.
+ *
+ * Only here: no DNS lookups ahead of a click. Firefox does one for a link in
+ * an HTML label, which a diagram can turn on here and not in the ADE.
  */
 
 import type { parseMermaidToExcalidraw } from '@excalidraw/mermaid-to-excalidraw'
@@ -28,7 +31,7 @@ export function openMermaidFrame(url: string): Promise<MermaidBundle> {
   script.setAttribute('nonce', nonce)
   script.textContent = `import * as bundle from ${JSON.stringify(url)}; window.bundle = bundle`
   const frame = document.createElement('iframe')
-  frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}">${script.outerHTML}`
+  frame.srcdoc = `<!doctype html><meta http-equiv="x-dns-prefetch-control" content="off"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}">${script.outerHTML}`
   frame.setAttribute('data-iii-ui', 'canvas')
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1

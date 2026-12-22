@@ -37,13 +37,13 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { displaySvg, svgUrl } from '../lib/draw'
+import { displaySvg, svgName, svgUrl } from '../lib/draw'
 import {
   EXPORT_BG,
+  initMermaid,
   initMermaidOnce,
   invalidateMermaidInit,
   loadMermaid,
-  mermaidInitConfig,
 } from '../lib/loaders'
 import type { CanvasRecord } from '../lib/types'
 import { updateCanvas } from './data'
@@ -237,7 +237,10 @@ export function MermaidPane({
   }, [draft, renderNow])
 
   const picture = useMemo(
-    () => (preview.svg === null ? null : svgUrl(preview.svg)),
+    () =>
+      preview.svg === null
+        ? null
+        : { src: svgUrl(preview.svg), name: svgName(preview.svg) },
     [preview.svg],
   )
   const contentSize = useMemo(
@@ -391,7 +394,7 @@ export function MermaidPane({
         const exportTheme = dark ? 'dark' : 'light'
         let svg: string
         try {
-          mermaid.initialize(mermaidInitConfig(exportTheme))
+          initMermaid(mermaid, exportTheme)
           invalidateMermaidInit()
           ;({ svg } = await mermaid.render(
             `cv-export-${record.id}-${++seqRef.current}`,
@@ -400,7 +403,8 @@ export function MermaidPane({
         } finally {
           initMermaidOnce(mermaid, theme)
         }
-        const dims = svgDimensions(svg) ?? contentSize
+        svg = displaySvg(svg, false)
+        const dims = svgDimensions(svg)
         if (!dims) throw new Error('the diagram has no measurable size')
         const bg = background ? EXPORT_BG[exportTheme] : undefined
         if (format === 'svg') {
@@ -421,7 +425,7 @@ export function MermaidPane({
         setExportError(errorMessage(err))
       }
     },
-    [theme, cache, record.id, record.name, record.source, contentSize],
+    [theme, cache, record.id, record.name, record.source],
   )
 
   return (
@@ -538,8 +542,8 @@ export function MermaidPane({
               // Not draggable: a drag on it pans the preview.
               <img
                 className="cv-picture"
-                src={picture}
-                alt={record.name}
+                src={picture.src}
+                alt={`${record.name}: ${picture.name}`}
                 draggable={false}
               />
             ) : null}

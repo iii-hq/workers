@@ -17,8 +17,13 @@ const KEYFRAMES =
   '@keyframes cv-stroke{from{stroke-dasharray:var(--cv-length);stroke-dashoffset:var(--cv-length)}' +
   'to{stroke-dasharray:var(--cv-length);stroke-dashoffset:0}}@keyframes cv-fade{from{opacity:0}}'
 
-/** Mermaid's output as a standalone SVG with a size of its own. */
-export function displaySvg(output: string): string {
+/** What XML can't hold and a diagram's text may: a control character, half an
+    emoji (Mermaid shortens a name wherever it stops fitting). */
+const NOT_XML = /[^\t\n\r\x20-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu
+
+/** Mermaid's output as a standalone SVG with a size of its own. An export has
+    no drawing in: `animated` false. */
+export function displaySvg(output: string, animated = true): string {
   // Read as HTML, which Mermaid's labels may be; written back as XML.
   const svg = new DOMParser().parseFromString(output, 'text/html').querySelector('svg')
   const box = (svg?.getAttribute('viewBox') ?? '')
@@ -31,10 +36,10 @@ export function displaySvg(output: string): string {
   svg.setAttribute('width', String(box[2]))
   svg.setAttribute('height', String(box[3]))
   svg.style.removeProperty('max-width')
-  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (animated && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     drawIn(svg)
   }
-  return new XMLSerializer().serializeToString(svg)
+  return new XMLSerializer().serializeToString(svg).replace(NOT_XML, '')
 }
 
 function drawIn(svg: SVGSVGElement): void {
@@ -63,7 +68,20 @@ function drawIn(svg: SVGSVGElement): void {
   svg.append(style)
 }
 
-/** The address an `<img>` shows a standalone SVG from. */
+/** The address an `<img>` shows a standalone SVG from. Takes any text: it runs
+    while a page renders, and half an emoji would throw there. */
 export function svgUrl(svg: string): string {
-  return `data:image/svg+xml,${encodeURIComponent(svg)}`
+  return `data:image/svg+xml,${encodeURIComponent(svg.replace(NOT_XML, ''))}`
+}
+
+/** What a screen reader says of the picture: the diagram's own title and
+    description (`accTitle`, `accDescr`), else its kind. */
+export function svgName(svg: string): string {
+  const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+  const own = (tag: string) => root.querySelector(`:scope > ${tag}`)?.textContent?.trim()
+  // `flowchart-v2`, `stateDiagram`, `quadrantChart`
+  const kind = root.getAttribute('aria-roledescription') ?? ''
+  const title =
+    own('title') || `${kind.replace(/(Diagram|Chart)?(-v\d+)?$/, '')} diagram`.trim()
+  return [title, own('desc')].filter(Boolean).join('. ')
 }

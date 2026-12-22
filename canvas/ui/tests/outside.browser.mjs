@@ -4,6 +4,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { after, before, test } from 'node:test'
 import { startBrowser } from './page.mjs'
 
@@ -146,6 +147,12 @@ const give = (page, event, contents, name) =>
     },
     { event, contents, name },
   )
+
+/** The picture is there and the browser can read it. */
+const decoded = async (picture) => {
+  await picture.waitFor()
+  assert.ok(await picture.evaluate((img) => img.decode().then(() => img.naturalWidth > 0)))
+}
 
 /** Draws a box on an empty spot and gives the scene the board then saves. */
 const drawBox = async (page) => {
@@ -300,16 +307,16 @@ test("a copied page's text is pasted, and its picture is not", async () => {
       navigator.clipboard.write([
         new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }) }),
       ]),
-    `<p>Notes of the week</p><img src="${STRANGER}/html.png">`,
+    `<p>Notes of the week</p><p>Two ships</p><img src="${STRANGER}/html.png">`,
   )
   await page.mouse.click(600, 400)
   await page.keyboard.press('Control+v')
-  await page.getByText('Pictures were left out').waitFor()
   await page.waitForFunction(() => window.saved.length > 0)
+  await page.getByText('Pictures were left out').waitFor()
   const { elements } = JSON.parse(await page.evaluate(() => window.saved.at(-1)))
   assert.deepEqual(
     elements.map(({ text }) => text),
-    ['Notes of the week'],
+    ['Notes of the week', 'Two ships'],
   )
   assert.deepEqual(asked, [])
 })
@@ -368,6 +375,20 @@ test('a library item is dragged onto the board as its shapes', async () => {
     elements.map(({ type }) => type),
   )
   assert.deepEqual(asked, [])
+})
+
+test('a library drawing is shown whatever its text holds', async () => {
+  const { page } = await openBoard('')
+  page.on('dialog', (dialog) => dialog.accept())
+  const text = 'ships \u001b[31m\ud83d'
+  const elements = [{ ...wordy.at(-1), containerId: null, text, originalText: text }]
+  const library = {
+    type: 'excalidrawlib',
+    version: 2,
+    libraryItems: [{ id: 'item', status: 'unpublished', created: 1, elements }],
+  }
+  await give(page, 'drop', JSON.stringify(library), 'shapes.excalidrawlib')
+  await decoded(page.locator('.library-unit__active img'))
 })
 
 test("what is selected shows in the library's panel and asks nobody", async () => {
@@ -440,6 +461,7 @@ const DIAGRAMS = {
   "a block's style": `block-beta\n a["x"]\n style a fill:url(${STRANGER}/a.png)`,
 }
 const FLOW = 'flowchart LR\n A[Order placed] --> B[Ship it]'
+const TITLED = FLOW.replace('\n', '\n accTitle: From cart to door\n accDescr: Two steps.\n')
 
 for (const [part, source] of Object.entries(DIAGRAMS)) {
   test(`a diagram asks nobody: ${part}`, async () => {
@@ -465,26 +487,125 @@ for (const [part, source] of Object.entries(DIAGRAMS)) {
 test('a diagram shows as a picture, in the chat card and on the page', async () => {
   const { page } = await browser.open()
   const drawn = async (picture) => {
-    await picture.waitFor()
-    assert.ok(await picture.evaluate((img) => img.decode().then(() => img.naturalWidth > 100)))
+    await decoded(picture)
     // Mermaid's own document is the only other place with a drawing in it.
     assert.equal(await page.locator('svg[id^="cv-"], svg[id^="canvas-"]').count(), 0)
   }
-  await page.evaluate((s) => window.showCall(s, false), FLOW)
-  await drawn(page.getByRole('img', { name: 'Order flow' }))
-  await page.evaluate((s) => window.openCanvas('mermaid', s), FLOW)
-  await drawn(page.getByRole('img', { name: 'Order flow' }))
+  for (const [name, source] of [
+    ['Order flow: flowchart diagram', FLOW],
+    ['Order flow: From cart to door. Two steps.', TITLED],
+  ]) {
+    const picture = page.getByRole('img', { name, exact: true })
+    await page.evaluate((s) => window.showCall(s, false), source)
+    await drawn(page.locator('.canvas-call__diagram').locator(picture))
+    await page.evaluate((s) => window.openCanvas('mermaid', s), source)
+    await drawn(page.locator('.cv-preview').locator(picture))
+  }
 })
 
-test('a diagram exports, and pastes on a board as its shapes', async () => {
+const HARD_TEXT = {
+  // Mermaid shortens a name that doesn't fit, and can cut an emoji in half.
+  'an emoji cut in half': `treemap-beta\n${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    .map((i) => ` "${'i'.repeat(i)}${'\u{1f680}'.repeat(40)}"\n  "Order ${i}": 7`)
+    .join('\n')}`,
+  'half an emoji': 'flowchart LR\n A["ship \ud83d it"] --> B',
+  'a control character': 'flowchart LR\n A["\u001b[31mred"] --> B',
+}
+
+for (const [what, source] of Object.entries(HARD_TEXT)) {
+  test(`a diagram is shown whatever its text holds: ${what}`, async () => {
+    const { page } = await browser.open()
+    // A script's argument can't hold half an emoji.
+    const show = (script) => page.evaluate(`{ const s = ${JSON.stringify(source)}; ${script} }`)
+    await show('window.showCall(s, false)')
+    await decoded(page.locator('.canvas-call__diagram img'))
+    await show("window.openCanvas('mermaid', s)")
+    await decoded(page.locator('.cv-picture'))
+  })
+}
+
+test("a diagram draws itself in, and ends with the diagram's own dots", async () => {
   const { page } = await browser.open()
-  await page.evaluate((s) => window.openCanvas('mermaid', s), FLOW)
-  await page.getByRole('img', { name: 'Order flow' }).waitFor()
-  for (const format of ['svg', 'png']) {
-    const download = page.waitForEvent('download')
-    await page.getByRole('button', { name: format, exact: true }).click()
-    await download
+  await page.evaluate((s) => window.showCall(s, false), 'flowchart LR\n A -.-> B')
+  const src = await page.getByRole('img', { name: 'Order flow' }).getAttribute('src')
+  await page.setContent(decodeURIComponent(src.slice(src.indexOf(',') + 1)))
+  const edge = await page.evaluate(() => {
+    const edge = document.querySelector('.edge-pattern-dotted')
+    const dashes = () => Number.parseFloat(getComputedStyle(edge).strokeDasharray)
+    const length = edge.getTotalLength()
+    const during = dashes()
+    for (const animation of document.getAnimations()) animation.finish()
+    return { length, during, after: dashes() }
+  })
+  assert.ok(Math.abs(edge.during - edge.length) < 1, JSON.stringify(edge))
+  assert.ok(edge.after < 10, JSON.stringify(edge))
+})
+
+test('a wide diagram is drawn for the width of a phone', async () => {
+  const { page } = await browser.open()
+  await page.setViewportSize({ width: 390, height: 800 })
+  const gantt = 'gantt\n dateFormat YYYY-MM-DD\n section Order\n Pack :a, 2026-12-01, 3d'
+  await page.evaluate((s) => window.showCall(s, false), gantt)
+  const picture = page.getByRole('img', { name: 'Order flow' })
+  await decoded(picture)
+  assert.ok((await picture.evaluate((img) => img.naturalWidth)) <= 390)
+})
+
+test('a colour Mermaid cannot read spoils no other diagram', async () => {
+  const bad = `%%{init: {"theme": "base", "themeVariables": {"primaryColor": "brand"}}}%%\n${FLOW}`
+  const { page } = await browser.open()
+  const picture = page.getByRole('img', { name: 'Order flow' })
+  const card = (source) => page.evaluate((s) => window.showCall(s, false), source)
+  const diagram = (source) => page.evaluate((s) => window.openCanvas('mermaid', s), source)
+  for (const show of [card, diagram]) {
+    await show(bad)
+    await page.getByText('Unsupported color format').waitFor()
+    await show(FLOW)
+    await picture.waitFor()
   }
+  const editor = page.getByRole('textbox')
+  await editor.fill(bad)
+  await page.getByText('Unsupported color format').waitFor()
+  await editor.fill(FLOW)
+  await page.getByText('Unsupported color format').waitFor({ state: 'detached' })
+  await diagram(bad)
+  await page.getByText('Unsupported color format').waitFor()
+  await diagram(FLOW)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'svg', exact: true }).click()
+  await download
+})
+
+const EXPORTS = {
+  flowchart: FLOW,
+  'a link': `${FLOW}\n click A "${STRANGER}/order?a=1&b=2"`,
+  C4: 'C4Context\n Person(a, "Mira", "Orders")\n System(b, "Shop", "Ships")\n Rel(a, b, "asks")',
+  kanban: 'kanban\n todo[To do]\n  pack[Pack the order]',
+}
+
+for (const [kind, source] of Object.entries(EXPORTS)) {
+  test(`a diagram exports as a file that opens: ${kind}`, async () => {
+    const { page, asked } = await browser.open()
+    await page.evaluate((s) => window.openCanvas('mermaid', s), source)
+    await page.getByRole('img', { name: 'Order flow' }).waitFor()
+    for (const format of ['svg', 'png']) {
+      const download = page.waitForEvent('download')
+      await page.getByRole('button', { name: format, exact: true }).click()
+      const file = await readFile(await (await download).path())
+      const url = `data:image/${format === 'svg' ? 'svg+xml' : 'png'};base64,${file.toString('base64')}`
+      const width = await page.evaluate(async (src) => {
+        const image = Object.assign(new Image(), { src })
+        await image.decode()
+        return image.naturalWidth
+      }, url)
+      assert.ok(width > 100, `${format}: ${width}`)
+      if (format === 'svg') assert.ok(!file.includes('cv-stroke'))
+    }
+    assert.deepEqual(asked, [])
+  })
+}
+
+test('a diagram pastes on a board as its shapes', async () => {
   const board = await openBoard('')
   await board.page.mouse.click(600, 400)
   await give(board.page, 'paste', { 'text/plain': FLOW })

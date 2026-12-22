@@ -478,10 +478,13 @@ function FreeformEditor({
   )
 
   // Excalidraw pastes the text of a copied page. Its pictures are only
-  // addresses, so they stay behind, and the person is told.
+  // addresses, so they stay behind, and the person is told: after the paste,
+  // which has a tip of its own for several lines.
   const tellLeftOut = useCallback((_: unknown, event: ClipboardEvent | null) => {
     if (hasWebPicture(event?.clipboardData?.getData('text/html') ?? '')) {
-      apiRef.current?.setToast({ message: LEFT_OUT, closable: true })
+      window.setTimeout(() =>
+        apiRef.current?.setToast({ message: LEFT_OUT, closable: true }),
+      )
     }
     return true
   }, [])

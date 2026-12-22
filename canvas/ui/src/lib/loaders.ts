@@ -44,7 +44,7 @@ export interface FreeformBundle {
  * theme pair, curves smoothed. Security stays strict; parse errors are
  * ours to surface, not mermaid's bomb SVG.
  */
-export function mermaidInitConfig(theme: 'light' | 'dark') {
+function mermaidInitConfig(theme: 'light' | 'dark') {
   return {
     startOnLoad: false,
     securityLevel: 'strict',
@@ -67,6 +67,16 @@ export function mermaidInitConfig(theme: 'light' | 'dark') {
     a dark png from a light console must not sample light-theme vars. */
 export const EXPORT_BG = { light: '#ffffff', dark: '#101014' } as const
 
+/** Mermaid in the canvas look. It drops what the last diagram set for itself
+    first: a colour Mermaid can't read in there would stop every later one. */
+export function initMermaid(
+  mermaid: MermaidBundle['mermaid'],
+  theme: 'light' | 'dark',
+): void {
+  mermaid.mermaidAPI.globalReset()
+  mermaid.initialize(mermaidInitConfig(theme))
+}
+
 /**
  * Mermaid takes its theme through one global initialize. Every canvas
  * surface (page pane, chat cards) shares this guard so a theme flip
@@ -79,7 +89,7 @@ export function initMermaidOnce(
   theme: 'light' | 'dark',
 ): void {
   if (initializedMermaidTheme === theme) return
-  mermaid.initialize(mermaidInitConfig(theme))
+  initMermaid(mermaid, theme)
   initializedMermaidTheme = theme
 }
 

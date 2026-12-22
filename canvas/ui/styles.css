@@ -277,12 +277,13 @@
   user-select: none;
 }
 
-/* Where Mermaid draws. Laid out, not `display: none`: it measures its text. */
+/* Where Mermaid draws. Laid out, not `display: none`: it measures its text, and
+   makes a Gantt as wide as this. */
 [data-iii-ui='canvas'].cv-mermaid-frame {
   position: fixed;
   top: 0;
   left: 0;
-  width: 1200px;
+  width: min(1200px, 100vw);
   height: 800px;
   border: 0;
   visibility: hidden;
