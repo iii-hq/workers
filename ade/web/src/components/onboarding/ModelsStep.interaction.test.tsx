@@ -137,6 +137,44 @@ describe('ModelsStep choices', () => {
     await act(async () => button(/Search registry once/).click())
     expect(fetchProviders).toHaveBeenCalledTimes(1)
   })
+  it('keeps Enter away from Connect during and after an explicit search', async () => {
+    let reject!: (reason: Error) => void
+    fetchProviders.mockClear().mockReturnValueOnce(
+      new Promise<never>((_, fail) => {
+        reject = fail
+      }),
+    )
+    const noop = () => undefined
+    await act(async () =>
+      root.render(
+        <ModelsStep onboarding={controller({})} onBack={noop} onNext={noop} />,
+      ),
+    )
+    const once = button(/Search registry once/)
+    once.focus()
+    await act(async () => once.click())
+    expect(document.activeElement).toBe(once)
+    expect(once.getAttribute('aria-busy')).toBe('true')
+    await act(async () => once.click())
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    await act(async () => reject(new Error('offline')))
+    expect(document.activeElement).toBe(once)
+    await act(async () => once.click())
+    expect(document.activeElement?.textContent).toBe(
+      'No providers in the registry.',
+    )
+    const enter = vi.fn()
+    document.addEventListener('keydown', enter)
+    try {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      )
+      expect(enter).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', enter)
+    }
+  })
+
   it('checks again when the Directory comes up after the first scan', async () => {
     fetchProviders.mockClear()
     const noop = () => undefined

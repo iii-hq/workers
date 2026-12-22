@@ -448,10 +448,11 @@ export function AddProviderPanel({
     </ul>
   )
 
-  if (registry.manual || registry.searching) {
+  if (registry.manual) {
     return (
       <div className={cn('min-w-0', searchMode && 'col-span-full', className)}>
         <RegistrySearch
+          trigger={registry.trigger}
           searching={registry.searching}
           searchOnce={registry.searchOnce}
           failed={registry.error}
@@ -474,11 +475,18 @@ export function AddProviderPanel({
           role="alert"
           className="flex min-h-11 items-center justify-between gap-3 rounded-md border border-dashed border-border px-3 py-2 text-sm text-ink-faint dark:border-edge"
         >
-          <span>The workers registry is unreachable.</span>
+          <span>
+            {registry.searching
+              ? 'Searching the registry…'
+              : 'The workers registry is unreachable.'}
+          </span>
           <Button
             variant="ghost"
             size="xs"
-            onClick={registry.searchOnce}
+            ref={registry.trigger}
+            aria-busy={registry.searching}
+            aria-disabled={registry.searching}
+            onClick={registry.searching ? undefined : registry.searchOnce}
             className="shrink-0"
           >
             Retry
@@ -494,6 +502,7 @@ export function AddProviderPanel({
     // then one dashed action. `contents` lets the columns join that grid.
     return (
       <div className={cn('contents', className)}>
+        {registry.result}
         {shownRows.map((row) => {
           const { worker, providerId, iconSvg, installed, add, label } = row
           const failed = add?.kind === 'failed'
@@ -554,6 +563,7 @@ export function AddProviderPanel({
   return (
     <div className={cn('flex min-h-0 flex-1 flex-col', className)}>
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+        {registry.result}
         {registry.workers === null ? (
           <div
             role="status"
@@ -574,12 +584,19 @@ export function AddProviderPanel({
           </div>
         ) : registry.error ? (
           <div className="flex flex-col gap-3 rounded-xl bg-surface px-3 py-4 font-sans text-base text-ink-faint sm:text-sm">
-            <span>The workers registry is unreachable right now.</span>
+            <span>
+              {registry.searching
+                ? 'Searching the registry…'
+                : 'The workers registry is unreachable right now.'}
+            </span>
             <div>
               <Button
                 type="button"
                 variant="secondary"
-                onClick={registry.searchOnce}
+                ref={registry.trigger}
+                aria-busy={registry.searching}
+                aria-disabled={registry.searching}
+                onClick={registry.searching ? undefined : registry.searchOnce}
               >
                 Retry
               </Button>

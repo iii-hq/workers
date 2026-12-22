@@ -80,7 +80,9 @@ describe('AddProviderPanel search results', () => {
       const retry = [...container.querySelectorAll('button')].find(
         (button) => button.textContent === 'Retry',
       )
+      retry?.focus()
       await act(async () => retry?.click())
+      expect(document.activeElement).toBe(retry)
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(
         'registry is unreachable',
       )
@@ -88,6 +90,7 @@ describe('AddProviderPanel search results', () => {
         (button) => button.textContent === 'Retry',
       )
       await act(async () => again?.click())
+      expect(document.activeElement?.textContent).toBe('Provider list loaded.')
       expect(
         container.querySelector('[data-registry-provider="provider-deepseek"]'),
       ).not.toBeNull()

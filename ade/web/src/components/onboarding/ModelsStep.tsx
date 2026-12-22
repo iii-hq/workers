@@ -116,7 +116,8 @@ export function ProviderChooser({
   useEffect(() => {
     if (lastScan.current === snapshot) return
     lastScan.current = snapshot
-    if (registry.manual && !registry.error) registry.recheck()
+    if (registry.manual && !registry.error && !registry.searching)
+      registry.recheck()
   }, [snapshot, registry])
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map())
   // The key provider the person just ticked: its key field takes the focus.
@@ -473,12 +474,14 @@ export function ProviderChooser({
 
           {registry.manual || registry.error || registry.searching ? (
             <RegistrySearch
+              trigger={registry.trigger}
               searchOnce={registry.searchOnce}
               failed={registry.error}
               searching={registry.searching}
               disabled={busy}
             />
           ) : null}
+          {registry.result}
           {extra.length > 0 ? (
             <Section
               title="More providers"
