@@ -729,8 +729,19 @@ describe('examples/catalog6', () => {
     await expect(phone.shortcut('k')).rejects.toThrow(/no Page on screen/)
   })
 
-  it('records while the button is held, and to where it says later', async () => {
+  it('asks for the microphone at the first hold, and records at the second', async () => {
     const h = await open('mic')
+    await h.hold('mc-hold', 'start')
+    expect(last(h, 'mc')).toBe('stopped after 0.0 s')
+    await expect(h.hold('mc-hold', 'release')).rejects.toThrow(/release can't come before start/)
+    await h.hold('mc-hold', 'start')
+    await h.speak(1000)
+    await h.hold('mc-hold', 'release')
+    expect(last(h, 'mc')).toBe('stopped after 1.0 s')
+  })
+
+  it('records while the button is held, and to where it says later', async () => {
+    const h = await open('mic', { micAllowed: true })
     await h.hold('mc-hold', 'start')
     await h.speak(1000)
     await h.hold('mc-hold', 'release')

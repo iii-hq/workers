@@ -104,10 +104,16 @@ export interface TestHostOptions {
     chat?: (args: { text: string } | { session: string }, host: TestHost) => boolean | Promise<boolean>
     /**
      * Catalogue 6, `iii.mic.start`: false when the person or the system says no (`denied`). Asked until it is true,
-     * which the host remembers. For a device without a microphone, throw `new HostError('unsupported', …)`.
+     * which the host remembers. The question ends a hold with `cancel`, as on a device: the next one records. For a
+     * device without a microphone, throw `new HostError('unsupported', …)`: then there is no question.
      */
     mic?: (args: { seconds?: number; chunkMs?: number }, host: TestHost) => boolean | Promise<boolean>
   }
+  /**
+   * Catalogue 6: the person said yes to the microphone before the test began, so no question comes (`ui.mic` is not
+   * asked) and the first hold records. Default false.
+   */
+  micAllowed?: boolean
   storage?: Record<string, Json>
   /**
    * The fake clock's start in ms (default 0). Given, `Date` in the VM tells
@@ -288,7 +294,7 @@ export interface TestHost {
   /**
    * Catalogue 6. A Button or an IconButton held: one phase or several, in an order a finger can make (`['start',
    * 'out', 'cancel']`). A hold goes on between calls until `release` or `cancel`, until the app leaves the screen
-   * (`env({ visible: false })`, which cancels it), or until the button goes or stops listening: then the SDK itself
+   * (`env({ visible: false })`, which cancels it), until the app asks for the microphone (`ui.mic`), or until the button goes or stops listening: then the SDK itself
    * calls the handler with `cancel`.
    */
   hold(target: Target, phases: HoldPhase | HoldPhase[]): Promise<void>

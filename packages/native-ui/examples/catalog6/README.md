@@ -98,7 +98,7 @@ page whose pieces send events says the last one on top, `<prefix>-last`.
 | `hold` | `hd-mic` with `hd-says`, `hd-all` (press and long press too), `hd-only`, `hd-off`, `hd-loading` |
 | `keys` | A Page around a ListDetail: `ky-last`, `ky-field` (a field keeps the letters), `ky-sheet` (nothing works under it), `ky-row-0` to `ky-row-7` (a reason under each, `subtitleTone`: 0 danger, 1 attention and cut at its end, 2 a path cut in its middle, 3 success, 4 none), `ky-detail`. The list has j, k, enter, mod+enter, shift+a, shift+mod+arrowdown, `/` and one that is wrong; the detail a, j, mod+arrowleft. Side by side both work, the detail's first; on a phone only the detail's |
 | `chat` | `ch-start`, `ch-open` (`demo-session`), `ch-gone`, `ch-empty` (invalid) |
-| `mic` | `mc-wave`, `mc-wave-hue`; `mc-hold`, `mc-start`, `mc-short` (3 s at most), `mc-later` (says where it goes after 1.5 s), `mc-stop` |
+| `mic` | `mc-wave`, `mc-wave-hue`; `mc-hold` (the first hold only asks for the microphone, and says 0.0 s), `mc-start`, `mc-short` (3 s at most), `mc-later` (says where it goes after 1.5 s), `mc-stop` |
 | `feed` | `fd-list`: 30 items, a `ListRow` whose `subtitleTone` is the item's (warning every third) with `fd-picture` (its `zoom` is ignored there) and `fd-words` |
 
 The widget `last-click` (M, L): `wg-picture`, `wg-last`, `wg-talk` (records

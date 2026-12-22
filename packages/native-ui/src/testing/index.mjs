@@ -319,7 +319,7 @@ class TestHost {
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
-    this.micAllowed = false
+    this.micAllowed = o.micAllowed ?? false
     this.nextInst = 1
     this.deadline = Number.POSITIVE_INFINITY
     this.reported = { exceptions: 0, violations: 0 }
@@ -876,7 +876,10 @@ class TestHost {
     this._answer(reqId, chat ? () => chat(args, this) : true, (opened) => ({ opened: opened === true }))
   }
 
-  /** `micStart`: who may record, then what the person (or the system) says, `ui.mic`: asked until it is yes. */
+  /**
+   * `micStart`: who may record, then what the person (or the system) says, `ui.mic`: asked until it is yes. The
+   * question takes the touch, so it ends a hold (media.hold); without a microphone, a `ui.mic` that throws, none comes.
+   */
   _startMic(reqId, args) {
     const onScreen = this.envState.visible !== false && (this.deck.length > 0 || this.widgetMounts.size > 0)
     if (!onScreen) return this._error(reqId, 'forbidden', 'nothing of this app is on screen')
@@ -887,8 +890,12 @@ class TestHost {
     this.askingForMic = true
     this._answer(reqId, async () => {
       try {
-        const { mic } = this.uiAnswers
-        this.micAllowed ||= mic ? (await mic(args, this)) === true : true
+        if (!this.micAllowed) {
+          const { mic } = this.uiAnswers
+          const says = mic ? mic(args, this) : true
+          this._endHolds()
+          this.micAllowed = (await says) === true
+        }
         if (!this.micAllowed) throw new HostError('denied', 'The microphone is not allowed')
         return this.microphone.start(args)
       } finally {
@@ -1074,10 +1081,7 @@ class TestHost {
     }
     Object.assign(this.envState, diff)
     // The app leaves the screen: the system takes the touch.
-    if (diff.visible === false) {
-      for (const id of this._holds().keys()) this._enqueue([2, id, eventsByName.get('hold').tag, ['cancel']])
-      this.held.clear()
-    }
+    if (diff.visible === false) this._endHolds()
     if (Object.keys(diff).length) this._enqueue([5, diff])
     await this.settle()
   }
@@ -1552,6 +1556,12 @@ class TestHost {
     const bit = 1 << eventsByName.get('hold').tag
     for (const id of this.held.keys()) if (!((this.model.nodes.get(id)?.props.get(2) ?? 0) & bit)) this.held.delete(id)
     return this.held
+  }
+
+  /** The touch is taken away: the button held is canceled. */
+  _endHolds() {
+    for (const id of this._holds().keys()) this._enqueue([2, id, eventsByName.get('hold').tag, ['cancel']])
+    this.held.clear()
   }
 
   /**
