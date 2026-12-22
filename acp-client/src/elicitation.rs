@@ -2,6 +2,8 @@
 //! forms the card can show, the card's request, and the ACP answer for the
 //! person's answer to it.
 
+use std::cmp::Ordering;
+
 use serde_json::{Map, Value, json};
 
 use crate::permission::{
@@ -47,8 +49,55 @@ struct Field {
 #[derive(Debug, Clone, PartialEq)]
 struct Typed {
     takes: Takes,
-    min: Option<f64>,
-    max: Option<f64>,
+    min: Option<Num>,
+    max: Option<Num>,
+}
+
+/// A number as it was written: digits stay exact, where a float rounds
+/// them past 2^53.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Num {
+    Whole(i128),
+    Real(f64),
+}
+
+impl Num {
+    /// A bound as the schema wrote it.
+    fn of(bound: &Value) -> Option<Self> {
+        let whole = bound.as_i64().map(i128::from);
+        let whole = whole.or_else(|| bound.as_u64().map(i128::from));
+        whole
+            .map(Self::Whole)
+            .or_else(|| bound.as_f64().map(Self::Real))
+    }
+
+    /// How this number stands to `other`, with no rounding.
+    fn cmp(self, other: Self) -> Ordering {
+        match (self, other) {
+            (Self::Whole(a), Self::Whole(b)) => a.cmp(&b),
+            (Self::Real(a), Self::Real(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+            // Against the real one's floor, and below it when it has a fraction.
+            (Self::Whole(a), Self::Real(b)) => match a.cmp(&(b.floor() as i128)) {
+                Ordering::Equal if b.fract() != 0.0 => Ordering::Less,
+                order => order,
+            },
+            (Self::Real(_), Self::Whole(_)) => other.cmp(self).reverse(),
+        }
+    }
+
+    fn within(self, min: Option<Self>, max: Option<Self>) -> bool {
+        min.is_none_or(|min| self.cmp(min) != Ordering::Less)
+            && max.is_none_or(|max| self.cmp(max) != Ordering::Greater)
+    }
+}
+
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Whole(n) => n.fmt(f),
+            Self::Real(n) => n.fmt(f),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,15 +132,14 @@ impl Typed {
     /// The field's value for what the person typed, `None` when the field
     /// does not take it.
     fn value(&self, text: &str) -> Option<Value> {
-        let within =
-            |n: f64| self.min.is_none_or(|min| n >= min) && self.max.is_none_or(|max| n <= max);
+        let within = |n: Num| n.within(self.min, self.max);
         if self.takes == Takes::Text {
-            return within(text.chars().count() as f64).then(|| json!(text));
+            let length = Num::Whole(text.chars().count() as i128);
+            return within(length).then(|| json!(text));
         }
         // Digits are checked and sent as typed: past 2^53 a float rounds them.
         if let Ok(typed) = text.parse::<i128>() {
-            let within = self.min.is_none_or(|min| typed >= min.ceil() as i128)
-                && self.max.is_none_or(|max| typed <= max.floor() as i128);
+            let within = within(Num::Whole(typed));
             return match (within, i64::try_from(typed), u64::try_from(typed)) {
                 (false, ..) => None,
                 (true, Ok(n), _) => Some(json!(n)),
@@ -104,7 +152,7 @@ impl Typed {
         // `3.0` and `1e3` are whole numbers too, while a float holds them.
         let whole = n.fract() == 0.0 && n.abs() < 9e15;
         match self.takes {
-            _ if !within(n) => None,
+            _ if !within(Num::Real(n)) => None,
             _ if whole => Some(json!(n as i64)),
             Takes::WholeNumber => None,
             _ => Some(json!(n)),
@@ -287,7 +335,7 @@ enum Kind<'a> {
 /// How the card asks `property`, `None` for one it cannot ask.
 fn kind(property: &Value) -> Option<Kind<'_>> {
     let typed = |takes, min: &str, max: &str| {
-        let (min, max) = (property[min].as_f64(), property[max].as_f64());
+        let (min, max) = (Num::of(&property[min]), Num::of(&property[max]));
         Some(Kind::Typed(Typed { takes, min, max }))
     };
     let (multi, list) = match property["type"].as_str()? {
@@ -912,7 +960,7 @@ mod tests {
             min: None,
             max,
         };
-        let capped = typed(Takes::WholeNumber, Some(9007199254740992.0));
+        let capped = typed(Takes::WholeNumber, Some(Num::Whole(9007199254740992)));
         let sent = |field: &Typed, text: &str| field.value(text).map(|value| value.to_string());
         assert_eq!(
             sent(&capped, "9007199254740992").as_deref(),
@@ -939,11 +987,29 @@ mod tests {
             Some(json!(18446744073709551616.0))
         );
         assert_eq!(number.value("1.5"), Some(json!(1.5)));
+        // A bound past 2^53 is the one the schema wrote, not its nearest float.
+        let form = form(&with(
+            json!({"n": {"type": "integer", "maximum": 9007199254740995_i64}}),
+            Value::Null,
+        ))
+        .unwrap();
+        let typed = |text: &str| answer(json!([{"header": "Question", "other": text}]), false);
+        assert_eq!(
+            mistyped(&form, &typed("9007199254740996")).as_deref(),
+            Some(
+                "For “Question”, “9007199254740996” is not a whole number of at most 9007199254740995."
+            )
+        );
+        assert_eq!(mistyped(&form, &typed("9007199254740995")), None);
+        assert_eq!(
+            outcome(&form, &typed("9007199254740995")).to_string(),
+            r#"{"action":"accept","content":{"n":9007199254740995}}"#
+        );
         // A bound with a fraction still holds for a whole number.
         let half = Typed {
             takes: Takes::WholeNumber,
-            min: Some(1.5),
-            max: Some(3.5),
+            min: Some(Num::Real(1.5)),
+            max: Some(Num::Real(3.5)),
         };
         assert_eq!(half.value("1"), None);
         assert_eq!(half.value("2"), Some(json!(2)));
