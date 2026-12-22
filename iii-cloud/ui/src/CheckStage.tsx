@@ -52,11 +52,12 @@ import {
   needsYou,
   valuesLine,
 } from './findings'
+import { type FixWaits, isFixOf } from './fixWaits'
 import { askAgent, canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import { canOpenIde, inWorkspace, OpenInIde, workspaceDir } from './ide'
 import { type Mark, MarkIcon } from './marks'
-import { MiniState, useNext } from './miniState'
+import { MiniState, useFix, useNext } from './miniState'
 import {
   activeSameKind,
   agentAsks,
@@ -1318,6 +1319,25 @@ function DeployFacts({
   )
 }
 
+/** What waits in Needs you to go live, when it is not of the commit whose check is on screen: said whole, with its button. */
+function FixNotice({ fix }: { fix: FixWaits | null }) {
+  if (!fix) return null
+  return (
+    <Notice
+      variant="warn"
+      headline={fix.title}
+      detail={fix.detail}
+      action={
+        fix.next ? (
+          <Button variant="secondary" disabled={fix.next.busy} onClick={fix.next.run}>
+            {fix.next.label}
+          </Button>
+        ) : undefined
+      }
+    />
+  )
+}
+
 /* ── The screen ────────────────────────────────────────────────────── */
 
 export function CheckStage(props: CheckStageProps) {
@@ -1331,6 +1351,7 @@ export function CheckStage(props: CheckStageProps) {
   const launching = launch?.kind === 'launching'
   const doneNext = useNext()
   const { show: showMini } = useContext(MiniState)
+  const fix = useFix()
   // A value saved in iii cloud that the local run's .env did not get: said under the values, with the check's own words.
   const [notSavedHere, setNotSavedHere] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -1461,6 +1482,7 @@ export function CheckStage(props: CheckStageProps) {
           }
           actions={idle}
         />
+        <FixNotice fix={fix} />
         {panel}
         {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
         <Notice
@@ -1575,6 +1597,15 @@ export function CheckStage(props: CheckStageProps) {
     !pr &&
     !!c &&
     (tipNow ? sameCommit(tipNow, c.commit) : sameCommit(c.base, c.commit) && !c.commits?.length)
+  // This very commit waits in Needs you to go live: the page says what that item says, with its button.
+  const itsFix = isFixOf(fix, c?.commit) && !running && !staleSource ? fix : null
+  // It went, and by whatever pull request the worker found for it: this page has none to show.
+  const sent =
+    production && !pr && c
+      ? s.deploys.find(
+          (d) => d.environment_id === envId && d.check_id === c.id && ['running', 'ready'].includes(d.outcome),
+        )
+      : undefined
   const deploy = async () => {
     const d = await call<Deploy>(
       'deploy',
@@ -1967,13 +1998,17 @@ export function CheckStage(props: CheckStageProps) {
   const prLock =
     !assisted && s.pr_error
       ? `The pull request can't be read: ${plainMessage(s.pr_error)}`
-      : !assisted && deployable && !pr && !atTip
-        ? 'Production deploys through a pull request: open it first.'
-        : !assisted && pr && live
-          ? `Pull request #${pr.number} is merged and live: nothing new to deploy.`
-          : !assisted && pr?.main_moved && pr.state !== 'MERGED'
-            ? `${pr.base} moved since the pull request was checked. Check again.`
-            : undefined
+      : itsFix && !itsFix.deploys
+        ? itsFix.detail
+        : sent
+          ? `${sha7(c?.commit ?? '')} went out as #${sent.number}: nothing new to deploy.`
+          : !assisted && deployable && !pr && !atTip && !itsFix
+            ? 'Production deploys through a pull request: open it first.'
+            : !assisted && pr && live
+              ? `Pull request #${pr.number} is merged and live: nothing new to deploy.`
+              : !assisted && pr?.main_moved && pr.state !== 'MERGED'
+                ? `${pr.base} moved since the pull request was checked. Check again.`
+                : undefined
   const staleDeploy = !!error && CHECK_AGAIN.has(error.code)
   // Every control that deploys obeys these: another deployment going, signed out, an out-of-date page, a deploy being
   // sent, the agent fixing a failed deployment. (Its own stop's lock, "Check X first", is the one it overrides.)
@@ -2044,6 +2079,8 @@ export function CheckStage(props: CheckStageProps) {
     `Check ${source} for ${env}`
   ) : running && !working ? (
     `Checking ${source} for ${env}`
+  ) : itsFix ? (
+    itsFix.title
   ) : ready && !problemsN ? (
     !production && c ? (
       // The board's words: the commit in mono, when it passed, and that it ran the way iii cloud will run it.
@@ -2062,7 +2099,9 @@ export function CheckStage(props: CheckStageProps) {
               : `pull request #${pr.number} is ready to merge`
           : atTip
             ? 'nothing to merge, ready to deploy'
-            : `${env} deploys through a pull request`
+            : sent
+              ? `it went out as #${sent.number}`
+              : `${env} deploys through a pull request`
       }`
     )
   ) : // Deploy is open and what is listed is not what it waits for (the agent's failed run): say what was not checked.
@@ -2118,7 +2157,9 @@ export function CheckStage(props: CheckStageProps) {
           file={replaced ? (hubOf(host).pickedManifest(envId) ?? undefined) : undefined}
         />
       )}
-      {production && c && !replaced && !running && deployable ? (
+      {itsFix ? (
+        <p className="iii-cloud-cs-sub">{itsFix.detail}</p>
+      ) : production && c && !replaced && !running && deployable && !sent ? (
         pr ? (
           <p className="iii-cloud-cs-sub">
             Pull request #{pr.number}, <Mono>{pr.head}</Mono> → {pr.base} ·{' '}
@@ -2145,7 +2186,7 @@ export function CheckStage(props: CheckStageProps) {
           Not everything was checked here: {cause.line}.
           {canDeployNow
             ? ' You can still deploy.'
-            : production && !pr && !atTip && deployable && !(lock ?? takenLock ?? lockBesidesPr)
+            : production && !pr && !atTip && !itsFix && !sent && deployable && !(lock ?? takenLock ?? lockBesidesPr)
               ? ' Your agent opens the pull request next.'
               : ''}
         </p>
@@ -2168,11 +2209,18 @@ export function CheckStage(props: CheckStageProps) {
         Check again
       </Button>
     )
-  const askPr = production && deployable && !pr && !atTip
+  const askPr = production && deployable && !pr && !atTip && !itsFix && !sent
   const prAgent = activeSameKind(s, 'pull_request')
   let primary: ReactNode
   let note: ReactNode = null
-  if (askPr) {
+  if (itsFix) {
+    primary = itsFix.next ? (
+      <PageAction disabled={itsFix.next.busy} onClick={itsFix.next.run}>
+        {itsFix.deploys ? <Rocket aria-hidden /> : null}
+        {itsFix.next.label}
+      </PageAction>
+    ) : null
+  } else if (askPr) {
     // Production deploys through a pull request: the main action opens it (then it merges and deploys).
     primary =
       prAgent || agentOn(s) ? (
@@ -2188,7 +2236,7 @@ export function CheckStage(props: CheckStageProps) {
     primary = (
       <PageAction disabled={!!off || running} onClick={startDeploy}>
         <Rocket aria-hidden />
-        {assisted || merged || atTip ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
+        {assisted || merged || atTip || sent ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
       </PageAction>
     )
     note = off
@@ -2966,6 +3014,7 @@ export function CheckStage(props: CheckStageProps) {
         }
         actions={action}
       />
+      {itsFix ? null : <FixNotice fix={fix} />}
       {panel}
       {shownError ? <ActionError host={host} status={s} error={shownError} checkAgain={checkAgain} go={go} /> : null}
       {notSavedHere ? <Notice variant="warn" headline={notSavedHere} /> : null}

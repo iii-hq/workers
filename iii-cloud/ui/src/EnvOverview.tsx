@@ -11,6 +11,7 @@ import { sameCommit } from './commits'
 import type { Again } from './EnvSide'
 import { FixButton } from './FailureCard'
 import { needsYou, valuesLine } from './findings'
+import type { FixWaits } from './fixWaits'
 import { useMachinesStream } from './follow'
 import { handOff } from './handoff'
 import { LOCKED_WHY, useActions, useLocked } from './hub'
@@ -99,6 +100,7 @@ export { Section }
 export type NextState =
   | 'held'
   | 'running'
+  | 'fix'
   | 'you'
   | 'agent'
   | 'passed'
@@ -182,6 +184,7 @@ export function blockedNext(
  * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
  *  1. held: a deployment iii cloud holds for the person's approval
  *  2. running: a deployment is going (`elsewhere` when a push from another machine started it)
+ *  2b. fix: a fix, or commits of the person's, is checked and waits to go live: the item of Needs you, in its words
  *  3. you: the latest check has problems only the person can solve
  *  4. agent: the agent is working, or the check is running, and nothing needs the person
  *  5. passed: a check passed on a commit the environment does not serve (not one whose deployment just failed)
@@ -209,6 +212,8 @@ export function nextAction(
     blocked?: { issues: PlanIssue[]; source: CloudPlan['plan']['source'] | null } | null
     /** Another environment serves commits this one doesn't (production's page only). */
     promote?: Promote | null
+    /** What waits in Needs you to go live here. */
+    fix?: FixWaits | null
   } = {},
 ): Next {
   const now = opts.now ?? Date.now()
@@ -272,6 +277,8 @@ export function nextAction(
       },
     }
   }
+
+  if (opts.fix) return { state: 'fix', wait: true, primary: true, title: opts.fix.title, detail: opts.fix.detail }
 
   const c = s.check?.environment_id === envId ? s.check : null
   const branch = p ? sourceLabel(s, name) : null
@@ -529,6 +536,7 @@ export function useBars(status: Status, envId: string) {
 const NEXT_TONE: Record<NextState, cl.CloudTone> = {
   held: 'warn',
   running: 'info',
+  fix: 'warn',
   you: 'warn',
   agent: 'info',
   passed: 'ok',
@@ -594,8 +602,10 @@ export function NextCard({
   }
   const variant = next.primary ? 'primary' : 'ghost'
   // "Do it for me" in every state of the Next card (it says "Your agent is on it" while one is at work). A failed
-  // deployment has "Fix with your agent" instead (FailedActions); the "Also" card only shows what else blocks.
-  const auto = label === 'Next' && next.state !== 'failed' ? <AutoButton host={host} status={status} /> : null
+  // deployment has "Fix with your agent" instead (FailedActions), and what waits in Needs you its own button; the
+  // "Also" card only shows what else blocks.
+  const auto =
+    label === 'Next' && !['failed', 'fix'].includes(next.state) ? <AutoButton host={host} status={status} /> : null
   const stage = going ? going.stages.find((x) => x.status === 'in_progress' || x.status === 'running') : undefined
   // Canvas b03: the header band, then one row (a state dot, the title and its line, the buttons at the right).
   return (

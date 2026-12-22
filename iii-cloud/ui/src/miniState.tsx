@@ -3,16 +3,25 @@
 // focus it; when the agent is done the button is the next action, until its work is merged or the person closes it.
 import { Button } from '@iii-dev/console-ui'
 import { createContext, useContext } from 'react'
+import type { FixWaits } from './fixWaits'
 import { MarkIcon } from './marks'
 import { heldCall } from './model'
 import type { Status } from './types'
 
-export type Next = { label: string; run: () => void }
+export type Next = { label: string; run: () => void; busy?: boolean }
 
-export const MiniState = createContext<{ open: boolean; asks: boolean; next: Next | null; show: () => void }>({
+export const MiniState = createContext<{
+  open: boolean
+  asks: boolean
+  next: Next | null
+  /** What waits in Needs you to go live in this environment. */
+  fix: FixWaits | null
+  show: () => void
+}>({
   open: false,
   asks: false,
   next: null,
+  fix: null,
   show: () => undefined,
 })
 
@@ -47,11 +56,12 @@ export function OnItButton({ status }: { status: Status }) {
 
 /** The next action the agent's finished work leaves to the person; null while there is none. */
 export const useNext = () => useContext(MiniState).next
+export const useFix = () => useContext(MiniState).fix
 
-/** The page's button when the agent is done: "Merge and deploy on the Check" or "Open the Check". */
+/** The page's button when the agent is done: what Needs you says of its fix, "Merge and deploy on the Check" or "Open the Check". */
 export function NextButton({ next }: { next: Next }) {
   return (
-    <Button variant="primary" onClick={next.run}>
+    <Button variant="primary" disabled={next.busy} onClick={next.run}>
       {next.label}
     </Button>
   )

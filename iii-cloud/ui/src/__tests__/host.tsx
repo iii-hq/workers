@@ -4,6 +4,8 @@ import type { Status } from '../types'
 
 export type Call = { id: string; payload: Record<string, unknown> | undefined }
 
+const READ_EVERYWHERE = ['iii-cloud::alerts', 'control-plane::attention::list']
+
 /** A fake host: `iii.call` answers `status` from the fixture (or a function, read on every call) and records every call. */
 export function fakeHost(
   status: Status | (() => Status),
@@ -18,8 +20,8 @@ export function fakeHost(
     iii: {
       browserId: 'console-test',
       call: vi.fn(async (id: string, payload?: Record<string, unknown>) => {
-        // The header's bell reads the alerts on every page: a suite that gave no answer for them did not ask.
-        if (id !== 'iii-cloud::alerts' || id in answers) calls.push({ id, payload })
+        // Every page reads the alerts and what waits in Needs you: a suite that gave no answer for them did not ask.
+        if (!READ_EVERYWHERE.includes(id) || id in answers) calls.push({ id, payload })
         if (id === 'iii-cloud::status') return typeof status === 'function' ? status() : status
         const a = answers[id]
         if (a instanceof Error) throw a

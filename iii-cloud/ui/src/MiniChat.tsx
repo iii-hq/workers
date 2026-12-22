@@ -34,6 +34,7 @@ import { FOLDER_NOTE, useChatBeside, useFolderNote, useLaunch } from './asked'
 import { ChatPick, chatScope, scopeWords, usePickState } from './chatContext'
 import { StatePill } from './cloud'
 import { findings, location, needsYou } from './findings'
+import { useFixWaits } from './fixWaits'
 import { askAgent, canOpenChat, chatOf, openChatFor } from './handoff'
 import { useActions, useChecking } from './hub'
 import { canOpenIde, inWorkspace, openInIde } from './ide'
@@ -170,14 +171,20 @@ export function WithMiniChat({
   const pr = handoffPr(status)
   const done = available && a?.state === 'done' && !closed && pr?.state !== 'MERGED'
   const envId = status.check?.environment_id ?? status.project?.environment?.id ?? ''
+  // What waits in Needs you comes with its own button, the same one here.
+  const fix = useFixWaits(host, status, route && 'env' in route && route.env ? route.env : envId)
   const next = useMemo<Next>(
-    () => ({
-      label: pr?.state === 'OPEN' ? 'Merge and deploy on the Check' : 'Open the check',
-      run: () => go({ at: 'deploy', env: envId }),
-    }),
-    [pr?.state, go, envId],
+    () =>
+      fix?.next ?? {
+        label: pr?.state === 'OPEN' ? 'Merge and deploy on the Check' : 'Open the check',
+        run: () => go({ at: 'deploy', env: envId }),
+      },
+    [fix, pr?.state, go, envId],
   )
-  const value = useMemo(() => ({ open, asks, next: done ? next : null, show }), [open, asks, done, next, show])
+  const value = useMemo(
+    () => ({ open, asks, next: fix?.next ?? (done ? next : null), fix, show }),
+    [open, asks, done, next, fix, show],
+  )
   return (
     <MiniState.Provider value={value}>
       <ChatPick.Provider value={available ? setPick : null}>{children}</ChatPick.Provider>

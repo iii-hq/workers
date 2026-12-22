@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { ArrowUpRight, FolderOpen, GitBranch, GitCommitHorizontal, ScrollText, Undo2 } from '@iii-workers/icons'
+import { ArrowUpRight, FolderOpen, GitBranch, GitCommitHorizontal, Rocket, ScrollText, Undo2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -29,6 +29,7 @@ import {
 import { PlanIssues, usePlanBlock } from './EnvSide'
 import { blockingCount } from './findings'
 import { OpenInIde, workspaceDir } from './ide'
+import { useFix } from './miniState'
 import {
   ago,
   barLeft,
@@ -550,8 +551,10 @@ export function EnvHome({
   const waiting = status.secrets.some((r) => r.state === 'waiting')
   const values = useValues(host, status, (first || waiting) && c ? { manifest: c.manifest || null } : null)
   const { promote, read: promoteRead, retry: retryPromote } = usePromote(host, status, envId, live)
+  const fix = useFix()
   const next = nextAction(status, envId, {
     promote,
+    fix,
     live,
     cloud: cloud?.deployments,
     members,
@@ -661,6 +664,11 @@ export function EnvHome({
                   buttons={
                     failed ? (
                       <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
+                    ) : next.state === 'fix' && fix?.next ? (
+                      <Button variant="primary" size="sm" disabled={fix.next.busy} onClick={fix.next.run}>
+                        {fix.deploys ? <Rocket aria-hidden /> : null}
+                        {fix.next.label}
+                      </Button>
                     ) : next.promote ? (
                       <PromoteAction host={host} status={status} promote={next.promote} />
                     ) : undefined
