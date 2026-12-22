@@ -521,8 +521,10 @@ rules:
   - '!document::on-config-change'
 
   # canvas: internal target. The hot-reload hook follows the same pattern as
-  # the other on-config-change denies.
+  # the other on-config-change denies; ui-file serves the whiteboard's fonts to
+  # the ADE.
   - '!canvas::on-config-change'
+  - '!canvas::ui-file'
   # a2ui: Console action ingress and lifecycle hooks are trusted plumbing.
   # Agents compose/apply surfaces through the public functions below; only the
   # Console may inject a user gesture into an existing Harness session.

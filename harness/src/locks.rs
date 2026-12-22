@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::OwnedMutexGuard;
 
+use crate::types::message::AgentMessage;
+
 type LockMap = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
 
 #[derive(Clone, Default)]
@@ -81,7 +83,30 @@ impl SessionLocks {
 /// `SessionLocks` above.
 #[derive(Clone, Default)]
 pub struct TurnCancels {
-    map: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
+    map: Arc<Mutex<HashMap<String, Cancel>>>,
+    /// The last [`Self::tick`].
+    last: Arc<Mutex<i64>>,
+    /// When each session was last asked to stop. See [`Self::note_stop`].
+    asked: Arc<Mutex<HashMap<String, i64>>>,
+}
+
+/// How long [`TurnCancels::note_stop`] is kept: far longer than a send takes to
+/// start its turn.
+const STOP_KEPT_MS: i64 = 3_600_000;
+
+struct Cancel {
+    fired: tokio::sync::watch::Sender<bool>,
+    /// When the latest `harness::stop` of the turn was asked for.
+    stopped_at: Option<i64>,
+}
+
+impl Default for Cancel {
+    fn default() -> Self {
+        Self {
+            fired: tokio::sync::watch::channel(false).0,
+            stopped_at: None,
+        }
+    }
 }
 
 impl TurnCancels {
@@ -93,20 +118,76 @@ impl TurnCancels {
     pub fn fire(&self, turn_id: &str) {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
         map.entry(turn_id.to_string())
-            .or_insert_with(|| tokio::sync::watch::channel(false).0)
+            .or_default()
+            .fired
             .send_replace(true);
+    }
+
+    /// The next stamp in the order of stops and messages: the time in ms, but
+    /// always later than the last stamp and than `seen`, one a record already
+    /// has. So two are never the same, and the order holds when the system's
+    /// clock is set back.
+    pub fn tick(&self, seen: Option<i64>) -> i64 {
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        let next = (*last).max(seen.unwrap_or(0)) + 1;
+        *last = next.max(AgentMessage::now_ms());
+        *last
+    }
+
+    /// `stamp`, of a stop or a message that came now, for a record that has the
+    /// stamp `seen` of the other. One that [`Self::tick`] has not reached is
+    /// from before the harness started again with its clock set back: what came
+    /// now is later.
+    pub fn later_than(&self, stamp: i64, seen: Option<i64>) -> i64 {
+        match seen {
+            Some(seen) if seen >= self.tick(None) => self.tick(Some(seen)),
+            _ => stamp,
+        }
+    }
+
+    /// Note a `harness::stop` of `session_id`, before its turn is looked for.
+    /// A message that came first may still be on its way to a turn: the turn it
+    /// starts finds the stop in [`Self::stopped_since`].
+    pub fn note_stop(&self, session_id: &str, asked_at: i64) {
+        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        asked.retain(|_, at| *at > asked_at - STOP_KEPT_MS);
+        let last = asked.entry(session_id.to_string()).or_insert(asked_at);
+        *last = asked_at.max(*last);
+    }
+
+    /// When `session_id` was last asked to stop, if that came after a message
+    /// with the stamp `written_at`.
+    pub fn stopped_since(&self, session_id: &str, written_at: Option<i64>) -> Option<i64> {
+        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
+        let asked_at = asked.get(session_id).copied();
+        asked_at.filter(|at| written_at.is_some_and(|written_at| written_at < *at))
+    }
+
+    /// [`Self::fire`] for a `harness::stop` asked for at `asked_at`.
+    pub fn stop(&self, turn_id: &str, asked_at: i64) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        let cancel = map.entry(turn_id.to_string()).or_default();
+        cancel.stopped_at = cancel.stopped_at.max(Some(asked_at));
+        cancel.fired.send_replace(true);
+    }
+
+    /// When the latest [`Self::stop`] of `turn_id` was asked for.
+    pub fn stopped_at(&self, turn_id: &str) -> Option<i64> {
+        let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(turn_id)?.stopped_at
     }
 
     pub fn is_fired(&self, turn_id: &str) -> bool {
         let map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.get(turn_id).is_some_and(|s| *s.borrow())
+        map.get(turn_id).is_some_and(|c| *c.fired.borrow())
     }
 
     /// Subscribe to `turn_id`'s cancel signal, creating it on first use.
     pub fn watch(&self, turn_id: &str) -> tokio::sync::watch::Receiver<bool> {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
         map.entry(turn_id.to_string())
-            .or_insert_with(|| tokio::sync::watch::channel(false).0)
+            .or_default()
+            .fired
             .subscribe()
     }
 
@@ -119,10 +200,44 @@ impl TurnCancels {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionLocks, TurnCancels};
+    use super::{STOP_KEPT_MS, SessionLocks, TurnCancels};
     use crate::types::turn::SkillContext;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    #[test]
+    fn stamps_only_go_up() {
+        let clock = TurnCancels::default();
+        let first = clock.tick(None);
+        assert!(clock.clone().tick(None) > first);
+        // A message this process queued is where it is.
+        assert_eq!(clock.later_than(first, Some(first + 1)), first);
+        // The clock was an hour ahead, and is set back.
+        let ahead = first + 3_600_000;
+        assert_eq!(clock.tick(Some(ahead)), ahead + 1);
+        assert_eq!(clock.tick(None), ahead + 2);
+        // A restart forgets that, and meets it on a record.
+        let clock = TurnCancels::default();
+        let asked_at = clock.tick(None);
+        assert!(clock.later_than(asked_at, Some(ahead)) > ahead);
+        assert_eq!(clock.later_than(asked_at, None), asked_at);
+    }
+
+    #[test]
+    fn a_stop_is_about_what_came_before_it() {
+        let cancels = TurnCancels::default();
+        cancels.note_stop("s", 10);
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
+        assert_eq!(cancels.stopped_since("s", Some(11)), None);
+        assert_eq!(cancels.stopped_since("s", None), None);
+        assert_eq!(cancels.stopped_since("other", Some(9)), None);
+        // Two can be noted out of order.
+        cancels.note_stop("s", 8);
+        assert_eq!(cancels.stopped_since("s", Some(9)), Some(10));
+        // One of another session long after lets it go.
+        cancels.note_stop("other", 10 + STOP_KEPT_MS);
+        assert_eq!(cancels.stopped_since("s", Some(9)), None);
+    }
 
     /// The property the abort-write fix relies on: two holders of the SAME
     /// session lock never overlap, so a read-modify-write under the guard can't

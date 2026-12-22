@@ -4,8 +4,8 @@
  * import from the ADE, so this is a small copy of
  * ade/web/src/lib/mermaid-frame.ts: change both.
  *
- * Only here: no DNS lookups ahead of a click. Firefox does one for a link in
- * an HTML label, which a diagram can turn on here and not in the ADE.
+ * No DNS lookups ahead of a click either: Firefox does one for a link in an
+ * HTML label, which a diagram can turn on here.
  */
 
 import type { parseMermaidToExcalidraw } from '@excalidraw/mermaid-to-excalidraw'
