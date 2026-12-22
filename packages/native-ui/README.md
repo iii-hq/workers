@@ -112,8 +112,8 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
 `Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
 `Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
-`Markdown.images`, `ListRow.subtitleTone`, `CodeView.numbers`, `DataGrid.checked`,
-`Diff kind="words"`, `Chart.ahead`,
+`Markdown.images`, `ListRow.subtitleTone`, `CodeView.numbers`,
+`Timestamp.size`, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`,
 `Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
@@ -297,6 +297,9 @@ sends `true`); `strike` crosses a checked label out (a to-do).
 <Timestamp at={run.started_at} style="elapsed" role="code" />
 ```
 
+With `elapsed`, `size` (catalogue 6) makes it a clock: the size of its
+digits, 16 to 120, shrunk to fit, as `Countdown`'s.
+
 **`CodeView`** shows code (the children or `text`) in the app's code theme:
 `language` colours what the host knows, `diff` colours added and removed
 lines; `lineNumbers` from `startLine`, `highlight` marks lines or ranges
@@ -437,7 +440,9 @@ their marks, a `now` line and `highlights` (a span across the lanes). A mark
 turns by itself; `state` says `failed`, `running` or `missed`. A lane too
 frequent to draw takes a `band: { every }` with only its exceptions as
 marks. `onSelect(track, mark)`; `mark` is null off a mark. `labelWidth` is
-the width of the names, so a Chart can line up under the hours.
+the width of the names, so a Chart can line up under the hours. A track that
+is silenced or switched off is `muted` (catalogue 6), in grey whatever its
+`hue`: say it in its `detail` too.
 
 ```tsx
 <Timeline from={day.start} to={day.end} now zone={zone()} selected={job()} onSelect={setJob}
@@ -656,6 +661,8 @@ What catalogue 6 adds to older pieces:
 - **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
   failed" in `danger`). The words say it too, never the colour alone.
 - **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
+- **`Timestamp`**: `size`, a large clock that counts up. **`Timeline`**:
+  `muted` on a track, for one that is silenced or switched off.
 - **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
   it there are no boxes), and `onCheck(keys)` with all of them, those of rows
   a filter hides too. Marking shows at once; set `checked` to what you keep.
@@ -1192,14 +1199,17 @@ was on its way when the control went off there is `host.emit(target,
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a
 touch of the last 5 s. `iii.mic.start` asks `ui.mic(args)` until it says yes,
 which the host remembers (false: `denied`; throw
-`new HostError('unsupported', …)` for no microphone), and the recording runs
-on the fake clock:
+`new HostError('unsupported', …)` for no microphone). As on a device, the
+question ends a hold with `cancel`: the first hold only asks, the second
+records. A test about something else starts with the yes given,
+`createTestHost({ micAllowed: true })`. The recording runs on the fake clock:
 
 ```ts
+await host.hold('talk', 'start')                   // the question: the handler gets start, then cancel
 await host.hold('talk', 'start')
 await host.speak(1200)                             // sound for 1.2 s; tick records silence
 await host.hold('talk', 'release')
-host.recordings[0].chunks                          // [{ seq, ms, last, args }], as calls got them
+host.recordings.at(-1).chunks                      // [{ seq, ms, last, args }], as calls got them
 await host.endRecording('interrupted')             // it ends from outside: a call, the app's own Stop
 ```
 

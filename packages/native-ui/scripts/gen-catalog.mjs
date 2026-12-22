@@ -157,6 +157,7 @@ const ADDED = {
     'Markdown.onOpen',
     'ListRow.subtitleTone',
     'CodeView.numbers',
+    'Timestamp.size',
     'DataGrid.checked',
     'DataGrid.onCheck',
     'Diff.role',

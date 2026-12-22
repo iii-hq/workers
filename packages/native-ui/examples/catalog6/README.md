@@ -92,13 +92,14 @@ page whose pieces send events says the last one on top, `<prefix>-last`.
 | `report` | `rp-page`, `rp-last`. `name` in the params: `sealed.html`, `stuck.html` (also `open-sealed`, `open-stuck`) |
 | `html` | `hv-links`, `hv-count` with `hv-next`, `hv-scheme`, `hv-missing`, `hv-unset`, `hv-tall` |
 | `words` | `wd-hour`, `wd-texts`, `wd-price`, `wd-large`, `wd-small`, `wd-lines`, `wd-other`, `wd-new`, `wd-gone`, `wd-same`, `wd-fields`, `wd-rtl`, `wd-long` |
-| `patch` | `pt-own`: two hunks with the file's own lines (12 to 19, 1039 to 1043, a removed line its old one, none at a hunk's title), line 10 marked, `pt-last` says the position picked and what it shows; `pt-wrap`; `pt-short`: the second hunk is blank; `pt-counted`: from 98, as before |
+| `patch` | `pt-own`: two hunks with the file's own lines (12 to 19, 1039 to 1043, a removed line its old one, none at a hunk's title), line 11, the second title, marked, `pt-last` says the position picked and what it shows; `pt-wrap`; `pt-short`: the second hunk is blank; `pt-counted`: from 98, as before |
 | `rows` | `dg-letters` (41 rows, two marked) with `dg-only-<all, receipt, shipped, password-reset>` and `dg-put-back`, `dg-last`; `dg-few`: the script keeps three at most, a fourth mark goes back |
 | `bars` | `br-call` (opposed, live, a fifth of a second a bar), `br-planned` (to pick), `br-beside`, `br-live`, `br-only-ahead`, `br-no-ahead`, `br-thin` |
+| `time` | `tm-clock` (12:34 and counting, 72 dp), `tm-fits` (1:02:33, 120 dp shrunk to a width of 160), `tm-least` (16 dp), `tm-role`, `tm-time` (ignores its size); `tm-lanes`: `digest` and `sync` muted, a failed mark in each, `tm-last` says what was picked; `tm-note`: now at the lane's end, where the note would be |
 | `hold` | `hd-mic` with `hd-says`, `hd-all` (press and long press too), `hd-only`, `hd-off`, `hd-loading` |
 | `keys` | A Page around a ListDetail: `ky-last`, `ky-field` (a field keeps the letters), `ky-sheet` (nothing works under it), `ky-row-0` to `ky-row-7` (a reason under each, `subtitleTone`: 0 danger, 1 attention and cut at its end, 2 a path cut in its middle, 3 success, 4 none), `ky-detail`. The list has j, k, enter, mod+enter, shift+a, shift+mod+arrowdown, `/` and one that is wrong; the detail a, j, mod+arrowleft. Side by side both work, the detail's first; on a phone only the detail's |
 | `chat` | `ch-start`, `ch-open` (`demo-session`), `ch-gone`, `ch-empty` (invalid) |
-| `mic` | `mc-wave`, `mc-wave-hue`; `mc-hold`, `mc-start`, `mc-short` (3 s at most), `mc-later` (says where it goes after 1.5 s), `mc-stop` |
+| `mic` | `mc-wave`, `mc-wave-hue`; `mc-hold` (the first hold only asks for the microphone, and says 0.0 s), `mc-start`, `mc-short` (3 s at most), `mc-later` (says where it goes after 1.5 s), `mc-stop` |
 | `feed` | `fd-list`: 30 items, a `ListRow` whose `subtitleTone` is the item's (warning every third) with `fd-picture` (its `zoom` is ignored there) and `fd-words` |
 
 The widget `last-click` (M, L): `wg-picture`, `wg-last`, `wg-talk` (records
