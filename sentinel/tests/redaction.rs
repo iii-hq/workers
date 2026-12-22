@@ -7,6 +7,9 @@ use sentinel::Redactor;
 use sentinel::evidence::{EvidenceTruncatedV1, filter_attributes};
 use serde_json::json;
 
+#[path = "fixtures/redact/shapes.rs"]
+mod shapes;
+
 /// `secret` leaves `text` wherever the text travels: as a message, inside a
 /// JSON document kept as a string, and as a line of source.
 fn hides(text: &str, secret: &str) {
@@ -64,6 +67,16 @@ hides! {
     a_mysql_address_without_a_scheme: "dial root:hunter2horse@tcp(db:3306)/shop" => "hunter2horse";
     an_azure_account_key: "AccountName=acme;AccountKey=0123abc+/==;Suffix=x" => "0123abc+/==";
     a_presigned_url: "GET /b/o?X-Amz-Expires=60&X-Amz-Signature=fe5f80f77d5f" => "fe5f80f77d5f";
+    an_azure_signature: "GET https://acme.blob.core.windows.net/c/f?sv=2022&sig=ab%2Bc0123%3D 403" => "ab%2Bc0123";
+    a_google_signature: "https://storage.googleapis.com/b/o?X-Goog-Expires=60&X-Goog-Signature=0a1b2c3d" => "0a1b2c3d";
+    a_cloudfront_signature: "https://d1.cloudfront.net/a.jpg?Expires=1&Signature=nitfHRCr~yY&Key-Pair-Id=K2J" => "nitfHRCr~yY";
+    a_signature_in_a_page: r#"href="https://acme.blob.core.windows.net/c?sv=1&amp;sig=ab%2Bc0123""# => "ab%2Bc0123";
+    a_name_that_ends_in_pass: "DB_PASS=hunter2horse" => "hunter2horse";
+    a_pass_in_json: r#"{"smtp_pass":"correct horse"}"# => "correct horse";
+    a_pass_in_single_quotes: "{ user: 'mira', pass: 'correct horse' }" => "correct horse";
+    a_pass_in_a_header_by_index: "options.smtpPass = 'correct horse'" => "correct horse";
+    a_pgp_key: "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQVYBGN0123abc\n=ab12\n-----END PGP PRIVATE KEY BLOCK-----" => "lQVYBGN0123abc";
+    a_password_after_an_error_with_its_name: "PasswordError: 401, DB_PASSWORD: hunter2horse" => "hunter2horse";
 }
 
 #[test]
@@ -103,6 +116,128 @@ fn what_was_hidden_before_reads_the_same() {
         ),
     ] {
         assert_eq!(redactor.redact(text).0, safe, "{text}");
+    }
+}
+
+/// Messages people meet every day that name a token, a password or a secret
+/// and hold none, each beside what the first redactor made of it. That one is
+/// what the groups already in a store are known by, and no word it kept may go.
+#[test]
+fn an_ordinary_message_reads_as_it_always_did() {
+    let ordinary: Vec<(String, String)> =
+        serde_json::from_str(include_str!("fixtures/redact/ordinary.json")).unwrap();
+    let redactor = Redactor::default();
+    let changed: Vec<_> = ordinary
+        .iter()
+        .filter(|(text, before)| {
+            let now = redactor.redact(text).0;
+            now != *text && now != *before
+        })
+        .map(|(text, _)| (text.as_str(), redactor.redact(text).0))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            // Credentials in an address, both of them: the shape is the same
+            // when they are real.
+            (
+                "user:pass@tcp(db:3306) refused",
+                "[redacted:url_credentials]@tcp(db:3306) refused".to_string()
+            ),
+            (
+                "https://deploy-bot-production@bitbucket.org/acme/app",
+                "https://[redacted:url_credentials]@bitbucket.org/acme/app".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_secret_is_hidden_in_every_shape_it_is_known_in() {
+    let redactor = Redactor::default();
+    let passes = |text: &str| {
+        let (safe, hits) = redactor.redact(text);
+        hits == 0 || safe.contains(shapes::S) || safe.contains(shapes::ENCODED)
+    };
+    for (name, text) in shapes::hidden() {
+        assert!(!passes(&text), "{name}: {}", redactor.redact(&text).0);
+    }
+    for (name, text) in shapes::not_hidden() {
+        assert!(passes(&text), "{name} is hidden now: move it up");
+    }
+}
+
+#[test]
+fn after_a_colon_only_what_looks_like_a_secret_goes() {
+    let redactor = Redactor::default();
+    for text in [
+        "clientSecret: S3cr3tV4lue9xQ",
+        "encryption_key: dXNlcjpwYXNzd29yZA",
+        "session_key: abcdefabcdefabcdefabcdefabcd",
+        "webhook secret: p@ssword",
+        "refresh_token: \"any words between quotes\"",
+        "accessToken: Some(at.0123abc)",
+    ] {
+        assert_eq!(redactor.redact(text).1, 1, "{text}");
+    }
+    for text in [
+        "JWT_SECRET: must be at least 32 characters",
+        "jwt: HS256 is not allowed",
+        "credentials: https://sts.acme.test/v2 answered 403",
+        "credentials: /home/mira/.aws/credentials2 was not found",
+        "Kubernetes secret: default/db-main was not found",
+        "login_failed: password was wrong",
+        "may not read arn:aws:secretsmanager:us-east-1:0123:secret:db-main-a1b2c3",
+        "tests: pass: 12, fail: 3",
+        "pass=14 fail=2, bypass=on, compass=north",
+        "Invalid signature: expected 12 parts",
+        "for (;;) { sig=run(a) }",
+    ] {
+        assert_eq!(redactor.redact(text), (text.to_string(), 0));
+    }
+}
+
+#[test]
+fn in_a_file_a_colon_assigns() {
+    let (safe, hits) = Redactor::default()
+        .redact_source("db:\n  user: shop\n  db_secret: correcthorse\n")
+        .unwrap();
+    assert_eq!(safe, "db:\n  user: shop\n  db_[redacted:source]\n");
+    assert_eq!(hits, 1);
+}
+
+#[test]
+fn a_private_key_that_was_cut_goes_up_to_where_it_was_cut() {
+    let redactor = Redactor::default();
+    let line = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC";
+    for (text, safe) in [
+        (
+            format!("read -----BEGIN PRIVATE KEY-----\n{line}\n{line}\nMIIEv9"),
+            "read [redacted:pem]",
+        ),
+        (
+            format!(
+                "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB01\n\n{line}\nMIIEv…"
+            ),
+            "[redacted:pem]",
+        ),
+        (
+            format!(r"key '-----BEGIN PRIVATE KEY-----\n{line}\nMII9' is cut"),
+            "key '[redacted:pem]' is cut",
+        ),
+        (
+            format!("-----BEGIN PRIVATE KEY-----\n{line}\nfailed to parse the key"),
+            "[redacted:pem]\nfailed to parse the key",
+        ),
+    ] {
+        assert_eq!(redactor.redact(&text).0, safe, "{text}");
+    }
+    // What is said about a key holds none.
+    for text in [
+        "expected a -----BEGIN PRIVATE KEY----- header",
+        "-----BEGIN PRIVATE KEY----- not found in /app/key.pem",
+    ] {
+        assert_eq!(redactor.redact(text), (text.to_string(), 0));
     }
 }
 
