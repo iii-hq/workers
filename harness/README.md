@@ -1152,8 +1152,10 @@ has no session stamp (the harness stamps every call an agent makes), is no
 observer's activation, and its engine-stamped caller is not a worker that
 sends on its own: `a2ui`, `acp-client`, `code-runner`, `control-plane`, `eval`,
 `iii-cloud`, `kanban`, `security-scan`, `sentinel`, `workflow`. `/compact`, a
-message without text, a deduplicated retry and the harness's own in-process
-sends never are; an unkeyed send (the iii CLI, a script) settles nothing. A
+message without text and the harness's own in-process sends never are; a
+deduplicated retry answers nothing itself, but closes the card its first send
+answered when the harness died before that; an unkeyed send (the iii CLI, a
+script) settles nothing. A
 card asked after the message was sent stays open, and a worker's card
 (`deliver_to`, or a `permission`, `trust` or `terminal` object) is answered
 through `harness::ask::answer` only. A person's send marks its idempotency
@@ -2448,7 +2450,12 @@ These internal functions serve the owning worker:
   `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
   16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
   and the ask events, and reads only what the Needs-you index shows. A model's
-  `harness::ask` has no such fields. The same open again (same turn,
+  `harness::ask` has no such fields. A worker's card may also ask what a
+  model's may not: a question with no `options` is a free-text question (the
+  card shows only a field to type in, and the answer is its `other` text), a
+  question may have up to 12 options, and `free_text: false` on a question
+  makes it take only its options (the card shows no "Something else" row,
+  and an answer with `other` text for it is refused). The same open again (same turn,
   questions, `about` and object) answers the stored card while it is open; a
   question id that is another card already is refused with
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer
@@ -2814,7 +2821,9 @@ move the harness:
 Under the `workspace` boundary an approved `git worktree add` also moves the
 boundary there, for sub-agents too. A send that names a root still wins, so a
 client must adopt the mirrored root or its next send moves the session back. A
-re-tasked sub-agent keeps its own root unless the spawn names one.
+re-tasked sub-agent keeps its own root unless the spawn names one. In a session
+that a send held to its folder (`metadata.fs_scope.boundary: "workspace"`), a
+send that names a root outside that folder is refused.
 
 A folder granted for the session (`harness::filesystem::grant`) is stamped only
 on a call in the namespace a call without `namespace` runs in. A call in

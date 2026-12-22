@@ -10,13 +10,16 @@
  * size checks). The vendor bundles are self-contained ES modules the page
  * lazily imports through src/lib/loaders.ts:
  *   - mermaid.js bundles ALL of mermaid (no externals — mermaid never touches
- *     React) and re-exports its API.
- *   - freeform.js bundles @excalidraw/excalidraw + the mermaid→excalidraw
- *     converter with ONLY the react family external (excalidraw must render in
- *     the console's React tree), plus the excalidraw stylesheet as a text
- *     export the runtime injects once.
+ *     React) + the mermaid→excalidraw converter, and re-exports their API.
+ *   - freeform.js bundles @excalidraw/excalidraw with ONLY the react family
+ *     external (excalidraw must render in the console's React tree), plus the
+ *     excalidraw stylesheet as a text export the runtime injects once.
  * Both default-export a no-op setup(): the console eagerly import()s every
  * `script` asset and calls its default export.
+ *
+ * The fonts the whiteboard draws with are files of their own, in
+ * dist/files/excalidraw-<version>/: src/ui.rs serves them, and the ADE hands
+ * them out at `<base>/ui-files/canvas/…`.
  *
  * Every dist file must stay under the console's 8 MiB per-asset cap — the
  * build prints sizes and fails past the cap. The vendor bundles change only
@@ -24,11 +27,23 @@
  * then keeps rebuilding).
  */
 
-import { statSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'
 import esbuild from 'esbuild'
 
+import { buildGuarded } from './guard-excalidraw.mjs'
+
 const SIZE_CAP = 8 * 1024 * 1024
+
+const EXCALIDRAW = 'node_modules/@excalidraw/excalidraw'
+const { version } = JSON.parse(readFileSync(`${EXCALIDRAW}/package.json`, 'utf8'))
+/** The version is in the path: some fonts have no hash in their names, and the
+    browser keeps the files for good. */
+const FILES = `excalidraw-${version}/`
+/** Where the ADE hands them out, from its base. */
+const FILES_URL = `ui-files/canvas/${FILES}`
 
 const mermaidOptions = {
   entryPoints: ['mermaid-entry.ts'],
@@ -54,6 +69,27 @@ const stubExcalidrawLocales = {
       { filter: /@excalidraw\/excalidraw\/dist\/prod\/locales\/.*\.js$/ },
       () => ({ contents: 'export default {}', loader: 'js' }),
     )
+  },
+}
+
+/** The editor's own type (its buttons and menus) is in its stylesheet. */
+const stylesheetFonts = {
+  name: 'stylesheet-fonts',
+  setup(build) {
+    build.onLoad({ filter: /@excalidraw\/excalidraw\/dist\/prod\/index\.css$/ }, (file) => ({
+      contents: readFileSync(file.path, 'utf8').replaceAll('url("./fonts/', `url("./${FILES_URL}fonts/`),
+      loader: 'text',
+    }))
+  },
+}
+
+/** The board's Mermaid runs where the page's does (src/freeform/mermaid.ts). */
+const mermaidOutside = {
+  name: 'mermaid-outside',
+  setup(build) {
+    build.onResolve({ filter: /^@excalidraw\/mermaid-to-excalidraw$/ }, () => ({
+      path: fileURLToPath(new URL('src/freeform/mermaid.ts', import.meta.url)),
+    }))
   },
 }
 
@@ -97,13 +133,31 @@ const freeformOptions = {
   define: {
     'process.env.NODE_ENV': '"production"',
     'process.env.IS_PREACT': '"false"',
+    EXCALIDRAW_FILES: JSON.stringify(FILES_URL),
   },
-  plugins: [stubExcalidrawLocales],
+  plugins: [stubExcalidrawLocales, stylesheetFonts, mermaidOutside],
+  inject: ['src/freeform/guard.tsx'],
   logLevel: 'info',
 }
 
+/** The fonts freeform.js names, and no other: guard-excalidraw.mjs leaves out
+    the ones the worker doesn't carry. */
+function copyFonts() {
+  rmSync('dist/files', { recursive: true, force: true })
+  const names = readFileSync('dist/freeform.js', 'utf8').matchAll(/fonts\/[\w-]+\/[\w-]+\.woff2/g)
+  let bytes = 0
+  for (const name of new Set([...names].map(([name]) => name))) {
+    const file = `dist/files/${FILES}${name}`
+    mkdirSync(path.dirname(file), { recursive: true })
+    copyFileSync(`${EXCALIDRAW}/dist/prod/${name}`, file)
+    bytes += statSync(file).size
+  }
+  console.log(`dist/files: ${bytes} bytes of fonts`)
+}
+
 await esbuild.build(mermaidOptions)
-await esbuild.build(freeformOptions)
+await buildGuarded(freeformOptions)
+copyFonts()
 
 let overCap = false
 for (const file of ['dist/mermaid.js', 'dist/freeform.js']) {

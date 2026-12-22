@@ -20,6 +20,8 @@ import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 interface ExtPageProps {
   /** The registered page to render. */
   pageId: string
+  /** The standalone shell always shows its page. */
+  visible?: boolean
   /**
    * Which side of the workspace tab this pane occupies — forwarded to the
    * page render so extensions can mirror their layout (e.g. put a sidebar
@@ -55,6 +57,7 @@ interface ExtPageProps {
 
 export function ExtPage({
   pageId,
+  visible = true,
   panelSide = 'left',
   tabId = '',
   paneId = '',
@@ -90,6 +93,7 @@ export function ExtPage({
   return (
     <div className="flex-1 min-h-0 overflow-y-auto">
       <Body
+        visible={visible}
         panelSide={panelSide}
         tabId={tabId}
         paneId={paneId}

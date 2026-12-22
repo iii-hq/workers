@@ -28,6 +28,7 @@ fn catalog_has_all_public_functions() {
             "memory::rule::list",
             "memory::rule::set",
             "memory::doctor",
+            "memory::providers",
             "memory::reload",
         ]
     );

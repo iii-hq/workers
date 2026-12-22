@@ -867,6 +867,30 @@ fn structured_answers_match_the_chat_formatter_and_reject_invalid_answers() {
     assert!(answer_text(&entry, &answers[..3]).is_err());
 }
 
+// Prevents: text typed for a question that takes only its options reaching
+// the worker, which has nowhere to put it; and a free-text question having no answer.
+#[test]
+fn a_text_question_is_answered_with_text_and_a_fixed_choice_refuses_it() {
+    let entry: Entry = serde_json::from_value(json!({"session_id":"s","question_id":"q","turn_id":"t",
+        "questions":[{"header":"Replicas","question":"How many?","options":[]},
+        {"header":"TLS","question":"Use TLS?","free_text":false,"options":[{"label":"Yes"},{"label":"No"}]}],
+        "about":{},"asked_at":0,"on_expiry":"block","state":"open"})).unwrap();
+    let answers = |value: Value| serde_json::from_value::<Vec<Answer>>(value).unwrap();
+    assert_eq!(
+        answer_text(
+            &entry,
+            &answers(json!([{"header":"Replicas","other":" 3 "},{"header":"TLS","choice":"Yes"}]))
+        )
+        .unwrap(),
+        "Replicas: 3\nTLS: Yes"
+    );
+    let typed =
+        answers(json!([{"header":"Replicas","other":"3"},{"header":"TLS","other":"maybe"}]));
+    assert!(answer_text(&entry, &typed).is_err());
+    let empty = answers(json!([{"header":"Replicas","other":"  "},{"header":"TLS","choice":"No"}]));
+    assert!(answer_text(&entry, &empty).is_err());
+}
+
 /// The same cases as harness/ui `lib/ask.test.ts` `dismissText`: the two
 /// must build the same text.
 #[test]
@@ -3816,7 +3840,7 @@ fn a_long_message_is_kept_cut_on_a_character_boundary() {
 // after that send (the retry appends nothing, so it answers nothing).
 #[tokio::test]
 async fn a_deduplicated_retry_settles_nothing() {
-    use crate::functions::send::{SendRequest, send_and_settle};
+    use crate::functions::send::SendRequest;
     let (deps, db, server) = fixture().await;
     let keyed = || -> SendRequest {
         serde_json::from_value(json!({"session_id": "s", "message": "Go on",
@@ -3830,10 +3854,50 @@ async fn a_deduplicated_retry_settles_nothing() {
         .unwrap();
     asked_ago(&db, "s", "q", 1_000);
 
-    let (retry, settle) = Box::pin(send_and_settle(&deps, keyed())).await.unwrap();
+    let sent = user_row("e_idem_client-key-1", "Go on", 1, None);
+    let transcript = vec![sent, card_result("t", "q")];
+    db.lock()
+        .unwrap()
+        .transcripts
+        .insert("s".into(), transcript);
+
+    let retry = send_settled(&deps, keyed()).await;
     assert_eq!(retry.deduplicated, Some(true));
-    assert!(settle.is_none());
     assert_eq!(state_of(&db, "s", "q"), "open");
+    server.abort();
+}
+
+// Prevents: a card open for good in every app's Needs-you, when the harness
+// died after it started the turn of the message that answers the card and
+// before it noted the send or settled the card. The client sends it again.
+#[tokio::test]
+async fn a_message_sent_again_after_a_crash_settles_its_card() {
+    let (deps, db, server) = fixture().await;
+    end_turn(&deps, "s").await;
+    accept(&deps, "s", "t", "q", &request(json!({})))
+        .await
+        .unwrap();
+    let asked_at = asked_ago(&db, "s", "q", 1_000);
+    let open = db.lock().unwrap().rows["s/q"].clone();
+    let answer = person_send("s", "Builds: Isolate");
+    let key = answer.idempotency_key.clone().unwrap();
+    let first = send_settled(&deps, answer.clone()).await;
+    {
+        let mut db = db.lock().unwrap();
+        let noted = (crate::state::IDEM_SCOPE.to_owned(), key.clone());
+        db.state.remove(&noted).unwrap();
+        db.rows.insert("s/q".into(), open);
+        let entry_id = crate::ids::idem_user_entry_id(&key);
+        let sent = user_row(&entry_id, "Builds: Isolate", asked_at + 1, None);
+        let transcript = vec![card_result("t", "q"), sent];
+        db.transcripts.insert("s".into(), transcript);
+    }
+    assert_eq!(state_of(&db, "s", "q"), "open");
+
+    let again = send_settled(&deps, answer).await;
+    assert_eq!(again.deduplicated, Some(true));
+    assert_eq!(again.turn_id, first.turn_id);
+    assert_eq!(state_of(&db, "s", "q"), "answered");
     server.abort();
 }
 

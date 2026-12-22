@@ -322,6 +322,10 @@ pub struct GroupGetResponseV1 {
     pub group: GroupSummaryV1,
     /// The message exactly as it was captured, after redaction.
     pub message_sample: String,
+    /// The group that counts the failures of this one from now on. The two read
+    /// the same since a secret went from what was stored of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_occurrence: Option<OccurrenceSummaryV1>,
     /// The diagnosis in force, when an investigation recorded one.
@@ -529,6 +533,28 @@ pub struct IngestStatusV1 {
     pub paused_until: Option<i64>,
 }
 
+/// The pass over what is already stored, after each start and once a day: what
+/// an older version let in goes through the redactor again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoredPassV1 {
+    /// Rows gone through by the pass that is running, or by the last one.
+    pub rows_read: u64,
+    /// Rows that lost something since this worker started.
+    pub rows_rewritten: u64,
+    /// Groups that read the same as another since then, which counts their
+    /// failures now. `sentinel::groups::get` says which one, as `same_as`.
+    #[serde(default)]
+    pub groups_same_as_another: u64,
+    /// When a pass last ended well. Absent: none has since this worker started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<i64>,
+    /// Why the last try ended before the end. It is tried again by itself,
+    /// within minutes, and this goes once one ends well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupCountsV1 {
@@ -571,6 +597,8 @@ pub struct StatusResponseV1 {
     pub engine: EngineStatusV1,
     pub sources: SourcesStatusV1,
     pub ingest: IngestStatusV1,
+    #[serde(default)]
+    pub stored: StoredPassV1,
     pub groups: GroupCountsV1,
     pub investigations: InvestigationCountsV1,
     pub repositories: Vec<RepositoryStatusV1>,

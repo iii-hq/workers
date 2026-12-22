@@ -3,7 +3,6 @@ use clap::Parser;
 use iii_sdk::{InitOptions, register_worker, runtime::WorkerMetadata};
 use judge_typesafe::{JevClient, configuration, register};
 use std::sync::Arc;
-use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(
@@ -15,14 +14,13 @@ struct Cli {
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
 }
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // SAFETY: first in main, before the runtime or any other thread starts.
+    unsafe { judge_provider::boot::run(run()) }?
+}
+
+async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
     let client = JevClient::new(std::env::var("TYPESAFE_API_KEY").ok());
     let iii = Arc::new(register_worker(
         &cli.url,

@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use acp_client::agent_path::{END_MARKER, PathSources, START_MARKER};
-use acp_client::builtin::{BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING};
+use acp_client::builtin::{
+    BUILTINS, Builtin, CODEX_ACP, CODEX_ACP_MISSING, PI_ACP, PI_ACP_MISSING,
+};
 use acp_client::config::RawConfig;
 use acp_client::manager::{Manager, ManagerOptions};
 use acp_client::process::BASE_ENV;
@@ -203,7 +205,7 @@ async fn a_builtin_runs_the_found_file() {
     let marker = lab.folder.path().join("marker");
     let rel = lab.folder.path().join("rel");
     std::fs::create_dir(&rel).unwrap();
-    let body = format!("touch '{}'", marker.display());
+    let body = format!(": > '{}'", marker.display());
     let own = fake_shell(&rel, &body);
     std::fs::rename(own, rel.join("fake-cli")).unwrap();
 
@@ -409,10 +411,14 @@ async fn detection_writes_no_configuration() {
     assert!(written.is_empty(), "{written:?}");
 }
 
-/// The real table's Codex row alone.
-fn codex_row() -> &'static [Builtin] {
-    let at = BUILTINS.iter().position(|r| r.key == "codex").unwrap();
+/// The real table's row of `key` alone.
+fn row_of(key: &str) -> &'static [Builtin] {
+    let at = BUILTINS.iter().position(|r| r.key == key).unwrap();
     &BUILTINS[at..=at]
+}
+
+fn codex_row() -> &'static [Builtin] {
+    row_of("codex")
 }
 
 fn executable(file: &Path, body: &str) {
@@ -474,6 +480,73 @@ async fn codex_and_npx_give_codex_through_npx() {
     assert_eq!(env["PATH"], path_of(&[npx_dir.path(), codex_dir.path()]));
 }
 
+#[tokio::test]
+async fn pi_and_npx_give_pi_through_npx() {
+    let agent = Scripted::new(says_ok());
+    let (npx_dir, pi_dir, inner) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let wrapper = agent.wrapper(inner.path(), "agent");
+    let npx = npx_dir.path().join("npx");
+    executable(&npx, &format!("exec '{}' \"$@\"", wrapper.display()));
+    executable(&pi_dir.path().join("pi"), "exit 1");
+
+    let options = ManagerOptions {
+        builtins: row_of("pi"),
+        ..options(path_of(&[pi_dir.path(), npx_dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    eventually("pi's probe ended", || async {
+        lab.manager.cache("pi").await.is_some()
+    })
+    .await;
+
+    let row = lab.row("pi").await;
+    assert_eq!(row["state"], "ready", "{row}");
+    assert_eq!(row["harness"], "acp-pi");
+    let entry = lab.manager.entry("pi").await.unwrap();
+    assert_eq!(Path::new(&entry.command), npx);
+    let prefix = format!("--prefix={}", npx_dir.path().parent().unwrap().display());
+    assert_eq!(entry.args, [prefix.as_str(), "-y", PI_ACP]);
+    assert_eq!(PI_ACP, "pi-acp@0.0.36");
+    // The adapter is told which `pi` to run: the file found, by its path.
+    let pi = pi_dir.path().join("pi");
+    assert_eq!(entry.env["PI_ACP_PI_COMMAND"], pi.to_str().unwrap());
+    let env = agent.envs()[0].clone();
+    assert_eq!(env["PI_ACP_PI_COMMAND"], pi.to_str().unwrap());
+    assert_eq!(env["PATH"], path_of(&[npx_dir.path(), pi_dir.path()]));
+}
+
+#[tokio::test]
+async fn pi_without_its_adapter_or_npx_says_how_to_install_the_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("ran");
+    // No command in the mark: the agent PATH holds `pi` alone.
+    executable(&dir.path().join("pi"), &format!(": > '{}'", mark.display()));
+    let options = ManagerOptions {
+        builtins: row_of("pi"),
+        ..options(path_of(&[dir.path()]))
+    };
+    let lab = Lab::new(options, json!({"agents": {}})).await;
+    eventually("pi's probe ended", || async {
+        lab.manager.cache("pi").await.is_some()
+    })
+    .await;
+
+    let row = lab.row("pi").await;
+    assert_eq!(row["state"], "soon", "{row}");
+    assert_eq!(row["detail"], PI_ACP_MISSING, "{row}");
+    assert_eq!(row["command"], "pi-acp");
+    // A sign-in and a sign-out start nothing either.
+    let refused = lab.manager.sign_in_start("pi", None).await.unwrap_err();
+    assert_eq!(refused, PI_ACP_MISSING);
+    let refused = lab.manager.sign_out("pi").await.unwrap_err();
+    assert_eq!(refused, PI_ACP_MISSING);
+    assert!(!mark.exists(), "pi was run");
+}
+
 /// Codex's row with only a fake `codex` on the agent PATH, which leaves a
 /// mark when run, once its first probe ended; neither the adapter nor `npx`
 /// is installed. The fake agent is installed by no one yet.
@@ -481,7 +554,7 @@ async fn codex_alone() -> (Lab, Scripted, TempDir, PathBuf) {
     let agent = Scripted::new(says_ok());
     let dir = tempfile::tempdir().unwrap();
     let mark = dir.path().join("ran");
-    let body = format!("touch '{}'", mark.display());
+    let body = format!(": > '{}'", mark.display());
     executable(&dir.path().join("codex"), &body);
     let options = ManagerOptions {
         builtins: codex_row(),

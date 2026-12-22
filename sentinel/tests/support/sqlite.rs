@@ -8,6 +8,8 @@
 
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
+
 use async_trait::async_trait;
 use rusqlite::Connection;
 use rusqlite::types::{Value as SqlValue, ValueRef};
@@ -17,22 +19,46 @@ use tokio::sync::Mutex;
 
 pub struct SqliteDb {
     connection: Mutex<Connection>,
+    /// Its file, which goes with it.
+    file: Option<PathBuf>,
+}
+
+impl Drop for SqliteDb {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 impl SqliteDb {
     pub fn in_memory() -> Self {
         let connection = Connection::open_in_memory().expect("open an in-memory database");
+        Self::over(connection, None)
+    }
+
+    pub fn file(path: &Path) -> Self {
+        let connection = Connection::open(path).expect("open a database file");
+        Self::over(connection, Some(path.into()))
+    }
+
+    fn over(connection: Connection, file: Option<PathBuf>) -> Self {
         connection
             .execute_batch("PRAGMA foreign_keys = ON;")
             .expect("enable foreign keys");
         Self {
             connection: Mutex::new(connection),
+            file,
         }
     }
 }
 
 #[async_trait]
 impl Db for SqliteDb {
+    async fn is_sqlite(&self) -> Result<bool, SentinelError> {
+        Ok(true)
+    }
+
     async fn query(&self, sql: &str, params: Vec<Value>) -> Result<Vec<NamedRow>, SentinelError> {
         let connection = self.connection.lock().await;
         let mut statement = connection.prepare(sql).map_err(failed)?;

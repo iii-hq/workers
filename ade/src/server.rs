@@ -159,6 +159,12 @@ pub fn router(state: AppState) -> Router {
             header::HeaderName::from_static("referrer-policy"),
             HeaderValue::from_static("no-referrer"),
         ))
+        // A browser may look up the host of every link on a page before
+        // anyone clicks it; a reply's link could spell out what it knows there.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::HeaderName::from_static("x-dns-prefetch-control"),
+            HeaderValue::from_static("off"),
+        ))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
@@ -733,6 +739,10 @@ mod tests {
             assert_eq!(
                 response.headers().get("referrer-policy"),
                 Some(&HeaderValue::from_static("no-referrer"))
+            );
+            assert_eq!(
+                response.headers().get("x-dns-prefetch-control"),
+                Some(&HeaderValue::from_static("off"))
             );
             assert_eq!(
                 response.headers().get("cross-origin-resource-policy"),

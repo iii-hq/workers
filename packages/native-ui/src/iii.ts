@@ -90,16 +90,27 @@ export interface Ui {
   toast(text: string, options: ToastOptions): Promise<boolean>
   /**
    * A list of actions: an action sheet on the phone, a context menu (NSMenu)
-   * on the Mac. Resolves with the index, or -1. From a widget this,
-   * `confirm` and `prompt` reject with `forbidden`, as `iii.openUrl`,
-   * `share` and `saveFile`: open a page that asks, or ask on the button
-   * itself.
+   * on the Mac. Resolves with the index, or -1: dismissed, or gone with the
+   * page it was over, in an app of any catalogue. It listens as `confirm`
+   * does. From a widget this, `confirm` and `prompt` reject with `forbidden`,
+   * as `iii.openUrl`, `share` and `saveFile`: open a page that asks, or ask
+   * on the button itself.
    */
   actionMenu(
     anchor: NodeRef | null,
     menu: { title?: string; subtitle?: string; actions: MenuAction[] },
   ): Promise<number>
+  /**
+   * Resolves true for a yes, false for anything else. A question comes at
+   * once, over a Sheet of the app's too, but it takes no press and no key
+   * until 500 ms have gone by with none: its buttons are dimmed until then.
+   * So the second tap of a double tap, or a Return meant for a field, never
+   * answers it. `actionMenu`, `prompt`, `iii.openUrl`, `share`, `saveFile`
+   * where it asks (a computer), and the app's question about the microphone
+   * listen the same way, in an app of any catalogue.
+   */
   confirm(opts: { title: string; message?: string; confirm: string; destructive?: boolean }): Promise<boolean>
+  /** Resolves with the text, or null when it was dismissed. It listens as `confirm` does. */
   prompt(opts: {
     title: string
     message?: string
@@ -116,7 +127,9 @@ export interface Ui {
 export interface Nav {
   /**
    * Pushes a page declared in defineApp; resolves with the result of its
-   * pop, or null (Back). From a widget (catalogue 6) it opens the app with
+   * pop, or null (Back). The page under it is where it was when this one
+   * goes: a page keeps its place, so a script keeps no scroll positions.
+   * From a widget (catalogue 6) it opens the app with
    * the page on top; in an app of an older one it doesn't, and a widget goes
    * to a page with its own `open`.
    */
@@ -143,7 +156,9 @@ export interface ShareFile {
 export interface Chat {
   /**
    * Opens a new conversation with `text` in its field, for the person to
-   * read, change and send: nothing is sent by itself. It may be a stranger's:
+   * read, change and send: nothing is sent by itself. When a message they
+   * haven't sent is there, it stays: `text` goes after it, a blank line
+   * between, and the app says so. `text` may be a stranger's:
    * the app keeps as words a `#file(…)`, a mention, a command at its start
    * and an `@` before a path that leaves the folder or is hidden, an MCP
    * resource or `agent-…` (a backslash before the sign, or a character nobody
@@ -151,11 +166,21 @@ export interface Chat {
    * pill, go. A path inside the folder, `@src/a.ts`, may be attached,
    * and Claude Code still obeys `ultracode` in the text and closes on one
    * that is only `exit`, `quit`, `:q` or `:wq`.
-   * Resolves false when this environment has no Chat. From a widget it needs
-   * a touch on a widget of the app in the last 5 s, else `forbidden`.
+   * The Chat comes at once, over a Sheet or a menu of the app's too, and
+   * this resolves as soon as it is there: a Sheet left open leaves the screen
+   * with its page and is there again when the person comes back, unless the
+   * script closes it. Only a question of the app's own (`confirm`, `prompt`,
+   * `openUrl`, `saveFile` on a computer, the microphone's) is answered first.
+   * Resolves false when this environment has no Chat, or when the person left
+   * the page before the engine answered. From a widget it needs a touch on a
+   * widget of the app in the last 5 s, else `forbidden`.
    */
   start(text: string): Promise<boolean>
-  /** Opens a conversation by its session id; false when there is none. From a widget: as `start`. */
+  /**
+   * Opens a conversation by its session id; false when there is none, or when
+   * the engine hasn't answered within 10 s: then nothing moves later either.
+   * Over a Sheet, and from a widget: as `start`.
+   */
   open(session: string): Promise<boolean>
 }
 
@@ -203,11 +228,23 @@ export interface MicRecording {
 /** The microphone (catalogue 6). The sound never reaches the script: `Waveform source="mic"` draws it. */
 export interface Mic {
   /**
-   * Starts a recording, within 5 s of a touch of the person (an `onPress`,
-   * an `onHold`). The app itself asks the person before the worker's first
-   * one, and remembers a yes. Fails with `denied` (they or the system said
-   * no; the next start asks again), `busy` (one runs already), `forbidden`
-   * (nobody touched the app) or `unsupported`.
+   * Starts a recording, within 5 s of a touch of the person: a press, a hold,
+   * a long press, a choice or a Page's shortcut that the script got as an
+   * event. A choice is what they leave chosen, told once at the end: a Slider
+   * let go, a time taken, something dropped. A yes to `confirm`, an item
+   * taken from `actionMenu` and the button of a `toast` are touches too, from
+   * when they are given. Typing in a field, its submit, a `prompt`'s answer,
+   * a `ValueView`'s edit, a scroll and a focus are none, nor is the end of a
+   * hold: `release` and `cancel` take back the start's. One touch starts one
+   * recording, and is used up for a widget's `iii.nav.push` and `iii.chat`
+   * too. The app's own Stop, or any change of page (`iii.nav.push` and a pop
+   * too), takes back any touch before it: call this in the handler of the
+   * press itself, or right after that yes, never in an effect, in the page
+   * just pushed or when another recording ends. The app itself asks the
+   * person before the worker's first one, and remembers a yes. Fails with
+   * `denied` (they or the system said no; the next start asks again), `busy`
+   * (one runs already), `forbidden` (no touch is left to start it) or
+   * `unsupported`.
    */
   start(opts?: MicOptions): Promise<MicRecording>
 }
@@ -241,10 +278,10 @@ export interface Iii {
   onEnv(handler: (env: Readonly<Env>, changed: ReadonlyArray<keyof Env>) => void): Unsubscribe
   readonly ui: Ui
   readonly clipboard: { writeText(text: string): Promise<void> }
-  /** Opens in the system browser after asking the person (always, with the URL in view). Only http, https and mailto. */
+  /** Opens in the system browser after asking the person (always, with the URL in view; it listens as `ui.confirm` does). Only http, https and mailto. */
   openUrl(url: string): Promise<boolean>
   share(item: ShareText | ShareFile): Promise<void>
-  /** Saves into Downloads/iii (Android) and resolves with the path shown to the person. */
+  /** Saves into Downloads/iii (Android) and resolves with the path shown to the person. A phone or a tablet saves at once; a computer asks where first, as `ui.confirm` asks. */
   saveFile(file: ShareFile): Promise<{ path: string }>
   readonly storage: KvStorage
   readonly chat: Chat

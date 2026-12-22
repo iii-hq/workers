@@ -6,7 +6,7 @@
  * Preview pipeline: debounce 300ms → loadMermaid (vendor bundle, lazy) →
  * mermaid.parse first — a parse error keeps the last good SVG on screen and
  * fills the diagnostics strip (the preview never blanks mid-typing) — then
- * mermaid.render to an SVG string, innerHTML'd into the transform canvas.
+ * mermaid.render to an SVG, shown as a picture on the transform canvas.
  * Sequencing and last-good-SVG rules live in preview.ts, pure and tested.
  *
  * Mermaid is initialized once per theme (host.useTheme()); a theme flip
@@ -36,14 +36,14 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { animateSvgDrawIn } from '../lib/draw'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { displaySvg, svgName, svgUrl } from '../lib/draw'
 import {
   EXPORT_BG,
+  initMermaid,
   initMermaidOnce,
   invalidateMermaidInit,
   loadMermaid,
-  mermaidInitConfig,
 } from '../lib/loaders'
 import type { CanvasRecord } from '../lib/types'
 import { updateCanvas } from './data'
@@ -210,7 +210,7 @@ export function MermaidPane({
       const seq = ++seqRef.current
       setPreview((s) => beginRender(s, seq))
       try {
-        const { mermaid } = await loadMermaid(host)
+        const { mermaid } = await loadMermaid()
         initMermaidOnce(mermaid, theme)
         await mermaid.parse(source)
         if (seqRef.current !== seq) return
@@ -218,12 +218,13 @@ export function MermaidPane({
           `cv-mmd-${record.id}-${seq}`,
           source,
         )
-        setPreview((s) => renderSucceeded(s, seq, svg))
+        const shown = displaySvg(svg)
+        setPreview((s) => renderSucceeded(s, seq, shown))
       } catch (err) {
         setPreview((s) => renderFailed(s, seq, errorMessage(err)))
       }
     },
-    [host, theme, record.id],
+    [theme, record.id],
   )
 
   // Debounced re-render on edits; theme changes recreate renderNow, which
@@ -235,35 +236,17 @@ export function MermaidPane({
     return () => window.clearTimeout(timer)
   }, [draft, renderNow])
 
-  // ── svg mount + measurement ──
-  const svgHostRef = useRef<HTMLDivElement | null>(null)
-  const [contentSize, setContentSize] = useState<{
-    w: number
-    h: number
-  } | null>(null)
-
-  useEffect(() => {
-    const el = svgHostRef.current
-    if (!el) return
-    if (preview.svg === null) {
-      el.innerHTML = ''
-      return
-    }
-    el.innerHTML = preview.svg
-    animateSvgDrawIn(el)
-    const svg = el.querySelector('svg')
-    if (!svg) return
-    const box = svg.viewBox.baseVal
-    const w =
-      box && box.width > 0 ? box.width : svg.getBoundingClientRect().width
-    const h =
-      box && box.height > 0 ? box.height : svg.getBoundingClientRect().height
-    if (w > 0 && h > 0) {
-      setContentSize((prev) =>
-        prev && prev.w === w && prev.h === h ? prev : { w, h },
-      )
-    }
-  }, [preview.svg])
+  const picture = useMemo(
+    () =>
+      preview.svg === null
+        ? null
+        : { src: svgUrl(preview.svg), name: svgName(preview.svg) },
+    [preview.svg],
+  )
+  const contentSize = useMemo(
+    () => (preview.svg === null ? null : svgDimensions(preview.svg)),
+    [preview.svg],
+  )
 
   // ── pan/zoom (transform on a ref during the gesture, house pattern) ──
   const [view, setView] = useState<View>({ x: 0, y: 0, z: 1 })
@@ -407,11 +390,11 @@ export function MermaidPane({
     async ({ format, dark, background }: ExportOptions) => {
       setExportError(null)
       try {
-        const { mermaid } = await loadMermaid(host)
+        const { mermaid } = await loadMermaid()
         const exportTheme = dark ? 'dark' : 'light'
         let svg: string
         try {
-          mermaid.initialize(mermaidInitConfig(exportTheme))
+          initMermaid(mermaid, exportTheme)
           invalidateMermaidInit()
           ;({ svg } = await mermaid.render(
             `cv-export-${record.id}-${++seqRef.current}`,
@@ -420,7 +403,8 @@ export function MermaidPane({
         } finally {
           initMermaidOnce(mermaid, theme)
         }
-        const dims = svgDimensions(svg) ?? contentSize
+        svg = displaySvg(svg, false)
+        const dims = svgDimensions(svg)
         if (!dims) throw new Error('the diagram has no measurable size')
         const bg = background ? EXPORT_BG[exportTheme] : undefined
         if (format === 'svg') {
@@ -441,7 +425,7 @@ export function MermaidPane({
         setExportError(errorMessage(err))
       }
     },
-    [host, theme, cache, record.id, record.name, record.source, contentSize],
+    [theme, cache, record.id, record.name, record.source],
   )
 
   return (
@@ -554,7 +538,15 @@ export function MermaidPane({
               transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})`,
             }}
           >
-            <div className="cv-svg-host" ref={svgHostRef} />
+            {picture ? (
+              // Not draggable: a drag on it pans the preview.
+              <img
+                className="cv-picture"
+                src={picture.src}
+                alt={`${record.name}: ${picture.name}`}
+                draggable={false}
+              />
+            ) : null}
           </div>
 
           {preview.svg === null ? (

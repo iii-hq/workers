@@ -43,6 +43,7 @@ pub fn declaration() -> ProviderDeclaration {
         default_thinking_level: Some(ThinkingLevel::Minimal),
         context_overflow_hint: None,
         credential_optional: None,
+        locality: None,
         models: None,
         worker_id: Some("provider-opencode-go".into()),
         // The mark the console paints beside this provider's models; the
@@ -126,7 +127,7 @@ fn read_timeout() -> Duration {
 
 pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     let cache = ScaffoldCache::new();
-    let http = reqwest::Client::builder()
+    let http = llm_router::provider_scaffold::http::client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(read_timeout())
         .build()
