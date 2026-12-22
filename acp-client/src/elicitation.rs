@@ -90,14 +90,25 @@ pub fn form(params: &Value) -> Option<Form> {
         choices.into_iter().zip(custom).enumerate()
     {
         let title = property["title"].as_str().unwrap_or_default();
-        let header = Some(single_line(title, MAX_HEADER_CHARS))
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| match one {
-                true => "Question".to_string(),
-                false => format!("Question {}", i + 1),
-            });
         let description = property["description"].as_str().unwrap_or_default().trim();
-        let question = if !description.is_empty() {
+        // omp names a choice's free text `<key>__other` and puts the question
+        // in the title, with its short header, when it has one, in the description.
+        // A field it found no question for has its own name as the title.
+        let asks = !title.trim().is_empty() && title.trim() != key.as_str();
+        let titled = asks && custom.is_some_and(|c| *c == format!("{key}__other"));
+        let header = Some(single_line(
+            if titled { description } else { title },
+            MAX_HEADER_CHARS,
+        ))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| match one {
+            true => "Question".to_string(),
+            false => format!("Question {}", i + 1),
+        });
+        let question = if titled {
+            message_asked |= title.trim() == message.trim();
+            title.trim()
+        } else if !description.is_empty() {
             description
         } else if one && !message.trim().is_empty() {
             message_asked = true;
@@ -221,7 +232,14 @@ pub fn outcome(form: &Form, answer: &AnswerRequest) -> Value {
             content.insert(key.clone(), json!(other));
         }
     }
-    if form.required.iter().any(|key| !content.contains_key(key)) {
+    // omp reads the text of a choice's own `<key>__other` as the choice's value.
+    let typed = |key: &String| {
+        let other = format!("{key}__other");
+        let own = |f: &Field| f.key == *key && f.custom.as_ref() == Some(&other);
+        content.contains_key(&other) && form.fields.iter().any(own)
+    };
+    let unanswered = |key: &String| !content.contains_key(key) && !typed(key);
+    if form.required.iter().any(unanswered) {
         return decline();
     }
     json!({"action": "accept", "content": content})
@@ -334,6 +352,146 @@ mod tests {
                 ],
                 "about": {"why": "Please answer the following questions."},
             })
+        );
+    }
+
+    /// omp 19.8.7's request for an `ask` tool form with one radio group, as
+    /// captured live: the question is the property's title and the group's
+    /// free text is `<key>__other`.
+    fn omp_form() -> Value {
+        json!({"mode": "form", "sessionId": "01a29ab2-a76d-716d-add0-f478fdfc58f1",
+          "message": "Fill in the form",
+          "requestedSchema": {"type": "object", "properties": {
+            "database": {"type": "string", "title": "Which database should the project use?",
+              "oneOf": [
+                {"const": "Postgres", "title": "Postgres"},
+                {"const": "SQLite", "title": "SQLite"},
+                {"const": "Redis", "title": "Redis"}]},
+            "database__other": {"type": "string",
+              "title": "Which database should the project use? \u{2014} Other",
+              "description": "Your own answer instead"}}}})
+    }
+
+    #[test]
+    fn omps_question_is_the_title_and_a_typed_answer_goes_to_its_other_field() {
+        let form = form(&omp_form()).expect("the card can show it");
+        assert_eq!(
+            form.request,
+            json!({
+                "questions": [{"header": "Question",
+                    "question": "Which database should the project use?",
+                    "options": [{"label": "Postgres"}, {"label": "SQLite"}, {"label": "Redis"}]}],
+                "about": {"why": "Fill in the form"},
+            })
+        );
+        let typed = answer(json!([{"header": "Question", "other": " Valkey "}]), false);
+        assert_eq!(
+            outcome(&form, &typed),
+            accept(json!({"database__other": "Valkey"}))
+        );
+        let picked = answer(json!([{"header": "Question", "choice": "Redis"}]), false);
+        assert_eq!(
+            outcome(&form, &picked),
+            accept(json!({"database": "Redis"}))
+        );
+    }
+
+    #[test]
+    fn a_typed_answer_fills_omps_required_choice() {
+        let mut params = omp_form();
+        params["requestedSchema"]["required"] = json!(["database"]);
+        let form = form(&params).expect("the card can show it");
+        let typed = answer(json!([{"header": "Question", "other": "Valkey"}]), false);
+        assert_eq!(
+            outcome(&form, &typed),
+            accept(json!({"database__other": "Valkey"}))
+        );
+        let skipped = answer(json!([{"header": "Question", "skipped": true}]), false);
+        assert_eq!(outcome(&form, &skipped), decline());
+    }
+
+    #[test]
+    fn another_choice_named_like_omps_free_text_fills_no_required_choice() {
+        let choice = json!({"type": "string", "enum": ["a", "b"]});
+        let params = json!({"mode": "form", "message": "Pick", "requestedSchema": {
+            "type": "object",
+            "properties": {"q": choice, "q__other": choice},
+            "required": ["q"],
+        }});
+        let form = form(&params).expect("two choices the card can show");
+        let only_the_other = answer(
+            json!([
+                {"header": "Question 1", "skipped": true},
+                {"header": "Question 2", "choice": "a"},
+            ]),
+            false,
+        );
+        assert_eq!(outcome(&form, &only_the_other), decline());
+    }
+
+    #[test]
+    fn a_title_that_is_only_the_fields_name_is_not_omps_question() {
+        // omp titles a field that has no label, caption or section title with its name.
+        let mut params = omp_form();
+        params["message"] = json!("Pick the store for sessions");
+        params["requestedSchema"]["properties"]["database"]["title"] = json!("database");
+        let card = request(&params);
+        assert_eq!(card["questions"][0]["header"], "database");
+        assert_eq!(
+            card["questions"][0]["question"],
+            "Pick the store for sessions"
+        );
+        assert!(card["about"].is_null(), "{card}");
+    }
+
+    #[test]
+    fn a_blank_title_is_not_omps_question() {
+        let mut params = omp_form();
+        params["requestedSchema"]["properties"]["database"]["title"] = json!(" ");
+        let card = request(&params);
+        assert_eq!(card["questions"][0]["header"], "Question");
+        assert_eq!(card["questions"][0]["question"], "Fill in the form");
+    }
+
+    #[test]
+    fn omps_dialog_takes_each_header_from_the_description() {
+        let long = "Which database should the project use for the sessions it keeps between two restarts of the server?";
+        assert!(long.chars().count() > MAX_HEADER_CHARS);
+        let other = json!({"type": "string", "title": "Other (type your own)"});
+        let params = json!({"mode": "form", "message": "Answer 2 questions",
+          "requestedSchema": {"type": "object", "properties": {
+            "q0": {"type": "string", "title": long, "description": "Database", "oneOf": [
+              {"const": "Postgres", "title": "Postgres", "description": "relational"},
+              {"const": "Redis", "title": "Redis"}]},
+            "q0__other": other,
+            "q1": {"type": "array", "title": "Which features?", "items": {"anyOf": [
+              {"const": "Auth", "title": "Auth"}, {"const": "Logs", "title": "Logs"}]}},
+            "q1__other": other}}});
+        assert_eq!(
+            request(&params),
+            json!({
+                "questions": [
+                    {"header": "Database", "question": long, "options": [
+                        {"label": "Postgres", "description": "relational"}, {"label": "Redis"}]},
+                    {"header": "Question 2", "question": "Which features?", "multi_select": true,
+                     "options": [{"label": "Auth"}, {"label": "Logs"}]},
+                ],
+                "about": {"why": "Answer 2 questions"},
+            })
+        );
+    }
+
+    #[test]
+    fn a_message_that_only_repeats_omps_question_is_no_why() {
+        let params = json!({"mode": "form", "message": "Which database?",
+          "requestedSchema": {"type": "object", "properties": {
+            "q0": {"type": "string", "title": "Which database?", "oneOf": [
+              {"const": "Postgres", "title": "Postgres"}, {"const": "Redis", "title": "Redis"}]},
+            "q0__other": {"type": "string", "title": "Other (type your own)"}}}});
+        assert_eq!(
+            request(&params),
+            json!({"questions": [{"header": "Question", "question": "Which database?",
+                "options": [{"label": "Postgres"}, {"label": "Redis"}]}]})
         );
     }
 

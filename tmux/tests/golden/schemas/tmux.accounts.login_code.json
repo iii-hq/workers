@@ -1,20 +1,31 @@
 {
-  "description": "Pass the code from the sign-in page to a sign-in under way (tmux::accounts::login_start): its whitespace is taken out, and a code without Claude Code's shape (`<code>#<state>`) is refused (`invalid_code`) without reaching Claude Code. Then waits up to a minute for Claude Code to check it with Anthropic and answers `{state: \"done\", account}` (the account signed in; on ~/.claude the global one, which may be another account than asked for when the person signed in to it), or an error, one JSON object `{code, message}`: `invalid_code` (the sign-in still waits), `rejected` (Anthropic didn't accept the code; Claude Code ended, so a new link is needed: a code only works with the link it came from), `expired` (the 10 minutes ran out, also for a code typed after them), `gone` (no such sign-in, cancelled, replaced, its account removed, or over) or `failed` (anything else). A second call while a code is checked waits for the same outcome; a call after the sign-in ended answers how it ended while it is listed, then `gone`. `done` means a new sign-in is where it belongs (the account's folder, or ~/.claude taken in as the global account); Claude Code saying it signed in while the one there is still the one from before is `failed`. The code is never logged or kept.",
+  "description": "Pass the code from the sign-in page to a sign-in under way (tmux::accounts::login_start), as `secret_code` (iii masks it in its traces) or `code`, one of them: its whitespace is taken out, and a code without Claude Code's shape (`<code>#<state>`) is refused (`invalid_code`) without reaching Claude Code. Then waits up to a minute for Claude Code to check it with Anthropic and answers `{state: \"done\", account}` (the account signed in; on ~/.claude the global one, which may be another account than asked for when the person signed in to it), or an error, one JSON object `{code, message}`: `invalid_code` (the sign-in still waits), `rejected` (Anthropic didn't accept the code; Claude Code ended, so a new link is needed: a code only works with the link it came from), `expired` (the 10 minutes ran out, also for a code typed after them), `gone` (no such sign-in, cancelled, replaced, its account removed, or over) or `failed` (anything else). A second call while a code is checked waits for the same outcome; a call after the sign-in ended answers how it ended while it is listed, then `gone`. `done` means a new sign-in is where it belongs (the account's folder, or ~/.claude taken in as the global account); Claude Code saying it signed in while the one there is still the one from before is `failed`. The code is never logged or kept.",
   "function_id": "tmux::accounts::login_code",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
       "code": {
-        "description": "The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out.",
-        "type": "string"
+        "default": null,
+        "description": "The same code, in the clear in iii's traces.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "login_id": {
         "description": "From tmux::accounts::login_start.",
         "type": "string"
+      },
+      "secret_code": {
+        "default": null,
+        "description": "The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out. Either this or `code`: iii masks a `secret_` field in its traces and logs.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
-      "code",
       "login_id"
     ],
     "title": "LoginCodeInput",
@@ -86,6 +97,11 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "sign_in_refused": {
+            "default": false,
+            "description": "Anthropic refused to renew its sign-in: it works until its token expires, then someone has to sign in again. False again with the new sign-in, and until the refusal is met again after the worker starts.",
+            "type": "boolean"
           },
           "signed_in": {
             "description": "It holds a Claude sign-in.",

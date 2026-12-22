@@ -272,7 +272,11 @@ export interface VideoMark {
   tone?: Tone
 }
 
-/** Keys that do something in a Page (catalogue 6): `j`, `shift+j`, `mod+enter` (`mod`: Cmd on Apple, Ctrl elsewhere). */
+/**
+ * Keys that do something in a Page (catalogue 6): `j`, `shift+j`, `mod+enter`
+ * (`mod`: Cmd on Apple, Ctrl elsewhere). A press counts once: a key held down
+ * doesn't repeat it, but for the bare arrows, which move.
+ */
 export interface PageShortcut {
   id: string
   keys: string
