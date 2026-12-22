@@ -674,7 +674,8 @@ async fn call_target(
         payload,
         root,
         &grants,
-        deps.filesystem_boundary(target).await,
+        deps.filesystem_boundary(target, turn.as_ref().map(|record| &record.options))
+            .await,
     );
     // Argument-constrained approval rules must see the payload that will
     // actually run, after event projection and trusted filesystem stamping.

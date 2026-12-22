@@ -1160,6 +1160,25 @@ async fn a_policy_narrowed_during_generation_applies_before_dispatch() {
     assert_eq!(turn["functions_acknowledged"], json!([999]));
 }
 
+/// A stop and a message after it can reach the record while its model request
+/// is in flight: the turn ends for the one, and the next answers the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_stop_during_generation_gets_its_own_turn() {
+    for (written_at, continues) in [(6, true), (4, false)] {
+        let stopped = json!({"abort": true, "stopped_at": 5, "written_at": written_at});
+        let (result, calls, _) = generate_observed(
+            text_reply(0.25)["message"].clone(),
+            json!({ "during_generate": stopped }),
+        )
+        .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Cancelled);
+        let next = calls
+            .iter()
+            .any(|(function, _)| function == "harness::turn");
+        assert_eq!(next, continues);
+    }
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4046,6 +4065,86 @@ async fn a_worktree_the_ide_reports_moves_the_session() {
     }
 }
 
+/// A session that asked for the narrow boundary
+/// (`metadata.fs_scope.boundary: "workspace"`) gets it on a stack whose own
+/// boundary is the worker's configured roots (no approval-gate), and keeps it
+/// when its folder moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_is_stamped_workspace_without_approval_gate() {
+    let (result, calls, turn) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(worktree_reply(false)),
+        moves_to("/repo.feat"),
+        |deps| async move {
+            let cfg = deps.cfg().await;
+            *deps.config.write().await = Arc::new(crate::config::WorkerConfig {
+                filesystem_boundary: crate::filesystem_scope::BoundaryMode::ConfiguredRoots,
+                ..(*cfg).clone()
+            });
+            let mut record =
+                crate::state::get_turn_unhydrated(&deps.iii, "s", cfg.session_timeout_ms)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            record.options.metadata =
+                Some(json!({"fs_scope": {"root": "/repo", "boundary": "workspace"}}));
+            crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            step_one(deps).await
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    let scope = |root: &str| json!({"root": root, "grants": [], "boundary": "workspace"});
+    assert_eq!(stamped(&calls, "shell::exec"), &scope("/repo"));
+    assert_eq!(stamped(&calls, "coder::read-file"), &scope("/repo.feat"));
+    assert_eq!(
+        turn["options"]["metadata"]["fs_scope"],
+        json!({"root": "/repo.feat", "boundary": "workspace"})
+    );
+}
+
+/// What it may not call is refused in the words of the person in the chat, who
+/// asked for it, and never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_says_what_does_change_it() {
+    let (result, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(worktree_reply(false)),
+        json!({"turn_functions": {"allow": ["coder::read-file"], "deny": [], "expose": "agent_call"}}),
+        |deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            record.options.metadata =
+                Some(json!({"fs_scope": {"root": "/repo", "boundary": "workspace"}}));
+            crate::state::put_turn(&deps.iii, &record, timeout)
+                .await
+                .unwrap();
+            step_one(deps).await
+        },
+    )
+    .await;
+    result.unwrap();
+    assert!(calls.iter().all(|(function, _)| function != "shell::exec"));
+    let told: Vec<String> = calls
+        .iter()
+        .filter(|(function, _)| function == "session::append")
+        .map(|(_, data)| data.to_string())
+        .filter(|text| text.contains("policy_denied"))
+        .collect();
+    assert_eq!(told.len(), 1, "{calls:?}");
+    assert!(
+        told[0].contains("Open a new chat to change things."),
+        "{told:?}"
+    );
+}
+
 /// No move on a failed call, on an unscoped session, or while another call of
 /// the turn awaits approval; the last one tells the model why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4417,6 +4516,8 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
     let stored_turn = turn.clone();
     let generated_turn = turn.clone();
     let narrow_during_generate = hooks["narrow_during_generate"].as_bool() == Some(true);
+    // `during_generate`: fields another call writes on the record meanwhile.
+    let during_generate = hooks["during_generate"].clone();
     // `stream_frames`: content frames the provider streams before its `done`,
     // each one written to the reply (no coalescing).
     let stream_frames: Vec<String> = hooks["stream_frames"]
@@ -4453,6 +4554,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                         "allow": ["session::get"], "deny": [], "expose": "agent_call"
                     });
                     turn["functions_acknowledged"] = json!([999]);
+                }
+                for (field, value) in during_generate.as_object().into_iter().flatten() {
+                    generated_turn.lock().unwrap()[field] = value.clone();
                 }
                 let frames: Vec<_> = stream_frames
                     .iter()

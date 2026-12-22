@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::filesystem_scope::FilesystemBoundary;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
@@ -15,6 +16,9 @@ use crate::types::output::OutputContract;
 
 pub const FS_SCOPE_KEY: &str = "fs_scope";
 pub const FS_SCOPE_ROOT_KEY: &str = "root";
+/// `"workspace"` holds the session to its root and grants whatever the
+/// harness's own boundary is ([`TurnOptions::keeps_to_folder`]).
+pub const FS_SCOPE_BOUNDARY_KEY: &str = "boundary";
 
 /// Standalone `{ fs_scope: { root } }` metadata value — the shape
 /// [`TurnOptions::filesystem_root`] reads back.
@@ -289,6 +293,58 @@ impl TurnOptions {
             .and_then(Value::as_str)
     }
 
+    /// Whether the send asked for the narrow boundary
+    /// (`metadata.fs_scope.boundary: "workspace"`): scoped calls then reach
+    /// the root and the session's grants only, with or without approval-gate,
+    /// and the session keeps its functions ([`Self::stay_held_as`]). It can
+    /// only narrow: any other value asks for nothing.
+    pub fn keeps_to_folder(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.get(FS_SCOPE_KEY)?.get(FS_SCOPE_BOUNDARY_KEY)?.as_str())
+            == Some(FilesystemBoundary::Workspace.as_str())
+    }
+
+    /// The next turn of a session held to its folder keeps what holds it,
+    /// whatever its message brings: the narrow boundary, and no function the
+    /// `prior` turn could not call. A client sends `functions: { allow: ["*"] }`
+    /// with every message, which would otherwise undo both. A message may
+    /// narrow, never widen.
+    pub fn stay_held_as(&mut self, prior: &TurnOptions) {
+        if prior.keeps_to_folder() {
+            crate::policy::keep_within(&mut self.functions, prior.functions.as_ref());
+        }
+        self.keep_to_folder_as(prior);
+    }
+
+    /// Whether a message may have the session go on in `root`. One held to its
+    /// folder goes only further inside it: any other would be more to read.
+    pub fn may_move_to(&self, root: &str) -> bool {
+        !self.keeps_to_folder()
+            || self
+                .filesystem_root()
+                .is_some_and(|own| crate::subagent::is_within(root, &[own]))
+    }
+
+    /// Hold this turn to a folder when `prior` was held to one: its own, or
+    /// `prior`'s when it names none.
+    pub fn keep_to_folder_as(&mut self, prior: &TurnOptions) -> bool {
+        if !prior.keeps_to_folder() {
+            return false;
+        }
+        let was = self.metadata.clone();
+        if self.filesystem_root().is_none()
+            && let Some(root) = prior.filesystem_root()
+        {
+            self.set_filesystem_root(root);
+        }
+        self.write_fs_scope(
+            FS_SCOPE_BOUNDARY_KEY,
+            FilesystemBoundary::Workspace.as_str(),
+        );
+        self.metadata != was
+    }
+
     /// Adopt `incoming`'s response language when this turn has none yet — a
     /// steer merged into a running turn whose first message was too short to
     /// detect. A pinned language never changes this way.
@@ -311,22 +367,35 @@ impl TurnOptions {
         true
     }
 
-    /// Set `metadata.fs_scope.root`, preserving every other metadata key.
+    /// Set `metadata.fs_scope.root`, preserving every other metadata key and
+    /// the narrow boundary.
     pub fn set_filesystem_root(&mut self, root: &str) {
-        let metadata = self
-            .metadata
-            .get_or_insert_with(|| Value::Object(Default::default()));
-        if !metadata.is_object() {
-            *metadata = Value::Object(Default::default());
+        let narrow = self.keeps_to_folder();
+        if let Some(metadata) = self.metadata.as_mut().and_then(Value::as_object_mut) {
+            metadata.remove(FS_SCOPE_KEY);
         }
-        if let Some(map) = metadata.as_object_mut() {
-            let mut fs_scope = serde_json::Map::new();
-            fs_scope.insert(
-                FS_SCOPE_ROOT_KEY.to_string(),
-                Value::String(root.to_string()),
+        self.write_fs_scope(FS_SCOPE_ROOT_KEY, root);
+        if narrow {
+            self.write_fs_scope(
+                FS_SCOPE_BOUNDARY_KEY,
+                FilesystemBoundary::Workspace.as_str(),
             );
-            map.insert(FS_SCOPE_KEY.to_string(), Value::Object(fs_scope));
         }
+    }
+
+    /// Write one key of `metadata.fs_scope`, making both objects where there
+    /// are none.
+    fn write_fs_scope(&mut self, key: &str, value: &str) {
+        let empty = || Value::Object(Default::default());
+        let metadata = self.metadata.get_or_insert_with(empty);
+        if !metadata.is_object() {
+            *metadata = empty();
+        }
+        let scope = &mut metadata[FS_SCOPE_KEY];
+        if !scope.is_object() {
+            *scope = empty();
+        }
+        scope[key] = value.into();
     }
 }
 
@@ -485,11 +554,12 @@ pub struct TurnRecord {
     #[serde(default)]
     pub abort: bool,
     /// When the latest `harness::stop` that reached this turn was asked for.
-    /// This stamp and the next two are [`crate::locks::TurnCancels::tick`]s.
+    /// This stamp and the next two are [`crate::locks::TurnCancels::tick`]s,
+    /// taken when the stop or the message came.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
-    /// When the last message of a person that this turn took in was queued,
-    /// joined it or started it. See [`Self::written_after_stop`].
+    /// When the last message of a person that this turn took in came. See
+    /// [`Self::written_after_stop`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
     /// The `written_at` this turn started with. See [`Self::began_after`].
@@ -671,16 +741,11 @@ pub struct TurnRecord {
 }
 
 impl TurnRecord {
-    /// Whether a person's message was still on its way in when this turn was
-    /// stopped, or came after: the stop was not about it, so it gets a turn of
-    /// its own. One that already waited in the queue is dropped with the turn.
-    /// A turn can end as stopped with nothing that says when, as when the
-    /// harness died before it noted the stop. Then what joined it is answered.
+    /// Whether a person's message came after this turn was stopped: the stop
+    /// was not about it, so it gets a turn of its own. One that came before is
+    /// dropped with the turn.
     pub fn written_after_stop(&self) -> bool {
-        match self.stopped_at {
-            Some(stopped_at) => self.written_since(stopped_at),
-            None => self.written_at > self.opened_at,
-        }
+        self.stopped_at.is_some_and(|at| self.written_since(at))
     }
 
     /// The sends this turn answers. None when it was stopped and nothing
@@ -991,15 +1056,12 @@ pub(crate) mod tests {
         let after = |stopped_at: Option<i64>, written_at: Option<i64>| {
             let mut turn = record();
             (turn.stopped_at, turn.written_at) = (stopped_at, written_at);
-            turn.opened_at = Some(3);
             turn.written_after_stop()
         };
         assert!(!after(Some(5), Some(4)));
         assert!(after(Some(5), Some(6)));
         assert!(!after(Some(5), None));
-        // Nothing says when the stop came: only what joined the turn counts.
-        assert!(after(None, Some(4)));
-        assert!(!after(None, Some(3)));
+        assert!(!after(None, Some(4)));
     }
 
     #[test]
@@ -1371,6 +1433,94 @@ pub(crate) mod tests {
             "a pinned language never changes on a merge"
         );
         assert_eq!(running.response_language.unwrap().name, "English");
+    }
+
+    fn scoped(fs_scope: Value) -> TurnOptions {
+        let mut options = record().options;
+        options.metadata = Some(json!({ "trace": "keep", "fs_scope": fs_scope }));
+        options
+    }
+
+    #[test]
+    fn a_send_can_only_narrow_its_boundary() {
+        assert!(scoped(json!({ "root": "/repo", "boundary": "workspace" })).keeps_to_folder());
+        for other in [
+            json!({ "root": "/repo" }),
+            json!({ "root": "/repo", "boundary": "configured_roots" }),
+            json!({ "root": "/repo", "boundary": "Workspace" }),
+            json!({ "root": "/repo", "boundary": true }),
+            json!("workspace"),
+        ] {
+            assert!(!scoped(other.clone()).keeps_to_folder(), "{other}");
+        }
+        assert!(!record().options.keeps_to_folder());
+    }
+
+    #[test]
+    fn a_session_held_to_its_folder_stays_held_when_the_folder_moves() {
+        let held = scoped(json!({ "root": "/repo", "boundary": "workspace" }));
+
+        let mut moved = held.clone();
+        moved.set_filesystem_root("/repo.feat");
+        assert_eq!(
+            moved.metadata.as_ref().unwrap()["fs_scope"],
+            json!({ "root": "/repo.feat", "boundary": "workspace" })
+        );
+
+        // The next turn's own scope: omitted, named without the boundary, or
+        // cleared. None of them lets go, and none is left without a root.
+        for (next, root) in [
+            (json!({ "root": "/other" }), "/other"),
+            (
+                json!({ "root": "/other", "boundary": "configured_roots" }),
+                "/other",
+            ),
+            (json!({}), "/repo"),
+            (json!({ "boundary": "workspace" }), "/repo"),
+        ] {
+            let mut next = scoped(next);
+            assert!(next.keep_to_folder_as(&held));
+            assert!(next.keeps_to_folder());
+            assert_eq!(next.filesystem_root(), Some(root));
+            assert_eq!(next.metadata.as_ref().unwrap()["trace"], "keep");
+            assert!(!next.keep_to_folder_as(&held), "nothing left to change");
+        }
+
+        let mut free = scoped(json!({ "root": "/repo" }));
+        assert!(!free.keep_to_folder_as(&scoped(json!({ "root": "/repo" }))));
+        assert!(!free.keeps_to_folder());
+    }
+
+    #[test]
+    fn a_held_turn_stays_held_where_a_message_moves_it() {
+        let mut running = scoped(json!({ "root": "/repo", "boundary": "workspace" }));
+        assert!(!running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo" }))));
+        assert!(running.refresh_filesystem_root_from(&scoped(json!({ "root": "/repo/a" }))));
+        assert_eq!(running.filesystem_root(), Some("/repo/a"));
+        assert!(running.keeps_to_folder());
+    }
+
+    #[test]
+    fn a_held_turn_moves_only_inside_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name).to_str().unwrap().to_string();
+        std::fs::create_dir_all(path("repo/a")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.path(), path("repo/up")).unwrap();
+        let held = scoped(json!({ "root": path("repo"), "boundary": "workspace" }));
+        for inside in ["repo", "repo/", "repo/a", "repo/new"] {
+            assert!(held.may_move_to(&path(inside)), "{inside}");
+        }
+        for outside in ["", "other", "repo-2", "repo/../other", "repo/up"] {
+            assert!(!held.may_move_to(&path(outside)), "{outside}");
+        }
+        assert!(!held.may_move_to("/"));
+        assert!(!held.may_move_to("a"));
+
+        // Held to no folder: any would be one more.
+        assert!(!scoped(json!({ "boundary": "workspace" })).may_move_to(&path("repo")));
+        assert!(scoped(json!({ "root": path("repo") })).may_move_to("/"));
+        assert!(scoped(json!({})).may_move_to("/"));
     }
 
     #[test]

@@ -167,6 +167,26 @@ describe('parseAsk', () => {
     ])
   })
 
+  it('reads a worker card\'s free-text question and a choice that takes only its options', () => {
+    const details = {
+      ...DETAILS,
+      questions: [
+        { header: 'Replicas', question: 'How many replicas?', options: [] },
+        { header: 'TLS', question: 'Use TLS?', free_text: false, options: [{ label: 'Yes' }, { label: 'No' }] },
+      ],
+    }
+    expect(parseAsk(wrappedRow(okOutput(details)))?.questions).toStrictEqual([
+      { header: 'Replicas', question: 'How many replicas?', multiSelect: false, options: [] },
+      {
+        header: 'TLS',
+        question: 'Use TLS?',
+        multiSelect: false,
+        options: [{ label: 'Yes' }, { label: 'No' }],
+        freeText: false,
+      },
+    ])
+  })
+
   it('returns null for an error output (a refused ask)', () => {
     const reason = 'only one harness::ask per step; put all your questions (up to 4) in one call'
     // entry-mapper `functionResultOutput`, is_error branch.
@@ -213,7 +233,7 @@ describe('parseAsk', () => {
     ['question is empty', { ...DETAILS, questions: [{ ...q0, question: '' }] }],
     ['multi_select is not a boolean', { ...DETAILS, questions: [{ ...q0, multi_select: 'yes' }] }],
     ['options is missing', { ...DETAILS, questions: [{ ...q0, options: undefined }] }],
-    ['options is empty', { ...DETAILS, questions: [{ ...q0, options: [] }] }],
+    ['options is empty and free text is off', { ...DETAILS, questions: [{ ...q0, options: [], free_text: false }] }],
     ['an option has no label', { ...DETAILS, questions: [{ ...q0, options: [{ description: 'x' }, { label: 'B' }] }] }],
     ['a description is a number', { ...DETAILS, questions: [{ ...q0, options: [{ label: 'A', description: 1 }, { label: 'B' }] }] }],
   ]
@@ -282,6 +302,24 @@ describe('formatAnswer', () => {
         { picked: ['Slack'] },
       ]),
     ).toBe('Approach: End the turn\nChannels: Slack')
+  })
+
+  it('answers a free-text question with what was typed', () => {
+    const replicas: AskQuestionView = { header: 'Replicas', question: 'How many?', multiSelect: false, options: [] }
+    expect(formatAnswer(viewOf(replicas), [{ picked: [], other: ' 3 ' }])).toBe('Replicas: 3')
+    expect(formatAnswer(viewOf(replicas), [{ picked: [], other: '  ' }])).toBeNull()
+  })
+
+  it('leaves text out of the answer to a question that takes only its options', () => {
+    const tls: AskQuestionView = {
+      header: 'TLS',
+      question: 'Use TLS?',
+      multiSelect: false,
+      options: [{ label: 'Yes' }, { label: 'No' }],
+      freeText: false,
+    }
+    expect(formatAnswer(viewOf(tls), [{ picked: ['Yes'], other: 'maybe' }])).toBe('TLS: Yes')
+    expect(formatAnswer(viewOf(tls), [{ picked: [], other: 'maybe' }])).toBeNull()
   })
 
   it('returns null when any question is unanswered', () => {

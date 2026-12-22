@@ -1024,6 +1024,8 @@ pub fn stopped_notice() -> Value {
 
 /// The notice for a turn the agent ended early, by ACP's `stopReason`:
 /// the turn's status and stop reason alone do not tell the causes apart.
+/// `cancelled` is the agent's own stop here: the caller asks only when no
+/// stop was sent to it.
 pub fn early_stop_notice(acp: Option<&str>) -> Option<Value> {
     let message = match acp? {
         "refusal" => {
@@ -1033,6 +1035,7 @@ pub fn early_stop_notice(acp: Option<&str>) -> Option<Value> {
         "max_turn_requests" => {
             "The agent stopped: it reached its limit of model requests for one turn."
         }
+        "cancelled" => "The agent stopped the turn itself.",
         _ => return None,
     };
     Some(json!({"reason": acp, "message": message, "tone": "warn"}))
@@ -1107,16 +1110,31 @@ fn any_text(lines: &[String]) -> bool {
     lines.iter().any(|line| !line.trim().is_empty())
 }
 
-/// A tool call's `content`: its text, and one line per diff.
+/// A tool call's `content`: its text, and one line per diff. A text that
+/// only repeats the item before it, give or take the space around it, is
+/// left out: an agent may send a result's text and the same text again as
+/// its fallback.
 pub(crate) fn content_lines(content: &Value) -> Vec<String> {
+    let mut before = "";
     content
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|item| match item.get("type")?.as_str()? {
-            "content" => item.pointer("/content/text")?.as_str().map(str::to_string),
-            "diff" => Some(format!("Edited {}", item.get("path")?.as_str()?)),
-            _ => None,
+        .filter_map(|item| match item.get("type").and_then(Value::as_str) {
+            Some("content") => {
+                // An item that is no text (an image) ends the run of repeats.
+                let text = item.pointer("/content/text").and_then(Value::as_str);
+                let said = text.map(str::trim).unwrap_or_default();
+                let repeats = !said.is_empty() && said == before;
+                before = said;
+                text.filter(|_| !repeats).map(str::to_string)
+            }
+            kind => {
+                before = "";
+                let path = item.get("path").and_then(Value::as_str);
+                path.filter(|_| kind == Some("diff"))
+                    .map(|path| format!("Edited {path}"))
+            }
         })
         .collect()
 }
@@ -1232,6 +1250,7 @@ mod tests {
                 "max_turn_requests",
                 "The agent stopped: it reached its limit of model requests for one turn.",
             ),
+            ("cancelled", "The agent stopped the turn itself."),
         ];
         for (reason, message) in cases {
             assert_eq!(
@@ -1239,7 +1258,7 @@ mod tests {
                 Some(json!({"reason": reason, "message": message, "tone": "warn"}))
             );
         }
-        for other in [Some("end_turn"), Some("cancelled"), Some("x"), None] {
+        for other in [Some("end_turn"), Some("x"), None] {
             assert_eq!(early_stop_notice(other), None);
         }
     }
@@ -1419,6 +1438,45 @@ mod tests {
         };
         assert!(is_error);
         assert_eq!(content, &vec![text("partly\nEdited a.rs")]);
+    }
+
+    // Prevents: a command's output showing twice when the agent sends it as
+    // the result's text and again, trimmed, as its fallback text (omp).
+    #[test]
+    fn a_text_the_content_repeats_is_shown_once() {
+        let item = |t: &str| json!({"type": "content", "content": {"type": "text", "text": t}});
+        let lines = |items: Value| content_lines(&items);
+        assert_eq!(
+            lines(json!([item("$ echo hi"), item("hi\n"), item("hi")])),
+            ["$ echo hi", "hi\n"]
+        );
+        // Blank texts and diffs are no repeats, and different texts both stay.
+        let diff = json!({"type": "diff", "path": "a.rs"});
+        assert_eq!(
+            lines(json!([
+                item(""),
+                item(" "),
+                diff,
+                diff,
+                item("a"),
+                item("a b")
+            ])),
+            ["", " ", "Edited a.rs", "Edited a.rs", "a", "a b"]
+        );
+        // Nor is one said again after an item that is no text.
+        let image = json!({"type": "content", "content": {"type": "image", "data": "", "mimeType": "image/png"}});
+        assert_eq!(lines(json!([item("OK"), image, item("OK")])), ["OK", "OK"]);
+        // A text said again after another one is no repeat of a result.
+        assert_eq!(
+            lines(json!([
+                item("OK"),
+                item("done"),
+                item("OK"),
+                diff,
+                item("OK")
+            ])),
+            ["OK", "done", "OK", "Edited a.rs", "OK"]
+        );
     }
 
     #[test]

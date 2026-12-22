@@ -1011,7 +1011,8 @@ async fn generate_step(
     let current_aid = runtime_context_aid(
         &record.session_id,
         record.options.filesystem_root(),
-        deps.filesystem_boundary("shell::exec").await,
+        deps.filesystem_boundary("shell::exec", Some(&record.options))
+            .await,
         record.options.response_language.as_ref(),
         record.options.composer_args.as_deref(),
         record.options.functions.as_ref(),
@@ -2627,6 +2628,7 @@ async fn finish_step(
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
                 let data = call::denied_result_with_hint(
                     &call.function_id,
+                    record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
                     &call::permitted_namespaces(&call.function_id, &policy, &functions),
                 );
@@ -2957,7 +2959,9 @@ async fn finish_step(
             // args ALREADY carrying the filesystem scope stamp so an approver
             // reviews the fs_scope the call will actually run under; the stamp is
             // re-applied after the chain so a hook rewrite can never widen it.
-            let filesystem_boundary = deps.filesystem_boundary(&call.function_id).await;
+            let filesystem_boundary = deps
+                .filesystem_boundary(&call.function_id, Some(&record.options))
+                .await;
             let trusted_call_args = crate::filesystem_scope::inject(
                 &call.function_id,
                 call_args.clone(),
@@ -3780,6 +3784,13 @@ async fn reseed_after_finalize_drain(
     // session continuing, so its depth still counts against the spawn budget
     // and its console nesting must not flatten.
     let lineage = crate::functions::send::TurnLineage::continuing(record);
+    // A stop that only ended the turn's compaction (D158) is spent: it is not
+    // about the messages that waited for it.
+    let spent = |at| match record.compaction_stopped {
+        true => deps.cancels.tick(None),
+        false => at,
+    };
+    let written_at = record.written_at.map(spent);
     if let Err(e) = crate::functions::send::seed_new(
         deps,
         &cfg,
@@ -3787,7 +3798,7 @@ async fn reseed_after_finalize_drain(
         record.options.clone(),
         Some(&*record),
         crate::functions::send::Opening {
-            written_at: record.written_at,
+            written_at,
             ..Default::default()
         },
         &lineage,
@@ -4920,10 +4931,16 @@ pub(crate) async fn finalize_cancelled(
     // Deliver any parked rows to the transcript but do NOT reseed for what
     // was there at the stop: the user stopped this turn, so it waits for the
     // next explicit send rather than auto-starting a turn they just cancelled.
-    // So does a notification, whenever it came. A message of a person that
-    // the stop crossed IS that next send, and gets the turn.
+    // So does a notification, whenever it came. A person's message that came
+    // after the stop IS that next send, and gets the turn.
     let stopped_at = deps.cancels.stopped_at(&record.turn_id);
     record.stopped_at = record.stopped_at.max(stopped_at);
+    if record.stopped_at.is_none() {
+        // Nothing says when it was asked for, as when the harness died before
+        // it noted the stop: then what still waits is answered, and nothing
+        // that the turn already took in.
+        record.stopped_at = Some(record.written_at.unwrap_or_default() + 1);
+    }
     note_waiting(deps, record, cfg.session_timeout_ms).await;
     if record.written_after_stop() {
         // What the next turn answers comes after it.

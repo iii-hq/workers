@@ -46,6 +46,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     {
         return Ok(StopResponse { stopping: false });
     }
+    deps.cancels.note_stop(&req.session_id, asked_at);
     let tree = super::session_tree::collect(deps, &req.session_id).await?;
     if !tree.complete && !tree.sessions.is_empty() {
         return Err(HarnessError::InvalidRequest(
@@ -67,11 +68,12 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     let mut asked = Vec::with_capacity(tree.sessions.len());
     for node in &tree.sessions {
         let mut asked_at = asked_at;
+        deps.cancels.note_stop(&node.session_id, asked_at);
         match crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
             .await
         {
             Ok(Some(record)) => {
-                asked_at = deps.cancels.asked_after(asked_at, record.written_at);
+                asked_at = deps.cancels.later_than(asked_at, record.written_at);
                 if !record.status.is_terminal() && !record.began_after(asked_at) {
                     deps.cancels.stop(&record.turn_id, asked_at);
                     // Said here: it may end, and the next one begin, before it
@@ -238,7 +240,7 @@ pub(crate) async fn stop_one_at(
     {
         return Ok(StopOutcome::default());
     }
-    let asked_at = deps.cancels.asked_after(asked_at, record.written_at);
+    let asked_at = deps.cancels.later_than(asked_at, record.written_at);
     if !record.status.is_terminal() && record.began_after(asked_at) {
         return Ok(StopOutcome::default());
     }
