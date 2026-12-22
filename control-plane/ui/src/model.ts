@@ -574,6 +574,20 @@ export function previewReducer(state: PreviewState, event: PreviewEvent): Previe
   }
 }
 
+/** The state of one request. What an earlier one left says nothing of the next. */
+export interface Asked<R> {
+  of: R | null
+  state: PreviewState
+}
+
+/** `plan`: the preview a command ran from. What answers another request, or another plan of the same one, changes nothing. */
+export function askedReducer<R>(asked: Asked<R>, { of, plan, event }: { of: R; plan?: string; event: PreviewEvent }): Asked<R> {
+  if (event.type === 'reset') return { of, state: { phase: 'loading' } }
+  const { state } = asked
+  if (of !== asked.of || (plan != null && !('preview' in state && state.preview.preview_id === plan))) return asked
+  return { of, state: previewReducer(state, event) }
+}
+
 /** The failed rows of a partly done command, in words. */
 export function failedResults(command: Command): { activity_id: string; reason: string }[] {
   return (command.results ?? [])

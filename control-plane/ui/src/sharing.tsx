@@ -368,9 +368,28 @@ function GrantRow({ title, effect, on, onChange, onOpen, disabled }: { title: st
   )
 }
 
+/** Turning the sync off deletes what iii cloud has, so every place that does it asks first. */
+function useHistorySync(apply: Apply, setError: (error: string | null) => void) {
+  const { confirm, dialog } = useConfirm()
+  const set = async (on: boolean) => {
+    if (!on) {
+      const agreed = await confirm({
+        title: 'Delete synced history?',
+        description: 'iii cloud deletes every entry this machine sent. History here stays. Sync history turns off; turn it on again to sync from then on.',
+        confirmLabel: 'Delete and turn off',
+        tone: 'danger',
+      })
+      if (!agreed) return
+    }
+    setError(await apply({ history_sync: on }))
+  }
+  return { set, dialog }
+}
+
 function Grants({ f, apply, onOpen }: { f: Federation; apply: Apply; onOpen: (sub: Sub) => void }) {
   const [error, setError] = useState<string | null>(null)
   const run = async (change: FederationChange) => setError(await apply(change))
+  const history = useHistorySync(apply, setError)
   const mode = REMOTE_MODES.find((m) => m.value === f.remote_commands) ?? REMOTE_MODES[0]
   return (
     <section className="cp-sh-grants" aria-label="Grants">
@@ -394,9 +413,10 @@ function Grants({ f, apply, onOpen }: { f: Federation; apply: Apply; onOpen: (su
       <ul className="cp-sh-grant-list">
         <GrantRow title="Accept work" effect={GRANT_EFFECT.accept_work} on={f.accept_work.enabled} onChange={(on) => void run({ accept_work: { enabled: on } })} onOpen={() => onOpen('accept')} />
         <GrantRow title="Budgets across machines" effect={GRANT_EFFECT.fleet_budgets} on={f.fleet_budgets} onChange={(on) => void run({ fleet_budgets: on })} onOpen={() => onOpen('budgets')} />
-        <GrantRow title="Sync history" effect={GRANT_EFFECT.history_sync} on={f.history_sync} onChange={(on) => void run({ history_sync: on })} onOpen={() => onOpen('history')} />
+        <GrantRow title="Sync history" effect={GRANT_EFFECT.history_sync} on={f.history_sync} onChange={(on) => void history.set(on)} onOpen={() => onOpen('history')} />
       </ul>
       {error && <StatusPanel variant="alert" role="alert" headline="Couldn't change that" detail={error} />}
+      {history.dialog}
     </section>
   )
 }
@@ -577,24 +597,15 @@ function Budgets({ f, apply, onBack, onRetry }: { f: Federation; apply: Apply; o
 }
 
 function SyncHistory({ f, apply, onBack }: { f: Federation; apply: Apply; onBack: () => void }) {
-  const { confirm, dialog } = useConfirm()
   const [error, setError] = useState<string | null>(null)
+  const history = useHistorySync(apply, setError)
   const waiting = f.link.pending.includes('history_deletion')
-  const deleteAll = async () => {
-    const agreed = await confirm({
-      title: 'Delete synced history?',
-      description: 'iii cloud deletes every entry this machine sent. History here stays. Sync history turns off; turn it on again to sync from then on.',
-      confirmLabel: 'Delete and turn off',
-      tone: 'danger',
-    })
-    if (agreed) setError(await apply({ history_sync: false }))
-  }
   return (
     <div className="cp-sh-sub-page">
       <Back onClick={onBack} />
       <h2 className="cp-sh-title">Sync history</h2>
       <p className="cp-sh-sub">{GRANT_EFFECT.history_sync}</p>
-      <GrantRow title="Synced history" effect={f.history_sync ? 'On. It started when you turned it on: nothing from before.' : 'Off. Turning it off deletes it in iii cloud too.'} on={f.history_sync} onChange={async (on) => setError(await apply({ history_sync: on }))} />
+      <GrantRow title="Synced history" effect={f.history_sync ? 'On. It started when you turned it on: nothing from before.' : 'Off. Turning it off deletes it in iii cloud too.'} on={f.history_sync} onChange={(on) => void history.set(on)} />
       {error && <StatusPanel variant="alert" role="alert" headline="Couldn't change that" detail={error} />}
       <div className="cp-sh-two">
         <div>
@@ -623,12 +634,12 @@ function SyncHistory({ f, apply, onBack }: { f: Federation; apply: Apply; onBack
       {waiting && <StatusPanel variant="warn" headline="Offline: the deletion waits" detail="iii cloud deletes it once this machine is back online." />}
       {f.history_sync && (
         <div className="cp-sh-actions">
-          <Button variant="destructive" onClick={() => void deleteAll()}>
+          <Button variant="destructive" onClick={() => void history.set(false)}>
             Delete synced history
           </Button>
         </div>
       )}
-      {dialog}
+      {history.dialog}
     </div>
   )
 }

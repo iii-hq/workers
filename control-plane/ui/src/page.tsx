@@ -183,7 +183,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenAttention: () => setView('attention'),
   })
   const { ask } = question
-  const lineAt = (from: 'row' | 'detail' | 'strip') => (question.request?.from === from ? question.line : null)
+  // In a detail, only the question about what is open there.
+  const lineAt = (from: 'row' | 'detail' | 'strip') => (question.request?.from === from && (from !== 'detail' || question.request.target.activity_id === selectedId) ? question.line : null)
   const sideOpen = side && (selectedId != null || question.panel)
   const drillOpen = view === 'work' && !wide && selectedId != null
 

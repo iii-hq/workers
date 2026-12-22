@@ -164,7 +164,7 @@ export function respond(
   itemId: string,
   actionId: string,
   input?: unknown,
-): Promise<{ status: string; reason?: string; message?: string }> {
+): Promise<{ status: string; reason?: string; message?: string; preview?: Preview }> {
   return iii.call('control-plane::attention::respond', { item_id: itemId, action_id: actionId, input })
 }
 

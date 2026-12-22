@@ -32,14 +32,15 @@ import {
 import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { CircleHelp, CircleX, Gauge, GitCompareArrows, Hand, LoaderCircle, Lock, MessageSquare, Shield, Unplug } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { respond } from './api'
+import { executePreview, isStale, respond } from './api'
 import { chatScope } from './api-company'
 import { ContextMenu } from './askbar'
 import { ContextChip } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
-import { activityWord, attentionKindWord, outcomeOf, sortQueue } from './model'
+import { lineTitle, stopsWork } from './confirm'
+import { actionWord, activityWord, attentionKindWord, failedResults, nothingToDoText, outcomeOf, previewView, sortQueue } from './model'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
 export const PAGE_ID = 'control-plane'
@@ -172,6 +173,8 @@ const KIND_ICON = { approval: Shield, question: CircleHelp, failure: CircleX, re
 function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onDone: () => void }) {
   const [phase, setPhase] = useState<'rest' | 'busy' | 'done' | 'refused'>('rest')
   const [problem, setProblem] = useState<string | null>(null)
+  /** What a stop, a pause or a restart would do: the machine answers its preview, and it runs only from there. */
+  const [asked, setAsked] = useState<Preview | null>(null)
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
   const who = activityWord(item, null) ?? 'Something'
   const terminal = isTerminalWait(item)
@@ -191,6 +194,10 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
       if (out.status === 'completed') {
         setPhase('done')
         onDone()
+      } else if (out.preview) {
+        setPhase('rest')
+        if (out.preview.will_apply.length > 0) setAsked(out.preview)
+        else setProblem(nothingToDoText(action.id, previewView(out.preview)).headline)
       } else {
         setPhase('refused')
         setProblem(out.message || 'The item had already moved on. Nothing was changed.')
@@ -201,6 +208,57 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
     }
   }
 
+  const confirm = async (preview: Preview) => {
+    setPhase('busy')
+    setProblem(null)
+    try {
+      const answer = await executePreview(host.iii, preview.preview_id, `${preview.preview_id}:chat`)
+      if (isStale(answer)) {
+        setPhase('rest')
+        setAsked(answer.preview)
+        setProblem('It changed since you asked. Check it again.')
+        return
+      }
+      setAsked(null)
+      const outcome = outcomeOf(answer)
+      if (outcome === 'completed') {
+        setPhase('done')
+        onDone()
+        return
+      }
+      setPhase('refused')
+      setProblem(outcome === 'awaiting_approval' ? 'It waits for your approval, in Attention.' : outcome === 'working' ? 'Still working. The result appears in History.' : (failedResults(answer)[0]?.reason ?? 'It did not answer. Nothing changed.'))
+    } catch (cause) {
+      setAsked(null)
+      setPhase('refused')
+      setProblem(errorMessage(cause))
+    }
+  }
+
+  if (asked) {
+    const n = asked.will_apply.length
+    return (
+      <div className="cp-co-nrow" role="group" aria-label={lineTitle(asked.action, who)}>
+        <span className={`cp-co-ntile is-${item.severity}`} aria-hidden="true">
+          <Icon size={16} />
+        </span>
+        <span className="cp-co-ntext">
+          <b className="cp-ui-trunc">{lineTitle(asked.action, who)}</b>
+          <span className="cp-ui-faint cp-ui-trunc">{n > 1 ? `${n} will ${asked.action}` : text}</span>
+        </span>
+        <span className="cp-co-nact">
+          <Button size="sm" variant="ghost" disabled={phase === 'busy'} onClick={() => setAsked(null)}>
+            Cancel
+          </Button>
+          <Button size="sm" variant={stopsWork(asked.action) ? 'destructive' : 'primary'} disabled={phase === 'busy'} onClick={() => void confirm(asked)}>
+            {phase === 'busy' && <LoaderCircle size={16} className="iii-ui-spin" />}
+            {actionWord(asked.action)}
+          </Button>
+        </span>
+        {problem && <span className="cp-co-nprob">{problem}</span>}
+      </div>
+    )
+  }
   return (
     <div className={`cp-co-nrow ${phase === 'done' ? 'is-done' : ''}`}>
       <span className={`cp-co-ntile is-${item.severity}`} aria-hidden="true">

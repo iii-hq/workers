@@ -28,7 +28,7 @@ import { executePreview, isStale, requestPreview } from './api'
 import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork } from './confirm'
 import { ACTION_ICON, KIND_ICON } from './kinds'
 import { useIsPhone } from './media'
-import { actionWord, failedResults, kindWord, nothingToDoText, previewReducer, type PreviewState, previewView } from './model'
+import { actionWord, type Asked, askedReducer, failedResults, kindWord, nothingToDoText, type PreviewEvent, type PreviewState, previewView } from './model'
 import { bulkNote, confirmLabel, isDestructive, previewHeadline, progressive, refusalCopy, sharedNote } from './model-detail'
 import { nameIn, rowKindIn } from './model-work'
 import type { ActivitySummary, Command, PreviewRequest, ProjectRow } from './types'
@@ -41,10 +41,15 @@ export interface PreviewControls {
   again: () => void
 }
 
+const LOADING: PreviewState = { phase: 'loading' }
+
 /** Runs one preview and its confirmation; settles through `onSettled` when the command changed something. */
 export function usePreview(host: Host, request: PreviewRequest | null, onSettled: () => void): PreviewControls {
-  const [state, dispatch] = useReducer(previewReducer, { phase: 'loading' } as PreviewState)
-  const [includeShared, setIncludeShared] = useState(false)
+  const [asked, dispatch] = useReducer(askedReducer<PreviewRequest>, { of: null, state: LOADING } as Asked<PreviewRequest>)
+  const [sharedFor, setSharedFor] = useState<PreviewRequest | null>(null)
+  // A new request draws once before its preview is asked: until then it is loading, never what the last one ended as.
+  const state = asked.of === request ? asked.state : LOADING
+  const includeShared = request != null && sharedFor === request
   const [round, setRound] = useState(0)
   const key = useRef<string>('')
   const generation = useRef(0)
@@ -53,35 +58,35 @@ export function usePreview(host: Host, request: PreviewRequest | null, onSettled
   useEffect(() => {
     if (!request) return
     const mine = ++generation.current
-    dispatch({ type: 'reset' })
+    const say = (event: PreviewEvent) => mine === generation.current && dispatch({ of: request, event })
+    say({ type: 'reset' })
     requestPreview(host.iii, request.action, request.target, includeShared)
-      .then((preview) => mine === generation.current && dispatch({ type: 'previewed', preview }))
-      .catch((cause) => mine === generation.current && dispatch({ type: 'refused', code: errorCode(cause) ?? 'failed', message: errorMessage(cause) }))
+      .then((preview) => say({ type: 'previewed', preview }))
+      .catch((cause) => say({ type: 'refused', code: errorCode(cause) ?? 'failed', message: errorMessage(cause) }))
   }, [host, request, includeShared, round])
 
   useEffect(() => {
-    if (!request) {
-      generation.current++
-      setIncludeShared(false)
-    }
+    if (!request) generation.current++
   }, [request])
 
   const confirm = useCallback(() => {
-    if (state.phase !== 'ready') return
+    if (!request || state.phase !== 'ready') return
     const preview = state.preview
-    dispatch({ type: 'confirm' })
+    const say = (event: PreviewEvent) => dispatch({ of: request, plan: preview.preview_id, event })
+    say({ type: 'confirm' })
     key.current = `${preview.preview_id}:${Date.now().toString(36)}`
     executePreview(host.iii, preview.preview_id, key.current)
       .then((answer) => {
-        if (isStale(answer)) dispatch({ type: 'stale', preview: answer.preview })
+        if (isStale(answer)) say({ type: 'stale', preview: answer.preview })
         else {
-          dispatch({ type: 'executed', command: answer as Command })
+          say({ type: 'executed', command: answer as Command })
           onSettled()
         }
       })
-      .catch((cause) => dispatch({ type: 'refused', code: errorCode(cause) ?? 'failed', message: errorMessage(cause) }))
-  }, [host, state, onSettled])
+      .catch((cause) => say({ type: 'refused', code: errorCode(cause) ?? 'failed', message: errorMessage(cause) }))
+  }, [host, request, state, onSettled])
 
+  const setIncludeShared = (next: boolean) => setSharedFor(next ? request : null)
   return { state, includeShared, setIncludeShared, confirm, again: () => setRound((r) => r + 1) }
 }
 

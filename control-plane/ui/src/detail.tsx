@@ -748,7 +748,7 @@ export function ActivityDetailPage({
                 handlers={{ onOpenChat, onRunAgain, onOpenLink, nameOf }}
                 onOpen={onOpen}
                 onPreview={question.ask}
-                line={question.line}
+                line={question.request?.target.activity_id === activityId ? question.line : null}
                 onOpenHistory={() => onNavigate('history')}
                 onChanged={live.refresh}
               />

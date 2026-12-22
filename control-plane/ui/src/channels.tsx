@@ -173,6 +173,7 @@ function ChannelItem({
 }) {
   const label = LABEL[id]
   const Glyph = GLYPH[id]
+  const { confirm, dialog } = useConfirm()
   const state = channelState(row)
   const linkAction = channelLinkAction(state)
   const [error, setError] = useState<string | null>(null)
@@ -199,6 +200,8 @@ function ChannelItem({
     }
   }
   const disconnect = async () => {
+    const agreed = await confirm({ title: `Disconnect ${label}?`, description: `Needs you stops going there. To bring it back: ${connectLine(id)}`, confirmLabel: 'Disconnect', tone: 'danger' })
+    if (!agreed) return
     try {
       await unpair(host.iii, id)
       onChanged()
@@ -297,6 +300,7 @@ function ChannelItem({
         </div>
       )}
       {!open && error && <StatusPanel variant="alert" role="alert" headline="Couldn't change that" detail={error} />}
+      {dialog}
     </li>
   )
 }
