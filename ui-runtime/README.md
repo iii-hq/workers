@@ -93,8 +93,8 @@ worker's connection is down) wait in the worker, 64 MiB at most: past that, a VM
 What the person types in a worker's screen comes in through `ui-runtime::post`, and what the screen shows goes out
 through `ui-runtime::on-vm-event`. iii records every call's input and output in the engine's traces; this worker always
 turns that off for its own functions, whatever the environment says. Its spans keep their names, times and errors. An
-error never repeats a value of the input, and the log says that a script wrote a line or failed, not what it said,
-whatever `RUST_LOG` asks for.
+error about a wrong value says where it is and what was expected there, not the value; one may name an open VM's id or a
+worker's namespace. The log says that a script wrote a line or failed, not what it said, whatever `RUST_LOG` asks for.
 
 The screen's own worker still records what its functions receive when the screen calls them: set
 `III_DISABLE_TRACE_PAYLOADS=1` on that worker if it matters there. Versions up to 0.1.5 recorded it all here too; what
