@@ -71,6 +71,9 @@ pub struct Fallback {
     pub env: &'static str,
     /// What to install, for an entry found with `needs` alone.
     pub missing: &'static str,
+    /// The adapter runs `needs` itself, looked up by name: the entry names the
+    /// file found in `env`.
+    pub runs_needs: bool,
 }
 
 /// The Codex ACP adapter, pinned to its latest version; not run live yet.
@@ -79,6 +82,13 @@ pub const CODEX_ACP: &str = "@agentclientprotocol/codex-acp@2.13.0";
 /// The detail of Codex found with `codex` alone.
 pub const CODEX_ACP_MISSING: &str = "Codex needs its ACP adapter. Install it with `npm install -g @agentclientprotocol/codex-acp`, \
      which puts `codex-acp` on the PATH, or install Node.js so that `npx` can run it.";
+
+/// pi's ACP adapter, pinned to the version run live.
+pub const PI_ACP: &str = "pi-acp@0.0.36";
+
+/// The detail of pi found with `pi` alone.
+pub const PI_ACP_MISSING: &str = "pi needs its ACP adapter. Install it with `npm install -g pi-acp`, \
+     which puts `pi-acp` on the PATH, or install Node.js so that `npx` can run it.";
 
 /// A `shell_environment_policy` that does not inherit everything
 /// (`inherit = "core"`) drops `III_URL` from Codex's shell, so `iii` would
@@ -196,6 +206,8 @@ pub const BUILTINS: &[Builtin] = &[
             earlier: &["@zed-industries/codex-acp"],
             env: "CODEX_PATH",
             missing: CODEX_ACP_MISSING,
+            // The adapter runs the Codex CLI it bundles.
+            runs_needs: false,
         }),
         iii_cli_env: CODEX_III_CLI_ENV,
         protocol: 2,
@@ -227,7 +239,17 @@ pub const BUILTINS: &[Builtin] = &[
     row("kimi", "Kimi Code", "kimi", &["acp"]),
     row("kiro", "Kiro CLI", "kiro-cli", &["acp"]),
     row("minimax", "MiniMax Code", "code-acp", &["acp"]),
-    row("pi", "pi", "pi-acp", &[]),
+    Builtin {
+        fallback: Some(Fallback {
+            needs: "pi",
+            package: PI_ACP,
+            earlier: &[],
+            env: "PI_ACP_PI_COMMAND",
+            missing: PI_ACP_MISSING,
+            runs_needs: true,
+        }),
+        ..row("pi", "pi", "pi-acp", &[])
+    },
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
     row(
         "qwen",
@@ -272,6 +294,8 @@ pub struct Found {
     pub stamp: Option<(u64, SystemTime)>,
     /// Found through the row's fallback.
     pub fallback: bool,
+    /// The fallback's `needs` as found, for a row found through it.
+    pub needs: Option<PathBuf>,
 }
 
 impl Found {
@@ -298,6 +322,7 @@ pub fn detect(table: &[Builtin], agent_path: Option<&str>) -> Vec<Found> {
             canonical,
             stamp,
             fallback,
+            needs: fallback.then(|| watched.to_path_buf()),
         }
     };
     table
@@ -390,10 +415,10 @@ pub fn merge(
             continue;
         }
         added.extend(canonical);
-        let args = match row
+        let through = row
             .fallback
-            .filter(|_| found.fallback && !found.runs_nothing())
-        {
+            .filter(|_| found.fallback && !found.runs_nothing());
+        let args = match through {
             // `path` is UTF-8, so its ancestors are too.
             Some(fallback) => {
                 let prefix = npx_prefix(Path::new(path)).to_str().unwrap_or("/");
@@ -401,6 +426,11 @@ pub fn merge(
             }
             None => row.args.iter().map(|a| a.to_string()).collect(),
         };
+        // Not the first of that name on the process's PATH, which can be another file.
+        let needs = through
+            .filter(|f| f.runs_needs)
+            .zip(found.needs.as_deref().and_then(Path::to_str));
+        let env = needs.map(|(f, needs)| (f.env.to_string(), needs.to_string()));
         settings.agents.insert(
             row.key.to_string(),
             AgentEntry {
@@ -408,7 +438,7 @@ pub fn merge(
                 name: row.name.to_string(),
                 command: path.to_string(),
                 args,
-                env: Default::default(),
+                env: env.into_iter().collect(),
                 mode: None,
                 cwd: None,
                 disabled: false,
@@ -484,14 +514,23 @@ fn runs_adapter(raw: &RawConfig, row: &Builtin, declared: &[PathBuf]) -> bool {
 }
 
 /// True when `arg` names the package `name`, with or without a version: as
-/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), or as a
-/// folder in a path (`…/node_modules/<name>/dist/index.js`).
+/// it is, after an `=` (`--package=<name>`) or `npm:` (an alias), under a
+/// scope (`@you/<name>@1`), or as a folder in a path
+/// (`…/node_modules/<name>/dist/index.js`).
 pub(crate) fn names_package(arg: &str, name: &str) -> bool {
-    let spec = arg.rsplit_once('=').map_or(arg, |(_, v)| v);
+    // Only an option's `=`: a version range holds one too (`<name>@>=1`).
+    let spec = match arg.split_once('=') {
+        Some((option, v)) if option.starts_with('-') => v,
+        _ => arg,
+    };
     let spec = spec.rsplit_once("npm:").map_or(spec, |(_, v)| v);
-    let named = spec
-        .strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
+    // A fork: the same name under a scope.
+    let scoped = spec.strip_prefix('@').and_then(|s| s.split_once('/'));
+    let named = [Some(spec), scoped.map(|(_, s)| s)]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.strip_prefix(name))
+        .any(|rest| rest.is_empty() || rest.starts_with(['@', '/']));
     named || arg.contains(&format!("/{name}/")) || arg.ends_with(&format!("/{name}"))
 }
 
@@ -566,6 +605,7 @@ mod tests {
             canonical: Some(PathBuf::from(canonical)),
             stamp: None,
             fallback: false,
+            needs: None,
         }
     }
 
@@ -689,7 +729,7 @@ mod tests {
         assert_eq!(v2, ["codex"]);
         assert!(BUILTINS.iter().all(|r| r.protocol == 1 || r.protocol == 2));
         let with_fallback: Vec<_> = BUILTINS.iter().filter(|r| r.fallback.is_some()).collect();
-        assert_eq!(with_fallback.len(), 1);
+        assert_eq!(with_fallback.len(), 2);
         assert_eq!(with_fallback[0].key, "codex");
         assert_eq!(
             with_fallback[0].fallback,
@@ -699,9 +739,23 @@ mod tests {
                 earlier: &["@zed-industries/codex-acp"],
                 env: "CODEX_PATH",
                 missing: CODEX_ACP_MISSING,
+                runs_needs: false,
             })
         );
         assert!(CODEX_ACP_MISSING.chars().count() <= 300);
+        assert_eq!(with_fallback[1].key, "pi");
+        assert_eq!(
+            with_fallback[1].fallback,
+            Some(Fallback {
+                needs: "pi",
+                package: "pi-acp@0.0.36",
+                earlier: &[],
+                env: "PI_ACP_PI_COMMAND",
+                missing: PI_ACP_MISSING,
+                runs_needs: true,
+            })
+        );
+        assert!(PI_ACP_MISSING.chars().count() <= 300);
         let with_env: Vec<_> = BUILTINS
             .iter()
             .filter(|r| !r.iii_cli_env.is_empty())
@@ -1284,6 +1338,8 @@ mod tests {
                 } else {
                     assert_eq!(Path::new(&entry.command), dir.path().join("npx"), "{case}");
                     assert_eq!(fallback_of(BUILTINS, entry).unwrap().package, CODEX_ACP);
+                    // The adapter bundles its Codex: it is not told another.
+                    assert!(entry.env.is_empty(), "{case}");
                 }
             }
         }
@@ -1390,6 +1446,33 @@ mod tests {
         let moved = merged_with(false);
         assert_eq!(moved.command, adapter.path().join("npx").to_str().unwrap());
         assert!(fallback_of(BUILTINS, &moved).is_some());
+    }
+
+    /// A fork under a scope names the adapter too, with or without a version.
+    #[test]
+    fn a_scoped_fork_names_the_adapter() {
+        let forks = [
+            "@you/pi-acp",
+            "@you/pi-acp@1.0.0",
+            "--package=@you/pi-acp@1.0.0",
+            "npm:@you/pi-acp@1",
+            // A range holds an `=` of its own.
+            "pi-acp@>=0.0.36",
+            "--package=pi-acp@>=0.0.36",
+        ];
+        for arg in forks {
+            assert!(names_package(arg, "pi-acp"), "{arg}");
+        }
+        let others = [
+            "@you/pi-acp-extra@1.0.0",
+            "pi-acp-extra",
+            "@you/my-pi-acp@1.0.0",
+            // A folder, not a package under a scope.
+            "/srv/pi-acp@staging/run.js",
+        ];
+        for arg in others {
+            assert!(!names_package(arg, "pi-acp"), "{arg}");
+        }
     }
 
     #[test]
