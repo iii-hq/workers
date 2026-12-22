@@ -125,6 +125,14 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "heard_since_ms": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "Since when, epoch ms, the workers are heard that this run took off `ignore_services`. What one of them did before it was not recorded.",
+            "type": "object"
+          },
           "logs_pending_join": {
             "description": "ERROR logs currently waiting for the error span of their trace.",
             "format": "uint64",

@@ -183,6 +183,41 @@ describe('a problem with its cause', () => {
     }
   })
 
+  it('promises nothing when its worker is ignored', async () => {
+    const w = world()
+    w.status = { ...STATUS, ignore_services: ['inventory', 'queue'] }
+    const host = await on('problem', wh, w)
+    await host.press('solved')
+    const sheet = read(host, 'solved-sheet')
+    expect(sheet.filter((t) => t === 'Its worker is ignored now')).toHaveLength(2)
+    expect(sheet.join(' ')).not.toMatch(/opens it again|stays quiet/)
+    await host.press('solved-later')
+    await host.press('solved-act')
+    await host.mount('root', {})
+    expect(read(host, 'done:grp_wh')).toContain(
+      'Closed until a new version, with the 2 that came with it. One is of an ignored worker',
+    )
+  })
+
+  it('says of those closed with it which open at their next error, and which nobody hears', async () => {
+    for (const [ignored, end] of [
+      [[], '. The 2 that came with it open at their next error'],
+      [['queue'], ', with the 2 that came with it. One opens at its next error, one is of an ignored worker'],
+      [['queue', 'checkout'], '. The 2 that came with it are of ignored workers'],
+    ] as const) {
+      const w = world()
+      w.status = { ...STATUS, ignore_services: ignored }
+      w.groups.stock.row.last_version = undefined
+      const host = await on('problem', wh, w)
+      await host.press('solved')
+      await host.press('solved-later')
+      await host.press('solved-act')
+      await host.mount('root', {})
+      expect(read(host, 'done:grp_wh')).toContain(`Closed until a new version${end}`)
+      host.dispose()
+    }
+  })
+
   it('without a version is solved now or not at all', async () => {
     const w = world()
     w.groups.wh.row.last_version = undefined

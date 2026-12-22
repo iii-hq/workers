@@ -148,7 +148,17 @@ describe('a silence', () => {
 describe('where a problem stands', () => {
   const stands = (more: object) => {
     const watch = { on: true, since: 0, lost: null }
-    const around = { day: null, clock, looks: new Map(), allLooks: true, sent: {}, now: NOW, watch, ignored: [] }
+    const around = {
+      day: null,
+      clock,
+      looks: new Map(),
+      allLooks: true,
+      sent: {},
+      now: NOW,
+      watch,
+      ignored: [],
+      heard: new Map(),
+    }
     const { word, detail } = labelOf(cardsOf([problem(more)], around)[0], clock, NOW)
     return `${word} ${detail}`
   }

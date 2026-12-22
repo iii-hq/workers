@@ -381,7 +381,9 @@ with no function to tell, when it wrote the log or the span: under its name or
 its alias in `service_aliases`. What other workers do wrong in a trace that it
 began is recorded. So is the error of a caller that catches the failure of an
 ignored worker and then breaks for a reason of its own. A caller that fails only
-because the ignored one did, and hands its words on, is not recorded either.
+because the ignored one did, and hands its words on, is not recorded either. Taken
+off the list, a worker is heard from then on: `ingest.heard_since_ms` of
+`sentinel::status` says since when, for what failed before it was not recorded.
 
 There are deliberately **no turn, token or cost ceilings**: an investigation
 runs beside the group's page where you can watch it and stop it, and a ceiling

@@ -3,7 +3,7 @@
 import type { Hue, TimelineHighlight, TimelineTrack, Tone } from '@iii-dev/native-ui'
 import type { Activity, Hours } from './api'
 import { between, dailyOf, hoursOf, spread, stretchOf } from './hours'
-import type { Card, Today } from './problems'
+import { type Card, knownFrom, type Today } from './problems'
 import { type Clock, clockTime, count, DAY, daysAway, HOUR, MINUTE, midnight, parts, WEEKDAYS } from './time'
 import { ruleSaid, sinceText, upper, words } from './words'
 
@@ -151,7 +151,7 @@ export function lanesOf(o: {
       // On a phone the name takes the line: the number, and that it goes on.
       detail: o.brief
         ? `${c.today || n}${c.going ? ', still going' : ''}`
-        : `${state} · ${n ? count(n, 'error') : w.from >= o.known ? 'none here' : 'none known here'}`,
+        : `${state} · ${n ? count(n, 'error') : w.from >= knownFrom(c.watch, o.range === 2 ? o.month : o.day) ? 'none here' : 'none known here'}`,
       // Over a week its marks are thin: the words say which asks for attention.
       detailTone: o.range === 2 && !silent ? (c.going ? 'danger' : c.back ? 'warning' : undefined) : undefined,
       // Red is for one that goes on.

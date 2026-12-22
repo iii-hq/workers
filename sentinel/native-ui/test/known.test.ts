@@ -272,6 +272,79 @@ describe('a worker that reads nothing', () => {
     expect(first).not.toMatch(/none came back|not one since|will tell|you hear it/)
     Object.assign(w.groups.wh.row, { status: 'ignored', ignore_rule: { kind: 'forever' } })
     expect(await words('problem', wh)).not.toContain('still counted')
+    Object.assign(w.groups.wh.row, { status: 'resolved', resolve_until_version_change: true })
+    const waits = await words('problem', wh)
+    expect(waits).toContain('Closed until a new version')
+    expect(waits).not.toMatch(/is counted, and stays quiet/)
+  })
+
+  it('knows of no hour of a worker that is ignored, or was, that it had no errors', async () => {
+    const of = (more: object, ingest: object) => status(world(), more, ingest)
+    const cell = async (w: World) => {
+      const host = await on('problem', { id: 'grp_wh' }, w)
+      await host.select('heat', 2, 5)
+      return read(host, 'cell')[1]
+    }
+    const lane = async (w: World) => {
+      const host = await on('day', {}, w, WIDE)
+      await host.select('range', 0)
+      const tracks = host.prop('lanes', 'tracks') as { id: string; detail: string }[]
+      return tracks.find((t) => t.id === 'grp_reset')?.detail
+    }
+    const lately = { heard_since_ms: { inventory: NOW - MINUTE, backup: NOW - MINUTE } }
+    const others = { heard_since_ms: { queue: NOW - MINUTE } }
+    for (const [w, none, here] of [
+      [() => of({}, {}), 'No errors', 'backup · none here'],
+      [() => of({}, others), 'No errors', 'backup · none here'],
+      [() => of({}, lately), 'None known', 'backup · none known here'],
+      [() => of({ ignore_services: ['inventory', 'backup'] }, {}), 'None known', 'backup · none known here'],
+    ] as const) {
+      expect(await cell(w())).toBe(none)
+      expect(await lane(w())).toBe(here)
+    }
+  })
+
+  it('counts the quiet of all from when it hears all, and says whom it did not hear', async () => {
+    const at = NOW - 5 * MINUTE
+    const quiet = async (heard: object) => on('root', {}, status(calm(), {}, { heard_since_ms: heard }))
+    const one = await quiet({ store: at })
+    expect(one.prop('elapsed', 'at')).toBe(at)
+    expect(read(one, 'quiet-gap')).toEqual([
+      'It was told to ignore store until 14:21. What failed there meanwhile is not here.',
+    ])
+    const two = await quiet({ store: at, billing: at - HOUR })
+    expect(two.prop('elapsed', 'at')).toBe(at)
+    expect(read(two, 'quiet-gap')).toEqual([
+      'It was told to ignore 2 workers until 14:21. What failed there meanwhile is not here.',
+    ])
+    // Before the last error it makes no difference.
+    const past = await quiet({ store: NOW - DAY })
+    expect(past.prop('elapsed', 'at')).not.toBe(NOW - DAY)
+    expect(past.prop('quiet-gap', 'visible')).toBe(false)
+
+    const hours = async (heard: object) =>
+      (await on('root', {}, status(world(), {}, { heard_since_ms: heard }))).prop('hours', 'series') as unknown[]
+    expect(await hours({})).not.toContain(null)
+    expect(await hours({ store: at })).toContain(null)
+  })
+
+  it('does not vouch for the time a worker was ignored, and does for the others', async () => {
+    const heard = (w: World, at: number) => status(w, {}, { heard_since_ms: { mailer: at, inventory: at } })
+    const closed = async (at: number) => read(await on('root', {}, heard(calm(), at)), 'closed')
+    const late = await closed(NOW - MINUTE)
+    expect(late).not.toContain('none came back')
+    expect(late).toContain('Closed today on 1.8.0')
+    expect(late.filter((t) => /not one since/.test(t))).toHaveLength(3)
+    // Heard again before they were closed: every error since was read.
+    const before = await closed(NOW - 2 * HOUR)
+    expect(before).toContain('none came back')
+    expect(before.filter((t) => /not one since/.test(t))).toHaveLength(4)
+
+    const page = text(await on('problem', { id: 'grp_wh' }, heard(world(), NOW - MINUTE)))
+    expect(page).toContain('The last one at 11:30.')
+    expect(page).not.toMatch(/quiet since|stopped by itself|ignored/i)
+    const list = await on('root', {}, heard(world(), NOW - MINUTE), WIDE)
+    expect(read(list, 'pick:grp_stock')).toContain('checkout · stopped at 12:02')
   })
 
   it('cleans what is stored first: what fails meanwhile waits, and nothing is called quiet', async () => {

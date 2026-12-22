@@ -775,6 +775,19 @@ async fn behind_an_ignored_worker_the_caller_that_broke_by_itself_is_recorded() 
             None,
         ),
         (
+            "hands two words on behind all that an SDK writes",
+            vec![
+                ("shop::a", "remote error (timeout): not found"),
+                ("shop::b", "shop::c: not found"),
+                ("shop::c", "TypeError: not found"),
+                ("shop::d", "OrderException: not found"),
+                ("state::get", "not found"),
+            ],
+            vec![],
+            one(),
+            None,
+        ),
+        (
             "ends its own words with the same two",
             vec![
                 ("shop::refund", "invoice of today: not found"),
@@ -1915,10 +1928,12 @@ async fn what_a_big_trace_leaves_out_is_counted_once_and_its_evidence_kept_once(
         let kept = one(&harness.store, evidence).await;
         let kept: Value = serde_json::from_str(kept.as_str().unwrap()).unwrap();
         assert_eq!(kept["settled"], json!(settled));
-        said.push(kept["truncated"]["spans"].as_u64().unwrap());
+        let left = kept["truncated"]["spans"].as_u64().unwrap();
+        // Each span is kept, or counted as left out.
+        assert_eq!(kept["spans"].as_array().unwrap().len() as u64 + left, 6_010);
+        said.push(left);
         settle(&harness.ingest, "t1", &harness.config).await;
     }
-    assert!(said[0] >= 5_800, "{said:?}");
     assert_eq!(said[0], said[1]);
 }
 

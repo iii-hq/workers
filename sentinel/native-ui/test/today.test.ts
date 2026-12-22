@@ -54,6 +54,25 @@ describe('what needs a person', () => {
     expect(read(host, 'silenced')).toEqual(['3 silenced', 'Address not found is close to coming back, 43 of 50'])
   })
 
+  it('does not say that what is closed comes back when its worker is ignored', async () => {
+    for (const [ignored, end] of [
+      [[], '.'],
+      [['mailer'], ', unless its worker is ignored.'],
+    ] as const) {
+      const w = world()
+      for (const id of ['wh', 'stock', 'gave']) w.groups[id].row.status = 'resolved'
+      w.status = { ...STATUS, ignore_services: ignored }
+      const host = await on('root', {}, w)
+      await host.press('silence:grp_smtp')
+      await host.press('silence-some')
+      expect(read(host, 'hero')).toEqual([
+        'Nothing needs you',
+        `What you closed or silenced comes back by itself if it has to${end}`,
+      ])
+      host.dispose()
+    }
+  })
+
   it('says apart how many silenced ones are of an ignored worker', async () => {
     const w = world()
     for (const [ignored, said] of [

@@ -452,11 +452,12 @@ export function SilenceSheet(props: { of: Problem | null; onClose: () => void })
   )
 }
 
-/** `43 of 50`, and whether that is close to its end. */
+/** `43 of 50`, and whether that is close to its end; nothing for one that nobody counts any more. */
 export function silentCount(c: Card): { text: string; close: boolean } {
   const p = c.problem
+  if (c.ignored) return { text: '', close: false }
   const s = silenceOf(p)
-  if (s) return { text: `${s.done} of ${s.of}`, close: !c.ignored && near(p) > 0.8 }
+  if (s) return { text: `${s.done} of ${s.of}`, close: near(p) > 0.8 }
   const since = Math.max(0, p.count - (p.from?.count ?? 0))
   return { text: String(since).replace(/\B(?=(\d{3})+$)/g, ','), close: false }
 }

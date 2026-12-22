@@ -149,12 +149,20 @@ const leftOpen = (left: readonly Problem[]): string => {
 }
 
 /** What became of the `kin` closed with a problem, of which the `loose` do not wait for the version it waits for. */
-function kinText(kin: number, loose: number): string {
-  if (!kin) return ''
-  const them = kin === 1 ? 'the one that came with it' : `the ${kin} that came with it`
-  if (!loose) return `, with ${them}`
-  if (loose === kin) return `. ${upper(them)} ${kin === 1 ? 'opens at its' : 'open at their'} next error`
-  return `, with ${them}. ${loose === 1 ? 'One opens at its' : `${loose} open at their`} next error`
+function kinText(kin: readonly Problem[], loose: readonly Problem[]): string {
+  const n = kin.length
+  if (!n) return ''
+  const them = n === 1 ? 'the one that came with it' : `the ${n} that came with it`
+  const deaf = kin.filter((p) => untrack(() => card(p.id)?.ignored))
+  const open = loose.filter((p) => !deaf.includes(p)).length
+  const whose = new Set(deaf.map((p) => p.worker)).size > 1 ? 'ignored workers' : 'an ignored worker'
+  const ends = [
+    ...(open ? [[open, 'opens at its next error', 'open at their next error'] as const] : []),
+    ...(deaf.length ? [[deaf.length, `is of ${whose}`, `are of ${whose}`] as const] : []),
+  ].map(([k, one, more]) => ({ k, does: k === 1 ? one : more }))
+  if (!ends.length) return `, with ${them}`
+  if (ends[0].k === n) return `. ${upper(them)} ${ends[0].does}`
+  return `, with ${them}. ${upper(ends.map(({ k, does }) => `${k === 1 ? 'one' : k} ${does}`).join(', '))}`
 }
 
 /** Closes a problem and the ones that came with it, and says what became of them. */
@@ -185,8 +193,11 @@ async function shutAll(p: Problem, untilVersion: boolean, others: readonly Probl
     return true
   }
   const said = waits(p)
-    ? `Closed until a new version${kinText(kin.length, kin.filter((o) => !waits(o)).length)}`
-    : `Closed${kinText(kin.length, 0)}`
+    ? `Closed until a new version${kinText(
+        kin,
+        kin.filter((o) => !waits(o)),
+      )}`
+    : `Closed${kinText(kin, [])}`
   remember({ id: p.id, title: p.title, said, ids, status: 'resolved' })
   return true
 }

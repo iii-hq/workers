@@ -20,7 +20,7 @@ import {
 import { close, copy, findOut, fixMessage, stillFails } from '../actions'
 import type { Cause, Look, Occurrence, Problem } from '../model/api'
 import { clockTime } from '../model/time'
-import { dayName, upper, why } from '../model/words'
+import { dayName, UNREAD, upper, why } from '../model/words'
 import { clock, isActing, markSent, now, toast } from '../store'
 
 /** One of a few answers, picked with a tap. */
@@ -76,6 +76,8 @@ export function SolvedSheet(props: {
   open: boolean
   problem: Problem
   others: readonly Problem[]
+  /** Nobody hears the errors of its worker now. */
+  ignored: boolean
   /** A fix is on its way: it is solved when a new version brings it. */
   coming?: boolean
   onClose: () => void
@@ -84,7 +86,12 @@ export function SolvedSheet(props: {
   const [all, setAll] = createSignal(true)
   const it = useAsked(
     () => props.open,
-    () => ({ problem: props.problem, others: props.others, n: props.others.filter((o) => !stillFails(o)).length }),
+    () => ({
+      problem: props.problem,
+      unread: props.ignored ? upper(UNREAD) : null,
+      others: props.others,
+      n: props.others.filter((o) => !stillFails(o)).length,
+    }),
   )
   createEffect(() => {
     if (props.open) setLater(untrack(() => !!it().problem.version && (props.coming ?? false)))
@@ -100,7 +107,7 @@ export function SolvedSheet(props: {
           testTag="solved-now"
           on={!later()}
           label="It is solved now"
-          say="The next error opens it again."
+          say={it().unread ?? 'The next error opens it again.'}
           onPress={() => setLater(false)}
         />
         <Show when={it().problem.version}>
@@ -109,7 +116,7 @@ export function SolvedSheet(props: {
               testTag="solved-later"
               on={later()}
               label={`When the next version of ${it().problem.worker} runs`}
-              say={`What ${version()} still does stays quiet until then.`}
+              say={it().unread ?? `What ${version()} still does stays quiet until then.`}
               onPress={() => setLater(true)}
             />
           )}

@@ -168,6 +168,8 @@ export interface Health {
   cleaning: boolean
   repositories: readonly { id: string; exists: boolean; workers: readonly string[] }[]
   unread: readonly string[]
+  /** Since when it reads the errors of a worker that it was told to ignore before. */
+  heard: ReadonlyMap<string, number>
   problem: string | null
 }
 
@@ -544,6 +546,11 @@ export function readHealth(v: unknown): Health | null {
       return id ? { id, exists: r.exists === true, workers: texts(r.workers) } : null
     }),
     unread: texts(o.ignore_services),
+    heard: new Map(
+      Object.entries(obj(ingest?.heard_since_ms) ?? {}).flatMap(([w, at]) =>
+        num(at) === null ? [] : [[w, num(at) as number]],
+      ),
+    ),
     problem: str(o.config_error),
   }
 }

@@ -55,6 +55,20 @@ export const gapText = (watch: Watch, from: number, clock: Clock, now: number): 
     : 'Some errors were lost: there may be more than these.'
 }
 
+/** Whose errors were not read for some of the time since `from`: they were ignored. */
+export function unheardText(
+  heard: ReadonlyMap<string, number> | undefined,
+  from: number,
+  clock: Clock,
+  now: number,
+): string | null {
+  const late = [...(heard ?? [])].filter(([, at]) => at > from)
+  if (!late.length) return null
+  const who = late.length === 1 ? late[0][0] : count(late.length, 'worker')
+  const until = sinceText(clock, Math.max(...late.map(([, at]) => at)), now)
+  return `It was told to ignore ${who} until ${until}. What failed there meanwhile is not here.`
+}
+
 /** So many wait that what is on screen is behind. */
 export const FAR = 25
 /** What failed lately may not be here yet. */
@@ -170,7 +184,8 @@ export function rowLine(c: Card, _h: Hours, clock: Clock, now: number, daily: st
 
 /**
  * `2 problems need you`, and the line under it. `more` are open and were not
- * read: how many of those need a person is not known.
+ * read: how many of those need a person is not known. `deaf`: of what was
+ * closed or silenced, some worker is ignored.
  */
 export function heroOf(
   needs: readonly Card[],
@@ -178,6 +193,7 @@ export function heroOf(
   more = 0,
   on: boolean | null = true,
   restless: readonly Card[] = [],
+  deaf = false,
 ): { title: string; line: string } {
   const n = needs.length
   if (!n && restless.length) {
@@ -201,7 +217,8 @@ export function heroOf(
     if (looking.length) return { title, line: `An agent is looking into ${count(looking.length, 'problem')}.` }
     if (more)
       return { title, line: `${count(more, 'older problem is', 'older problems are')} open too. Search finds them.` }
-    return { title, line: 'What you closed or silenced comes back by itself if it has to.' }
+    const but = deaf ? ', unless its worker is ignored' : ''
+    return { title, line: `What you closed or silenced comes back by itself if it has to${but}.` }
   }
   const going = needs.filter((c) => c.going).length
   const back = needs.filter((c) => c.back && !c.going).length

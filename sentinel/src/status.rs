@@ -7,6 +7,7 @@
 //! engine's ring dropped a trace before it could be read, and `redactions`
 //! says the value redactor is actually firing.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
@@ -63,6 +64,7 @@ pub struct Counters {
     /// The sources watched, and since when: 0 while there is none.
     watched: AtomicU8,
     reading_since_ms: AtomicI64,
+    heard_since_ms: Mutex<BTreeMap<String, i64>>,
 }
 
 impl Default for Counters {
@@ -102,6 +104,7 @@ impl Default for Counters {
             paused_until_ms: AtomicI64::new(0),
             watched: AtomicU8::new(0),
             reading_since_ms: AtomicI64::new(0),
+            heard_since_ms: Mutex::default(),
         }
     }
 }
@@ -312,6 +315,16 @@ impl Counters {
         }
     }
 
+    /// What `ignore_services` was, and is from `now_ms` on. A worker that left
+    /// it is heard from then: what it did before was not kept. Only in memory:
+    /// a later run reads since a later moment anyway.
+    pub fn set_ignored(&self, before: &[String], now: &[String], now_ms: i64) {
+        let mut heard = self.heard_since_ms.lock().expect("heard since");
+        heard.retain(|worker, _| !now.contains(worker));
+        let left = before.iter().filter(|worker| !now.contains(worker));
+        heard.extend(left.map(|worker| (worker.clone(), now_ms)));
+    }
+
     /// Since when every source watched now is read.
     pub fn reading_since(&self) -> Option<i64> {
         let since = self.reading_since_ms.load(Ordering::Relaxed);
@@ -346,6 +359,7 @@ impl Counters {
             dropped_failed: self.dropped_failed.load(Ordering::Relaxed),
             paused_until: self.paused_until(now_ms),
             reading_since_ms: self.reading_since(),
+            heard_since_ms: self.heard_since_ms.lock().expect("heard since").clone(),
         }
     }
 
@@ -491,6 +505,36 @@ mod tests {
         assert_eq!(since(), None);
         counters.set_watching((true, false), 6_000);
         assert_eq!(since(), Some(6_000));
+    }
+
+    #[test]
+    fn it_says_since_when_it_hears_a_worker_it_ignored() {
+        let counters = Counters::default();
+        let names = |all: &[&str]| all.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let since = || {
+            let heard = counters.ingest_snapshot(0).heard_since_ms;
+            heard.into_iter().collect::<Vec<_>>()
+        };
+        counters.set_ignored(&[], &names(&["store", "queue"]), 1_000);
+        assert_eq!(since(), [], "none of them is heard");
+        counters.set_ignored(&names(&["store", "queue"]), &names(&["queue"]), 2_000);
+        assert_eq!(since(), [("store".into(), 2_000)]);
+        counters.set_ignored(&names(&["queue"]), &names(&["queue"]), 3_000);
+        assert_eq!(since(), [("store".into(), 2_000)], "it goes on being heard");
+        counters.set_ignored(&names(&["queue"]), &[], 4_000);
+        assert_eq!(
+            since(),
+            [("queue".into(), 4_000), ("store".into(), 2_000)],
+            "each has its own"
+        );
+        counters.set_ignored(&[], &names(&["store"]), 5_000);
+        assert_eq!(since(), [("queue".into(), 4_000)], "ignored again");
+        // A later run knows nothing of it, and vouches for less.
+        let later = Counters::default();
+        later.set_watching((true, true), 6_000);
+        let said = later.ingest_snapshot(0);
+        assert_eq!(said.reading_since_ms, Some(6_000));
+        assert!(said.heard_since_ms.is_empty());
     }
 
     #[test]

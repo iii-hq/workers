@@ -37,6 +37,7 @@ import {
   clock,
   gap,
   health,
+  heardAll,
   here,
   hero,
   hueOf,
@@ -73,10 +74,10 @@ export function QuietPage(props: { params: JsonObject }) {
   )
 }
 
-/** Since when it is known that nothing a person hears of failed: the last error, or when it began to read. */
+/** Since when it is known that nothing a person hears of failed: the last error, or when it began to read them all. */
 export const quietFrom = (last: ProblemCard | null): number | null => {
   const { on, since, lost } = watch()
-  return on && since !== null ? Math.max(last?.problem.last ?? 0, since, lost ?? 0) : null
+  return on && since !== null ? Math.max(last?.problem.last ?? 0, since, lost ?? 0, heardAll()) : null
 }
 
 /** The first page while nothing needs a person. */
@@ -274,8 +275,7 @@ function Closed() {
   const all = () => view().closed.filter(late)
   /** One that came back is not in this list any more: it is said of all that were closed, and only when it was read. */
   const noneBack = () =>
-    !cards().some((c) => c.back && late(c)) &&
-    all().every((c) => !c.ignored && sawAll(watch(), c.problem.closedAt ?? 0))
+    !cards().some((c) => c.back && late(c)) && all().every((c) => sawAll(c.watch, c.problem.closedAt ?? 0))
   return (
     <Show when={all().length}>
       <Section testTag="closed" title="CLOSED LATELY" aside={noneBack() ? 'none came back' : null} rows>
@@ -310,7 +310,7 @@ function closedLine(c: ProblemCard): string {
   const habit = habitOf(hoursOf(month(), p.id), clock())
   const on = habit && /, on (\w+)\.$/.exec(habit)?.[1]
   if (on) return `It comes on ${on}: the next one will tell`
-  const none = p.closedAt !== null && p.last <= p.closedAt && sawAll(watch(), p.closedAt) ? ', not one since' : ''
+  const none = p.closedAt !== null && p.last <= p.closedAt && sawAll(c.watch, p.closedAt) ? ', not one since' : ''
   return `Closed${day}${p.closedOn ? ` on ${p.closedOn}` : ''}${none}`
 }
 
@@ -371,7 +371,7 @@ function SilentRow(props: { card: ProblemCard; open: boolean; onPress: () => voi
         }
         onPress={props.onPress}
       />
-      <Show when={p().rule?.kind === 'occurrences' && p().from}>
+      <Show when={!props.card.ignored && p().rule?.kind === 'occurrences' && p().from}>
         <Column padding={[0, 16, 10, 16]}>
           <Progress testTag={`silent-bar:${id}`} value={near(p())} tone={n().close ? 'warning' : 'muted'} />
         </Column>

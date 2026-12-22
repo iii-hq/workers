@@ -148,7 +148,7 @@ export function useSubject(id: Accessor<string>, open?: (id: string) => void): S
     },
     details: details.value,
     hours: () => hoursOf(activity.value() ?? day(), id()),
-    known: () => knownFrom(watch(), activity.value() ?? day()),
+    known: () => knownFrom(it()?.watch ?? watch(), activity.value() ?? day()),
     errors: () => errors.value()?.errors ?? null,
     moves: () => history.value() ?? { moves: [], total: 0 },
     error: details.error,
@@ -891,6 +891,7 @@ export function Actions(props: {
       <SolvedSheet
         open={solving()}
         problem={p()}
+        ignored={c().ignored}
         others={others()}
         coming={c().taken}
         onClose={() => setSolving(false)}

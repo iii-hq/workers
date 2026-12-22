@@ -43,8 +43,9 @@ export interface Around {
   /** The worker's present. */
   now: number
   watch: Watch
-  /** The workers whose errors it was told not to read. */
+  /** The workers whose errors it was told not to read, and since when it reads those it was told not to before. */
   ignored: readonly string[]
+  heard: ReadonlyMap<string, number>
 }
 
 /** A problem with what is going on with it. */
@@ -60,6 +61,8 @@ export interface Card {
   stopped: boolean
   /** Its worker's errors are not read any more: whether it goes on, or comes back, is not known. */
   ignored: boolean
+  /** Since when its worker's errors are read. */
+  watch: Watch
   back: boolean
   look: Look | undefined
   /** It is known that nobody looked into it. */
@@ -105,12 +108,15 @@ export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
   const { day, clock, looks, sent, now, watch } = around
   const unread = new Set(around.ignored)
   // The same for all of them.
-  const [since, today] = [lastHours(clock, now)[0].from, midnight(clock, now)]
+  const [lastDay, today] = [lastHours(clock, now)[0].from, midnight(clock, now)]
   return problems.map((problem) => {
     const hours = hoursOf(day, problem.id)
     const stretch = stretchOf(hours, problem)
     const { brief, link, backAt } = problem
     const ignored = unread.has(problem.worker)
+    // Nothing is known of an ignored worker, nor of the time it was one.
+    const since = ignored || watch.since === null ? null : Math.max(watch.since, around.heard.get(problem.worker) ?? 0)
+    const read = { ...watch, since }
     const mine = sent[problem.id]
     const look = looks.get(problem.id)
     // One that came back after its fix was sent needs a person again.
@@ -118,12 +124,13 @@ export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
     return {
       problem,
       stretch,
-      lately: between(hours, since, Number.POSITIVE_INFINITY),
+      lately: between(hours, lastDay, Number.POSITIVE_INFINITY),
       today: between(hours, today, Number.POSITIVE_INFINITY),
       // While it reads nothing, nobody knows what goes on.
       going: isOpen(problem) && !ignored && watch.on !== false && isGoing(stretch, now),
-      stopped: !ignored && hasStopped(stretch, now) && sawAll(watch, problem.last),
+      stopped: hasStopped(stretch, now) && sawAll(read, problem.last),
       ignored,
+      watch: read,
       back: isOpen(problem) && backAt !== null,
       look,
       unlooked: around.allLooks && !look && brief === null && !problem.hasCause,

@@ -414,7 +414,7 @@ function ProblemView() {
         going: c.going,
         stopped: c.stopped && isOpen(c.problem),
         first: c.problem.first,
-        from: monthKnown(),
+        from: monthKnown(c),
       })
     )
   })
@@ -441,7 +441,7 @@ function ProblemView() {
                     {c().problem.title}
                   </Text>
                   <Text role="small" tone="secondary" maxLines={1}>
-                    {`${c().today ? `${count(c().today, 'error')} today` : dayKnown() <= midnight(clock(), now()) ? 'None today' : 'None known today'}, ${grouped(c().problem.count)} since ${sinceText(clock(), c().problem.first, now()).replace(/ \d\d:\d\d.*$/, '')}`}
+                    {`${c().today ? `${count(c().today, 'error')} today` : dayKnown(c()) <= midnight(clock(), now()) ? 'None today' : 'None known today'}, ${grouped(c().problem.count)} since ${sinceText(clock(), c().problem.first, now()).replace(/ \d\d:\d\d.*$/, '')}`}
                   </Text>
                 </Column>
                 <Column weight={1}>
@@ -474,7 +474,7 @@ const lastRows = <T extends { r: number }>(cells: readonly T[], cut: number): T[
 function Small(props: { card: Card; size: string }) {
   const c = () => props.card
   const bars = createMemo(() =>
-    sinceBars(c(), hoursOf(day(), c().problem.id), now(), dayKnown(), props.size === 'S' ? 18 : 24),
+    sinceBars(c(), hoursOf(day(), c().problem.id), now(), dayKnown(c()), props.size === 'S' ? 18 : 24),
   )
   const some = () => bars().some((b) => b.n)
   return (

@@ -4,6 +4,8 @@
 //! rejecting every other unknown field: a typo in an agent's payload is an
 //! error the agent can read and fix, not a silently dropped argument.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -755,6 +757,10 @@ pub struct IngestStatusV1 {
     /// here on does no error mean that there was none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading_since_ms: Option<i64>,
+    /// Since when, epoch ms, the workers are heard that this run took off
+    /// `ignore_services`. What one of them did before it was not recorded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub heard_since_ms: BTreeMap<String, i64>,
     /// Set while the ingest breaker is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_until: Option<i64>,

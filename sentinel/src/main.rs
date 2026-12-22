@@ -180,7 +180,7 @@ async fn main() -> Result<()> {
     let observers = Observers::default();
     // One extra pass closes the boot gap: an update that landed between the
     // fetch above and this observer becoming active reached no one.
-    configuration::observe_reload(&iii, cell.clone(), error_cell.clone())
+    configuration::observe_reload(&iii, cell.clone(), error_cell.clone(), counters.clone())
         .run()
         .await;
 

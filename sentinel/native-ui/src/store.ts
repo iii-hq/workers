@@ -48,7 +48,7 @@ import {
   type Watch,
 } from './model/problems'
 import { type Clock, DAY, HOUR, MINUTE, SECOND, UTC } from './model/time'
-import { codeOfError, gapText, heroOf, isBehind, why } from './model/words'
+import { codeOfError, gapText, heroOf, isBehind, unheardText, why } from './model/words'
 
 export const FN = {
   list: 'sentinel::groups::list',
@@ -212,11 +212,15 @@ const derived = createRoot(() => {
     now: now(),
     watch: watch(),
     ignored: health()?.unread ?? [],
+    heard: health()?.heard ?? new Map(),
   })
   const cards = createMemo((): Card[] => cardsOf(reading()?.problems ?? [], around()))
   const view = createMemo(() => today(cards()))
   const byId = createMemo(() => new Map(cards().map((c) => [c.problem.id, c])))
-  const hero = createMemo(() => heroOf(view().needs, view().looking, reading()?.more, watch().on, view().restless))
+  const hero = createMemo(() => {
+    const deaf = [...view().silenced, ...view().closed].some((c) => c.ignored)
+    return heroOf(view().needs, view().looking, reading()?.more, watch().on, view().restless, deaf)
+  })
   return { watch, around, cards, view, byId, hero }
 })
 export const { cards, hero, view, watch } = derived
@@ -224,11 +228,16 @@ export const card = (id: string | null | undefined): Card | undefined => (id ? d
 /** The card of one the list left out: read by its own page. */
 export const cardFor = (problem: Problem): Card => untrack(() => cardsOf([problem], derived.around())[0])
 
-/** From when on no error in the last day, or in the month, means that there was none. */
-export const dayKnown = (): number => knownFrom(watch(), day())
-export const monthKnown = (): number => knownFrom(watch(), month())
+/** Since when it hears every worker that it is not told to ignore now. */
+export const heardAll = (): number => Math.max(0, ...(health()?.heard.values() ?? []))
+const knownOf = (c: Card | null | undefined, read: Activity | null): number =>
+  c ? knownFrom(c.watch, read) : Math.max(heardAll(), knownFrom(watch(), read))
+/** From when on no error in the last day, or in the month, means that there was none: at all, or of one problem. */
+export const dayKnown = (c?: Card | null): number => knownOf(c, day())
+export const monthKnown = (c?: Card | null): number => knownOf(c, month())
 /** What may be missing of the hours from `from` on. */
-export const gap = (from: number): string | null => gapText(watch(), from, clock(), now())
+export const gap = (from: number): string | null =>
+  gapText(watch(), from, clock(), now()) ?? unheardText(health()?.heard, from, clock(), now())
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 

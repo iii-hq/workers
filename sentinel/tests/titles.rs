@@ -54,12 +54,12 @@ async fn every_public_function_has_a_title() {
             emitter: Emitter::new(iii.clone()),
             config: config.clone(),
             config_error: config_error.clone(),
-            counters,
+            counters: counters.clone(),
             store,
         });
         events::register_functions(&iii);
         functions::register_all(&iii, &deps);
-        let _reload = configuration::observe_reload(&iii, config, config_error);
+        let _reload = configuration::observe_reload(&iii, config, config_error, counters.clone());
         sentinel::ui::register(&iii);
         sentinel::native_ui::register(&iii)
     })

@@ -175,8 +175,9 @@ describe('the silenced ones', () => {
       '1,204',
       'Address not found',
       'mailer · its worker is ignored now',
-      '43 of 50',
     ])
+    expect(shown(host, 'silent-bar:grp_addr')).toBe(false)
+    expect(shown(host, 'silent-bar:grp_card')).toBe(true)
     w.status = { ...STATUS, ignore_services: ['mailer', 'checkout'] }
     const none = await on('quiet', {}, w)
     expect(read(none, 'silenced-list')[1]).toBe('3 of ignored workers')
