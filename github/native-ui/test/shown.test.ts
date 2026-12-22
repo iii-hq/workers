@@ -264,6 +264,28 @@ describe('somebody pushed, and', () => {
     expect(!!host.prop('merge-sheet', 'open')).toBe(false)
   })
 
+  it('the queue has it already, and merges nothing while the checks on screen are of the one before', async () => {
+    const w = only(482, 95)
+    const before = headOf(w, 482)
+    const newest = push(w, 482, ['Never wait'])
+    for (const r of w.day['github::pending {}'].repos)
+      for (const c of r.items) if (c.number === 482) c.waits = { ...c.waits, reason: 'ready' }
+    // The worker lends the item as it was.
+    itemOf(w, 482).card.pr.head_sha = before
+    itemOf(w, 482).read_at = new Date(Date.parse(itemOf(w, 482).read_at) - 5 * MINUTE).toISOString()
+    await open('next', {}, w)
+    expect(shown(host, 'now-merge')).toBe(true)
+    expect(on('now-merge')).toBe(false)
+    expect(read(host, 'missing')).toEqual(['GitHub still answers with the version before.', 'Try again'])
+    await host.emit('now-merge', 'press')
+    await host.settle()
+    expect(!!host.prop('merge-sheet', 'open')).toBe(false)
+    itemOf(w, 482).card.pr.head_sha = newest
+    await press('read-again')
+    await host.tick(600)
+    expect(on('now-merge')).toBe(true)
+  })
+
   it('the page of its artifacts approves by no key and by no tap', async () => {
     const w = await moved('artifact', { repo: SHOP, number: 482, artifact: 1 })
     expect(on('approve')).toBe(true)
@@ -478,6 +500,34 @@ describe('the branch it goes into', () => {
     expect(merges()).toEqual([[head, 'production']])
   })
 
+  it.each([
+    ['small, with its lines', 212, BILL],
+    ['large, by its numbers', 477, SHOP],
+  ])('is held in the queue too, of a change that is %s', async (_, number, repo) => {
+    const w = only(number, 95)
+    await open('next', {}, w)
+    expect(on('now-approve')).toBe(true)
+    itemOf(w, number, repo).pull.base = 'production'
+    await until('moved')
+    expect(read(host, 'moved')).toEqual(['Now into production', 'I saw it'])
+    expect(on('now-approve')).toBe(false)
+    await press('seen-it')
+    await host.tick(600)
+    await press('now-approve')
+    expect(reviews()).toEqual([[number, 'approve', headOf(w, number, repo)]])
+  })
+
+  it('is held in the sheet over a list as well', async () => {
+    const w = only(212, 95)
+    await open('root', {}, w)
+    await host.itemPress('repos', 'acme/billing#212')
+    await host.tick(600)
+    expect(on('peek-do')).toBe(true)
+    itemOf(w, 212, BILL).pull.base = 'production'
+    await until('moved')
+    expect(on('peek-do')).toBe(false)
+  })
+
   it('makes the lines another change: the ones from before it wait to be read again', async () => {
     const w = only(482, 95)
     const files = slowly(FILES)
@@ -604,6 +654,35 @@ describe('somebody else is signed in', () => {
     expect(read(host, 'review').join(' ')).not.toContain('Why three?')
   })
 
+  it('and an issue that one was writing is not opened by the other', async () => {
+    const w = world()
+    const ana = itemOf(w, 482).viewer
+    const create = () => called(host, 'github::issue::create')
+    await open('repo', { repo: SHOP }, w)
+    await press('new-issue')
+    await host.type('issue-title', 'The cart forgets a gift note')
+    await host.type('issue-body', 'I wrote one and it was gone')
+    await press('put-bug')
+    await host.toggle('issue-mine')
+    as(w, LEO)
+    await later()
+    for (const tag of ['issue-title', 'issue-body']) expect(host.prop(tag, 'value'), tag).toBe('')
+    expect(on('create-issue')).toBe(false)
+    // Nor what the one before picked.
+    await host.type('issue-title', 'Mine')
+    await press('create-issue')
+    expect(create()).toEqual([{ repo: SHOP, title: 'Mine', body: '' }])
+    as(w, ana)
+    await later()
+    await press('new-issue')
+    expect(host.prop('issue-title', 'value')).toBe('The cart forgets a gift note')
+    expect(host.prop('issue-body', 'value')).toBe('I wrote one and it was gone')
+    await press('create-issue')
+    // What went is not there the next time.
+    await press('new-issue')
+    for (const tag of ['issue-title', 'issue-body']) expect(host.prop(tag, 'value'), tag).toBe('')
+  })
+
   it('and an answer that was begun is not theirs', async () => {
     const w = only(95, 212)
     await open('next', {}, w)
@@ -666,6 +745,110 @@ describe('a repository on another host', () => {
     await host.mount('next', {})
     await host.settle()
     expect(called(host, 'github::pending').length - lists).toBe(0)
+  })
+
+  it('where somebody else is signed in now loses nothing of github.com', async () => {
+    const w = only(482, 95)
+    const far = 'ghe.example.com/acme/shop'
+    const key = `${ITEM} {"number":478,"repo":"${far}"}`
+    const as = (login: string) =>
+      Object.assign(w.day[key], { host: 'ghe.example.com', viewer: { login, name: null, bot: false } })
+    w.day[key] = JSON.parse(JSON.stringify(itemOf(w, 478)).replaceAll(`"repo":"${SHOP}"`, `"repo":"${far}"`))
+    as('ana-corp')
+    await open('next', {}, w)
+    await press('now-again')
+    await host.tick(40 * SECOND)
+    expect(shown(host, 'standing')).toBe(true)
+    await host.mount('item', { repo: far, number: 478 })
+    await host.settle()
+    as('leo-corp')
+    const asked = called(host, 'github::pending').length
+    // Until that page hears of it, and sooner than the list is read again.
+    await host.tick(61 * SECOND)
+    expect(called(host, ITEM).filter((p) => p.repo === far).length).toBe(2)
+    expect(called(host, 'github::pending').length).toBe(asked)
+    expect(shown(host, 'standing')).toBe(true)
+  })
+
+  it('that is all this device shows is no change of who is on github.com', async () => {
+    const w = world()
+    const far = 'ghe.example.com/acme/shop'
+    const all = w.day['github::pending {}']
+    w.day[`github::pending {"repos":["${far}"]}`] = {
+      ...all,
+      host: 'ghe.example.com',
+      viewer: { ...all.viewer, login: 'ana-corp' },
+      repos: [],
+      order: [],
+    }
+    await open('item', { repo: SHOP, number: 478 }, w, { storage: { settings: { repos: [far] } } })
+    await host.type('comment', 'On github.com')
+    await host.mount('root', {})
+    await host.settle()
+    expect(called(host, 'github::pending').at(-1)?.repos).toEqual([far])
+    expect(host.prop('comment', 'value')).toBe('On github.com')
+  })
+
+  it('where nobody is signed in leaves what is on github.com', async () => {
+    const w = world()
+    const far = 'ghe.example.com/acme/shop'
+    await open('item', { repo: SHOP, number: 478 }, w)
+    await host.type('comment', 'On github.com')
+    w.broken[ITEM] = new HostError('not_signed_in', 'gh auth login')
+    const asked = called(host, 'github::pending').length
+    await host.mount('item', { repo: far, number: 478 })
+    await host.settle()
+    expect(called(host, ITEM).at(-1)?.repo).toBe(far)
+    await host.tick(5 * SECOND)
+    expect(called(host, 'github::pending').length).toBe(asked)
+    expect(host.prop('comment', 'value')).toBe('On github.com')
+  })
+})
+
+describe('words that were begun', () => {
+  const ANA = { login: 'ana', name: 'Ana', bot: false }
+  /** `acme/shop#478` as `repo` of `where`, read as `login`. */
+  const read478 = (w: World, repo: string, where: string, login: string) => {
+    const item = JSON.parse(JSON.stringify(itemOf(world(), 478)).replaceAll(`"repo":"${SHOP}"`, `"repo":"${repo}"`))
+    w.day[`${ITEM} {"number":478,"repo":"${repo}"}`] = { ...item, host: where, viewer: { ...ANA, login } }
+  }
+  const said = () => called(host, 'github::issue::comment').map((p) => p.body)
+
+  it('are of the login on the host they are for', async () => {
+    const w = world()
+    // Of the page on top.
+    const top = (tag: string) => host.findAll(tag).at(-1)?.id as number
+    const typed = () => host.findAll('comment').at(-1)?.props?.value
+    const far = 'ghe.example.com/acme/shop'
+    read478(w, far, 'ghe.example.com', 'ana-corp')
+    await open('item', { repo: far, number: 478 }, w)
+    await host.type(top('comment'), 'As ana')
+    read478(w, far, 'ghe.example.com', 'leo-corp')
+    await later()
+    expect(typed()).toBe('')
+    // Who is signed in to github.com is somebody else, and stays.
+    await host.mount('item', { repo: SHOP, number: 478 })
+    await host.settle()
+    await host.type(top('comment'), 'On github.com')
+    read478(w, far, 'ghe.example.com', 'ana-corp')
+    await host.mount('item', { repo: far, number: 478 })
+    await later()
+    expect(typed()).toBe('As ana')
+    await host.press(top('comment-send'))
+    await host.settle()
+    await host.mount('item', { repo: SHOP, number: 478 })
+    await host.settle()
+    expect(typed()).toBe('On github.com')
+    expect(said()).toEqual(['As ana'])
+  })
+
+  it('stay on their host, also when gh goes to another one under the same name', async () => {
+    const w = world()
+    await open('item', { repo: SHOP, number: 478 }, w)
+    await host.type('comment', 'On github.com')
+    for (const a of Object.values(w.day) as Json[]) if (a.viewer) a.host = 'ghe.example.com'
+    await later()
+    expect(host.prop('comment', 'value')).toBe('')
   })
 })
 

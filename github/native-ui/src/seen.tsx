@@ -257,6 +257,9 @@ export function useFront(
     from: it.pr?.head,
     whole: deep,
   })
+  // The list doesn't say which branch it goes into.
+  useSlot(() => (it.pr ? known : null))
+  createEffect(() => void (now() || untrack(() => known.load())))
   const item = useSlot(() => (deep() || !now() || seen.moved() ? known : null))
   const card = createMemo<GitHubCard>(() => ({ ...(now() ?? it), waits: it.waits }))
   const ended = () => (newer()?.state ?? 'OPEN') !== 'OPEN'

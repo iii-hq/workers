@@ -201,10 +201,21 @@ describe('the one in front', () => {
     expect(shown(host, 'now-95')).toBe(true)
   })
 
+  it('is read again when the list has it no more, however rarely that is due', async () => {
+    const w = only(212, 95)
+    itemOf(w, 212, BILL).refresh_ms = 15 * MINUTE
+    await open('next', {}, w)
+    // Mira doesn't ask for it any more.
+    leave(w, 212, BILL)
+    await later()
+    expect(read(host, 'gone')[0]).toBe('This one no longer waits for you')
+  })
+
   it('is done as soon as its own page says so, also before the list does', async () => {
     const w = only(482, 95)
     await open('next', {}, w)
     expect(shown(host, 'now-again')).toBe(true)
+    expect(read(host).slice(0, 2)).toEqual(['One at a time', '2 wait for you'])
     Object.assign(itemOf(w, 482).card, { state: 'MERGED' })
     itemOf(w, 482).pull.merged_by = { login: 'mira', name: 'Mira', bot: false }
     // Its checks are read once a minute, the list every two.
@@ -212,9 +223,11 @@ describe('the one in front', () => {
     await host.settle()
     expect(read(host, 'gone')[0]).toBe('This one is done, by Mira')
     for (const tag of ['now-again', 'now-merge', 'later', 'failed']) expect(shown(host, tag), tag).toBe(false)
+    expect(read(host).slice(0, 2)).toEqual(['One at a time', '1 waits for you'])
     leave(w, 482)
     await later()
     expect(read(host, 'gone')[0]).toBe('This one is done, by Mira')
+    expect(read(host).slice(0, 2)).toEqual(['One at a time', '1 waits for you'])
     expect(shown(host, 'now-again')).toBe(false)
     await press('gone-next')
     expect(shown(host, 'now-95')).toBe(true)

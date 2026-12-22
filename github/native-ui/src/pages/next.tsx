@@ -8,6 +8,7 @@ import {
   Button,
   CodeView,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   Divider,
@@ -99,6 +100,9 @@ export function NextPage(props: { params: JsonObject }) {
   )
   const now = () => front().card
   const rest = () => all().filter((c) => !now() || keyOf(c) !== keyOf(now() as Card))
+  // Its own page is read more often than the list: one that ended waits for nobody, also while the list still has it.
+  const [over, setOver] = createSignal(false)
+  const waiting = () => (over() ? rest() : all()).length
   const total = () => log().length + all().length
   const move = () => void setSteps(steps() + 1)
   const did = (c: Card, what: string, icon = 'circle-check') => {
@@ -117,8 +121,8 @@ export function NextPage(props: { params: JsonObject }) {
       title="One at a time"
       subtitle={
         pending.value()
-          ? all().length
-            ? `${all().length} ${all().length === 1 ? 'waits' : 'wait'} for you`
+          ? waiting()
+            ? `${waiting()} ${waiting() === 1 ? 'waits' : 'wait'} for you`
             : nothingWaits(pending).title
           : undefined
       }
@@ -146,7 +150,16 @@ export function NextPage(props: { params: JsonObject }) {
               </Row>
               <Show when={now()} keyed fallback={<AllDone of={pending} />}>
                 {(c: Card) => (
-                  <One card={c} list={pending} me={me()} alone={!rest().length} later={later} next={move} did={did} />
+                  <One
+                    card={c}
+                    list={pending}
+                    me={me()}
+                    alone={!rest().length}
+                    over={setOver}
+                    later={later}
+                    next={move}
+                    did={did}
+                  />
                 )}
               </Show>
               <Show when={now() && rest().length}>
@@ -232,6 +245,7 @@ function One(props: {
   list: Reading<Pending>
   me: Person
   alone: boolean
+  over: (is: boolean) => void
   later: () => void
   next: () => void
   did: (c: Card, what: string, icon?: string) => void
@@ -241,7 +255,8 @@ function One(props: {
   const deep = () => reason() === 'checks' || reason() === 'ready' || !!rerunOf(props.card)
   const now = () => stillIn(props.list.value(), props.card)
   const { card, seen, item, gone } = useFront(props, now, props.list, deep, () => busy())
-  const [typed, setTyped, send] = useWords(questionOf(props.card))
+  createEffect(() => props.over(!!gone()))
+  const [typed, setTyped, send] = useWords(props.card.repo, questionOf(props.card))
   const [busy, setBusy] = createSignal(false)
   const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
   const again = () => {
