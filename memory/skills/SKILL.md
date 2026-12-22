@@ -184,7 +184,9 @@ rule; point-in-time information belongs in memories.
 - `memory::preview` — the FULL injection dry-run for a hypothetical chat
   message: the system-prompt rules section, the memories a turn would be
   handed (its pinned ones first, then those past the relevance cut and token
-  budget), and the appended message verbatim;
+  budget), and the appended message verbatim; `explain: true` adds the words
+  that brought each one (`by`) and up to 20 that came close and are not told
+  (`left_out`, each with why);
   naming a directory's bank (`<name>-<6 hex>`) previews it with
   `default_bank` read under it, as its turns get it.
 - `memory::tags` — a bank's distinct tags with counts. Add `tags` on save
@@ -202,6 +204,10 @@ rule; point-in-time information belongs in memories.
 - `memory::supersede` — retire one memory in favor of another (tombstone +
   pointer); the consolidation seam, refused from inside a turn. `reinforce`
   makes it a merge; `reason` rides the `memory::on-item-changed` events.
+- `memory::correct`, `memory::transcript`, `memory::journal`, `memory::move`,
+  `memory::restore` — a person's pages in the iii app and memory-consolidate
+  use them; all refused from inside a turn. Point the user to the Memory
+  page to move a memory, read what was learnt by day, or take a change back.
 - `memory::doctor` — end-to-end self-test plus sibling, embeddings, vector
   coverage (with the embed error stalling a bank's backfill) and extraction
   health; `extraction` reports calls, tokens and cost since boot.

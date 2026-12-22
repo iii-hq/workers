@@ -48,3 +48,68 @@ fn native_ui() -> NativeUi {
 pub fn register(iii: &Arc<IIIClient>) -> NativeUiHandle {
     native_ui().register(iii)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::events::{ON_BANK_CHANGED_FN, ON_ITEM_CHANGED_FN};
+    use crate::functions;
+
+    #[test]
+    fn the_descriptor_carries_the_app_and_its_widgets() {
+        // The builder panics on anything the iii app would refuse.
+        assert_eq!(native_ui().function_id(), "memory::native-ui");
+        let meta = native_ui().metadata();
+        assert_eq!(meta["internal"], true);
+        let app = &meta["native_ui"];
+        assert_eq!(app["app"]["title"], "Memory");
+        assert_eq!(app["bundle"]["path"], BUNDLE_PATH);
+        assert_eq!(app["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
+        assert_eq!(app["catalog"], CATALOG);
+        let widgets: Vec<_> = app["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|widget| widget["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            widgets,
+            [
+                "today", "next", "still", "week", "you", "made", "latest", "ask"
+            ]
+        );
+    }
+
+    /// A function renamed here and not there would be a page that never
+    /// loads.
+    #[test]
+    fn the_app_calls_functions_this_worker_has() {
+        let catalog = functions::catalog();
+        let mut served: Vec<_> = catalog.iter().map(|spec| spec.function_id).collect();
+        served.extend([
+            functions::journal::JOURNAL_ID,
+            functions::correct::TRANSCRIPT_ID,
+            functions::correct::CORRECT_ID,
+            functions::MOVE_ID,
+            functions::RESTORE_ID,
+            ON_ITEM_CHANGED_FN,
+            ON_BANK_CHANGED_FN,
+        ]);
+        let quoted = |text: &str| -> Vec<String> {
+            text.split(['"', '\'', '`'])
+                .filter(|word| word.starts_with("memory::"))
+                .map(str::to_string)
+                .collect()
+        };
+        let mut called = quoted(BUNDLE);
+        for widget in serde_json::from_str::<Vec<Value>>(WIDGETS).unwrap() {
+            called.extend(quoted(&widget.to_string()));
+        }
+        assert!(called.len() > 10, "{called:?}");
+        for id in called {
+            assert!(served.contains(&id.as_str()), "{id} is not served");
+        }
+    }
+}
