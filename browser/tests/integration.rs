@@ -3587,27 +3587,24 @@ async fn a_login_outlives_sleep_and_a_stop_of_the_whole_group() {
     };
     // Every process of the browser names its profile.
     let profile = h.data_dir.join("data/browser/profile");
-    let chromium_runs = || {
+    let chromium = |helpers: bool| {
         let ps = Command::new("ps")
             .args(["-axww", "-o", "command="])
             .output();
+        let named = format!("--user-data-dir={}", profile.display());
         String::from_utf8_lossy(&ps.expect("ps").stdout)
             .lines()
-            // Helpers end on their own, a moment after the browser itself.
-            .any(|line| {
-                line.contains("--user-data-dir")
-                    && line.contains(&*profile.to_string_lossy())
-                    && !line.contains("--type=")
-            })
+            .any(|line| line.contains(&named) && (helpers || !line.contains("--type=")))
     };
+    // Helpers end a moment after the browser itself.
     let chromium_gone = || async {
         timeout(Duration::from_secs(10), async {
-            while chromium_runs() {
+            while chromium(true) {
                 sleep(Duration::from_millis(100)).await;
             }
         })
         .await
-        .expect("a Chromium was left behind");
+        .expect("a Chromium process was left behind");
     };
 
     // The first worker shares the test's group; trade it for one that does not.
@@ -3638,9 +3635,10 @@ async fn a_login_outlives_sleep_and_a_stop_of_the_whole_group() {
         }),
     )
     .await;
-    assert!(chromium_runs());
+    assert!(chromium(false));
     stop(&mut h.worker, libc::SIGTERM);
-    assert!(!chromium_runs(), "the worker left before its Chromium did");
+    assert!(!chromium(false), "the worker left before its Chromium did");
+    chromium_gone().await;
     asked.lock().unwrap().clear();
     h.worker = spawn(&h);
     assert_eq!(checked().await, "dated=true undated=true", "after a stop");

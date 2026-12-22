@@ -27,7 +27,8 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Write `path` anew for this user only.
+/// Write `path` anew for this user only. Whatever was there goes first, so a
+/// link left in its place is not followed.
 pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     use std::io::Write;
     match std::fs::remove_file(path) {
@@ -168,15 +169,28 @@ fn restrict(path: &Path, exposed: &mut Exposed) {
     }
 }
 
+/// The first of the worker's own paths another user of this machine can get
+/// at now: through an open `data_dir`, or directly when a login folder is a
+/// link to somewhere else.
+pub fn first_exposed(data_dir: &Path, logins: &[PathBuf], files: &[PathBuf]) -> Option<PathBuf> {
+    let open = others_can_enter(data_dir);
+    logins
+        .iter()
+        .filter(|path| open || path.is_symlink())
+        .chain(files.iter().filter(|path| open && !path.is_symlink()))
+        .find(|path| others_can_enter(path))
+        .cloned()
+}
+
 /// Whether another user of this machine can get into `dir` now.
 #[cfg(unix)]
-pub fn others_can_enter(dir: &Path) -> bool {
+fn others_can_enter(dir: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(dir).is_ok_and(|meta| meta.permissions().mode() & 0o077 != 0)
 }
 
 #[cfg(not(unix))]
-pub fn others_can_enter(_dir: &Path) -> bool {
+fn others_can_enter(_dir: &Path) -> bool {
     false
 }
 
@@ -228,9 +242,7 @@ fn note_crash(preferences: &Path) -> io::Result<()> {
     }
     let changed = format!("{}Crashed{}", &text[..start], &text[start + len..]);
     let next = preferences.with_extension("iii-tmp");
-    // A copy first, so the file keeps its mode.
-    std::fs::copy(preferences, &next)?;
-    std::fs::write(&next, changed)?;
+    write_private(&next, changed.as_bytes())?;
     std::fs::rename(&next, preferences)
 }
 
@@ -274,7 +286,12 @@ mod tests {
         let data_dir = scratch.0.join("data/browser");
         assert_eq!(make_private(&data_dir, &[], &[]), Exposed::default());
         assert_eq!(mode(&data_dir), 0o700);
-        assert_ne!(mode(&scratch.0.join("data")) & 0o055, 0);
+        // The usual mode, whatever the umask makes of it.
+        std::fs::create_dir(scratch.0.join("usual")).unwrap();
+        assert_eq!(
+            mode(&scratch.0.join("data")),
+            mode(&scratch.0.join("usual"))
+        );
         assert!(!others_can_enter(&data_dir));
     }
 
@@ -345,6 +362,33 @@ mod tests {
     }
 
     #[test]
+    fn what_others_can_get_at_is_named() {
+        let scratch = Scratch::new();
+        let dir = |name: &str, bits: u32| {
+            let path = scratch.0.join(name);
+            std::fs::create_dir(&path).unwrap();
+            set(&path, bits);
+            path
+        };
+        let data_dir = dir("browser", 0o755);
+        let logins = [dir("browser/profile", 0o700), dir("browser/obscura", 0o755)];
+        let files = [dir("browser/downloads", 0o755)];
+        let first = || first_exposed(&data_dir, &logins, &files);
+        assert_eq!(first(), Some(logins[1].clone()));
+        set(&logins[1], 0o700);
+        assert_eq!(first(), Some(files[0].clone()));
+        // Nothing in a private folder can be reached, but for a link out of it.
+        set(&data_dir, 0o700);
+        assert_eq!(first(), None);
+        let link = data_dir.join("lightpanda");
+        symlink(dir("elsewhere", 0o755), &link).unwrap();
+        assert_eq!(
+            first_exposed(&data_dir, std::slice::from_ref(&link), &[]),
+            Some(link.clone())
+        );
+    }
+
+    #[test]
     fn a_private_file_stays_private_when_written_again() {
         let scratch = Scratch::new();
         let path = scratch.0.join("tabs.json");
@@ -353,6 +397,15 @@ mod tests {
         write_private(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(mode(&path), 0o600);
+
+        // A link in its place is replaced, not written through.
+        let outside = scratch.0.join("outside");
+        std::fs::write(&outside, "theirs").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        symlink(&outside, &path).unwrap();
+        write_private(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"theirs");
+        assert!(!path.is_symlink());
     }
 
     #[test]

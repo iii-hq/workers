@@ -2116,12 +2116,8 @@ impl Sessions {
         // signed in wherever its tabs are.
         let exposed = crate::profile::make_private(
             &sessions.data_dir,
-            &[
-                sessions.profile_dir(),
-                sessions.lightpanda_dir(),
-                sessions.obscura_dir(),
-            ],
-            &[sessions.downloads_dir(), sessions.store_path()],
+            &sessions.login_dirs(),
+            &sessions.other_files(),
         );
         if let Some(reason) = &exposed.kept_open {
             tracing::warn!(
@@ -2199,6 +2195,20 @@ impl Sessions {
         for tab in self.list_tabs() {
             tab.rearm_idle();
         }
+    }
+
+    /// What in `data_dir` holds logins, one folder per engine.
+    pub fn login_dirs(&self) -> [PathBuf; 3] {
+        [
+            self.profile_dir(),
+            self.lightpanda_dir(),
+            self.obscura_dir(),
+        ]
+    }
+
+    /// The rest of what the worker keeps in `data_dir`.
+    pub fn other_files(&self) -> [PathBuf; 2] {
+        [self.downloads_dir(), self.store_path()]
     }
 
     pub fn profile_dir(&self) -> PathBuf {
@@ -4341,11 +4351,12 @@ impl Sessions {
         // Chromium needs to write its profile. Listed before: a tab that is
         // stuck while closing has already left the lists.
         let (tabs, live) = (self.list_tabs(), self.live_sessions());
-        let pages = async {
-            for session in &live {
-                self.sleep_inner(&session.id, "stopped", false).await;
-            }
-        };
+        // Side by side: a slow page must not keep the worker from closing its
+        // tab in somebody else's browser, which outlives the worker.
+        let pages = futures::future::join_all(
+            live.iter()
+                .map(|session| self.sleep_inner(&session.id, "stopped", false)),
+        );
         if tokio::time::timeout(STOP_PAGES_GRACE, pages).await.is_err() {
             tracing::warn!("a page did not close in time; closing the browser with it open");
             for tab in tabs.iter().filter(|tab| !tab.persists()) {
@@ -4760,11 +4771,13 @@ fn reap_orphan_chromium(profile: &std::path::Path, parentless: bool) -> bool {
         return false;
     };
     let command = String::from_utf8_lossy(&ps.stdout);
-    let parent = command.split_whitespace().next().unwrap_or_default();
-    if parentless && runs_this_program(parent) {
+    // The lock can be old and its pid somebody else's by now: only a browser
+    // started on this profile counts, not one that merely mentions it.
+    if !command.contains(&format!("--user-data-dir={}", profile.display())) {
         return false;
     }
-    if !command.contains(&*profile.to_string_lossy()) {
+    let parent = command.split_whitespace().next().unwrap_or_default();
+    if parentless && belongs_to_a_worker(parent) {
         return false;
     }
     // SAFETY: plain libc call on a pid we just verified runs Chromium on our
@@ -4772,29 +4785,50 @@ fn reap_orphan_chromium(profile: &std::path::Path, parentless: bool) -> bool {
     let killed = unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
     if killed {
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let _ = std::fs::remove_file(profile.join("SingletonLock"));
+        // Still its lock, not one a new owner took meanwhile.
+        if std::fs::read_link(profile.join("SingletonLock")).is_ok_and(|now| now == lock) {
+            let _ = std::fs::remove_file(profile.join("SingletonLock"));
+        }
     }
     killed
 }
 
-/// Whether `pid` runs the same program as this process: a worker. Whatever
-/// took over a dead worker's child (init, systemd, a container's first
-/// process) does not. Yes when `ps` cannot say.
+/// Whether another worker is among the parents, `pid` first: a wrapper script
+/// may stand between it and its Chromium. Whatever took over a dead worker's
+/// child (init, systemd, a container's first process) is none. Yes when `ps`
+/// cannot say.
 #[cfg(unix)]
-fn runs_this_program(pid: &str) -> bool {
-    let name = |pid: &str| {
+fn belongs_to_a_worker(pid: &str) -> bool {
+    // Parent and program name. The name alone: macOS says the path it was
+    // started by.
+    let look = |pid: &str| {
         let ps = std::process::Command::new("ps")
-            .args(["-o", "comm=", "-p", pid])
+            .args(["-ww", "-o", "ppid=,comm=", "-p", pid])
             .output()
             .ok()?;
-        // The name alone: macOS says the path it was started by.
-        let started = String::from_utf8_lossy(&ps.stdout).trim().to_string();
-        Some(std::path::Path::new(&started).file_name()?.to_owned())
+        let line = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        let (parent, started) = line.split_once(char::is_whitespace)?;
+        let name = std::path::Path::new(started.trim()).file_name()?.to_owned();
+        Some((parent.to_string(), name))
     };
-    match (name(pid), name(&std::process::id().to_string())) {
-        (other, Some(mine)) => other.is_some_and(|other| other == mine),
-        (_, None) => true,
+    let own = std::process::id().to_string();
+    let Some((_, worker)) = look(&own) else {
+        return true;
+    };
+    let mut pid = pid.to_string();
+    // Deeper than any real chain; ends a loop of reused pids.
+    for _ in 0..32 {
+        // As a container's first process this one adopts orphans itself.
+        if pid == own {
+            return false;
+        }
+        match look(&pid) {
+            Some((_, name)) if name == worker => return true,
+            Some((parent, _)) if parent != "0" => pid = parent,
+            _ => return false,
+        }
     }
+    false
 }
 
 /// The `http://` twin of an `https://` url on a local host whose TLS

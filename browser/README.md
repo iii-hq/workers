@@ -103,7 +103,8 @@ visited pages, back/forward stack) and come back after a worker restart.
   tab list in it, readable by its own user only, so give it a folder of its
   own: one that is or holds the project or the home folder keeps its mode. If
   the worker cannot do it, it logs a warning and runs anyway, and
-  `browser::doctor` lists the issue while other users can get at the profile.
+  `browser::doctor` lists the issue while other users can get at any of it.
+  On Windows the worker does neither: restrict the folder yourself.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir`, no history kept, not restored

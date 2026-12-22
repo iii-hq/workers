@@ -2410,18 +2410,17 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
-                if crate::profile::others_can_enter(&sx.profile_dir())
-                    && (sx.profile_dir().is_symlink()
-                        || crate::profile::others_can_enter(&sx.data_dir))
+                if let Some(path) =
+                    crate::profile::first_exposed(&sx.data_dir, &sx.login_dirs(), &sx.other_files())
                 {
                     issues.push(doctor::DoctorIssue {
                         what: format!(
-                            "other users of this machine can read '{}', which holds the \
-                             browser's logins",
-                            sx.data_dir.display()
+                            "other users of this machine can get at '{}', where the browser keeps \
+                             logins, downloads or open tabs",
+                            path.display()
                         ),
                         enable_how: "the worker takes that access away when it starts and could \
-                                     not; give the folder to the user the worker runs as, then \
+                                     not; give the path to the user the worker runs as, then \
                                      restart it"
                             .to_string(),
                     });
