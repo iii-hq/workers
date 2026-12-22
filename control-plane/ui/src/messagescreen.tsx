@@ -27,6 +27,9 @@ import { Activity, ArrowLeft, Ban, Bot, Check, ChevronDown, ExternalLink, GitBra
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { fetchThread, respond, sendToThread } from './api'
 import { fetchChannels } from './api-company'
+import { cloudKnows, upWord } from './cloud-answer'
+import { CloudKnowsCard } from './cloud-knows'
+import type { CloudView } from './cloud-line'
 import { channelWord } from './company'
 import type { ProjectChip } from './first'
 import { StateRing } from './first-view'
@@ -74,6 +77,8 @@ export interface MessageScreenProps {
   /** The projects of the first screen, for the ring of the one it is about. */
   chips: readonly ProjectChip[]
   activities: readonly ActivitySummary[]
+  /** What a project has live in iii cloud, as its line on the first screen says it. */
+  cloudOf: (projectId: string) => CloudView | null
   now: number
   onBack: () => void
   /** The work list must read again (the item closed, the count changed). */
@@ -488,6 +493,7 @@ function ProjectNow({
   t,
   projects,
   activities,
+  cloud,
   now,
   onPick,
   onShowInWork,
@@ -497,6 +503,7 @@ function ProjectNow({
   t: ThreadAnswer
   projects: readonly ProjectRow[]
   activities: readonly ActivitySummary[]
+  cloud: CloudView | null
   now: number
   onPick: (projectId: string | null) => void
   onShowInWork: (projectId: string) => void
@@ -505,7 +512,7 @@ function ProjectNow({
 }) {
   const state = contextState(t)
   const project = t.project
-  const rows = t.context ? nowRows(t.context, now) : []
+  const rows = t.context ? nowRows(t.context, now, (live) => upWord(live, cloud, t.context)) : []
   const name = project?.name ?? 'the project'
   return (
     <section className="cp-ms-now" aria-label={project ? `${project.name} now` : 'The project'}>
@@ -561,10 +568,10 @@ function ProjectNow({
               <li key={r.key}>
                 <Icon size={16} aria-hidden="true" />
                 <b className="cp-ui-trunc">{r.label}</b>
-                {r.word && (
+                {(r.word || r.up) && (
                   <span>
                     <StatusDot tone={r.tone} />
-                    {r.word}
+                    {[r.word, r.up].filter(Boolean).join(' · ')}
                   </span>
                 )}
               </li>
@@ -609,9 +616,10 @@ export function MessageScreen(props: MessageScreenProps) {
     return t?.draft_state ?? null
   }, [asked, t?.draft_state, t?.draft])
 
+  // What the person already wrote stays above it.
+  const addText = (value: string) => setText((mine) => (mine.trim() ? `${mine.trimEnd()}\n${value}` : value))
   const useText = (value: string) => {
-    // What the person already wrote stays above it.
-    setText((mine) => (mine.trim() ? `${mine.trimEnd()}\n${value}` : value))
+    addText(value)
     setFromDraft(true)
   }
 
@@ -799,12 +807,16 @@ export function MessageScreen(props: MessageScreenProps) {
   const band = risk && <RiskBand words={risk.long} reason={t?.brief?.risk?.reason} />
   const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
   const brief = t && <Brief t={t} who={who} chip={props.chips.find((c) => c.id === t.project?.id) ?? null} onUse={canUse ? useText : null} />
+  const cloud = t?.project ? props.cloudOf(t.project.id) : null
+  const knows = t && cloudKnows(cloud, t.context, now)
+  const known = knows && <CloudKnowsCard knows={knows} text={text} onUse={canUse ? addText : null} />
   const thread =
     t == null ? null : (
       <section className="cp-ms-thread" aria-label={`Conversation with ${who}`}>
         <ThreadHeader t={t} onBack={wide ? null : onBack} onOpenChannel={() => props.onOpenChannel(null)} menu={menu} />
         {band}
         {!wide && brief}
+        {!wide && known}
         <Thread t={t} now={now} pendingAgent={agent === 'answering'} />
         <AnswerBox
           t={t}
@@ -839,7 +851,7 @@ export function MessageScreen(props: MessageScreenProps) {
         />
       </section>
     )
-  const project = t && <ProjectNow t={t} projects={projects} activities={props.activities} now={now} onPick={(id) => void move(id)} onShowInWork={props.onShowInWork} onRetry={live.refresh} moving={moving} />
+  const project = t && <ProjectNow t={t} projects={projects} activities={props.activities} cloud={cloud} now={now} onPick={(id) => void move(id)} onShowInWork={props.onShowInWork} onRetry={live.refresh} moving={moving} />
 
   return (
     <div className="cp-ms-screen" ref={ref}>
@@ -876,6 +888,7 @@ export function MessageScreen(props: MessageScreenProps) {
           {thread}
           <aside className="cp-ms-side" aria-label={t.project?.name ?? 'The project'}>
             {brief}
+            {known}
             {project}
           </aside>
         </div>

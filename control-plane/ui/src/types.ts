@@ -684,11 +684,28 @@ export interface MessageProject {
   how?: { by: string; ref?: string | null } | null
 }
 
+export interface MessageChange {
+  kind: string
+  ref: string
+  label: string
+  at?: number | string | null
+  /** Where it is live; `false` when it isn't up; absent when nobody can tell. */
+  live?: { project: string; deployment: number } | false | null
+}
+
+/** What iii cloud ran of the project when the message came: a photo, production first. */
+export interface MessageCloud {
+  project: string
+  environment: string
+  live: { deployment: number; at?: string | null; changes?: string[] } | null
+}
+
 export interface MessageContext {
   running?: { id: string; label: string; state: string }[]
   tickets?: { key: string; title: string; status: string; cited?: boolean }[]
-  changes?: { kind: string; ref: string; label: string; at?: number | string | null }[]
-  /** What could not be read: kanban | github | worktree. */
+  changes?: MessageChange[]
+  cloud?: MessageCloud[]
+  /** What could not be read: kanban | github | worktree | cloud. */
   unread?: string[]
 }
 

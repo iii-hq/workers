@@ -229,6 +229,11 @@ describe('the context column', () => {
     ])
     expect(nowRows({}, 0)).toEqual([])
   })
+  it('says whether a change is live only where somebody knows', () => {
+    const changes = [{ kind: 'pr', ref: '#12', label: 'A', at: null, live: { project: 'shop', deployment: 41 } }, { kind: 'pr', ref: '#13', label: 'B', at: null }]
+    expect(nowRows({ changes }, 0, (live) => (live ? `Live in #${live.deployment}` : null)).map((r) => r.up)).toEqual(['Live in #41', undefined])
+    expect(nowRows({ changes }, 0).map((r) => r.up)).toEqual([undefined, undefined])
+  })
   it('says how the project was linked', () => {
     expect(howWords({ by: 'ticket', ref: 'MOT-12' })).toBe('Linked by ticket MOT-12')
     expect(howWords({ by: 'agent' })).toBe("The agent's guess")
