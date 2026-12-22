@@ -13,13 +13,20 @@ import { defineApp } from '@iii-dev/native-ui'
 import { BookPage } from './pages/book'
 import { MemoryPage } from './pages/memory'
 import { NewPage } from './pages/new'
+import { TidyPage } from './pages/tidy'
+import { WeekPage } from './pages/week'
 import { screen } from './ui'
+import { still } from './widgets'
 
 defineApp({
   catalog: 6,
   pages: {
     root: screen(BookPage),
+    week: WeekPage,
+    tidy: TidyPage,
     memory: screen(MemoryPage),
     new: { component: screen(NewPage), modal: true },
   },
+  // In the gallery's order.
+  widgets: { still },
 })

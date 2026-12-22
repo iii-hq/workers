@@ -93,15 +93,18 @@ export const useKept = (key: () => string): Accessor<Memory | null> =>
 
 /** Which memory of a page is open under the finger, and whether its words are being changed. */
 export interface Opened {
+  /** The person said it is right, or forgot it: this one is done. */
+  settled: (m: Memory, right: boolean) => void
   is: (m: Memory | null) => boolean
   editing: () => boolean
   toggle: (m: Memory) => void
+  show: (m: Memory) => void
   edit: (m: Memory) => void
   leave: () => void
   close: () => void
 }
 
-export function useOpened(first = ''): Opened {
+export function useOpened(first = '', settled?: (m: Memory, right: boolean) => void): Opened {
   const [key, setKey] = createSignal(first)
   const [editing, setEditing] = createSignal(false)
   const is = (m: Memory | null) => m !== null && key() !== '' && (key() === m.key || memory(key())?.key === m.key)
@@ -110,14 +113,19 @@ export function useOpened(first = ''): Opened {
     setEditing(edit)
   }
   return {
+    settled: (m, right) => (settled ? settled(m, right) : set('')),
     is,
     editing,
     toggle: (m) => set(is(m) ? '' : m.key),
+    show: (m) => set(m.key),
     edit: (m) => set(m.key, true),
     leave: () => setEditing(false),
     close: () => set(''),
   }
 }
+
+/** What a memory an agent wrote says of where it came from. */
+export const NOTED = 'Nobody said it. An agent wrote it down while it worked.'
 
 /** Where a memory came from: what was said, by whom, when and in which conversation. */
 export function Heard(props: { memory: Memory }) {
@@ -125,11 +133,11 @@ export function Heard(props: { memory: Memory }) {
   const title = () => props.memory.title ?? source()?.title ?? null
   const said = () => {
     const s = source()
-    return s && quote(s, props.memory.text)
+    return s && !props.memory.agent ? quote(s, props.memory.text) : null
   }
   const line = () => {
     const m = props.memory
-    if (m.note) return 'Nobody said it. An agent wrote it down while it worked.'
+    if (m.agent) return NOTED
     if (!m.session) return 'You told it yourself.'
     const s = source()
     if (!s) return 'Reading where it came from…'
@@ -164,7 +172,7 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
       <Busy
         testTag={`right:${key()}`}
         kind="primary"
-        act={() => right(props.memory).then((ok) => ok && props.opened.close())}
+        act={() => right(props.memory).then((ok) => ok && props.opened.settled(props.memory, true))}
       >
         That’s right
       </Busy>
@@ -180,7 +188,7 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
       <Busy
         testTag={`forget:${key()}`}
         kind="outline"
-        act={() => forget(props.memory).then((ok) => ok && props.opened.close())}
+        act={() => forget(props.memory).then((ok) => ok && props.opened.settled(props.memory, false))}
       >
         Forget
       </Busy>

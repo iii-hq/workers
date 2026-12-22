@@ -1,0 +1,258 @@
+/**
+ * What is worth a look (M15): one question at a time, answered in a tap, and
+ * at the end what was done, each with its way back.
+ */
+
+import {
+  Button,
+  Card,
+  Column,
+  createMemo,
+  createSignal,
+  For,
+  Icon,
+  iii,
+  ListRow,
+  Page,
+  Progress,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  usePage,
+} from '@iii-dev/native-ui'
+import { type Answer, answer, takeBack } from '../answers'
+import type { Memory } from '../model/api'
+import { lineOf, type Question } from '../model/tidy'
+import { count } from '../model/time'
+import { clipped, quote } from '../model/words'
+import { memories, memory, moment, place, ready, sourceOf } from '../store'
+import { useQuestions } from '../tidying'
+import { Busy, Heading, NOTED, Notice, screen, useKept, Waiting } from '../ui'
+
+interface Done {
+  q: Question
+  text: string
+  answer: Answer
+}
+
+export const TidyPage = screen(() => {
+  const page = usePage()
+  const { all } = useQuestions()
+  const [done, setDone] = createSignal<readonly Done[]>([])
+  const [at, setAt] = createSignal('')
+  const [picks, setPicks] = createSignal<Readonly<Record<string, number>>>({})
+
+  const left = createMemo(() => all().filter((q) => !done().some((d) => d.q.id === q.id)))
+  const now = createMemo(() => left().find((q) => q.id === at()) ?? left()[0] ?? null)
+  const total = () => done().length + left().length
+  const pick = () => picks()[now()?.id ?? ''] ?? 0
+  const next = (id: string): string => {
+    const i = left().findIndex((q) => q.id === id)
+    const others = left().filter((q) => q.id !== id)
+    return (others[i] ?? others[0])?.id ?? ''
+  }
+  const undone = (id: string) => {
+    setDone((all) => all.filter((d) => d.q.id !== id))
+    setAt(id)
+  }
+  const give = async (yes: boolean) => {
+    const q = now()
+    if (!q) return
+    const text = memory(q.keys[pick()])?.text ?? ''
+    const to = next(q.id)
+    const given = await answer(q, yes, pick(), { undone: () => undone(q.id) })
+    if (!given) return
+    setDone((all) => [...all, { q, text, answer: given }])
+    setAt(to)
+  }
+  const back = async (d: Done) => {
+    if (await takeBack(d.q, d.answer)) undone(d.q.id)
+  }
+  const sub = () => {
+    if (!ready()) return null
+    if (now()) return `${done().length + 1} of ${total()}`
+    return done().length ? `${done().length} of ${total()}, done` : null
+  }
+  const ending = () => memories().filter((m) => m.until !== null).length
+
+  return (
+    <Page
+      testTag="tidy"
+      title="To look at"
+      subtitle={sub()}
+      actions={
+        <Button
+          testTag="later"
+          kind="ghost"
+          small
+          visible={left().length > 1}
+          onPress={() => setAt(next(now()?.id ?? ''))}
+        >
+          Later
+        </Button>
+      }
+      top={
+        <Column>
+          <Progress
+            visible={total() > 0}
+            value={(done().length + (now() ? 0.5 : 0)) / Math.max(1, total())}
+            a11yLabel={sub() ?? ''}
+          />
+          <Notice />
+        </Column>
+      }
+      bottom={
+        <Row gap={8} padding={[10, 16]} visible={ready()}>
+          <Show
+            when={now()}
+            fallback={
+              <Button testTag="back-to" kind="primary" weight={1} onPress={() => page.pop()}>
+                Back to Memory
+              </Button>
+            }
+          >
+            {(q) => (
+              <>
+                <Busy testTag="yes" kind="primary" large weight={1} act={() => give(true)}>
+                  {q().yes}
+                </Busy>
+                <Busy testTag="no" kind="outline" large weight={1} act={() => give(false)}>
+                  {q().no}
+                </Busy>
+              </>
+            )}
+          </Show>
+        </Row>
+      }
+    >
+      <Show when={ready()} fallback={<Waiting />}>
+        <Scroll weight={1} testTag="tidy-body">
+          <Show when={now()} fallback={<Over done={done()} back={back} />}>
+            {(q) => (
+              <>
+                <Ask question={q()} pick={pick()} onPick={(i) => setPicks((all) => ({ ...all, [q().id]: i }))} />
+                <Column padding={[22, 0, 0, 0]} visible={left().length > 1} testTag="next">
+                  <Column padding={[0, 16, 6, 16]}>
+                    <Heading text="Next" aside={`${left().length - 1} more`} />
+                  </Column>
+                  <For each={left().filter((x) => x.id !== q().id)}>
+                    {(x) => (
+                      <ListRow
+                        testTag={`next:${x.id}`}
+                        title={memory(x.keys[0])?.text ?? ''}
+                        subtitle={x.title}
+                        onPress={() => setAt(x.id)}
+                      />
+                    )}
+                  </For>
+                </Column>
+              </>
+            )}
+          </Show>
+          <Column padding={[10, 0, 16, 0]} visible={ending() > 0}>
+            <ListRow
+              testTag="ending"
+              icon="hourglass"
+              title="Everything that runs out"
+              subtitle={`${count(ending(), 'memory', 'memories')}, by day`}
+              chevron
+              onPress={() => void iii.nav.push('ending')}
+            />
+          </Column>
+        </Scroll>
+      </Show>
+    </Page>
+  )
+})
+
+/** The question, and the one or two memories it is about. */
+export function Ask(props: { question: Question; pick: number; onPick: (i: number) => void }) {
+  const q = () => props.question
+  const two = () => q().keys.length > 1
+  return (
+    <Column gap={14} padding={[20, 16, 0, 16]} testTag="question">
+      <Column gap={6}>
+        <Text role="display">{q().title}</Text>
+        <Text tone="muted">{q().why}</Text>
+      </Column>
+      <For each={q().keys}>
+        {(key, i) => (
+          <Choice id={key} index={i()} on={two() && props.pick === i()} two={two()} pick={() => props.onPick(i())} />
+        )}
+      </For>
+      <Text role="small" tone="muted">
+        {q().after}
+      </Text>
+    </Column>
+  )
+}
+
+function Choice(props: { id: string; index: number; on: boolean; two: boolean; pick: () => void }) {
+  const m = useKept(() => props.id)
+  const said = (m: Memory) => {
+    if (m.agent) return props.two ? NOTED : null
+    const s = sourceOf(m)
+    const words = s && quote(s, m.text)
+    return words ? `“${clipped(words, 160)}”` : null
+  }
+  return (
+    <Show when={m()}>
+      {(m) => (
+        <Card testTag={`choice:${props.index}`} selected={props.on} onPress={props.two ? props.pick : undefined}>
+          <Row gap={12} align="start">
+            <Icon
+              name={props.on ? 'circle-dot' : 'circle'}
+              size={20}
+              tone={props.on ? 'default' : 'faint'}
+              visible={props.two}
+            />
+            <Column weight={1} gap={6}>
+              <Text role="heading">{m().text}</Text>
+              <Text tone="secondary" visible={said(m()) !== null}>
+                {said(m()) ?? ''}
+              </Text>
+              <Text role="small" tone="muted">
+                {lineOf(m(), place(m().bank), moment())}
+              </Text>
+            </Column>
+          </Row>
+        </Card>
+      )}
+    </Show>
+  )
+}
+
+function Over(props: { done: readonly Done[]; back: (d: Done) => Promise<void> }) {
+  return (
+    <Column testTag="over">
+      <Column gap={6} padding={[28, 16, 14, 16]}>
+        <Text role="display">{props.done.length ? 'Nothing else to look at' : 'Nothing to look at'}</Text>
+        <Text tone="muted">
+          {props.done.length
+            ? 'What you kept will not be asked again.'
+            : 'No two memories disagree, and nothing is about to run out.'}
+        </Text>
+      </Column>
+      <Column visible={props.done.length > 0}>
+        <Column padding={[8, 16, 6, 16]}>
+          <Heading text="What you did" />
+        </Column>
+        <For each={props.done}>
+          {(d) => (
+            <ListRow
+              testTag={`done:${d.q.id}`}
+              title={d.text}
+              subtitle={d.answer.said}
+              trailing={
+                <Busy testTag={`undo:${d.q.id}`} kind="ghost" act={() => props.back(d)}>
+                  Undo
+                </Busy>
+              }
+            />
+          )}
+        </For>
+      </Column>
+    </Column>
+  )
+}

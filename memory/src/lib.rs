@@ -23,6 +23,7 @@ pub mod index;
 pub mod journal;
 pub mod learned;
 pub mod manifest;
+pub mod native_ui;
 pub mod observed;
 mod query_projection;
 pub mod redact;

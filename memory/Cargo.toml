@@ -24,6 +24,8 @@ iii-worker-paths = { path = "../crates/worker-paths" }
 # Worker-side injectable console UI (content function + one ade::ui::asset
 # observer per asset + hot-reload watcher) — direct path link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
+# The native app for the iii app (src/native_ui.rs).
+iii-native-ui = { path = "../crates/native-ui" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

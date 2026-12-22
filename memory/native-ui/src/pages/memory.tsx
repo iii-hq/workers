@@ -32,9 +32,9 @@ import {
 import { bringBack, forAWeek, forget, move, pin, right } from '../actions'
 import type { Memory } from '../model/api'
 import { dateText } from '../model/time'
-import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject } from '../model/words'
+import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
 import { copy, keyFrom, memories, memory, moment, place, ready, sourceOf, toast, useGone, useWas, why } from '../store'
-import { Busy, Heading, learntAt, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
+import { Busy, Heading, learntAt, NOTED, Notice, openPage, Telling, useDraft, Waiting } from '../ui'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
 const ALSO = 4
@@ -61,7 +61,7 @@ export function MemoryPage(props: { params: JsonObject }) {
   return (
     <Page
       testTag="memory-page"
-      title={capital((m() && subject(m() as Memory)) ?? 'One memory')}
+      title={m() ? titleOf(m() as Memory) : 'One memory'}
       subtitle={m() ? `Memory · ${place(m()?.bank ?? '').name}` : 'Memory'}
       actions={<More of={m()} />}
       top={<Notice />}
@@ -179,7 +179,7 @@ function Words(props: { memory: Memory }) {
   const line = () => {
     if (m().gone !== null) return 'Not told to anybody'
     const until = ends(m().until, moment())
-    return [heard(m(), moment()), until].filter(Boolean).join(', ')
+    return [heard(m(), moment(), true), until].filter(Boolean).join(', ')
   }
   return (
     <Column gap={8} padding={[20, 16, 0, 16]}>
@@ -261,13 +261,13 @@ function CameFrom(props: { memory: Memory }) {
   const source = () => sourceOf(m())
   const said = () => {
     const s = source()
-    return s && quote(s, m().text)
+    return s && !m().agent ? quote(s, m().text) : null
   }
   const title = () => m().title ?? source()?.title ?? null
   const rest = () => (source()?.lines ?? []).filter((line) => line.role !== 'notice')
   /** What there is to say when no sentence of the person is at hand. */
   const without = () => {
-    if (m().note) return 'Nobody said it. An agent wrote it down while it worked.'
+    if (m().agent) return NOTED
     if (!m().session) return 'You told it yourself.'
     const s = source()
     if (!s) return 'Reading the conversation…'
@@ -293,8 +293,8 @@ function CameFrom(props: { memory: Memory }) {
           <Show
             when={said()}
             fallback={
-              <Row gap={12}>
-                <Avatar icon={m().note ? 'bot' : 'user'} size={28} hue={m().note ? 'none' : 'blue'} />
+              <Row gap={12} align="start">
+                <Avatar icon={m().agent ? 'bot' : 'user'} size={28} hue={m().agent ? 'none' : 'blue'} />
                 <Text testTag="without" weight={1} tone="secondary">
                   {without()}
                 </Text>
@@ -332,7 +332,7 @@ function CameFrom(props: { memory: Memory }) {
 function Said(props: { by: string; text: string }) {
   const you = () => props.by === 'user'
   return (
-    <Row gap={12}>
+    <Row gap={12} align="start">
       <Avatar
         icon={you() ? 'user' : 'bot'}
         size={28}
@@ -354,7 +354,7 @@ function UsedToSay(props: { memory: Memory }) {
       <For each={was()}>
         {(old) => (
           <Column>
-            <Row gap={12} padding={[10, 0]}>
+            <Row gap={12} align="start" padding={[10, 0]}>
               <Text role="small" tone="muted" width={52}>
                 {dateText(moment().clock, old.gone ?? 0, moment().now)}
               </Text>
@@ -390,6 +390,7 @@ function AlsoAbout(props: { memory: Memory }) {
             hue={place(m.bank).hue}
             title={m.text}
             subtitle={heard(m, moment())}
+            chevron
             onPress={() => openPage(m)}
           />
         )}

@@ -8,7 +8,7 @@
 import type { Memory } from './api'
 import type { Place } from './places'
 import { DAY } from './time'
-import { day, endDay, keywords, type Moment, spoken, times } from './words'
+import { dayTime, endDay, keywords, type Moment, spoken, times } from './words'
 
 export type Ask = 'two' | 'twice' | 'ending' | 'note' | 'old'
 
@@ -152,7 +152,7 @@ export function questions(
       ` ${m.last}`,
     )
   }
-  for (const m of told.filter((m) => m.note && m.said === 1).sort((a, b) => b.first - a.first)) {
+  for (const m of told.filter((m) => m.note).sort((a, b) => b.first - a.first)) {
     add('note', [m], {
       title: 'Nobody told it this',
       why: m.title
@@ -166,7 +166,7 @@ export function questions(
   const quiet = told.filter(
     (m) =>
       m.said === 1 &&
-      !m.note &&
+      !m.agent &&
       !m.pinned &&
       m.until === null &&
       place(m.bank).kind === 'repository' &&
@@ -196,6 +196,6 @@ const FULL: Record<string, string> = {
 
 /** Under a memory in a question: who said it, when, and where it is told. */
 export function lineOf(m: Memory, place: Place, at: Moment): string {
-  const who = m.note && m.said === 1 ? 'An agent’s note' : times(m.said)
-  return `${who}, ${m.said > 1 ? 'last ' : ''}${day(at, m.last)} · ${place.name}`
+  const who = m.note ? 'An agent’s note' : times(m.said)
+  return `${who}, ${m.said > 1 ? 'last ' : ''}${dayTime(at, m.last)} · ${place.name}`
 }

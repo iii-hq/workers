@@ -25,7 +25,9 @@ export interface Memory {
   /** How many times it was said. */
   said: number
   pinned: boolean
-  /** An agent wrote it down from inside a turn: nobody said it. */
+  /** It comes from an agent, that wrote it down from inside a turn. */
+  agent: boolean
+  /** And nobody said it since: how many times is not known to be any. */
   note: boolean
   session: string | null
   /** The title of the conversation it came from, when it is known. */
@@ -51,6 +53,9 @@ export function readMemory(raw: unknown, bank: string): Memory | null {
   const first = number(m.created_at)
   if (!id || !words || first === null) return null
   const source = fields(m.source)
+  const again = number(m.corroboration) ?? 0
+  // The first time was the agent's, not the person's.
+  const agent = m.confidence === 'stated' && text(source.turn_id) !== null
   return {
     key: keyOf(bank, id),
     bank,
@@ -59,9 +64,10 @@ export function readMemory(raw: unknown, bank: string): Memory | null {
     text: words,
     about: texts(m.entities).filter((e) => e !== 'user'),
     tags: texts(m.tags),
-    said: (number(m.corroboration) ?? 0) + 1,
+    said: agent ? Math.max(1, again) : again + 1,
     pinned: m.pinned === true,
-    note: m.confidence === 'stated' && text(source.turn_id) !== null,
+    agent,
+    note: agent && again === 0,
     session: text(source.session_id),
     title: null,
     first,

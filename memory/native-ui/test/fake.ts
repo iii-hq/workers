@@ -62,15 +62,18 @@ const until = (m: Json): number | undefined =>
     ? Number(m.stated_at) + 7 * DAY
     : undefined
 
-export async function app(w: World, options: Partial<TestHostOptions> = {}): Promise<TestHost> {
+/** What the worker answers, by function: `clock` is its present. */
+export type Answers = Record<string, (payload: Json, host: { clock: number }) => unknown>
+
+export function answersOf(w: World): Answers {
   let fresh = 0
-  const write = (bank: string, m: Json, more: Json, host: TestHost): Json => {
+  const write = (bank: string, m: Json, more: Json, host: { clock: number }): Json => {
     Object.assign(m, more, { updated_at: host.clock, revision: Number(m.revision) + 1 })
     for (const k of Object.keys(m)) if (m[k] === undefined) delete m[k]
     w.revisions[`${bank}/${m.id}@${m.revision}`] = copy(m)
     return m
   }
-  const create = (bank: string, text: string, more: Json, host: TestHost): Json => {
+  const create = (bank: string, text: string, more: Json, host: { clock: number }): Json => {
     const m = memoryOf(`new${++fresh}`, text, {
       created_at: host.clock,
       updated_at: host.clock,
@@ -90,7 +93,7 @@ export async function app(w: World, options: Partial<TestHostOptions> = {}): Pro
   const same = (bank: string, text: string, but?: Json) =>
     live(bank).find((m) => m !== but && String(m.text).toLowerCase() === text.toLowerCase())
 
-  const answers: Record<string, (payload: Json, host: TestHost) => unknown> = {
+  return {
     'memory::bank::list': () => ({
       banks: w.banks.map((b) => ({ created_at: 0, memories: live(String(b.name)).length, rules: 0, ...b })),
       default_bank: YOU,
@@ -271,8 +274,11 @@ export async function app(w: World, options: Partial<TestHostOptions> = {}): Pro
       ...w.previews(String(p.query), String(p.bank)),
     }),
   }
+}
+
+export async function app(w: World, options: Partial<TestHostOptions> = {}): Promise<TestHost> {
   const calls = Object.fromEntries(
-    Object.entries(answers)
+    Object.entries(answersOf(w))
       .filter(([fn]) => !w.missing.has(fn))
       .map(([fn, answer]) => [
         fn,

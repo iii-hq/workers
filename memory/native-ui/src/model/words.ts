@@ -32,9 +32,9 @@ export function dayTime(m: Moment, at: number): string {
 export const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
 
 /** Who it comes from and when: `Said 3 times, last today`, `An agent’s note, yesterday`. */
-export function heard(m: Memory, at: Moment): string {
-  const when = at.now - m.last < JUST ? 'just now' : day(at, m.last)
-  if (m.note && m.said < 2) return `An agent’s note, ${when}`
+export function heard(m: Memory, at: Moment, full = false): string {
+  const when = full || at.now - m.last < JUST ? dayTime(at, m.last) : day(at, m.last)
+  if (m.note) return `An agent’s note, ${when}`
   return `${times(m.said)}, ${m.said > 1 ? 'last ' : ''}${when}`
 }
 
@@ -59,8 +59,15 @@ export function left(until: number, at: Moment): string {
   return away === 0 ? 'today' : away === 1 ? 'tomorrow' : `in ${away} days`
 }
 
-/** What the page is called: what the memory is about. */
+/** What the memory is about, first of all. */
 export const subject = (m: Memory): string | null => m.about[0] ?? null
+
+/** What its page is called: `Reviews`; a name with a sign in it stays as it is written (`warehouse-api`). */
+export function titleOf(m: Memory): string {
+  const about = subject(m)
+  if (!about) return 'One memory'
+  return /^[\p{L} ]+$/u.test(about) ? capital(about) : about
+}
 
 // ── What ends with its work item (the worker's types.rs › names_work_item) ──
 

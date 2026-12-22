@@ -61,7 +61,16 @@ const [byBank, setByBank] = createSignal<Readonly<Record<string, readonly Memory
 const [rulesBy, setRulesBy] = createSignal<Readonly<Record<string, readonly string[]>>>({})
 const [journal, setJournal] = createSignal<Journal | null>(null)
 const [loadError, setLoadError] = createSignal('')
-const [now, setNow] = createSignal(Date.now())
+/** How far the device's clock is from the worker's, whose dates these are. */
+let ahead = 0
+const present = () => Date.now() + ahead
+const [now, setNow] = createSignal(present())
+/** Under this, the difference is the time an answer takes. */
+const NEAR = 10 * SECOND
+const readClock = (days: Journal): void => {
+  const by = days.clock.now ? days.clock.now - Date.now() : 0
+  ahead = Math.abs(by) < NEAR ? 0 : by
+}
 
 export { journal, loadError }
 
@@ -152,8 +161,13 @@ async function readBank(bank: string, more: JsonObject = {}): Promise<Memory[]> 
 }
 
 const readDays = async (): Promise<Journal> => {
-  const since = Date.now() - (DAYS - 1) * DAY
-  return readJournal(await read(FN.journal, { since, zone: iii.env.timeZone, limit: 2000 }))
+  const ask = async (since: number) =>
+    readJournal(await read(FN.journal, { since, zone: iii.env.timeZone, limit: 2000 }))
+  const days = await ask(present() - (DAYS - 1) * DAY)
+  const before = ahead
+  readClock(days)
+  // The device's clock is wrong: these are not the last two weeks.
+  return Math.abs(ahead - before) < HOUR ? days : ask(present() - (DAYS - 1) * DAY)
 }
 
 /** Every call of the worker in words a person can act on. */
@@ -182,7 +196,7 @@ export async function load(): Promise<void> {
     ])
     if (mine !== generation) return
     batch(() => {
-      setNow(Date.now())
+      setNow(present())
       setBanks(found)
       setByBank(Object.fromEntries(each.map((b) => [b.bank, b.memories])))
       setRulesBy(Object.fromEntries(each.map((b) => [b.bank, b.rules])))
@@ -206,7 +220,7 @@ async function reload(changed: ReadonlySet<string>): Promise<void> {
     ])
     if (mine !== generation) return
     batch(() => {
-      setNow(Date.now())
+      setNow(present())
       setByBank((all) => ({ ...all, ...Object.fromEntries(each) }))
       setJournal(days)
       setLoadError('')
@@ -219,7 +233,7 @@ async function reload(changed: ReadonlySet<string>): Promise<void> {
 /** Shows at once what a write of this app answered; the worker's event brings the rest. */
 export function put(...written: Memory[]): void {
   batch(() => {
-    setNow(Date.now())
+    setNow(present())
     for (const m of written) {
       const before = untrack(byBank)[m.bank] ?? []
       const old = before.find((x) => x.key === m.key)
@@ -276,10 +290,10 @@ function watch(): () => void {
       const from = now()
       const nextDay = midnight(clock(), from, 1)
       const ends = memories().flatMap((m) => (m.until && m.until > from ? [m.until] : []))
-      const next = Math.min(nextDay, from + 6 * HOUR, ...ends)
+      const next = Math.min(nextDay, from + HOUR, ...ends)
       const timer = setTimeout(
-        () => (Date.now() >= nextDay ? void load() : setNow(Date.now())),
-        Math.max(SECOND, next - Date.now() + 20),
+        () => (present() >= nextDay ? void load() : setNow(present())),
+        Math.max(SECOND, next - present() + 20),
       )
       onCleanup(() => clearTimeout(timer))
     })

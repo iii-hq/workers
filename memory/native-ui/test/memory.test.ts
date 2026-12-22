@@ -24,10 +24,10 @@ const told = () =>
 describe('one memory', () => {
   it('its words, how it is told, and where it came from', async () => {
     await memory(SHOP, 's1')
-    expect(host.prop('memory-page', 'title')).toBe('Warehouse-api')
+    expect(host.prop('memory-page', 'title')).toBe('warehouse-api')
     expect(host.prop('memory-page', 'subtitle')).toBe('Memory · acme/shop')
     expect(read(host, 'words')).toEqual(['warehouse-api is slow around noon on Fridays.'])
-    expect(read(host, 'meta')).toEqual(['Said 3 times, last today'])
+    expect(read(host, 'meta')).toEqual(['Said 3 times, last today 11:52'])
     expect(told()).toBe('Tell it [when it comes up] in [acme/shop], until [I say otherwise].')
     expect(read(host, 'from')).toEqual([
       'WHERE IT CAME FROM',
@@ -144,7 +144,7 @@ describe('one memory', () => {
     expect(read(host, 'words')).toEqual(['warehouse-api is slow until 14:00 on Fridays.'])
     // The words that were there are the newest of what it used to say.
     expect(read(host, 'was').slice(2, 4)).toEqual(['18 Dec', 'warehouse-api is slow around noon on Fridays.'])
-    expect(read(host, 'meta')).toEqual(['Said 3 times, last today'])
+    expect(read(host, 'meta')).toEqual(['Said 3 times, last today 11:52'])
   })
 
   it('forgotten, it says so and can come back', async () => {

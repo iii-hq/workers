@@ -331,6 +331,8 @@ async fn main() -> Result<()> {
     // attribute the assets. `iii` is already Arc-wrapped (the console-ui crate
     // clones the client into its hot-reload watcher task).
     memory::ui::register(&iii);
+    // The native app for the iii app; the handle lives as long as the worker.
+    let _native_ui = memory::native_ui::register(&iii);
 
     // Observe the harness/session/queue seams (injection fail-OPEN — a
     // memory failure must never block a turn — plus turn-completed
