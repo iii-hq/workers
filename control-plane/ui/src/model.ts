@@ -4,6 +4,7 @@
  * response, and how a command preview classifies what it touches.
  */
 
+import { askingOf } from './company'
 import { machineCores } from './cores'
 import type {
   ActivitySummary,
@@ -258,11 +259,12 @@ export function summaryLine(active: ActivitySummary[]): string {
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, warning: 1, info: 2 }
 
-/** Most urgent first; of the same urgency, two works in the same place after what is asked; then newest. */
+/** Most urgent first; of the same urgency, two works in the same place after what is asked, and who asks to receive on a channel after both: anybody who finds the bot can ask. Then newest. */
 export function sortQueue(items: AttentionItem[]): AttentionItem[] {
   return [...items].sort(
     (a, b) =>
       (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3) ||
+      Number(askingOf(a) != null) - Number(askingOf(b) != null) ||
       Number(a.kind === 'conflict') - Number(b.kind === 'conflict') ||
       (b.created_at ?? 0) - (a.created_at ?? 0) ||
       a.id.localeCompare(b.id),

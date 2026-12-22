@@ -5,11 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AttentionItem, StartedWork } from './types'
 
+const confirm = vi.hoisted(() => vi.fn(async (_: unknown) => true))
 vi.mock('@iii-dev/console-ui', () => {
   const none = () => null
   const button = ({ acts: _, variant: _v, size: _s, label, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { acts?: boolean; variant?: string; size?: string; label?: string }) => <button aria-label={label} {...p} />
   const plain = ({ children }: { children?: ReactNode }) => <span>{children}</span>
-  return { Badge: plain, Button: button, IconButton: button, Input: none, StatusPanel: none, Markdown: none, Skeleton: none, Switch: none, DropdownMenuItem: button, useConfirm: () => ({ confirm: async () => true, dialog: null }) }
+  return { Badge: plain, Button: button, IconButton: button, Input: none, StatusPanel: none, Markdown: none, Skeleton: none, Switch: none, DropdownMenuItem: button, useConfirm: () => ({ confirm, dialog: null }) }
 })
 vi.mock('@iii-dev/console-ui/format', () => ({ errorCode: () => 'failed', errorMessage: String }))
 vi.mock('./messages', () => ({ MessageRow: () => null }))
@@ -104,6 +105,42 @@ describe('what goes live', () => {
       expect(box.querySelector('.cp-wk-what')?.textContent).toBe('Ready to deploy')
       expect(box.textContent).not.toContain('Fix #5')
       expect(button('Deploy')).toBeDefined()
+    }
+  })
+})
+
+describe('somebody else asks to receive (D-81)', () => {
+  const asks = {
+    ...approval, id: 'control-plane:channel-request:r1', activity_id: null, project_id: null, source: 'control-plane', kind: 'action_required', title: 'Bob (@bob) wants to receive what needs you on Telegram.', description: 'Until you accept, nothing changes: it keeps going where it goes now.',
+    subject: { type: 'channel', value: 'Telegram' }, call: null, activity_kind: null, activity_label: null, actions: [{ id: 'accept', label: 'Accept' }, { id: 'refuse', label: 'Refuse' }],
+  } as unknown as AttentionItem
+  const channels = [{ channel: 'telegram', label: 'Telegram', found: true, enabled: true, kinds: [], sends_to: { label: 'Ana (@ana)' }, change_requests: [{ id: 'r1', who: 'Bob (@bob)', sender_id: '7421003', asked_at: 1, by: 'request', state: 'waiting' }] }]
+
+  it('says who, on which channel, who receives now and what they could do, with both answers at hand, on a phone too', async () => {
+    for (const phone of [false, true]) {
+      await act(async () => root.render(<NeedsYouRow key={String(phone)} entry={{ item: asks, activity: null, tone: 'wait', pin: 1 } as unknown as QueueEntry} handlers={{ ...handlers, channels }} narrow={phone} now={1_000_000} step={null} onActing={() => undefined} />))
+      expect(box.querySelector('b')?.textContent).toBe('Bob (@bob)')
+      expect(box.querySelector('.cp-wk-what')?.textContent).toBe('wants to receive what needs you on Telegram.')
+      expect(box.textContent).toContain('Telegram sends to Ana (@ana) until you accept. Whoever receives can also approve what your agents ask for.')
+      // Accepting says who goes and who comes first; what the person does not confirm is not sent.
+      confirm.mockResolvedValueOnce(false)
+      await act(async () => button('Accept')?.click())
+      expect(sent.splice(0)).toEqual([{ fn: 'control-plane::channels::list', input: {} }])
+      await act(async () => settle({ channels }))
+      expect(confirm.mock.lastCall?.[0]).toMatchObject({ title: 'Send to Bob (@bob) instead of Ana (@ana)?' })
+      expect(sent).toEqual([])
+      expect(button('Accept')?.disabled).toBe(false)
+      await act(async () => button('Accept')?.click())
+      await act(async () => settle({ channels }))
+      expect(sent.splice(0).at(-1)).toEqual({ fn: 'control-plane::attention::respond', input: { item_id: asks.id, action_id: 'accept' } })
+      await act(async () => settle({ status: 'failed', message: 'Try again.' }))
+      expect(box.textContent).toContain('Try again.')
+      expect(box.textContent).toContain('Telegram sends to Ana (@ana) until you accept.')
+      await act(async () => button('Refuse')?.click())
+      expect(sent.splice(0)).toEqual([{ fn: 'control-plane::attention::respond', input: { item_id: asks.id, action_id: 'refuse' } }])
+      await act(async () => settle({ status: 'completed' }))
+      expect(box.querySelector('.cp-wk-what')?.textContent).toBe("doesn't receive it")
+      expect(box.textContent).toContain('Refused')
     }
   })
 })

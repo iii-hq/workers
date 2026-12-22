@@ -1,7 +1,7 @@
 /** Pure rules of the Channels and Chat from iii cloud panels (empresa.md §4). */
 
-import { channelState, channelWord, type ChannelState } from './company'
-import type { ChannelRow, ChatKey, Federation } from './types'
+import { channelState, channelWord, type ChannelState, NAMELESS } from './company'
+import type { ChangeRequest, ChannelRow, ChatKey, Federation } from './types'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -40,6 +40,8 @@ export const OPEN_BUTTON: Record<string, string> = {
 export function sendsTo(row: ChannelRow | undefined): string {
   const who = row?.sends_to?.label
   if (who) return who
+  if (row?.sends_to) return NAMELESS
+  if (row?.awaits_connect) return 'Disconnected'
   if (row?.channel === 'slack') return row.account ? `Its configured channel in ${row.account}` : 'Its configured channel'
   return 'Not connected yet'
 }
@@ -59,15 +61,21 @@ export function volumeLine(sentToday: number | null | undefined): string | null 
   return sentToday && sentToday > 20 ? `On · ${sentToday} sent today · one message per item` : null
 }
 
-/** How each channel is reached and answered (§4.3). */
-export const ZONE: Record<string, { to: string; how: string }> = {
-  slack: { to: 'Its configured channel', how: 'Approve and Deny buttons. Anyone in the channel can press them.' },
-  telegram: { to: "iii's bot · the chat that sent /start", how: 'Buttons for approvals and choices. A reply answers a question.' },
-  whatsapp: {
-    to: "iii's number · the chat that wrote first",
-    how: 'WhatsApp lets iii write first only within 24 hours of your last message. Send the bot any message to open it again.',
-  },
-  email: { to: 'The configured address', how: 'No buttons: you answer by replying.' },
+/** How each channel is answered (§4.3); only where it sends, by whoever is there. */
+export const ZONE: Record<string, string> = {
+  slack: 'Approve and Deny buttons. In a channel, anyone there can press them.',
+  telegram: 'Buttons for approvals and choices. A reply answers a question. In a group, anyone there can.',
+  whatsapp: 'WhatsApp lets iii write first only within 24 hours of the last message from there. Any message to the number opens it again.',
+  email: 'No buttons: a reply from that address answers.',
+}
+
+/** How many who asked to receive show at once: anybody who finds the bot can ask. */
+export const ASKS_SHOWN = 3
+
+/** Who asked to receive what a channel sends: those the person has not answered, and those refused. */
+export function asksOf(row: ChannelRow | undefined): { waiting: ChangeRequest[]; refused: ChangeRequest[] } {
+  const all = row?.change_requests ?? []
+  return { waiting: all.filter((r) => r.state === 'waiting'), refused: all.filter((r) => r.state !== 'waiting') }
 }
 
 export interface Gate {

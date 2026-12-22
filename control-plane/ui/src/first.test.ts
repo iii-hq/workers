@@ -224,6 +224,9 @@ describe('a row of Needs you', () => {
   it('puts who works in the same place after what is asked', () => {
     const items = [ask({ id: 'same', kind: 'conflict', created_at: 9 }), ask({ id: 'ok', created_at: 1 }), ask({ id: 'low', severity: 'info' })]
     expect(sortQueue(items).map((i) => i.id)).toEqual(['ok', 'same', 'low'])
+    // D-81: anybody who finds the bot can ask to receive, so the newest of them comes after what the work asks.
+    const stranger = { ...items[0], id: 'control-plane:channel-request:r1', kind: 'action_required', severity: 'warning', title: 'Bob (@bob) wants to receive what needs you on Telegram.', created_at: 9_999_999_999_999 } as (typeof items)[number]
+    expect(sortQueue([stranger, ...items]).map((i) => i.id)).toEqual(['ok', 'same', stranger.id, 'low'])
   })
   it('counts over the list what the tab counts, and apart what only tells', () => {
     const entries = [ask({ waits: true }), ask({ kind: 'conflict', waits: false }), ask({ kind: 'failure', waits: false, severity: 'critical' })].map((item) => ({ item })) as unknown as QueueEntry[]

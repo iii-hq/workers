@@ -7,7 +7,7 @@
  */
 
 import { answersOf } from './approval'
-import { commitsOf, isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
+import { askingOf, commitsOf, isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
 import { activityWord, type QueueEntry, queueEntries } from './model'
 import { type MessageRowModel, type PersonRow, perPerson } from './model-messages'
 import { rowKindOf, rowKindWord, rowTitle } from './model-work'
@@ -272,6 +272,8 @@ export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity
   // The chat that checked them may be of a fix that is live already.
   const commits = commitsOf(item)
   if (commits) return commits
+  const asking = askingOf(item)
+  if (asking) return asking.who
   if (!activity && (item.subject?.type === 'machine' || item.subject?.type === 'channel')) return item.subject.value
   if (!activity) return activityWord(item, null) ?? 'This work'
   if (isTerminalAgent(activity.kind)) return terminalAgentWord(activity)
@@ -310,9 +312,13 @@ export function rowButtons(item: AttentionItem): RowButton[] {
   return answersOf(item).slice(0, 3).map((a) => of(a, a.id === 'inspect' ? 'Open' : a.label))
 }
 
-/** A phone row has one button, or Deny and Approve as two squares. */
+/** Who receives on a channel, or who asks to. */
+export const isAboutChannel = (item: Pick<AttentionItem, 'activity_id' | 'subject'>): boolean => !item.activity_id && item.subject?.type === 'channel'
+
+/** A phone row has one button, or Deny and Approve as two squares; what is about a channel has both of its answers. */
 export function phoneButtons(item: AttentionItem): RowButton[] {
   const all = rowButtons(item)
+  if (isAboutChannel(item)) return all.slice(0, 2)
   const deny = all.find((b) => b.action.id === 'deny')
   const approve = all.find((b) => b.action.id === 'approve')
   if (deny && approve) return [deny, approve]

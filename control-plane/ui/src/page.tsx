@@ -117,7 +117,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const schedules = useSchedules(host)
   const started = useStarted(host, selectedId)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
-  const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
+  const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed', 'control-plane::on-attention-required'])
 
   const context = pane.panelContext?.context as { view?: unknown; new_work?: NewWorkContext } | undefined
   useEffect(() => {
@@ -293,6 +293,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onResources: () => setView('resources'),
     onPreview: ask,
     onChanged: work.refresh,
+    channels: channelRows.data,
     onOpen,
     onNewWork: () => setNewWork({ mode: 'new', ticket: isTicket(selectedActivity?.kind ?? '') ? selectedActivity : null }),
     onAssign: (ticket) => setNewWork({ mode: 'assign', ticket }),
@@ -425,6 +426,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenChat: openChatOf,
     onChanged: work.refresh,
     projectName,
+    channels: channelRows.data,
   }
 
   let body: React.ReactNode
@@ -473,7 +475,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else if (view === 'policies') {
       body = <PoliciesView host={host} projects={projects} />
     } else {
-      body = <SharingView host={host} active={active} toBrowsers={toBrowsers} onBrowsers={arrived} />
+      body = <SharingView host={host} active={active} toBrowsers={toBrowsers} onBrowsers={arrived} onChannels={channelRows.refresh} />
     }
   } else if (state === 'loading' && !starting) body = <WorkSkeleton phone={small} />
   else if (starting && !pictured) body = null

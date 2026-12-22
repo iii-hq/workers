@@ -14,7 +14,7 @@ import {
   StatusPanel,
   useConfirm,
 } from '@iii-dev/console-ui'
-import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
+import { formatRelative } from '@iii-dev/console-ui/format'
 import { ArrowLeft, Check, ChevronRight, Cloud, ExternalLink, Key, Lock, Plug, RefreshCw, Share } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -28,6 +28,7 @@ import {
   type SharedViewAnswer,
   setFederation,
 } from './api'
+import { whyNot } from './api-company'
 import { ChannelsPanel, ChatFromCloudPanel } from './channels'
 import { Button, Switch } from './held'
 import { useRead } from './live'
@@ -135,7 +136,7 @@ function SignIn({ host, again, onDone }: { host: Host; again: boolean; onDone: (
     try {
       setConnection(await connectCloud(host.iii))
     } catch (cause) {
-      setFailure(errorMessage(cause))
+      setFailure(whyNot(cause))
     } finally {
       setBusy(false)
     }
@@ -653,7 +654,7 @@ function useApply(host: Host, refresh: () => void): Apply {
         refresh()
         return null
       } catch (cause) {
-        return errorMessage(cause)
+        return whyNot(cause)
       }
     },
     [host, refresh],
@@ -737,7 +738,7 @@ function SharingOn({ host, f, apply, active, onOpen }: { host: Host; f: Federati
   )
 }
 
-export function SharingView({ host, active, toBrowsers, onBrowsers }: { host: Host; active: ActivitySummary[]; toBrowsers?: boolean; onBrowsers?: () => void }) {
+export function SharingView({ host, active, toBrowsers, onBrowsers, onChannels }: { host: Host; active: ActivitySummary[]; toBrowsers?: boolean; onBrowsers?: () => void; onChannels?: () => void }) {
   const read = useCallback(() => fetchFederation(host.iii), [host])
   const live = useRead(host, 'federation', read, FEDERATION_EVENTS)
   const apply = useApply(host, live.refresh)
@@ -815,7 +816,7 @@ export function SharingView({ host, active, toBrowsers, onBrowsers }: { host: Ho
   return (
     <div className="cp-sh">
       {body}
-      {showChannels && <ChannelsPanel host={host} />}
+      {showChannels && <ChannelsPanel host={host} onChannels={onChannels} />}
       {chatKey && f && <ChatFromCloudPanel host={host} federation={f} apply={apply} shown={toBrowsers} onShown={onBrowsers} />}
     </div>
   )

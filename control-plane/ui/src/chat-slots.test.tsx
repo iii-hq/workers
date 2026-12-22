@@ -8,7 +8,7 @@ vi.mock('@iii-dev/console-ui', () => {
   const button = ({ acts: _, variant: _v, size: _s, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { acts?: boolean; variant?: string; size?: string }) => <button {...p} />
   const plain = ({ children }: { children?: ReactNode }) => <span>{children}</span>
   const none = () => null
-  return { Badge: plain, Button: button, Chip: plain, DropdownMenu: plain, DropdownMenuTrigger: plain, IconButton: button, Input: none, Kbd: plain, StatusPanel: none, Skeleton: none, Switch: none, DropdownMenuItem: button, DropdownMenuContent: plain, DropdownMenuSeparator: none, DropdownMenuLabel: plain }
+  return { Badge: plain, Button: button, Chip: plain, DropdownMenu: plain, DropdownMenuTrigger: plain, IconButton: button, Input: none, Kbd: plain, StatusPanel: none, Skeleton: none, Switch: none, DropdownMenuItem: button, DropdownMenuContent: plain, DropdownMenuSeparator: none, DropdownMenuLabel: plain, useConfirm: () => ({ confirm: async () => true, dialog: null }) }
 })
 vi.mock('@iii-dev/console-ui/format', () => ({ errorCode: () => 'failed', errorMessage: String, unwrapEnvelope: (v: unknown) => v }))
 import { createCardRenderer } from './chat-slots'

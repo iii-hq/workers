@@ -1,13 +1,13 @@
 import { Badge, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, Laptop, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
 import { AskWords, CommandList } from './approval-view'
 import { fetchRecords, respond } from './api'
-import { actedWords, channelTrail, closedWords, commitsOf, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
-import { afterName, asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
+import { whyNot } from './api-company'
+import { askingOf, channelTrail, closedWords, commitsOf, doneWords, isTerminalWait, questionText, rowNote, terminalWaitText } from './company'
+import { afterName, asks, failedStep, failureWords, isAboutChannel, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button } from './held'
 import { KIND_ICON } from './kinds'
 import { useReducedMotion } from './media'
@@ -17,6 +17,7 @@ import { type MessageHandlers, MessageRow } from './messages'
 import { isMessageItem, type MessageRowModel } from './model-messages'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
+import { useSwap } from './swap'
 import type { ActivitySummary, AttentionAction, AttentionItem, PreviewRequest } from './types'
 import { Age } from './ui'
 
@@ -202,6 +203,7 @@ export function NeedsYouRow({
 }) {
   const { item, activity } = entry
   const reduced = useReducedMotion()
+  const { agrees, dialog } = useSwap(handlers.host)
   const [phase, setPhase] = useState<Phase>('rest')
   const [picked, setPicked] = useState<AttentionAction | null>(null)
   const [expanded, setExpanded] = useState<AttentionAction | null>(null)
@@ -212,7 +214,7 @@ export function NeedsYouRow({
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
-  const note = rowNote(item)
+  const note = rowNote(item, handlers.channels)
   const more = answersOf(item).find((a) => a === SEE_ALL || a === SEE_LIST)
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
@@ -262,6 +264,10 @@ export function NeedsYouRow({
     setPhase('busy')
     onActing('started')
     try {
+      if (action.id === 'accept' && askingOf(item) && !(await agrees(item.id))) {
+        setPhase('rest')
+        return onActing('refused')
+      }
       const answer = await respond(handlers.host.iii, item.id, action.id, input)
       if (answer.status === 'completed') {
         setExpanded(null)
@@ -278,13 +284,13 @@ export function NeedsYouRow({
     } catch (cause) {
       setPhase('rest')
       onActing('refused')
-      if (expanded) setRefused(errorMessage(cause))
-      else setProblem(errorMessage(cause))
+      if (expanded) setRefused(whyNot(cause))
+      else setProblem(whyNot(cause))
     }
   }
 
   const done = phase === 'done' || phase === 'leaving'
-  const doneText = actedWords(item.kind, picked?.id ?? null)
+  const doneText = doneWords(item, picked?.id ?? null)
   const busy = phase === 'busy'
   const doneBadge = <Badge variant="ok">{doneText.chip}</Badge>
   const press = (b: RowButton) => void act(b.action, b.input)
@@ -318,6 +324,19 @@ export function NeedsYouRow({
       {aside}
     </div>
   )
+  const phoneActions = phoneButtons(item).map((b) =>
+    b.action.id === 'deny' || b.action.id === 'approve' ? (
+      <Button acts key={b.key} aria-label={b.label} size="lg" className="cp-wk-sq" variant={b.action.id === 'approve' ? 'primary' : 'secondary'} disabled={busy} onClick={() => press(b)}>
+        {b.action.id === 'approve' ? <Check size={16} /> : <X size={16} />}
+      </Button>
+    ) : (
+      <Button acts={!opens(b)} key={b.key} size="lg" className="cp-wk-t44" variant="secondary" disabled={busy} onClick={() => press(b)}>
+        {b.label}
+      </Button>
+    ),
+  )
+  // Both answers of what a channel asks are given here and nowhere else in the row: they go under its words.
+  const under = narrow && !done && isAboutChannel(item)
   const phone = (
     <div className="cp-wk-need-ph">
       <Tile item={item} activity={activity} done={done} />
@@ -327,21 +346,7 @@ export function NeedsYouRow({
         </span>
         <span className="cp-wk-need-x2 cp-wk-what">{what}</span>
       </button>
-      <span className="cp-wk-need-a">
-        {done
-          ? doneBadge
-          : phoneButtons(item).map((b) =>
-              b.action.id === 'deny' || b.action.id === 'approve' ? (
-                <Button acts key={b.key} aria-label={b.label} size="lg" className="cp-wk-sq" variant={b.action.id === 'approve' ? 'primary' : 'secondary'} disabled={busy} onClick={() => press(b)}>
-                  {b.action.id === 'approve' ? <Check size={16} /> : <X size={16} />}
-                </Button>
-              ) : (
-                <Button acts={!opens(b)} key={b.key} size="lg" className="cp-wk-t44" variant="secondary" disabled={busy} onClick={() => press(b)}>
-                  {b.label}
-                </Button>
-              ),
-            )}
-      </span>
+      {!under && <span className="cp-wk-need-a">{done ? doneBadge : phoneActions}</span>}
     </div>
   )
   return (
@@ -360,7 +365,10 @@ export function NeedsYouRow({
           </Button>
         )}
         {listed && !done && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
-        {problem ? <p className="cp-wk-note is-alert">{problem}</p> : note && !done && <p className="cp-wk-note">{note}</p>}
+        {problem && <p className="cp-wk-note is-alert">{problem}</p>}
+        {note && !done && (!problem || isAboutChannel(item)) && <p className="cp-wk-note">{note}</p>}
+        {under && <div className="cp-wk-under">{phoneActions}</div>}
+        {dialog}
         {expanded && !done && (
           <Expanded
             item={item}

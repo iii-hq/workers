@@ -668,6 +668,24 @@ export interface ChannelRow {
   state?: string
   account?: string | null
   window?: { open: boolean; until?: number | null } | null
+  /** The person disconnected it: nothing connects it again but their Connect. */
+  awaits_connect?: boolean
+  /** Who else asked to receive: those that wait first, the newest first. */
+  change_requests?: ChangeRequest[]
+}
+
+/** Somebody who asked to receive what a channel sends (D-81). Only the person accepts, in the Console. */
+export interface ChangeRequest {
+  id: string
+  /** The name they gave themselves, with what the channel knows of them: "Bob (@bob)", "#ops". */
+  who: string
+  /** Their id in the channel: two people may have one name. */
+  sender_id: string
+  asked_at: number
+  /** request: they asked. config: the settings of the channel's worker name another place now. */
+  by: string
+  /** waiting | refused; a refused one may still be accepted. */
+  state: string
 }
 
 

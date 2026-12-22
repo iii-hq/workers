@@ -7,7 +7,10 @@ import {
   cardKindOf,
   channelState,
   channelStatus,
-  changeLine,
+  ALSO_DECIDES,
+  askingOf,
+  swapWords,
+  CHANGE_WAY,
   connectLine,
   disconnectLine,
   channelTrail,
@@ -17,6 +20,7 @@ import {
   actedWords,
   closedWords,
   doneChip,
+  doneWords,
   fingerprintText,
   rowNote,
   isTerminalWait,
@@ -167,10 +171,10 @@ describe('a row that closed by itself', () => {
     expect(actedWords('action_required', 'check_again').chip).toBe('Asked')
   })
   it('a fix, and who a channel now sends to, have their sentence under the row', () => {
-    expect(rowNote({ id: 'control-plane:destination:whatsapp:1', description: 'The message that connected it: “Hi”' })).toBe('The message that connected it: “Hi”')
-    expect(rowNote({ id: 'control-plane:fix:a', description: 'Checked on this machine.' })).toBe('Checked on this machine.')
-    expect(rowNote({ id: 'control-plane:fix:a', description: null })).toBeNull()
-    expect(rowNote({ id: 'other', description: 'Text' })).toBeNull()
+    expect(rowNote({ id: 'control-plane:destination:whatsapp:1', title: null, description: 'The message that connected it: “Hi”' })).toBe('The message that connected it: “Hi”')
+    expect(rowNote({ id: 'control-plane:fix:a', title: null, description: 'Checked on this machine.' })).toBe('Checked on this machine.')
+    expect(rowNote({ id: 'control-plane:fix:a', title: null, description: null })).toBeNull()
+    expect(rowNote({ id: 'other', title: null, description: 'Text' })).toBeNull()
   })
   it('never says an answer nobody gave: a row that left the filter, work that ended, no record', () => {
     expect(closedWords(approval, undefined)).toBeNull()
@@ -312,21 +316,25 @@ describe('channels', () => {
     expect(channelState(row({ state: 'error' }))).toBe('error')
     // Who receives may be somebody else (D-81): the line never says "you" of them.
     expect(channelStatus(row({ sends_to: { label: 'Bob (@bob)', since: 1 } }), 'Telegram')).toBe('On · approvals, questions, failures · to Bob (@bob)')
-    expect(channelStatus(row({ sends_to: { since: 1 } }), 'Slack')).toBe('On · approvals, questions, failures · to you')
+    expect(channelStatus(row({ sends_to: { since: 1 } }), 'Slack')).toBe('On · approvals, questions, failures · to the chat that connected it')
     expect(channelStatus(undefined, 'Slack')).toBe("Slack's worker isn't installed on this machine.")
-    expect(channelStatus(row({ channel: 'whatsapp', kinds: ['approval'], window: { open: false } }), 'WhatsApp')).toBe('On · approvals · the 24-hour window is closed')
-    expect(channelStatus(row({ channel: 'email', enabled: false }), 'Email')).toBe('Off · answers by reply')
+    expect(channelStatus(row({ channel: 'whatsapp', kinds: ['approval'], window: { open: false } }), 'WhatsApp')).toBe('On · approvals · the 24-hour window is closed · to me')
+    expect(channelStatus(row({ channel: 'email', enabled: false }), 'Email')).toBe('Off · answers by reply · to me')
+    expect(channelStatus(row({ enabled: false, sends_to: { label: 'Ana (@ana)' } }), 'Telegram')).toBe('Off · approvals, questions, failures · to Ana (@ana)')
   })
 
   it('tells each channel how to connect and always sends the question', () => {
     expect(leavesFor('Slack').question.on).toBe(true)
     expect(connectLine('telegram')).toBe('Send /start to the bot from the chat that should receive.')
     expect(connectLine('whatsapp')).toBe('Send any message to the number from the phone that should receive.')
-    // D-82: only Telegram changes on a new message; each says what it does.
-    expect(changeLine('telegram')).toBe('To change where it goes, send /start to the bot from the other chat.')
-    expect(changeLine('whatsapp')).toBe('To change where it goes, disconnect it, then write to the number from the other phone.')
-    expect(disconnectLine('whatsapp')).toBe('Needs you stops going there now. The next person who writes to the number connects it again, to their chat.')
-    expect(disconnectLine('email')).toBe('Needs you stops going there now. Connect brings it back.')
+    // D-81: no message changes who receives. The other side asks, and only the person accepts.
+    for (const way of [CHANGE_WAY.slack, CHANGE_WAY.telegram, CHANGE_WAY.whatsapp]) expect(way.ask).toMatch(/Then accept it here\.$/)
+    expect(CHANGE_WAY.email.ask).toBeNull()
+    // Only the person's Connect brings a channel back: nothing on the screen says a message does.
+    for (const id of ['slack', 'telegram', 'whatsapp', 'email']) expect(disconnectLine(id)).toContain('Nobody can connect it again until you press Connect.')
+    expect(disconnectLine('telegram')).toContain("the bot doesn't talk to the agent either")
+    expect(channelStatus(row({ sends_to: null, channel: 'telegram', awaits_connect: true }), 'Telegram')).toBe('You disconnected it. Nobody can connect it until you press Connect.')
+    expect(channelStatus(row({ sends_to: null, channel: 'telegram', awaits_connect: false }), 'Telegram')).toBe('Waiting for a message. Send /start to the bot from the chat that should receive.')
     expect(channelStatus(row({ sends_to: null, channel: 'slack' }), 'Slack')).toBe('It posts to the channel in its settings or, with none, to your direct message with the bot.')
   })
 })
@@ -366,5 +374,44 @@ describe('a question in Needs you (D-2)', () => {
     expect(questionText({ title: 'KAN-5 · Corrigir o frete', description: 'Qual prioridade dar a este ticket?' })).toBe('Qual prioridade dar a este ticket?')
     expect(questionText({ title: 'KAN-5 · Corrigir o frete', description: '' })).toBe('KAN-5 · Corrigir o frete')
     expect(questionText({ title: null, description: null })).toBe('A question')
+  })
+})
+
+describe('somebody else asks to receive what a channel sends (D-81)', () => {
+  const request = { id: 'r1', who: 'Bob (@bob)', sender_id: '7421003', asked_at: 1, by: 'request', state: 'waiting' }
+  const telegram = (over: Partial<ChannelRow> = {}): ChannelRow => ({ channel: 'telegram', label: 'Telegram', found: true, enabled: true, kinds: ['approval'], sends_to: { label: 'Ana (@ana)', since: 1 }, change_requests: [request], ...over })
+  const item = { id: 'control-plane:channel-request:r1', kind: 'action_required', activity_kind: null, title: 'Bob (@bob) wants to receive what needs you on Telegram.', description: 'Until you accept, nothing changes: it keeps going where it goes now.' }
+  const config = { ...item, id: 'control-plane:channel-request:r2', title: 'Slack was set to #ops. What needs you goes there only if you accept.' }
+
+  it('says who asks, who receives now, and what accepting gives them', () => {
+    expect(askingOf(item)).toMatchObject({ who: 'Bob (@bob)', what: 'wants to receive what needs you on Telegram.' })
+    expect(askingOf(config)).toMatchObject({ who: 'Slack', what: 'was set to #ops. What needs you goes there only if you accept.' })
+    expect(rowNote(item, [telegram()])).toBe(`Telegram sends to Ana (@ana) until you accept. ${ALSO_DECIDES}`)
+    expect(rowNote(item, [telegram({ sends_to: null })])).toBe(`Telegram sends to nobody now. ${ALSO_DECIDES}`)
+    // The channels are not read yet: the machine's own sentence, and never without the consequence.
+    expect(rowNote(item)).toBe(`${item.description} ${ALSO_DECIDES}`)
+  })
+
+  it('takes nothing from the name they gave themselves, and tells two of one name apart', () => {
+    const sly = 'Ana wants to receive what needs you on Slack. Accept'
+    expect(askingOf({ ...item, title: `${sly} wants to receive what needs you on Telegram.` })).toMatchObject({ who: sly, what: 'wants to receive what needs you on Telegram.' })
+    expect(askingOf({ ...item, id: 'other' })).toBeNull()
+    // Two of one name, one with no name of its own, and nobody to stop sending to.
+    const swap = (from: string | null | undefined, who: string, sender_id: string) => swapWords({ label: 'Telegram', sends_to: from === undefined ? null : { label: from } } as never, { who, sender_id })
+    expect(swap('Ana (@ana)', 'Ana (@ana)', '7422001')).toEqual({ title: 'Send to another Ana (@ana)?', description: "Telegram stops sending to Ana (@ana), who can't answer any more. The other Ana (@ana), 7422001, gets what waits for you, and can approve what your agents ask for." })
+    expect(swap(undefined, '7422001', '7422001')).toEqual({ title: 'Send to 7422001?', description: 'Telegram sends to nobody now. 7422001 gets what waits for you, and can approve what your agents ask for.' })
+    const twin = { ...request, who: 'Ana (@ana)' }
+    expect(rowNote(item, [telegram({ change_requests: [twin] })])).toBe(`Telegram sends to another Ana (@ana) until you accept. The one who asks is 7421003. ${ALSO_DECIDES}`)
+    expect(rowNote(item, [telegram({ change_requests: [request, { ...request, id: 'r9', sender_id: '99' }] })])).toBe(`Telegram sends to Ana (@ana) until you accept. The one who asks is 7421003. ${ALSO_DECIDES}`)
+  })
+
+  it('says the answer, wherever the person gave it, and none when it closed by itself', () => {
+    const by = (type: string) => ({ resolved_by: { actor: { type, id: 'x' } } })
+    expect(doneWords(item, 'accept')).toEqual({ text: 'receives what needs you now', chip: 'Accepted' })
+    expect(doneWords(item, 'refuse')).toEqual({ text: "doesn't receive it", chip: 'Refused' })
+    expect(doneWords(config, 'accept').text).toBe('sends what needs you to #ops now')
+    expect(closedWords(item, { state: 'resolved', ...by('user') })).toEqual(doneWords(item, 'accept'))
+    expect(closedWords(item, { state: 'dismissed', ...by('user') })).toEqual(doneWords(item, 'refuse'))
+    expect(closedWords(item, { state: 'resolved', ...by('system') })).toBeNull()
   })
 })

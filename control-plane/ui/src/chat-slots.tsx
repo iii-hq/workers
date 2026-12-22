@@ -33,16 +33,17 @@ import { errorMessage, unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { CircleHelp, CircleX, Gauge, GitCompareArrows, Hand, LoaderCircle, Lock, MessageSquare, Shield, Unplug } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { executePreview, isStale, respond } from './api'
-import { chatScope } from './api-company'
+import { chatScope, whyNot } from './api-company'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList } from './approval-view'
 import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
-import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
+import { briefingOf, aboutLabel, activitySectionCopy, askingOf, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, rowNote, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
 import { BriefingCard } from './briefing'
 import { endsOf, lineTitle, someOf, stopsWork } from './confirm'
 import { HELD, useDown } from './held'
 import { actionWord, activityWord, attentionKindWord, failedResults, leftOf, nothingToDoText, outcomeOf, previewView, sentence, sortQueue } from './model'
+import { useSwap } from './swap'
 import type { AttentionAction, AttentionItem, ChatScope, Command, Preview, ProjectRow, SummaryResponse } from './types'
 
 export const PAGE_ID = 'control-plane'
@@ -179,8 +180,10 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
   /** What a stop, a pause or a restart would do: the machine answers its preview, and it runs only from there. */
   const [asked, setAsked] = useState<Preview | null>(null)
   const down = useDown(host)
+  const { agrees, dialog } = useSwap(host)
   const Icon = KIND_ICON[item.kind as keyof typeof KIND_ICON] ?? Hand
-  const who = askedBy(item, activityWord(item, null) ?? 'Something')
+  const asking = askingOf(item)
+  const who = asking?.who ?? askedBy(item, activityWord(item, null) ?? 'Something')
   const ask = askOf(item)
   const terminal = isTerminalWait(item)
   const text = terminal ? terminalWaitText(terminalAgentWord({ label: who, name: item.activity_label ?? who })) : (item.title ?? attentionKindWord(item.kind))
@@ -200,6 +203,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
     setPhase('busy')
     setProblem(null)
     try {
+      if (action.id === 'accept' && asking && !(await agrees(item.id))) return setPhase('rest')
       const out = await respond(host.iii, item.id, action.id, input)
       if (out.status === 'completed') {
         setPhase('done')
@@ -214,7 +218,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
       }
     } catch (cause) {
       setPhase('refused')
-      setProblem(errorMessage(cause))
+      setProblem(whyNot(cause))
     }
   }
 
@@ -241,7 +245,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
     } catch (cause) {
       setAsked(null)
       setPhase('refused')
-      setProblem(errorMessage(cause))
+      setProblem(whyNot(cause))
     }
   }
 
@@ -281,6 +285,8 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
           <span className="cp-ui-faint cp-ap">
             <AskWords ask={ask} />
           </span>
+        ) : asking ? (
+          <span className="cp-ui-faint cp-ap">{`${asking.what} ${rowNote(item)}`}</span>
         ) : (
           <span className="cp-ui-faint cp-ui-trunc">{text}</span>
         )}
@@ -306,6 +312,7 @@ function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: Atten
         )}
       </span>
       {listed && phase !== 'done' && <CommandList host={host} item={item} projectName={projectName} />}
+      {dialog}
       {problem && <span className="cp-co-nprob">{problem}</span>}
     </div>
   )

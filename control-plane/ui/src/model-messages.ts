@@ -5,7 +5,7 @@
  * Every field the control plane may not send yet is read as absent.
  */
 
-import { channelState, channelWord, ticketKey } from './company'
+import { askingOf, channelState, channelWord, ticketKey } from './company'
 import { type DotTone, minutesWord, nameIn, type RowKind, rowKindIn, statusOf } from './model-work'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
@@ -91,14 +91,14 @@ const RESULT_VERB: Record<string, [resolved: string, dismissed: string]> = {
 const RESULT_WHO: Record<string, string> = { user: 'you', cloud_user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
 
 /** What Recently resolved says beside an item: how it was settled, by whom and where (the guide's results). */
-export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activity_id' | 'resolved_by'>, activities: readonly Pick<ActivitySummary, 'id' | 'started_from'>[]): string {
+export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activity_id' | 'resolved_by'> & { id?: string; title?: string | null }, activities: readonly Pick<ActivitySummary, 'id' | 'started_from'>[]): string {
   const by = item.resolved_by
   const type = by?.actor?.type ?? by?.type
   if (!by || !type || type === 'system') return settledAlone(item)
   const message = isMessageItem(item)
   const dismissed = item.state === 'dismissed'
   if (message && dismissed) return 'Dismissed'
-  const verb = (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed'])[dismissed ? 1 : 0]
+  const verb = (askingOf(item) ? ['Accepted', 'Refused'] : (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed']))[dismissed ? 1 : 0]
   const channel = (by.origin === 'channel' ? by.actor?.id : null) ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
   const word = isMessageChannel(channel) ? channelWord(channel) : null
   if (by.origin === 'channel') return `${verb} in ${word ?? 'the channel'}`

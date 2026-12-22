@@ -9,6 +9,7 @@ import { isOutside } from './model-outside'
 import type {
   ActivitySummary,
   AttentionItem,
+  ChangeRequest,
   ChannelRow,
   Delivery,
   ProjectRow,
@@ -249,12 +250,83 @@ export function commitsOf(item: { id?: string; title?: string | null }): string 
 /** Who a channel now sends to. */
 const isReceiver = (item: { id?: string }) => item.id?.startsWith('control-plane:destination:') ?? false
 
+const REQUEST = 'control-plane:channel-request:'
+
+/** Said wherever the person can let somebody else receive. */
+export const ALSO_DECIDES = 'Whoever receives can also approve what your agents ask for.'
+
+export interface Asking {
+  who: string
+  what: string
+  /** What the row says once the person answered. */
+  accepted: string
+  refused: string
+}
+
 /**
- * The sentence under a row, for the two items that need one: what putting a fix live does, or why the last try was refused; and
- * the message that made somebody the one a channel sends to.
+ * Somebody else asks to receive what a channel sends: who, and what they ask, from the item's title. They chose their own name,
+ * so it is read up to the machine's last words and shown apart from them.
  */
-export function rowNote(item: Pick<AttentionItem, 'id' | 'description'>): string | null {
+export function askingOf(item: { id?: string; title?: string | null }): Asking | null {
+  if (!item.id?.startsWith(REQUEST) || !item.title) return null
+  const [, who, wants] = /^(.+)( wants to receive what needs you on .+)$/s.exec(item.title) ?? []
+  if (who && wants) return { who, what: wants.trim(), accepted: 'receives what needs you now', refused: "doesn't receive it" }
+  const [, channel, set, to] = /^(.+?)( was set to (.+)\. What needs you .+)$/s.exec(item.title) ?? []
+  return channel && set ? { who: channel, what: set.trim(), accepted: `sends what needs you to ${to} now`, refused: 'sends where it did' } : null
+}
+
+/** Where the channel sends until the person accepts. A name somebody else has too is told apart by its id. */
+export function untilLine(row: Pick<ChannelRow, 'label' | 'sends_to' | 'change_requests'>, request: Pick<ChangeRequest, 'id' | 'who' | 'sender_id'>): string {
+  const now = row.sends_to
+  const twin = now?.label === request.who
+  const known = twin || row.change_requests?.some((r) => r.id !== request.id && r.who === request.who)
+  const id = known ? ` The one who asks is ${request.sender_id}.` : ''
+  return now ? `${row.label} sends to ${twin ? 'another ' : ''}${now.label ?? NAMELESS} until you accept.${id}` : `${row.label} sends to nobody now.${id}`
+}
+
+/** The request, with its channel, by its own id or by its item's in Needs you. */
+export function requestIn(channels: readonly ChannelRow[] | null | undefined, id: string): { row: ChannelRow; request: ChangeRequest } | null {
+  const own = id.startsWith(REQUEST) ? id.slice(REQUEST.length) : id
+  for (const row of channels ?? []) {
+    const request = row.change_requests?.find((r) => r.id === own)
+    if (request) return { row, request }
+  }
+  return null
+}
+
+/** What accepting changes, asked before it does: who stops receiving, who starts, and what that gives them. */
+export function swapWords(row: Pick<ChannelRow, 'label' | 'sends_to'>, { who, sender_id }: Pick<ChangeRequest, 'who' | 'sender_id'>): { title: string; description: string } {
+  const from = row.sends_to ? (row.sends_to.label ?? NAMELESS) : null
+  const twin = from === who
+  const to = `${twin ? 'The other ' : ''}${who}${sender_id === who ? '' : `, ${sender_id},`}`
+  return {
+    title: twin ? `Send to another ${who}?` : from ? `Send to ${who} instead of ${from}?` : `Send to ${who}?`,
+    description: `${from ? `${row.label} stops sending to ${from}, who can't answer any more.` : `${row.label} sends to nobody now.`} ${to} gets what waits for you, and can approve what your agents ask for.`,
+  }
+}
+
+/**
+ * The sentence under a row, for the items that need one: what putting a fix live does, or why the last try was refused; the
+ * message that made somebody the one a channel sends to; and, when somebody else asks to receive, who does now and what
+ * accepting gives them.
+ */
+export function rowNote(item: Pick<AttentionItem, 'id' | 'title' | 'description'>, channels?: readonly ChannelRow[] | null): string | null {
+  if (askingOf(item)) {
+    const found = requestIn(channels, item.id)
+    return `${found ? untilLine(found.row, found.request) : (item.description ?? '')} ${ALSO_DECIDES}`.trim()
+  }
   return isFix(item) || isReceiver(item) ? item.description || null : null
+}
+
+/** What a request to receive says once answered. */
+function askedWords(asking: Asking, accepted: boolean): { text: string; chip: string } {
+  return accepted ? { text: asking.accepted, chip: 'Accepted' } : { text: asking.refused, chip: 'Refused' }
+}
+
+/** What the row of an item says after the person acted on it here. */
+export function doneWords(item: Pick<AttentionItem, 'id' | 'kind' | 'title'>, action: string | null): { text: string; chip: string } {
+  const asking = askingOf(item)
+  return asking ? askedWords(asking, action === 'accept') : actedWords(item.kind, action)
 }
 
 /** What a row says after the person acted on it here. */
@@ -272,7 +344,7 @@ export function terminalWentOn(item: Pick<AttentionItem, 'resolved_by'>): boolea
  * What a row that closed by itself says while it leaves: the answer, and where it was given. Null when nobody answered (it left
  * the filter, its work ended, the machine doesn't say): the row then goes without a word, never as an answer nobody gave.
  */
-export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> & { id?: string }, record: Pick<AttentionItem, 'state' | 'resolved_by'> | null | undefined): { text: string; chip: string } | null {
+export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> & { id?: string; title?: string | null }, record: Pick<AttentionItem, 'state' | 'resolved_by'> | null | undefined): { text: string; chip: string } | null {
   // Open again: a refused deploy brings its item back.
   if (!record || record.state === 'open') return null
   const by = record.resolved_by
@@ -283,6 +355,9 @@ export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> 
   if (!by || !type || type === 'system') return null
   if (by.reason === 'check_again') return { ...ACTED.check_again, chip: doneChip('Asked', by) } as { text: string; chip: string }
   if (isFix(item) && record.state !== 'dismissed') return { text: 'is on its way', chip: doneChip('Deploying', by) }
+  const asking = askingOf(item)
+  if (asking) return askedWords(asking, record.state !== 'dismissed')
+  if (isReceiver(item) && record.state !== 'dismissed') return ACTED.disconnect ?? null
   return answer(item.kind, record.state, by)
 }
 
@@ -688,20 +763,24 @@ export function channelStatus(row: ChannelRow | undefined, label: string): strin
     case 'not_set_up':
       return "Installed. Add its token in the worker's settings."
     case 'not_linked':
-      return row ? connectLine(row.channel) : 'Not connected yet.'
+      return row ? waitsLine(row) : 'Not connected yet.'
     case 'disconnected':
       return "Its worker is disconnected. Nothing is sent until it's back."
     case 'error':
       return `${label} refused the last message.`
-    case 'off':
-      return `Off · ${row?.channel === 'email' ? 'answers by reply' : kindsLine(row?.kinds ?? [])}`
     default: {
-      const closed = row?.window && !row.window.open
-      const tail = closed ? 'the 24-hour window is closed' : row?.channel === 'email' ? 'answers by reply' : `to ${row?.sends_to?.label ?? 'you'}`
-      return `On · ${kindsLine(row?.kinds ?? [])} · ${tail}`
+      // Who receives is said in every state: it may be somebody else.
+      const email = row?.channel === 'email'
+      const kinds = email && state === 'off' ? null : kindsLine(row?.kinds ?? [])
+      const closed = state === 'on' && row?.window && !row.window.open
+      const to = row?.sends_to ? `to ${row.sends_to.label ?? NAMELESS}` : null
+      return [state === 'on' ? 'On' : 'Off', kinds, email && 'answers by reply', closed && 'the 24-hour window is closed', to].filter(Boolean).join(' · ')
     }
   }
 }
+
+/** A place its worker gave no name to. */
+export const NAMELESS = 'the chat that connected it'
 
 export function channelLinkAction(state: ChannelState): 'link' | 'settings' | 'add' | null {
   if (state === 'not_installed') return 'add'
@@ -736,35 +815,35 @@ export function connectLine(channel: string): string {
   }
 }
 
-/** How to send somewhere else, once connected. */
-export function changeLine(channel: string): string {
-  switch (channel) {
-    case 'telegram':
-      return 'To change where it goes, send /start to the bot from the other chat.'
-    case 'whatsapp':
-      return 'To change where it goes, disconnect it, then write to the number from the other phone.'
-    case 'email':
-      return 'To change where it goes, change the address in its settings.'
-    case 'slack':
-      return 'To change where it goes, change the channel in its settings.'
-    default:
-      return ''
-  }
+export interface ChangeWay {
+  /** From the other side, with nothing to type: it asks, and the person accepts here. */
+  ask: string | null
+  /** What the person may write instead. */
+  field: string
+  example: string
+  hint: string
 }
 
-/** What Disconnect does, and what connects the channel again. */
+/** How to send a channel somewhere else: the other side asks, or the person writes the place. */
+export const CHANGE_WAY: Record<ChannelId, ChangeWay> = {
+  telegram: { ask: 'From the other chat, send /start to the bot. Then accept it here.', field: 'Or write its chat ID', example: '7421003', hint: 'That chat has to have written to the bot before.' },
+  whatsapp: { ask: 'From the other phone, send /start to the number. Then accept it here.', field: 'Or write its phone number', example: '+1 555 010 0002', hint: 'With the country code.' },
+  slack: { ask: 'The other person sends start to the bot in a direct message. Then accept it here.', field: 'Or write the channel or member ID', example: 'C0123ABCD', hint: "Slack shows a channel's at the end of its About tab." },
+  email: { ask: null, field: 'Write the email address', example: 'name@example.com', hint: 'It gets one email that says so.' },
+}
+
+/** What Disconnect does: only the person's Connect brings the channel back. */
 export function disconnectLine(channel: string): string {
-  const stops = 'Needs you stops going there now.'
-  switch (channel) {
-    case 'telegram':
-      return `${stops} The next person who writes to the bot connects it again, to their chat.`
-    case 'whatsapp':
-      return `${stops} The next person who writes to the number connects it again, to their chat.`
-    case 'slack':
-      return `${stops} Connect brings it back and so does, with no channel in its settings, the next direct message to the bot.`
-    default:
-      return `${stops} Connect brings it back.`
-  }
+  const stops = 'Needs you stops going there now. Nobody can connect it again until you press Connect.'
+  if (channel === 'telegram') return `${stops} Until then the bot doesn't talk to the agent either.`
+  // With a channel in its settings, the bot goes on with whoever writes to it.
+  return channel === 'slack' ? `${stops} Until then, with no channel in its settings, the bot doesn't talk to the agent either.` : stops
+}
+
+/** A channel that sends nowhere: the person disconnected it and only they bring it back, or it takes the first message that comes. */
+export function waitsLine({ channel, awaits_connect }: Pick<ChannelRow, 'channel' | 'awaits_connect'>): string {
+  if (awaits_connect) return 'You disconnected it. Nobody can connect it until you press Connect.'
+  return `${channel === 'telegram' || channel === 'whatsapp' ? 'Waiting for a message. ' : ''}${connectLine(channel)}`
 }
 
 /** Switching a kind chip on or off. */
@@ -794,6 +873,7 @@ export function fingerprintText(fingerprint: string | null | undefined): string 
 }
 
 // --- the message box (§1.8) ---------------------------------------------------------------------
+
 
 /** A refused message: what happened and that nothing was sent. `provider_unavailable` is a disconnected harness. */
 export function messageRefusal(code: string | null | undefined, message: string): { headline: string; detail: string } {

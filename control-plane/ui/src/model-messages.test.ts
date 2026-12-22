@@ -316,6 +316,10 @@ describe('the result of a resolved message', () => {
   })
   it('leaves the channel out when nothing names it', () => {
     expect(resultText(message({ origin: 'local', actor: { type: 'user' } }), [])).toBe('Answered by you')
+    // D-81: who asked to receive was accepted or refused, not answered.
+    const asks = { id: 'control-plane:channel-request:r1', kind: 'action_required', title: 'Bob (@bob) wants to receive what needs you on Telegram.', activity_id: null, resolved_by: { origin: 'local', actor: { type: 'user' } } }
+    expect(resultText({ ...asks, state: 'resolved' }, [])).toBe('Accepted by you')
+    expect(resultText({ ...asks, state: 'dismissed' }, [])).toBe('Refused by you')
   })
   it('names the channel of a thread that is no longer listed', () => {
     const activity_id = 'default:messages:message.thread:slack:0123456789abcdef'

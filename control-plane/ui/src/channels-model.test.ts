@@ -49,6 +49,7 @@ describe('rows and gates', () => {
     expect(sendsTo(row({ sends_to: { label: '#alerts' } }))).toBe('#alerts')
     expect(sendsTo(row({ sends_to: null, account: 'Workspace name' }))).toBe('Its configured channel in Workspace name')
     expect(sendsTo(row({ channel: 'telegram', sends_to: null }))).toBe('Not connected yet')
+    expect(sendsTo(row({ channel: 'telegram', sends_to: { since: 1 } }))).toBe('the chat that connected it')
   })
 
   it('gives each channel one gate, closed when the window is', () => {

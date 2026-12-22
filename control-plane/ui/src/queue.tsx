@@ -8,7 +8,6 @@ import {
   Input,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { errorMessage } from '@iii-dev/console-ui/format'
 import {
   CircleHelp,
   CircleX,
@@ -22,13 +21,15 @@ import { type ReactNode, useState } from 'react'
 import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
 import { AskWords, CommandList } from './approval-view'
-import { rowNote } from './company'
+import { whyNot } from './api-company'
+import { askingOf, rowNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
 import { activityWord, attentionKindWord, type QueueEntry } from './model'
+import { useSwap } from './swap'
 import { PinMark } from './ui'
 import { previewOf } from './model'
-import type { AttentionAction, AttentionItem, PreviewRequest } from './types'
+import type { AttentionAction, AttentionItem, ChannelRow, PreviewRequest } from './types'
 import type { Host } from '@iii-dev/console-ui'
 
 const KIND_ICON = {
@@ -58,6 +59,8 @@ export interface QueueHandlers {
   onOpenChat: (activity: { id: string }) => void
   onChanged: () => void
   projectName: (projectId: string | null) => string | null
+  /** The channels, to say who receives now beside who asks to. */
+  channels?: readonly ChannelRow[] | null
 }
 
 type Feedback = { tone: 'alert' | 'warn'; text: string }
@@ -91,7 +94,7 @@ function AnswerDialog({
         setProblem(answer.message || 'The session did not take the answer.')
       }
     } catch (cause) {
-      setProblem(errorMessage(cause))
+      setProblem(whyNot(cause))
     } finally {
       setBusy(false)
     }
@@ -138,12 +141,13 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [asking, setAsking] = useState<AttentionAction | null>(null)
   const [listed, setListed] = useState(false)
+  const { agrees, dialog } = useSwap(handlers.host)
   const label = activityWord(item, activity)
   const name = item.title ?? activity?.name ?? 'Needs you'
   const ask = askOf(item)
   // What is approved, and which works are in the same place, are read whole.
   const whole = item.kind === 'conflict' || item.kind === 'approval'
-  const note = rowNote(item)
+  const note = rowNote(item, handlers.channels)
   const run = async (action: AttentionAction) => {
     if (action.id === 'open_chat') {
       if (item.activity_id) handlers.onOpenChat({ id: item.activity_id })
@@ -167,12 +171,13 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
     setBusy(action.id)
     setFeedback(null)
     try {
+      if (action.id === 'accept' && askingOf(item) && !(await agrees(item.id))) return
       const answer = await respond(handlers.host.iii, item.id, action.id)
       if (answer.status !== 'completed') {
         setFeedback({ tone: 'alert', text: answer.message || 'It was not applied.' })
       } else handlers.onChanged()
     } catch (cause) {
-      setFeedback({ tone: 'alert', text: errorMessage(cause) })
+      setFeedback({ tone: 'alert', text: whyNot(cause) })
     } finally {
       setBusy(null)
     }
@@ -221,6 +226,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         </div>
       )}
       {listed && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
+      {dialog}
       {asking && (
         <AnswerDialog
           item={item}

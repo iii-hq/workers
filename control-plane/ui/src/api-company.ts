@@ -1,6 +1,7 @@
 /** The calls of the company view: briefing, New work, chat, message, channels and chat keys. */
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import type {
   ActivityResult,
   AgentProfile,
@@ -16,6 +17,14 @@ import type {
   WorkStartRequest,
   WorkStartResponse,
 } from './types'
+
+/** Why something did not happen, for the person: the sentence without its code, and never the words of the store. */
+export function whyNot(cause: unknown): string {
+  const code = errorCode(cause)
+  if (code === 'database_error') return "This machine couldn't read or save what it keeps. Try again in a minute."
+  const text = errorMessage(cause)
+  return code && text.startsWith(`${code}: `) ? text.slice(code.length + 2) : text
+}
 
 export function fetchSummary(iii: ExtensionIii, window: SummaryWindow): Promise<SummaryResponse> {
   return iii.call<SummaryResponse>('control-plane::summary::get', { window })
@@ -87,8 +96,12 @@ export async function sendMessage(iii: ExtensionIii, activityId: string, text: s
 }
 
 export async function fetchChannels(iii: ExtensionIii): Promise<ChannelRow[]> {
-  const out = await iii.call<{ channels: ChannelRow[] }>('control-plane::channels::list', {})
-  return out.channels ?? []
+  try {
+    const out = await iii.call<{ channels: ChannelRow[] }>('control-plane::channels::list', {})
+    return out.channels ?? []
+  } catch (cause) {
+    throw new Error(whyNot(cause))
+  }
 }
 
 export function setChannel(iii: ExtensionIii, channel: string, change: { enabled?: boolean; kinds?: string[] }): Promise<{ channels: ChannelRow[] }> {
@@ -102,6 +115,16 @@ export function unpair(iii: ExtensionIii, channel: string): Promise<unknown> {
 /** Connect: a channel whose settings say where it sends is connected now; any other waits for a message. */
 export function connect(iii: ExtensionIii, channel: string): Promise<{ sends_to: ChannelRow['sends_to'] }> {
   return iii.call('control-plane::channels::connect', { channel })
+}
+
+/** The person's answer to who asked to receive: accepting moves the channel at once, and refusing changes nothing. */
+export function answerRequest(iii: ExtensionIii, requestId: string, accept: boolean): Promise<unknown> {
+  return iii.call(`control-plane::channels::${accept ? 'accept' : 'refuse'}`, { request_id: requestId })
+}
+
+/** Sends the channel somewhere else, as the person writes it: its worker says which place that is. */
+export function changeReceiver(iii: ExtensionIii, channel: string, to: string): Promise<{ sends_to: ChannelRow['sends_to'] }> {
+  return iii.call('control-plane::channels::change', { channel, to })
 }
 
 export function sendTest(iii: ExtensionIii, channel: string): Promise<unknown> {
