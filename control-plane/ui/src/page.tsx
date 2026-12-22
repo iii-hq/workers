@@ -51,7 +51,6 @@ import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
 import { pictureOf, readPicture } from './picture'
 import { useStarted } from './started'
-import { untitled, useAskedNames, withName } from './untitled'
 import { Shown, SLOW_MS, StartSteps, useKeepPicture, useLasting } from './starting'
 import { MachineStrip } from './strip'
 import type { ActivityDetail, ActivitySummary, AttentionItem, OriginLink } from './types'
@@ -113,7 +112,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [scope, setScope] = useBriefingScope()
   const summary = useSummary(host, scope)
   const schedules = useSchedules(host)
-  const allStarted = useStarted(host, selectedId)
+  const started = useStarted(host, selectedId)
   const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
@@ -134,14 +133,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const ready = work.data?.status.state === 'ready'
   const starting = !paused && !ready && (work.data != null || slow)
   const pictured = !ready && picture != null
-  const read = pictured ? picture.work : work.data
-  const untitledWork = useMemo(
-    () => (pictured ? [] : [...allStarted.items.map((w) => ({ id: w.activity_id, kind: w.kind, name: w.name, session: w.external_id })), ...(read?.active ?? []), ...(read?.completed ?? [])]).filter(untitled),
-    [pictured, allStarted.items, read],
-  )
-  const askedNames = useAskedNames(host.iii, untitledWork)
-  const raw = useMemo(() => read && { ...read, active: read.active.map((a) => withName(a, a.id, askedNames)), completed: read.completed.map((a) => withName(a, a.id, askedNames)) }, [read, askedNames])
-  const started = useMemo(() => ({ ...allStarted, items: allStarted.items.map((w) => withName(w, w.activity_id, askedNames)) }), [allStarted, askedNames])
+  const raw = pictured ? picture.work : work.data
   /** When what the page shows is from, once it is not now any more. */
   const oldAt = pictured ? picture.at : paused && work.data ? following.at : null
   // Q13 (a): what no project holds stays out of every count; the Other messages fold reads `raw`.
