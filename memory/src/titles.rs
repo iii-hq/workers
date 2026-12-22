@@ -3,7 +3,7 @@
 //! read per conversation, kept for a minute.
 //!
 //! A title is a person's own words: it goes only to a caller outside a turn,
-//! and never into a log.
+//! and into no log or trace of this worker's ([`crate::traces`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};

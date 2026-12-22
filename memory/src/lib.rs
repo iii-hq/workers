@@ -32,6 +32,7 @@ pub mod retire;
 pub mod scope;
 pub mod store;
 mod titles;
+pub mod traces;
 pub mod types;
 pub mod ui;
 pub mod zone;
