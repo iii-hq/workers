@@ -1020,6 +1020,29 @@ async fn counts_without_a_broker_are_an_error_connect_or_skip() {
     adapter.shutdown().await;
 }
 
+/// More calls at once than the connection has channels: they go on, each.
+#[tokio::test]
+#[serial]
+async fn counts_at_once_do_not_run_out_of_channels_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let url = format!("{}?channel_max=4", container.amqp_url());
+    let adapter =
+        RabbitMQAdapter::from_config(Some(&json!({"amqp_url": url})), Arc::new(NoopInvoker))
+            .await
+            .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 1).await;
+    for _ in 0..5 {
+        let counts = (0..20).map(|_| adapter.topic_stats(&queue_name));
+        for stats in futures::future::join_all(counts).await {
+            let stats = stats.unwrap();
+            assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
+        }
+    }
+    adapter.shutdown().await;
+}
+
 /// A missing passive declaration is an AMQP channel-level error. DLQ
 /// inspection must isolate that failure from the channel used by consumers.
 #[tokio::test]

@@ -356,10 +356,18 @@ impl RabbitMQAdapter {
                 slot => slot.insert(OpsConnection::connect(&self.config.amqp_url).await?),
             };
             ops.opened = ops.opened.saturating_add(1);
-            ops.connection
-                .create_channel()
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
+            let mut opened = ops.connection.create_channel().await;
+            // A channel's id is free only once the broker says that it is
+            // closed, and a busy one takes its time: calls one after the other
+            // can have them all.
+            if let Err(e) = &opened
+                && matches!(e.kind(), lapin::ErrorKind::ChannelsLimitReached)
+            {
+                let ops = guard.insert(OpsConnection::connect(&self.config.amqp_url).await?);
+                ops.opened = 1;
+                opened = ops.connection.create_channel().await;
+            }
+            opened.map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
         })
         .await
         .map_err(|_| anyhow::anyhow!("opening a RabbitMQ channel for {} timed out", operation))?
