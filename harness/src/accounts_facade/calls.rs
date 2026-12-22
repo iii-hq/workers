@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iii_sdk::IIIClient;
 use iii_sdk::protocol::CallRequest;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Why an owner did not answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +21,40 @@ pub enum CallError {
     Sentence(String),
     /// The bus failed (not connected, a dropped socket).
     Bus(String),
+}
+
+/// The engine's description of a function.
+const FUNCTION_INFO_ID: &str = "engine::functions::info";
+/// How long the engine gets to describe one.
+const INFO_MS: u64 = 2_000;
+
+/// What `function_id` takes, as the engine describes it now; `None` when it
+/// doesn't, or has no schema for it.
+pub async fn request_schema(iii: &IIIClient, function_id: &str) -> Option<Value> {
+    let payload = json!({ "function_id": function_id });
+    match call(iii, FUNCTION_INFO_ID, payload, INFO_MS).await {
+        Ok(info) => Some(info["request_schema"].clone()).filter(Value::is_object),
+        Err(error) => {
+            tracing::debug!(?error, %function_id, "its schema could not be read");
+            None
+        }
+    }
+}
+
+/// Whether a worker turned a payload down for its shape (a field it misses
+/// or doesn't know), not for what it says: its SDK's words when the payload
+/// doesn't deserialize, or an engine's code for one its schema refuses.
+pub fn refused_shape(error: &CallError) -> bool {
+    match error {
+        CallError::Sentence(text) => ["missing field", "unknown field", "invalid type"]
+            .iter()
+            .any(|words| text.contains(words)),
+        CallError::Refused(object) => matches!(
+            object["code"].as_str(),
+            Some("invalid_params" | "invalid_payload" | "validation_failed")
+        ),
+        _ => false,
+    }
 }
 
 /// One call to an owner, bounded by `timeout_ms` (its own timeout, then a

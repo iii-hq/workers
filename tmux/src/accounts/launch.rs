@@ -12,11 +12,20 @@
 //! `env -u CLAUDE_CONFIG_DIR claude …`: a shell keeps the environment it
 //! started with.
 
+use super::panes::PinnedFrom;
 use super::slot::Place;
 use super::{Accounts, GLOBAL};
+use crate::tmux_cli::arg_literal;
 
 /// The pane option naming a pane's account: `global` or an id (D4).
 pub const MARK_ACCOUNT: &str = "@iii_claude_account";
+/// The pane option naming who pinned the pane: `window`, or `project:<id>`
+/// ([`super::panes::PinnedFrom`]).
+pub const MARK_FROM: &str = "@iii_account_from";
+/// The pane option naming the folder Claude Code was started for, as it was
+/// asked for: its shell's current folder changes, and may name it another way
+/// (`/private/tmp` for `/tmp` on macOS).
+pub const MARK_FOLDER: &str = "@iii_folder";
 /// The pane option saying Claude Code skips permission prompts (D16).
 pub const MARK_SKIP: &str = "@iii_skip_permissions";
 /// The pane option naming the account a pane moves to after its turn (D7).
@@ -83,19 +92,37 @@ pub struct Launch {
     pub command: String,
     /// `global` or the account id, for [`MARK_ACCOUNT`].
     pub account: String,
+    /// Who pins the pane to `account`, for [`MARK_FROM`]; `None` for
+    /// `global`.
+    pub from: Option<PinnedFrom>,
+    /// The folder it was asked to start in, for [`MARK_FOLDER`].
+    pub folder: Option<String>,
     pub skip_permissions: bool,
     /// It runs on the slot (plain `claude`).
     pub on_slot: bool,
     pub resume: Option<String>,
 }
 
+/// `folder` as [`MARK_FOLDER`]'s value, a tmux command argument. tmux lists
+/// options a line each: one that would break the line is not kept.
+pub fn folder_mark(folder: &str) -> Option<String> {
+    (!folder.chars().any(char::is_control)).then(|| arg_literal(folder))
+}
+
 impl Launch {
-    /// The pane options to set: the account mark, and the skip mark when
-    /// skipping.
-    pub fn marks(&self) -> Vec<(&'static str, &str)> {
-        let mut marks = vec![(MARK_ACCOUNT, self.account.as_str())];
+    /// The pane options to set: the account mark, who pinned the pane, its
+    /// folder, and the skip mark when skipping. The values are tmux command
+    /// arguments ([`arg_literal`]).
+    pub fn marks(&self) -> Vec<(&'static str, String)> {
+        let mut marks = vec![(MARK_ACCOUNT, self.account.clone())];
+        if let Some(from) = &self.from {
+            marks.push((MARK_FROM, arg_literal(&from.mark())));
+        }
+        if let Some(folder) = self.folder.as_deref().and_then(folder_mark) {
+            marks.push((MARK_FOLDER, folder));
+        }
         if self.skip_permissions {
-            marks.push((MARK_SKIP, "1"));
+            marks.push((MARK_SKIP, "1".to_string()));
         }
         marks
     }
@@ -146,6 +173,8 @@ impl Accounts {
         Ok(Launch {
             command: claude_command(&target, skip_permissions, resume),
             account: account.to_string(),
+            from: None,
+            folder: None,
             skip_permissions,
             on_slot,
             resume: resume.map(str::to_string),
@@ -208,6 +237,41 @@ mod tests {
         assert_eq!(shell_quote("a;b"), "'a;b'");
     }
 
+    fn marks(expected: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        expected
+            .iter()
+            .map(|(name, value)| (*name, value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_start_marks_who_pinned_it_and_its_folder() {
+        let home = super::super::test_support::Home::new("launch-marks");
+        let plain = home
+            .accounts()
+            .plan_launch_as("default", false, None, false)
+            .unwrap();
+        let launch = |from, folder: &str| Launch {
+            from,
+            folder: Some(folder.into()),
+            ..plain.clone()
+        };
+        assert_eq!(
+            launch(Some(PinnedFrom::Project("acme-api".into())), "/w/a b;").marks(),
+            marks(&[
+                (MARK_ACCOUNT, "default"),
+                (MARK_FROM, "project:acme-api"),
+                // tmux would end the command at a bare `;`.
+                (MARK_FOLDER, "/w/a b\\;"),
+            ])
+        );
+        // It would break the line tmux lists the pane on.
+        assert_eq!(
+            launch(Some(PinnedFrom::Window), "/w/a\nb").marks(),
+            marks(&[(MARK_ACCOUNT, "default"), (MARK_FROM, "window")])
+        );
+    }
+
     #[test]
     fn launch_commands_have_the_three_forms() {
         assert_eq!(claude_command(&Target::Plain, false, None), "claude");
@@ -250,20 +314,20 @@ mod tests {
         );
         assert_eq!(
             launch.marks(),
-            vec![(MARK_ACCOUNT, "personal"), (MARK_SKIP, "1")]
+            marks(&[(MARK_ACCOUNT, "personal"), (MARK_SKIP, "1")])
         );
         let global = accounts
             .plan_launch_as("global", false, None, true)
             .unwrap();
         assert_eq!(global.command, "claude");
         assert_eq!(global.explicit(), "env -u CLAUDE_CONFIG_DIR claude");
-        assert_eq!(global.marks(), vec![(MARK_ACCOUNT, "global")]);
+        assert_eq!(global.marks(), marks(&[(MARK_ACCOUNT, "global")]));
         // Pinned to the account that is global now: on the slot.
         let default = accounts
             .plan_launch_as("default", false, None, false)
             .unwrap();
         assert_eq!(default.command, "claude");
-        assert_eq!(default.marks(), vec![(MARK_ACCOUNT, "default")]);
+        assert_eq!(default.marks(), marks(&[(MARK_ACCOUNT, "default")]));
         accounts
             .update_registry(|registry| {
                 registry.global = id.clone();

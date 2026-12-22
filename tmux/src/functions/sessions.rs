@@ -14,7 +14,7 @@ pub const CREATE: &str = "tmux::sessions::create";
 pub const RENAME: &str = "tmux::sessions::rename";
 pub const KILL: &str = "tmux::sessions::kill";
 
-const CREATE_DESC: &str = "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it.";
+const CREATE_DESC: &str = "Create a detached tmux session (starting the tmux server if needed). Optional name, working directory (default $HOME), first window name and a shell command to run instead of the default shell. With remain_on_exit, the pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it on the account tmux::windows::create would choose, with the same error when the harness does not say which.";
 const RENAME_DESC: &str = "Rename a tmux session.";
 const KILL_DESC: &str = "Kill a tmux session and every program running in its windows.";
 
@@ -129,8 +129,13 @@ pub async fn create(ctx: &Ctx, input: CreateSessionInput) -> Result<CreatedSessi
         None => resolve_cwd("~").unwrap_or_else(|_| "/".to_string()),
     };
     args.extend(["-c".into(), format_literal(&cwd)]);
-    let launch =
-        super::accounts::plan(ctx, input.claude.as_ref(), input.command.as_deref()).await?;
+    let launch = super::accounts::plan(
+        ctx,
+        input.claude.as_ref(),
+        input.command.as_deref(),
+        Some(cwd),
+    )
+    .await?;
     if launch.is_some() {
         args.extend(["--".into(), HOLD.to_string()]);
     } else if let Some(command) = input.command.as_deref() {

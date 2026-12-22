@@ -236,6 +236,15 @@ struct HubInner {
     owners: owners::Owners,
     feed: feed::Feed,
     runs: Mutex<RunsCache>,
+    schemas: Mutex<Schemas>,
+}
+
+/// tmux's request schemas the engine described, for the registry as it was
+/// (its `generation`): read again once a worker comes or goes.
+#[derive(Default)]
+struct Schemas {
+    generation: u64,
+    by_id: std::collections::BTreeMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -264,6 +273,10 @@ impl Hub {
 
     fn feed(&self) -> &feed::Feed {
         &self.0.feed
+    }
+
+    fn schemas(&self) -> std::sync::MutexGuard<'_, Schemas> {
+        self.0.schemas.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn owners(&self) -> &owners::Owners {
@@ -389,6 +402,48 @@ impl Offered {
             .as_ref()
             .is_some_and(|ids| !ids.contains(function_id))
     }
+}
+
+/// Whether tmux's `function_id`, as it is registered now, takes `field`:
+/// from the registry the harness keeps (each worker's start reads it again),
+/// else from the engine, once until the registry changes. `None` when
+/// neither tells.
+pub(crate) async fn takes(deps: &Deps, function_id: &str, field: &str) -> Option<bool> {
+    let registry = deps.functions().await;
+    let listed = registry
+        .functions
+        .iter()
+        .find(|f| f.function_id == function_id);
+    let schema = match listed.and_then(|f| f.parameters.clone()) {
+        Some(schema) => schema,
+        None => {
+            let known = {
+                let schemas = deps.accounts_facade.schemas();
+                let current = schemas.generation == registry.generation;
+                current
+                    .then(|| schemas.by_id.get(function_id).cloned())
+                    .flatten()
+            };
+            match known {
+                Some(schema) => schema,
+                None => {
+                    let schema = calls::request_schema(&deps.iii, function_id).await?;
+                    let mut schemas = deps.accounts_facade.schemas();
+                    if schemas.generation != registry.generation {
+                        schemas.by_id.clear();
+                        schemas.generation = registry.generation;
+                    }
+                    schemas
+                        .by_id
+                        .insert(function_id.to_string(), schema.clone());
+                    schema
+                }
+            }
+        }
+    };
+    // A schema that names no field says nothing of this one.
+    let properties = schema.get("properties").filter(|it| it.is_object())?;
+    Some(properties.get(field).is_some())
 }
 
 /// A call to tmux, its failure as the client reads it.
