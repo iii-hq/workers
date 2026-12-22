@@ -349,7 +349,10 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         coordinates: sessions::Support::coordinates(s),
                     })
                     .collect();
-                Ok::<_, Error>(sessions::ListOutput { sessions: infos })
+                Ok::<_, Error>(sessions::ListOutput {
+                    sessions: infos,
+                    now_ms: now_ms(),
+                })
             }
         })
         .description(SESSIONS_LIST_DESC),

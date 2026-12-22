@@ -8,6 +8,7 @@ import {
   Card,
   Column,
   createMemo,
+  Divider,
   For,
   IconButton,
   iii,
@@ -35,7 +36,20 @@ import {
   usePicture,
   wall,
 } from '../store'
-import { ActRow, LiveScreen, More, Notice, Section, Since, StateLine, stateOf, Thumb, tall, Waiting } from '../ui'
+import {
+  ActRow,
+  LiveScreen,
+  More,
+  Notice,
+  Quiet,
+  Section,
+  Since,
+  StateLine,
+  stateOf,
+  Thumb,
+  tall,
+  Waiting,
+} from '../ui'
 import { First } from './add'
 
 /** How many rows of what they did the wall shows; the rest is a page away. */
@@ -95,11 +109,7 @@ export function WallPage() {
                   <Section testTag="acts" title="WHAT THEY DID" aside={<Since at={since()} />}>
                     <Show
                       when={acts().length}
-                      fallback={
-                        <Text tone="muted" testTag="quiet">
-                          Nothing yet. What is clicked and typed on them shows up here.
-                        </Text>
-                      }
+                      fallback={<Quiet>Nothing yet. What is clicked and typed on them shows up here.</Quiet>}
                     >
                       <Column>
                         <For each={grouped().slice(0, ROWS)}>
@@ -127,9 +137,9 @@ export function WallPage() {
 /** The one on top: its screen is the button. */
 function Main(props: { of: Session }) {
   return (
-    <Card testTag="main" onPress={() => go.live(props.of)} gap={12}>
-      <LiveScreen of={props.of} height={props.of.sees ? tall(props.of, iii.env.width - 56) : 160} />
-      <Row gap={8} align="center">
+    <Card testTag="main" onPress={() => go.live(props.of)} gap={0} padding={1}>
+      <LiveScreen of={props.of} height={props.of.sees ? tall(props.of, iii.env.width - 34) : 160} />
+      <Row gap={8} align="center" padding={[12, 8, 12, 14]}>
         <Column weight={1} gap={2}>
           <Text role="heading" maxLines={1} testTag="main-name">
             {nameOf(props.of)}
@@ -167,7 +177,16 @@ function Others() {
       }
     >
       <Column>
-        <For each={wall().slice(1)}>{(s) => <Other of={s} />}</For>
+        <For each={wall().slice(1)}>
+          {(s, i) => (
+            <>
+              <Show when={i() > 0}>
+                <Divider />
+              </Show>
+              <Other of={s} />
+            </>
+          )}
+        </For>
       </Column>
     </Section>
   )
@@ -183,7 +202,11 @@ function Other(props: { of: Session }) {
       subtitle={stuck(props.of) ? 'Stuck' : stateOf(props.of).text}
       tone={needsYou(props.of) ? 'attention' : undefined}
       onPress={() => setChosen(props.of.session)}
-      leading={<Thumb of={props.of} picture={picture()} width={96} height={60} />}
+      leading={
+        <Column padding={[8, 0]}>
+          <Thumb of={props.of} picture={picture()} width={96} height={60} />
+        </Column>
+      }
       trailing={
         <Show when={asks(props.of)}>
           <Button testTag={`answer-${props.of.session}`} kind="outline" small onPress={() => go.task(props.of)}>

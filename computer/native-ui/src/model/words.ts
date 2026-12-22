@@ -115,6 +115,8 @@ export function outcome(act: Act): string {
   if (!act.settled) return 'Looking at the screen'
   if (act.changed === false) return 'Nothing changed'
   if (act.changed) return 'The screen changed'
+  // Another act began before the screen had time to change.
+  if (act.before && act.after) return 'The next one came too soon to tell'
   return 'No picture to compare'
 }
 

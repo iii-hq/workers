@@ -41,7 +41,7 @@ import { pointOf, regionOf, Waiting } from '../ui'
 import { KeepNote } from './keep'
 
 /** The bars there is room for on a phone. */
-const BARS = 40
+const BARS = 56
 const STEP_MS = 1100
 
 interface Item {

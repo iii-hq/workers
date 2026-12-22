@@ -22,6 +22,10 @@ pub struct ListInput {
     /// Acts made at or after this moment (ms since the epoch).
     #[serde(default)]
     pub since: Option<i64>,
+    /// Acts of the last this many ms, by this worker's clock: for a caller
+    /// whose own clock may be another one. With `since`, the later of the two.
+    #[serde(default)]
+    pub within_ms: Option<u64>,
     /// Acts made before this moment.
     #[serde(default)]
     pub until: Option<i64>,
@@ -49,11 +53,17 @@ pub struct ListOutput {
     /// The computers those acts were made on, open or not.
     pub computers: Vec<Computer>,
     pub keeps: Keeps,
+    /// This worker's clock as it answers: what `timestamp` is counted by.
+    pub now_ms: i64,
 }
 
 pub fn list(journal: &Journal, req: ListInput) -> ListOutput {
+    let now = now_ms();
+    let within = req
+        .within_ms
+        .map(|ms| now.saturating_sub(i64::try_from(ms).unwrap_or(i64::MAX)));
     let (acts, more, computers) = journal.list(&Query {
-        since: req.since,
+        since: req.since.max(within),
         until: req.until,
         before: req.before,
         session_id: req.session_id,
@@ -65,6 +75,7 @@ pub fn list(journal: &Journal, req: ListInput) -> ListOutput {
         more,
         computers,
         keeps: journal.keeps(),
+        now_ms: now,
     }
 }
 

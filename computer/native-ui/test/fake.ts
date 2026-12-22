@@ -15,6 +15,8 @@ export interface World {
   /** A function that fails, and how. */
   broken: Record<string, HostError>
   os: string
+  /** How far the worker's clock is ahead of the phone's. */
+  ahead?: number
   /** Answers a start instead of opening one. */
   start?: (payload: Json) => unknown
 }
@@ -48,14 +50,15 @@ export async function app(world: World, options: Partial<TestHostOptions> = {}):
   }
   const looks: Record<string, number> = {}
   const answers: Record<string, (payload: Json, host: TestHost) => unknown> = {
-    'computer::sessions::list': () => ({ sessions: world.sessions }),
-    'computer::journal::list': ({ since, until, before, computer, limit }) => {
+    'computer::sessions::list': (_, host) => ({ sessions: world.sessions, now_ms: host.clock + (world.ahead ?? 0) }),
+    'computer::journal::list': ({ since, within_ms, until, before, computer, limit }, host) => {
+      const theirs = host.clock + (world.ahead ?? 0)
       const from = before ? world.acts.findIndex((a) => a.id === before) + 1 : 0
       const all = world.acts
         .slice(from)
         .filter(
           (a) =>
-            Number(a.timestamp) >= Number(since ?? 0) &&
+            Number(a.timestamp) >= Math.max(Number(since ?? 0), within_ms ? theirs - Number(within_ms) : 0) &&
             Number(a.timestamp) < Number(until ?? Infinity) &&
             (!computer || a.computer === computer),
         )
@@ -67,6 +70,7 @@ export async function app(world: World, options: Partial<TestHostOptions> = {}):
           .filter((s) => acts.some((a) => a.computer === s.computer))
           .map(({ screen, ...s }) => ({ ...s, ...(screen as Json) })),
         keeps: world.keeps,
+        now_ms: theirs,
       }
     },
     'computer::journal::keep': (changes) => {

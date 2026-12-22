@@ -26,9 +26,9 @@ import {
 } from '@iii-dev/native-ui'
 import { giveBack, takeWheel } from './actions'
 import { FN, type Session, WIRE, why } from './model/api'
-import { isSandbox, many, running } from './model/words'
-import { actsOf, call, holds, iHold, lastAct, nameOf, now, OnScreen } from './store'
-import { pointOf, regionOf } from './ui'
+import { isSandbox, running } from './model/words'
+import { call, holds, iHold, lastAct, nameOf, now, OnScreen } from './store'
+import { pointOf, type View } from './ui'
 
 /** The hold is asked for this often; it lasts three times as long. */
 const RENEW_MS = 10_000
@@ -42,7 +42,7 @@ export interface Wheel {
   /** Somebody took it from this person, or it ended. */
   lost: Accessor<boolean>
   take: () => Promise<void>
-  /** `0:42. Nobody else has clicked` */
+  /** `0:42. No agent can click` */
   said: Accessor<string>
   time: Accessor<string>
   back: () => Promise<void>
@@ -75,16 +75,12 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
     onCleanup(() => clearInterval(timer))
   })
   const time = () => running(now() - (of()?.hold?.since ?? now()))
-  const others = () => {
-    const s = of()
-    return s?.hold ? actsOf(s.computer).filter((a) => a.conversation && a.at >= (s.hold?.since ?? 0)).length : 0
-  }
   return {
     mine,
     lost,
     take,
     time,
-    said: () => `${time()}. ${others() ? `${many(others(), 'action')} of an agent since` : 'Nobody else has clicked'}`,
+    said: () => `${time()}. No agent can click`,
     back: async () => {
       const s = untrack(of)
       if (!s) return
@@ -96,7 +92,8 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
 
 async function act(s: Session, payload: { action: string; keys?: string[]; text?: string }): Promise<boolean> {
   try {
-    await call(FN.act, { session_id: s.session, ...payload }, 30_000)
+    const done = (await call(FN.act, { session_id: s.session, ...payload }, 30_000)) as { ok?: unknown } | null
+    if (done?.ok !== true) throw new Error('The computer didn’t do it')
     return true
   } catch (e) {
     iii.ui.toast(why(e), 'error')
@@ -106,14 +103,7 @@ async function act(s: Session, payload: { action: string; keys?: string[]; text?
 export const press = (s: Session, keys: string[]) => act(s, { action: 'press', keys })
 
 /** The screen, in the hands of the person: a tap clicks, a drag moves the picture. */
-export function Driven(props: {
-  of: Session
-  mine: boolean
-  near: boolean
-  weight?: number
-  height?: number
-  onNear?: (near: boolean) => void
-}) {
+export function Driven(props: { of: Session; mine: boolean; view: View; weight?: number; height?: number }) {
   let said = 0
   return (
     <Card
@@ -133,10 +123,10 @@ export function Driven(props: {
         width={-1}
         weight={1}
         zoom
-        region={props.near ? regionOf(lastAct(props.of)) : null}
+        region={props.view.region()}
         point={pointOf(lastAct(props.of))}
         placeholder="Waiting for its screen"
-        onRegion={(_x, _y, w) => props.onNear?.(w < 1)}
+        onRegion={(x, y, w, h) => props.view.moved(x, y, w, h)}
         onError={(message) => {
           // A lost connection says it again and again.
           if (Date.now() - said < 5000) return

@@ -1,0 +1,478 @@
+/**
+ * A task on the computer the worker runs on (D16): a sentence says it, the
+ * steps show it, and when it needs a text nobody gave it, it asks here.
+ */
+import {
+  type Accessor,
+  Button,
+  Card,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  EmptyState,
+  For,
+  IconButton,
+  iii,
+  type JsonObject,
+  ListRow,
+  on,
+  Page,
+  Row,
+  Scroll,
+  Sentence,
+  Show,
+  Spinner,
+  type StepItem,
+  Steps,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { FN, type Session, type Task, why } from '../model/api'
+import { actTitle, SECOND, span } from '../model/words'
+import { acts, call, loadSessions, nameOf, session, sessions, usePicture, useTask } from '../store'
+import { More, Section, Thumb, tall, useBusy, Waiting } from '../ui'
+import { Gone } from './gone'
+import { go } from './wall'
+
+export function TaskPage(props: { params: JsonObject }) {
+  const of = () => session(String(props.params.session ?? ''))
+  return (
+    <Show
+      when={sessions()}
+      fallback={
+        <Page title="Computer">
+          <Waiting />
+        </Page>
+      }
+    >
+      <Show when={of()} fallback={<Gone />}>
+        {(s: Accessor<Session>) => <TaskOn of={s()} />}
+      </Show>
+    </Show>
+  )
+}
+
+/** Words a field that hides what is typed has in its name. */
+const SECRET = /pass|pin|secret|token|code|senha|contra/i
+export const isSecret = (field: string): boolean => SECRET.test(field)
+
+/** `Delivery, Count and Shelf` */
+export const listed = (names: readonly string[]): string =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+
+function TaskOn(props: { of: Session }) {
+  const task = useTask(() => props.of)
+  const [another, setAnother] = createSignal(false)
+  const run = () => props.of.run
+  // A run that began, here or elsewhere, is what there is to see.
+  createEffect(
+    on(
+      () => run()?.run,
+      () => setAnother(false),
+      { defer: true },
+    ),
+  )
+  const form = () => another() || !run()
+  const subtitle = () => {
+    if (form()) return 'It uses the screen like a person would'
+    const stage = run()?.stage
+    return stage === 'asking' ? 'Your task waits for you' : stage === 'running' ? 'Your task is on' : 'Your task ended'
+  }
+  return (
+    <Page
+      title={form() ? `A task for ${nameOf(props.of)}` : nameOf(props.of)}
+      subtitle={subtitle()}
+      actions={<More of={props.of} />}
+    >
+      <Show
+        when={props.of.reads || run()}
+        fallback={
+          <EmptyState
+            testTag="cannot"
+            icon="list-checks"
+            title="No tasks on this computer"
+            description="A task finds the buttons and fields of an app by name, and only the computer the engine runs on tells them. Here, take the wheel, or ask an agent in a chat."
+          />
+        }
+      >
+        <Show when={!form()} fallback={<Form of={props.of} from={task()} />}>
+          <Show when={task()} fallback={<Spinner testTag="loading" padding={32} />}>
+            {(t: Accessor<Task>) => <Told of={props.of} task={t()} onAnother={() => setAnother(true)} />}
+          </Show>
+        </Show>
+      </Show>
+    </Page>
+  )
+}
+
+/** How it ended, and what that is worth. */
+function ending(t: Task): { title: string; detail?: string; state: StepItem['state'] } {
+  switch (t.status) {
+    case 'done':
+      return {
+        title: 'It says the task is done',
+        detail: 'That is its own reading of the screen: look at it yourself.',
+        state: 'done',
+      }
+    case 'needs_text':
+      return { title: 'Ended before you answered', state: 'skipped' }
+    case 'max_steps':
+      return { title: 'It used all its steps', detail: 'It may be half done.', state: 'failed' }
+    case 'deadline':
+      return { title: 'It ran out of time', detail: 'It may be half done.', state: 'failed' }
+    case 'stalled':
+      return { title: 'What it did stopped changing anything', detail: t.reason ?? undefined, state: 'failed' }
+    case 'blocked':
+      return { title: 'It found no way on', detail: t.reason ?? undefined, state: 'failed' }
+    case 'judge_unavailable':
+      return { title: 'There is no model to choose its steps', detail: t.reason ?? undefined, state: 'failed' }
+    case 'interrupted':
+      return { title: 'Interrupted', detail: t.reason ?? undefined, state: 'failed' }
+    default:
+      return { title: 'It ended', detail: 'It didn’t say how.', state: 'skipped' }
+  }
+}
+
+function Told(props: { of: Session; task: Task; onAnother: () => void }) {
+  const picture = usePicture(() => props.of, 5 * SECOND)
+  const [busy, once] = useBusy()
+  const steps = createMemo((): StepItem[] => {
+    const t = props.task
+    const mine = acts()
+      .filter((a) => a.run === t.run)
+      .reverse()
+    let from = t.startedAt
+    const all: StepItem[] = mine.map((a) => {
+      const took = a.at - from
+      from = a.at
+      return {
+        title: actTitle(a),
+        state: a.ok ? 'done' : 'failed',
+        end: took >= 0 ? span(took) : undefined,
+        ...(a.ok ? {} : { detail: 'The app refused it' }),
+      }
+    })
+    if (t.stage === 'asking')
+      return [...all, { title: `Type into “${t.asks ?? 'a field'}”`, state: 'pending', end: 'waits' }]
+    if (t.stage === 'running') return [...all, { title: 'Choosing the next step', state: 'active' }]
+    return [...all, ending(t)]
+  })
+  const end = () =>
+    once(async () => {
+      try {
+        const { was_running } = (await call(FN.runStop, { session_id: props.of.session })) as { was_running?: unknown }
+        if (was_running === false) iii.ui.toast('It had ended already')
+        await loadSessions()
+      } catch (e) {
+        iii.ui.toast(why(e), 'error')
+      }
+    })
+  const width = () => Math.min(560, iii.env.width - 32)
+  return (
+    <Column weight={1}>
+      <Scroll weight={1}>
+        <Column gap={16} padding={16}>
+          <Sentence
+            testTag="sentence"
+            role="title"
+            parts={[
+              'In',
+              { id: 'app', text: props.task.appName ?? props.task.app, label: 'the app' },
+              ', until',
+              { id: 'goal', text: props.task.goal, label: 'the goal' },
+            ]}
+          />
+          <Card padding={0} testTag="screen" onPress={() => go.live(props.of)}>
+            <Thumb of={props.of} picture={picture()} width={width()} height={Math.min(260, tall(props.of, width()))} />
+          </Card>
+          <Show when={props.task.stage === 'asking'}>
+            <Question of={props.of} task={props.task} />
+          </Show>
+          <Steps testTag="steps" items={steps()} />
+        </Column>
+      </Scroll>
+      <Show when={props.task.stage !== 'asking'}>
+        <Row gap={12} padding={16}>
+          <Show
+            when={props.task.stage === 'running'}
+            fallback={
+              <Button
+                testTag="another"
+                kind="primary"
+                weight={1}
+                visible={props.of.reads}
+                onPress={() => props.onAnother()}
+              >
+                Another task
+              </Button>
+            }
+          >
+            <Button testTag="end" weight={1} loading={busy()} onPress={() => void end()}>
+              End it here
+            </Button>
+          </Show>
+        </Row>
+      </Show>
+    </Column>
+  )
+}
+
+/** What a run that stopped at a field needs, and the way to give it; also on the wall and on a wide screen. */
+export function Question(props: { of: Session; task: Task; pictured?: boolean; short?: boolean }) {
+  const [text, setText] = createSignal('')
+  const [answering, answer] = useBusy()
+  const [ending, endIt] = useBusy()
+  const field = () => props.task.asks ?? 'the field'
+  const gave = () => props.task.inputKeys
+  const send = () =>
+    answer(async () => {
+      const said = text()
+      if (!said) return
+      const t = props.task
+      try {
+        // What it stops at again, or whatever comes of it, the next reading says.
+        await call(FN.run, {
+          session_id: props.of.session,
+          goal: t.goal,
+          ...(t.appName ? { app_name: t.appName } : t.appPid !== null ? { app_pid: t.appPid } : {}),
+          inputs: { [field()]: said },
+          answers: t.run,
+          background: true,
+        })
+        setText('')
+        await loadSessions()
+      } catch (e) {
+        iii.ui.toast(why(e), 'error')
+      }
+    })
+  const end = () =>
+    endIt(async () => {
+      try {
+        const { was_running } = (await call(FN.runStop, { session_id: props.of.session })) as { was_running?: unknown }
+        if (was_running === false) iii.ui.toast('It had ended already')
+        await loadSessions()
+      } catch (e) {
+        iii.ui.toast(why(e), 'error')
+      }
+    })
+  return (
+    <Card tone="attention" testTag="question" gap={12}>
+      <Column gap={4}>
+        <Text role="heading" testTag="asks">{`What goes in “${field()}”?`}</Text>
+        <Text role="small" tone="secondary">
+          {props.short
+            ? `${nameOf(props.of)} stopped here. Your task: ${props.task.goal}.`
+            : gave().length
+              ? `You gave it ${listed(gave())}, not this one.`
+              : 'You gave it nothing to type.'}
+        </Text>
+      </Column>
+      <Show
+        when={props.task.answerable}
+        fallback={
+          <Text role="small" tone="attention" testTag="too-late">
+            It waited too long and let go of what you gave it. End it, and start it again.
+          </Text>
+        }
+      >
+        <TextField
+          testTag="answer-text"
+          a11yLabel={field()}
+          value={text()}
+          placeholder={isSecret(field()) ? undefined : 'Its text'}
+          keyboard={isSecret(field()) ? 'password' : 'text'}
+          imeAction="send"
+          autocorrect={false}
+          onChange={setText}
+          onSubmit={() => void send()}
+        />
+      </Show>
+      <Row gap={12}>
+        <Button testTag="end" loading={ending()} onPress={() => void end()}>
+          End it here
+        </Button>
+        <Button
+          testTag="go-on"
+          kind="primary"
+          weight={1}
+          loading={answering()}
+          enabled={props.task.answerable && text() !== ''}
+          onPress={() => void send()}
+        >
+          Answer and go on
+        </Button>
+      </Row>
+      <Text role="small" tone="muted" visible={!props.short && props.task.answerable}>
+        It starts again from what the screen shows now.
+      </Text>
+    </Card>
+  )
+}
+
+type Pair = { field: string; text: string }
+
+function Form(props: { of: Session; from: Task | null }) {
+  const [app, setApp] = createSignal(props.from?.appName ?? '')
+  const [goal, setGoal] = createSignal('')
+  const [slot, setSlot] = createSignal<'app' | 'goal'>('app')
+  const [pairs, setPairs] = createSignal<readonly Pair[]>([])
+  const [field, setField] = createSignal('')
+  const [text, setText] = createSignal('')
+  const [error, setError] = createSignal('')
+  const [busy, once] = useBusy()
+  const add = (): boolean => {
+    const name = field().trim()
+    if (!name || !text()) return false
+    setPairs([...pairs().filter((p) => p.field.toLowerCase() !== name.toLowerCase()), { field: name, text: text() }])
+    setField('')
+    setText('')
+    return true
+  }
+  const ready = () => app().trim() !== '' && goal().trim() !== ''
+  const start = () =>
+    once(async () => {
+      // A pair that was written and not added is meant.
+      add()
+      setError('')
+      try {
+        await call(
+          FN.run,
+          {
+            session_id: props.of.session,
+            app_name: app().trim(),
+            goal: goal().trim(),
+            inputs: Object.fromEntries(pairs().map((p) => [p.field, p.text])),
+            background: true,
+            timeout_ms: 240_000,
+            max_steps: 40,
+          },
+          30_000,
+        )
+        setPairs([])
+        await loadSessions()
+      } catch (e) {
+        setError(why(e))
+      }
+    })
+  return (
+    <Column weight={1}>
+      <Scroll weight={1}>
+        <Column gap={16} padding={16}>
+          <Sentence
+            testTag="sentence"
+            role="title"
+            active={slot()}
+            onSelect={(id) => setSlot(id === 'goal' ? 'goal' : 'app')}
+            parts={[
+              'In',
+              { id: 'app', text: app(), label: 'the app' },
+              ', until',
+              { id: 'goal', text: goal(), label: 'the goal' },
+            ]}
+          />
+          <Show
+            when={slot() === 'app'}
+            fallback={
+              <TextField
+                testTag="goal"
+                label="What is true when it is done"
+                value={goal()}
+                lines={2}
+                placeholder="Delivery 4418 is on the stock sheet"
+                onChange={setGoal}
+              />
+            }
+          >
+            <TextField
+              testTag="app"
+              label="The app’s name, as this computer writes it"
+              value={app()}
+              placeholder="Tally"
+              imeAction="next"
+              autocorrect={false}
+              onChange={setApp}
+              onSubmit={() => setSlot('goal')}
+            />
+          </Show>
+          <Section title="WHAT IT MAY TYPE" testTag="inputs">
+            <Column>
+              <For each={pairs()}>
+                {(p) => (
+                  <>
+                    <ListRow
+                      title={p.field}
+                      subtitle={isSecret(p.field) ? 'Hidden' : p.text}
+                      trailing={
+                        <IconButton
+                          testTag={`drop-${p.field}`}
+                          icon="x"
+                          label={`Remove ${p.field}`}
+                          onPress={() => setPairs(pairs().filter((one) => one !== p))}
+                        />
+                      }
+                    />
+                    <Divider />
+                  </>
+                )}
+              </For>
+            </Column>
+            <Row gap={8} align="center">
+              <TextField
+                testTag="field"
+                a11yLabel="Field"
+                weight={1}
+                value={field()}
+                placeholder="Field"
+                imeAction="next"
+                autocorrect={false}
+                onChange={setField}
+              />
+              <TextField
+                testTag="text"
+                a11yLabel="Its text"
+                weight={1}
+                value={text()}
+                placeholder="Text"
+                keyboard={isSecret(field()) ? 'password' : 'text'}
+                imeAction="done"
+                autocorrect={false}
+                onChange={setText}
+                onSubmit={() => void add()}
+              />
+              <Button
+                testTag="add-pair"
+                kind="outline"
+                enabled={!!field().trim() && !!text()}
+                onPress={() => void add()}
+              >
+                Add
+              </Button>
+            </Row>
+          </Section>
+          <Text role="small" tone="muted">
+            {`It presses buttons and types these in ${app().trim() || 'that app'}, nothing else. If a field needs other text, it stops and asks you.`}
+          </Text>
+          <Show when={error()}>
+            <Text tone="danger" selectable testTag="failure">
+              {error()}
+            </Text>
+          </Show>
+        </Column>
+      </Scroll>
+      <Column padding={16}>
+        <Button
+          testTag="start"
+          kind="primary"
+          width={-1}
+          loading={busy()}
+          enabled={ready()}
+          onPress={() => void start()}
+        >
+          {`Start on ${nameOf(props.of)}`}
+        </Button>
+      </Column>
+    </Column>
+  )
+}

@@ -156,6 +156,9 @@ pub struct SessionInfo {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListOutput {
     pub sessions: Vec<SessionInfo>,
+    /// This worker's clock as it answers: what every moment here is counted
+    /// by.
+    pub now_ms: i64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

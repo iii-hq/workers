@@ -141,6 +141,8 @@ export interface Journal {
   more: boolean
   machines: Machine[]
   keeps: Keeps
+  /** The worker's clock as it answered; null from a worker that doesn't say. */
+  now: number | null
 }
 
 /** The whole of a run, for the person who asked for it. */
@@ -274,6 +276,9 @@ function readSession(raw: unknown): Session | null {
 
 export const readSessions = (raw: unknown): Session[] => kept(list(obj(raw)?.sessions).map(readSession))
 
+/** The worker's clock, in any answer that has it. */
+export const readNow = (raw: unknown): number | null => num(obj(raw)?.now_ms)
+
 export function readKeeps(raw: unknown): Keeps {
   const k = obj(raw)
   return {
@@ -291,6 +296,7 @@ export function readJournal(raw: unknown): Journal {
     more: j?.more === true,
     machines: kept(list(j?.computers).map(readMachine)),
     keeps: readKeeps(j?.keeps),
+    now: num(j?.now_ms),
   }
 }
 

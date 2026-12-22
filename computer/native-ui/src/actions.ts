@@ -2,7 +2,7 @@
 import { iii, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
 import { type Act, FN, type Picture, type Session, why } from './model/api'
 import { asks, factsOf, isSandbox, works } from './model/words'
-import { call, holder, load, loadSessions, nameOf } from './store'
+import { call, holder, iHold, load, loadSessions, nameOf } from './store'
 
 const fail = (e: unknown) => iii.ui.toast(why(e), 'error')
 
@@ -18,8 +18,8 @@ export async function stop(s: Session): Promise<boolean> {
   })
   if (!ok) return false
   try {
-    await call(FN.stop, { session_id: s.session }, 60_000)
-    iii.ui.toast(`${name} stopped`)
+    const { was_running } = (await call(FN.stop, { session_id: s.session }, 60_000)) as { was_running?: unknown }
+    iii.ui.toast(was_running === false ? `${name} was not open any more` : `${name} stopped`)
     await load()
     return true
   } catch (e) {
@@ -124,8 +124,12 @@ const HOLD_S = 30
 
 export async function takeWheel(s: Session): Promise<boolean> {
   try {
-    await call(FN.hold, { session_id: s.session, seconds: HOLD_S, holder: await holder.ready() })
-    await loadSessions()
+    const mine = await holder.ready()
+    const { hold } = (await call(FN.hold, { session_id: s.session, seconds: HOLD_S, holder: mine })) as {
+      hold?: { holder?: unknown }
+    }
+    if (hold?.holder !== mine) throw new Error('Somebody else has the wheel')
+    if (!iHold(s)) await loadSessions()
     return true
   } catch (e) {
     fail(e)

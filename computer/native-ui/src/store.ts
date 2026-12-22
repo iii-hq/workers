@@ -29,6 +29,7 @@ import {
   readJournal,
   readKeeps,
   readLook,
+  readNow,
   readSessions,
   readTask,
   type Session,
@@ -60,7 +61,15 @@ const [more, setMore] = createSignal(false)
 const [past, setPast] = createSignal<readonly Machine[]>([])
 const [keeps, setKeeps] = createSignal<Keeps>({ enabled: true, days: 0, pictureDays: 0, pictureMb: 0 })
 const [loadError, setLoadError] = createSignal('')
-const [now, setNow] = createSignal(Date.now())
+/** How far this device's clock is from the worker's: every moment here is the worker's. */
+let ahead = 0
+const clock = () => Date.now() - ahead
+const [now, setNow] = createSignal(clock())
+/** Reads the worker's clock out of an answer. */
+const synced = (theirs: number | null) => {
+  if (theirs !== null) ahead = Date.now() - theirs
+  setNow(clock())
+}
 /** The computer the person put on top, by its session. */
 const [chosen, setChosen] = createSignal<string | null>(null)
 
@@ -107,7 +116,8 @@ export const holder = createRoot(() => {
     },
   }
 })
-export const holds = (s: Session): boolean => !!s.hold && s.hold.until > now()
+/** The worker says when a hold begins and ends: no clock of this device decides it. */
+export const holds = (s: Session): boolean => !!s.hold
 export const iHold = (s: Session): boolean => holds(s) && s.hold?.holder === holder.mine()
 
 /** An agent goes on without getting anywhere; a person at the wheel is trying by hand. */
@@ -155,12 +165,12 @@ export async function load(): Promise<void> {
   try {
     const [open, raw] = await Promise.all([
       call(FN.sessions),
-      call(FN.journal, { since: Date.now() - DAY, limit: PAGE }),
+      call(FN.journal, { within_ms: DAY, limit: PAGE }),
       holder.ready(),
     ])
     if (mine !== generation) return
     const journal = readJournal(raw)
-    setNow(Date.now())
+    synced(journal.now ?? readNow(open))
     take(journal)
     setActs(merged(journal.acts, heard ?? []))
     setMore(journal.more)
@@ -177,8 +187,10 @@ export async function load(): Promise<void> {
 export async function loadSessions(): Promise<void> {
   const mine = generation
   try {
-    const open = readSessions(await call(FN.sessions))
-    if (mine === generation) setSessions(open)
+    const raw = await call(FN.sessions)
+    if (mine !== generation) return
+    synced(readNow(raw))
+    setSessions(readSessions(raw))
   } catch {
     // The next event, or the next load, says it.
   }
@@ -189,7 +201,7 @@ let older: Promise<void> | null = null
 export function loadOlder(): Promise<void> {
   const last = untrack(acts)[untrack(acts).length - 1]
   if (!last || !untrack(more)) return Promise.resolve()
-  older ??= call(FN.journal, { since: Date.now() - DAY, before: last.id, limit: PAGE })
+  older ??= call(FN.journal, { within_ms: DAY, before: last.id, limit: PAGE })
     .then(readJournal)
     .then((journal) => {
       take(journal)
@@ -214,15 +226,16 @@ function onActed(payload: unknown): void {
   const act = readAct(payload)
   if (!act) return
   heard?.push(act)
-  setNow(Date.now())
+  setNow(clock())
   setActs((known) => withAct(known, act))
   if (act.settled && act.after) saw(act.session, act.after)
 }
 
 export async function keep(changes: { picture_days?: number; enabled?: boolean }): Promise<boolean> {
   try {
-    setKeeps(readKeeps(await call(FN.keep, changes)))
-    if (changes.enabled === false) setActs([])
+    const kept = readKeeps(await call(FN.keep, changes))
+    setKeeps(kept)
+    if (!kept.enabled) setActs([])
     return true
   } catch (e) {
     iii.ui.toast(why(e), 'error')
@@ -262,7 +275,7 @@ function follow(): () => void {
     // "8 s ago" moves each second, "8 min ago" doesn't.
     const quick = createMemo(() => (sessions() ?? []).some(inUse))
     createEffect(() => {
-      const timer = setInterval(() => setNow(Date.now()), quick() ? SECOND : 15 * SECOND)
+      const timer = setInterval(() => setNow(clock()), quick() ? SECOND : 15 * SECOND)
       onCleanup(() => clearInterval(timer))
     })
     return dispose

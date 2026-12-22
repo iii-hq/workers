@@ -21,7 +21,7 @@ import {
 import { ARROWS, ChordRow, chord, Driven, KEYS, NotYours, press, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
-import { LiveScreen, stateOf, useBusy, Waiting } from '../ui'
+import { LiveScreen, stateOf, useBusy, useView, Waiting } from '../ui'
 import { Gone } from './gone'
 
 export function SidewaysPage(props: { params: JsonObject }) {
@@ -51,25 +51,28 @@ const Leave = (props: { label: string }) => {
   return <IconButton testTag="leave" icon="minimize-2" label={props.label} onPress={() => iii.nav.pop(page)} />
 }
 
-const Watch = (props: { of: Session }) => (
-  <Page topBar={false}>
-    <Column weight={1}>
-      <Row gap={8} padding={[4, 12]} align="center">
-        <Leave label="Leave the full screen" />
-        <Text role="smallStrong">{nameOf(props.of)}</Text>
-        <Text role="small" tone="muted" weight={1} maxLines={1} testTag="watching">
-          {stateOf(props.of).text}
-        </Text>
-      </Row>
-      <LiveScreen of={props.of} zoom weight={1} />
-    </Column>
-  </Page>
-)
+function Watch(props: { of: Session }) {
+  const view = useView(() => props.of, false)
+  return (
+    <Page topBar={false}>
+      <Column weight={1}>
+        <Row gap={8} padding={[4, 12]} align="center">
+          <Leave label="Leave the full screen" />
+          <Text role="smallStrong">{nameOf(props.of)}</Text>
+          <Text role="small" tone="muted" weight={1} maxLines={1} testTag="watching">
+            {stateOf(props.of).text}
+          </Text>
+        </Row>
+        <LiveScreen of={props.of} view={view} weight={1} />
+      </Column>
+    </Page>
+  )
+}
 
 function Wheel(props: { of: Session }) {
   const _page: PageRef = usePage()
   const wheel = useWheel(() => props.of)
-  const [near, setNear] = createSignal(false)
+  const view = useView(() => props.of, false)
   const [typing, setTyping] = createSignal(false)
   const [busy, once] = useBusy()
   const on = () => wheel.mine()
@@ -106,9 +109,9 @@ function Wheel(props: { of: Session }) {
   const zoomButton = () => (
     <IconButton
       testTag="near"
-      icon={near() ? 'zoom-out' : 'zoom-in'}
-      label={near() ? 'Whole screen' : 'Larger'}
-      onPress={() => setNear(!near())}
+      icon={view.near() ? 'zoom-out' : 'zoom-in'}
+      label={view.near() ? 'Whole screen' : 'Larger'}
+      onPress={() => view.toggle()}
     />
   )
   const keyboardButton = () => (
@@ -150,7 +153,7 @@ function Wheel(props: { of: Session }) {
               {zoomButton()}
               {keyboardButton()}
             </Row>
-            <Driven of={props.of} mine={on()} near={near()} weight={1} onNear={setNear} />
+            <Driven of={props.of} mine={on()} view={view} weight={1} />
             <Column gap={8} padding={12}>
               <NotYours of={props.of} wheel={wheel} />
               <Show when={typing()}>
@@ -207,7 +210,7 @@ function Wheel(props: { of: Session }) {
             </Text>
           </Column>
           <Column weight={1}>
-            <Driven of={props.of} mine={on()} near={near()} weight={1} onNear={setNear} />
+            <Driven of={props.of} mine={on()} view={view} weight={1} />
             <Column gap={8} padding={8} visible={typing() || wheel.lost()}>
               <NotYours of={props.of} wheel={wheel} />
               <Show when={typing()}>

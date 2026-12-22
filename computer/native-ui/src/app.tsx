@@ -13,6 +13,7 @@ import { AddPage } from './pages/add'
 import { DidPage } from './pages/did'
 import { LivePage } from './pages/live'
 import { SidewaysPage } from './pages/sideways'
+import { TaskPage } from './pages/task'
 import { WallPage } from './pages/wall'
 import { WheelPage } from './pages/wheel'
 import { screen } from './ui'
@@ -26,6 +27,7 @@ defineApp({
     wheel: screen(WheelPage),
     sideways: { component: screen(SidewaysPage), fullScreen: true },
     did: screen(DidPage),
+    task: screen(TaskPage),
     add: screen(AddPage),
   },
   widgets: { one },

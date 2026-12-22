@@ -5,6 +5,8 @@ import {
   Card,
   Column,
   type Component,
+  createEffect,
+  createMemo,
   createSignal,
   EmptyState,
   Icon,
@@ -15,6 +17,7 @@ import {
   type JsonObject,
   ListRow,
   type NodeRef,
+  on,
   type PicturePoint,
   type PictureRegion,
   RemoteScreen,
@@ -26,6 +29,7 @@ import {
   Text,
   Timestamp,
   type Tone,
+  untrack,
 } from '@iii-dev/native-ui'
 import { menu } from './actions'
 import { type Group, NEAR_IT, triedText } from './model/acts'
@@ -224,15 +228,78 @@ export const Thumb = (props: { of: Session; picture: Picture | null; width: numb
   </Show>
 )
 
+export interface View {
+  region: Accessor<PictureRegion | null>
+  /** Less than the whole screen is in view. */
+  near: Accessor<boolean>
+  toggle: () => void
+  /** The person moved it. */
+  moved: (x: number, y: number, w: number, h: number) => void
+}
+
+/**
+ * Which part of a screen is in view: near where it was last pressed, or all
+ * of it. Only a button moves it, and with `follow` the next press there; one
+ * the person moved stays where they put it.
+ */
+export function useView(
+  of: Accessor<Session>,
+  near: boolean,
+  { follow = false, shape }: { follow?: boolean; shape?: () => number } = {},
+): View {
+  /** Half of the screen; in a box taller than the screen, as much of its height as fills the box. */
+  const part = (): [w: number, h: number] => {
+    const box = shape?.() ?? 0
+    const screen = shapeOf(of())
+    if (!box || box >= screen) return [NEAR_IT, NEAR_IT]
+    const h = Math.min(0.85, (NEAR_IT * 1.25 * screen) / box)
+    return [(h * box) / screen, h]
+  }
+  const place = () => {
+    const spot = spotOf(lastAct(of()) ?? ({ x: null } as Act), machineOf(of().computer)) ?? { x: 0.5, y: 0.5 }
+    return regionAround(spot.x, spot.y, ...part())
+  }
+  // Each set is a request, also of the region it had: the person may have moved the picture since.
+  const [region, setRegion] = createSignal<PictureRegion | null>(null, { equals: false })
+  const [close, setClose] = createSignal(near && untrack(() => !!regionOf(lastAct(of()))))
+  let theirs = false
+  const go = (to: boolean) => {
+    theirs = false
+    setClose(to)
+    setRegion(to ? untrack(place) : null)
+  }
+  if (untrack(close)) go(true)
+  const pressed = createMemo(() => {
+    const last = lastAct(of())
+    return last && last.x !== null ? last.id : null
+  })
+  createEffect(
+    on(
+      pressed,
+      () => {
+        if (follow && close() && !theirs) go(true)
+      },
+      { defer: true },
+    ),
+  )
+  return {
+    region,
+    near: close,
+    toggle: () => go(!close()),
+    moved: (_x, _y, w, h) => {
+      theirs = true
+      setClose(w < 1 || h < 1)
+    },
+  }
+}
+
 /** The live screen, to look at: nothing a finger does on it reaches the computer. */
 export const LiveScreen = (props: {
   of: Session
   height?: number
   weight?: number
-  /** Near where it was last pressed, and the person can move and enlarge it. */
-  zoom?: boolean
-  near?: boolean
-  onRegion?: (width: number) => void
+  /** With one, the person can move and enlarge it. */
+  view?: View
   testTag?: string
 }) => (
   <Show
@@ -256,11 +323,11 @@ export const LiveScreen = (props: {
       width={-1}
       height={props.height}
       weight={props.weight}
-      zoom={props.zoom}
-      region={props.near ? regionOf(lastAct(props.of)) : null}
+      zoom={!!props.view}
+      region={props.view?.region() ?? null}
       point={pointOf(lastAct(props.of))}
       placeholder="Waiting for its screen"
-      onRegion={(_x, _y, w) => props.onRegion?.(w)}
+      onRegion={(x, y, w, h) => props.view?.moved(x, y, w, h)}
     />
   </Show>
 )
@@ -304,6 +371,13 @@ export const ActRow = (props: {
     />
   )
 }
+
+/** Where a list of what was done has nothing: nothing was, or nobody writes it down. */
+export const Quiet = (props: { children: string }) => (
+  <Text tone="muted" testTag="quiet">
+    {keeps().enabled ? props.children : 'What is done on them is not remembered here. Turn it on in What they did.'}
+  </Text>
+)
 
 /** The three dots of a computer. */
 export function More(props: { of: Session }) {

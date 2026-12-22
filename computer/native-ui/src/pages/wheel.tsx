@@ -2,7 +2,6 @@
 import {
   Button,
   Column,
-  createSignal,
   Divider,
   IconButton,
   iii,
@@ -17,7 +16,7 @@ import {
 import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
-import { More, useBusy, Waiting } from '../ui'
+import { More, useBusy, useView, Waiting } from '../ui'
 import { Gone } from './gone'
 
 export function WheelPage(props: { params: JsonObject }) {
@@ -38,10 +37,13 @@ export function WheelPage(props: { params: JsonObject }) {
   )
 }
 
+/** What is over and under the screen: the bar, the keys, the field and the button. */
+const UNDER = 380
+
 function AtTheWheel(props: { of: Session }) {
   const page: PageRef = usePage()
   const wheel = useWheel(() => props.of)
-  const [near, setNear] = createSignal(true)
+  const view = useView(() => props.of, true, { shape: () => iii.env.width / Math.max(200, iii.env.height - UNDER) })
   const [busy, once] = useBusy()
   return (
     <Page
@@ -84,13 +86,13 @@ function AtTheWheel(props: { of: Session }) {
       }
     >
       <Column weight={1}>
-        <Driven of={props.of} mine={wheel.mine()} near={near()} weight={1} onNear={setNear} />
+        <Driven of={props.of} mine={wheel.mine()} view={view} weight={1} />
         <Row gap={8} padding={[4, 16]} align="center">
           <Text role="small" tone="muted" weight={1} testTag="how">
-            {near() ? 'A tap clicks. A drag moves the picture.' : 'A tap clicks. A drag scrolls.'}
+            {view.near() ? 'A tap clicks. A drag moves the picture.' : 'A tap clicks. A drag scrolls.'}
           </Text>
-          <Button testTag="near" kind="ghost" small onPress={() => setNear(!near())}>
-            {near() ? 'Whole screen' : 'Larger'}
+          <Button testTag="near" kind="ghost" small onPress={() => view.toggle()}>
+            {view.near() ? 'Whole screen' : 'Larger'}
           </Button>
         </Row>
         <Divider />

@@ -523,6 +523,7 @@ impl Journal {
             };
             act.after = after;
             act.settled = true;
+            let before_it;
             {
                 let mut store = journal.lock();
                 // The gesture went on (what follows tells the rest), or the
@@ -531,8 +532,11 @@ impl Journal {
                     return;
                 }
                 store.keep(act.clone());
+                before_it = store.also_nothing(&act);
             }
-            journal.tell(&act, Vec::new()).await;
+            for act in std::iter::once(act).chain(before_it) {
+                journal.tell(&act, Vec::new()).await;
+            }
         });
     }
 
@@ -857,6 +861,34 @@ impl Store {
         }
     }
 
+    /// `act` changed nothing: neither did the ones right before it on the same
+    /// screen, whose own look it cut short. Those, now known.
+    fn also_nothing(&mut self, act: &Act) -> Vec<Act> {
+        if act.changed != Some(false) {
+            return Vec::new();
+        }
+        let screen = act.before.as_ref().map(|p| p.id.clone());
+        let same = |p: &Option<Picture>| p.as_ref().map(|p| &p.id) == screen.as_ref();
+        self.acts
+            .iter_mut()
+            .rev()
+            .skip_while(|kept| kept.id != act.id)
+            .skip(1)
+            .filter(|kept| kept.computer == act.computer)
+            .take_while(|kept| {
+                kept.settled
+                    && kept.changed.is_none()
+                    && same(&kept.before)
+                    && (kept.after.is_none() || same(&kept.after))
+            })
+            .map(|kept| {
+                kept.changed = Some(false);
+                kept.after = kept.before.clone();
+                kept.clone()
+            })
+            .collect()
+    }
+
     fn holds(&self, picture: &str) -> bool {
         self.memory.pictures.contains_key(picture) || self.files.contains_key(picture)
     }
@@ -1008,6 +1040,42 @@ mod tests {
         );
         assert_eq!(acts[5]["changed"], true);
         assert!(acts[5].get("conversation").is_none(), "a person did it");
+    }
+
+    #[tokio::test]
+    async fn what_the_next_act_cut_short_is_known_when_that_one_ends_on_the_same_screen() {
+        let (s, desktop, _) = session_kept(WorkerConfig::default(), None, None);
+        desktop.still.store(true, Ordering::SeqCst);
+        act(&s, json!({ "action": "click", "x": 1, "y": 1 })).await;
+        settled(&s).await;
+        for x in 2..5 {
+            act(&s, json!({ "action": "click", "x": x, "y": 1 })).await;
+            // One look of three, and the next one is there.
+            while s.seen_since_act().is_none() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+        settled(&s).await;
+        let changed = || {
+            let (acts, ..) = s.journal().list(&Query {
+                limit: 10,
+                ..Query::default()
+            });
+            acts.iter().map(|a| a.changed).collect::<Vec<_>>()
+        };
+        // The first one had nothing to compare with, and still hasn't.
+        assert_eq!(
+            changed(),
+            [Some(false), Some(false), Some(false), None]
+        );
+        // One that led somewhere says nothing of those before it.
+        desktop.still.store(false, Ordering::SeqCst);
+        act(&s, json!({ "action": "click", "x": 9, "y": 1 })).await;
+        settled(&s).await;
+        assert_eq!(
+            changed(),
+            [Some(true), Some(false), Some(false), Some(false), None]
+        );
     }
 
     #[tokio::test]

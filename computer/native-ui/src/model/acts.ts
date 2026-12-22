@@ -14,9 +14,17 @@ export function withAct(acts: readonly Act[], act: Act): Act[] {
   return after < 0 ? [...acts, act] : [...acts.slice(0, after), act, ...acts.slice(after)]
 }
 
-/** Two lists of the same journal as one: where both have an act, the settled one. */
-export const merged = (acts: readonly Act[], more: readonly Act[]): Act[] =>
-  more.reduce<Act[]>((all, act) => withAct(all, act), [...acts])
+/** Two lists of the same journal as one: where both have an act, the settled one. In one pass: they can be long. */
+export function merged(acts: readonly Act[], more: readonly Act[]): Act[] {
+  if (!more.length) return [...acts]
+  const all = new Map(acts.map((a) => [a.id, a]))
+  for (const act of more) {
+    const known = all.get(act.id)
+    if (!known?.settled || act.settled) all.set(act.id, act)
+  }
+  // Newest first; what the worker wrote at the same moment stays in its order.
+  return [...all.values()].sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1))
+}
 
 /** How far apart two clicks still are the same place: a finger's width on a screen. */
 const NEAR = 0.03
@@ -136,8 +144,26 @@ export function stretches(acts: readonly Act[]): Stretch[] {
 /** The part of the screen to show for an act: around its place, near enough to read. */
 export const NEAR_IT = 0.5
 
-/** What the bars of a strip are, oldest first: at least this many places, so few acts are not a wall. */
-export const strip = (acts: readonly Act[], places: number): (Act | null)[] => {
+/**
+ * The marks of a strip, oldest first, over `places`: in order, and further
+ * apart when more time went by between two of them. Not to scale: a pause of
+ * an hour would leave the rest in one heap.
+ */
+export function strip(acts: readonly Act[], places: number): (Act | null)[] {
   const shown = acts.slice(0, places).reverse()
-  return [...Array.from({ length: Math.max(0, places - shown.length) }, () => null), ...shown]
+  const marks: (Act | null)[] = Array.from({ length: places }, () => null)
+  const from: number[] = []
+  let sum = 0
+  for (const [i, act] of shown.entries()) {
+    if (i > 0) sum += Math.sqrt(Math.max(0, act.at - shown[i - 1].at) + 1)
+    from.push(sum)
+  }
+  let free = places
+  for (let i = shown.length - 1; i >= 0; i--) {
+    // The newest at the end; each before it at its place, or right before the next one.
+    const want = sum > 0 ? Math.round((from[i] / sum) * (places - 1)) : places - 1
+    free = Math.max(i, Math.min(want, free - 1))
+    marks[free] = shown[i]
+  }
+  return marks
 }

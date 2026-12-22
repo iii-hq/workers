@@ -5,6 +5,7 @@ import {
   Column,
   createMemo,
   createSignal,
+  Divider,
   Icon,
   type IconName,
   iii,
@@ -157,7 +158,9 @@ function Form(props: { onOpen: (session: string) => void }) {
   const label = () => {
     if (grant() >= 0) return 'I turned it on, check again'
     if (failed()) return 'Try again'
-    return { native: `Open ${here()}`, sandbox: 'Open a sandbox', remote: 'Connect' }[picked()]
+    return { native: `Open ${here().replace(/^This c/, 'this c')}`, sandbox: 'Open a sandbox', remote: 'Connect' }[
+      picked()
+    ]
   }
 
   return (
@@ -173,6 +176,7 @@ function Form(props: { onOpen: (session: string) => void }) {
               on={picked() === 'native'}
               open={!!native()}
             />
+            <Divider />
             <Choice
               kind="sandbox"
               icon="box"
@@ -180,6 +184,7 @@ function Form(props: { onOpen: (session: string) => void }) {
               detail="A fresh desktop, gone when you stop it"
               on={picked() === 'sandbox'}
             />
+            <Divider />
             <Choice
               kind="remote"
               icon="globe"
@@ -187,6 +192,7 @@ function Form(props: { onOpen: (session: string) => void }) {
               detail="Any that runs a computer server"
               on={picked() === 'remote'}
             />
+            <Divider />
           </Column>
           <Column padding={[0, 16]} gap={16}>
             <Show when={picked() === 'sandbox'}>
@@ -261,10 +267,7 @@ function Choice(props: { kind: Kind; icon: IconName; title: string; detail: stri
         setFailure(null)
       }}
       trailing={
-        <Show
-          when={props.open}
-          fallback={<Icon name={props.on ? 'circle-dot' : 'circle'} tone={props.on ? 'default' : 'muted'} />}
-        >
+        <Show when={props.open} fallback={<Icon name="check" visible={props.on} />}>
           <Badge variant="ok">Open</Badge>
         </Show>
       }

@@ -3,7 +3,6 @@ import {
   Button,
   Card,
   Column,
-  createSignal,
   For,
   Icon,
   IconButton,
@@ -20,8 +19,8 @@ import { stop } from '../actions'
 import { groups } from '../model/acts'
 import type { Session } from '../model/api'
 import { verb } from '../model/words'
-import { actsOf, lastAct, machineOf, nameOf, session, sessions, stuck } from '../store'
-import { ActRow, LiveScreen, More, Section, Since, stateOf, Touched, useBusy, Waiting } from '../ui'
+import { actsOf, machineOf, nameOf, session, sessions, stuck } from '../store'
+import { ActRow, LiveScreen, More, Quiet, Section, Since, stateOf, Touched, useBusy, useView, Waiting } from '../ui'
 import { Gone } from './gone'
 import { go } from './wall'
 
@@ -44,12 +43,8 @@ export function LivePage(props: { params: JsonObject }) {
 }
 
 function Live(props: { of: Session }) {
-  const [near, setNear] = createSignal(true)
+  const view = useView(() => props.of, true, { follow: true })
   const [busy, once] = useBusy()
-  const placed = () => {
-    const last = lastAct(props.of)
-    return !!last && last.x !== null
-  }
   const mine = () => actsOf(props.of.computer)
   return (
     <Page
@@ -71,7 +66,7 @@ function Live(props: { of: Session }) {
         <Row gap={12} padding={[12, 16]}>
           <Button
             testTag="stop"
-            kind="destructive"
+            kind="outline"
             icon="circle-stop"
             loading={busy()}
             onPress={() => void once(() => stop(props.of).then((gone) => gone && iii.nav.popToRoot()))}
@@ -94,17 +89,15 @@ function Live(props: { of: Session }) {
       <Column weight={1}>
         <LiveScreen
           of={props.of}
-          zoom
-          near={near()}
+          view={view}
           height={Math.round(Math.min(420, Math.max(200, iii.env.height * 0.38)))}
-          onRegion={(w) => setNear(w < 1)}
         />
         <Row gap={8} padding={[4, 16]} align="center" visible={props.of.sees}>
           <Text role="small" tone="muted" weight={1} testTag="watching">
             Only watching, nothing is sent
           </Text>
-          <Button testTag="near" kind="ghost" small visible={placed()} onPress={() => setNear(!near())}>
-            {near() ? 'Whole screen' : 'Larger'}
+          <Button testTag="near" kind="ghost" small onPress={() => view.toggle()}>
+            {view.near() ? 'Whole screen' : 'Larger'}
           </Button>
         </Row>
         <Scroll weight={1}>
@@ -143,14 +136,7 @@ function Live(props: { of: Session }) {
                 </Show>
               }
             >
-              <Show
-                when={mine().length}
-                fallback={
-                  <Text tone="muted" testTag="quiet">
-                    Nothing yet.
-                  </Text>
-                }
-              >
+              <Show when={mine().length} fallback={<Quiet>Nothing in the last day.</Quiet>}>
                 <Column>
                   <For each={groups(mine().slice(0, 60), machineOf).slice(0, 20)}>
                     {(g) => <ActRow group={g} onPress={() => go.did({ computer: props.of.computer, act: g.act.id })} />}
