@@ -475,6 +475,17 @@ async fn an_observed_row_stops_through_system_and_a_changed_pid_is_refused() {
     })
     .await
     .expect("the rows arrive");
+    until(30, || async {
+        let listed = call(&caller, "engine::functions::list", json!({}))
+            .await
+            .ok()?;
+        listed
+            .to_string()
+            .contains("\"system::processes::stop\"")
+            .then_some(())
+    })
+    .await
+    .expect("the system worker is up");
 
     let refused = stop(&caller, &json!(recycled_id), "id-changed").await;
     assert_eq!(

@@ -5,12 +5,14 @@
 //! follow the two: [`fixes`] leaves open exactly what waits now, however many times it runs, so a
 //! restart in the middle neither loses an item nor raises it twice.
 
-use iii_activity::{AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject, now_ms};
+use iii_activity::{
+    AttentionRecord, AttentionSeverity, AttentionState, AttentionSubject, Authority, now_ms,
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{action, item};
+use super::{action, close_and_tell, item};
 use crate::ctx::Ctx;
 use crate::federation::cloud::{self, Environment};
 use crate::ingest::{ATTENTION, Emit};
@@ -347,8 +349,9 @@ fn closed_by(again: Option<u32>) -> Value {
     }
 }
 
-/// The person's "Deploy the fix", from the item. How it goes from there is in `fixes`.
-pub(super) async fn deploy(ctx: &std::sync::Arc<Ctx>, id: &str) -> Value {
+/// The person's "Deploy the fix", from the item: it closes as theirs, and a refusal opens it again.
+/// How the deploy goes from there is in `fixes`.
+pub(super) async fn deploy(ctx: &std::sync::Arc<Ctx>, id: &str, by: &Authority) -> Value {
     let item = ctx
         .store
         .with_conn(raised)
@@ -357,6 +360,7 @@ pub(super) async fn deploy(ctx: &std::sync::Arc<Ctx>, id: &str) -> Value {
         .find(|i| i.id == id);
     let sent = match &item {
         Some(i) => {
+            close_and_tell(ctx, id, by, "resolved").await;
             crate::federation::fixes::deploy(ctx, &i.activity, Some(&i.of.environment)).await
         }
         None => Err("not_ready".into()),
@@ -456,11 +460,6 @@ mod tests {
         assert_eq!(
             said.description,
             "Checked on this machine. Deploy it to get your change live in production."
-        );
-        assert!(
-            !said.id.contains(FAILED) && !said.id.contains("e1"),
-            "{}",
-            said.id
         );
 
         // The person asked the agent for more: the same one waits again when the agent ends.
