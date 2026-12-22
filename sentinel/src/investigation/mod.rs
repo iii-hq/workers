@@ -90,6 +90,11 @@ pub trait Harness: Send + Sync {
             "installed profile catalog unavailable",
         ))
     }
+    /// Whether the harness can hold a session to its own folder, whatever its
+    /// configuration is and with or without approval-gate. Without that an
+    /// investigation gets no code to read: `coder::*` would reach every
+    /// folder the machine has open to it.
+    async fn holds_to_a_folder(&self) -> bool;
     /// Open the filesystem jail on one checkout. Best effort: a refused grant
     /// costs the agent its source, not the investigation.
     async fn grant_filesystem(&self, session_id: &str, root: &str);
@@ -254,15 +259,25 @@ impl<D: Db> Investigations<D> {
             }));
         }
 
+        let reads_code = match (mode, &repository) {
+            (InvestigationModeV1::Assisted, Some(_)) => self.harness.holds_to_a_folder().await,
+            // A conversation runs under the policy of the person who has it.
+            _ => repository.is_some(),
+        };
+        let root = repository
+            .as_ref()
+            .filter(|_| reads_code)
+            .map(|repo| repo.path.as_str());
         let context = self
             .message_context(
                 &group,
                 &occurrence,
                 repository.clone(),
                 checkout_ref.clone(),
+                reads_code,
             )
             .await?;
-        let title = format!("Sentinel: {}", context.title);
+        let title = format!("Sentinel: {}", message::inline(&context.title));
         let metadata = json!({
             "sentinel": true,
             "sentinel_group_id": request.group_id,
@@ -310,10 +325,8 @@ impl<D: Db> Investigations<D> {
                 None
             }
             InvestigationModeV1::Assisted => {
-                if let Some(repository) = &repository {
-                    self.harness
-                        .grant_filesystem(&session_id, &repository.path)
-                        .await;
+                if let Some(root) = root {
+                    self.harness.grant_filesystem(&session_id, root).await;
                 }
                 let body =
                     message::first_pass(&context, config.evidence.message_max_bytes as usize);
@@ -325,7 +338,7 @@ impl<D: Db> Investigations<D> {
                     &format!("{investigation_id}:analysis"),
                     &title,
                     metadata,
-                    repository.as_ref().map(|repo| repo.path.as_str()),
+                    root,
                 );
                 match self.harness.send(payload).await {
                     Ok(outcome) => {
@@ -626,6 +639,12 @@ impl<D: Db> Investigations<D> {
         investigation: &InvestigationSummaryV1,
     ) -> Result<Vec<Announcement>, SentinelError> {
         let config = self.config.read().await.clone();
+        let root = match config.repository_for_worker_id(investigation.repository_id.as_deref()) {
+            Some(repository) if self.harness.holds_to_a_folder().await => {
+                Some(repository.path.as_str())
+            }
+            _ => None,
+        };
         let payload = send_request(
             &investigation.session_id,
             &format!(
@@ -639,9 +658,7 @@ impl<D: Db> Investigations<D> {
             &format!("{}:nudge", investigation.id),
             "Sentinel",
             json!({ "sentinel": true, "sentinel_investigation_id": investigation.id }),
-            config
-                .repository_for_worker_id(investigation.repository_id.as_deref())
-                .map(|repo| repo.path.as_str()),
+            root,
         );
         match self.harness.send(payload).await {
             Ok(outcome) => {
@@ -935,6 +952,7 @@ impl<D: Db> Investigations<D> {
         occurrence: &NamedRow,
         repository: Option<crate::RepositoryConfigV1>,
         checkout_ref: Option<String>,
+        reads_code: bool,
     ) -> Result<MessageContext, SentinelError> {
         let group_id = text(group, "id").unwrap_or_default();
         let occurrence_id = text(occurrence, "id").unwrap_or_default();
@@ -985,6 +1003,7 @@ impl<D: Db> Investigations<D> {
             occurrence_id,
             checkout_ref,
             repository,
+            reads_code,
             evidence: text(occurrence, "evidence")
                 .and_then(|json| serde_json::from_str(&json).ok()),
             previous,
@@ -1015,6 +1034,10 @@ async fn investigation_was_nudged<D: Db>(
 /// There is deliberately no `options.output`: a structured-output turn makes
 /// *every* assistant message JSON, so the person watching would get JSON back
 /// when they typed. The structure lives in the function the agent calls.
+///
+/// `checkout` is the one folder the agent may read. The session is held to it
+/// (`fs_scope.boundary`): on its own, `root` is only where relative paths
+/// start. Without one there are no `coder::*` functions at all.
 #[allow(clippy::too_many_arguments)]
 fn send_request(
     session_id: &str,
@@ -1024,7 +1047,7 @@ fn send_request(
     idempotency_key: &str,
     title: &str,
     metadata: Value,
-    filesystem_root: Option<&str>,
+    checkout: Option<&str>,
 ) -> Value {
     json!({
         "session_id": session_id,
@@ -1041,12 +1064,12 @@ fn send_request(
             "system_prompt": message::SYSTEM_PROMPT,
             "system_prompt_strategy": "override",
             "functions": {
-                "allow": crate::functions::INVESTIGATION_ALLOW,
+                "allow": crate::functions::investigation_allow(checkout.is_some()),
                 "deny": crate::functions::INVESTIGATION_DENY,
                 "expose": "agent_call",
             },
-            "metadata": match filesystem_root {
-                Some(root) => json!({ "fs_scope": { "root": root } }),
+            "metadata": match checkout {
+                Some(root) => json!({ "fs_scope": { "root": root, "boundary": "workspace" } }),
                 None => json!({}),
             },
         },
@@ -1082,7 +1105,12 @@ mod tests {
              watching: {payload}"
         );
         assert_eq!(payload["session"]["kind"], "automation");
-        assert_eq!(payload["options"]["metadata"]["fs_scope"]["root"], "/repo");
+        assert_eq!(
+            payload["options"]["metadata"]["fs_scope"],
+            json!({ "root": "/repo", "boundary": "workspace" }),
+            "the root alone is where relative paths start, not a limit"
+        );
+        assert!(allowed(&payload).contains(&"coder::read-file"));
         assert_eq!(payload["options"]["functions"]["expose"], "agent_call");
     }
 
@@ -1099,6 +1127,20 @@ mod tests {
             None,
         );
         assert_eq!(payload["options"]["metadata"], json!({}));
+        assert!(
+            allowed(&payload)
+                .iter()
+                .all(|id| !id.starts_with("coder::"))
+        );
+    }
+
+    fn allowed(payload: &Value) -> Vec<&str> {
+        payload["options"]["functions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect()
     }
 
     #[test]

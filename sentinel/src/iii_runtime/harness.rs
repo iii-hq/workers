@@ -32,6 +32,22 @@ impl Harness for IiiHarness {
             .call("directory::agents::get", json!({"id":id}))
             .await
     }
+    async fn holds_to_a_folder(&self) -> bool {
+        // An older harness does not say, and its boundary depends on whether
+        // approval-gate is up: that is a no.
+        match self
+            .runtime
+            .call("harness::filesystem::info", json!({}))
+            .await
+        {
+            Ok(info) => info["session_boundary"] == json!(true),
+            Err(error) => {
+                tracing::warn!(%error, "could not ask the harness how it scopes a session");
+                false
+            }
+        }
+    }
+
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         if root.is_empty() {
             return;
