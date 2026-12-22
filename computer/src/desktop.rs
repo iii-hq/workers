@@ -376,6 +376,8 @@ mod tests {
         assert!(desktop.renew(1, "phone").is_some());
         tokio::time::sleep(Duration::from_millis(1_100)).await;
         assert!(desktop.held().is_none(), "over in time");
+        desktop.hold(30, "phone");
+        assert!(desktop.held().is_some(), "taken anew");
     }
 
     #[tokio::test]

@@ -367,6 +367,11 @@ impl Session {
         self.last_used.store(steady_ms(), Ordering::Relaxed);
     }
 
+    /// Nobody used it for longer than this.
+    fn idle_for(&self, ms: u64) -> bool {
+        self.last_used.load(Ordering::Relaxed) < steady_ms() - ms as i64
+    }
+
     /// Ask the screencast for a frame soon: an act just changed (or tried to
     /// change) the desktop. A no-op while no screencast runs; a request made
     /// during a capture is kept for the next wait.
@@ -1298,7 +1303,6 @@ impl Sessions {
         if idle_ms == 0 {
             return;
         }
-        let cutoff = steady_ms() - idle_ms as i64;
         // A live screencast is somebody watching, so it counts as use: the
         // console viewport would otherwise have the desktop stopped under it
         // for the crime of not clicking anything. So does a run, and one that
@@ -1306,11 +1310,7 @@ impl Sessions {
         let stale: Vec<String> = {
             let map = self.map.lock().await;
             map.values()
-                .filter(|s| {
-                    s.last_used.load(Ordering::Relaxed) < cutoff
-                        && !s.screencast_active()
-                        && !s.at_work()
-                })
+                .filter(|s| s.idle_for(idle_ms) && !s.screencast_active() && !s.at_work())
                 .map(|s| s.id.clone())
                 .collect()
         };
@@ -1625,8 +1625,27 @@ mod tests {
             epochs.push(s.epoch);
             s.stop_screencast().await;
             tokio::time::sleep(Duration::from_millis(5)).await;
+            // Nor by a clock that is set back meanwhile.
+            crate::clock::step(-20_000);
         }
         assert!(epochs[1] > epochs[0]);
+    }
+
+    /// A clock that is set stops no computer somebody just used, and keeps none
+    /// open.
+    #[test]
+    fn a_computer_is_idle_by_the_time_that_went_by() {
+        for by in [-600_000, 1_200_000] {
+            let (s, _) = session("c1", &FrameNotifier::detached());
+            crate::clock::step(by);
+            assert!(!s.idle_for(5_000), "opened just now, {by}");
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(s.idle_for(10), "{by}");
+            s.touch();
+            assert!(!s.idle_for(5_000), "used just now, {by}");
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(s.idle_for(10), "{by}");
+        }
     }
 
     #[tokio::test]
@@ -1893,6 +1912,31 @@ mod tests {
         // Turning back starts from there, not from what was left over.
         assert_eq!(s.notches(0.0, 50.0), (0, 0));
         assert_eq!(s.notches(0.0, -53.0), (0, -1));
+        // A clock that is set in the middle of it is no rest of the finger.
+        for by in [-600_000, 1_200_000] {
+            assert_eq!(s.notches(0.0, 30.0), (0, 0));
+            crate::clock::step(by);
+            assert_eq!(s.notches(0.0, 30.0), (0, 1), "{by}");
+            assert_eq!(s.notches(0.0, -7.0), (0, 0));
+            tokio::time::sleep(Duration::from_millis(WHEEL_REST_MS as u64 + 20)).await;
+        }
+    }
+
+    /// A clock that is set makes no picture younger, and none older.
+    #[tokio::test]
+    async fn a_glance_is_as_old_as_the_time_that_went_by() {
+        let (s, desktop, _) = crate::test_support::session_kept(Default::default(), None, None);
+        let looks = || desktop.shots.load(Ordering::SeqCst);
+        s.glance(0).await.unwrap();
+        for by in [-600_000, 1_200_000] {
+            let before = looks();
+            crate::clock::step(by);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            s.glance(30).await.unwrap();
+            assert_eq!(looks(), before + 1, "{by}");
+            s.glance(10_000).await.unwrap();
+            assert_eq!(looks(), before + 1, "{by}");
+        }
     }
 
     #[tokio::test]

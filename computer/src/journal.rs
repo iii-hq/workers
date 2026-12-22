@@ -1077,7 +1077,7 @@ mod tests {
     use crate::functions::act;
     use crate::semantic::{SemanticSession, fake::FakeTree};
     use crate::session::AT_REST_MS;
-    use crate::test_support::{as_conversation, session_kept};
+    use crate::test_support::{as_conversation, painted, session_kept};
     use serde_json::{Value, json};
 
     fn folder(what: &str) -> PathBuf {
@@ -1184,6 +1184,25 @@ mod tests {
         );
         assert_eq!(acts[5]["changed"], true);
         assert!(acts[5].get("conversation").is_none(), "a person did it");
+    }
+
+    /// Somebody sets the clock between two acts. The screen has changed by
+    /// itself since the first one: the second one's picture from before is a
+    /// new one, and nothing that it did.
+    #[tokio::test]
+    async fn a_clock_that_is_set_is_no_effect_of_an_act() {
+        for by in [-600_000, 1_200_000] {
+            let (s, desktop, _) = session_kept(WorkerConfig::default(), None, None);
+            let click = || act(&s, json!({ "action": "click", "x": 10, "y": 20 }));
+            *desktop.screen.lock().unwrap() = Some(painted(&[]));
+            click().await;
+            settled(&s).await;
+            crate::clock::step(by);
+            *desktop.screen.lock().unwrap() = Some(painted(&[(0, 0, 640, 400)]));
+            tokio::time::sleep(Duration::from_millis(1_050)).await;
+            click().await;
+            assert_eq!(settled(&s).await.changed, Some(false), "{by}");
+        }
     }
 
     #[tokio::test]
