@@ -22,15 +22,27 @@ export interface Live<T> {
   /** The last failure, kept while the previous answer stays in `data`. */
   error: string | null
   live: boolean
+  connected: boolean
+  /** When the last event or good read arrived, in ms. */
+  at: number | null
   refresh: () => void
 }
 
+/** A read without an answer for this long failed: the page then says so instead of waiting live. */
+const READ_TIMEOUT_MS = 30_000
+
 /** Wraps an `iii.call` failure into the text the page shows. */
 async function guarded<T>(fn: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The control plane did not answer.')), READ_TIMEOUT_MS)
+  })
   try {
-    return await fn()
+    return await Promise.race([fn(), late])
   } catch (cause) {
     throw new Error(errorMessage(cause))
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -54,6 +66,8 @@ export function useWork(host: Host): Live<WorkSnapshot> {
     loading: live.loading && last.current == null,
     error: live.error,
     live: live.live,
+    connected: live.connected,
+    at: live.at,
     refresh: live.refresh,
   }
 }
@@ -62,6 +76,38 @@ export interface MachineLive {
   summary: ResourcesSummary | null
   /** Each core's load in percent, read with every sample; null without the system worker. */
   perCore: readonly number[] | null
+  /** When the last sample arrived, in ms. */
+  at: number | null
+}
+
+/** What the badge says (contract 5.8.3). */
+export type LiveState = 'live' | 'reconnecting' | 'paused'
+
+/** Three samples: the control plane samples every 5 s while a page watches. */
+export const QUIET_MS = 15_000
+
+/** `at` is null until something arrived: the page is not live yet, it is still connecting. */
+export function liveState(work: { connected: boolean; error: string | null; at: number | null }): LiveState {
+  if (!work.connected) return 'reconnecting'
+  if (work.error) return 'paused'
+  return work.at == null ? 'reconnecting' : 'live'
+}
+
+/**
+ * Whether the page follows the machine, and when it last heard from it. Three
+ * samples without a sign make the page read again by itself: an answer keeps
+ * it live, a failure says paused until a read works.
+ */
+export function useLiveState(work: Live<WorkSnapshot>, machine: MachineLive): { state: LiveState; at: number | null } {
+  const at = Math.max(work.at ?? 0, machine.at ?? 0) || null
+  const { refresh, loading, connected, error } = work
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each sign, and each failed read, starts the wait again
+  useEffect(() => {
+    if (!connected || loading) return
+    const timer = setTimeout(refresh, QUIET_MS)
+    return () => clearTimeout(timer)
+  }, [at, connected, loading, error, refresh])
+  return { state: liveState(work), at }
 }
 
 /** The machine's numbers, live: re-read on each sample of the control plane. */
@@ -87,7 +133,7 @@ export function useMachine(host: Host): MachineLive {
       stale = true
     }
   }, [host, measured, sampled])
-  return { summary: live.data, perCore }
+  return { summary: live.data, perCore, at: live.at }
 }
 
 /** One activity's record, refetched when that activity changes. */
@@ -138,5 +184,5 @@ export function useRead<T>(host: Host, handlerId: string, read: () => Promise<T>
   const live = useWorkerLive<T>({ iii: host.iii, sources, fetch, handlerId: `iii::control-plane-ui::${handlerId}` })
   const last = useRef<T | null>(null)
   if (live.data) last.current = live.data
-  return { data: live.data ?? last.current, loading: live.loading && last.current == null, error: live.error, live: live.live, refresh: live.refresh }
+  return { data: live.data ?? last.current, loading: live.loading && last.current == null, error: live.error, live: live.live, connected: live.connected, at: live.at, refresh: live.refresh }
 }

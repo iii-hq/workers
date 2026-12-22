@@ -939,6 +939,42 @@ describe('module assets (ade::ui::asset kind module)', () => {
     harness.stop()
   })
 
+  it('downloads every script of a sync at once and sets them up in order (A16)', async () => {
+    const setUp: string[] = []
+    const downloads = new Map<string, ReturnType<typeof deferred<UiModule>>>()
+    const importModule = vi.fn((url: string) => {
+      const name = new URL(url).pathname.split('/')[3]
+      const download = deferred<UiModule>()
+      downloads.set(name, download)
+      return download.promise
+    })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['a', 'b', 'c'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: '1',
+      })),
+    })
+    await vi.waitFor(() =>
+      expect([...downloads.keys()]).toEqual(['a', 'b', 'c']),
+    )
+    // The last to be set up arrives first, and one of them fails.
+    const module = (name: string): UiModule => ({
+      default: () => void setUp.push(name),
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    downloads.get('c')?.resolve(module('c'))
+    downloads.get('b')?.reject(new Error('offline'))
+    downloads.get('a')?.resolve(module('a'))
+    await vi.waitFor(() => expect(setUp).toEqual(['a', 'c']))
+    expect(error).toHaveBeenCalledOnce()
+    expect(importModule).toHaveBeenCalledTimes(3)
+    error.mockRestore()
+    harness.stop()
+  })
+
   it('disposes a script whose path becomes a module', async () => {
     const teardown = vi.fn()
     const harness = createHarness({

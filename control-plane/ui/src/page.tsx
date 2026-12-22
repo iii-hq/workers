@@ -30,7 +30,7 @@ import { scheduleCounts, splitHousekeeping } from './schedules-model'
 import { ActivityDetailPage, DetailPanel } from './detail'
 import { newBrowsers, othersChip, projectChips } from './first'
 import { ProjectsStrip } from './first-view'
-import { useMachine, useRead, useWork } from './live'
+import { useLiveState, useMachine, useRead, useWork } from './live'
 import { useBriefingScope, useMarkSeen, useSummary } from './live-company'
 import { useIsPhone, useWidth } from './media'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
@@ -92,6 +92,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   }, [view])
   const work = useWork(host)
   const machine = useMachine(host)
+  const following = useLiveState(work, machine)
   const chat = useActivityChat(host)
   const [scope, setScope] = useBriefingScope()
   const summary = useSummary(host, scope)
@@ -688,7 +689,11 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               <MessageSquare size={16} />
               Chat
             </Button>
-            <LiveBadge live={work.live && !unresponsive} error={unresponsive} />
+            <LiveBadge
+              live={following.state === 'live'}
+              error={following.state === 'paused'}
+              label={following.state === 'reconnecting' ? (following.at == null ? 'Connecting…' : 'Reconnecting…') : undefined}
+            />
           </>
         }
       />

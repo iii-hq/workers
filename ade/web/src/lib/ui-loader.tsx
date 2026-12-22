@@ -653,7 +653,11 @@ export function startUiLoader(
     )
   }
 
-  async function applyScript(path: string, hash: string) {
+  async function applyScript(
+    path: string,
+    hash: string,
+    download = importModule(assetUrl(path, hash)),
+  ) {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
@@ -664,7 +668,7 @@ export function startUiLoader(
       screenDisposed: false,
     }
     try {
-      const mod = await importModule(assetUrl(path, hash))
+      const mod = await download
       if (typeof mod.default !== 'function') {
         throw new Error('no default setup() export')
       }
@@ -703,7 +707,12 @@ export function startUiLoader(
     loaded.set(path, { kind: 'style', path, hash, link })
   }
 
-  async function applySet(path: string, kind: UiAssetKind, hash: string) {
+  async function applySet(
+    path: string,
+    kind: UiAssetKind,
+    hash: string,
+    download?: Promise<{ default?: SetupFn }>,
+  ) {
     // A path that changes kind (script ⇄ module) gets only a `set`: drop
     // what it was first.
     if (kind === 'module') {
@@ -717,7 +726,7 @@ export function startUiLoader(
     if (kind === 'style') {
       applyStyle(path, hash)
     } else {
-      await applyScript(path, hash)
+      await applyScript(path, hash, download)
     }
   }
 
@@ -734,8 +743,23 @@ export function startUiLoader(
       script: 2,
     }
     const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
+    // Every script downloads at once and is set up in order: one after the
+    // other, each would wait for the round trips of all before it.
+    const downloads = new Map<string, Promise<{ default?: SetupFn }>>()
+    for (const { path, kind, hash } of ordered) {
+      if (kind !== 'script' || loaded.get(path)?.hash === hash) continue
+      const download = importModule(assetUrl(path, hash))
+      // Its own turn reports a failure; until then it is not unhandled.
+      download.catch(() => undefined)
+      downloads.set(path, download)
+    }
     for (const asset of ordered) {
-      await applySet(asset.path, asset.kind, asset.hash)
+      await applySet(
+        asset.path,
+        asset.kind,
+        asset.hash,
+        downloads.get(asset.path),
+      )
     }
   }
 
