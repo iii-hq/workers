@@ -42,9 +42,11 @@ The worker needs these on the machine:
 - Docker, only when your app has a database resource. The run here starts a
   local Postgres in it. Without a database resource, no Docker is needed.
 - The worker itself runs on engine 0.26 or newer (`iii.worker.yaml`). The run
-  here needs the iii version iii cloud's engine runs: the worker reads it from
-  iii cloud (`LOCAL_ENGINE_VERSION` says when yours differs), and 0.26 refuses
-  the `cloud:` block. `iii --version` shows yours.
+  here needs the iii version iii cloud's engine runs, or a newer one: the worker
+  reads it from iii cloud, and `LOCAL_ENGINE_VERSION` says when yours differs. A
+  newer one is only a warning, since iii cloud checks the project again with its
+  own. With an older one there is no run here: `iii update` brings the latest.
+  `iii --version` shows yours.
 
 ## Quickstart
 

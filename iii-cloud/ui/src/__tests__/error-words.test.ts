@@ -164,15 +164,13 @@ describe('the fix the person reads', () => {
     }
   }
 
-  it('says what to install for a different engine, once, in the settings words', () => {
-    expect(
-      fixWords(
-        'LOCAL_ENGINE_VERSION',
-        'Install the iii version ...',
-        'person',
-        'iii 0.26.0 here, the cloud runs 0.27.1',
-      ),
-    ).toBe("Install iii 0.27.1 beside yours and set it in this worker's settings (iii binary).")
+  it('says how to get an iii new enough, and nothing when the one here is newer than iii cloud', () => {
+    const words = (fix: string | null, title: string) => fixWords('LOCAL_ENGINE_VERSION', fix, 'person', title)
+    expect(words('Blocks only when ...', 'iii 0.26.0 here, the cloud runs 0.27.1')).toBe(
+      'Run `iii update` in a terminal, then check again.',
+    )
+    expect(words('Blocks only when ...', "iii can't be run here")).toContain('(iii binary)')
+    expect(words(null, 'iii 0.28.0 here, the cloud runs 0.27.1')).toBeNull()
   })
 
   it('shows an agent row as what the agent does, with "tell the person" gone', () => {

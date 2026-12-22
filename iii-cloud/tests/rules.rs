@@ -817,6 +817,14 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         "iii 0.26.0 here, the cloud runs 0.27.0"
     );
     assert_eq!(by("LOCAL_ENGINE_VERSION").owner, Owner::Person);
+    let against = |local| iii_cloud::local::engine_version(local, "0.27.1").map(|p| p.severity);
+    assert_eq!(against(Some("0.27.1")), None);
+    for newer in ["0.27.2", "0.28.0", "0.28.1-rc.1", "1.0.0"] {
+        assert_eq!(against(Some(newer)), Some(Severity::Warn), "{newer}");
+    }
+    for older in [None, Some("0.27.0"), Some("0.26.9")] {
+        assert_eq!(against(older), Some(Severity::Block), "{older:?}");
+    }
     assert_eq!(by("SDK_TOO_OLD").title, "iii-sdk 0.25.3 is older than 0.26");
     assert_eq!(by("SDK_TOO_OLD").owner, Owner::Agent);
     assert_eq!(

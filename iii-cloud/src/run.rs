@@ -517,7 +517,8 @@ struct Exec {
     settings: Value,
     /// The environment's console config (`ConfigView`), `Null` when iii cloud did not give it.
     console: Value,
-    problems: Vec<String>,
+    /// The `iii` of this machine cannot run the project.
+    refused: bool,
     /// Values the run must never show: `.env` values and bindings.
     secrets: Vec<String>,
     /// The run's own `.env` and folder values by name, for the kept copies.
@@ -979,7 +980,7 @@ async fn prepare(
         // A console value under a secret-shaped key (`api_key`) is never shown.
         secrets: crate::console::secret_values(&console),
         console,
-        problems: check.problems.iter().map(|p| p.code.clone()).collect(),
+        refused: crate::check::no_run_here(&check.problems),
         named: vec![],
         prep: None,
         installed: vec![],
@@ -1504,7 +1505,7 @@ impl Exec {
     }
 
     async fn install(&mut self) -> Result<Done, Fail> {
-        if self.problems.iter().any(|c| c == "LOCAL_ENGINE_VERSION") {
+        if self.refused {
             return Err(fail(
                 "LOCAL_ENGINE_VERSION",
                 "The run here needs the cloud's engine version; see the check's problem.",

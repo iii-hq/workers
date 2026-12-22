@@ -469,10 +469,10 @@ const PERSON_FIX: Record<string, string> = {
 }
 
 /** The faint "iii <cloud version>" the engine-mismatch row names, for the sentence that tells what to install. */
-const localEngineFix = (title: string) => {
-  const cloud = title.match(/cloud runs ([\w.\-+]+)/)?.[1]
-  return `Install iii ${cloud ?? 'the version iii cloud runs'} beside yours and set it in this worker's settings (iii binary).`
-}
+const localEngineFix = (title: string) =>
+  title.includes(' here, the cloud runs ')
+    ? 'Run `iii update` in a terminal, then check again.'
+    : "Install iii, or set where it is in this worker's settings (iii binary), then check again."
 
 const AGENT_SENTENCE =
   /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|\bcall's input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
@@ -501,7 +501,8 @@ export function fixWords(
   owner: 'agent' | 'person' | 'none',
   title = '',
 ): string | null {
-  if (code === 'LOCAL_ENGINE_VERSION') return localEngineFix(title)
+  // With an iii newer than iii cloud's the worker sends no fix: nothing to do.
+  if (code === 'LOCAL_ENGINE_VERSION') return fix ? localEngineFix(title) : null
   if (owner !== 'agent' && code && PERSON_FIX[code]) return PERSON_FIX[code]
   if (!fix) return null
   const own = fix.trim().replace(/^in the worktree,\s*(\S)/i, (_, ch: string) => ch.toUpperCase())

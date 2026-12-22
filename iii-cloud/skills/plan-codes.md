@@ -105,7 +105,7 @@ These come from the checks on this machine. All block, except where noted. Ready
 
 | Code | Owner | Fix |
 |---|---|---|
-| `LOCAL_ENGINE_VERSION` | person | Install the iii version the cloud runs (`GET /support-matrix`, field `engine`) and set `iii_bin` to it. Verify: `<iii_bin> --version` prints it. iii 0.26 also refuses the `cloud:` block. |
+| `LOCAL_ENGINE_VERSION` | person | Blocks only when the iii here is older than the one the cloud runs (`GET /support-matrix`, field `engine`): tell the person to run `iii update` in a terminal, or to set `iii_bin` to a newer one. Verify: `<iii_bin> --version` prints that version or a newer one. A newer iii here is a warning with nothing to do: the run here goes on with it. |
 | `ENGINE_VERSION_NOT_COMPARED` | none | Info only. iii cloud's engine version could not be read, so it was not compared with the iii here. Nothing to do. |
 | `GH_NOT_LOGGED_IN` | person | `gh` is not logged in, and the pull request needs it. Tell the person to run `gh auth login` in a terminal. Verify: check again. |
 | `SDK_TOO_OLD` | agent | Raise `iii-sdk` to the cloud's `minimum_sdk` or newer in the worker's manifest, refresh its lockfile, and commit both. The raise can remove APIs the app uses (in 0.26, `registerTrigger` is gone and the app crashes on its first route): after it, type-check the worker, then start its entry point once and read the first error in its output; fix each until it starts. Verify: `check` again, then `check {run: true}`. |

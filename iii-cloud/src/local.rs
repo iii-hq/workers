@@ -1356,26 +1356,43 @@ pub fn migration_in_ci(workspace: &Path) -> Option<(String, String)> {
     None
 }
 
+/// The `iii` here is not the one iii cloud runs. A newer one runs the project as well, and iii cloud
+/// checks it again with its own before it goes live: a warning. An older one may not know the
+/// compose file, and there is no run here with it.
+pub fn engine_version(local: Option<&str>, cloud: &str) -> Option<Problem> {
+    if local == Some(cloud) {
+        return None;
+    }
+    let newer = local.is_some_and(|local| version_tuple(local) >= version_tuple(cloud));
+    let local = local.unwrap_or("none");
+    let detail = match newer {
+        true => format!(
+            "The run here uses iii {local}. iii cloud checks the project again with {cloud} before it goes live."
+        ),
+        false => format!("The run here needs iii {cloud} or newer."),
+    };
+    let mut problem = here(
+        "LOCAL_ENGINE_VERSION",
+        format!("iii {local} here, the cloud runs {cloud}"),
+        Some(detail),
+        Owner::Person,
+        None,
+    );
+    if newer {
+        problem.severity = Severity::Warn;
+        problem.owner = Owner::None;
+        problem.fix = None;
+    }
+    Some(problem)
+}
+
 pub fn local_checks(i: &LocalInput) -> Vec<Problem> {
     let mut out = vec![];
     let engine = i
         .matrix
         .and_then(|m| m.get("engine"))
         .and_then(Value::as_str);
-    if let Some(engine) = engine
-        && i.local_iii != Some(engine)
-    {
-        let local = i.local_iii.unwrap_or("none");
-        out.push(here(
-            "LOCAL_ENGINE_VERSION",
-            format!("iii {local} here, the cloud runs {engine}"),
-            Some(
-                "The run here uses the cloud's engine. 0.26 also refuses the cloud: block.".into(),
-            ),
-            Owner::Person,
-            None,
-        ));
-    }
+    out.extend(engine.and_then(|cloud| engine_version(i.local_iii, cloud)));
     let root_dir = i
         .settings
         .get("root_directory")

@@ -173,8 +173,8 @@ Call `iii-cloud::check`. Read `plan`, `here` and every problem.
 ## 5. Write the `cloud:` block
 
 Put `web`, `build`, `release` and `healthcheck` in the production compose
-file, so they are versioned with the code. The block needs the iii version iii cloud's engine runs on this machine:
-iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` says when it is the wrong one.
+file, so they are versioned with the code. The block needs, on this machine, the iii version iii cloud's engine runs or a newer one:
+iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` blocks when yours is too old.
 Only iii cloud's plan checks the block's content.
 
 ## 6. The web part

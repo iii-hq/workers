@@ -1155,8 +1155,13 @@ async fn the_answers_after_the_one_fetch_follow_the_remote() {
 /// A key-connected context whose `iii` reports the cloud's engine and whose
 /// run ends quickly; returns the commit's workspace.
 async fn with_fast_runs(h: &Harness) {
+    with_fast_runs_of(h, "0.27.0").await
+}
+
+async fn with_fast_runs_of(h: &Harness, version: &str) {
     let script = h.dir.path().join("iii");
-    std::fs::write(&script, "#!/bin/sh\necho 'iii 0.27.0'\nexit 1\n").unwrap();
+    let says = format!("#!/bin/sh\necho 'iii {version}'\nexit 1\n");
+    std::fs::write(&script, says).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cfg = h.ctx.config().await;
@@ -1281,6 +1286,44 @@ async fn a_passed_run_is_reused_until_something_it_was_made_from_changes() {
     git(&ws, &["commit", "-qm", "other"]);
     let other = ran(&h, run_req()).await;
     assert!(!running(other.run.as_ref()).reused);
+}
+
+/// The cloud runs 0.27.0. A newer iii here runs the project, and the check can be ready; an older one does not.
+#[tokio::test]
+async fn a_newer_iii_here_is_a_warning_and_an_older_one_has_no_run() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    let noted = |c: &Check| {
+        c.problems
+            .iter()
+            .find(|p| p.code == "LOCAL_ENGINE_VERSION")
+            .cloned()
+            .expect("the version is said")
+    };
+    let failed_at = |c: &Check| running(c.run.as_ref()).error.unwrap();
+
+    with_fast_runs_of(&h, "0.26.0").await;
+    let old = ran(&h, run_req()).await;
+    assert_eq!(noted(&old).severity, Severity::Block);
+    assert_eq!(failed_at(&old).code, "LOCAL_ENGINE_VERSION");
+
+    with_fast_runs_of(&h, "0.28.0").await;
+    let new = ran(&h, run_req()).await;
+    let note = noted(&new);
+    assert_eq!((note.severity, note.owner), (Severity::Warn, Owner::None));
+    assert_eq!(note.title, "iii 0.28.0 here, the cloud runs 0.27.0");
+    assert_eq!(note.fix, None);
+    assert_ne!(failed_at(&new).code, "LOCAL_ENGINE_VERSION", "it runs");
+    pass_stored_runs(&h);
+    let again = ran(&h, run_req()).await;
+    assert!(running(again.run.as_ref()).reused);
+    let only_that = [noted(&again)];
+    assert!(iii_cloud::check::is_ready(
+        &again.plan,
+        &only_that,
+        again.run.as_ref(),
+        &again.commit
+    ));
 }
 
 /// Success, then a forced run of the same inputs that fails: the failure is the answer from then

@@ -457,6 +457,13 @@ pub const RUN_ONLY: [&str; 3] = [
     "UNCOMMITTED_CHANGES",
 ];
 
+/// The `iii` of this machine cannot run the project (`local::engine_version`).
+pub fn no_run_here(problems: &[Problem]) -> bool {
+    problems
+        .iter()
+        .any(|p| p.code == "LOCAL_ENGINE_VERSION" && p.severity == Severity::Block)
+}
+
 /// What Deploy needs: iii cloud's plan accepts the commit and no check here blocks it, the
 /// run-only ones aside. The local run informs: iii cloud runs its own stages and keeps what is
 /// live when a deployment fails them. A ready check is always deployable.
@@ -1900,10 +1907,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             &skipped,
         )
         .await;
-        let blocked = check
-            .problems
-            .iter()
-            .any(|p| p.code == "LOCAL_ENGINE_VERSION");
+        let blocked = no_run_here(&check.problems);
         let reusable = match &key {
             Some(key) if !request.force.unwrap_or(false) && !dirty && !blocked => {
                 passed_run(ctx, key, &check.commit)
@@ -2040,12 +2044,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 reused: true,
                 ..r
             }),
-            _ if !dirty
-                && !check
-                    .problems
-                    .iter()
-                    .any(|p| p.code == "LOCAL_ENGINE_VERSION") =>
-            {
+            _ if !dirty && !no_run_here(&check.problems) => {
                 let key = run_key(
                     &sel.workspace,
                     manifest.as_ref(),
