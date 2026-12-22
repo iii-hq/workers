@@ -130,6 +130,91 @@ describe('a picture', () => {
   })
 })
 
+describe('a place asked for again', () => {
+  /** The values of `region` (or `at`) sent for `tag` since message `from`. */
+  const asked = (h: TestHost, from: number, tag: string) => {
+    const { id, type } = h.find(tag)
+    const prop = { Image: 21, RemoteScreen: 25, Video: 22 }[type]
+    return opsSince(h, from)
+      .filter((op) => op[0] === 2 && op[1] === id && op[2] === prop)
+      .map((op) => op[3])
+  }
+  const NEAR = [0.25, 0.25, 0.25, 0.25]
+  const places = async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mount('places')
+    const ask = async (step: string | number, tag: string) => {
+      const from = h.messages.length
+      await h.emitObserved('demo::on-place', step)
+      return asked(h, from, tag)
+    }
+    return { h, ask }
+  }
+
+  it.each(['held', 'screen'])('goes back to the same region once the person left it (%s)', async (tag) => {
+    const { h, ask } = await places()
+    expect(await ask('near', tag)).toEqual([NEAR])
+    expect(await ask('near', tag)).toEqual([])
+    await h.region(tag, [0.5, 0.5, 0.25, 0.25])
+    expect(await ask('near', tag)).toEqual([NEAR])
+    // The picture is there again: once is enough.
+    expect(await ask('near', tag)).toEqual([])
+    expect(await ask('whole', tag)).toEqual([null])
+    await h.region(tag, [0.5, 0.5, 0.25, 0.25])
+    expect(await ask('whole', tag)).toEqual([null])
+  })
+
+  it('goes back to the same moment', async () => {
+    const { h, ask } = await places()
+    expect(await ask(3, 'clip')).toEqual([3])
+    expect(await ask(3, 'clip')).toEqual([])
+    await h.time('clip', 5)
+    expect(await ask(3, 'clip')).toEqual([3])
+  })
+
+  it('needs the event: nothing else says that the person left', async () => {
+    const { ask } = await places()
+    expect(await ask('near', 'unheard')).toEqual([NEAR])
+    expect(await ask('near', 'unheard')).toEqual([])
+  })
+
+  it('can answer the event itself', async () => {
+    const { h } = await places()
+    for (let i = 0; i < 2; i++) {
+      const from = h.messages.length
+      await h.region('back', [0.5, 0.5, 0.25, 0.25])
+      expect(asked(h, from, 'back')).toEqual([NEAR])
+    }
+  })
+
+  it.each([
+    ['made in the JSX', 'literal'],
+    ['read out of data that a poll replaces', 'picked'],
+    ['made in a memo', 'made'],
+  ])('is not a region %s: it does not pull the picture back while the person moves it', async (_, tag) => {
+    const { h, ask } = await places()
+    const from = h.messages.length
+    // Each event replaces the data the region comes from, and so does the poll between two of them.
+    for (const x of [0.1, 0.2, 0.3]) {
+      await h.region(tag, [x, 0.5, 0.25, 0.25])
+      await h.emitObserved('demo::on-place', 'poll')
+    }
+    expect(asked(h, from, tag)).toEqual([])
+    // Another place is one to go to.
+    if (tag !== 'picked') expect(await ask('move', tag)).toEqual([[0.125, 0.375, 0.25, 0.25]])
+  })
+
+  it('is not a moment of data that a poll replaces: the recording plays on', async () => {
+    const { h } = await places()
+    const from = h.messages.length
+    for (const seconds of [3.25, 3.5, 3.75]) {
+      await h.time('polled', seconds)
+      await h.emitObserved('demo::on-place', 'poll')
+    }
+    expect(asked(h, from, 'polled')).toEqual([])
+  })
+})
+
 describe('pictures side by side, in a text, and a page', () => {
   it('stop at a child, only with snap', async () => {
     const h = await media()
@@ -228,6 +313,56 @@ describe('a button held', () => {
     await h.env({ visible: false })
     expect(log(h)).toBe('start, cancel')
     await expect(h.hold('hold', 'release')).rejects.toThrow(/can't come before start/)
+  })
+
+  const holds = async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mount('holds')
+    return { h, step: (name: string) => h.emitObserved('demo::on-hold', name), said: () => h.prop('holds', 'text') }
+  }
+
+  it('has an end when the button goes, once', async () => {
+    const { h, step, said } = await holds()
+    await h.hold('goes', ['start', 'out'])
+    await step('go')
+    expect(said()).toBe('goes start, goes out, goes cancel')
+    await step('go')
+    expect(said()).toBe('goes start, goes out, goes cancel')
+    // No button is held any more.
+    await h.hold('stops', ['start', 'release'])
+  })
+
+  it('has an end when nobody listens any more, and what the touch does then is nothing', async () => {
+    const { h, step, said } = await holds()
+    await h.hold('stops', 'start')
+    await step('deaf')
+    expect(said()).toBe('stops start, stops cancel')
+    await step('listen')
+    await h.emit('stops', 'hold', ['release'])
+    expect(said()).toBe('stops start, stops cancel')
+    await h.hold('stops', ['start', 'release'])
+    expect(said()).toBe('stops start, stops cancel, stops start, stops release')
+  })
+
+  it('has an end when its row leaves the List, and only then', async () => {
+    const { h, step, said } = await holds()
+    await h.itemEmit('rows', 'b', undefined, 'hold', ['start'])
+    await step('only-b')
+    expect(said()).toBe('b start')
+    await h.itemEmit('rows', 'b', undefined, 'hold', ['release'])
+    const again = await holds()
+    await again.h.itemEmit('rows', 'a', undefined, 'hold', ['start'])
+    await again.step('only-b')
+    expect(again.said()).toBe('a start, a cancel')
+  })
+
+  it('has an end when its page leaves', async () => {
+    const h = await createTestHost({ bundle: await fixture('media') })
+    await h.mount('holds')
+    const top = await h.mount('root')
+    await h.hold('hold', 'start')
+    await h.unmount(top)
+    expect(h.prop('holds', 'text')).toBe('start, cancel')
   })
 })
 

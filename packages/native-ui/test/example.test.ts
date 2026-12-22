@@ -582,6 +582,34 @@ describe('examples/catalog6', () => {
     expect(last(h, 'zm')).toBe('0.25, 0.25, 0.50, 0.50')
   })
 
+  it.each([
+    ['zoom', 'zm-picture', 21, 'zm-near', 'zm-whole'],
+    ['screen', 'rs-screen', 25, 'rs-near', 'rs-whole'],
+  ] as const)('goes back to the same place at each press of its button (%s)', async (page, picture, prop, near, whole) => {
+    const h = await open(page)
+    const { id } = h.find(picture)
+    const from = h.ops.length
+    for (const button of [near, near, whole, whole]) {
+      await h.press(button)
+      await h.region(picture, [0.5, 0.5, 0.25, 0.25])
+    }
+    const asked = h.ops.slice(from).flatMap((op) => (op[0] === 2 && op[1] === id && op[2] === prop ? [op[3]] : []))
+    expect(asked).toHaveLength(4)
+    expect(asked[1]).toEqual(asked[0])
+    expect(asked.slice(2)).toEqual([null, null])
+  })
+
+  it('goes back to the same mark of a recording', async () => {
+    const h = await open('video')
+    const { id } = h.find('vd-checkout')
+    const from = h.ops.length
+    for (let i = 0; i < 2; i++) {
+      await h.press('vd-at-10')
+      await h.time('vd-checkout', 12)
+    }
+    expect(h.ops.slice(from).filter((op) => op[0] === 2 && op[1] === id && op[2] === 22)).toHaveLength(2)
+  })
+
   it('follows a drag of the pictures', async () => {
     const h = await open('snap')
     await h.select('sp-center', 3)
