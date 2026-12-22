@@ -43,7 +43,6 @@ import {
   type MessageGroup,
   type MessageRowModel,
   messageRow,
-  moreMessagesLine,
   type PersonRow,
   UNLINKED_NEEDS_YOU,
   refusalCode,
@@ -61,7 +60,7 @@ export function ChannelGlyph({ channel }: { channel: string | null }) {
 }
 
 /** A person: a round initial, the channel's badge at the bottom right, and an amber dot while they wait. */
-export function PersonAvatar({ name, channel, waiting = false, pulse = false, size = 28 }: { name: string; channel: string | null; waiting?: boolean; pulse?: boolean; size?: 22 | 28 | 36 }) {
+export function PersonAvatar({ name, channel, waiting = false, pulse = false, size = 28 }: { name: string; channel: string | null; waiting?: boolean; pulse?: boolean; size?: 22 | 28 | 32 | 36 }) {
   const Icon = isMessageChannel(channel) ? CHANNEL_ICON[channel] : null
   return (
     <span className={`cp-ms-av is-${size}`} role="img" aria-label={`${name}${channel ? ` on ${channelWord(channel)}` : ''}${waiting ? ', waits for you' : ''}`}>
@@ -265,7 +264,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
       trigger={
         <>
           <Folder size={16} aria-hidden="true" />
-          {row.project ? row.project.name : 'Which project?'}
+          <span className="cp-ui-trunc">{row.project ? row.project.name : 'Which project?'}</span>
         </>
       }
     />
@@ -273,7 +272,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
   const menu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton label={`More actions for ${row.who}`} size={narrow ? 'lg' : 'sm'} variant="ghost" disabled={phase !== 'rest'}>
+        <IconButton label={`More actions for ${row.who}`} size="sm" variant="ghost" disabled={phase !== 'rest'}>
           <Ellipsis size={16} />
         </IconButton>
       </DropdownMenuTrigger>
@@ -310,60 +309,30 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
       </DropdownMenuContent>
     </DropdownMenu>
   )
-  const buttons =
-    phase === 'done' || phase === 'leaving' ? (
-      <Badge variant="ok">Done</Badge>
-    ) : (
-      <>
-        <Button size={narrow ? 'md' : 'sm'} variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
-          {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Reply size={16} />}
-          Reply
-        </Button>
-        <Button size={narrow ? 'md' : 'sm'} variant="ghost" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'draft')}>
-          <Sparkles size={16} />
-          Draft
-        </Button>
-        {menu}
-      </>
-    )
-  const lead$ = lead === 'channel' ? <PersonAvatar name={row.who} channel={null} size={22} /> : <PersonAvatar name={row.who} channel={row.channel} waiting={waitingNow} pulse={waitingNow} size={indent ? 22 : 28} />
-  const who = (
-    <span className="cp-ms-who">
-      <span className="cp-ui-weight">{row.who}</span>
-      {nameCount && row.count > 1 && <span className="cp-ui-faint"> · {row.count}</span>}
-      <span className="cp-ui-faint cp-ms-where">{row.where}</span>
-    </span>
+  const answered = phase === 'done' || phase === 'leaving'
+  const buttons = answered ? (
+    <Badge variant="ok">Done</Badge>
+  ) : (
+    <>
+      <Button size="sm" variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
+        {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : <Reply size={16} />}
+        Reply
+      </Button>
+      <Button size="sm" variant="ghost" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'draft')}>
+        <Sparkles size={16} />
+        Draft
+      </Button>
+      {menu}
+    </>
   )
-  return (
-    <div
-      role="listitem"
-      data-row=""
-      data-key={`msg:${row.itemId}`}
-      tabIndex={-1}
-      className={`cp-ms-row ${narrow ? 'is-narrow' : ''} ${indent ? 'is-indent' : ''} ${phase === 'leaving' ? 'is-leaving' : ''}`}
-    >
-      <div className="cp-ms-l1">
-        {lead$}
-        {who}
-        {!narrow && (
-          <button type="button" className="cp-ms-quote" onClick={() => handlers.onOpenMessage(row, 'reply')} title={row.firstLine}>
-            <span className="cp-ui-trunc">“{row.firstLine}”</span>
-          </button>
-        )}
-        <span className="cp-ms-r">
-          {projectChip}
-          {age && <span className="cp-wk-age">{age}</span>}
-        </span>
-        {!narrow && <span className="cp-ms-a">{buttons}</span>}
-      </div>
-      {narrow && (
-        <>
-          <button type="button" className="cp-ms-quote is-wrap" onClick={() => handlers.onOpenMessage(row, 'reply')}>
-            “{row.firstLine}”
-          </button>
-          <div className="cp-ms-l3">{buttons}</div>
-        </>
-      )}
+  const names = (
+    <>
+      {row.who}
+      {nameCount && row.count > 1 && <span className="cp-ui-faint"> · {row.count}</span>}
+    </>
+  )
+  const notes = (
+    <>
       {down && (
         <p className="cp-ms-note is-warn">
           {channelWord(row.channel ?? '')} is disconnected, so this can't be answered from here. <button type="button" className="cp-wk-link" onClick={() => handlers.onOpenChannel(row)}>Open in {channelName}</button>
@@ -371,37 +340,55 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
       )}
       {problem && <p className="cp-ms-note is-alert">{problem}</p>}
       {note && <p className="cp-ms-note is-warn">{note}</p>}
-    </div>
+    </>
   )
-}
-
-// --- the part of Needs you (1.1) ---------------------------------------------------------------------------------------
-
-export function MoreMessages({ more, onShowAll }: { more: { messages: number; people: number; avatars: PersonRow[] }; onShowAll: () => void }) {
-  const line = moreMessagesLine(more)
+  const props = { role: 'listitem', 'data-row': '', 'data-key': `msg:${row.itemId}`, tabIndex: -1 } as const
+  if (narrow) {
+    // One line of each, and one button: the message's own screen has the rest.
+    return (
+      <div {...props} className={`cp-ms-row is-narrow ${phase === 'leaving' ? 'is-leaving' : ''}`}>
+        <div className="cp-wk-need-ph">
+          <PersonAvatar name={row.who} channel={row.channel} waiting={waitingNow} size={36} />
+          <button type="button" className="cp-wk-need-x" onClick={() => handlers.onOpenMessage(row, 'reply')}>
+            <span className="cp-wk-need-x1">
+              <b>{names}</b> <span>{[row.project?.name ?? row.where, age].filter(Boolean).join(' · ')}</span>
+            </span>
+            <span className="cp-wk-need-x2">“{row.firstLine}”</span>
+          </button>
+          <span className="cp-wk-need-a">
+            {answered ? (
+              <Badge variant="ok">Done</Badge>
+            ) : row.project ? (
+              <Button size="lg" className="cp-wk-t44" variant="secondary" disabled={phase === 'busy' || down} onClick={() => handlers.onOpenMessage(row, 'reply')}>
+                Reply
+              </Button>
+            ) : (
+              projectChip
+            )}
+          </span>
+        </div>
+        {notes}
+      </div>
+    )
+  }
   return (
-    <div className="cp-ms-more" data-row="" data-key="msg:more" tabIndex={-1}>
-      <span className="cp-ms-stack" aria-hidden="true">
-        {more.avatars.map((p) => (
-          <PersonAvatar key={p.itemId} name={p.who} channel={p.channel} size={22} />
-        ))}
-      </span>
-      <span className="cp-ui-meta">
-        <b className="cp-ui-weight">{line.strong}</b> {line.rest}
-      </span>
-      <Button className="cp-ui-sp" size="sm" variant="ghost" onClick={onShowAll}>
-        Show all
-      </Button>
-    </div>
-  )
-}
-
-/** A label of the Needs you panel: mono caps and a count. */
-export function PartLabel({ children, count }: { children: ReactNode; count: number }) {
-  return (
-    <div className="cp-ms-label">
-      <Eyebrow>{children}</Eyebrow>
-      <Badge variant="default">{count}</Badge>
+    <div {...props} className={`cp-ms-row ${indent ? 'is-indent' : ''} ${phase === 'leaving' ? 'is-leaving' : ''}`}>
+      <div className="cp-ms-l1">
+        {lead === 'channel' ? <PersonAvatar name={row.who} channel={null} size={22} /> : <PersonAvatar name={row.who} channel={row.channel} waiting={waitingNow} pulse={waitingNow} size={indent ? 22 : 32} />}
+        <span className="cp-ms-who">
+          <b>{names}</b>
+          <span className="cp-ui-faint cp-ms-where">{row.where}</span>
+        </span>
+        <button type="button" className="cp-ms-quote" onClick={() => handlers.onOpenMessage(row, 'reply')} title={row.firstLine}>
+          <span className="cp-ui-trunc">“{row.firstLine}”</span>
+        </button>
+        <span className="cp-ms-r">
+          {projectChip}
+          <span className="cp-wk-age">{age}</span>
+        </span>
+        <span className="cp-wk-need-a">{buttons}</span>
+      </div>
+      {notes}
     </div>
   )
 }
@@ -434,11 +421,10 @@ export function MessagesView({ rows, by, onBy, handlers, narrow, now, other }: {
   const groups = useMemo(() => groupMessages(rows, by), [rows, by])
   return (
     <>
-      <section className="cp-wk-needs" aria-label="Messages">
+      <section className="cp-wk-needs is-waiting" aria-label="Messages">
         <div className="cp-wk-needs-h">
-          <StatusDot tone="warn" pulse />
-          <Eyebrow>Messages</Eyebrow>
-          <Badge variant="warn">{rows.length}</Badge>
+          <span>Messages</span>
+          <span className="cp-wk-needs-n">{rows.length}</span>
           {!narrow && (
             <span className="cp-ui-sp cp-ms-by">
               <span className="cp-ui-meta">Group by</span>

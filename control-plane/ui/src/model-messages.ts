@@ -22,8 +22,6 @@ export const UNLINKED_NEEDS_YOU = false
  */
 export const SIGN_AGENT_REPLIES = true
 
-/** Message rows Needs you shows before "n more messages from n people". */
-export const MESSAGE_ROWS = 3
 
 export const CHANNELS_WITH_MESSAGES = ['slack', 'email', 'whatsapp', 'telegram'] as const
 export type MessageChannelId = (typeof CHANNELS_WITH_MESSAGES)[number]
@@ -162,29 +160,6 @@ export function perPerson(rows: readonly MessageRowModel[]): PersonRow[] {
   for (const r of [...rows].sort(newestFirst)) by.set(personKey(r), [...(by.get(personKey(r)) ?? []), r])
   return [...by.values()].map((all) => ({ ...(all[0] as MessageRowModel), count: all.reduce((n, r) => n + r.count, 0), all })).sort(newestFirst)
 }
-
-export interface MessagePart {
-  shown: PersonRow[]
-  more: { messages: number; people: number; avatars: PersonRow[] } | null
-}
-
-/** At most `cap` rows, then "n more messages from n people". */
-export function messagePart(rows: readonly MessageRowModel[], cap = MESSAGE_ROWS): MessagePart {
-  const people = perPerson(rows)
-  const rest = people.slice(cap)
-  return {
-    shown: people.slice(0, cap),
-    more: rest.length === 0 ? null : { messages: rest.reduce((n, p) => n + p.count, 0), people: rest.length, avatars: rest.slice(0, 3) },
-  }
-}
-
-export function moreMessagesLine(more: { messages: number; people: number }): { strong: string; rest: string } {
-  return { strong: `${more.messages} more ${more.messages === 1 ? 'message' : 'messages'}`, rest: `from ${more.people} ${more.people === 1 ? 'person' : 'people'}` }
-}
-
-// --- the count sentence -------------------------------------------------------------------------
-
-export { needSentence } from './company'
 
 // --- the Messages view ----------------------------------------------------------------------------
 

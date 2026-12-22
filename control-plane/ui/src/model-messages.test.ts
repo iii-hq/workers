@@ -14,10 +14,7 @@ import {
   initialOf,
   lineText,
   type MessageRowModel,
-  messagePart,
   messageRow,
-  moreMessagesLine,
-  needSentence,
   perPerson,
   refusalCode,
   refusalWords,
@@ -78,7 +75,7 @@ describe('the row', () => {
   })
 })
 
-describe('Q13 and the fold after three', () => {
+describe('Q13 and one row per person', () => {
   it('keeps the unlinked ones out of Needs you with option (a)', () => {
     expect(UNLINKED_NEEDS_YOU).toBe(false)
     const { needs, other } = splitMessages([row(), row({ itemId: 'b', project: null })])
@@ -88,23 +85,6 @@ describe('Q13 and the fold after three', () => {
   it('shows one row per person with their count, newest first', () => {
     const people = perPerson([row({ itemId: 'a', at: 1 }), row({ itemId: 'b', at: 5, count: 2 }), row({ itemId: 'c', who: 'Kim', at: 3 })])
     expect(people.map((p) => [p.who, p.count, p.itemId])).toEqual([['Alex', 3, 'b'], ['Kim', 1, 'c']])
-  })
-  it('folds after three people into "n more messages from n people"', () => {
-    const rows = ['A', 'B', 'C', 'D', 'E'].map((who, i) => row({ itemId: who, who, at: 10 - i, count: who === 'D' ? 2 : 1 }))
-    const part = messagePart(rows)
-    expect(part.shown.map((p) => p.who)).toEqual(['A', 'B', 'C'])
-    expect(part.more).toMatchObject({ messages: 3, people: 2 })
-    expect(moreMessagesLine({ messages: 3, people: 2 })).toEqual({ strong: '3 more messages', rest: 'from 2 people' })
-    expect(moreMessagesLine({ messages: 1, people: 1 })).toEqual({ strong: '1 more message', rest: 'from 1 person' })
-    expect(messagePart(rows.slice(0, 3)).more).toBeNull()
-  })
-})
-
-describe('the count sentence', () => {
-  it('says how many of them are a person', () => {
-    expect(needSentence(3, 2)).toBe('3 need you, 2 of them people')
-    expect(needSentence(1, 1)).toBe('1 needs you, 1 of them a person')
-    expect(needSentence(2, 0)).toBe('2 need you')
   })
 })
 

@@ -1,14 +1,9 @@
 /**
- * The briefing: "Since you last looked", one card per project (empresa §1.4, boards C2, C4, C8a).
+ * The briefing: one line under Needs you, "Since you last looked · n done · n failed · n new browser", that
+ * opens the cards of each project in place (design/revisao.md §2.1, empresa §1.4).
  *
- * `<Briefing host projects selectedProjectId onSelectProject onOpenProjectSelect? offline? cloud? />`
- * - `projects`: the page's project rows (names for a project the summary names by id only).
- * - `selectedProjectId` / `onSelectProject(id|null)`: the Project filter. A card sets it; the same
- *   card again, or Esc inside the briefing, clears it.
- * - `onOpenProjectSelect`: "n more projects" opens the page's Project Select.
- * - `offline`: the page says iii cannot be reached; cards dim and say how old the numbers are.
- * - `cloud`: `{url, signedOut, onSignIn}` for "Your other machines" (counts come from `other_machines`).
- * The shared pieces are exported: `BriefingCard`, `MarkStrip`, `SpendBar`, `BriefingBody` (the chat card draws the same).
+ * `<Briefing summary scope onScope … />`: the page reads the summary once, for the strip, the counts and this.
+ * `BriefingCard` is also what the chat's briefing card draws.
  */
 
 import {
@@ -16,25 +11,17 @@ import {
   Button,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
-  type Host,
-  Panel,
-  PanelBody,
-  PanelHeader,
   Skeleton,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { formatRelative } from '@iii-dev/console-ui/format'
-import { ArrowUpRight, ChevronDown, ChevronRight, Folder, Laptop, RefreshCw, Ticket } from '@iii-workers/icons'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { markSeen } from './api-company'
+import { usePaneState } from '@iii-dev/console-ui/hooks'
+import { Check, ChevronDown, ChevronRight, Folder, History, KeyRound, RefreshCw, Ticket, X } from '@iii-workers/icons'
+import { useMemo } from 'react'
 import {
   BRIEFING_SCOPES,
   type BriefingProject,
@@ -45,7 +32,6 @@ import {
   type MarkKind,
   money,
   moreLine,
-  otherMachinesLine,
   projectBadge,
   quietLine,
   spendFill,
@@ -53,15 +39,15 @@ import {
   stripFits,
   ticketsLine,
 } from './company'
-import { useBriefingSettings, useMarkSeen, useSummary } from './live-company'
+import { briefingLine } from './first'
+import type { Live } from './live'
 import { useWidth } from './media'
 import type { ProjectRow, SummaryResponse } from './types'
 
 const MARK_CLASS: Record<MarkKind, string> = { wait: 'is-wait', stuck: 'is-stuck', run: 'is-run', done: 'is-done', sched: 'is-sched' }
-const MARK_WORD: Record<MarkKind, string> = { wait: 'waits for you', stuck: 'stuck', run: 'running', done: 'done', sched: 'scheduled' }
 
 /** One mark per piece of work (8 × 16); the bar of the same colours when they no longer fit one line. */
-export function MarkStrip({ marks }: { marks: readonly MarkKind[] }) {
+function MarkStrip({ marks }: { marks: readonly MarkKind[] }) {
   const { ref, width } = useWidth()
   const fits = width === 0 || stripFits(marks.length, width)
   return (
@@ -80,7 +66,7 @@ export function MarkStrip({ marks }: { marks: readonly MarkKind[] }) {
 }
 
 /** "Spent" · a 4 px bar against the budget that applies · "$x.xx"; no budget hides the bar, nothing counted is "—". */
-export function SpendBar({ spend }: { spend: BriefingProject['spend'] }) {
+function SpendBar({ spend }: { spend: BriefingProject['spend'] }) {
   const fill = spendFill(spend)
   return (
     <span className="cp-co-spend">
@@ -159,21 +145,7 @@ export function BriefingCard({
   )
 }
 
-function Skeletons({ n }: { n: number }) {
-  return (
-    <div className="cp-co-grid" aria-busy="true" aria-label="Loading the briefing">
-      {Array.from({ length: n }, (_, i) => (
-        <div key={`sk-${i}`} className="cp-co-card is-skeleton">
-          <Skeleton className="cp-co-sk" />
-          <Skeleton className="cp-co-sk is-bar" />
-          <Skeleton className="cp-co-sk is-short" />
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function ScopeMenu({ scope, onScope, onCollapse }: { scope: BriefingScope; onScope: (s: BriefingScope) => void; onCollapse: () => void }) {
+function ScopeMenu({ scope, onScope }: { scope: BriefingScope; onScope: (s: BriefingScope) => void }) {
   const current = BRIEFING_SCOPES.find((s) => s.value === scope)?.label ?? 'Since you last looked'
   return (
     <DropdownMenu>
@@ -192,22 +164,19 @@ function ScopeMenu({ scope, onScope, onCollapse }: { scope: BriefingScope; onSco
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onCollapse}>Collapse briefing</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
-/** The cards under the header: shared by the Work tab and the chat's Briefing card. */
-export function BriefingBody({
+/** The cards under the line. */
+function BriefingBody({
   projects,
   columns,
   selectedId,
   onSelect,
   onOpenProjectSelect,
   dim,
-  limit,
 }: {
   projects: BriefingProject[]
   columns: number
@@ -215,10 +184,8 @@ export function BriefingBody({
   onSelect: (id: string | null) => void
   onOpenProjectSelect?: () => void
   dim: boolean
-  /** A chat card shows the first few only. */
-  limit?: number
 }) {
-  const { shown, more } = limit ? { shown: projects.slice(0, limit), more: null } : splitBriefing(projects, columns)
+  const { shown, more } = splitBriefing(projects, columns)
   return (
     <>
       <div className="cp-co-grid" style={{ ['--cp-co-cols' as string]: String(columns) }} role="group" aria-label="Projects">
@@ -242,89 +209,39 @@ export function BriefingBody({
   )
 }
 
-function OtherMachines({ summary, cloud }: { summary: SummaryResponse | null; cloud: BriefingProps['cloud'] }) {
-  const other = summary?.other_machines
-  if (cloud?.signedOut) {
-    return (
-      <div className="cp-co-other">
-        <Laptop size={16} aria-hidden="true" />
-        <span className="cp-ui-faint">Your other machines: sign in to iii cloud to see them here.</span>
-        {cloud.onSignIn && (
-          <Button variant="ghost" size="sm" className="cp-ui-sp" onClick={cloud.onSignIn}>
-            Sign in
-          </Button>
-        )}
-      </div>
-    )
-  }
-  if (!other || other.machines <= 0) return null
-  const line = otherMachinesLine(other.machines, other.needing_you)
-  const url = cloud?.url ? `${cloud.url.replace(/\/$/, '')}/account/devices` : null
-  return (
-    <div className="cp-co-other">
-      <Laptop size={16} aria-hidden="true" />
-      <span>
-        {line.text}
-        {line.needs && (
-          <>
-            {' · '}
-            <i className="cp-co-dot is-wait" aria-hidden="true" /> {line.needs}
-          </>
-        )}
-      </span>
-      {url && (
-        <a className="cp-ui-sp cp-co-link" href={url} target="_blank" rel="noreferrer">
-          Open in iii cloud <ArrowUpRight size={16} aria-hidden="true" />
-        </a>
-      )}
-    </div>
-  )
-}
+const WORD_ICON = { done: Check, failed: X, browser: KeyRound } as const
 
 export interface BriefingProps {
-  host: Host
+  summary: Live<SummaryResponse>
+  scope: BriefingScope
+  onScope: (scope: BriefingScope) => void
   projects: ProjectRow[]
   selectedProjectId: string | null
   onSelectProject: (id: string | null) => void
   onOpenProjectSelect?: () => void
+  /** Browsers that got a chat key since then. */
+  newBrowsers: number
+  /** Sharing, where each browser is listed with Block. */
+  onOpenBrowsers: () => void
   offline?: boolean
-  cloud?: { url?: string | null; signedOut?: boolean; onSignIn?: () => void }
+  phone: boolean
 }
 
-export function Briefing({ host, projects: rows, selectedProjectId, onSelectProject, onOpenProjectSelect, offline, cloud }: BriefingProps) {
-  const { scope, setScope, collapsed, setCollapsed } = useBriefingSettings()
-  const live = useSummary(host, scope)
+export function Briefing({ summary: live, scope, onScope, projects: rows, selectedProjectId, onSelectProject, onOpenProjectSelect, newBrowsers, onOpenBrowsers, offline, phone }: BriefingProps) {
+  const [open, setOpen] = usePaneState<boolean>('control-plane:briefing:open', false)
   const summary = live.data
   const { ref, width } = useWidth()
   const columns = width >= 640 ? 4 : 2
   const projects = useMemo(() => (summary ? briefingOf(summary, rows) : []), [summary, rows])
-  const visible = summary != null && !collapsed
-  useMarkSeen(() => void markSeen(host.iii), visible)
+  const words = summary ? briefingLine(summary, newBrowsers) : []
+  const title = BRIEFING_SCOPES.find((s) => s.value === scope)?.label ?? 'Since you last looked'
 
-  // Esc inside the briefing clears the selected card.
-  const root = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = root.current
-    if (!el) return
-    const on = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && selectedProjectId) onSelectProject(null)
-    }
-    el.addEventListener('keydown', on)
-    return () => el.removeEventListener('keydown', on)
-  }, [selectedProjectId, onSelectProject])
-
-  const noWork = summary != null && summary.projects.length === 0
-  const quiet = summary != null && projects.length > 0 && projects.every((p) => p.marks.length === 0)
-  const spent = summary?.machine.cost_today_usd ?? null
-
-  let body: React.ReactNode
-  if (!summary && live.loading) body = <Skeletons n={columns} />
-  else if (!summary && live.error) {
-    body = (
+  if (!summary && live.error) {
+    return (
       <StatusPanel
         variant="warn"
         headline="Couldn't build the briefing"
-        detail="The tree below is still live."
+        detail="The work below is still live."
         action={
           <Button size="sm" variant="secondary" onClick={live.refresh}>
             <RefreshCw size={16} aria-hidden="true" />
@@ -333,59 +250,52 @@ export function Briefing({ host, projects: rows, selectedProjectId, onSelectProj
         }
       />
     )
-  } else if (noWork) {
-    body = <EmptyState compact icon={Folder} title="No projects yet" description="A project appears here when work runs in one of its folders. Start an agent with New work." />
-  } else if (summary) {
-    body = (
-      <>
-        {offline && (
-          <p className="cp-co-note" role="status">
-            Can't reach iii. These are the numbers from {formatRelative(summary.at)} ago.
-          </p>
-        )}
-        {quiet && <p className="cp-co-note">{quietLine(projects.length)}</p>}
-        <BriefingBody
-          projects={projects}
-          columns={columns}
-          selectedId={selectedProjectId}
-          onSelect={onSelectProject}
-          onOpenProjectSelect={onOpenProjectSelect}
-          dim={Boolean(offline)}
-        />
-        <OtherMachines summary={summary} cloud={cloud} />
-      </>
-    )
-  } else body = null
-
-  if (collapsed && summary && !noWork) {
-    return (
-      <Panel className="cp-co-panel is-collapsed" ref={root}>
-        <button type="button" className="cp-co-collapsed" aria-expanded="false" onClick={() => setCollapsed(false)}>
-          <ChevronRight size={16} aria-hidden="true" />
-          <span className="cp-co-cname">Since you last looked</span>
-          {projects.slice(0, 8).map((p) => (
-            <span key={p.id} className="cp-co-mini" title={p.name}>
-              <b>{p.letter}</b>
-              <MarkStrip marks={p.marks.slice(0, 6)} />
-            </span>
-          ))}
-        </button>
-      </Panel>
-    )
   }
 
+  const quiet = projects.length > 0 && projects.every((p) => p.marks.length === 0)
   return (
-    <Panel className={`cp-co-panel ${offline ? 'is-offline' : ''}`} ref={root} aria-label="Briefing">
-      <PanelHeader className="cp-co-head">
-        <ScopeMenu scope={scope} onScope={setScope} onCollapse={() => setCollapsed(true)} />
-        <span className="cp-ui-sp cp-co-spent">
-          <span className="cp-co-k">Spent today</span> <span className="cp-ui-mono">{money(spent)}</span>
-        </span>
-      </PanelHeader>
-      <PanelBody className="cp-co-body">
-        <div ref={ref} className="cp-co-measure" />
-        {body}
-      </PanelBody>
-    </Panel>
+    <section className="cp-fs-briefing" aria-label="Briefing" ref={ref}>
+      <div className={`cp-fs-brief ${phone ? 'is-phone' : ''}`}>
+        <button type="button" className="cp-fs-brief-t" aria-expanded={open} aria-label={[title, words.length ? words.map((w) => w.text).join(', ') : 'nothing new'].join(': ')} disabled={!summary} onClick={() => setOpen(!open)} />
+        <History size={16} aria-hidden="true" />
+        <b>{title}</b>
+        {!summary && <Skeleton className="cp-ui-sk" style={{ width: 160 }} />}
+        {summary && words.length === 0 && <span className="cp-ui-faint">Nothing new</span>}
+        {phone && <span className="cp-ui-sp" />}
+        {words.map((w) => {
+          const Icon = WORD_ICON[w.id]
+          const inner = (
+            <>
+              <Icon size={16} className={`is-${w.id}`} aria-hidden="true" />
+              {phone ? w.n : w.text}
+            </>
+          )
+          return w.id === 'browser' ? (
+            <button key={w.id} type="button" className="cp-fs-brief-w" aria-label={`${w.text}. Open Sharing`} onClick={onOpenBrowsers}>
+              {inner}
+            </button>
+          ) : (
+            <span key={w.id} className="cp-fs-brief-w" aria-hidden="true">
+              {inner}
+            </span>
+          )
+        })}
+        {!phone && <span className="cp-ui-sp" />}
+        {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+      </div>
+      {open && summary && (
+        <div className="cp-co-body">
+          <div className="cp-co-head">
+            <ScopeMenu scope={scope} onScope={onScope} />
+            <span className="cp-ui-sp cp-co-spent">
+              <span className="cp-co-k">Spent today</span> <span className="cp-ui-mono">{money(summary.machine.cost_today_usd)}</span>
+            </span>
+          </div>
+          {projects.length === 0 && <EmptyState compact icon={Folder} title="No projects yet" description="A project appears here when work runs in one of its folders. Start an agent with New work." />}
+          {quiet && <p className="cp-co-note">{quietLine(projects.length)}</p>}
+          <BriefingBody projects={projects} columns={columns} selectedId={selectedProjectId} onSelect={onSelectProject} onOpenProjectSelect={onOpenProjectSelect} dim={Boolean(offline)} />
+        </div>
+      )}
+    </section>
   )
 }

@@ -1,8 +1,8 @@
 /**
  * The rules of the Work tab of direction B, free of React: how one row reads
- * (kind, status, started by, quick actions), how the work groups per project
- * with its folds, how a large tree stays readable, how the flat sorted view
- * gets its paths and how the count sentence's inputs are counted.
+ * (name, status, started by, quick actions), how the work groups per project
+ * with its folds, how a large tree stays readable, which columns have something
+ * to show and how the flat sorted view gets its paths.
  */
 
 import {
@@ -20,7 +20,7 @@ import {
   ticketKey,
   ticketTitle,
 } from './company'
-import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideKind, outsideStartedBy, outsideStatus } from './model-outside'
+import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideKind, outsideStartedBy, outsideStatus, outsideTitle } from './model-outside'
 import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
 
@@ -38,6 +38,7 @@ export type RowKind =
   | 'worker'
   | 'ticket'
   | 'terminal'
+  | 'message'
   | 'outsideport'
   | 'outsideproc'
   | 'container'
@@ -74,6 +75,7 @@ export function offersAssign(rk: RowKind, detail: string | null): boolean {
 export function rowKindOf(a: ActivitySummary, parent: ActivitySummary | null): RowKind {
   if (isTicket(a.kind)) return 'ticket'
   if (isTerminalAgent(a.kind)) return 'terminal'
+  if (a.kind === 'message.thread') return 'message'
   const outside = outsideKind(a)
   if (outside === 'port') return 'outsideport'
   if (outside === 'process') return 'outsideproc'
@@ -100,6 +102,7 @@ const KIND_WORDS: Record<RowKind, string> = {
   worker: 'Worker',
   ticket: 'Ticket',
   terminal: 'Terminal agent',
+  message: 'Conversation',
   outsideport: 'Port',
   outsideproc: 'Process',
   container: 'Container',
@@ -108,6 +111,16 @@ const KIND_WORDS: Record<RowKind, string> = {
 
 export function rowKindWord(kind: RowKind): string {
   return KIND_WORDS[kind]
+}
+
+/** What a row is called: its own name in bold, never its kind, and a short grey word after it. */
+export function rowTitle(a: ActivitySummary, rk: RowKind): { name: string; sub: string | null; mono: boolean } {
+  if (rk === 'ticket') return { name: ticketTitle(a), sub: ticketKey(a), mono: false }
+  if (rk === 'outsideport' || rk === 'outsideproc' || rk === 'container') {
+    const o = outsideTitle(a)
+    return { name: o.title, sub: o.sub ?? null, mono: Boolean(o.mono) }
+  }
+  return { name: a.name || a.label || rowKindWord(rk), sub: null, mono: rk === 'shell' || rk === 'devserver' }
 }
 
 export type KindFilter = 'all' | 'agent' | 'subagent' | 'workflow' | 'step' | 'shell' | 'devserver' | 'browser' | 'schedule'
@@ -149,6 +162,8 @@ export interface StatusContext {
   terminalWaits: boolean
   /** A ticket with no agent under it. */
   noAgent: boolean
+  /** The step a failed run stopped at. */
+  step?: string | null
   now: number
 }
 
@@ -173,15 +188,15 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
     const t = terminalStatus(a, ctx.terminalWaits)
     if (a.observed_state === 'unknown') return base('ghost', t.word, t.detail, { hollow: true })
     const waits = terminalWaiting(a, ctx.terminalWaits)
-    return base(waits ? 'warn' : 'ghost', t.word, t.detail, { pulse: waits })
+    return base(waits ? 'warn' : t.word === 'Idle' ? 'ghost' : 'accent', t.word, t.detail, { pulse: waits, hollow: t.word === 'Idle' })
   }
   if (kind === 'ticket' && !ended) {
     const column = ticketColumn(a)
-    const dot: DotTone = ctx.noAgent ? 'ink' : column === 'In review' ? 'warn' : a.observed_state === 'pending' ? 'ink' : 'accent'
+    const dot: DotTone = ctx.noAgent || a.observed_state === 'pending' ? 'ink' : 'accent'
     return base(dot, column, ctx.noAgent ? 'No agent yet' : null, { hollow: ctx.noAgent || a.observed_state === 'pending' })
   }
   if (ctx.orphan && !ended) return base('ink', 'Orphan', 'session ended')
-  if (a.management === 'observed' && !ended) return base('ghost', 'Running', 'observed')
+  if (a.management === 'observed' && !ended) return base('accent', 'Running', 'observed')
   // A saved schedule's record waits for its next run: say when, not "Waiting".
   if (kind === 'schedule' && (a.observed_state === 'waiting' || a.observed_state === 'running')) return base('ink', 'Scheduled', nextRun(a, ctx.now), { hollow: true })
   switch (a.observed_state) {
@@ -190,13 +205,17 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
     case 'starting':
       return base('ink', 'Starting', null, { hollow: true })
     case 'waiting':
-      return base('warn', ctx.waitsOn === 'question' ? 'Waits for your answer' : ctx.waitsOn === 'approval' ? 'Waits for your approval' : 'Waiting', null, { pulse: true })
+      // Amber is only for what waits for the person: a session at rest is idle, a run between steps just waits.
+      if (ctx.waitsOn === 'question') return base('warn', 'Waits for your answer', null, { pulse: true })
+      if (ctx.waitsOn === 'approval') return base('warn', 'Waits for your OK', null, { pulse: true })
+      if (a.attention_count > 0) return base('warn', 'Waits for you', null, { pulse: true })
+      return base('ghost', kind === 'agent' || kind === 'subagent' ? 'Idle' : kind === 'message' ? 'Answered' : 'Waiting', null, { hollow: true })
     case 'paused':
-      return base('warn', 'Paused')
+      return base('ink', 'Paused')
     case 'stopping':
-      return base('warn', 'Stopping…')
+      return base('ink', 'Stopping…')
     case 'failed':
-      return base('alert', 'Failed')
+      return base('alert', 'Failed', ctx.step ?? null)
     case 'completed':
     case 'stopped':
       return base('ok', 'Finished', minutesWord(a.finished_at, ctx.now) ? `${minutesWord(a.finished_at, ctx.now)} ago` : null)
@@ -206,6 +225,8 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
       break
   }
   // Running.
+  if (a.reason === 'idle') return base('ghost', 'Idle', null, { hollow: true })
+  if (kind === 'message') return a.attention_count > 0 ? base('warn', 'Waits for you', null, { pulse: true }) : base('ghost', 'Answered', null, { hollow: true })
   if (kind === 'worker') return base('ok', 'Connected')
   if (ctx.heavy) return base('warn', 'Using a lot of CPU')
   if (kind === 'devserver') return base('accent', 'Listening', a.used_by_count ? `used by ${a.used_by_count}` : null)
@@ -250,8 +271,8 @@ export function startedByCell(a: ActivitySummary, parent: ActivitySummary | null
       const key = ticketKey(parent)
       return { glyph: 'ticket-key', word: key, narrow: `by ${key}`, ended: false }
     }
-    const label = prk === 'step' ? parent.label || 'Step' : rowKindWord(prk)
-    return { glyph: 'parent', word: label, narrow: `by ${label}`, ended: false }
+    const name = rowTitle(parent, prk).name
+    return { glyph: 'parent', word: name, narrow: `by ${name}`, ended: false }
   }
   if (a.parent_id) {
     // The starter is not in the list: it ended.
@@ -443,11 +464,13 @@ export interface WorkGroups {
 function groupOf(id: string, title: string, projectId: string | null, rows: ActivitySummary[], finished: ActivitySummary[], needYou: number): ProjectGroup {
   const scheduled = rows.filter(isScheduled)
   const live = rows.filter((a) => !isScheduled(a))
+  const roots = buildTree(live)
   return {
     id,
     title,
     projectId,
-    roots: buildTree(live),
+    // What iii runs first, then the programs of the project it only sees.
+    roots: [...roots.filter((r) => !isOutside(r.activity)), ...roots.filter((r) => isOutside(r.activity))],
     rowCount: live.length,
     scheduled,
     finished: [...finished].sort((a, b) => (b.finished_at ?? 0) - (a.finished_at ?? 0)),
@@ -459,10 +482,10 @@ function groupOf(id: string, title: string, projectId: string | null, rows: Acti
 
 /**
  * One group per project (finished and scheduled fold inside it), then "Other
- * work", then the workers. Projects with something that needs you come
- * first, then by CPU.
+ * work", then the workers. The projects follow the strip above them; without
+ * it, the ones with something that needs you come first, then by CPU.
  */
-export function workGroups(active: ActivitySummary[], completed: ActivitySummary[], projects: ProjectRow[], attention: AttentionItem[]): WorkGroups {
+export function workGroups(active: ActivitySummary[], completed: ActivitySummary[], projects: ProjectRow[], attention: AttentionItem[], order: readonly string[] = []): WorkGroups {
   const names = new Map(projects.map((p) => [p.id, p.name || p.id]))
   const needByProject = new Map<string, number>()
   let needNone = 0
@@ -479,15 +502,20 @@ export function workGroups(active: ActivitySummary[], completed: ActivitySummary
     return b
   }
   for (const a of active) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').rows.push(a)
-  for (const a of completed) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '').done.push(a)
+  // A failure nobody looked at is stuck now, not history: it stays in the tree until it is restarted or dismissed.
+  const unseen = new Set(attention.filter((i) => i.kind === 'failure').map((i) => i.activity_id))
+  for (const a of completed) if (!isWorker(a) && !inOutsidePart(a)) bucket(a.project_id ?? '')[a.observed_state === 'failed' && unseen.has(a.id) ? 'rows' : 'done'].push(a)
   const groups: ProjectGroup[] = []
   let other: ProjectGroup | null = null
   for (const [key, b] of buckets) {
     if (key === '') other = groupOf('other', 'Other work', null, b.rows, b.done, needNone)
     else groups.push(groupOf(`project:${key}`, names.get(key) ?? key, key, b.rows, b.done, needByProject.get(key) ?? 0))
   }
-  // Projects the machine knows that have a need but no rows still show their count in the briefing, not here.
-  groups.sort((a, b) => b.needYou - a.needYou || b.totals.cpu - a.totals.cpu || a.title.localeCompare(b.title))
+  const place = (g: ProjectGroup) => {
+    const at = order.indexOf(g.projectId ?? '')
+    return at < 0 ? order.length : at
+  }
+  groups.sort((a, b) => place(a) - place(b) || b.needYou - a.needYou || b.totals.cpu - a.totals.cpu || a.title.localeCompare(b.title))
   return { projects: groups.filter((g) => g.rowCount + g.scheduled.length + g.finished.length > 0), other, workers }
 }
 
@@ -505,10 +533,10 @@ export type Entry = { type: 'row'; node: TreeNode } | { type: 'group'; key: stri
 export const GROUP_MIN = 3
 export const FIRST_CHILDREN = 8
 
-/** Siblings of the same kind and label with nothing under them group as "Step name × n". */
+/** Siblings of the same kind and name with nothing under them group as "Step name × n". */
 export function groupSiblings(nodes: TreeNode[], parent: ActivitySummary | null, expanded: ReadonlySet<string>): Entry[] {
   const counts = new Map<string, TreeNode[]>()
-  const keyOf = (n: TreeNode) => `${rowKindOf(n.activity, parent)}:${n.activity.label}`
+  const keyOf = (n: TreeNode) => `${rowKindOf(n.activity, parent)}:${rowTitle(n.activity, rowKindOf(n.activity, parent)).name}`
   for (const n of nodes) {
     if (n.children.length === 0) counts.set(keyOf(n), [...(counts.get(keyOf(n)) ?? []), n])
   }
@@ -523,7 +551,7 @@ export function groupSiblings(nodes: TreeNode[], parent: ActivitySummary | null,
       out.push({
         type: 'group',
         key: `${parent?.id ?? 'root'}|${key}`,
-        label: n.activity.label,
+        label: rowTitle(n.activity, rowKindOf(n.activity, parent)).name,
         kind: rowKindOf(n.activity, parent),
         nodes: group,
         running: group.filter((g) => countsAsRunning(g.activity)).length,
@@ -607,12 +635,12 @@ export function sortRows(rows: ActivitySummary[], key: SortKey): ActivitySummary
   }
 }
 
-/** "Project A › Workflow run › Step name" for the flat view, from `parent_id`. */
+/** "Project A › Release › Step name" for the flat view, from `parent_id`. */
 export function pathText(a: ActivitySummary, byId: ReadonlyMap<string, ActivitySummary>, projectName: string | null): string {
   const names: string[] = []
   let node: ActivitySummary | undefined = a.parent_id ? byId.get(a.parent_id) : undefined
   for (let i = 0; node && i < 16; i += 1) {
-    names.unshift(isTicket(node.kind) ? ticketKey(node) : node.label)
+    names.unshift(isTicket(node.kind) ? ticketKey(node) : node.name || node.label)
     node = node.parent_id ? byId.get(node.parent_id) : undefined
   }
   return [projectName, ...names].filter(Boolean).join(' › ')
@@ -677,7 +705,7 @@ export function heavyPanel(heavy: ActivitySummary[], projectName: (id: string | 
 
 export interface Filters {
   search: string
-  show: 'all' | 'needs' | 'messages'
+  show: 'all' | 'messages'
   project: string
   kind: KindFilter
   startedBy: 'all' | OriginKey
@@ -686,8 +714,9 @@ export interface Filters {
 
 export const NO_FILTERS: Filters = { search: '', show: 'all', project: 'all', kind: 'all', startedBy: 'all', sort: 'tree' }
 
+/** What the Filters menu holds; the project shows on its own chip. */
 export function activeFilterCount(f: Filters): number {
-  return (f.project !== 'all' ? 1 : 0) + (f.kind !== 'all' ? 1 : 0) + (f.startedBy !== 'all' ? 1 : 0)
+  return (f.kind !== 'all' ? 1 : 0) + (f.startedBy !== 'all' ? 1 : 0)
 }
 
 export function searchMatches(a: ActivitySummary, query: string, projectName: string | null): boolean {
@@ -709,7 +738,6 @@ export function filterActive(rows: ActivitySummary[], f: Filters, ctx: FilterCon
     if (f.kind !== 'all' && rowKindOf(a, a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null) !== f.kind) return false
     if (!matchesStartedBy(a, ctx.byId, f.startedBy)) return false
     if (f.show === 'messages') return false
-    if (f.show === 'needs' && a.attention_count === 0 && !ctx.flags.waits.has(a.id) && !ctx.flags.terminalWaits.has(a.id) && !ctx.flags.orphans.has(a.id)) return false
     if (!searchMatches(a, f.search, ctx.projectName(a.project_id))) return false
     return true
   })
@@ -733,27 +761,36 @@ export function isFiltered(f: Filters): boolean {
 export function noMatch(f: Filters, projectName: string | null): { title: string; description: string; action: string } {
   if (f.search.trim()) return { title: `Nothing matches “${f.search.trim()}”`, description: 'Search looks at names, commands, ports and projects.', action: 'Clear search' }
   if (f.show === 'messages') return { title: 'No message waits for you', description: 'Messages people send you on Slack, email, WhatsApp or Telegram show up here.', action: 'Show all work' }
-  if (f.show === 'needs' && f.project === 'all' && f.kind === 'all' && f.startedBy === 'all')
-    return { title: 'Nothing needs you', description: 'Approvals, questions and orphans show up here when they happen.', action: 'Show all work' }
   const plural = kindPlural(f.kind)
   const what = plural ? plural.toLowerCase() : 'work'
   return { title: `No ${what}${projectName ? ` in ${projectName}` : ''}`, description: 'Nothing matches these filters right now.', action: 'Clear filters' }
 }
 
-/** ResourceBar's fill: a share of the machine, so the same bar means the same on every row. */
-export function cpuShare(cpu: number | null | undefined, cpuCount: number | null | undefined): number | null {
-  if (cpu == null) return null
-  const scale = cpuCount && cpuCount > 0 ? cpuCount * 100 : 100
-  return Math.max(0, Math.min(1, cpu / scale))
+// --- the columns -----------------------------------------------------------------------------------
+
+export type ColumnId = 'name' | 'status' | 'by' | 'cpu' | 'mem' | 'age' | 'act'
+
+export const COLUMN: Record<ColumnId, { label: string; width: string }> = {
+  name: { label: 'Name', width: 'minmax(0, 1fr)' },
+  status: { label: 'Status', width: '210px' },
+  by: { label: 'Started by', width: '150px' },
+  cpu: { label: 'CPU', width: '130px' },
+  mem: { label: 'Memory', width: '84px' },
+  age: { label: 'Age', width: '60px' },
+  act: { label: '', width: '92px' },
 }
 
-export function memShare(rss: number | null | undefined, total: number | null | undefined): number | null {
-  if (rss == null || !total) return null
-  return Math.max(0, Math.min(1, rss / total))
+/** The columns a list draws: one with nothing in any of its rows is left out. `tight` is the tree beside a panel. */
+export function columnsFor(rows: readonly ActivitySummary[], tight: boolean): ColumnId[] {
+  const cpu = rows.some((a) => a.cpu_percent != null)
+  if (tight) return ['name', 'status', ...(cpu ? (['cpu'] as const) : []), 'act']
+  const mem = rows.some((a) => a.rss_bytes != null)
+  return ['name', 'status', 'by', ...(cpu ? (['cpu'] as const) : []), ...(mem ? (['mem'] as const) : []), 'age', 'act']
 }
 
-export function ticketLabel(a: ActivitySummary): { key: string; title: string } {
-  return { key: ticketKey(a), title: ticketTitle(a) }
+/** The grid template of those columns; beside a panel the last one keeps only the menu. */
+export function columnsTemplate(columns: readonly ColumnId[], tight: boolean): string {
+  return columns.map((c) => (tight && c === 'act' ? '32px' : tight && c === 'status' ? '172px' : COLUMN[c].width)).join(' ')
 }
 
 export { ticketHasNoAgent }

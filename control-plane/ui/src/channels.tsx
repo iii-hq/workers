@@ -8,9 +8,6 @@
  * - `<ChatFromCloudPanel host federation apply />`: the switch for the grant `chat` and the list of
  *   browsers that hold a key. `federation` is the current `Federation`; `apply(change)` is the page's
  *   `setFederation` wrapper and resolves to an error text or `null` (the `Apply` of sharing.tsx).
- * - `<ReviewKeyDialog fingerprint label onBlock onClose />`: "Review…" of the info item "A new browser can
- *   chat with this machine". `onBlock` runs the item's `block` action (`attention::respond`); the Needs
- *   you row owns the item.
  */
 
 import type { Host } from '@iii-dev/console-ui'
@@ -429,43 +426,6 @@ export function ChannelsPanel({ host }: { host: Host }) {
 }
 
 // --- Chat from iii cloud --------------------------------------------------------------------------
-
-/** "Review…" of a new browser's key: the person compares it with the one the browser shows. */
-export function ReviewKeyDialog({ fingerprint, label, onBlock, onClose }: { fingerprint: string | null | undefined; label?: string; onBlock: () => void | Promise<void>; onClose: () => void }) {
-  const [busy, setBusy] = useState(false)
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="cp-sh-dialog">
-        <DialogTitle>Check the key</DialogTitle>
-        <DialogDescription>{`${label ?? 'A new browser'} can already chat with this machine from iii cloud.`}</DialogDescription>
-        <code className="cp-ch-print" aria-label="Key fingerprint">
-          {fingerprintText(fingerprint) || '—'}
-        </code>
-        <p className="cp-ui-desc">It must match the key that browser shows under Chat › End-to-end. If it doesn't, block it.</p>
-        <div className="cp-sh-actions">
-          <Button variant="ghost" onClick={onClose}>
-            Keep it
-          </Button>
-          <Button
-            variant="destructive"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true)
-              try {
-                await onBlock()
-              } finally {
-                setBusy(false)
-                onClose()
-              }
-            }}
-          >
-            Block
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  )
-}
 
 export function ChatFromCloudPanel({ federation: f, apply }: { host?: Host; federation: Federation; apply: Apply }) {
   const { confirm, dialog } = useConfirm()

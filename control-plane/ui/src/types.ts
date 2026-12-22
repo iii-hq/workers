@@ -463,6 +463,8 @@ export interface SummaryCounts {
   stuck: { failed: number; unknown: number; orphan: number; queued: number }
   waiting_on_you: { approval: number; question: number; action_required: number; conflict: number; message?: number }
   running: number
+  /** Agent sessions open and quiet at their prompt, out of `running`. */
+  idle?: number
   spend: { cost_usd: number | null; input_tokens: number; output_tokens: number; budget_usd?: number | null }
   scheduled?: number
   tickets?: { in_progress: number; no_agent: number }
@@ -476,6 +478,7 @@ export interface ProjectSummary extends SummaryCounts {
 export interface OtherMachines {
   machines: number
   needing_you: number
+  offline?: number
   at?: number | null
 }
 

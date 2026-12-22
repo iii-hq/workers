@@ -232,6 +232,7 @@ export function AskBar({ host, projects, narrow, offline }: AskBarProps) {
     }
   })
 
+  const context = effectiveContext(useChatState())
   const unavailable = !chat.available
   const send = async () => {
     const value = text.trim()
@@ -269,8 +270,10 @@ export function AskBar({ host, projects, narrow, offline }: AskBarProps) {
           void send()
         }}
       >
-        <ContextChip projects={projects} />
+        {/* A narrow bar keeps its room for the words; the chip comes back when it says something. */}
+        {!(narrow && context.kind === 'machine') && <ContextChip projects={projects} />}
         <Input
+          className="cp-co-in"
           ref={input}
           value={text}
           onChange={setText}

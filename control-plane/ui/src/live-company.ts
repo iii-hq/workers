@@ -12,11 +12,9 @@ import type { SummaryResponse, SummaryWindow } from './types'
 /** A refresh follows an event at most this often: bursts of events make one read. */
 const SUMMARY_GAP_MS = 800
 
-/** The person's choices for the briefing, kept on the machine (not per pane). */
-export function useBriefingSettings(): { scope: BriefingScope; setScope: (s: BriefingScope) => void; collapsed: boolean; setCollapsed: (c: boolean) => void } {
-  const [scope, setScope] = usePaneState<BriefingScope>('control-plane:briefing:scope', 'since_last_look')
-  const [collapsed, setCollapsed] = usePaneState<boolean>('control-plane:briefing:collapsed', false)
-  return { scope, setScope, collapsed, setCollapsed }
+/** The window the briefing covers, the person's choice, kept on the machine (not per pane). */
+export function useBriefingScope(): [BriefingScope, (s: BriefingScope) => void] {
+  return usePaneState<BriefingScope>('control-plane:briefing:scope', 'since_last_look')
 }
 
 /**

@@ -110,7 +110,7 @@ export function outsideStatus(a: ActivitySummary, waits: boolean): { word: strin
   if (k === 'container') {
     const state = (text(attr(a, 'state')) ?? (a.observed_state === 'stopped' ? 'exited' : 'running')).toLowerCase()
     if (['exited', 'dead', 'created'].includes(state) || a.observed_state === 'stopped') return { word: 'Exited', detail: null, tone: 'ghost', pulse: false }
-    if (state === 'paused') return { word: 'Paused', detail: null, tone: 'warn', pulse: false }
+    if (state === 'paused') return { word: 'Paused', detail: null, tone: 'ink', pulse: false }
     if (state === 'restarting') return { word: 'Restarting', detail: null, tone: 'ink', pulse: false }
     return { word: 'Running', detail: null, tone: 'accent', pulse: false }
   }

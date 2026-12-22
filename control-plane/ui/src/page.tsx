@@ -6,51 +6,49 @@ import {
   LiveBadge,
   PageBody,
   PageHeader,
+  type PageHeaderMenuItem,
   PageMain,
   type PageRenderProps,
   PageShell,
   SegmentedControl,
-  StatusBar,
-  StatusDot,
   StatusPanel,
 } from '@iii-dev/console-ui'
-import { formatRelative } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
-import { Activity, MessageSquare, RefreshCw } from '@iii-workers/icons'
+import { Activity, MessageSquare, Pause, Plus, RefreshCw, Sparkles, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { respond } from './api'
-import { fetchChannels, markSeen, fetchOrigin } from './api-company'
+import { fetchFederation } from './api'
+import { fetchChannels, fetchOrigin, markSeen } from './api-company'
 import { activityCommands, AskBar, focusAskBar, openConversationOf, useActivityChat } from './askbar'
+import type { HistoryFilters } from './board-data'
 import { Briefing } from './briefing'
 import { setChatSession, setSelection } from './chat-context'
 import type { NewWorkContext } from './chat-slots'
-import { ownActivityId } from './model-detail'
-import { contextOf, isTerminalAgent, isTicket, ticketKey } from './company'
+import { contextOf, isTicket } from './company'
 import { ActivityDetailPage, DetailPanel } from './detail'
-import { useMarkSeen } from './live-company'
+import { newBrowsers, othersChip, projectChips } from './first'
+import { ProjectsStrip } from './first-view'
 import { useMachine, useRead, useWork } from './live'
+import { useBriefingScope, useMarkSeen, useSummary } from './live-company'
+import { useIsPhone, useWidth } from './media'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
-import { channelDown, settleUnlinked, type GroupBy, isMessageItem, messageThreadOf, splitMessages, threadIdOf } from './model-messages'
-import { openInTerminal, StopOutsidePopover } from './outside'
-import { useIsPhone, useWidth } from './media'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
+import { ownActivityId } from './model-detail'
+import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
+import { bulkCounts, flagsOf } from './model-work'
 import { NewWorkDialog, StartedPanel, type StartedInfo } from './newwork'
-import { QueueCard, type QueueHandlers } from './queue'
+import { openInTerminal, StopOutsidePopover } from './outside'
 import { PreviewHost } from './preview'
-import { MachineStrip } from './strip'
-import type { ActivitySummary, AttentionItem, Federation, OriginLink, PreviewRequest } from './types'
-import { MapDrawing } from './ui'
+import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
-import type { HistoryFilters } from './board-data'
+import { MachineStrip } from './strip'
+import type { ActivitySummary, AttentionItem, OriginLink, PreviewRequest } from './types'
+import { MapDrawing } from './ui'
 import { HistoryView, PoliciesView, RecentlyResolved, ResourcesView } from './views'
 import { NO_FILTERS, type Filters, type MessagePageHandlers, WorkError, WorkSkeleton, WorkView, type WorkPageHandlers } from './work'
-import { ReviewKeyDialog } from './channels'
-import { ticketTitle } from './company'
 
 export const PAGE_ID = 'control-plane'
 export const DETAIL_PAGE_ID = 'control-plane-activity'
-const DESCRIPTION = "What's running on this machine, and what needs you."
 
 const VIEWS = ['work', 'attention', 'resources', 'history', 'policies', 'sharing'] as const
 export type ViewId = (typeof VIEWS)[number]
@@ -80,7 +78,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [request, setRequest] = useState<PreviewRequest | null>(null)
   const [newWork, setNewWork] = useState<{ mode: 'new' | 'assign'; ticket: ActivitySummary | null; context?: NewWorkContext } | null>(null)
   const [started, setStarted] = useState<StartedInfo | null>(null)
-  const [reviewKey, setReviewKey] = useState<AttentionItem | null>(null)
   const [message, setMessage] = useState<{ threadId: string; draft: boolean; key: number } | null>(null)
   const [groupBy, setGroupBy] = useState<GroupBy>('person')
   const [stopping, setStopping] = useState<{ activity: ActivitySummary; anchor: HTMLElement | null } | null>(null)
@@ -95,6 +92,9 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const work = useWork(host)
   const machine = useMachine(host)
   const chat = useActivityChat(host)
+  const [scope, setScope] = useBriefingScope()
+  const summary = useSummary(host, scope)
+  const federation = useRead(host, 'federation-page', useCallback(() => fetchFederation(host.iii), [host]), ['control-plane::on-federation-changed'])
   const channelRows = useRead(host, 'channels-page', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
   const context = pane.panelContext?.context as { view?: unknown; new_work?: NewWorkContext } | undefined
@@ -130,7 +130,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     [known, snapshot],
   )
   const strip = stripView(machine.summary, active, unresponsive)
-  const projects = snapshot?.projects ?? []
+  const projects = useMemo(() => snapshot?.projects ?? [], [snapshot])
   const projectName = useCallback((id: string | null) => projects.find((p) => p.id === id)?.name ?? null, [projects])
 
   // The detail and the preview sit beside the tree only when the pane is 1000 or wider; below that they replace it.
@@ -150,18 +150,12 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   // "Since you last looked" moves when the person leaves Activity after the briefing was visible.
   useMarkSeen(() => void markSeen(host.iii), view === 'work' && state === 'ready')
 
-  const cloudUrl = (host as unknown as { __federation?: Federation }).__federation?.link?.url ?? null
-  const [cloud, setCloud] = useState<{ url: string | null; signedOut: boolean }>({ url: cloudUrl, signedOut: false })
-  useEffect(() => {
-    let stale = false
-    host.iii
-      .call<Federation>('control-plane::federation::get', {})
-      .then((f) => !stale && setCloud({ url: f.link?.url ?? null, signedOut: f.link?.state === 'signed_out' || f.link?.state === 'worker_missing' }))
-      .catch(() => undefined)
-    return () => {
-      stale = true
-    }
-  }, [host])
+  const link = federation.data?.link
+  const others = othersChip(summary.data?.other_machines)
+  const signedOut = link?.state === 'signed_out' || link?.state === 'worker_missing'
+  const chips = useMemo(() => (summary.data ? projectChips(summary.data, projects) : []), [summary.data, projects])
+  const order = useMemo(() => chips.map((c) => c.id), [chips])
+  const browsers = summary.data ? newBrowsers(federation.data?.chat_keys, summary.data.window.from) : 0
 
   // A message thread has no activity detail: the row, a click or Enter, opens the message screen.
   const openThread = useCallback(
@@ -254,7 +248,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenChat: openChatOf,
     onOpenTicket: (t) => openPane({ activity: t }),
     onOpenPane: openPane,
-    onReviewKey: setReviewKey,
     viaCloud: () => false,
     onStopOutside: askStop,
     onOpenTerminal: (a) => {
@@ -308,11 +301,15 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     setRequest(null)
   }
 
-  const blockKey = async (item: AttentionItem) => {
-    await respond(host.iii, item.id, 'block')
-    setReviewKey(null)
-    work.refresh()
-  }
+  // What touches many things at once lives in the page's menu.
+  const bulk = useMemo(() => {
+    const flags = flagsOf(snapshot?.attention ?? [], known)
+    return bulkCounts(active, flags, known)
+  }, [snapshot, active, known])
+  const menu: PageHeaderMenuItem[] = [
+    ...(bulk.background > 0 ? [{ id: 'background', label: `Pause background work (${bulk.background})…`, icon: <Pause />, onSelect: () => handlers.onPreview({ action: 'pause', target: { selector: 'background' }, title: 'background work' }) }] : []),
+    ...(bulk.unused > 0 ? [{ id: 'unused', label: `Review unused (${bulk.unused})…`, icon: <Trash2 />, onSelect: () => handlers.onPreview({ action: 'stop', target: { selector: 'unused' }, title: 'unused work' }) }] : []),
+  ]
 
   if (inline) {
     return (
@@ -399,7 +396,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     } else {
       body = <SharingView host={host} active={active} />
     }
-  } else if (state === 'loading') body = <WorkSkeleton />
+  } else if (state === 'loading') body = <WorkSkeleton phone={narrow || phone} />
   else if (state === 'error') body = <WorkError message={work.error ?? ''} onRetry={work.refresh} />
   else if (snapshot) {
     const detail = selectedId ? (
@@ -476,7 +473,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           selectedId={selectedId}
           onSelect={onSelect}
           onOpenAttention={() => setView('attention')}
-          columns={sideOpen ? 'detail' : 'full'}
+          summary={summary.data}
+          order={order}
+          beside={sideOpen ? (request ? 'preview' : 'detail') : null}
+          phone={narrow || phone}
           result={
             outsideNote ? (
               <StatusPanel
@@ -499,12 +499,16 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           }
           briefing={
             <Briefing
-              host={host}
+              summary={summary}
+              scope={scope}
+              onScope={setScope}
               projects={projects}
               selectedProjectId={filters.project !== 'all' ? filters.project : null}
               onSelectProject={(id) => setFilters({ ...filters, project: id ?? 'all' })}
+              newBrowsers={browsers}
+              onOpenBrowsers={() => setView('sharing')}
               offline={unresponsive}
-              cloud={{ url: cloud.url, signedOut: cloud.signedOut, onSignIn: () => setView('sharing') }}
+              phone={narrow || phone}
             />
           }
           dim={unresponsive}
@@ -515,13 +519,25 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           onGroupBy={setGroupBy}
         />
       )
-      body = sideOpen ? (
-        <div className="cp-ui-split">
-          {list}
-          {panel}
-        </div>
-      ) : (
-        list
+      body = (
+        <>
+          <ProjectsStrip
+            chips={chips}
+            selectedId={filters.project !== 'all' ? filters.project : null}
+            onSelect={(id) => setFilters({ ...filters, project: id ?? 'all' })}
+            others={others && { chip: others, href: link?.url ? `${link.url}/account/machines` : null }}
+            onSignIn={signedOut ? () => setView('sharing') : undefined}
+            phone={narrow || phone}
+          />
+          {sideOpen ? (
+            <div className="cp-ui-split">
+              {list}
+              {panel}
+            </div>
+          ) : (
+            list
+          )}
+        </>
       )
     }
     body = (
@@ -549,16 +565,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     )
   }
 
-  const statusText = unresponsive
-    ? snapshot
-      ? `Last answer ${formatRelative(snapshot.at)} ago`
-      : 'Waiting for the control plane'
-    : isCatchingUp(load.status)
-      ? 'Catching up with what happened while the control plane was stopped'
-      : state === 'loading'
-        ? "Loading what's running on this machine…"
-        : `${active.length} active on this machine`
-
   const newWorkView = newWork && (
     <NewWorkDialog
       host={host}
@@ -585,16 +591,31 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     />
   )
   const drillIn = (narrow || phone) && newWorkView
+  // One text box per screen: where another one is open, the ask bar leaves and the header asks instead.
+  const writing = Boolean(drillIn || (view === 'work' && (message != null || (!request && selectedActivity?.capabilities.includes('message')))))
+  const small = narrow || phone
+  const startWork = (
+    <Button size="sm" variant="primary" onClick={handlers.onNewWork}>
+      <Plus size={16} />
+      New work
+    </Button>
+  )
 
   return (
     <PageShell>
       <PageHeader
         icon={<Activity />}
         title="Activity"
-        description={DESCRIPTION}
         onClose={pane.onRequestClose}
+        menu={menu.length > 0 ? menu : undefined}
         actions={
           <>
+            {writing && (
+              <Button size="sm" variant="ghost" onClick={chat.open} disabled={!chat.available}>
+                <Sparkles size={16} />
+                Ask
+              </Button>
+            )}
             <Button size="sm" variant="ghost" aria-pressed={chat.isOpen} onClick={chat.isOpen ? chat.close : chat.open} disabled={!chat.available}>
               <MessageSquare size={16} />
               Chat
@@ -606,38 +627,48 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       <MachineStrip view={strip} cpu={machine.cpu} loading={machine.summary == null && !unresponsive && work.loading} />
       <PageBody side={pane.panelSide}>
         <PageMain>
-          <div className="cp-ui-pane" ref={paneRef}>
-            <div className="cp-ui-segrow" ref={segRow}>
-              <SegmentedControl<ViewId>
-                aria-label="View"
-                variant="tabs"
-                value={view}
-                onChange={setView}
-                options={VIEWS.map((v) => ({
-                  value: v,
-                  icon: false as const,
-                  label:
-                    v === 'attention' ? (
-                      <>
-                        Attention {attentionCount > 0 && <span className="cp-ui-tabn"><Badge variant="warn">{attentionCount}</Badge></span>}
-                      </>
-                    ) : (
-                      v.charAt(0).toUpperCase() + v.slice(1)
-                    ),
-                }))}
-              />
+          <div className={`cp-ui-pane ${narrow || phone ? 'is-narrow' : ''}`} ref={paneRef}>
+            <div className="cp-fs-col">
+              {!message && (
+                <div className="cp-fs-tabs">
+                  <div className="cp-ui-segrow" ref={segRow}>
+                    <SegmentedControl<ViewId>
+                      aria-label="View"
+                      variant="tabs"
+                      value={view}
+                      onChange={setView}
+                      options={VIEWS.map((v) => ({
+                        value: v,
+                        icon: false as const,
+                        label:
+                          v === 'attention' ? (
+                            <>
+                              Attention {attentionCount > 0 && <span className="cp-ui-tabn"><Badge variant="warn">{attentionCount}</Badge></span>}
+                            </>
+                          ) : (
+                            v.charAt(0).toUpperCase() + v.slice(1)
+                          ),
+                      }))}
+                    />
+                  </div>
+                  {!small && startWork}
+                </div>
+              )}
+              {drillIn || body}
             </div>
-            {drillIn || body}
-            {!drillIn && (
-              <div className="cp-co-askdock">
-                <AskBar host={host} projects={projects} narrow={narrow || phone} offline={unresponsive} />
-              </div>
-            )}
           </div>
-          <StatusBar>
-            {!unresponsive && state !== 'loading' && <StatusDot tone="accent" pulse />}
-            <span>{statusText}</span>
-          </StatusBar>
+          {!writing && (
+            <div className={`cp-fs-dock ${small ? 'is-narrow' : ''}`}>
+              <div className="cp-fs-dock-in">
+                {small && (
+                  <Button className="cp-fs-new" size="lg" variant="primary" aria-label="New work" onClick={handlers.onNewWork}>
+                    <Plus size={18} />
+                  </Button>
+                )}
+                <AskBar host={host} projects={projects} narrow={small} offline={unresponsive} />
+              </div>
+            </div>
+          )}
         </PageMain>
       </PageBody>
       {view !== 'work' && (
@@ -655,14 +686,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       )}
       {!drillIn && newWorkView}
       {stopping && <StopOutsidePopover host={host} activity={stopping.activity} anchor={stopping.anchor} onClose={() => setStopping(null)} onStopped={work.refresh} />}
-      {reviewKey && (
-        <ReviewKeyDialog
-          fingerprint={reviewKey.description ?? ''}
-          label={reviewKey.title ?? undefined}
-          onBlock={() => blockKey(reviewKey)}
-          onClose={() => setReviewKey(null)}
-        />
-      )}
     </PageShell>
   )
 }
