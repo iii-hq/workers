@@ -311,6 +311,10 @@ pub fn parse(answer: &Value, now: i64) -> Parsed {
                         rss_bytes: p["rss_bytes"].as_u64().unwrap_or(0),
                         cwd: p["cwd"].as_str().map(str::to_owned),
                         in_container: p["container"].is_string(),
+                        app: p["app_pid"]
+                            .as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .map(|pid| (pid, p["app_start_time"].as_u64().unwrap_or(0))),
                     })
                 })
                 .collect()
@@ -919,5 +923,27 @@ mod tests {
         };
         assert_eq!(ports_of("port-row").as_deref(), Some("[8088]"));
         assert_eq!(ports_of("server").as_deref(), Some("[3000]"));
+    }
+
+    /// D-49: Chrome's processes are one app, the browser the system names,
+    /// though the browser itself is not among the heaviest.
+    #[test]
+    fn the_processes_of_one_app_are_one_row_by_the_app_the_system_names() {
+        let renderer = |pid: u64| {
+            json!({ "pid": pid, "start_time": 7, "ppid": 15, "name": "chrome-headless-shell",
+                    "cpu_percent": 40.0, "rss_bytes": 100, "cwd": "/work",
+                    "app_pid": 10, "app_start_time": 5 })
+        };
+        let parsed = parse(
+            &json!({ "top": [renderer(20), renderer(21), renderer(22)] }),
+            1,
+        );
+        assert_eq!(parsed.top[0].app, Some((10, 5)));
+        let apps = outside::apps(&parsed.top);
+        assert_eq!(apps.len(), 1, "{apps:?}");
+        assert_eq!((apps[0].pid, apps[0].start_time), (10, 5));
+        assert_eq!(apps[0].name, "chrome-headless-shell");
+        assert_eq!(apps[0].process_count, 3);
+        assert_eq!(apps[0].cpu_percent, 120.0);
     }
 }
