@@ -242,11 +242,11 @@ export function Long(props: { text: string; testTag: string; children: (text: Ac
   )
 }
 
-/** What may be missing of the hours above, which begin at `from`. */
-export function Gap(props: { from: number }) {
+/** What may be missing of the hours above, which begin at `from`: of any worker, or of the one they are of. */
+export function Gap(props: { from: number; worker?: string }) {
   return (
-    <Text testTag="gap" role="small" tone="muted" visible={!!gap(props.from)}>
-      {gap(props.from) ?? ''}
+    <Text testTag="gap" role="small" tone="muted" visible={!!gap(props.from, props.worker)}>
+      {gap(props.from, props.worker) ?? ''}
     </Text>
   )
 }

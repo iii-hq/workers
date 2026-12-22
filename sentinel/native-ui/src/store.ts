@@ -230,14 +230,20 @@ export const cardFor = (problem: Problem): Card => untrack(() => cardsOf([proble
 
 /** Since when it hears every worker that it is not told to ignore now. */
 export const heardAll = (): number => Math.max(0, ...(health()?.heard.values() ?? []))
-const knownOf = (c: Card | null | undefined, read: Activity | null): number =>
+const knownOf = (c: Card | undefined, read: Activity | null): number =>
   c ? knownFrom(c.watch, read) : Math.max(heardAll(), knownFrom(watch(), read))
 /** From when on no error in the last day, or in the month, means that there was none: at all, or of one problem. */
-export const dayKnown = (c?: Card | null): number => knownOf(c, day())
-export const monthKnown = (c?: Card | null): number => knownOf(c, month())
-/** What may be missing of the hours from `from` on. */
-export const gap = (from: number): string | null =>
-  gapText(watch(), from, clock(), now()) ?? unheardText(health()?.heard, from, clock(), now())
+export const dayKnown = (c?: Card): number => knownOf(c, day())
+export const monthKnown = (): number => knownOf(undefined, month())
+/** What may be missing of the hours from `from` on: of any worker, or of one. */
+export const gap = (from: number, worker?: string): string | null =>
+  gapText(watch(), from, clock(), now()) ??
+  unheardText(
+    [...(health()?.heard ?? [])].filter(([w]) => worker === undefined || w === worker),
+    from,
+    clock(),
+    now(),
+  )
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 

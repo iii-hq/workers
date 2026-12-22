@@ -328,6 +328,16 @@ describe('a worker that reads nothing', () => {
     expect(await hours({ store: at })).toContain(null)
   })
 
+  it('names on the page of a problem its own worker only', async () => {
+    const at = NOW - 5 * MINUTE
+    const page = async (heard: object) =>
+      read(await on('problem', { id: 'grp_smtp' }, status(world(), {}, { heard_since_ms: heard })), 'since').join('\n')
+    expect(await page({ inventory: at })).not.toContain('ignore')
+    expect(await page({ inventory: at, mailer: at - MINUTE })).toContain(
+      'It was told to ignore mailer until 14:20. What failed there meanwhile is not here.',
+    )
+  })
+
   it('does not vouch for the time a worker was ignored, and does for the others', async () => {
     const heard = (w: World, at: number) => status(w, {}, { heard_since_ms: { mailer: at, inventory: at } })
     const closed = async (at: number) => read(await on('root', {}, heard(calm(), at)), 'closed')

@@ -221,7 +221,7 @@ export function SinceItBegan(props: { subject: Subject }) {
             </Text>
           </Row>
         </Column>
-        <Gap from={bars()[0].from} />
+        <Gap from={bars()[0].from} worker={c().problem.worker} />
         <Card testTag="since-card" gap={4}>
           <Row gap={12}>
             <Text role="code" weight={1}>

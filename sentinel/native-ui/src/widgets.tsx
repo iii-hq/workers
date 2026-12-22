@@ -84,7 +84,6 @@ import {
   loadError,
   looks,
   month,
-  monthKnown,
   now,
   reading,
   sameClock,
@@ -414,7 +413,6 @@ function ProblemView() {
         going: c.going,
         stopped: c.stopped && isOpen(c.problem),
         first: c.problem.first,
-        from: monthKnown(c),
       })
     )
   })

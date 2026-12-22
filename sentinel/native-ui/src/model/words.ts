@@ -57,12 +57,12 @@ export const gapText = (watch: Watch, from: number, clock: Clock, now: number): 
 
 /** Whose errors were not read for some of the time since `from`: they were ignored. */
 export function unheardText(
-  heard: ReadonlyMap<string, number> | undefined,
+  heard: readonly (readonly [string, number])[],
   from: number,
   clock: Clock,
   now: number,
 ): string | null {
-  const late = [...(heard ?? [])].filter(([, at]) => at > from)
+  const late = heard.filter(([, at]) => at > from)
   if (!late.length) return null
   const who = late.length === 1 ? late[0][0] : count(late.length, 'worker')
   const until = sinceText(clock, Math.max(...late.map(([, at]) => at)), now)

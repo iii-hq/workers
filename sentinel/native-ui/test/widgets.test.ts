@@ -1,6 +1,7 @@
 /** What sentinel puts on Home, at each size the gallery offers. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
+import { DAY, MINUTE } from '../src/model/time'
 import { look, NOW, STATUS } from './data'
 import { called, changed, read, slow, world } from './fake'
 import { cell, home, on, type Size, shown } from './kit'
@@ -131,6 +132,22 @@ describe('One problem', () => {
     const host = await home('problem', 'L', { problem: 'grp_wh' })
     expect(host.prop('problem-heat', 'rows')).toEqual(['27 Nov', '4 Dec', '11 Dec', 'Today'])
     expect(read(host, 'problem-says')[0]).toContain('the same hours as last Friday')
+  })
+
+  it('vouches for its own worker only from when that one is heard', async () => {
+    const at = NOW - MINUTE
+    const of = async (id: string, size: Size, heard: object) => {
+      const w = world()
+      w.groups.wh.times = w.groups.wh.times.filter((t) => t < NOW - DAY)
+      w.status = { ...STATUS, ingest: { ...(STATUS.ingest as object), heard_since_ms: heard } }
+      return home('problem', size, { problem: id }, w)
+    }
+    const bars = async (heard: object) => (await of('grp_smtp', 'M', heard)).prop('problem-bars', 'series')
+    expect(await bars({ inventory: at })).not.toContain(null)
+    expect(await bars({ mailer: at })).toContain(null)
+    const day = async (heard: object) => read(await of('grp_wh', 'L', heard), 'problem').join(' ')
+    expect(await day({ mailer: at })).toContain('None today, ')
+    expect(await day({ inventory: at })).toContain('None known today, ')
   })
 
   it('that is not kept any more says so', async () => {

@@ -222,8 +222,8 @@ export interface Known {
   stopped: boolean
   /** Its first error ever; null when that is not among what was asked. */
   first: number | null
-  /** From when on an hour without errors is known to have had none. */
-  from: number
+  /** From when on an hour without errors is known to have had none; absent where none is asked about. */
+  from?: number
 }
 
 /** The days that had errors by hour, the last ones; null when there are none. */
@@ -271,7 +271,7 @@ export function heatOf(h: Hours, clock: Clock, now: number, known: Known, least 
       const title = d ? `${name(d)}, ${two(hour)}:00` : ''
       if (!d || !n) {
         // Of an hour in which nobody says it was read, only that none is known.
-        const read = !!d && d.start + hour * HOUR >= known.from
+        const read = !!d && d.start + hour * HOUR >= (known.from ?? Number.POSITIVE_INFINITY)
         return {
           title,
           errors: read ? 'No errors' : 'None known',
