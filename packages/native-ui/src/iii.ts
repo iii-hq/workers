@@ -231,16 +231,20 @@ export interface Mic {
    * Starts a recording, within 5 s of a touch of the person: a press, a hold,
    * a long press, a choice or a Page's shortcut that the script got as an
    * event. A choice is what they leave chosen, told once at the end: a Slider
-   * let go, a time taken, something dropped. Typing in a field, its submit, a
-   * scroll, a focus, the end of a hold and an answer to `confirm` are no
-   * touch. One touch starts one recording, and the app's own Stop, or any
-   * change of page (`iii.nav.push` and a pop too), takes back any touch
-   * before it: call this in the handler of the press itself, never in an
-   * effect, in the page just pushed or when another recording ends. The app
-   * itself asks the person before the worker's first one, and remembers a
-   * yes. Fails with `denied` (they or the system said no; the next start asks
-   * again), `busy` (one runs already), `forbidden` (no touch is left to start
-   * it) or `unsupported`.
+   * let go, a time taken, something dropped. A yes to `confirm`, an item
+   * taken from `actionMenu` and the button of a `toast` are touches too, from
+   * when they are given. Typing in a field, its submit, a `prompt`'s answer,
+   * a `ValueView`'s edit, a scroll and a focus are none, nor is the end of a
+   * hold: `release` and `cancel` take back the start's. One touch starts one
+   * recording, and is used up for a widget's `iii.nav.push` and `iii.chat`
+   * too. The app's own Stop, or any change of page (`iii.nav.push` and a pop
+   * too), takes back any touch before it: call this in the handler of the
+   * press itself, or right after that yes, never in an effect, in the page
+   * just pushed or when another recording ends. The app itself asks the
+   * person before the worker's first one, and remembers a yes. Fails with
+   * `denied` (they or the system said no; the next start asks again), `busy`
+   * (one runs already), `forbidden` (no touch is left to start it) or
+   * `unsupported`.
    */
   start(opts?: MicOptions): Promise<MicRecording>
 }
