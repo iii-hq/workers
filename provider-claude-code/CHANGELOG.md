@@ -59,6 +59,14 @@
   it. The ADE's model details popover shows the email, organization and
   plan. No token is read or returned.
 
+- **Claude Code sessions know how to call iii functions.** Each session gets
+  the engine's address as `III_URL`, which replaces an `III_URL` from your
+  shell or your Claude Code settings, and a short note in its system prompt on
+  using `iii call` when the `iii` tool is on the PATH. The note is added to
+  your own `--append-system-prompt` text in `claude_args`, if there is one.
+  An engine URL with a user name, a password or a query string is never
+  passed on. `harness.iii_cli: false` turns both off.
+
 ### Fixed
 
 - **A pasted message can't end its own paste.** The marker that ends a paste

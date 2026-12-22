@@ -736,6 +736,7 @@ impl Worker {
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
+                    config.engine_url.as_deref(),
                 )
             })
             // An agent's sub-agents start on their own copy (`delegated.rs`).
@@ -1218,6 +1219,7 @@ pub(crate) mod tests_support {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            engine_url: None,
         };
         Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
     }
@@ -1389,6 +1391,22 @@ mod tests {
         });
         assert_eq!(again.on_steered_prompt("s1", "end with BANANA").await, None);
         assert!(again.with("s1", |s| s.external.is_empty()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_settings_file_carries_the_engine_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            stream: false,
+            engine_url: Some("ws://127.0.0.1:2".into()),
+            ..worker(dir.path()).config.clone()
+        };
+        let w = Worker::new(IIIClient::new("ws://127.0.0.1:9"), config);
+        super::tests_support::record_calls(&w);
+        w.boot().await.unwrap();
+        let settings = std::fs::read(w.config.settings_file()).unwrap();
+        let settings: Value = serde_json::from_slice(&settings).unwrap();
+        assert_eq!(settings["env"]["III_URL"], "ws://127.0.0.1:2");
     }
 
     fn add(w: &Worker, id: &str, account: Option<(&str, &str)>) {
