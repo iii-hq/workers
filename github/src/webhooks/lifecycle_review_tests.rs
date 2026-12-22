@@ -166,6 +166,149 @@ async fn lost_patch_response_allows_cleanup_after_restart_without_releasing_fore
     }
 }
 
+async fn blocked_cleanup(dir: &Path) -> Service {
+    let s = service(dir).await;
+    tests::seed(&s);
+    s.ensure_hook("owner/repo", "https://one.example", "1")
+        .await
+        .unwrap();
+    stop_watches(&s);
+    configure_gh(dir, json!({"fail_get_hook":true, "fail_status":404}));
+    assert!(matches!(
+        s.recover_on_startup().await,
+        Err(Failure::CleanupBlocked { status: 404, .. })
+    ));
+    assert!(gh_calls(dir, "DELETE").is_empty());
+    s
+}
+
+#[tokio::test]
+async fn inaccessible_hook_stays_pending_across_restart_until_scoped_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = blocked_cleanup(dir.path()).await;
+    let before = gh_state(dir.path());
+    reopen_store(&mut s, dir.path()).await;
+    s.recover_on_startup().await.unwrap();
+    s.recover(Some("other/repo")).await.unwrap();
+    s.cleanup().await.unwrap();
+    assert_eq!(gh_state(dir.path()), before);
+    let pending = s.status("w1").unwrap();
+    assert_eq!(pending.status, WatchState::CleanupPending);
+    assert_eq!(pending.health.cleanup_attempts, 1);
+    assert_eq!(pending.health.cleanup_blocked_http_status, Some(404));
+    assert_eq!(pending.health.cleanup_hook_id, Some(42));
+    configure_gh(dir.path(), json!({"fail_get_hook":false}));
+    s.recover(Some("Owner/Repo")).await.unwrap();
+    assert_eq!(gh_calls(dir.path(), "DELETE").len(), 1);
+    let done = s.status("w1").unwrap();
+    assert_eq!(done.status, WatchState::Stopped);
+    assert!(done.health.cleanup_blocked_http_status.is_none());
+    assert!(done.health.last_error.is_none());
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn confirmation_requires_exact_blocked_hook_and_no_live_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = blocked_cleanup(dir.path()).await;
+    let confirm = |id| UnwatchRequest {
+        watch_id: "w1".into(),
+        confirm_hook_removed: Some(id),
+    };
+    let before = gh_state(dir.path());
+    assert!(s.unwatch(confirm(43)).await.is_err());
+    s.store()
+        .unwrap()
+        .change(|d| {
+            d.watches.get_mut("w2").unwrap().status = WatchState::Preparing;
+            Ok(())
+        })
+        .unwrap();
+    assert!(s.unwatch(confirm(42)).await.is_err());
+    assert!(
+        s.store()
+            .unwrap()
+            .read()
+            .unwrap()
+            .repos
+            .contains_key("owner/repo")
+    );
+    s.store()
+        .unwrap()
+        .change(|d| {
+            let w = d.watches.get_mut("w2").unwrap();
+            w.status = WatchState::CleanupPending;
+            w.snapshot.merged = true;
+            w.lease_id = Some("lease-w2".into());
+            Ok(())
+        })
+        .unwrap();
+    let bus = s.bus.as_ref().unwrap();
+    bus.reply("tunnel::release", Err(offline()));
+    assert!(s.unwatch(confirm(42)).await.is_err());
+    assert!(s.store().unwrap().read().unwrap().repos.is_empty());
+    assert_eq!(s.status("w2").unwrap().status, WatchState::CleanupPending);
+    // The failed lease belongs to a sibling of the confirmed watch.
+    let error = s.unwatch(confirm(42)).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("github::pr::unwatch using only watch_id")
+    );
+    bus.reply("tunnel::release", Ok(Value::Null));
+    s.unwatch(UnwatchRequest {
+        watch_id: "w1".into(),
+        confirm_hook_removed: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(bus.calls().len(), 2);
+    assert!(
+        bus.calls()
+            .iter()
+            .all(|call| call.payload["lease_id"] == "lease-w2")
+    );
+    assert_eq!(s.status("w1").unwrap().status, WatchState::Stopped);
+    assert!(s.status("w1").unwrap().health.last_error.is_none());
+    assert_eq!(s.status("w2").unwrap().status, WatchState::Completed);
+    assert_eq!(gh_state(dir.path()), before);
+    s.iii.shutdown_async().await;
+}
+
+#[tokio::test]
+async fn confirmation_preserves_final_notification_failures_and_other_leases() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = blocked_cleanup(dir.path()).await;
+    let before = gh_state(dir.path());
+    s.store()
+        .unwrap()
+        .change(|d| {
+            let mut unrelated = d.watches["w1"].clone();
+            unrelated.spec.watch_id = "other".into();
+            unrelated.spec.repo = "other/repo".into();
+            unrelated.lease_id = Some("other-lease".into());
+            d.watches.insert("other".into(), unrelated);
+            d.last_error = Some("outbox publication failed: offline".into());
+            Ok(())
+        })
+        .unwrap();
+    let done = s
+        .unwatch(UnwatchRequest {
+            watch_id: "w1".into(),
+            confirm_hook_removed: Some(42),
+        })
+        .await
+        .unwrap();
+    assert_eq!(done.status, WatchState::Stopped);
+    assert_eq!(
+        done.health.last_error.as_deref(),
+        Some("outbox publication failed: offline")
+    );
+    assert_eq!(gh_state(dir.path()), before);
+    assert!(s.bus.as_ref().unwrap().calls().is_empty());
+    s.iii.shutdown_async().await;
+}
+
 #[tokio::test]
 async fn pending_patch_does_not_authorize_unknown_urls_ids_or_failed_reads() {
     for failure in ["url", "id", "read"] {

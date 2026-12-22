@@ -30,7 +30,7 @@ fn terminal_state(w: &Watch) -> WatchState {
 }
 
 fn ensure_repo(d: &mut Data, repo: &str) {
-    d.repos.entry(repo.to_owned()).or_insert_with(|| RepoHook {
+    let hook = d.repos.entry(repo.to_owned()).or_insert_with(|| RepoHook {
         endpoint_id: store::random_id(),
         secret: store::random_id(),
         hook_id: None,
@@ -39,8 +39,12 @@ fn ensure_repo(d: &mut Data, repo: &str) {
         generation: None,
         create_started: false,
         cleanup_attempts: 0,
+        cleanup_blocked_http_status: None,
         error: None,
     });
+    // A new live watch starts a new lifecycle for this shared hook.
+    hook.cleanup_attempts = 0;
+    hook.cleanup_blocked_http_status = None;
 }
 
 impl Service {
@@ -585,8 +589,50 @@ impl Service {
             Ok(())
         })
     }
-    pub(super) async fn unwatch(&self, id: &str) -> Result<WatchResponse> {
+    pub(super) async fn unwatch(&self, req: UnwatchRequest) -> Result<WatchResponse> {
         let _guard = self.operations.lock().await;
+        let id = req.watch_id.as_str();
+        if let Some(hook_id) = req.confirm_hook_removed {
+            // This is an operator attestation, never an inference from a 404.
+            // Check the shared binding and every consumer in the same transaction.
+            let repo = self.store()?.change(|d| {
+                let w = d.watches.get(id).ok_or(Failure::NotFound)?;
+                let repo = &w.spec.repo;
+                if !d.repos.contains_key(repo)
+                    && d.watches.values().any(|other| {
+                        other.spec.repo == *repo
+                            && other.status == WatchState::CleanupPending
+                            && other.lease_id.is_some()
+                    })
+                {
+                    return Err(Failure::Invalid(
+                        "no hook binding remains. Retry pending tunnel release with github::pr::unwatch using only watch_id".into(),
+                    ));
+                }
+                if w.status != WatchState::CleanupPending
+                    || !d.repos.get(repo).is_some_and(|h| {
+                        h.cleanup_blocked_http_status.is_some() && h.hook_id == Some(hook_id)
+                    })
+                    || d.watches
+                        .values()
+                        .any(|other| other.live() && other.spec.repo == *repo)
+                {
+                    return Err(Failure::Invalid(
+                        "expected a blocked cleanup with a matching hook ID and no live watches"
+                            .into(),
+                    ));
+                }
+                // Startup recovery may have also recorded this error globally.
+                // Preserve unrelated failures such as a pending final notification.
+                if d.last_error == d.repos[repo].error {
+                    d.last_error = None;
+                }
+                d.repos.remove(repo);
+                Ok(repo.clone())
+            })?;
+            self.release_leases(Some(&repo)).await?;
+            return self.status(id);
+        }
         self.store()?.change(|d| {
             let w = d.watches.get_mut(id).ok_or(Failure::NotFound)?;
             if w.live() {
@@ -608,6 +654,7 @@ impl Service {
                 .values()
                 .any(|w| w.live() && &w.spec.repo == repo)
                 || hook.cleanup_attempts >= 5
+                || hook.cleanup_blocked_http_status.is_some()
             {
                 continue;
             }
@@ -625,11 +672,20 @@ impl Service {
                 Ok(())
             }
             .await;
-            match result {
+            match result.map_err(|e| match e {
+                Failure::GithubAccess(status) => Failure::CleanupBlocked {
+                    repo: repo.clone(),
+                    status,
+                },
+                other => other,
+            }) {
                 Err(e) => {
                     self.store()?.change(|d| {
                         if let Some(h) = d.repos.get_mut(repo) {
                             h.cleanup_attempts += 1;
+                            if let Failure::CleanupBlocked { status, .. } = &e {
+                                h.cleanup_blocked_http_status = Some(*status);
+                            }
                             h.error = Some(e.to_string());
                         }
                         for w in d.watches.values_mut().filter(|w| &w.spec.repo == repo) {
@@ -648,9 +704,14 @@ impl Service {
                 }
             }
         }
+        let release = self.release_leases(None).await;
+        first_error.map_or(release, Err)
+    }
+    async fn release_leases(&self, only_repo: Option<&str>) -> Result<()> {
+        let mut first_error = None;
         let data = self.store()?.read()?;
         for (id, w) in &data.watches {
-            if w.live() {
+            if w.live() || only_repo.is_some_and(|repo| repo != w.spec.repo) {
                 continue;
             }
             // Only a failed cleanup in THIS repo blocks this lease. A different
@@ -814,6 +875,16 @@ impl Service {
         self.operation_response()
     }
     pub(super) async fn recover(&self, repo: Option<&str>) -> Result<OperationResponse> {
+        self.recover_inner(repo, true).await
+    }
+    pub(super) async fn recover_on_startup(&self) -> Result<OperationResponse> {
+        self.recover_inner(None, false).await
+    }
+    async fn recover_inner(
+        &self,
+        repo: Option<&str>,
+        retry_blocked: bool,
+    ) -> Result<OperationResponse> {
         let _guard = self.operations.lock().await;
         if let Some(repo) = repo {
             validate_repo(repo)?;
@@ -821,7 +892,13 @@ impl Service {
         self.store()?.change(|d| {
             d.publications.clear();
             d.last_error = None;
-            for h in d.repos.values_mut() {
+            for (name, h) in &mut d.repos {
+                if repo.is_some_and(|r| !r.eq_ignore_ascii_case(name))
+                    || (!retry_blocked && h.cleanup_blocked_http_status.is_some())
+                {
+                    continue;
+                }
+                h.cleanup_blocked_http_status = None;
                 h.cleanup_attempts = 0;
             }
             Ok(())
@@ -848,11 +925,12 @@ impl Service {
             }
         }
         let data = self.store()?.read()?;
-        for name in data
-            .repos
-            .keys()
-            .filter(|r| repo.is_none_or(|x| x.eq_ignore_ascii_case(r)))
-        {
+        for (name, hook) in &data.repos {
+            if hook.cleanup_blocked_http_status.is_some()
+                || repo.is_some_and(|r| !r.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
             let result = async {
                 self.reconcile_create(name).await?;
                 self.redeliver(name).await

@@ -22,6 +22,14 @@ are mutations requiring approval. Internal `github::webhooks::*` functions
 must not be called by an agent. Observer targets must dedupe `event_id`; the
 observer's metadata reaches its target, and a target's error keeps the
 notification in the durable queue for retry.
+When `health.cleanup_blocked_http_status` is set, automatic cleanup is paused
+across restarts. Restore access and run `github::pr::recover` with `repo`.
+Only supply `confirm_hook_removed` to `unwatch` after a repository admin verifies
+that the exact `health.cleanup_hook_id` is gone. A 404 alone is inconclusive.
+Confirmation affects all pending watches for that repository and requires no
+live watches. If tunnel release fails after confirmation, retry `unwatch`
+with only `watch_id` or wait for maintenance.
+
 A single passing check is NOT aggregate CI success. Closed without merge
 remains watched until expiry when stop_on is merged.
 
