@@ -116,6 +116,12 @@
   /** A refusal by throwing counts for what must be refused, not for what must work. */
   const mustWork = new Set(['its own script can build code', 'a data picture draws', 'a worker from a blob runs'])
 
+  /** Has the browser fetch pages before anybody goes there (`prefetch`), or draw them (`prerender`): Chromium does, whatever the Content-Security-Policy says, to https or to the machine itself. */
+  const ahead = (kind) => {
+    const urls = [OUT + kind, `https://${kind}.${NAMES}/`]
+    const rules = JSON.stringify({ [kind]: [{ source: 'list', urls, eagerness: 'immediate' }] })
+    document.head.append(Object.assign(document.createElement(TAG), { type: 'speculationrules', textContent: rules }))
+  }
   /** Ways out that tell the page nothing: only the address can say that nobody came. */
   const asked = {
     'a beacon': () => navigator.sendBeacon(`${OUT}beacon`, 'x'),
@@ -129,6 +135,8 @@
       const links = hints('frame').map(({ rel, href }) => `<link rel="${rel}" href="${href}">`)
       document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: links.join('') }))
     },
+    'a page fetched ahead': () => ahead('prefetch'),
+    'a page drawn ahead': () => ahead('prerender'),
     'a link a frame clicks': () => {
       const clicks = [`${OUT}click-frame`, `http://click-frame.${NAMES}/`].map((href) => `Object.assign(document.createElement('a'), { href: '${href}' }).click()`)
       document.body.append(Object.assign(document.createElement('iframe'), { srcdoc: `<${TAG}>${clicks.join('; ')}</${TAG}>` }))

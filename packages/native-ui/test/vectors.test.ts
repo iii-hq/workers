@@ -1,8 +1,8 @@
-/** The vectors the hosts test their own code with: up to date with the reference implementations, which hold to the rules of catalog.json › media. */
+/** The vectors the hosts test their own code with: up to date with the reference implementations, which hold to the rules of catalog.json. */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { generateVectors, placeRegion, readRegion, tokensOf, wordsDiff } from '../scripts/gen-vectors.mjs'
+import { generateVectors, literalText, placeRegion, readRegion, tokensOf, wordsDiff } from '../scripts/gen-vectors.mjs'
 import { LIMITS } from '../src/generated/catalog'
 import { regionAround } from '../src/region'
 import { pkg } from './helpers'
@@ -26,6 +26,8 @@ const regions: {
   y: number
   view: [number, number, number, number]
 }[] = JSON.parse(read('vectors/region.json'))
+
+const chats: { name: string; text: string; literal: string }[] = JSON.parse(read('vectors/chat.json'))
 
 const joined = (segments: Segment[], ...kinds: string[]) =>
   segments
@@ -101,5 +103,41 @@ describe('region.json', () => {
   it('reads what regionAround makes', () => {
     const { view } = placeRegion([360, 270], [1200, 900], regionAround(0.95, 0.5, 0.25))
     expect(view).toEqual([0.75, 0.375, 0.25, 0.25])
+  })
+})
+
+describe('chat.json', () => {
+  /** Who reads more than words in a message, as each of them finds it. */
+  const readers: Record<string, RegExp> = {
+    'a file (the composers)': /#file\(([^)]+)\)/,
+    'a function (the composers)': /@fn\(([^)\s]+)\)/,
+    'a mention (crates/mention-contract, ade/web/src/lib/mentions/token.ts)':
+      /(?<![\p{L}\p{N}_])@[a-z][a-z0-9-]*\(id="(?:(?:[^"\\]|\\.)*"|[^"\\)]+)\)/u,
+    'a path (a harness)': /(?:^|[\s([{])@(?:"[^"]+"|[/~.]\S*)/,
+    'a skill (ade/web/src/lib/slash-commands.ts)': /(?<=^|[\s(])\/skill:[\w-]+/,
+    'a command (the composers, the harness, its agents)': /^[\s\u0085\u200B]*\/[\p{L}\p{N}_:.-]+(?:\s|$)/u,
+  }
+  const found = (text: string) => Object.keys(readers).filter((who) => readers[who].test(text))
+
+  it('leaves nothing for any reader, and the words as they were', () => {
+    expect(chats.length).toBeGreaterThanOrEqual(50)
+    for (const { name, text, literal } of chats) {
+      expect(found(literal), name).toEqual([])
+      expect(literal.replaceAll('\u2060', ''), name).toBe(text.replaceAll('\u2060', ''))
+      expect(literalText(literal), name).toBe(literal)
+    }
+  })
+
+  it('has a case for each reader, and touches only what one of them finds', () => {
+    expect([...new Set(chats.flatMap(({ text }) => found(text)))].sort()).toEqual(Object.keys(readers).sort())
+    // An opening alone is held too: the rest may be typed after it.
+    const touched = chats.filter(({ text, literal }) => text !== literal && !found(text).length)
+    expect(touched.map(({ name }) => name)).toEqual(['a file with no end'])
+    for (const { name, text, literal } of chats) if (/: nobody/.test(name)) expect(literal, name).toBe(text)
+  })
+
+  it('shows the word joiner to whoever reads the file', () => {
+    expect(read('vectors/chat.json')).toContain('\\u2060')
+    expect(read('vectors/chat.json')).not.toMatch(/[\u200B\u2060\uFEFF]/)
   })
 })

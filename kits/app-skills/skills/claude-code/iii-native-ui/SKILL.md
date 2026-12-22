@@ -337,8 +337,9 @@ test('lists the notes and adds one', async () => {
     ns: 'demo-notes',
     calls: {
       'demo-notes::list': () => ({ notes }),
-      'demo-notes::add': (p: { text: string }) => {
-        notes.unshift({ id: '2', text: p.text, when: '2026-01-01 10:05' })
+      'demo-notes::add': (payload) => {
+        const { text } = payload as { text: string }
+        notes.unshift({ id: '2', text, when: '2026-01-01 10:05' })
         return notes[0]
       },
     },
