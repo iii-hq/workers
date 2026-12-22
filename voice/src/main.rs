@@ -15,6 +15,7 @@
 //! 7. wait for a signal, end every call and close every session so observers
 //!    see the end, then shut the SDK down cleanly
 
+use std::io::Write;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -86,12 +87,18 @@ unsafe fn disable_trace_payloads() {
     unsafe { std::env::set_var("III_DISABLE_TRACE_PAYLOADS", "1") };
 }
 
-/// Logs where a panic was and not its message, which quotes the text when a
-/// text was cut in the wrong place: no word said goes to a log.
+/// Logs where a panic was, and its message only when it is a literal of the
+/// code: any other may quote what was said, as when a text is cut in the wrong
+/// place, and no word said goes to a log.
 fn keep_words_out_of_panics() {
     std::panic::set_hook(Box::new(|panic| {
         let place = panic.location().map(ToString::to_string);
-        eprintln!("voice panicked at {}", place.unwrap_or_default());
+        let place = place.unwrap_or_default();
+        let literal = panic.payload().downcast_ref::<&'static str>();
+        let message = literal.unwrap_or(&"(message hidden: it may quote what was said)");
+        // Not `eprintln!`: it panics when nobody reads the log any more, and a
+        // panic in here ends the worker.
+        let _ = writeln!(std::io::stderr(), "voice panicked at {place}: {message}");
     }));
 }
 
@@ -245,4 +252,47 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     speaker.stop(None).await;
     iii.shutdown_async().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::*;
+
+    /// A worker of its own that panics three times, run by the tests below.
+    #[test]
+    #[ignore = "run by the tests below, as another process"]
+    fn panics() {
+        keep_words_out_of_panics();
+        let said = String::from("the words that were said");
+        let _ = std::panic::catch_unwind(|| panic!("a literal of the code"));
+        let _ = std::panic::catch_unwind(|| panic!("{said}"));
+        let _ = std::panic::catch_unwind(|| said[..usize::MAX].len());
+    }
+
+    fn panicking(stderr: impl Into<Stdio>) -> std::process::Output {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::panics", "--ignored", "--nocapture"])
+            .stderr(stderr)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_panic_logs_its_place_and_no_words() {
+        let log = String::from_utf8(panicking(Stdio::piped()).stderr).unwrap();
+        assert_eq!(log.matches("voice panicked at src/main.rs").count(), 3);
+        assert!(log.contains("a literal of the code"), "{log}");
+        assert!(!log.contains("words that were"), "{log}");
+        assert_eq!(log.matches("hidden").count(), 2, "{log}");
+    }
+
+    #[test]
+    fn a_panic_that_cannot_be_logged_does_not_end_the_worker() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let ended = panicking(writer);
+        assert!(ended.status.success(), "{}", ended.status);
+    }
 }
