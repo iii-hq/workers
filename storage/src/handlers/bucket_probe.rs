@@ -13,6 +13,7 @@
 //! that bucket sends it. Error texts are returned with every credential the
 //! probe used scrubbed.
 
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +25,7 @@ use crate::backend::factory::{self, Purpose};
 use crate::binding;
 use crate::config::{BucketConfig, WorkerConfig, parse_bucket};
 use crate::configuration::StorageRuntime;
+use crate::fx::{LiveBuckets, LocalObjects};
 use crate::material::{self, BucketError, Material, Stage};
 use crate::redaction::{at, template_paths};
 
@@ -90,7 +92,7 @@ impl TestBucketResp {
     }
 }
 
-pub async fn handle(
+pub async fn handle_test(
     state: &AppState,
     runtime: &StorageRuntime,
     req: TestBucketReq,
@@ -234,7 +236,13 @@ async fn run(
         }
     }
 
-    let snapshot = state.catalog.read().await.config.clone();
+    let snapshot = state
+        .catalog
+        .read()
+        .await
+        .config
+        .clone()
+        .fx::<Read<LiveBuckets>>();
     match tokio::time::timeout(budget, probe(state, &label, &bucket, &snapshot)).await {
         Ok(resp) => resp,
         Err(_) => TestBucketResp::failed(
@@ -314,7 +322,8 @@ async fn probe(
 
 /// A local bucket works when its storage directory can be written: the
 /// bucket's directory when it exists, else the nearest existing parent
-/// (the save creates the rest). Nothing is left behind.
+/// (the save creates the rest). Nothing is left behind. That parent can be out
+/// of the folder of `LocalObjects`: a known gap, see `crate::fx`.
 async fn probe_local(
     label: &str,
     bucket: &BucketConfig,
@@ -330,15 +339,16 @@ async fn probe_local(
     let target = root.join("buckets").join(bucket.underlying(label));
     let result = tokio::task::spawn_blocking(move || {
         let mut dir = target.as_path();
-        while !dir.exists() {
+        while !dir.exists().fx::<Read<LocalObjects>>() {
             dir = dir
                 .parent()
                 .ok_or_else(|| "no existing parent directory".to_string())?;
         }
         let probe = dir.join(format!(".iii-storage-probe-{:016x}", rand::random::<u64>()));
         std::fs::write(&probe, b"probe")
+            .fx::<Write<LocalObjects>>()
             .map_err(|e| format!("{} is not writable: {e}", dir.display()))?;
-        let _ = std::fs::remove_file(&probe);
+        let _ = std::fs::remove_file(&probe).fx::<Delete<LocalObjects>>();
         Ok::<_, String>(())
     })
     .await
@@ -403,7 +413,7 @@ mod tests {
     #[tokio::test]
     async fn literals_unknown_keys_and_missing_values_fail_as_config() {
         let f = fixture(json!({ "buckets": {} })).await;
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "bucket": {
@@ -419,7 +429,7 @@ mod tests {
                 .unwrap()
                 .contains("literal credential")
         );
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "bucket": { "provider": "s3", "region": "r", "bucket": "b", "nope": 1 } })),
@@ -427,7 +437,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resp.stage, Some(Stage::Config));
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "bucket": { "provider": "s3", "region": "r" } })),
@@ -435,7 +445,9 @@ mod tests {
         .await
         .unwrap();
         assert!(resp.message.unwrap().contains("`bucket.bucket`"));
-        let resp = handle(&f.state, &f.runtime, req(json!({}))).await.unwrap();
+        let resp = handle_test(&f.state, &f.runtime, req(json!({})))
+            .await
+            .unwrap();
         assert_eq!(resp.stage, Some(Stage::Config));
     }
 
@@ -447,12 +459,12 @@ mod tests {
             "provider": "s3", "region": "us-east-1", "bucket": "b", "endpoint_url": "http://127.0.0.1:1",
             "access_key_id": "AKIA", "secret_access_key": "secret://NEW_SK" }, "timeout_ms": 3000 }))
         };
-        let resp = handle(&f.state, &f.runtime, probe()).await.unwrap();
+        let resp = handle_test(&f.state, &f.runtime, probe()).await.unwrap();
         assert_eq!(resp.stage, Some(Stage::Secrets), "{:?}", resp.message);
         assert!(resp.message.unwrap().contains("secret://NEW_SK"));
         // Stored a second later: the next test sees it (no cached failure).
         f.secrets.set("secret://NEW_SK", Ok("sk"));
-        let resp = handle(&f.state, &f.runtime, probe()).await.unwrap();
+        let resp = handle_test(&f.state, &f.runtime, probe()).await.unwrap();
         assert_eq!(resp.stage, Some(Stage::Endpoint), "{:?}", resp.message);
         assert_eq!(resp.direct_downloads, Some(true));
     }
@@ -461,7 +473,7 @@ mod tests {
     async fn rejected_credentials_are_auth_and_scrubbed() {
         let (port, got) = recording_server().await;
         let f = fixture(json!({ "buckets": {} })).await;
-        let resp = handle(&f.state, &f.runtime, req(json!({
+        let resp = handle_test(&f.state, &f.runtime, req(json!({
             "bucket": { "provider": "s3", "region": "us-east-1", "bucket": "b", "force_path_style": true,
                         "endpoint_url": format!("http://127.0.0.1:{port}") },
             "credentials": { "access_key_id": "AKIATEST", "secret_access_key": "sk-typed", "session_token": "tok-typed" },
@@ -490,7 +502,7 @@ mod tests {
         f.secrets.set("secret://PROD_SK", Ok("prod-secret"));
         let elsewhere = format!("http://127.0.0.1:{port}");
         // The stored reference, aimed elsewhere.
-        let resp = handle(&f.state, &f.runtime, req(json!({ "bucket": {
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "bucket": {
             "provider": "s3", "region": "us-east-1", "bucket": "b", "endpoint_url": elsewhere,
             "access_key_id": "AKIA", "secret_access_key": "secret://PROD_SK" }, "timeout_ms": 3000 })))
         .await
@@ -498,7 +510,7 @@ mod tests {
         assert_eq!(resp.stage, Some(Stage::Config));
         assert!(resp.message.unwrap().contains("belongs to bucket `prod`"));
         // The stored literal (redacted), aimed elsewhere.
-        let resp = handle(&f.state, &f.runtime, req(json!({ "name": "prod", "bucket": {
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "name": "prod", "bucket": {
             "provider": "s3", "region": "us-east-1", "endpoint_url": elsewhere,
             "access_key_id": "AKIA", "secret_access_key": "secret://PROD_SK", "session_token": "__redacted__" }, "timeout_ms": 3000 })))
         .await
@@ -509,7 +521,7 @@ mod tests {
             "nothing reached the other endpoint"
         );
         // The same endpoint is fine (it fails to connect, but it is tried).
-        let resp = handle(&f.state, &f.runtime, req(json!({ "name": "prod", "bucket": {
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "name": "prod", "bucket": {
             "provider": "s3", "region": "us-east-1", "endpoint_url": "https://S3.prod.internal:443",
             "access_key_id": "AKIA", "secret_access_key": "secret://PROD_SK", "session_token": "__redacted__" }, "timeout_ms": 3000 })))
         .await
@@ -520,12 +532,12 @@ mod tests {
     #[tokio::test]
     async fn a_local_bucket_checks_its_directory_and_a_stored_bucket_tests_by_name() {
         let f = fixture(json!({ "buckets": { "scratch": { "provider": "local" } } })).await;
-        let resp = handle(&f.state, &f.runtime, req(json!({ "name": "scratch" })))
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "name": "scratch" })))
             .await
             .unwrap();
         assert!(resp.ok, "{:?}", resp.message);
         assert_eq!(resp.provider, "local");
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "bucket": { "provider": "local", "bucket": "fresh" } })),
@@ -533,7 +545,7 @@ mod tests {
         .await
         .unwrap();
         assert!(resp.ok, "{:?}", resp.message);
-        let resp = handle(&f.state, &f.runtime, req(json!({ "name": "nope" })))
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "name": "nope" })))
             .await
             .unwrap();
         assert_eq!(resp.stage, Some(Stage::Config));
@@ -555,7 +567,7 @@ mod tests {
                 "access_key_id": "${AK}", "secret_access_key": sk } })
         };
         // Kept: expanded, and the probe goes out (and fails to connect).
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(entry("http://127.0.0.1:1", "${SK}")),
@@ -564,7 +576,7 @@ mod tests {
         .unwrap();
         assert_eq!(resp.stage, Some(Stage::Endpoint), "{:?}", resp.message);
         // Changed: refused.
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(entry("http://127.0.0.1:1", "${HOME}")),
@@ -575,7 +587,7 @@ mod tests {
         assert!(resp.message.unwrap().contains("env://NAME"));
         // Kept, toward another endpoint: refused, nothing sent.
         let (port, got) = recording_server().await;
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(entry(&format!("http://127.0.0.1:{port}"), "${SK}")),
@@ -619,7 +631,7 @@ mod tests {
             ("session_token", "secret://PROD_SK"),
             ("session_token", "secret://BROKEN_SK"),
         ] {
-            let resp = handle(&f.state, &f.runtime, s3(field, value))
+            let resp = handle_test(&f.state, &f.runtime, s3(field, value))
                 .await
                 .unwrap();
             assert_eq!(
@@ -630,7 +642,7 @@ mod tests {
             );
         }
         let other_spelling = dir.path().join(".").join("sa.json");
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "bucket": {
@@ -641,7 +653,7 @@ mod tests {
         .unwrap();
         assert_eq!(resp.stage, Some(Stage::Config), "{:?}", resp.message);
         // The host's own credentials do not go to an unknown endpoint either.
-        let resp = handle(&f.state, &f.runtime, req(json!({ "bucket": {
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "bucket": {
             "provider": "s3", "region": "r", "bucket": "b", "endpoint_url": evil }, "timeout_ms": 3000 })))
         .await
         .unwrap();
@@ -655,7 +667,7 @@ mod tests {
     #[tokio::test]
     async fn credentials_without_a_bucket_and_unknown_keys_are_refused() {
         let f = fixture(json!({ "buckets": { "scratch": { "provider": "local" } } })).await;
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "name": "scratch", "credentials": { "secret_access_key": "x" } })),
@@ -680,7 +692,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_template_cannot_be_tested_before_it_is_saved() {
         let f = fixture(json!({ "buckets": {} })).await;
-        let resp = handle(
+        let resp = handle_test(
             &f.state,
             &f.runtime,
             req(json!({ "bucket": {
@@ -701,7 +713,7 @@ mod tests {
     async fn an_unreachable_endpoint_is_the_endpoint_stage_within_the_budget() {
         let f = fixture(json!({ "buckets": {} })).await;
         let started = Instant::now();
-        let resp = handle(&f.state, &f.runtime, req(json!({ "bucket": {
+        let resp = handle_test(&f.state, &f.runtime, req(json!({ "bucket": {
             "provider": "r2", "account_id": "acc", "bucket": "b", "endpoint_url": "http://127.0.0.1:1" },
             "credentials": { "access_key_id": "a", "secret_access_key": "s" }, "timeout_ms": 4000 })))
         .await

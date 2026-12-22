@@ -9,6 +9,7 @@ use super::*;
 use crate::config::{LocalHttpConfig, LocalProviderConfig};
 use crate::events::dispatcher::EventDispatcher;
 use crate::events::normalize::{EventKind, ObjectEventNormalized};
+use crate::fx::LocalObjects;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -20,6 +21,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use hmac::{Hmac, Mac};
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -151,9 +153,12 @@ impl LocalRuntime {
             .map(|value| value.data_dir.as_str())
             .unwrap_or("data/storage");
         let root = iii_worker_paths::resolve_path(data_dir);
-        tokio::fs::create_dir_all(&root).await.map_err(|error| {
-            provider_error(format!("create local data dir {}: {error}", root.display()))
-        })?;
+        tokio::fs::create_dir_all(&root)
+            .fx::<Write<LocalObjects>>()
+            .await
+            .map_err(|error| {
+                provider_error(format!("create local data dir {}: {error}", root.display()))
+            })?;
 
         // Signed transfers need the HTTP listener; when the operator did not
         // configure one, fall back to a free loopback port instead of leaving
@@ -287,9 +292,12 @@ pub async fn prepare(
         .map(|value| value.data_dir.as_str())
         .unwrap_or("data/storage");
     let root = iii_worker_paths::resolve_path(data_dir);
-    tokio::fs::create_dir_all(&root).await.map_err(|error| {
-        provider_error(format!("create local data dir {}: {error}", root.display()))
-    })?;
+    tokio::fs::create_dir_all(&root)
+        .fx::<Write<LocalObjects>>()
+        .await
+        .map_err(|error| {
+            provider_error(format!("create local data dir {}: {error}", root.display()))
+        })?;
 
     let default_http = LocalHttpConfig::default();
     let (listener, public_url) = match Some(
@@ -422,7 +430,7 @@ pub fn build(
     worker_bucket: String,
     underlying_bucket: String,
 ) -> Result<Arc<dyn Backend>, BackendError> {
-    ctx.service.backend(worker_bucket, underlying_bucket)
+    ctx.service.open_bucket(worker_bucket, underlying_bucket)
 }
 
 pub struct LocalService {
@@ -434,7 +442,7 @@ pub struct LocalService {
 }
 
 impl LocalService {
-    fn backend(
+    fn open_bucket(
         self: &Arc<Self>,
         worker_bucket: String,
         underlying_bucket: String,
@@ -455,12 +463,14 @@ impl LocalService {
             return Ok(existing);
         }
         let bucket_root = self.root.join("buckets").join(&underlying_bucket);
-        std::fs::create_dir_all(bucket_root.join(OBJECTS_DIR)).map_err(|error| {
-            provider_error(format!(
-                "create local bucket directory {}: {error}",
-                bucket_root.display()
-            ))
-        })?;
+        std::fs::create_dir_all(bucket_root.join(OBJECTS_DIR))
+            .fx::<Write<LocalObjects>>()
+            .map_err(|error| {
+                provider_error(format!(
+                    "create local bucket directory {}: {error}",
+                    bucket_root.display()
+                ))
+            })?;
         let backend = Arc::new(LocalBackend {
             service: self.clone(),
             store: Arc::new(LocalStore {
@@ -534,10 +544,19 @@ impl LocalService {
         Ok(url.into())
     }
 
-    fn emit(&self, event: ObjectEventNormalized) {
+    fn emit_created(&self, event: ObjectEventNormalized) {
         let dispatcher = self.dispatcher.clone();
         tokio::spawn(async move {
-            if !dispatcher.dispatch(event).await {
+            if !dispatcher.dispatch_created(event).await {
+                tracing::warn!("one or more local object event subscribers did not acknowledge");
+            }
+        });
+    }
+
+    fn emit_deleted(&self, event: ObjectEventNormalized) {
+        let dispatcher = self.dispatcher.clone();
+        tokio::spawn(async move {
+            if !dispatcher.dispatch_deleted(event).await {
                 tracing::warn!("one or more local object event subscribers did not acknowledge");
             }
         });
@@ -583,30 +602,36 @@ impl LocalBackend {
     /// the two. Once open, the descriptor keeps this version readable.
     async fn open_object(&self, key: &str) -> Result<(StoredMetadata, File), BackendError> {
         let _guard = self.store.commit_lock.lock().await;
-        let metadata = self.metadata(key).await?;
+        let metadata = self.read_metadata(key).await?;
         let data_path = self.store.data_path(&metadata.data_file);
-        let file = File::open(&data_path).await.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                BackendError::NotFound
-            } else {
-                provider_error(format!("read object {}: {error}", data_path.display()))
-            }
-        })?;
+        let file = File::open(&data_path)
+            .fx::<Read<LocalObjects>>()
+            .await
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    BackendError::NotFound
+                } else {
+                    provider_error(format!("read object {}: {error}", data_path.display()))
+                }
+            })?;
         Ok((metadata, file))
     }
 
-    async fn metadata(&self, key: &str) -> Result<StoredMetadata, BackendError> {
+    async fn read_metadata(&self, key: &str) -> Result<StoredMetadata, BackendError> {
         let metadata_path = self.store.metadata_path(key);
-        let bytes = tokio::fs::read(&metadata_path).await.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                BackendError::NotFound
-            } else {
-                provider_error(format!(
-                    "read metadata {}: {error}",
-                    metadata_path.display()
-                ))
-            }
-        })?;
+        let bytes = tokio::fs::read(&metadata_path)
+            .fx::<Read<LocalObjects>>()
+            .await
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    BackendError::NotFound
+                } else {
+                    provider_error(format!(
+                        "read metadata {}: {error}",
+                        metadata_path.display()
+                    ))
+                }
+            })?;
         let metadata: StoredMetadata = serde_json::from_slice(&bytes).map_err(|error| {
             provider_error(format!(
                 "parse local object metadata {}: {error}",
@@ -624,21 +649,27 @@ impl LocalBackend {
         let parent = metadata_path
             .parent()
             .ok_or_else(|| provider_error("local object path has no parent"))?;
-        tokio::fs::create_dir_all(parent).await.map_err(|error| {
-            provider_error(format!("create object shard {}: {error}", parent.display()))
-        })?;
+        tokio::fs::create_dir_all(parent)
+            .fx::<Write<LocalObjects>>()
+            .await
+            .map_err(|error| {
+                provider_error(format!("create object shard {}: {error}", parent.display()))
+            })?;
         let mut nonce = [0_u8; 12];
         rand::thread_rng().fill_bytes(&mut nonce);
         let digest = hex::encode(Sha256::digest(key.as_bytes()));
         let data_file = format!("{digest}-{}.data", hex::encode(nonce));
         let data_path = parent.join(&data_file);
         let temp_path = parent.join(format!("{data_file}-{TMP_SUFFIX}"));
-        let file = File::create(&temp_path).await.map_err(|error| {
-            provider_error(format!(
-                "create upload temp file {}: {error}",
-                temp_path.display()
-            ))
-        })?;
+        let file = File::create(&temp_path)
+            .fx::<Write<LocalObjects>>()
+            .await
+            .map_err(|error| {
+                provider_error(format!(
+                    "create upload temp file {}: {error}",
+                    temp_path.display()
+                ))
+            })?;
         Ok(PendingUpload {
             file,
             temp_path,
@@ -664,6 +695,7 @@ impl LocalBackend {
         pending
             .file
             .write_all(chunk)
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| provider_error(format!("write local upload: {error}")))?;
         pending.hasher.update(chunk);
@@ -682,11 +714,13 @@ impl LocalBackend {
         pending
             .file
             .flush()
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| provider_error(format!("flush local upload: {error}")))?;
         pending
             .file
             .sync_data()
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| provider_error(format!("sync local upload: {error}")))?;
         drop(pending.file);
@@ -711,6 +745,7 @@ impl LocalBackend {
             .metadata_path
             .with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>()));
         tokio::fs::write(&metadata_temp, encoded)
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -721,10 +756,12 @@ impl LocalBackend {
 
         let _guard = self.store.commit_lock.lock().await;
         let previous = tokio::fs::read(&pending.metadata_path)
+            .fx::<Read<LocalObjects>>()
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoredMetadata>(&bytes).ok());
         tokio::fs::rename(&pending.temp_path, &pending.data_path)
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -733,6 +770,7 @@ impl LocalBackend {
                 ))
             })?;
         tokio::fs::rename(&metadata_temp, &pending.metadata_path)
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -743,14 +781,16 @@ impl LocalBackend {
         if let Some(previous) = previous
             && previous.data_file != stored.data_file
         {
-            let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file)).await;
+            let _ = tokio::fs::remove_file(self.store.data_path(&previous.data_file))
+                .fx::<Delete<LocalObjects>>()
+                .await;
         }
         self.emit_created(&stored);
         Ok(stored)
     }
 
     fn emit_created(&self, metadata: &StoredMetadata) {
-        self.service.emit(ObjectEventNormalized {
+        self.service.emit_created(ObjectEventNormalized {
             bucket: self.store.worker_bucket.clone(),
             key: metadata.key.clone(),
             size: metadata.size,
@@ -764,7 +804,7 @@ impl LocalBackend {
     }
 
     fn emit_deleted(&self, key: String) {
-        self.service.emit(ObjectEventNormalized {
+        self.service.emit_deleted(ObjectEventNormalized {
             bucket: self.store.worker_bucket.clone(),
             key,
             size: 0,
@@ -779,7 +819,9 @@ impl LocalBackend {
 
     async fn abort_upload(pending: PendingUpload) {
         drop(pending.file);
-        let _ = tokio::fs::remove_file(pending.temp_path).await;
+        let _ = tokio::fs::remove_file(pending.temp_path)
+            .fx::<Delete<LocalObjects>>()
+            .await;
     }
 
     async fn stream_into_pending<S, E>(
@@ -836,6 +878,15 @@ impl LocalStore {
     }
 }
 
+/// Removes one file of an object. Outside the `#[async_trait]` impl: the
+/// coverage of the check counts no line of a method body there.
+async fn remove_stored_file(path: &Path) -> std::io::Result<()> {
+    tokio::fs::remove_file(path)
+        .fx::<Delete<LocalObjects>>()
+        .await?;
+    Ok(())
+}
+
 #[async_trait]
 impl Backend for LocalBackend {
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
@@ -860,27 +911,30 @@ impl Backend for LocalBackend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         reject_version(req.version_id.as_deref())?;
         // Keep an overwrite from retiring the referenced data file between
         // reading its metadata and opening its bytes.
         let (metadata, file) = {
             let _guard = self.store.commit_lock.lock().await;
-            let metadata = self.metadata(&req.key).await?;
+            let metadata = self.read_metadata(&req.key).await?;
             let (start, end) = match req.range {
                 Some(range) => range.span(metadata.size)?,
                 None => (0, metadata.size),
             };
             ByteRange::check_cap(start, end, req.max_inline_bytes)?;
             let data_path = self.store.data_path(&metadata.data_file);
-            let file = File::open(&data_path).await.map_err(|error| {
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    BackendError::NotFound
-                } else {
-                    provider_error(format!("read object {}: {error}", data_path.display()))
-                }
-            })?;
+            let file = File::open(&data_path)
+                .fx::<Read<LocalObjects>>()
+                .await
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        BackendError::NotFound
+                    } else {
+                        provider_error(format!("read object {}: {error}", data_path.display()))
+                    }
+                })?;
             (metadata, (file, start, end))
         };
         // Once open, the descriptor keeps this version readable even if an
@@ -906,14 +960,14 @@ impl Backend for LocalBackend {
         })
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         reject_version(req.version_id.as_deref())?;
         if req.checksum_mode {
             return Err(BackendError::PresignUnsupported(
                 "checksum-enabled HEAD is unsupported".into(),
             ));
         }
-        let metadata = self.metadata(&req.key).await?;
+        let metadata = self.read_metadata(&req.key).await?;
         Ok(HeadResp {
             metadata: (!metadata.metadata.is_empty()).then_some(metadata.metadata),
             checksum_sha256: None,
@@ -930,21 +984,22 @@ impl Backend for LocalBackend {
         let metadata_path = self.store.metadata_path(&req.key);
         let _guard = self.store.commit_lock.lock().await;
         let existed = tokio::fs::try_exists(&metadata_path)
+            .fx::<Read<LocalObjects>>()
             .await
             .map_err(|error| provider_error(format!("stat local object: {error}")))?;
         if !existed {
             return Ok(DeleteResp { deleted: false });
         }
-        let metadata = self.metadata(&req.key).await?;
+        let metadata = self.read_metadata(&req.key).await?;
         let data_path = self.store.data_path(&metadata.data_file);
-        tokio::fs::remove_file(&data_path).await.map_err(|error| {
+        remove_stored_file(&data_path).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 BackendError::NotFound
             } else {
                 provider_error(format!("delete object {}: {error}", data_path.display()))
             }
         })?;
-        tokio::fs::remove_file(&metadata_path)
+        remove_stored_file(&metadata_path)
             .await
             .map_err(|error| provider_error(format!("delete object metadata: {error}")))?;
         drop(_guard);
@@ -1172,12 +1227,12 @@ async fn download_handler(
     // later overwrite retires the old directory entry.
     let (metadata, file) = {
         let _guard = backend.store.commit_lock.lock().await;
-        let metadata = match backend.metadata(&operation.key).await {
+        let metadata = match backend.read_metadata(&operation.key).await {
             Ok(value) => value,
             Err(error) => return backend_error_response(error),
         };
         let data_path = backend.store.data_path(&metadata.data_file);
-        let file = match File::open(&data_path).await {
+        let file = match File::open(&data_path).fx::<Read<LocalObjects>>().await {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return StatusCode::NOT_FOUND.into_response();
@@ -1484,7 +1539,7 @@ enum ListEntry {
 
 fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
     let mut out = Vec::new();
-    let Ok(shards) = std::fs::read_dir(root) else {
+    let Ok(shards) = std::fs::read_dir(root).fx::<Read<LocalObjects>>() else {
         return Ok(out);
     };
     for shard in shards.flatten() {
@@ -1494,7 +1549,7 @@ fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
         if !kind.is_dir() {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(shard.path()) else {
+        let Ok(files) = std::fs::read_dir(shard.path()).fx::<Read<LocalObjects>>() else {
             continue;
         };
         for file in files.flatten() {
@@ -1503,6 +1558,7 @@ fn scan_metadata(root: &Path) -> Result<Vec<StoredMetadata>, BackendError> {
                 continue;
             }
             match std::fs::read(&path)
+                .fx::<Read<LocalObjects>>()
                 .map_err(|error| error.to_string())
                 .and_then(|bytes| {
                     serde_json::from_slice::<StoredMetadata>(&bytes)
@@ -1582,7 +1638,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl EventDispatcher for RecordingDispatcher {
-        async fn dispatch(&self, event: ObjectEventNormalized) -> bool {
+        async fn dispatch_created(&self, event: ObjectEventNormalized) -> bool {
+            self.0.lock().unwrap().push(event);
+            true
+        }
+
+        async fn dispatch_deleted(&self, event: ObjectEventNormalized) -> bool {
             self.0.lock().unwrap().push(event);
             true
         }
@@ -1618,7 +1679,7 @@ mod tests {
             .await
             .unwrap();
         let head = backend
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "key".into(),
                 ..Default::default()
             })
@@ -1632,7 +1693,7 @@ mod tests {
         for key in ["key", "missing"] {
             assert!(matches!(
                 backend
-                    .head(HeadReq {
+                    .head_object(HeadReq {
                         key: key.into(),
                         checksum_mode: true,
                         ..Default::default()
@@ -1657,7 +1718,7 @@ mod tests {
             .await
             .unwrap();
         let got = backend
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "reports/2026/a.txt".into(),
                 ..Default::default()
             })
@@ -1829,7 +1890,7 @@ mod tests {
             .expect("local buckets copy server-side");
         assert_eq!(kept.size, body.len() as u64);
         let read = cdn
-            .get(GetReq {
+            .read_object(GetReq {
                 key: "kept.dmg".into(),
                 ..Default::default()
             })
@@ -1839,7 +1900,7 @@ mod tests {
         assert_eq!(read.etag, kept.etag);
         assert_eq!(read.content_type, "application/octet-stream");
         let head = cdn
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "kept.dmg".into(),
                 ..Default::default()
             })
@@ -1861,7 +1922,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let head = cdn
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "workers/app/1/app.dmg".into(),
                 ..Default::default()
             })
@@ -1874,7 +1935,7 @@ mod tests {
         // The source stays; a missing one is NotFound and writes nothing.
         assert!(
             staging
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "staging/1/app.dmg".into(),
                     ..Default::default()
                 })
@@ -1893,7 +1954,7 @@ mod tests {
             .await;
         assert!(matches!(missing, Err(BackendError::NotFound)));
         assert!(matches!(
-            cdn.head(HeadReq {
+            cdn.head_object(HeadReq {
                 key: "never".into(),
                 ..Default::default()
             })
@@ -2085,7 +2146,7 @@ mod tests {
             let backend = backend.clone();
             async move {
                 backend
-                    .get(GetReq {
+                    .read_object(GetReq {
                         key: "k".into(),
                         version_id: None,
                         max_inline_bytes: cap,
@@ -2152,7 +2213,7 @@ mod tests {
         assert_eq!(upload.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert!(matches!(
             backend
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "limited.bin".into(),
                     version_id: None,
                     checksum_mode: false,

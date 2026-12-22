@@ -62,6 +62,7 @@ fn make_state(id: Uuid) -> SandboxState {
         idle_timeout_secs: 300,
         stopped: false,
         boundary: sandbox_libkrun::wire::BOUNDARY_VM,
+        network: false,
     }
 }
 

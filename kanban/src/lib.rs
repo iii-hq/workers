@@ -21,6 +21,7 @@ pub mod configuration;
 pub mod dispatch;
 pub mod events;
 pub mod functions;
+pub mod fx;
 pub mod mentions;
 pub mod native_ui;
 pub mod plan;

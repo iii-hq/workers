@@ -8,6 +8,7 @@
 //! (no process-wide env mutation — see review CRITICAL #1).
 
 use super::*;
+use crate::fx::{AdcFile, GceMetadata, GceMetadataName, Gcs, GcsKeyFile, GoogleIam, GoogleOauth};
 use chrono::TimeZone;
 use gcloud_storage::client::{Client, ClientConfig};
 use gcloud_storage::http::Error as GcsHttpError;
@@ -19,6 +20,7 @@ use gcloud_storage::http::objects::get::GetObjectRequest;
 use gcloud_storage::http::objects::list::ListObjectsRequest;
 use gcloud_storage::http::objects::upload::{Media, UploadObjectRequest, UploadType};
 use gcloud_storage::sign::{SignedURLMethod, SignedURLOptions};
+use iii_sdk::fx::{Fx, Get, Post, Read};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -52,7 +54,7 @@ pub struct GcsBackendOpts {
 }
 
 impl GcsBackend {
-    pub async fn build(opts: GcsBackendOpts, bucket: String) -> Result<Self, BackendError> {
+    pub async fn from_opts(opts: GcsBackendOpts, bucket: String) -> Result<Self, BackendError> {
         let uses_host_key_file = opts.credentials_json.is_none() && opts.credentials_file.is_some();
         let mut config = if let Some(json) = opts.credentials_json.as_deref() {
             // The parse error never quotes the input (it may be a key).
@@ -66,6 +68,7 @@ impl GcsBackend {
                 })?;
             ClientConfig::default()
                 .with_credentials(creds)
+                .fx::<Post<GoogleOauth>>()
                 .await
                 .map_err(|e| {
                     BackendError::AuthFailed(format!("gcs auth (credentials_json): {e}"))
@@ -86,11 +89,16 @@ impl GcsBackend {
             // checked); a key that does not sign reads like any other.
             ClientConfig::default()
                 .with_credentials(creds)
+                .fx::<Post<GoogleOauth>>()
                 .await
                 .map_err(|_| unusable_key_file())?
         } else {
             ClientConfig::default()
                 .with_auth()
+                .fx::<Read<AdcFile>>()
+                .fx::<Post<GoogleOauth>>()
+                .fx::<Get<GceMetadata>>()
+                .fx::<Get<GceMetadataName>>()
                 .await
                 .map_err(|e| BackendError::AuthFailed(format!("gcs auth (ADC): {e}")))?
         };
@@ -161,6 +169,9 @@ impl Backend for GcsBackend {
                 req.body,
                 &upload,
             )
+            .fx::<Post<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         Ok(PutResp {
@@ -170,7 +181,7 @@ impl Backend for GcsBackend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         let mut get_req = GetObjectRequest {
             bucket: self.bucket.clone(),
             object: req.key.clone(),
@@ -184,6 +195,9 @@ impl Backend for GcsBackend {
         let object = self
             .client
             .get_object(&get_req)
+            .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         let size = if object.size < 0 {
@@ -211,6 +225,9 @@ impl Backend for GcsBackend {
             };
             self.client
                 .download_object(&download_req, &range)
+                .fx::<Get<Gcs>>()
+                .fx::<Post<GoogleOauth>>()
+                .fx::<Get<GceMetadata>>()
                 .await
                 .map_err(|e| self.map_error(e))?
         };
@@ -231,7 +248,7 @@ impl Backend for GcsBackend {
         })
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         if req.checksum_mode {
             return Err(BackendError::PresignUnsupported(
                 "checksum-enabled HEAD is unsupported".into(),
@@ -248,6 +265,9 @@ impl Backend for GcsBackend {
         let object = self
             .client
             .get_object(&get_req)
+            .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         let size = if object.size < 0 {
@@ -282,7 +302,14 @@ impl Backend for GcsBackend {
         if let Some(v) = req.version_id.as_deref() {
             del_req.generation = v.parse::<i64>().ok();
         }
-        match self.client.delete_object(&del_req).await {
+        match self
+            .client
+            .delete_object(&del_req)
+            .fx::<Post<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
+            .await
+        {
             Ok(()) => Ok(DeleteResp { deleted: true }),
             Err(e) => match self.map_error(e) {
                 BackendError::NotFound => Ok(DeleteResp { deleted: false }),
@@ -302,6 +329,9 @@ impl Backend for GcsBackend {
                 max_results: Some(req.limit.min(1_000) as i32),
                 ..Default::default()
             })
+            .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))?;
         let objects = resp
@@ -358,6 +388,10 @@ impl Backend for GcsBackend {
         let url = self
             .client
             .signed_url(&self.bucket, &req.key, None, None, opts)
+            // Signs through the IAM API when the key cannot sign.
+            .fx::<Post<GoogleIam>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| BackendError::PresignUnsupported(format!("gcs signed_url: {e}")))?;
         let expires_at = Utc::now() + chrono::Duration::seconds(req.expires_in_seconds as i64);
@@ -387,6 +421,9 @@ impl Backend for GcsBackend {
                 max_results: Some(1),
                 ..Default::default()
             })
+            .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Get<GceMetadata>>()
             .await;
         match result {
             Ok(_) => Ok(()),
@@ -458,7 +495,9 @@ fn host_key_file(path: &str) -> Result<gcloud_auth::credentials::CredentialsFile
     use std::io::Read;
     let regular =
         |meta: &std::fs::Metadata| meta.is_file() && meta.len() > 0 && meta.len() <= KEY_FILE_CAP;
-    let meta = std::fs::metadata(path).map_err(|_| unusable_key_file())?;
+    let meta = std::fs::metadata(path)
+        .fx::<iii_sdk::fx::Read<GcsKeyFile>>()
+        .map_err(|_| unusable_key_file())?;
     if !regular(&meta) {
         return Err(unusable_key_file());
     }
@@ -470,13 +509,17 @@ fn host_key_file(path: &str) -> Result<gcloud_auth::credentials::CredentialsFile
         // Swapped for a FIFO after the check: opening must not wait for a writer.
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let file = options.open(path).map_err(|_| unusable_key_file())?;
+    let file = options
+        .open(path)
+        .fx::<iii_sdk::fx::Read<GcsKeyFile>>()
+        .map_err(|_| unusable_key_file())?;
     if !file.metadata().is_ok_and(|meta| regular(&meta)) {
         return Err(unusable_key_file());
     }
     let mut bytes = Vec::new();
     file.take(KEY_FILE_CAP + 1)
         .read_to_end(&mut bytes)
+        .fx::<iii_sdk::fx::Read<GcsKeyFile>>()
         .map_err(|_| unusable_key_file())?;
     if bytes.len() as u64 > KEY_FILE_CAP {
         return Err(unusable_key_file());
@@ -547,7 +590,7 @@ mod tests {
             host_key_file: false,
         };
         let head = backend
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "key".into(),
                 ..Default::default()
             })
@@ -559,7 +602,7 @@ mod tests {
         assert_eq!(head.metadata.unwrap()["source"], "test");
         assert!(head.checksum_sha256.is_none() && head.checksum_type.is_none());
         let result = backend
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: "key".into(),
                 checksum_mode: true,
                 ..Default::default()
@@ -575,7 +618,7 @@ mod tests {
     // — the SDK should return a recoverable Result we then map to AuthFailed.
     #[tokio::test]
     async fn gcs_construction_with_missing_creds_returns_auth_error() {
-        let r = GcsBackend::build(
+        let r = GcsBackend::from_opts(
             GcsBackendOpts {
                 credentials_json: None,
                 credentials_file: Some("/nonexistent/path/to/sa.json".into()),
@@ -591,7 +634,7 @@ mod tests {
 
     #[tokio::test]
     async fn gcs_build_with_endpoint_url_does_not_panic() {
-        let r = GcsBackend::build(
+        let r = GcsBackend::from_opts(
             GcsBackendOpts {
                 credentials_json: None,
                 credentials_file: None,
@@ -610,7 +653,7 @@ mod tests {
     }
 
     async fn build_with_file(path: &str) -> Result<GcsBackend, BackendError> {
-        GcsBackend::build(
+        GcsBackend::from_opts(
             GcsBackendOpts {
                 credentials_json: None,
                 credentials_file: Some(path.into()),
@@ -711,7 +754,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_malformed_credentials_json_is_an_auth_error_that_never_quotes_it() {
-        let r = GcsBackend::build(
+        let r = GcsBackend::from_opts(
             GcsBackendOpts {
                 credentials_json: Some("{\"private_key\": \"LEAKME\"".into()),
                 credentials_file: None,

@@ -4,6 +4,7 @@
 //! varying endpoint URL and credentials.
 
 use super::*;
+use crate::fx::{R2, S3};
 use crate::material::Stage;
 use aws_config::retry::RetryConfig;
 use aws_config::{BehaviorVersion, Region};
@@ -16,6 +17,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{BucketLocationConstraint, CreateBucketConfiguration};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use chrono::TimeZone;
+use iii_sdk::fx::{Fx, Get, Post};
 use std::time::Duration;
 
 pub struct S3Backend {
@@ -56,7 +58,7 @@ pub struct S3StaticCreds {
 }
 
 impl S3Backend {
-    pub async fn build(opts: S3BackendOpts<'_>, bucket: String) -> Result<Self, BackendError> {
+    pub async fn from_opts(opts: S3BackendOpts<'_>, bucket: String) -> Result<Self, BackendError> {
         let copy_scope = format!(
             "{}|{}|{}|{}|{}",
             opts.provider_tag,
@@ -142,7 +144,7 @@ impl S3Backend {
         if let Some(v) = version_id.clone() {
             g = g.version_id(v);
         }
-        let resp = match g.send().await {
+        let resp = match g.send().fx::<Get<S3>>().fx::<Get<R2>>().await {
             Ok(resp) => resp,
             Err(error) if status_of(&error) == Some(416) => {
                 return self.empty_read(key, version_id, range).await;
@@ -211,7 +213,7 @@ impl S3Backend {
         range: ByteRange,
     ) -> Result<GetResp, BackendError> {
         let head = self
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key,
                 version_id,
                 checksum_mode: false,
@@ -365,9 +367,11 @@ impl Backend for S3Backend {
             .head_bucket()
             .bucket(&self.bucket)
             .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
             .await
-            .map(|_| ())
-            .map_err(map_s3_error)
+            .map_err(map_s3_error)?;
+        Ok(())
     }
 
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
@@ -386,7 +390,12 @@ impl Backend for S3Backend {
         for (k, v) in req.metadata {
             put = put.metadata(k, v);
         }
-        let resp = put.send().await.map_err(map_s3_error)?;
+        let resp = put
+            .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         Ok(PutResp {
             etag: resp.e_tag.unwrap_or_default(),
             size,
@@ -394,7 +403,7 @@ impl Backend for S3Backend {
         })
     }
 
-    async fn get(&self, req: GetReq) -> Result<GetResp, BackendError> {
+    async fn read_object(&self, req: GetReq) -> Result<GetResp, BackendError> {
         if let Some(range) = req.range {
             return self
                 .get_range(req.key, req.version_id, range, req.max_inline_bytes)
@@ -404,7 +413,12 @@ impl Backend for S3Backend {
         if let Some(v) = req.version_id {
             g = g.version_id(v);
         }
-        let resp = g.send().await.map_err(map_s3_error)?;
+        let resp = g
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let last_modified = resp
             .last_modified
             .and_then(|dt| {
@@ -480,6 +494,8 @@ impl Backend for S3Backend {
             .set_checksum_algorithm((!self.r2()).then_some(ChecksumAlgorithm::Sha256))
             .set_checksum_type((!self.r2()).then_some(ChecksumType::Composite))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         Ok(crate::handlers::multipart::CreateResp {
@@ -554,6 +570,8 @@ impl Backend for S3Backend {
                 .upload_id(&req.upload_id)
                 .set_part_number_marker(marker.clone())
                 .send()
+                .fx::<Get<S3>>()
+                .fx::<Get<R2>>()
                 .await
                 .map_err(map_s3_error)?;
             for p in r.parts() {
@@ -618,6 +636,8 @@ impl Backend for S3Backend {
                     .build(),
             )
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         let etag = r
@@ -656,6 +676,8 @@ impl Backend for S3Backend {
             .key(&req.key)
             .upload_id(&req.upload_id)
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
         {
             Ok(_) => Ok(()),
@@ -664,7 +686,7 @@ impl Backend for S3Backend {
         }
     }
 
-    async fn head(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
+    async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
         let mut h = self.client.head_object().bucket(&self.bucket).key(&req.key);
         if let Some(v) = req.version_id {
             h = h.version_id(v);
@@ -672,7 +694,12 @@ impl Backend for S3Backend {
         if req.checksum_mode {
             h = h.checksum_mode(aws_sdk_s3::types::ChecksumMode::Enabled);
         }
-        let resp = h.send().await.map_err(map_s3_error)?;
+        let resp = h
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let kind = resp.checksum_type.as_ref().map(|v| v.as_str());
         let checksum_type = if resp
             .checksum_sha256
@@ -719,7 +746,7 @@ impl Backend for S3Backend {
         if let Some(v) = req.version_id {
             d = d.version_id(v);
         }
-        match d.send().await {
+        match d.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(_) => Ok(DeleteResp { deleted: true }),
             Err(e) => match map_s3_error(e) {
                 BackendError::NotFound => Ok(DeleteResp { deleted: false }),
@@ -741,7 +768,12 @@ impl Backend for S3Backend {
         if let Some(cursor) = req.cursor {
             list = list.continuation_token(cursor);
         }
-        let resp = list.send().await.map_err(map_s3_error)?;
+        let resp = list
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let objects = resp
             .contents()
             .iter()
@@ -822,7 +854,7 @@ impl Backend for S3Backend {
         // source's content type and metadata: read them, and pin the copy to
         // the object they describe.
         let head = source
-            .head(HeadReq {
+            .head_object(HeadReq {
                 key: req.source_key.clone(),
                 ..Default::default()
             })
@@ -856,7 +888,12 @@ impl Backend for S3Backend {
                 copy = copy.metadata(name, value);
             }
         }
-        let resp = copy.send().await.map_err(map_s3_error)?;
+        let resp = copy
+            .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
+            .await
+            .map_err(map_s3_error)?;
         let etag = resp
             .copy_object_result
             .and_then(|result| result.e_tag)
@@ -883,13 +920,23 @@ impl Backend for S3Backend {
             .delimiter("/")
             .max_keys(1)
             .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
             .await
-            .map(|_| ())
-            .map_err(probe_failure)
+            .map_err(probe_failure)?;
+        Ok(())
     }
 
     async fn ensure_bucket(&self) -> Result<bool, BackendError> {
-        match self.client.head_bucket().bucket(&self.bucket).send().await {
+        match self
+            .client
+            .head_bucket()
+            .bucket(&self.bucket)
+            .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
+            .await
+        {
             Ok(_) => return Ok(false),
             // A HEAD answer has no body, so no error code: say what a
             // status means.
@@ -921,7 +968,7 @@ impl Backend for S3Backend {
                     .build(),
             );
         }
-        match create.send().await {
+        match create.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(_) => Ok(true),
             Err(error) => {
                 let code = error
@@ -1040,7 +1087,7 @@ mod tests {
     use super::*;
 
     async fn r2(access_key_id: &str) -> S3Backend {
-        S3Backend::build(
+        S3Backend::from_opts(
             S3BackendOpts {
                 region: "auto",
                 credentials: Some(S3StaticCreds {
@@ -1111,7 +1158,7 @@ mod tests {
                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Type: text/plain\r\nx-amz-checksum-sha256: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\nx-amz-checksum-type: FULL_OBJECT\r\nConnection: close\r\n\r\n").await.unwrap();
             }
         });
-        let backend = S3Backend::build(
+        let backend = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -1130,7 +1177,7 @@ mod tests {
         .unwrap();
         for mode in [false, true] {
             let head = backend
-                .head(HeadReq {
+                .head_object(HeadReq {
                     key: "key".into(),
                     version_id: None,
                     checksum_mode: mode,
@@ -1187,7 +1234,7 @@ mod tests {
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
             }
         });
-        let backend = S3Backend::build(
+        let backend = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -1237,7 +1284,7 @@ mod tests {
             checksum_sha256: checksum.clone(),
             expires_in_seconds: 60,
         };
-        let s3 = S3Backend::build(
+        let s3 = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -1270,7 +1317,7 @@ mod tests {
     #[tokio::test]
     async fn build_with_static_creds_does_not_panic() {
         // Construction-only smoke; no real network call.
-        let r = S3Backend::build(
+        let r = S3Backend::from_opts(
             S3BackendOpts {
                 region: "us-east-1",
                 credentials: Some(S3StaticCreds {
@@ -1292,7 +1339,7 @@ mod tests {
     #[tokio::test]
     async fn build_with_endpoint_url_does_not_panic() {
         // Used by R2 / local backends.
-        let r = S3Backend::build(
+        let r = S3Backend::from_opts(
             S3BackendOpts {
                 region: "auto",
                 credentials: Some(S3StaticCreds {
@@ -1322,7 +1369,7 @@ mod tests {
     #[tokio::test]
     async fn the_location_constraint_follows_the_aws_rule() {
         let build = |region: &'static str, tag: &'static str| async move {
-            S3Backend::build(
+            S3Backend::from_opts(
                 S3BackendOpts {
                     region,
                     credentials: None,
