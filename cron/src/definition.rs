@@ -108,6 +108,9 @@ pub struct AgentWork {
     /// The model. A new chat needs one, or a profile that names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The folder the agent works in, sent with every run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// What to do about fires that passed while nothing could run them.
@@ -680,6 +683,7 @@ mod tests {
                             session_id: None,
                             profile: None,
                             model: None,
+                            folder: None,
                         },
                     });
                 },
@@ -725,6 +729,7 @@ mod tests {
                         session_id: None,
                         profile: None,
                         model: Some("acme/small".to_string()),
+                        folder: None,
                     },
                 }),
                 authority: Some(authority),

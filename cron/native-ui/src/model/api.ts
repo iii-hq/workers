@@ -48,6 +48,8 @@ export interface AgentTarget {
   chat: string | null
   profile: string | null
   model: string | null
+  /** Where it works; the form has no field for it and sends back the one it had. */
+  folder: string | null
 }
 export type Target = FunctionTarget | AgentTarget
 
@@ -199,6 +201,7 @@ export function readTarget(v: unknown): Target | null {
       chat: str(agent.chat) ?? str(agent.session_id),
       profile: str(agent.profile),
       model: str(agent.model),
+      folder: str(agent.folder),
     }
   }
   const fn = str(o.function_id)
