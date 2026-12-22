@@ -128,12 +128,13 @@ async fn person_name(deps: &Deps) -> Option<String> {
 /// [`identity_proven`]) and the bot answers; the account is the bot's `@name`.
 pub async fn status(deps: &Deps) -> StatusResponse {
     let proven = identity_proven(&*deps.cfg().await);
-    let username = bot_username(deps).await;
+    // At once: the Console waits 1 s for a status, and each is a call to Telegram.
+    let (username, person) = tokio::join!(bot_username(deps), person_name(deps));
     StatusResponse {
         ready: proven && username.is_some(),
         account: username.map(|name| format!("@{name}")),
         window: None,
-        person: person_name(deps).await,
+        person,
     }
 }
 
