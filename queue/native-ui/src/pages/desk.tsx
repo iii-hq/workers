@@ -160,7 +160,14 @@ export function DeskPage() {
                   >
                     {moment() === null ? 'A minute' : clockTime(clock(), moment() as number, true)}
                   </Text>
-                  <Text role="small" tone="muted" width={chart()} align="end" visible={rates() && chart() > 0}>
+                  <Text
+                    role="small"
+                    tone="muted"
+                    width={chart()}
+                    align="end"
+                    visible={rates() && chart() > 0}
+                    testTag="desk-since"
+                  >
                     {since()}
                   </Text>
                 </Row>

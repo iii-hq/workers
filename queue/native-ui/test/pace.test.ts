@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { type Queue, readLetters, readOverview } from '../src/model/api'
 import {
   clearAt,
+  cutText,
+  endsOf,
   lineText,
   moveOf,
   moveText,
@@ -10,6 +12,7 @@ import {
   putBackAt,
   rateText,
   readTotals,
+  scaleOf,
   sentText,
   sinceBase,
   waitOf,
@@ -151,5 +154,35 @@ describe('the rules', () => {
     expect(changesOf(rules, form)).toBe(2)
     expect(configOf(rules, form)).toEqual({ ...RULES, max_retries: 7, type: 'fifo', message_group_field: 'to' })
     expect(configOf(rules, formOf(rules))).toEqual(RULES)
+  })
+})
+
+describe('one scale for the charts', () => {
+  const burst = (n: number, side: 'arrived' | 'done') => {
+    const q = over(flow(2, 6))
+    const r = q.recent as unknown as Record<string, number[]>
+    r[side] = r[side].map((v, i) => (i === 20 ? n : v))
+    return q
+  }
+
+  it('is all there is, when nothing is far past the usual', () => {
+    expect(scaleOf([over(flow(2, 6)), stock])).toEqual({ up: 2, down: 6 })
+    expect(cutText([over(flow(2, 6))], scaleOf([over(flow(2, 6))]), CLOCK)).toBeNull()
+    // Hardly anything comes at all: the one that did is not a burst.
+    expect(scaleOf([stock])).toEqual({ up: 1, down: 1 })
+  })
+
+  it.each(['arrived', 'done'] as const)('cuts a burst that %s, and says it', (side) => {
+    const q = burst(130, side)
+    const scale = scaleOf([q])
+    expect(Math.max(scale.up, scale.down)).toBe(9)
+    const text = side === 'arrived' ? '130 arrived at 14:25:08' : '130 were done at 14:25:08'
+    expect(cutText([q], scale, CLOCK)).toBe(text)
+  })
+
+  it('takes as much for the same count in a chart that goes less deep', () => {
+    const scale = scaleOf([over(flow(2, 6)), over(flow(3, 1))])
+    const [a, b] = [endsOf(over(flow(2, 6)), scale), endsOf(over(flow(3, 1)), scale)]
+    expect(a.up + a.down).toBe(b.up + b.down)
   })
 })

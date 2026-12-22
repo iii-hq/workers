@@ -22,7 +22,7 @@ import {
 } from '@iii-dev/native-ui'
 import { queuesLine, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { clearText, lineText, moveText, paceOf, waitOf, waits } from '../model/pace'
+import { clearText, lineText, moveText, paceOf, scaleOf, waitOf, waits } from '../model/pace'
 import { count, grouped, MINUTE, spanText } from '../model/time'
 import { momentText, PaceChart } from '../parts'
 import { clock, deadCount, hueOfQueue, now, overview, pinned, queueOf, queues } from '../store'
@@ -227,14 +227,18 @@ function Top(props: { queue: Queue; longest: boolean; moment: number | null; onM
 /** What it did in the last minutes, small. */
 export function Spark(props: { queue: Queue; width?: number; bars?: number; series?: number[] }) {
   const done = () => props.series ?? props.queue.recent?.done.slice(-(props.bars ?? 18)) ?? []
+  // A burst is cut here too, in amber.
+  const top = () => (props.series ? Math.max(0, ...props.series) : scaleOf([props.queue]).down)
   return (
     <Chart
       kind="bar"
       visible={done().some((n) => n > 0)}
       width={props.width ?? 84}
       height={26}
+      max={Math.max(1, top())}
       series={done()}
       hues={[hueOfQueue(props.queue.name)]}
+      tones={done().map((n) => (n > top() ? 'attention' : null))}
     />
   )
 }

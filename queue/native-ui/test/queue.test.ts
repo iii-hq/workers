@@ -253,11 +253,40 @@ describe('all of them', () => {
     expect(read(host, 'none-found')).toBe('No queue called zzz\nThere are 7 on this engine.')
   })
 
+  it('a burst is cut short and said, and a young worker counts from its first moment', async () => {
+    const w = world()
+    for (const q of w.queues) {
+      const r = q.recent as { arrived: number[]; done: number[]; gave_up: number[] }
+      for (const key of ['arrived', 'done', 'gave_up'] as const) r[key] = r[key].slice(-12)
+    }
+    ;(w.queues[0].recent as { arrived: number[] }).arrived[3] = 130
+    host = await app(w, { env: { windowClass: 'wide', width: 1360, height: 840 } })
+    expect(host.prop('desk-since', 'text')).toBe('counted since 14:24')
+    const { series, max, tones } = host.find('pace-emails').props as {
+      series: number[][]
+      max: number
+      tones: (string | null)[][]
+    }
+    expect(series[0]).toHaveLength(12)
+    expect(series[0][3]).toBe(130)
+    expect(max).toBeLessThan(20)
+    expect(tones[0].map((t, i) => (t === 'attention' ? i : -1)).filter((i) => i >= 0)).toEqual([3])
+    expect(host.prop('cut', 'text')).toBe('The amber bar is cut short: 130 arrived in emails at 14:25:16.')
+  })
+
   it('on a computer is one table on one scale, with a picked one beside it', async () => {
     host = await app(world(), { env: { windowClass: 'wide', width: 1360, height: 840 } })
     expect(host.prop({ type: 'Page' }, 'subtitle')).toBe('7 queues · live · 8,419 done and 41 gave up since 12:38')
     expect(host.prop('panel-name', 'text')).toBe('emails')
-    expect(new Set(host.findAll({ type: 'Chart' }).map((c) => c.props?.max))).toEqual(new Set([7]))
+    // As tall as each other, so on one scale when what goes up and what goes down add up to the same.
+    const ends = host.findAll({ type: 'Chart' }).map((c) => {
+      const [, down] = c.props?.series as number[][]
+      return Number(c.props?.max) + Math.max(...down)
+    })
+    expect(ends).toHaveLength(7)
+    expect(new Set(ends).size).toBe(1)
+    expect(host.prop('desk-since', 'text')).toBe('last 5 min')
+    expect(has(host, 'cut')).toBe(false)
     await host.select('pace-emails', 7)
     expect(host.prop('desk-rate-title', 'text')).toBe('14:22:56')
     expect(read(host, 'desk-thumbnails')).toMatch(/\d arrived\n\d done/)
