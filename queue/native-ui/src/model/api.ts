@@ -60,6 +60,8 @@ export interface Queue {
   /** What waits for someone who listens: `left` is not in it, as nothing takes that. */
   waiting: number | null
   running: number | null
+  /** When the oldest of these was handed out; null: none runs, or nothing tells. */
+  runningSince: number | null
   /** All that gave up, also what is left. */
   dead: number | null
   /** When that was counted, where it can't be told now; null: just now. */
@@ -148,6 +150,7 @@ export function readOverview(raw: unknown): Overview {
           name,
           waiting: depth === null ? null : Math.max(0, depth - left.waiting),
           running: num(q.running),
+          runningSince: num(q.running_since),
           dead: num(q.dlq_depth),
           deadAt: num(q.dlq_counted_at),
           delivered: num(q.delivered),

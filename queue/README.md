@@ -181,7 +181,8 @@ tell. New ids are kebab-case.
 `queue::options` and `queue::native-ui` are the iii app's own (internal).
 
 **`queue::overview`.** For each queue: `name`, `depth` (waiting), `running`,
-`dlq_depth`, `delivered` and `failed` since the store began, `config` (a named
+`running_since` (when the oldest of these was handed out, epoch ms, while some
+run), `dlq_depth`, `delivered` and `failed` since the store began, `config` (a named
 queue's rules), `internal` (only the engine itself listens to that topic),
 `dlq_counted_at` (when `dlq_depth` was counted, only where that can't be done
 now: see RabbitMQ below; `queue::stats` has it too) and
@@ -211,9 +212,19 @@ restarts. A queue is told without it when one of the functions is not marked or
 is not there, and when there is none yet: what it is called proves nothing.
 
 `apart` says that such a queue, or one of the engine's (`internal`), asks for
-nobody, so a screen can keep it out of its counts: nothing in it gave up,
-somebody listens, and what waits or runs moves. It is absent when one of these
-is not so, or can't be told: then the queue belongs among the others.
+nobody, so a screen can keep it out of its counts: nothing in it gave up, no
+listener that is gone left messages there, somebody listens, and it moves. One
+step of a worker's own work may take long (a call to a model holds a turn of the
+harness for up to 25 minutes) and hold the ones behind it, so it moves when
+
+- nothing waits, however long the ones that run take;
+- some were settled in the last five minutes; or
+- some wait and some run, unless the oldest that runs is known to run for over
+  30 minutes.
+
+Some that wait while none runs and none was settled in five minutes stand
+still. `apart` is absent when one of these is not so, or can't be told (RabbitMQ
+doesn't say how many run): then the queue belongs among the others.
 
 **`queue::dead`.** `max_bytes` ends the answer before it is larger, after one
 message at least, and the next page begins at `offset` plus as many as came.
@@ -532,13 +543,17 @@ again. What is left:
   looks delete messages, and with a limit of 0 the first one does. The first
   message goes back before any other is taken, so where all are refused it is
   the only one that is counted. A full DLQ can take the first ones back and
-  then refuse, which counts all that are out, 2,000 at most: in one with 3,000,
-  a look at 300 counted 200 once. One with 50 took them all back, as a look has
-  all of them out. The look ends with an error that says why, and for 30
-  minutes nobody looks at that DLQ: each call that would have to answers the
-  same error at once. Make room, or bind it again, before that is over.
-  `queue::redrive` still puts all back in line, as nothing has to stay, and
-  ends the wait.
+  then refuse, which counts all that are out, 2,000 at most: with 3,001 in one
+  that takes 3,000, a look at 300 counted 200 once. With exactly 3,000 all went
+  back and none was counted, and so it was in one of 50, as a look has all of
+  them out. The look ends with an error that says why, and for 30 minutes
+  nobody looks at that DLQ: each call that would have to answers the same error
+  at once. That wait is in the worker's memory: after a restart, and in another
+  worker on the same broker, the next look counts again. Make room, or bind it
+  again, before that. `queue::redrive` still puts all back in line, as nothing
+  has to stay, and ends the wait; where the line's own binding is gone too, it
+  counts like a look. The native app says when the next look is, and offers to
+  put all back.
 - Up to 4.2, while the broker is low on memory or disk and takes no messages, a
   look at such a queue is refused with an error that says so. Looks have a
   connection of their own, so no other call waits with one.
@@ -619,8 +634,8 @@ it needs a newer one.
 - **The queues inside other workers** (`internal_to`) come after all others, in
   one line that says how many and opens. They are in no count, no widget and no
   choice of one, except while one asks for somebody (see `apart`): something in
-  it gave up, it stands still, nobody listens, or nothing tells. Then it is among
-  the others.
+  it gave up, a listener that is gone left messages there, some wait and nothing
+  moves, nobody listens, or nothing tells. Then it is among the others.
 - **On a computer**: every queue on one scale with the one picked beside it,
   and what gave up as a table with a summary over each column.
 - **Widgets for Home**: what needs you, what gave up, the wait now, one queue

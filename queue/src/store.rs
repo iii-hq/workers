@@ -77,6 +77,8 @@ pub enum Look<'a> {
 pub struct Waiting {
     /// The ids of the jobs handed out and not settled yet.
     pub running: Vec<String>,
+    /// When the oldest of `running` was handed out, epoch ms.
+    pub running_since: Option<u64>,
     pub waiting: u64,
     /// How many of `waiting` failed before and wait for their next try.
     pub retrying: u64,
@@ -333,6 +335,9 @@ struct SharedStore {
     /// on demand by a waiting consumer; an entry no consumer holds any more is
     /// dropped the next time its queue is signalled.
     signals: StdMutex<HashMap<String, Arc<Notify>>>,
+    /// When each job in flight was handed out, epoch ms, by its queue and its
+    /// id. In memory only: a restart puts them all back in line.
+    handed_out: StdMutex<HashMap<String, HashMap<String, u64>>>,
 }
 
 impl SharedStore {
@@ -341,7 +346,40 @@ impl SharedStore {
             inner: Mutex::new(data),
             file_dir,
             signals: StdMutex::new(HashMap::new()),
+            handed_out: StdMutex::default(),
         }
+    }
+
+    fn handed_out(&self, topic: &str, job_id: &str, at: u64) {
+        self.handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(topic.to_string())
+            .or_default()
+            .insert(job_id.to_string(), at);
+    }
+
+    /// The job is settled, or back in line.
+    fn taken_back(&self, topic: &str, job_id: &str) {
+        let mut all = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(jobs) = all.get_mut(topic) {
+            jobs.remove(job_id);
+            if jobs.is_empty() {
+                all.remove(topic);
+            }
+        }
+    }
+
+    /// When the oldest job of a queue in flight was handed out.
+    fn running_since(&self, topic: &str) -> Option<u64> {
+        let all = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        all.get(topic)?.values().min().copied()
     }
 
     fn ready_signal(&self, topic: &str) -> Arc<Notify> {
@@ -660,6 +698,7 @@ async fn dequeue(shared: &SharedStore, topic: &str) -> anyhow::Result<Option<Job
     // A job whose move to in-flight was not journaled is not handed out: it
     // stays waiting, exactly as a restart would find it.
     commit(shared, &mut data, &mutation)?;
+    shared.handed_out(topic, &job.id, now);
     Ok(Some(job))
 }
 
@@ -668,7 +707,21 @@ async fn ack(shared: &SharedStore, topic: &str, job_id: &str) -> anyhow::Result<
         topic: topic.to_string(),
         job_id: job_id.to_string(),
     };
-    commit(shared, &mut *shared.inner.lock().await, &mutation)
+    settle(shared, topic, job_id, &mutation).await
+}
+
+/// Commits what takes a job out of flight.
+async fn settle(
+    shared: &SharedStore,
+    topic: &str,
+    job_id: &str,
+    mutation: &Mutation,
+) -> anyhow::Result<()> {
+    // Under the lock to the end: handed out again, it begins again.
+    let mut data = shared.inner.lock().await;
+    commit(shared, &mut data, mutation)?;
+    shared.taken_back(topic, job_id);
+    Ok(())
 }
 
 async fn nack(
@@ -684,12 +737,13 @@ async fn nack(
         let delay = exponential_backoff_ms(backoff_ms, job.attempts);
         job.ready_at_ms = now_ms().saturating_add(delay);
     }
+    let id = job.id.clone();
     let mutation = Mutation::Nack {
         topic: topic.to_string(),
         job,
         retrying,
     };
-    commit(shared, &mut *shared.inner.lock().await, &mutation)?;
+    settle(shared, topic, &id, &mutation).await?;
     if retrying {
         // The retry is delayed, but waiters must still learn the queue's new
         // earliest due time so they can arm a timer for it.
@@ -700,11 +754,12 @@ async fn nack(
 
 async fn requeue(shared: &SharedStore, topic: &str, mut job: Job) -> anyhow::Result<()> {
     job.ready_at_ms = now_ms();
+    let id = job.id.clone();
     let mutation = Mutation::Requeue {
         topic: topic.to_string(),
         job,
     };
-    commit(shared, &mut *shared.inner.lock().await, &mutation)?;
+    settle(shared, topic, &id, &mutation).await?;
     shared.notify_ready(topic);
     Ok(())
 }
@@ -970,6 +1025,7 @@ async fn waiting(shared: &SharedStore, topic: &str, look: Look<'_>) -> Waiting {
             .flatten()
             .map(|job| job.id.clone())
             .collect(),
+        running_since: shared.running_since(topic),
         waiting: queue.map_or(0, |jobs| jobs.len() as u64),
         retrying: queue
             .into_iter()
@@ -2248,6 +2304,44 @@ mod tests {
                 let job = store.dequeue("done").await.unwrap().unwrap();
                 store.ack("done", &job.id).await.unwrap();
                 assert_eq!(store.holding().await, ["demo", "line"]);
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn waiting_says_since_when_the_oldest_one_runs() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let since = || async {
+                    let all = store.waiting("demo", Look::First(0)).await.unwrap();
+                    (all.running.len(), all.running_since)
+                };
+                for payload in ["first", "second", "third"] {
+                    store.enqueue("demo", json!(payload)).await.unwrap();
+                }
+                assert_eq!(since().await, (0, None));
+                let before = now_ms();
+                let first = store.dequeue("demo").await.unwrap().unwrap();
+                let between = now_ms();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let second = store.dequeue("demo").await.unwrap().unwrap();
+                let (running, oldest) = since().await;
+                assert_eq!(running, 2);
+                assert!((before..=between).contains(&oldest.unwrap()));
+                // The one that began later is the oldest once the first is done.
+                store.ack("demo", &first.id).await.unwrap();
+                assert!(since().await.1.unwrap() > between);
+                // Taken again, it begins again.
+                store.requeue("demo", second).await.unwrap();
+                assert_eq!(since().await, (0, None));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let again = now_ms();
+                let second = store.dequeue("demo").await.unwrap().unwrap();
+                assert!(since().await.1.unwrap() >= again);
+                store.nack("demo", second, 1, 0).await.unwrap();
+                assert_eq!(since().await, (0, None));
                 store
             })
         })

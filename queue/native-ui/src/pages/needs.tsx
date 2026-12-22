@@ -25,7 +25,7 @@ import { FewButtons, isFew, Names, trialText, worksText } from '../few'
 import { Insiders } from '../insiders'
 import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { clearText, lineText, moveOf, moveText, namesText, sentText, unheardText, waits } from '../model/pace'
+import { clearText, lineText, moveOf, moveText, namesText, sentText, unheardText, waitOf, waits } from '../model/pace'
 import { count, grouped, plural, whenText } from '../model/time'
 import {
   clock,
@@ -36,6 +36,7 @@ import {
   lettersOf,
   loadDead,
   now,
+  onlyAll,
   overview,
   queueOf,
   queues,
@@ -43,7 +44,7 @@ import {
   trialOf,
   useLetters,
 } from '../store'
-import { type Ask, Headline, Inset, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
+import { AllBack, type Ask, Headline, Inset, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
 import { DeskPage } from './desk'
 
 function QueueCard(props: {
@@ -88,14 +89,27 @@ function QueueCard(props: {
             }
           >
             {(error: Accessor<string>) => (
-              <Row gap={8} align="center">
-                <Text tone="muted" weight={1}>
-                  {`Couldn’t read them: ${error()}`}
-                </Text>
-                <Button small testTag={`reread-${name()}`} onPress={() => void loadDead(name())}>
-                  Retry
-                </Button>
-              </Row>
+              <Show
+                when={onlyAll(props.queue)}
+                fallback={
+                  <Row gap={8} align="center">
+                    <Text tone="muted" weight={1}>
+                      {`Couldn’t read them: ${error()}`}
+                    </Text>
+                    <Button small testTag={`reread-${name()}`} onPress={() => void loadDead(name())}>
+                      Retry
+                    </Button>
+                  </Row>
+                }
+              >
+                <Text tone="muted">{`Couldn’t read them: ${error()}`}</Text>
+                <Row gap={8}>
+                  <AllBack queue={name()} testTag={`back-${name()}`} weight={1} />
+                  <Button kind="outline" testTag={`reread-${name()}`} onPress={() => void loadDead(name())}>
+                    Retry
+                  </Button>
+                </Row>
+              </Show>
             )}
           </Show>
         }
@@ -138,7 +152,9 @@ function Rest() {
     }
     const quiet = all.filter((q) => moveOf(q, now()) === 'quiet').length
     const moving = all.length - quiet
-    if (!quiet) return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}, no wait`
+    // One step of another worker's holds the ones behind it, for nobody knows how long.
+    const none = all.some((q) => waitOf(q) === null) ? '' : ', no wait'
+    if (!quiet) return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}${none}`
     if (!moving) return `${count(quiet, 'queue')} ${plural(quiet, 'is', 'are')} quiet`
     return `${count(moving, 'queue')} ${plural(moving, 'moves', 'move')}, ${quiet} ${plural(quiet, 'is', 'are')} quiet`
   }

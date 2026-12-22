@@ -609,6 +609,7 @@ impl QueueAdapter for BuiltinAdapter {
                 return Ok(None);
             };
             all.running.extend(one.running);
+            all.running_since = all.running_since.into_iter().chain(one.running_since).min();
             all.waiting += one.waiting;
             all.retrying += one.retrying;
             all.jobs.extend(one.jobs);

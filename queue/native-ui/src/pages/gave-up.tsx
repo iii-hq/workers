@@ -40,6 +40,7 @@ import {
   clock,
   deadCount,
   deadOf,
+  eachHere,
   isActing,
   lettersOf,
   now,
@@ -98,10 +99,13 @@ function Letters(props: { params: JsonObject }) {
   const odd = () => [...p.reading().odd]
   const partly = () => {
     const q = queue()
-    return !!q && !allRead(q)
+    return !!q && lettersOf(name).length > 0 && !allRead(q)
   }
-  /** No filter and no pick, and more than this app reads: all of them go, also what isn't here. */
-  const everything = () => partly() && !p.onPicks() && !p.filtered()
+  /** No filter and no pick, and more than this app reads, or none goes by itself: all go, also what isn't here. */
+  const everything = () => {
+    const q = queue()
+    return !!q && !eachHere(q) && !p.onPicks() && !p.filtered()
+  }
   const goBack = () => {
     const { letters, came } = aim()
     if (!free()) return
@@ -224,7 +228,7 @@ function Letters(props: { params: JsonObject }) {
             }
             empty={
               <Show when={lettersOf(name).length === 0} fallback={<NoneShown queue={name} picking={p} />}>
-                <Empty queue={name} />
+                <Empty queue={name} allBack />
               </Show>
             }
             footer={
@@ -430,7 +434,7 @@ export function NoneShown(props: { queue: string; picking: Picking }) {
   )
 }
 
-export function Empty(props: { queue: string }) {
+export function Empty(props: { queue: string; allBack?: boolean }) {
   const said = () => {
     const went = wentOf(props.queue)
     if (!went) return `None of what gave up in ${props.queue} is left.`
@@ -447,7 +451,7 @@ export function Empty(props: { queue: string }) {
     return !!q && waits(q, now())
   }
   return (
-    <NoneRead queue={props.queue}>
+    <NoneRead queue={props.queue} allBack={props.allBack}>
       <EmptyState
         testTag="none-left"
         icon="circle-check"

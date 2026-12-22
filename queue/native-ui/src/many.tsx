@@ -14,6 +14,8 @@ import {
   clock,
   deadCount,
   deadKnown,
+  deadOf,
+  eachHere,
   isActing,
   isPart,
   lettersOf,
@@ -102,6 +104,8 @@ export function headline(): string {
 export function manyText(q: Queue): string {
   const letters = lettersOf(q.name)
   const reading = readingOf(q.name)
+  const error = deadOf(q.name)?.error
+  if (!letters.length && error) return `Couldn’t read them: ${error}`
   const total = deadCount(q)
   const went = wentOf(q.name)
   const gone = letters.filter((l) => isExpired(l, reading, now())).length
@@ -171,7 +175,7 @@ export const usable = (queue: string, letters: readonly Letter[]): Letter[] => {
  */
 export function shapeOf(q: Queue): string {
   if (isFew(q)) return `few ${fewShape(q)}`
-  return !allRead(q) ? 'all' : usable(q.name, lettersOf(q.name)).length ? 'some' : 'none'
+  return !eachHere(q) ? 'all' : usable(q.name, lettersOf(q.name)).length ? 'some' : 'none'
 }
 
 /** Puts back the ones of many that make sense. */

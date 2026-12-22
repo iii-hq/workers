@@ -8,10 +8,10 @@ import { titleText } from './model/letters'
 import { unheardText, waits, worksAgain } from './model/pace'
 import { grouped, SECOND, whenText } from './model/time'
 import {
-  allRead,
   base,
   clock,
   deadCount,
+  eachHere,
   isActing,
   lettersOf,
   now,
@@ -24,7 +24,7 @@ import {
 /** So few are named one by one. */
 export const FEW = 5
 
-export const isFew = (q: Queue): boolean => deadCount(q) <= FEW && allRead(q)
+export const isFew = (q: Queue): boolean => deadCount(q) <= FEW && eachHere(q)
 
 export const isTrying = (t: Trial | undefined): boolean => t?.state === 'line' || t?.state === 'running'
 /** It was handled: the worker counted it. */

@@ -100,6 +100,17 @@ const short = (letter: Json): Json => {
   return cut.length ? { ...letter, payload, cut } : letter
 }
 
+/** RabbitMQ lets nobody look at what gave up in `queue` for half an hour: `TookNoneBack` in its adapter. */
+export function letAlone(w: World, queue: string): World {
+  const error = new HostError(
+    'queue_error',
+    `RabbitMQ takes no messages back into 'iii.__fn_queue::${queue}::dlq.queue': it is full (\`max-length\` with \`reject-publish\`), or its binding is gone. A look would count as a failed delivery of what it reads, and RabbitMQ deletes a message with too many of them, so nobody looks for 30 min. To put all of them back in line still works`,
+  )
+  w.adapter = 'rabbitmq'
+  for (const fn of ['dead', 'find', 'redrive-messages', 'discard-messages']) w.broken[`queue::${fn} ${queue}`] = error
+  return w
+}
+
 /** Only these queues, and what gave up in them. */
 export const only = (names: string[], more: Partial<World> = {}): World => {
   const w = world(more)
@@ -107,12 +118,14 @@ export const only = (names: string[], more: Partial<World> = {}): World => {
   return w
 }
 
-/** The worker's word on them, from what it counts. */
-function apart(q: QueueRow): boolean {
-  if (!(q.internal || q.internal_to) || q.no_listener || q.dlq_depth !== 0) return false
+/** The worker's word on them, by its own rule: `is_apart` and `moves` in `src/overview.rs`. */
+function apart(q: QueueRow, now: number): boolean {
+  const left = q.left_behind as { depth: number } | undefined
+  if (!(q.internal || q.internal_to) || q.no_listener || left?.depth || q.dlq_depth !== 0) return false
   const recent = q.recent as { done: number[]; gave_up: number[] } | null | undefined
-  const moves = !!recent && [...recent.done, ...recent.gave_up].some((n) => n > 0)
-  return moves || (q.depth === 0 && !q.running)
+  const settled = !!recent && [...recent.done, ...recent.gave_up].some((n) => n > 0)
+  if (q.depth === 0 || settled) return true
+  return !!q.running && !(q.running_since && now - Number(q.running_since) > 30 * 60_000)
 }
 
 /** With the queues inside other workers among them, as the worker answers. */
@@ -218,8 +231,9 @@ export async function app(
   const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
     'queue::overview': (_p: unknown, h: TestHost) => {
       check('queue::overview')
-      const rows = w.queues.map((q) => (apart(q) ? { ...q, apart: true } : q))
-      const now = { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: h.clock + w.ahead }, queues: rows }
+      const at = h.clock + w.ahead
+      const rows = w.queues.map((q) => (apart(q, at) ? { ...q, apart: true } : q))
+      const now = { adapter: w.adapter, can: w.can, clock: { ...CLOCK, now: at }, queues: rows }
       if (!w.slow) return now
       const told = structuredClone(now)
       return w.slow.then(() => told)

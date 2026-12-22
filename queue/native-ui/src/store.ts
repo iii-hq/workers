@@ -82,8 +82,14 @@ export const clock = (): Clock => overview()?.clock ?? UTC
 /** Every queue there is, also the ones inside other workers. */
 export const everyQueue = (): Queue[] => overview()?.queues ?? []
 export const queueOf = (name: string | null | undefined): Queue | undefined => everyQueue().find((q) => q.name === name)
+/** The words of `TookNoneBack` in the worker's `rabbitmq/adapter.rs`: nobody looks at what gave up there for a while. */
+const TAKES_NONE_BACK = /takes no messages back into .*nobody looks for (\d+) min/s
 export const why = (e: unknown): string => {
   const said = e instanceof Error ? e.message : String(e)
+  const minutes = TAKES_NONE_BACK.exec(said)?.[1]
+  if (minutes) {
+    return `RabbitMQ takes no messages back here, so a look could lose one. The next look is in ${minutes} min. Putting all back still works.`
+  }
   return said.length > 200 ? `${said.slice(0, 200)}…` : said
 }
 
@@ -134,6 +140,8 @@ export interface Dead {
   /** So many were read twice: a worker that dies as it writes one again leaves it in the queue two times. */
   copies: number
   error: string
+  /** Nobody can look at them for a while, so none goes back or away by itself: only all of them go back. */
+  onlyAll: boolean
   /** The queue's counts these letters stand for. */
   dead: number | null
   failed: number | null
@@ -213,6 +221,10 @@ export function isPart(q: Queue): boolean {
 export const deadOf = (queue: string): Dead | undefined => deads().get(queue)
 /** Whether every one that gave up was read. */
 export const allRead = (q: Queue): boolean => lettersOf(q.name).length >= deadCount(q)
+/** Whether all of them can go back, and none by itself: see {@link Dead.onlyAll}. */
+export const onlyAll = (q: Queue): boolean => !!deads().get(q.name)?.onlyAll && deadCount(q) > 0
+/** Whether what is done to some of them reaches every one there is. */
+export const eachHere = (q: Queue): boolean => allRead(q) && !onlyAll(q)
 /** Whether anything says how many gave up: on some transports nothing does. */
 export const deadKnown = (q: Queue): boolean => q.dead !== null
 
@@ -291,6 +303,7 @@ function once(queue: string, read: () => Promise<void>): Promise<void> {
           whole: before?.whole ?? true,
           copies: before?.copies ?? 0,
           error: why(e),
+          onlyAll: TAKES_NONE_BACK.test(String(e)),
           dead: q?.dead ?? null,
           failed: q?.failed ?? null,
           turn: turnNow(),
@@ -490,6 +503,7 @@ function keep(
           whole,
           copies,
           error: '',
+          onlyAll: false,
           dead: q?.dead === null ? null : more ? total : total + copies,
           failed: q?.failed ?? null,
           turn: turnNow(),

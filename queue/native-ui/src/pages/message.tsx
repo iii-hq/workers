@@ -92,7 +92,7 @@ function NotThere(props: { queue: string; id: string; found: (letter: Letter) =>
   return (
     <Page title="A message" subtitle={props.queue}>
       <Show when={known()} fallback={<Waiting />}>
-        <NoneRead queue={props.queue}>
+        <NoneRead queue={props.queue} allBack>
           <Show
             when={short()}
             fallback={

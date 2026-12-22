@@ -33,8 +33,9 @@ pub const OPTIONS_FN_ID: &str = "queue::options";
 const EVERY: Duration = Duration::from_secs(10);
 /// Five minutes: 30 stretches need 31 readings.
 const SAMPLES: usize = 31;
-/// Half a minute: fewer stretches say nothing of how fast a queue goes.
-const ENOUGH: usize = 3;
+/// So long one step of a worker's own work may take: a call to a model holds a
+/// turn of the harness for up to 25 minutes.
+const LONG: Duration = Duration::from_secs(30 * 60);
 /// Queues beyond this many are answered without their last minutes.
 const MAX_QUEUES: usize = 500;
 /// How the ids of the observers the engine itself opens begin.
@@ -154,7 +155,8 @@ impl Recorder {
                 let Ok(stats) = adapter.topic_stats(&topic.name).await else {
                     continue;
                 };
-                let running = running(adapter.as_ref(), &topic.name).await.unwrap_or(0);
+                let running = running(adapter.as_ref(), &topic.name).await;
+                let running = running.map_or(0, |(count, _)| count);
                 now.push((topic.name, reading(&stats, running)));
             }
         }
@@ -181,15 +183,10 @@ fn reading(stats: &TopicStats, running: u64) -> Reading {
     }
 }
 
-async fn running(adapter: &dyn QueueAdapter, topic: &str) -> Option<u64> {
-    Some(
-        adapter
-            .waiting(topic, Look::First(0))
-            .await
-            .ok()??
-            .running
-            .len() as u64,
-    )
+/// How many run, and since when the oldest of them does.
+async fn running(adapter: &dyn QueueAdapter, topic: &str) -> Option<(u64, Option<u64>)> {
+    let all = adapter.waiting(topic, Look::First(0)).await.ok()??;
+    Some((all.running.len() as u64, all.running_since))
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -219,9 +216,10 @@ pub struct OverviewQueue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal_to: Option<String>,
     /// It is the engine's or another worker's own, and nothing in it asks for
-    /// a person: nothing gave up, somebody listens, and what waits or runs
-    /// moves. A screen keeps it out of the counts. Absent when it is somebody's,
-    /// and when one of these is not so or can't be told.
+    /// a person: nothing gave up, no listener left messages behind, and what
+    /// waits moves or waits for one that runs. A screen keeps it out of the
+    /// counts. Absent when it is somebody's, and when one of these is not so or
+    /// can't be told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apart: bool,
     /// Nobody listens to this topic now, or this named queue is not set up:
@@ -238,6 +236,10 @@ pub struct OverviewQueue {
     pub depth: Option<u64>,
     /// Handed out and not settled yet; `null` when the transport doesn't say.
     pub running: Option<u64>,
+    /// When the oldest of the running ones was handed out, epoch ms. Absent
+    /// when none runs, and when the transport doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_since: Option<u64>,
     /// What gave up; `null` when the transport doesn't say.
     pub dlq_depth: Option<u64>,
     /// When `dlq_depth` was counted, epoch ms, where it can't be counted now:
@@ -259,26 +261,28 @@ pub struct OverviewQueue {
 
 impl OverviewQueue {
     /// See [`Self::apart`].
-    fn is_apart(&self) -> bool {
+    fn is_apart(&self, now: u64) -> bool {
         let kept = self.internal || self.internal_to.is_some();
-        kept && !self.no_listener && self.dlq_depth == Some(0) && self.moves()
+        // What a listener that is gone left may be somebody's: who it called
+        // is not known any more.
+        let left = self.left_behind.unwrap_or_default().depth > 0;
+        kept && !self.no_listener && !left && self.dlq_depth == Some(0) && self.moves(now)
     }
 
-    /// Nothing waits, or some were settled in the last minutes; and of the
-    /// ones that run none is longer there than the last minute, or some were
-    /// settled. Without a pace what waits may stand still.
-    fn moves(&self) -> bool {
-        let gone = self.left_behind.unwrap_or_default().depth;
-        let waits = self.depth.is_none_or(|depth| depth > gone);
-        let Some(recent) = self.recent.as_ref().filter(|r| r.done.len() >= ENOUGH) else {
-            return !waits;
+    /// Whether a queue another worker keeps goes on by itself. One step of its
+    /// work may take long, and hold the ones behind it: it stands still only
+    /// when some wait, none was settled in the last minutes, and none runs or
+    /// the oldest that runs is known to run for longer than [`LONG`].
+    fn moves(&self, now: u64) -> bool {
+        let settled = |recent: &Recent| {
+            let mut all = recent.done.iter().chain(&recent.gave_up);
+            all.any(|n| *n > 0)
         };
-        if recent.done.iter().chain(&recent.gave_up).any(|n| *n > 0) {
+        if self.depth == Some(0) || self.recent.as_ref().is_some_and(settled) {
             return true;
         }
-        let minute = 60_000_u64.div_ceil(recent.every_ms.max(1)) as usize;
-        let came: u64 = recent.arrived.iter().rev().take(minute).sum();
-        !waits && self.running.unwrap_or(0) <= came
+        let long = |since: u64| now.saturating_sub(since) > LONG.as_millis() as u64;
+        self.running.is_some_and(|n| n > 0) && !self.running_since.is_some_and(long)
     }
 }
 
@@ -365,6 +369,7 @@ pub async fn overview(
         let total =
             |count: fn(&TopicStats) -> u64| stats.as_ref().filter(|_| can.totals).map(count);
         let gone = left.unwrap_or_default();
+        let running = running(adapter.as_ref(), &topic.name).await;
         queues.push(OverviewQueue {
             internal: config.is_none() && own.contains(&topic.name),
             internal_to: None,
@@ -372,7 +377,8 @@ pub async fn overview(
             no_listener: false,
             left_behind: left,
             depth: stats.as_ref().map(|stats| stats.depth + gone.depth),
-            running: running(adapter.as_ref(), &topic.name).await,
+            running: running.map(|(count, _)| count),
+            running_since: running.and_then(|(_, since)| since),
             dlq_depth: stats
                 .as_ref()
                 .and_then(TopicStats::known_dlq_depth)
@@ -396,6 +402,7 @@ pub async fn overview(
             left_behind: Some(counts),
             depth: Some(counts.depth),
             running: Some(0),
+            running_since: None,
             dlq_depth: Some(counts.dlq_depth),
             dlq_counted_at: None,
             delivered: None,
@@ -472,7 +479,7 @@ pub fn register(
             let listeners = targets(&subscribers).await;
             insiders.mark(&mut answer.queues, &listeners).await;
             for queue in &mut answer.queues {
-                queue.apart = queue.is_apart();
+                queue.apart = queue.is_apart(now_ms());
             }
             Ok::<_, Error>(answer)
         }
@@ -506,7 +513,7 @@ mod tests {
     use super::*;
     use crate::adapter::FunctionQueueConfig;
     use crate::adapters::builtin::BuiltinAdapter;
-    use crate::store::InMemoryStore;
+    use crate::store::{InMemoryStore, QueueStore};
     use crate::subscribers::{Invoker, RegisteredSubscriber};
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -542,7 +549,7 @@ mod tests {
                 .map(|(worker, _)| worker.to_string());
             // One where some gave up is shown among the others, and can be picked.
             queue.dlq_depth = Some(u64::from(queue.name == "memory-jobs"));
-            queue.apart = queue.is_apart();
+            queue.apart = queue.is_apart(NOW);
         }
         let options = options(queues).options;
         let values: Vec<_> = options.iter().map(|o| o.value.as_str()).collect();
@@ -571,43 +578,72 @@ mod tests {
         serde_json::from_value(row).unwrap()
     }
 
+    /// Now, in the tests of the rule.
+    const NOW: u64 = 1_790_000_000_000;
+
     #[test]
     fn one_inside_a_worker_is_apart_only_while_it_asks_for_nobody() {
         let calm = turns(2, 1, &[1, 1, 1], &[0, 1, 1]);
-        assert!(calm.is_apart());
-        assert!(turns(0, 0, &[0, 0, 0], &[0, 0, 0]).is_apart());
-        // What runs came in the last minute.
-        assert!(turns(0, 2, &[0, 1, 1], &[0, 0, 0]).is_apart());
+        assert!(calm.is_apart(NOW));
+        assert!(turns(0, 0, &[0, 0, 0], &[0, 0, 0]).is_apart(NOW));
 
         let not = |change: fn(&mut OverviewQueue)| {
             let mut queue = calm.clone();
             change(&mut queue);
-            assert!(!queue.is_apart(), "{queue:?}");
+            assert!(!queue.is_apart(NOW), "{queue:?}");
         };
         not(|q| q.internal_to = None);
         not(|q| q.dlq_depth = Some(1));
         not(|q| q.dlq_depth = None);
         not(|q| q.no_listener = true);
-        not(|q| (q.depth, q.recent) = (None, None));
-        // It stands still, none is done, and nothing tells how fast it goes.
-        not(|q| *q = turns(2, 0, &[1, 1, 0], &[0, 0, 0]));
-        not(|q| *q = turns(0, 1, &[1, 0, 0, 0, 0, 0, 0], &[0; 7]));
-        not(|q| q.recent = None);
-        not(|q| *q = turns(2, 0, &[1, 1], &[1, 1]));
-
-        // What waits for a listener that is gone is no line of its own.
-        let mut left = turns(3, 0, &[0, 0, 0], &[0, 0, 0]);
-        left.left_behind = Some(LeftCounts {
-            depth: 3,
-            dlq_depth: 0,
+        not(|q| (q.depth, q.running, q.recent) = (None, None, None));
+        // What waits for a listener that is gone was maybe somebody's.
+        not(|q| {
+            q.left_behind = Some(LeftCounts {
+                depth: 3,
+                dlq_depth: 0,
+            });
         });
-        assert!(left.is_apart());
         // The engine's own is no other.
         let mut own = calm.clone();
         (own.internal_to, own.internal) = (None, true);
-        assert!(own.is_apart());
+        assert!(own.is_apart(NOW));
         own.dlq_depth = Some(1);
-        assert!(!own.is_apart());
+        assert!(!own.is_apart(NOW));
+    }
+
+    #[test]
+    fn a_step_that_takes_long_is_no_line_that_stands_still() {
+        const MIN: u64 = 60_000;
+        let since = |depth: u64, running: u64, ago: Option<u64>| {
+            let mut queue = turns(depth, running, &[1, 0, 0, 0, 0, 0, 0], &[0; 7]);
+            queue.running_since = ago.map(|ago| NOW - ago);
+            queue
+        };
+        // Nothing waits: however long the ones that run take.
+        for ago in [None, Some(0), Some(25 * MIN), Some(300 * MIN)] {
+            assert!(since(0, 1, ago).is_apart(NOW), "{ago:?}");
+        }
+        // Some wait behind one that runs, as the turns of one session do.
+        for ago in [None, Some(0), Some(25 * MIN), Some(30 * MIN)] {
+            assert!(since(1, 1, ago).is_apart(NOW), "{ago:?}");
+        }
+        assert!(!since(1, 1, Some(30 * MIN + 1)).is_apart(NOW));
+        // Others are done meanwhile: it moves.
+        let mut one_hangs = turns(1, 2, &[1, 1, 1], &[0, 1, 0]);
+        one_hangs.running_since = Some(NOW - 40 * MIN);
+        assert!(one_hangs.is_apart(NOW));
+        // Some wait, none runs and none is done: it stands still.
+        assert!(!since(2, 0, None).is_apart(NOW));
+        // Nothing tells how many run, or how fast it goes.
+        let mut untold = since(2, 0, None);
+        untold.running = None;
+        assert!(!untold.is_apart(NOW));
+        let mut fresh = turns(2, 0, &[], &[]);
+        fresh.recent = None;
+        assert!(!fresh.is_apart(NOW));
+        fresh.running = Some(1);
+        assert!(fresh.is_apart(NOW));
     }
 
     fn at(depth: u64, running: u64, delivered: u64, failed: u64) -> Reading {
@@ -726,7 +762,6 @@ mod tests {
     /// come: what the store holds is still told of.
     #[tokio::test]
     async fn what_nobody_listens_to_any_more_is_in_the_overview() {
-        use crate::store::QueueStore;
         use crate::subscribers::Subscriber;
 
         let store = Arc::new(InMemoryStore::new());
@@ -779,10 +814,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_overview_has_every_queue_its_rules_and_its_last_minutes() {
-        let builtin = Arc::new(BuiltinAdapter::new(
-            Arc::new(InMemoryStore::new()),
-            Arc::new(Quiet),
-        ));
+        let store = Arc::new(InMemoryStore::new());
+        let builtin = Arc::new(BuiltinAdapter::new(store.clone(), Arc::new(Quiet)));
         let config = FunctionQueueConfig {
             max_retries: 4,
             ..FunctionQueueConfig::default()
@@ -815,9 +848,13 @@ mod tests {
         let input = OverviewInput {
             time_zone: Some("America/Sao_Paulo".to_string()),
         };
-        let answer = overview(adapter, &queues, &recorder, &HashSet::new(), input)
-            .await
-            .unwrap();
+        let read = || async {
+            let own = HashSet::new();
+            overview(adapter.clone(), &queues, &recorder, &own, input.clone())
+                .await
+                .unwrap()
+        };
+        let answer = read().await;
         assert_eq!(answer.adapter, "builtin");
         assert!(answer.can.totals && answer.can.replace);
         assert_eq!(answer.clock.timezone, "America/Sao_Paulo");
@@ -829,5 +866,12 @@ mod tests {
         assert_eq!(emails.config.as_ref().unwrap()["max_retries"], 4);
         let recent = emails.recent.as_ref().unwrap();
         assert_eq!((recent.until, &recent.arrived[..]), (11_000, &[1][..]));
+
+        assert_eq!(emails.running_since, None);
+        let before = now_ms();
+        store.dequeue("emails").await.unwrap().unwrap();
+        let emails = &read().await.queues[0];
+        assert_eq!((emails.depth, emails.running), (Some(0), Some(1)));
+        assert!(emails.running_since.unwrap() >= before);
     }
 }

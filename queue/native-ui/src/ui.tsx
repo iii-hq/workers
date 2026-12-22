@@ -20,7 +20,7 @@ import {
   Text,
   untrack,
 } from '@iii-dev/native-ui'
-import { putBack } from './actions'
+import { putBack, putBackAll } from './actions'
 import { createOpening, Opening } from './aim'
 import type { Letter, Queue } from './model/api'
 import { isExpired } from './model/letters'
@@ -28,14 +28,17 @@ import { paceOf, putBackAt, unheardText } from './model/pace'
 import { count, grouped, listText, plural, whenText } from './model/time'
 import {
   clock,
+  deadCount,
   deadKnown,
   deadOf,
+  isActing,
   lettersOf,
   load,
   loadDead,
   loadError,
   now,
   OnScreen,
+  onlyAll,
   overview,
   queueOf,
   readingOf,
@@ -156,8 +159,31 @@ export function Waiting() {
   )
 }
 
+/** Where nobody can look at what gave up for a while (`onlyAll`): the one thing that still can be done. */
+export function AllBack(props: { queue: string; testTag: string; weight?: number; small?: boolean }) {
+  const q = () => queueOf(props.queue)
+  const total = () => {
+    const queue = q()
+    return queue && onlyAll(queue) ? deadCount(queue) : 0
+  }
+  return (
+    <Show when={total() > 0}>
+      <Button
+        testTag={props.testTag}
+        kind="primary"
+        weight={props.weight}
+        small={props.small}
+        enabled={iii.env.online && !isActing(props.queue)}
+        onPress={() => void putBackAll(props.queue, total())}
+      >
+        {`Put back all ${grouped(total())}`}
+      </Button>
+    </Show>
+  )
+}
+
 /** Where none of what gave up shows: why, when that isn't because none is left (`children`). */
-export function NoneRead(props: { queue: string; children: JSX.Element }) {
+export function NoneRead(props: { queue: string; allBack?: boolean; children: JSX.Element }) {
   const unknown = () => {
     const q = queueOf(props.queue)
     return !!q && !deadKnown(q)
@@ -183,9 +209,19 @@ export function NoneRead(props: { queue: string; children: JSX.Element }) {
           title="Couldn’t read what gave up"
           description={error()}
           actions={
-            <Button testTag="read-again" small onPress={() => void loadDead(props.queue)}>
-              Retry
-            </Button>
+            <Row gap={8}>
+              <Show when={props.allBack}>
+                <AllBack queue={props.queue} testTag="back-all" small />
+              </Show>
+              <Button
+                testTag="read-again"
+                kind={props.allBack && deadOf(props.queue)?.onlyAll ? 'outline' : 'primary'}
+                small
+                onPress={() => void loadDead(props.queue)}
+              >
+                Retry
+              </Button>
+            </Row>
           }
         />
       )}

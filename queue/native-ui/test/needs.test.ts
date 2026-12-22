@@ -1,8 +1,9 @@
 /** The first page: what gave up, what to do about it, and the rest in a few lines. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { MINUTE } from '../src/model/time'
 import { LETTERS, LETTERS_OF, NOW, old, queues, RULES, STILL, STOCK } from './data'
-import { app, called, has, idsOf, inside, only, read, takeAway, world } from './fake'
+import { app, called, has, idsOf, inside, letAlone, only, read, takeAway, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -270,6 +271,62 @@ describe('a queue with many', () => {
   })
 })
 
+describe('where RabbitMQ lets nobody look for half an hour', () => {
+  const SAID =
+    'RabbitMQ takes no messages back here, so a look could lose one. The next look is in 30 min. Putting all back still works.'
+
+  it('says so whole, and all can still go back', async () => {
+    const w = letAlone(only(['emails', 'thumbnails']), 'emails')
+    host = await app(w, { ui: { confirm: () => true } })
+    expect(read(host, 'card-emails')).toContain(`Couldn’t read them: ${SAID}`)
+    expect(has(host, 'reread-emails')).toBe(true)
+    expect(host.prop('back-emails', 'text')).toBe('Put back all 41')
+    await host.press('back-emails')
+    await host.settle()
+    expect(called(host, 'queue::redrive')).toEqual([{ queue: 'emails' }])
+    expect(host.toasts.at(-1)?.text).toBe('41 messages went back in line')
+  })
+
+  it('on the page of what gave up too, with no count of none', async () => {
+    host = await app(letAlone(world(), 'emails'), { stay: true, ui: { confirm: () => true } })
+    await host.mount('gave-up', { queue: 'emails' })
+    await host.settle()
+    expect(read(host, 'none-read')).toContain(SAID)
+    expect(read(host)).not.toContain('first 0')
+    expect(host.prop('back-all', 'text')).toBe('Put back all 41')
+    await host.press('back-all')
+    await host.settle()
+    expect(called(host, 'queue::redrive')).toEqual([{ queue: 'emails' }])
+  })
+
+  it('puts back all of the ones it read before, as none goes by itself', async () => {
+    const w = only(['emails', 'inventory.sync'])
+    host = await app(w, { stay: true, ui: { confirm: () => true } })
+    await host.mount('gave-up', { queue: 'inventory.sync' })
+    await host.settle()
+    letAlone(w, 'inventory.sync')
+    await host.press('put-back')
+    await host.press('put-back-go')
+    await host.settle()
+    await host.tick(6000)
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toContain('RabbitMQ takes no messages back here')
+    // They are still there to read, and the button does what can be done.
+    expect(host.prop('put-back', 'text')).toBe('Put back 3')
+    expect(read(host)).not.toContain('These are')
+    await host.press('put-back')
+    await host.settle()
+    expect(called(host, 'queue::redrive')).toEqual([{ queue: 'inventory.sync' }])
+  })
+
+  it('another failure is said as before, with nothing but another try', async () => {
+    const w = only(['emails'], { broken: { 'queue::dead': new HostError('queue_error', 'the disk is full') } })
+    host = await app(w)
+    expect(read(host, 'card-emails')).toContain('Couldn’t read them: the disk is full')
+    expect(has(host, 'back-emails')).toBe(false)
+  })
+})
+
 describe('without the engine, or without queues', () => {
   it('says why there is nothing to read, and tries again', async () => {
     const w = world({ broken: { 'queue::overview': new HostError('function_not_found', 'no such function') } })
@@ -402,7 +459,11 @@ describe('the queues inside other workers', () => {
   it('are among the others too while one stands still, or nobody can tell', async () => {
     for (const [change, title, said] of [
       [{ depth: 4, recent: STILL() }, 'harness-turn stands still', 'harness-turn stands still. Nothing gave up.'],
-      [{ depth: 0, running: 2, recent: STILL() }, 'harness-turn finishes none', 'In harness-turn, 2 run, none done'],
+      [
+        { depth: 1, running: 1, running_since: NOW - 31 * MINUTE, recent: STILL() },
+        '1 waits, 1 runs, none done in the last 5 min',
+        'harness-turn stands still. Nothing gave up.',
+      ],
       [{ depth: 4, no_listener: true, recent: null }, 'has nobody listening', 'Nobody listens to harness-turn now.'],
       [{ dlq_depth: null }, null, 'iii doesn’t say what gave up in harness-turn.'],
     ] as const) {
@@ -415,6 +476,47 @@ describe('the queues inside other workers', () => {
       if (title) expect(read(host, 'line-harness-turn')).toContain(title)
       expect(read(host)).toContain('2 queues · live')
     }
+  })
+
+  it('stay under the line while one of their steps takes long, and nothing alarms', async () => {
+    for (const [turn, said] of [
+      [{ depth: 0, running: 1 }, 'No wait, 1 runs · none in the last 5 min'],
+      [{ depth: 0, running: 1, running_since: NOW - 40 * MINUTE }, 'No wait, 1 runs · none in the last 5 min'],
+      [{ depth: 1, running: 1, running_since: NOW - 25 * MINUTE }, '1 waits, 1 runs · none in the last 5 min'],
+      // A worker that doesn't tell since when.
+      [{ depth: 1, running: 1 }, '1 waits, 1 runs · none in the last 5 min'],
+    ] as const) {
+      const w = inside(only(['thumbnails']))
+      Object.assign(w.queues.find((q) => q.name === 'harness-turn') as object, { recent: STILL(), ...turn })
+      host = await app(w)
+      expect(read(host, 'headline')).toBe('Nothing needs you. The queue is moving.')
+      expect(read(host, 'insiders')).toContain('3 queues inside other workers')
+      await host.press('insiders')
+      expect(read(host, 'inside-harness-turn')).toContain(said)
+      host.dispose()
+    }
+    host = await app(inside())
+  })
+
+  it('are among the others for what a listener that is gone left, without an alarm', async () => {
+    const w = inside(only(['thumbnails']))
+    const left = { depth: 500, left_behind: { depth: 500, dlq_depth: 0 } }
+    Object.assign(w.queues.find((q) => q.name === 'memory-extraction') as object, left)
+    host = await app(w)
+    expect(read(host, 'headline')).toContain('Nothing needs you.')
+    expect(read(host, 'insiders')).toBe('2 queues inside harness\nharness-session-deletion and harness-turn')
+    expect(read(host)).toContain('2 queues · live')
+  })
+
+  it('where nothing says how many run, are not said to stand still', async () => {
+    const w = inside(only(['thumbnails']))
+    w.adapter = 'rabbitmq'
+    for (const q of w.queues) q.running = null
+    Object.assign(w.queues.find((q) => q.name === 'harness-turn') as object, { depth: 4, recent: STILL() })
+    host = await app(w)
+    expect(read(host, 'headline')).toBe('Nothing needs you. 4 messages wait in harness-turn.')
+    expect(read(host, 'line-harness-turn')).toContain('4 wait, none done in the last 5 min')
+    expect(read(host)).not.toContain('still')
   })
 
   it('go back under the line once what gave up is on its way', async () => {

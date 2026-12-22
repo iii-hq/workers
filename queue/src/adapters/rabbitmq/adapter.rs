@@ -210,6 +210,8 @@ struct TookNoneBack {
     again: std::time::Duration,
 }
 
+// The native app knows it by "takes no messages back into" and "nobody looks for
+// … min" (`why` in `native-ui/src/store.ts`).
 impl std::fmt::Display for TookNoneBack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

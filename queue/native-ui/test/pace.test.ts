@@ -96,6 +96,28 @@ describe('a line', () => {
     expect(moveOf(over({ recent: { ...now, gave_up: now.done }, depth: 0, running: 2 }), NOW)).toBe('moving')
   })
 
+  it('another worker keeps moves while one runs, up to half an hour with some behind it', () => {
+    const kept = (depth: number, running: number | null, ago?: number) => {
+      const since = ago === undefined ? undefined : NOW - ago * MINUTE
+      return over({ ...flow(0, 0), name: 'harness-turn', internal_to: 'harness', depth, running, running_since: since })
+    }
+    for (const [q, move, said] of [
+      [kept(0, 0), 'quiet', 'No wait'],
+      [kept(0, 1), 'moving', 'No wait, 1 runs'],
+      [kept(0, 1, 300), 'moving', 'No wait, 1 runs'],
+      [kept(1, 1), 'moving', '1 waits, 1 runs'],
+      [kept(1, 1, 30), 'moving', '1 waits, 1 runs'],
+      [kept(1, 1, 31), 'stopped', '1 waits, 1 runs, none done in the last 5 min'],
+      [kept(4, 0), 'stopped', '4 wait, none done in the last 5 min'],
+      // Nothing tells whether one runs.
+      [kept(4, null), 'untimed', '4 wait, none done in the last 5 min'],
+    ] as const) {
+      expect([moveOf(q, NOW), lineText(q, NOW)]).toEqual([move, said])
+    }
+    // A person's own is another matter: five of theirs that finish none are worth a word.
+    expect(moveOf(over({ ...flow(0, 0), depth: 0, running: 1, running_since: NOW - 25 * MINUTE }), NOW)).toBe('held')
+  })
+
   it('nobody listens to does not move, whatever it holds', () => {
     const left = { depth: 12, dlq_depth: 3 }
     const gone = over({ no_listener: true, left_behind: left, ...left, delivered: null, recent: undefined })

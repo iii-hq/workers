@@ -40,6 +40,7 @@ import {
   clock,
   deadCount,
   deadOf,
+  eachHere,
   isActing,
   lettersOf,
   now,
@@ -226,10 +227,12 @@ export function TriagePage(props: { params: JsonObject }) {
                           ? '↑ ↓ move · Space picks · Shift ↓ picks as you go'
                           : anyOnes(queue())
                             ? 'The others show as these leave'
-                            : `The first ${lettersOf(name()).length} are here`}
+                            : lettersOf(name()).length
+                              ? `The first ${lettersOf(name()).length} are here`
+                              : ''}
                       </Text>
                       <Show
-                        when={queue() && !allRead(queue() as never)}
+                        when={queue() && !eachHere(queue() as never)}
                         fallback={
                           <Button
                             testTag="pick-good"

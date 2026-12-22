@@ -183,6 +183,31 @@ describe('the larger ones', () => {
     expect(read(host, 'all')).not.toContain('memory-extraction')
   })
 
+  it('say nothing of a turn that takes long', async () => {
+    const w = () => {
+      const all = inside(only(['thumbnails', 'search.index']))
+      const turn = { depth: 1, running: 1, recent: STILL() }
+      Object.assign(all.queues.find((q) => q.name === 'harness-turn') as object, turn)
+      return all
+    }
+    for (const [id, size, said] of [
+      ['needs', 'M', 'Nothing needs you'],
+      ['gave-up', 'S', 'nothing needs you'],
+      ['wait', 'S', 'next in line'],
+    ] as const) {
+      await home(id, size, {}, w())
+      expect(read(host, id)).toContain(said)
+      expect(read(host, id)).not.toContain('harness-turn')
+      host.dispose()
+    }
+    // Shown for something else in it, it is still not the longest wait.
+    const dead = w()
+    Object.assign(dead.queues.find((q) => q.name === 'harness-turn') as object, { dlq_depth: 3, failed: 3 })
+    dead.dead['harness-turn'] = STOCK
+    await home('wait', 'S', {}, dead)
+    expect(read(host, 'wait')).not.toContain('harness-turn')
+  })
+
   it('day counts since the last visit', async () => {
     await home('day', 'L', { queue: 'emails' })
     expect(host.prop('day', 'subtitle')).toBe('since 12:38')

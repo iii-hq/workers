@@ -31,11 +31,13 @@ import { clock, deadCount, everyQueue, hueOfQueue, now, overview, pinned, queueO
 import { Figure, figureSize, footOf, Inset, SIDE, Stale, untold, Waiting } from '../ui'
 import { NoneButInsiders } from './needs'
 
-/** The queue where one sent now waits longest; the first of them when none does. */
+/** The queue where one sent now waits longest; the first of them when none does, one that somebody made if there is. */
 export function longest(): Queue | undefined {
-  let [best, most] = [queues()[0], -1]
-  for (const q of queues()) {
-    const wait = q.waiting && waitOf(q) === null ? Number.POSITIVE_INFINITY : (waitOf(q) ?? 0)
+  const all = [...queues()].sort((a, b) => Number(!!a.keeper) - Number(!!b.keeper))
+  let [best, most] = [all[0], -1]
+  for (const q of all) {
+    const stands = q.waiting && waitOf(q) === null && waits(q, now())
+    const wait = stands ? Number.POSITIVE_INFINITY : (waitOf(q) ?? 0)
     if (wait > most) [best, most] = [q, wait]
   }
   return best
