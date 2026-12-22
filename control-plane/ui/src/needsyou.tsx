@@ -1,6 +1,6 @@
 import { Badge, IconButton, Input, StatusPanel } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
+import { Check, ChevronUp, Cloud, Folder, Hash, Laptop, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
@@ -81,9 +81,13 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
 
 type Phase = 'rest' | 'busy' | 'done' | 'leaving'
 
+/** An approval, and a notice that opens nothing else, are read whole here. */
+const readWhole = (item: AttentionItem) => item.kind === 'approval' || !item.activity_id
+
 /** The work's kind as a square: amber when it waits for the person, red when it is stuck. */
 function Tile({ item, activity, done }: { item: AttentionItem; activity: ActivitySummary | null; done: boolean }) {
-  const Icon = KIND_ICON[activity ? rowKindOf(activity, null) : item.activity_kind?.startsWith('workflow') ? 'workflow' : 'agent']
+  const about = activity ? null : item.subject?.type
+  const Icon = about === 'machine' ? Laptop : KIND_ICON[activity ? rowKindOf(activity, null) : item.activity_kind?.startsWith('workflow') ? 'workflow' : 'agent']
   const stuck = item.kind === 'failure' || item.kind === 'orphan'
   return (
     <span className={`cp-wk-tile ${done ? 'is-done' : stuck ? 'is-fail' : 'is-warn'}`} aria-hidden="true">
@@ -345,7 +349,7 @@ export function NeedsYouRow({
       data-row=""
       data-key={`need:${item.id}`}
       tabIndex={-1}
-      className={`cp-wk-need ${item.kind === 'approval' ? 'is-ask' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
+      className={`cp-wk-need ${readWhole(item) ? 'is-ask' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}

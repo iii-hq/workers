@@ -795,7 +795,7 @@
 [data-iii-ui='control-plane'] .cp-wk-age { flex: none; width: 48px; font-family: var(--font-mono); font-size: 11px; color: var(--color-ink-faint); white-space: nowrap; }
 [data-iii-ui='control-plane'] .cp-wk-trail { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-wk-trail-bad { display: inline-flex; align-items: center; color: var(--color-alert); font-size: 11px; font-weight: var(--font-weight-semibold); }
-/* An approval is read whole before it is given: its words wrap, and long arguments scroll in place. */
+/* An approval is read whole before it is given, and so is a notice that opens nothing else: the words wrap, and long arguments scroll in place. */
 [data-iii-ui='control-plane'] .cp-wk-need.is-ask .cp-wk-need-t, [data-iii-ui='control-plane'] .cp-wk-need.is-ask .cp-wk-need-x2, [data-iii-ui='control-plane'] .cp-ap { white-space: normal; overflow-wrap: anywhere; }
 [data-iii-ui='control-plane'] .cp-wk-need.is-ask .cp-wk-need-t { padding: 8px 0; }
 [data-iii-ui='control-plane'] .cp-ui-qn.is-ask { font-weight: var(--font-weight-normal); color: var(--color-ink-faint); }
