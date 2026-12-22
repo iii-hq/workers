@@ -170,6 +170,14 @@ pub struct TopProcess {
     /// The container the process runs in, by the id the container list gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+    /// The app it belongs to: its highest ancestor of the same name, itself
+    /// when its parent has another name (Chrome's renderers belong to the
+    /// browser, which may not be among the heaviest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_pid: Option<u32>,
+    /// Seconds since the epoch, as `start_time`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_start_time: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -349,22 +357,53 @@ impl Scan {
                 .then(self.table.procs[b].rss.cmp(&self.table.procs[a].rss))
         });
         order.truncate(n);
+        let mut names = HashMap::new();
         order
             .into_iter()
             .map(|i| {
                 let p = self.table.procs[i];
+                let root = self.app_of(i, &mut names);
+                let app = self.table.procs[root];
                 TopProcess {
                     pid: p.pid,
                     start_time: p.start_ms / 1_000,
                     ppid: p.ppid,
-                    name: self.scanner.name(&p),
+                    name: self.name_of(i, &mut names),
                     cpu_percent: (f64::from(self.table.share(i)) * 10.0).round() / 10.0,
                     rss_bytes: p.rss,
                     cwd: crate::procs::cwd_of(p.pid),
                     container: crate::procs::container_of(p.pid),
+                    app_pid: Some(app.pid),
+                    app_start_time: Some(app.start_ms / 1_000),
                 }
             })
             .collect()
+    }
+
+    /// The name of process `i`, read once per call.
+    fn name_of(&mut self, i: usize, names: &mut HashMap<u32, String>) -> String {
+        let p = self.table.procs[i];
+        if let Some(name) = names.get(&p.pid) {
+            return name.clone();
+        }
+        let name = self.scanner.name(&p);
+        names.insert(p.pid, name.clone());
+        name
+    }
+
+    /// The highest ancestor of process `i` with its name: the app it is part of.
+    fn app_of(&mut self, i: usize, names: &mut HashMap<u32, String>) -> usize {
+        let name = self.name_of(i, names);
+        let mut top = i;
+        // The bound stops a loop in a table read while it changed.
+        for _ in 0..self.table.procs.len() {
+            let parent = self.table.procs[top].ppid;
+            match self.table.find(parent) {
+                Some(up) if up != top && self.name_of(up, names) == name => top = up,
+                _ => break,
+            }
+        }
+        top
     }
 
     fn sample(&self, target: &Target) -> Sample {
@@ -947,5 +986,40 @@ mod tests {
         };
         assert_eq!(c["descendants"], platform);
         assert_eq!(c["process_grouping"], platform);
+    }
+
+    /// D-49: a process belongs to the app of its highest ancestor of the same
+    /// name (Chrome's renderers to the browser), even when that ancestor is
+    /// not among the heaviest; a parent of another name starts its own app.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_belongs_to_its_highest_ancestor_of_the_same_name() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sh -c 'sleep 60; true' & wait"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let outer = child.id();
+        let r = resources();
+        let ask = UsageRequest {
+            targets: vec![],
+            ports: false,
+            top: 100_000,
+        };
+        let mut inner = None;
+        wait_for("the inner shell", || {
+            let top = r.usage(&ask).top.unwrap_or_default();
+            inner = top.into_iter().find(|p| p.ppid == outer && p.name == "sh");
+            inner.is_some()
+        });
+        let inner = inner.unwrap();
+        assert_eq!(inner.app_pid, Some(outer), "{inner:?}");
+        let top = r.usage(&ask).top.unwrap_or_default();
+        let shell = top.iter().find(|p| p.pid == outer).unwrap();
+        assert_eq!(shell.app_pid, Some(outer), "its parent has another name");
+        let me = top.iter().find(|p| p.pid == std::process::id()).unwrap();
+        assert_eq!(me.app_pid, Some(me.pid));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
