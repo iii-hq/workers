@@ -494,16 +494,16 @@ mod tests {
     }
 
     #[test]
-    fn wakes_names_the_session_a_live_wake_delivers_into() {
-        let wake = live(binding("w_job", crate::functions::SEND_ID, 1));
-        assert!(wakes(std::slice::from_ref(&wake), "s_owner"));
-        assert!(!wakes(std::slice::from_ref(&wake), "s_someone_else"));
-        let mut elsewhere = wake.clone();
+    fn notifies_names_the_session_a_live_observer_delivers_into() {
+        let observer = live(binding("w_job", crate::functions::SEND_ID, 1));
+        assert!(notifies(std::slice::from_ref(&observer), "s_owner"));
+        assert!(!notifies(std::slice::from_ref(&observer), "s_someone_else"));
+        let mut elsewhere = observer.clone();
         elsewhere.target.payload = Some(json!({ "session_id": "s_parent" }));
-        assert!(wakes(std::slice::from_ref(&elsewhere), "s_parent"));
-        assert!(!wakes(&[elsewhere], "s_owner"));
+        assert!(notifies(std::slice::from_ref(&elsewhere), "s_parent"));
+        assert!(!notifies(&[elsewhere], "s_owner"));
         let spent = binding("w_spent", crate::functions::SEND_ID, 2);
         let reaction = live(binding("r_call", "state::set", 3));
-        assert!(!wakes(&[spent, reaction], "s_owner"));
+        assert!(!notifies(&[spent, reaction], "s_owner"));
     }
 }
