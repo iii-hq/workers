@@ -606,21 +606,22 @@ impl WorkerConfig {
         // Mask references before checking the speech seed, so deployment
         // fields keep their original expansion rules.
         let speech_seed = if yaml.contains("${") {
-            let mask = uuid::Uuid::new_v4().simple().to_string();
+            // Deserialize speech with the same YAML types as WorkerConfig.
+            // Deployment fields may still contain placeholders for non-strings.
+            #[derive(Deserialize)]
+            struct Seed {
+                #[serde(default)]
+                speech: crate::speech_settings::SpeechSettings,
+            }
+            let mask = format!("voice_env_{}", uuid::Uuid::new_v4().simple());
             let masked = substitute_env(yaml, |_| mask.clone());
-            let mut seed: Value = serde_yaml_ng::from_str(&masked)
+            let seed: Seed = serde_yaml_ng::from_str(&masked)
                 .map_err(|_| "cannot check voice seed before environment expansion".to_string())?;
-            let speech = match seed.get_mut("speech") {
-                Some(raw) if raw.to_string().contains(mask.as_str()) => {
-                    return Err("speech settings cannot reference environment variables".into());
-                }
-                Some(raw) => {
-                    serde_json::from_value::<crate::speech_settings::SpeechSettings>(raw.take())
-                        .map_err(|_| "invalid speech settings in voice seed".to_string())?
-                }
-                None => Default::default(),
-            };
-            Some(speech)
+            let speech = serde_json::to_string(&seed.speech).map_err(|e| e.to_string())?;
+            if speech.contains(mask.as_str()) {
+                return Err("speech settings cannot reference environment variables".into());
+            }
+            Some(seed.speech)
         } else {
             None
         };
@@ -860,6 +861,21 @@ mod tests {
         assert!(
             WorkerConfig::from_yaml("speech: { speed: ${VOICE_TEST_FLOW_SPEED:1.25} }").is_err()
         );
+    }
+
+    #[test]
+    fn deployment_expansion_preserves_yaml_speech_types() {
+        let deployment = "stt: { openai: { model: ${VOICE_TEST_FLOW_MODEL:example} } }";
+        for speech in [
+            "speech:",
+            "speech:\n  presets:",
+            "speech:\n  languages:\n  presets:\n    demo:\n      chain: [{ model: edge, voice: 12345 }]",
+        ] {
+            let expected = WorkerConfig::from_yaml(speech).unwrap();
+            let actual = WorkerConfig::from_yaml(&format!("{deployment}\n{speech}")).unwrap();
+            assert_eq!(actual.speech, expected.speech);
+            assert_eq!(actual.stt.openai.model, "example");
+        }
     }
 
     #[test]
