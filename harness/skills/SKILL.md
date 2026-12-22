@@ -198,8 +198,12 @@ trusted `fs_scope { root, grants, boundary }` onto every `shell::*` /
 
 The `filesystem_boundary` config picks it: `auto` (the default) is
 `workspace` only while approval-gate's access watch is bound; `workspace` or
-`configured_roots` pins it. `harness::filesystem::info` reports the boundary
-in effect. A sub-agent spawned in a turn into a new session starts with a
+`configured_roots` pins it. A send may ask for `workspace` for its own session
+with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
+configuration is. That only narrows: any other value is ignored, and the
+session, its later turns and its sub-agents keep it.
+`harness::filesystem::info` reports the boundary in effect, and
+`session_boundary: true` when a send may ask. A sub-agent spawned in a turn into a new session starts with a
 copy of its parent's grants; later grants to the parent do not reach it.
 Under `workspace`, an in-turn spawn's `options.filesystem_root` must lie
 inside the parent's root or grants. What an exec'd process itself writes is

@@ -94,7 +94,8 @@ pub async fn handle(
     let runtime = crate::turn_loop::runtime_context_aid(
         &req.session_id,
         filesystem_root.as_deref(),
-        deps.filesystem_boundary("shell::exec").await,
+        deps.filesystem_boundary("shell::exec", record.as_ref().map(|r| &r.options))
+            .await,
         response_language,
         record
             .as_ref()

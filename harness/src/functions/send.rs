@@ -2970,6 +2970,7 @@ pub(crate) async fn seed_new(
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     if let Some(prior) = prior {
         inherit_prior_filesystem_root(&mut options, &prior.options);
+        options.keep_to_folder_as(&prior.options);
         // A pinned language outlives every turn of its session, whichever
         // path seeds the next one.
         if options.response_language.is_none() {
