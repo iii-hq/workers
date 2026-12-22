@@ -47,17 +47,21 @@ export function daysAway(clock: Clock, at: number, now: number): number {
   return day(at) - day(now)
 }
 
+/** `yesterday`, `Wed` within a week, else `2 Dec`; null today. For beside a row's time, which has no day. */
+export function dayText(clock: Clock, at: number, now: number): string | null {
+  const days = daysAway(clock, at, now)
+  if (days === 0) return null
+  if (days === -1) return 'yesterday'
+  if (days === 1) return 'tomorrow'
+  const d = wall(clock, at)
+  if (Math.abs(days) < 7) return WEEKDAYS[d.getUTCDay()]
+  const year = d.getUTCFullYear() === wall(clock, now).getUTCFullYear() ? '' : ` ${d.getUTCFullYear()}`
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${year}`
+}
+
 /** `14:38` today, `yesterday 14:38`, `Wed 14:38` within a week, else `2 Dec 14:38`: after since, at or from. */
 export function whenText(clock: Clock, at: number, now: number, seconds = false): string {
-  const days = daysAway(clock, at, now)
-  const time = clockTime(clock, at, seconds)
-  if (days === 0) return time
-  if (days === -1) return `yesterday ${time}`
-  if (days === 1) return `tomorrow ${time}`
-  const d = wall(clock, at)
-  if (Math.abs(days) < 7) return `${WEEKDAYS[d.getUTCDay()]} ${time}`
-  const year = d.getUTCFullYear() === wall(clock, now).getUTCFullYear() ? '' : ` ${d.getUTCFullYear()}`
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${year} ${time}`
+  return [dayText(clock, at, now), clockTime(clock, at, seconds)].filter(Boolean).join(' ')
 }
 
 /** `Sent at 11:30`, `Sent yesterday at 11:30`, `Sent Wed 11:30`: a moment in a sentence, after its verb. */

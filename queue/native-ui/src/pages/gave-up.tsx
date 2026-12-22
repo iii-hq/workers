@@ -30,7 +30,7 @@ import {
 import { putBackAll, throwAway, wentOf } from '../actions'
 import { useAim } from '../aim'
 import { MostSaid } from '../many'
-import { hueOf, isExpired, reasonKey, timeOf, titleText, toldSent, underText } from '../model/letters'
+import { dated, hueOf, isExpired, reasonKey, timeOf, titleText, toldSent, underText } from '../model/letters'
 import { waits } from '../model/pace'
 import { count, grouped, plural } from '../model/time'
 import { type Picking, usePicking } from '../picking'
@@ -88,7 +88,7 @@ function Letters(props: { params: JsonObject }) {
         at: timeOf(l),
         hue: hueOf(l, p.reading()),
         title: titleText(l, p.reading()),
-        under: underText(l, p.reading(), clock(), now()),
+        under: dated(l, underText(l, p.reading(), clock(), now()), clock(), now()),
         picked: p.picked().has(l.id),
       })),
     )

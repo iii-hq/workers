@@ -24,7 +24,7 @@ import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
 import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
-import { kindText, timeOf, titleText, underText } from '../model/letters'
+import { dated, kindText, timeOf, titleText, underText } from '../model/letters'
 import { cutText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
 import { aboutText, clockTime, count, grouped, listText, MINUTE, whenText } from '../model/time'
 import { PaceChart, RulesRow, WhenSent } from '../parts'
@@ -405,7 +405,7 @@ function Panel(props: { queue: Queue; picked: string | null; ask: (ask: Ask) => 
                           title={titleText(l, readingOf(name()))}
                           trailing={
                             <Text role="small" tone="muted" maxLines={1}>
-                              {kindText(l, readingOf(name())) ?? ''}
+                              {dated(l, kindText(l, readingOf(name())), clock(), now())}
                             </Text>
                           }
                           onPress={() => void iii.nav.push('gave-up', { queue: name(), id: l.id })}

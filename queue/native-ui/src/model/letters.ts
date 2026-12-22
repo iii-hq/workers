@@ -7,7 +7,7 @@
 
 import type { Hue, JsonValue, ValueHint } from '@iii-dev/native-ui'
 import type { Cut, Letter } from './api'
-import { type Clock, grouped, whenText } from './time'
+import { type Clock, dayText, grouped, whenText } from './time'
 
 type Fields = Record<string, JsonValue>
 export const fieldsOf = (data: JsonValue | undefined): Fields | null =>
@@ -437,6 +437,12 @@ export function shortText(value: JsonValue | undefined, clock: Clock, now: numbe
 }
 
 const words = (name: string): string => name.replace(/_/g, ' ')
+
+/** What a row says beside the hour of a message: the day before it, when that is not today. */
+export function dated(letter: Letter, said: string | null, clock: Clock, now: number): string {
+  const at = timeOf(letter)
+  return [at === null ? null : dayText(clock, at, now), said].filter(Boolean).join(' · ')
+}
 
 /** The line under a message's name: its kind, and what else tells it apart. */
 export function underText(letter: Letter, r: Reading, clock: Clock, now: number): string {

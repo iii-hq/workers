@@ -161,6 +161,33 @@ describe('a named queue on RabbitMQ', () => {
     }
   })
 
+  it('says the day of the ones that are not of today: a row has only the hour', async () => {
+    const w = broker(300)
+    w.dead.emails.forEach((letter, i) => {
+      if (i < 299) letter.failed_at = (letter.failed_at as number) - (i < 150 ? 3 : 1) * 86_400
+    })
+    await open('gave-up', { queue: 'emails' }, w)
+    const under = (host.find('letters').items as { under: string }[]).map((l) => l.under.split(' · ').slice(0, 2))
+    expect([under[0], under[200], under[299]]).toEqual([
+      ['Tue', 'order 4776'],
+      ['yesterday', 'order 4776'],
+      ['order 4776'],
+    ])
+    host.dispose()
+    host = await app(w, { stay: true, env: { windowClass: 'wide', width: 1360, height: 840 } })
+    await host.mount('root')
+    await host.settle()
+    expect(read(host, 'first-x0')).toContain('Tue')
+  })
+
+  it('has no title over nothing when it is the only queue', async () => {
+    const w = broker(20)
+    Object.assign(w.queues[0], { depth: 0, running: null })
+    await open('root', {}, w)
+    expect(has(host, 'card-emails-text')).toBe(true)
+    expect(has(host, 'rest')).toBe(false)
+  })
+
   it('shows the ones it had time to look at, and that there are more', async () => {
     await open('gave-up', { queue: 'emails' }, broker(120, 60))
     expect((host.find('letters').items as unknown[]).length).toBe(60)

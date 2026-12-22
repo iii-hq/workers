@@ -277,7 +277,9 @@ function NeedsPage() {
                 )}
               </For>
             </Inset>
-            <Rest />
+            <Show when={queues().some((q) => waits(q, now()) || deadCount(q) === 0)}>
+              <Rest />
+            </Show>
           </Scroll>
         </Show>
       </Show>
