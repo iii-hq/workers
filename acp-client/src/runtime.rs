@@ -95,6 +95,11 @@ pub struct SessionRow {
     /// here has reached it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adopted: bool,
+    /// The `CODEX_HOME` the agent session was opened under (harness-hub
+    /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
+    /// Absent: the agent's own (`~/.codex`), as every row before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 impl SessionRow {
@@ -111,6 +116,7 @@ impl SessionRow {
             fingerprint: String::new(),
             cwd: String::new(),
             adopted: false,
+            home: None,
             ..self
         }
     }
@@ -172,6 +178,38 @@ pub struct TurnRequest {
     pub thinking_level: Option<String>,
     /// The session's working folder.
     pub cwd: Option<String>,
+    /// The account the harness resolved for the turn, for an agent that
+    /// runs on an account family (harness-hub W8: Codex's). Absent from an
+    /// older harness, or where no worker holds the family: the agent runs
+    /// as before.
+    #[serde(default)]
+    pub account: Option<TurnAccount>,
+}
+
+/// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct TurnAccount {
+    /// The account id in its family.
+    pub id: String,
+    /// `session`, `project` or `global` (the default account).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The account family; absent: Claude Code's.
+    #[serde(default)]
+    pub family: Option<String>,
+    /// The name people gave it, for the turn's words.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+impl TurnAccount {
+    /// How a person reads it: its name, else its id.
+    pub fn named(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -383,6 +421,10 @@ pub(crate) struct Live {
     /// The agent's sign-in count when the process started.
     pub(crate) sign_ins: u64,
     pub(crate) cwd: String,
+    /// The account and folder the process started on (harness-hub W8).
+    pub(crate) placed: crate::account::Placed,
+    /// `metadata.account_in_use` is still to be written for it.
+    pub(crate) in_use_due: Arc<std::sync::atomic::AtomicBool>,
     /// The session was opened new, or an adopted one was resumed, with the
     /// iii note's conditions met, and no prompt has carried the note yet.
     pub(crate) note_owed: bool,

@@ -200,6 +200,8 @@ struct Turn {
     /// `Mapper::said` as the prompt went out: what came before it was not
     /// an answer to it.
     said_before_prompt: usize,
+    /// The account and folder the turn's agent runs on (harness-hub W8).
+    placed: crate::account::Placed,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -255,6 +257,7 @@ pub(crate) async fn run(
         held_notice: None,
         early_stop: None,
         said_before_prompt: 0,
+        placed: Default::default(),
         manager,
         entry,
         req,
@@ -336,6 +339,7 @@ impl Turn {
             return Err(Failure::Other(missing.to_string()));
         }
         let cwd = self.folder()?;
+        self.placed = self.place().await?;
         // The process the task hands back stays in `conv.live` until it is
         // in `slot`, so a shutdown finds it in one or the other.
         let answered = lock(&conv.live).as_mut().map(Parked::wake);
@@ -356,6 +360,12 @@ impl Turn {
                 None => return Ok(StopReason::Aborted),
             },
         };
+        if crate::builtin::account_family(builtins, &self.entry).is_some() {
+            let host = self.manager.host().clone();
+            let account = live.placed.account_id();
+            let due = live.in_use_due.clone();
+            crate::account::write_in_use(host, &self.req.session_id, account, due);
+        }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
                 self.lose(live).await;
@@ -368,6 +378,17 @@ impl Turn {
         self.writer.set_model(model.as_deref().unwrap_or_default());
         live.set_model(model.as_deref().unwrap_or_default());
         self.prompt(slot, events).await
+    }
+
+    /// The account the turn's agent runs on, when its row runs on an
+    /// account family; the words the turn fails with when it can't.
+    async fn place(&self) -> Result<crate::account::Placed, Failure> {
+        let family = crate::builtin::account_family(self.manager.options.builtins, &self.entry);
+        let host = self.manager.host().as_ref();
+        let account = self.req.account.as_ref();
+        crate::account::place(host, family, account, &self.entry.name)
+            .await
+            .map_err(Failure::Other)
     }
 
     /// A stale turn writes and saves nothing more.
@@ -419,6 +440,10 @@ impl Turn {
                 && left.fingerprint == self.entry.fingerprint()
                 && left.builtin == self.entry.builtin
                 && left.cwd == cwd
+                // Another account is another agent process (harness-hub
+                // W8, D466); how the account was chosen changes nothing.
+                && left.placed.home == self.placed.home
+                && left.placed.account_id() == self.placed.account_id()
                 && !left.process.rpc.is_closed()
                 // A sign-in or sign-out since it started: its agent may hold the old account.
                 && left.sign_ins == self.manager.sign_in_count(&self.entry.key)
@@ -458,12 +483,17 @@ impl Turn {
         let refused = self.manager.v2_refused(&self.entry.key);
         let mut offer = wire::offer(self.entry.protocol, refused);
         self.sign_ins = self.manager.sign_in_count(&self.entry.key);
+        // The account's folder over the entry's own: the person chose it (D465).
+        let mut env = self.entry.env.clone();
+        if let Some((variable, folder)) = &self.placed.home {
+            env.insert(variable.to_string(), folder.clone());
+        }
         let (process, inbound, opened) = loop {
             let entry = &self.entry;
             let spec = SpawnSpec {
                 command: &entry.command,
                 args: &entry.args,
-                env: &entry.env,
+                env: &env,
                 engine_url: engine_url.as_deref(),
                 iii_env: crate::builtin::iii_cli_env(self.manager.options.builtins, entry),
                 // A process serves one conversation for its whole life.
@@ -535,6 +565,8 @@ impl Turn {
                     builtin: self.entry.builtin,
                     sign_ins: self.sign_ins,
                     cwd: cwd.to_string(),
+                    placed: self.placed.clone(),
+                    in_use_due: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                     note_owed,
                     iii_note,
                     subagents,
@@ -606,6 +638,27 @@ impl Turn {
                 );
                 None
             }
+            // Another account's agent keeps its sessions in another folder
+            // and finds none of this one's (harness-hub W8, measured with
+            // Codex): a new session there gets the earlier messages, and no
+            // account's history or usage is copied into another's (D467).
+            Some(_) if self.row.home.as_deref() != self.placed.folder() => {
+                let (name, account) = (&self.entry.name, self.placed.account.as_ref());
+                let why = match account {
+                    Some(account) => format!(
+                        "This conversation now runs on the {name} account {}, so {name} starts a new agent session there",
+                        account.named()
+                    ),
+                    None => format!(
+                        "This conversation now runs on {name}'s own account, so {name} starts a new agent session there"
+                    ),
+                };
+                self.no_resume(
+                    format!("{why}, which does not remember the earlier messages."),
+                    format!("{why}, which gets the earlier messages as text."),
+                );
+                None
+            }
             // Resumed in another folder, an agent may keep the session in
             // its first one, or refuse.
             Some(_) if self.moved(cwd) => {
@@ -657,6 +710,7 @@ impl Turn {
             let entry_id = &self.req.user_entry_id;
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
+            self.row.home = self.placed.folder().map(str::to_string);
             self.save().await;
         } else if self.row.cwd != cwd {
             // Resumed in another folder: the next turn compares with this one.
@@ -1973,6 +2027,17 @@ impl Turn {
         let (end, status, reason, error_kind) = match result {
             Ok(StopReason::Aborted) => (End::Stop(StopReason::Aborted), Cancelled, None, None),
             Ok(stop) => (End::Stop(stop), Completed, None, None),
+            // An added account that isn't signed in says nothing of the
+            // agent's own sign-in, which the harness's state shows (D470).
+            Err(Failure::SignIn) if self.placed.account.is_some() && !self.placed.builtin => {
+                let name = &self.entry.name;
+                let account = self.placed.account.as_ref().map_or("", |a| a.named());
+                let text = format!(
+                    "The {name} account {account} isn't signed in: sign in to it in Agents › Harnesses, or choose another account for this conversation."
+                );
+                let kind = Some(ErrorKind::AuthRequired);
+                (End::Error(text.clone()), Failed, Some(text), kind)
+            }
             Err(Failure::SignIn) => {
                 let key = &self.entry.key;
                 let cache = self.manager.cache(key).await;
