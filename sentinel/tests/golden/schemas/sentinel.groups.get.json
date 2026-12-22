@@ -961,6 +961,13 @@
         "description": "The message exactly as it was captured, after redaction.",
         "type": "string"
       },
+      "same_as": {
+        "description": "The group that counts the failures of this one from now on. The two read the same since a secret went from what was stored of this one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "trace_available": {
         "description": "Whether the trace behind the latest occurrence is still in the engine's ring. False means the frozen snapshot is all there is.",
         "type": "boolean"
