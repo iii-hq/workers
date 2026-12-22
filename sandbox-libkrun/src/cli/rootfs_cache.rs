@@ -409,17 +409,15 @@ mod tests {
         let shared = canonical_path(tag);
         let staged = shared.with_file_name("staged");
         warm(&staged);
-        let done = std::sync::atomic::AtomicBool::new(false);
         let wrong = std::thread::scope(|s| {
-            s.spawn(|| {
+            let pulls = s.spawn(|| {
                 for _ in 0..20_000 {
                     std::fs::rename(&staged, &shared).unwrap();
                     std::fs::rename(&shared, &staged).unwrap();
                 }
-                done.store(true, std::sync::atomic::Ordering::SeqCst);
             });
             let mut wrong = 0;
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            while !pulls.is_finished() {
                 wrong += usize::from(resolve_cached(&pinned).unwrap().is_some());
             }
             wrong

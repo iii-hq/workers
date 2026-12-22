@@ -20,9 +20,9 @@ pub struct StopResponse {
     pub stopped: bool,
 }
 
-/// How long a stop with `wait` waits for the one that came first: 30 s.
-const POLL: Duration = Duration::from_millis(20);
-const OTHER_STOP_POLLS: u32 = 1500;
+/// How long a stop with `wait` waits for the one that came first: less than the default timeout
+/// of a call, 30 s.
+const OTHER_STOP: Duration = Duration::from_secs(25);
 
 #[async_trait::async_trait]
 pub trait VmStopper: Send + Sync + 'static {
@@ -43,11 +43,13 @@ pub async fn handle_stop<S: VmStopper>(
     let state = registry.get(id).await?;
     if state.stopped {
         // Another stop ends this sandbox, and its directory can still be there.
-        for _ in 0..OTHER_STOP_POLLS {
-            if !req.wait || registry.get(id).await.is_err() {
-                break;
+        let removed = async {
+            while registry.get(id).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(POLL).await;
+        };
+        if req.wait {
+            let _ = tokio::time::timeout(OTHER_STOP, removed).await;
         }
         return Ok(StopResponse {
             sandbox_id: id.to_string(),
