@@ -22,6 +22,25 @@ pub const HOLD_SECONDS: std::ops::RangeInclusive<u64> = 1..=60;
 /// How long a run that stopped to ask keeps its inputs, in memory.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30 * 60);
 
+/// The longest texts told of a run, in characters: they come from an app or a
+/// caller, and a phone lays out every one of them. The run itself keeps them
+/// whole.
+pub const APP_CHARS: usize = 80;
+pub const FIELD_CHARS: usize = 120;
+pub const GOAL_CHARS: usize = 600;
+pub const REASON_CHARS: usize = 400;
+/// The most input fields told of a run.
+pub const FIELDS: usize = 40;
+
+/// `text`, or its first `most` characters and that there is more.
+pub fn short(text: &str, most: usize) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 /// The viewers of a session's live screen. One with an id holds a lease it
 /// renews; one without joins and leaves (a console page).
 #[derive(Default)]

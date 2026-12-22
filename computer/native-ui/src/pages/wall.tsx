@@ -7,9 +7,7 @@ import {
   Button,
   Card,
   Column,
-  createMemo,
   Divider,
-  For,
   IconButton,
   iii,
   ListRow,
@@ -18,8 +16,9 @@ import {
   Scroll,
   Show,
   Text,
+  untrack,
 } from '@iii-dev/native-ui'
-import { mayTake } from '../actions'
+import { mayTake, push } from '../actions'
 import { type Group, triedText } from '../model/acts'
 import type { Session } from '../model/api'
 import { asks, MINUTE } from '../model/words'
@@ -35,11 +34,13 @@ import {
   since,
   stuck,
   usePicture,
+  waiting,
   wall,
 } from '../store'
 import {
   ActRow,
   AskedRow,
+  Each,
   LiveScreen,
   More,
   Notice,
@@ -51,6 +52,7 @@ import {
   stateOf,
   Thumb,
   tall,
+  useAimed,
   Waiting,
 } from '../ui'
 import { First } from './add'
@@ -66,13 +68,13 @@ export const openText = (): string => {
 }
 
 export const go = {
-  live: (s: Session) => void iii.nav.push('live', { session: s.session }),
+  live: (s: Session) => push('live', { session: s.session }),
   wheel: (s: Session) =>
     void mayTake(s).then(
-      (may) => may && iii.nav.push('wheel', { session: s.session, ...(s.hold ? { over: s.hold.since } : {}) }),
+      (may) => may && push('wheel', { session: s.session, ...(s.hold ? { over: s.hold.since } : {}) }),
     ),
-  task: (s: Session) => void iii.nav.push('task', { session: s.session }),
-  did: (params: { computer?: string; act?: string } = {}) => void iii.nav.push('did', params),
+  task: (s: Session) => push('task', { session: s.session }),
+  did: (params: { computer?: string; act?: string } = {}) => push('did', params),
 }
 
 type Line = { at: number; group: Group; asks?: undefined } | { at: number; asks: Session; group?: undefined }
@@ -90,17 +92,17 @@ const lines = (): Line[] =>
     .slice(0, ROWS)
 
 export function WallPage() {
-  const waiting = createMemo(() => wall().filter(needsYou))
   /** One that needs the person is named; more of them are a page of their own. */
   const notice = () => {
     const all = waiting()
-    if (all.length > 1) return { text: `${all.length} computers need you`, go: () => void iii.nav.push('now') }
+    if (all.length > 1) return { text: `${all.length} computers need you`, go: () => push('now') }
     const [one] = all
     if (!one) return null
     const st = stuck(one)
     if (st) return { text: `${triedText(st)} on ${nameOf(one)} changed nothing`, go: () => go.live(one) }
     return { text: `Your task on ${nameOf(one)} waits for an answer`, go: () => go.task(one) }
   }
+  const noticed = useAimed(notice, (n) => n?.text ?? '')
   return (
     <Page
       title="Computer"
@@ -108,7 +110,7 @@ export function WallPage() {
       actions={
         <>
           <IconButton testTag="did" icon="history" label="What they did" onPress={() => go.did()} />
-          <IconButton testTag="add" icon="plus" label="Open a computer" onPress={() => void iii.nav.push('add')} />
+          <IconButton testTag="add" icon="plus" label="Open a computer" onPress={() => push('add')} />
         </>
       }
     >
@@ -121,7 +123,7 @@ export function WallPage() {
                 <Column gap={16} padding={[16, 0]}>
                   <Column gap={16} padding={[0, SIDE]}>
                     <Show when={notice()?.text}>
-                      <Notice testTag="notice" text={notice()?.text ?? ''} onPress={() => notice()?.go()} />
+                      <Notice testTag="notice" text={notice()?.text ?? ''} onPress={() => noticed()?.go()} />
                     </Show>
                     <Main of={main()} />
                   </Column>
@@ -134,19 +136,20 @@ export function WallPage() {
                       fallback={<Quiet>Nothing yet. What is clicked and typed on them shows up here.</Quiet>}
                     >
                       <Column>
-                        <For each={lines()}>
-                          {(line) =>
-                            line.asks ? (
-                              <AskedRow of={line.asks} onPress={() => go.task(line.asks)} />
+                        <Each of={lines()} by={(line) => line.asks?.session ?? line.group?.act.id ?? ''}>
+                          {(line) => {
+                            const { asks, group } = untrack(line)
+                            return asks ? (
+                              <AskedRow of={line().asks ?? asks} onPress={() => go.task(asks)} />
                             ) : (
                               <ActRow
-                                group={line.group}
+                                group={line().group ?? group}
                                 named
-                                onPress={() => go.did({ computer: line.group.act.computer, act: line.group.act.id })}
+                                onPress={() => go.did({ computer: group.act.computer, act: group.act.id })}
                               />
                             )
-                          }
-                        </For>
+                          }}
+                        </Each>
                       </Column>
                     </Show>
                   </Section>
@@ -191,28 +194,28 @@ function Main(props: { of: Session }) {
 }
 
 function Others() {
-  const waiting = () => wall().slice(1).filter(needsYou).length
+  const need = () => wall().slice(1).filter(needsYou).length
   return (
     <Section
       testTag="others"
       title="THE OTHERS"
       aside={
-        <Text role="small" tone="muted" visible={waiting() > 0} testTag="others-need">
-          {waiting() === 1 ? '1 needs you' : `${waiting()} need you`}
+        <Text role="small" tone="muted" visible={need() > 0} testTag="others-need">
+          {need() === 1 ? '1 needs you' : `${need()} need you`}
         </Text>
       }
     >
       <Column>
-        <For each={wall().slice(1)}>
+        <Each of={wall().slice(1)} by={(s) => s.session}>
           {(s, i) => (
             <>
               <Show when={i() > 0}>
                 <Divider />
               </Show>
-              <Other of={s} />
+              <Other of={s()} />
             </>
           )}
-        </For>
+        </Each>
       </Column>
     </Section>
   )

@@ -31,7 +31,7 @@ import {
 } from '@iii-dev/native-ui'
 import { FN, type Session, type Task, why } from '../model/api'
 import { actTitle, SECOND, span } from '../model/words'
-import { acts, call, loadSessions, nameOf, session, sessions, usePicture, useTask } from '../store'
+import { acts, change, loadSessions, nameOf, session, sessions, usePicture, useTask } from '../store'
 import { Middle, More, Section, Thumb, tall, useBusy, Waiting } from '../ui'
 import { Gone } from './gone'
 import { go } from './wall'
@@ -137,7 +137,7 @@ function ending(t: Task): { title: string; detail?: string; state: StepItem['sta
 
 function Told(props: { of: Session; task: Task; onAnother: () => void }) {
   const picture = usePicture(() => props.of, 5 * SECOND)
-  const [busy, once] = useBusy()
+  const [busy, once] = useRunOnce(() => props.task)
   const steps = createMemo((): StepItem[] => {
     const t = props.task
     const mine = acts()
@@ -159,7 +159,7 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
     if (t.stage === 'running') return [...all, { title: 'Choosing the next step', state: 'active' }]
     return [...all, ending(t)]
   })
-  const end = () => once(() => endRun(props.of))
+  const end = () => once(() => endRun(props.of, props.task))
   const width = () => Math.min(568, iii.env.width - 32)
   return (
     <Middle>
@@ -215,11 +215,32 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
   )
 }
 
+/**
+ * Something done to a run, once: it is on its way until the run that is
+ * shown went on, or is another one. `work` says whether it was done.
+ */
+function useRunOnce(task: () => Task): [Accessor<boolean>, (work: () => Promise<boolean>) => Promise<void>] {
+  const [busy, once] = useBusy()
+  const at = () => `${task().run} ${task().stage}`
+  const [done, setDone] = createSignal('')
+  const on = () => busy() || done() === at()
+  return [
+    on,
+    async (work) => {
+      if (on()) return
+      const was = at()
+      await once(async () => {
+        if (await work()) setDone(was)
+      })
+    },
+  ]
+}
+
 /** Answering a run that stopped at a field, or ending it. */
 export function useAnswer(of: () => Session, task: () => Task) {
   const [text, setText] = createSignal('')
-  const [answering, answer] = useBusy()
-  const [ending, endIt] = useBusy()
+  const [answering, answer] = useRunOnce(task)
+  const [ending, endIt] = useRunOnce(task)
   const field = () => task().asks ?? 'the field'
   // Written for one question: never the answer to the next one.
   createEffect(
@@ -239,35 +260,41 @@ export function useAnswer(of: () => Session, task: () => Task) {
     send: () =>
       answer(async () => {
         const said = text()
-        if (!said) return
-        const t = task()
+        if (!said || ending()) return false
         try {
-          // What it stops at again, or whatever comes of it, the next reading says.
-          await call(FN.run, {
+          // The worker has its goal and its app. What it stops at again, or
+          // whatever comes of it, the next reading says.
+          await change(FN.run, {
             session_id: of().session,
-            goal: t.goal,
-            ...(t.appName ? { app_name: t.appName } : t.appPid !== null ? { app_pid: t.appPid } : {}),
+            goal: '',
             inputs: { [field()]: said },
-            answers: t.run,
+            answers: task().run,
             background: true,
           })
           setText('')
           await loadSessions()
+          return true
         } catch (e) {
           iii.ui.toast(why(e), 'error')
+          return false
         }
       }),
-    end: () => endIt(() => endRun(of())),
+    end: () => endIt(() => endRun(of(), task())),
   }
 }
 
-async function endRun(s: Session): Promise<void> {
+/** Ends the run the person saw, never one that began since. */
+async function endRun(s: Session, task: Task): Promise<boolean> {
   try {
-    const { was_running } = (await call(FN.runStop, { session_id: s.session })) as { was_running?: unknown }
+    const { was_running } = (await change(FN.runStop, { session_id: s.session, run: task.run })) as {
+      was_running?: unknown
+    }
     if (was_running === false) iii.ui.toast('It had ended already')
     await loadSessions()
+    return true
   } catch (e) {
     iii.ui.toast(why(e), 'error')
+    return false
   }
 }
 
@@ -410,7 +437,7 @@ function Form(props: { of: Session; from: Task | null }) {
       add()
       setError('')
       try {
-        await call(
+        await change(
           FN.run,
           {
             session_id: props.of.session,

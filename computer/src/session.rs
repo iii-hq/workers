@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use crate::aim::{self, Aim};
 use crate::config::SharedConfig;
 use crate::driver::{Driver, RemoteClient, Screen, Shot};
 use crate::events::{
@@ -31,7 +32,7 @@ use crate::events::{
 };
 use crate::frames::{FrameChange, FrameChangeKind, FrameEvent, FrameNotifier};
 use crate::journal::{Conversation, Journal, Picture, Seen};
-use crate::presence::{ANSWER_WITHIN, HOLD_SECONDS, Hold, Stage, Task, Viewers};
+use crate::presence::{ANSWER_WITHIN, HOLD_SECONDS, Hold, Stage, Task, Viewers, short};
 use crate::semantic::{Code, SemanticError};
 
 /// State scope for persisted session records.
@@ -193,6 +194,11 @@ const NOTCH_PX: f64 = 53.0;
 /// A finger that rested this long starts a new scroll (ms).
 const WHEEL_REST_MS: i64 = 1_500;
 
+/// The longest label of an operating system.
+const OS_CHARS: usize = 40;
+/// A picture this young is the screen as it is (ms).
+const FRESH_MS: i64 = 100;
+
 /// Pictures a session keeps for those who are reading them.
 const SHOWN: usize = 4;
 
@@ -233,6 +239,8 @@ pub struct Session {
     /// Counts the acts that began; a look at the screen ends when it moves.
     acts: tokio::sync::watch::Sender<u64>,
     act_ended_ms: AtomicI64,
+    /// What a person's tap is held against (see [`crate::aim`]).
+    aim: StdMutex<Aim>,
     wheel: StdMutex<WheelRest>,
     hold: StdMutex<Option<Hold>>,
     task: StdMutex<Option<Task>>,
@@ -287,6 +295,7 @@ impl Session {
             looking: Mutex::new(()),
             acts: tokio::sync::watch::Sender::new(0),
             act_ended_ms: AtomicI64::new(0),
+            aim: StdMutex::default(),
             wheel: StdMutex::default(),
             hold: StdMutex::new(None),
             task: StdMutex::new(None),
@@ -433,6 +442,66 @@ impl Session {
             .map(|(_, shot)| shot.clone())
     }
 
+    /// Whether a tap at `point`, made on the picture `seen` of the live
+    /// screen, may land: the place still looks as it did when the finger went
+    /// for it (see [`crate::aim`]). Call it with the act lock held.
+    pub async fn aimed(&self, seen: u64, point: aim::Point) -> Result<(), SemanticError> {
+        let at = now_ms();
+        let aimed = {
+            let aim = lock(&self.aim);
+            if aim.goes_on(point, at, self.screen) {
+                return Ok(());
+            }
+            aim.aimed(seen, at)
+        };
+        let Some(aimed) = aimed else {
+            return Err(SemanticError::with_recovery(
+                Code::ScreenChanged,
+                "That picture is from too long ago, so nothing was clicked",
+                "wait for the new one, then tap",
+            ));
+        };
+        let fresh = self
+            .seen_since_act()
+            .filter(|seen| seen.at >= at - FRESH_MS);
+        let blind = |e: String| {
+            SemanticError::with_recovery(
+                Code::BackendError,
+                format!("The screen couldn’t be read, so nothing was clicked ({e})"),
+                "try again",
+            )
+        };
+        let screen = match fresh {
+            Some(seen) => seen.shot,
+            None => {
+                let from = now_ms();
+                let shot = Arc::new(self.driver.screenshot().await.map_err(blind)?);
+                self.saw(shot.clone(), from);
+                shot
+            }
+        };
+        let question = lock(&self.aim).question(aimed, screen.clone(), point, at, self.screen);
+        let lands = tokio::task::spawn_blocking(move || question.lands())
+            .await
+            .map_err(|e| blind(e.to_string()))?
+            .map_err(blind)?;
+        if lands {
+            return Ok(());
+        }
+        lock(&self.aim).refused(point, at, screen);
+        // The person taps on the new picture: it comes now.
+        self.frame_soon();
+        Err(SemanticError::new(
+            Code::ScreenChanged,
+            "The screen changed under your finger, so nothing was clicked",
+        ))
+    }
+
+    /// A tap landed: what comes at once at the same place goes on with it.
+    pub fn tapped(&self, point: aim::Point) {
+        lock(&self.aim).clicked(point, now_ms());
+    }
+
     pub fn act_begins(&self) {
         self.acts.send_modify(|n| *n += 1);
     }
@@ -553,10 +622,13 @@ impl Session {
     }
 
     /// End the run, or stop waiting for its answer. False when there was
-    /// neither.
-    pub fn end_task(&self) -> bool {
+    /// neither, or when it is not the one named.
+    pub fn end_task(&self, named: Option<&str>) -> bool {
         let mut task = lock(&self.task);
-        let Some(run) = task.as_mut() else {
+        let Some(run) = task
+            .as_mut()
+            .filter(|t| named.is_none_or(|run| t.brief.run == run))
+        else {
             return false;
         };
         match run.brief.stage {
@@ -580,9 +652,7 @@ impl Session {
             let Some(session) = session.upgrade() else {
                 return;
             };
-            if session.task().is_some_and(|t| t.brief.run == run) {
-                session.end_task();
-            }
+            session.end_task(Some(&run));
         });
     }
 
@@ -722,6 +792,15 @@ impl Session {
                     }
                     let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
                     let bytes = shot.byte_len() as u64;
+                    // Before anybody is sent it: a tap on it can come at once.
+                    lock(&self.aim).show(
+                        aim::Shown {
+                            seq,
+                            at: now_ms(),
+                            shot: shot.clone(),
+                        },
+                        self.held().is_some(),
+                    );
                     self.store_frame(Arc::new(LatestFrame {
                         data_b64: shot.to_base64(),
                         mime: shot.mime.clone(),
@@ -778,6 +857,7 @@ impl Session {
     /// Drop the stored frame (frees its buffer) and, when there was one, tell
     /// observers it is gone.
     fn clear_frame(&self) {
+        lock(&self.aim).clear();
         let dropped = self
             .latest_frame
             .lock()
@@ -953,7 +1033,10 @@ impl Sessions {
                     std::env::consts::OS.to_string(),
                 )
             };
-        let os = os.filter(|s| !s.is_empty()).unwrap_or(default_os);
+        // A caller's label, told with every session.
+        let os = os
+            .filter(|s| !s.is_empty())
+            .map_or(default_os, |os| short(&os, OS_CHARS));
         let screen = driver
             .screen_size()
             .await

@@ -158,7 +158,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<act::ActInput, act::ActOutput>(ACT_ID, ACT_DESC),
         spec::<run::RunInput, run::RunOutput>(RUN_ID, RUN_DESC),
         spec::<run::RunStatusInput, run::RunStatusOutput>(RUN_STATUS_ID, RUN_STATUS_DESC),
-        spec::<run::RunStatusInput, run::RunStopOutput>(RUN_STOP_ID, RUN_STOP_DESC),
+        spec::<run::RunStopInput, run::RunStopOutput>(RUN_STOP_ID, RUN_STOP_DESC),
         spec::<frame::ScreencastStartInput, frame::AckOutput>(
             SCREENCAST_START_ID,
             SCREENCAST_START_DESC,
@@ -558,13 +558,13 @@ fn register_run_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sessions = sessions.clone();
     iii.register_function(
         RUN_STOP_ID,
-        RegisterFunction::new_async(move |req: run::RunStatusInput| {
+        RegisterFunction::new_async(move |req: run::RunStopInput| {
             let sessions = sessions.clone();
             async move {
                 let session = get_session(&sessions, &req.session_id).await?;
                 Ok::<_, Error>(run::RunStopOutput {
                     ok: true,
-                    was_running: session.end_task(),
+                    was_running: session.end_task(req.run.as_deref()),
                 })
             }
         })

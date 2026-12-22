@@ -2,6 +2,7 @@
 //! bus through a computer-use driver. The binary (`src/main.rs`) is a thin
 //! boot sequence; everything testable lives here.
 
+pub mod aim;
 pub mod config;
 pub mod configuration;
 pub mod driver;

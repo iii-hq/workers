@@ -10,7 +10,6 @@ import {
   createMemo,
   defineWidget,
   For,
-  iii,
   type JSX,
   Row,
   Show,
@@ -21,6 +20,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
+import { push } from './actions'
 import type { Stuck } from './model/acts'
 import type { Session } from './model/api'
 import { actions, asks, MINUTE } from './model/words'
@@ -38,9 +38,10 @@ import {
   useComputers,
   usePicture,
   useTask,
+  waiting,
   wall,
 } from './store'
-import { ActRow, StateLine, stateOf, stuckText, Thumb, Touched } from './ui'
+import { ActRow, Each, StateLine, stateOf, stuckText, Thumb, Touched, useAimed } from './ui'
 
 /** The view once the worker answered; before that, why not. */
 const Ready = (props: { children: JSX.Element }) => (
@@ -69,7 +70,7 @@ const Empty = (props: { children: string }) => (
 const NONE = 'No computer is open'
 
 /** From Home the page is asked for with nothing taken from anybody: the page of the wheel says whose it is. */
-const open = (page: string, s: Session) => void iii.nav.push(page, { session: s.session })
+const open = (page: string, s: Session) => push(page, { session: s.session })
 
 export const one = defineWidget({
   title: 'On a computer',
@@ -85,6 +86,12 @@ function One() {
   const main = () => wall()[0]
   const picture = usePicture(main, MINUTE)
   const large = () => w.size() === 'L'
+  // Here the one in use takes its place by itself: a press is for the one that was there.
+  const pressed = useAimed(main, (s) => s?.session ?? '')
+  const go = (page: string) => {
+    const s = pressed()
+    if (s) open(page, s)
+  }
   /** Under the picture: two lines, and at L a row of buttons. */
   const height = () => Math.max(48, Math.min(w.box().w / 1.6, w.box().h - (large() ? 88 : 42)))
   return (
@@ -106,16 +113,10 @@ function One() {
               </Show>
               <Show when={large()}>
                 <Row gap={8}>
-                  <Button testTag="larger" kind="outline" onPress={() => open('live', s())}>
+                  <Button testTag="larger" kind="outline" onPress={() => go('live')}>
                     Larger
                   </Button>
-                  <Button
-                    testTag="wheel"
-                    kind="primary"
-                    weight={1}
-                    visible={s().sees}
-                    onPress={() => open('wheel', s())}
-                  >
+                  <Button testTag="wheel" kind="primary" weight={1} visible={s().sees} onPress={() => go('wheel')}>
                     Take the wheel
                   </Button>
                 </Row>
@@ -139,9 +140,7 @@ export const needs = defineWidget({
 function Needs() {
   useComputers()
   const w = useWidget()
-  const waiting = createMemo(() => wall().filter(needsYou))
-  // A question comes first: nothing goes on until it is answered.
-  const first = () => waiting().find(asks) ?? waiting()[0]
+  const first = () => waiting()[0]
   const said = () => (waiting().length === 1 ? 'computer needs you' : 'computers need you')
   return (
     <Widget
@@ -178,6 +177,10 @@ function First(props: { of: Session; width: number; height: number }) {
   const picture = usePicture(() => props.of, MINUTE)
   const width = () => Math.round(Math.min(props.width * 0.42, props.height * 1.6))
   const st = (): Stuck | null => (asks(props.of) ? null : stuck(props.of))
+  const pressed = useAimed(
+    () => props.of,
+    (s) => `${s.session} ${asks(s)}`,
+  )
   return (
     <Row weight={1} gap={12} align="stretch">
       <Show when={st()} fallback={<Thumb of={props.of} picture={picture()} width={width()} height={props.height} />}>
@@ -197,7 +200,7 @@ function First(props: { of: Session; width: number; height: number }) {
           kind={st() ? 'outline' : 'primary'}
           small
           width={-1}
-          onPress={() => open(st() ? 'wheel' : 'task', props.of)}
+          onPress={() => open(asks(pressed()) ? 'task' : 'wheel', pressed())}
         >
           {st() ? 'Take the wheel' : 'Answer'}
         </Button>
@@ -231,16 +234,16 @@ function Did() {
           }
         >
           <Column>
-            <For each={rows()}>
+            <Each of={rows()} by={(g) => g.act.id}>
               {(g) => (
                 <ActRow
-                  group={g}
+                  group={g()}
                   named={(sessions() ?? []).length > 1}
                   pictured
-                  onPress={() => void iii.nav.push('did', { computer: g.act.computer, act: g.act.id })}
+                  onPress={() => push('did', { computer: g().act.computer, act: g().act.id })}
                 />
               )}
-            </For>
+            </Each>
           </Column>
         </Show>
       </Ready>

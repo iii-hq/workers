@@ -25,6 +25,24 @@ pub(crate) struct FakeDesktop {
     pub inputs: AtomicU64,
     pub hold: AtomicBool,
     pub fail_input: AtomicBool,
+    /// What the screen shows, when a test looks at it.
+    pub screen: std::sync::Mutex<Option<Shot>>,
+}
+
+/// A picture of a 1280 × 800 screen: white, with a box at each `(x, y, width,
+/// height)`, each lighter than the one it lies on.
+pub(crate) fn painted(boxes: &[(u32, u32, u32, u32)]) -> Shot {
+    let picture = image::RgbImage::from_fn(1280, 800, |x, y| {
+        let here = |&(left, top, width, height): &(u32, u32, u32, u32)| {
+            (left..left + width).contains(&x) && (top..top + height).contains(&y)
+        };
+        let shade = boxes
+            .iter()
+            .rposition(here)
+            .map_or(250, |n| 30 + 70 * n as u8);
+        image::Rgb([shade; 3])
+    });
+    Shot::new(crate::driver::encode_jpeg(picture.into(), 1280, 800, 70).unwrap())
 }
 
 impl FakeDesktop {
@@ -53,6 +71,9 @@ impl Driver for FakeDesktop {
             return Err("display went away".to_string());
         }
         let n = self.shots.fetch_add(1, Ordering::SeqCst);
+        if let Some(shot) = self.screen.lock().unwrap().clone() {
+            return Ok(shot);
+        }
         let n = if self.still.load(Ordering::SeqCst) {
             0
         } else {

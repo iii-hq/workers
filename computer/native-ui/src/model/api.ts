@@ -42,7 +42,8 @@ export const WIRE: JsonObject = {
   stop: { fn: 'computer::screencast::stop', args: { session_id: '$session', viewer_id: '$viewer' } },
   input: {
     fn: FN.act,
-    tap: { session_id: '$session', action: 'click', x: '$x', y: '$y' },
+    // With the picture it was made on: the worker clicks only what the person saw.
+    tap: { session_id: '$session', action: 'click', x: '$x', y: '$y', seen_frame: '$seq' },
     scroll: { session_id: '$session', action: 'scroll', x: '$x', y: '$y', scroll_px: ['$dx', '$dy'] },
     type: { session_id: '$session', action: 'type', text: '$text' },
     key: { session_id: '$session', action: 'press', keys: ['$key'] },
@@ -336,5 +337,6 @@ export function why(e: unknown): string {
   if (code === 'function_not_found') return 'The computer worker here is too old for this. Update it.'
   if (code === 'timeout') return 'It didn’t answer in time.'
   const said = typeof message === 'string' ? message.replace(/^(handler error|remote error)[^:]*: */i, '').trim() : ''
-  return said || 'It didn’t say why.'
+  // A driver can say a page of it: the start says why.
+  return (said.length > 300 ? `${said.slice(0, 300)}…` : said) || 'It didn’t say why.'
 }

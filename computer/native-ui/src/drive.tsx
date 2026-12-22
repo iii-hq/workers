@@ -63,6 +63,8 @@ const wheels = new Map<string, number>()
  */
 export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boolean> = () => true, over = 0): Wheel {
   const place = useContext(OnScreen)
+  /** A yes that stays a yes asks for nothing anew. */
+  const want = createMemo(() => wanted())
   const theirs = () => {
     const s = of()
     return !!s && holds(s) && !iHold(s) && s.hold?.since !== over
@@ -85,11 +87,11 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
   createEffect((had: boolean) => {
     const has = mine()
     const s = untrack(of)
-    if (had && !has && untrack(wanted) && s && holds(s)) setLost(true)
+    if (had && !has && untrack(want) && s && holds(s)) setLost(true)
     return has
   }, false)
   createEffect(() => {
-    if (!id() || !wanted() || lost() || !iii.env.visible || !iii.env.online || !place()) return
+    if (!id() || !want() || lost() || !iii.env.visible || !iii.env.online || !place()) return
     ask()
     const timer = setInterval(ask, RENEW_MS)
     onCleanup(() => clearInterval(timer))
@@ -97,7 +99,7 @@ export function useWheel(of: Accessor<Session | undefined>, wanted: Accessor<boo
   // Whoever leaves the page leaves the wheel, and not half a minute later.
   createEffect(() => {
     const s = untrack(of)
-    if (!id() || !wanted() || !s) return
+    if (!id() || !want() || !s) return
     wheels.set(s.session, (wheels.get(s.session) ?? 0) + 1)
     onCleanup(() => {
       const left = (wheels.get(s.session) ?? 1) - 1

@@ -17,6 +17,8 @@ export interface World {
   os: string
   /** How far the worker's clock is ahead of the phone's. */
   ahead?: number
+  /** An answer of a function that comes only once this lets it: what it says is from when it was asked. */
+  slow?: Record<string, Promise<unknown> | undefined>
   /** Answers a start instead of opening one. */
   start?: (payload: Json) => unknown
 }
@@ -154,7 +156,9 @@ export async function app(world: World, options: Partial<TestHostOptions> = {}):
       fn,
       (payload: unknown, host: TestHost) => {
         if (world.broken[fn]) throw world.broken[fn]
-        return JSON.parse(JSON.stringify(answer(payload as Json, host) ?? null))
+        const said = JSON.parse(JSON.stringify(answer(payload as Json, host) ?? null))
+        const wait = world.slow?.[fn]
+        return wait ? wait.then(() => said) : said
       },
     ]),
   )
@@ -203,3 +207,12 @@ export const called = (host: TestHost, fn: string): Json[] =>
     .map((r) => r.args.payload as Json)
 
 export const visible = (host: TestHost, tag: string): boolean => host.findAll(tag).length > 0
+
+/** A wait somebody else ends. */
+export function gate(): { wait: Promise<unknown>; open: () => void } {
+  let open = () => {}
+  const wait = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { wait, open }
+}

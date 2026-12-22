@@ -1,10 +1,20 @@
 /** What a person does to a computer: each says what happened, or why not. */
-import { iii, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
+import { iii, type JsonObject, type MenuAction, type NodeRef } from '@iii-dev/native-ui'
 import { type Act, FN, type Picture, type Session, why } from './model/api'
 import { asks, factsOf, isSandbox, span, works } from './model/words'
-import { call, holder, holds, iHold, load, loadSessions, nameOf, now } from './store'
+import { call, change, holder, holds, iHold, load, loadSessions, nameOf, now } from './store'
 
 const fail = (e: unknown) => iii.ui.toast(why(e), 'error')
+
+/** Two taps this close are one. */
+const ONCE_MS = 500
+let last = { page: '', at: 0 }
+/** Opens a page once, however quick the second tap was. */
+export function push(page: string, params: JsonObject = {}): void {
+  if (page === last.page && Date.now() - last.at < ONCE_MS) return
+  last = { page, at: Date.now() }
+  void iii.nav.push(page, params)
+}
 
 export async function stop(s: Session): Promise<boolean> {
   const name = nameOf(s)
@@ -18,7 +28,7 @@ export async function stop(s: Session): Promise<boolean> {
   })
   if (!ok) return false
   try {
-    const { was_running } = (await call(FN.stop, { session_id: s.session }, 60_000)) as { was_running?: unknown }
+    const { was_running } = (await change(FN.stop, { session_id: s.session }, 60_000)) as { was_running?: unknown }
     iii.ui.toast(was_running === false ? `${name} was not open any more` : `${name} stopped`)
     await load()
     return true
@@ -38,7 +48,7 @@ export async function rename(s: Session): Promise<void> {
   })
   if (name === null) return
   try {
-    await call(FN.rename, { session_id: s.session, name: name.trim() })
+    await change(FN.rename, { session_id: s.session, name: name.trim() })
     await loadSessions()
   } catch (e) {
     fail(e)
@@ -95,11 +105,11 @@ export async function menu(s: Session, anchor: NodeRef | null): Promise<void> {
       ? ([
           [
             { label: asks(s) || works(s) ? 'See its task' : 'Give it a task', icon: 'list-checks' },
-            () => iii.nav.push('task', { session: s.session }),
+            () => push('task', { session: s.session }),
           ],
         ] as [MenuAction, () => unknown][])
       : []),
-    [{ label: 'What it did', icon: 'history' }, () => iii.nav.push('did', { computer: s.computer })],
+    [{ label: 'What it did', icon: 'history' }, () => push('did', { computer: s.computer })],
     [{ label: 'Stop', icon: 'circle-stop', destructive: true }, () => stop(s)],
   ]
   const picked = await iii.ui.actionMenu(anchor, {
@@ -119,17 +129,25 @@ export async function openChat(act: Act): Promise<void> {
 
 // ── The wheel ───────────────────────────────────────────────────────────────
 
+let asking = false
 /**
  * Whether the person means it, when somebody else has the wheel: it goes from
  * them. The worker lets no agent hold it, so that somebody is a person.
  */
 export async function mayTake(s: Session): Promise<boolean> {
   if (!holds(s) || iHold(s)) return true
-  return iii.ui.confirm({
-    title: `Take the wheel of ${nameOf(s)} from somebody else?`,
-    message: `They have had it for ${span(now() - (s.hold?.since ?? now()))}. Their clicks stop reaching it, and their page says that it was taken.`,
-    confirm: 'Take the wheel',
-  })
+  // It is being asked already.
+  if (asking) return false
+  asking = true
+  return iii.ui
+    .confirm({
+      title: `Take the wheel of ${nameOf(s)} from somebody else?`,
+      message: `They have had it for ${span(now() - (s.hold?.since ?? now()))}. Their clicks stop reaching it, and their page says that it was taken.`,
+      confirm: 'Take the wheel',
+    })
+    .finally(() => {
+      asking = false
+    })
 }
 
 /** Asked for this long, and again before it ends: whoever goes away leaves it. */
@@ -138,7 +156,7 @@ const HOLD_S = 30
 export async function takeWheel(s: Session): Promise<boolean> {
   try {
     const mine = await holder.ready()
-    const { hold } = (await call(FN.hold, { session_id: s.session, seconds: HOLD_S, holder: mine })) as {
+    const { hold } = (await change(FN.hold, { session_id: s.session, seconds: HOLD_S, holder: mine })) as {
       hold?: { holder?: unknown }
     }
     if (hold?.holder !== mine) throw new Error('Somebody else has the wheel')
@@ -152,7 +170,7 @@ export async function takeWheel(s: Session): Promise<boolean> {
 
 export async function giveBack(s: Session): Promise<void> {
   try {
-    await call(FN.hold, { session_id: s.session, seconds: 0, holder: await holder.ready() })
+    await change(FN.hold, { session_id: s.session, seconds: 0, holder: await holder.ready() })
   } catch {
     // It ends by itself.
   }

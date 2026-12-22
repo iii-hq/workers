@@ -247,6 +247,19 @@ folder 0700), and pictures stay in a 64 MB ring in memory unless
 `journal_picture_days` says otherwise. An act is told twice by
 `computer::on-acted`, with one `id`.
 
+## A person's tap
+
+`aim.rs` holds a click that names the picture it was made on (`seen_frame`)
+against the screen as it is. While somebody has the wheel, the session keeps
+the pictures it sent in the last 10 s, at most 32 MB, and otherwise only the
+newest. With the act lock held, `Session::aimed` takes the one that was in
+front of the person 0.3 s before the tap, and the newest capture when it is
+under 0.1 s old, else a new one. Both are decoded, and the click goes when at
+most 4 % of the pixels around it differ by more than JPEG's own noise. What
+changes between that capture and the click, a few milliseconds, can't be seen
+by anybody. A refused tap is not an act: the journal and
+`computer::on-acted` don't have it.
+
 ## macOS permission gates
 
 macOS degrades both capabilities silently, which is worse than failing:

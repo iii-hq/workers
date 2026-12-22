@@ -167,3 +167,13 @@ export function strip(acts: readonly Act[], places: number): (Act | null)[] {
   }
   return marks
 }
+
+/** `now`, each where it was `before`: what is new goes last, and what left leaves. */
+export function steady<T>(before: readonly T[], now: readonly T[], id: (one: T) => string): T[] {
+  const left = new Map(now.map((one) => [id(one), one]))
+  const kept = before.flatMap((old) => {
+    const one = left.get(id(old))
+    return one && left.delete(id(old)) ? [one] : []
+  })
+  return [...kept, ...left.values()]
+}

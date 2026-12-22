@@ -3,7 +3,6 @@ import {
   Button,
   Card,
   Column,
-  For,
   Icon,
   IconButton,
   iii,
@@ -15,13 +14,14 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { stop } from '../actions'
+import { push, stop } from '../actions'
 import { groups } from '../model/acts'
 import type { Session } from '../model/api'
 import { verb } from '../model/words'
 import { actsOf, machineOf, nameOf, none, session, sessions, stuck } from '../store'
 import {
   ActRow,
+  Each,
   isWide,
   LiveScreen,
   More,
@@ -82,7 +82,7 @@ function Live(props: { of: Session }) {
             icon="maximize-2"
             label="Only the screen"
             visible={props.of.sees}
-            onPress={() => void iii.nav.push('sideways', { session: props.of.session, watch: true })}
+            onPress={() => push('sideways', { session: props.of.session, watch: true })}
           />
           <More of={props.of} />
         </>
@@ -163,9 +163,11 @@ function Live(props: { of: Session }) {
             >
               <Show when={mine().length} fallback={<Quiet>{none()}</Quiet>}>
                 <Column>
-                  <For each={groups(mine().slice(0, 60), machineOf).slice(0, 20)}>
-                    {(g) => <ActRow group={g} onPress={() => go.did({ computer: props.of.computer, act: g.act.id })} />}
-                  </For>
+                  <Each of={groups(mine().slice(0, 60), machineOf).slice(0, 20)} by={(g) => g.act.id}>
+                    {(g) => (
+                      <ActRow group={g()} onPress={() => go.did({ computer: props.of.computer, act: g().act.id })} />
+                    )}
+                  </Each>
                 </Column>
               </Show>
             </Section>

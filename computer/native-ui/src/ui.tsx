@@ -9,6 +9,7 @@ import {
   createMemo,
   createSignal,
   EmptyState,
+  For,
   Icon,
   IconButton,
   Image,
@@ -48,6 +49,7 @@ import {
   nameOf,
   now,
   OnScreen,
+  sameList,
   stuck,
   useComputers,
   usePlace,
@@ -452,6 +454,50 @@ export const Notice = (props: { text: string; testTag: string; onPress: () => vo
     </Row>
   </Card>
 )
+
+/**
+ * A piece per item, by its id: one that is read anew keeps its piece, with
+ * what was written in it, and a press on it is not lost.
+ */
+export function Each<T>(props: {
+  of: readonly T[]
+  by: (one: T) => string
+  children: (one: Accessor<T>, i: Accessor<number>) => JSX.Element
+}) {
+  const all = createMemo(() => new Map(props.of.map((one): [string, T] => [props.by(one), one])))
+  const ids = createMemo(() => [...all().keys()], [], { equals: sameList })
+  return (
+    <For each={ids()}>
+      {(id, i) =>
+        props.children(
+          // The last one stands while its piece leaves.
+          createMemo<T>((last) => all().get(id) ?? last, untrack(all).get(id) as T),
+          i,
+        )
+      }
+    </For>
+  )
+}
+
+/** Nobody goes for what appeared less than this before their tap. */
+const REACTION_MS = 400
+
+/** What a press is for: what was there when the finger went for it, not what took its place as it came down. */
+export function useAimed<T>(shown: Accessor<T>, by: (one: T) => string): Accessor<T> {
+  let last = untrack(shown)
+  let before = last
+  let since = 0
+  createEffect(() => {
+    const next = shown()
+    if (by(next) !== by(last)) {
+      before = last
+      since = Date.now()
+    }
+    last = next
+  })
+  // Where there was nothing, nobody went for anything else.
+  return () => (before && Date.now() - since < REACTION_MS ? before : last)
+}
 
 /** Runs what a button asked for, once at a time. */
 export function useBusy(): [Accessor<boolean>, (work: () => Promise<unknown>) => Promise<void>] {

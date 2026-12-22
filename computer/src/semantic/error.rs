@@ -22,6 +22,8 @@ pub enum Code {
     UnsupportedSession,
     BackendError,
     EffectUnknown,
+    /// A person's tap was made on a picture the screen no longer looks like.
+    ScreenChanged,
 }
 
 impl Code {
@@ -36,6 +38,7 @@ impl Code {
             Code::UnsupportedSession => "unsupported_session",
             Code::BackendError => "backend_error",
             Code::EffectUnknown => "effect_unknown",
+            Code::ScreenChanged => "screen_changed",
         }
     }
 
@@ -65,6 +68,7 @@ impl Code {
             Code::EffectUnknown => {
                 "do not repeat the action; observe first to see whether it happened"
             }
+            Code::ScreenChanged => "look again, then tap",
         }
     }
 }
@@ -358,6 +362,7 @@ mod tests {
             (Code::UnsupportedSession, "unsupported_session"),
             (Code::BackendError, "backend_error"),
             (Code::EffectUnknown, "effect_unknown"),
+            (Code::ScreenChanged, "screen_changed"),
         ];
         for (c, s) in wire {
             assert_eq!(c.as_str(), s);

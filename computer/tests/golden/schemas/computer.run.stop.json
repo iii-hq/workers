@@ -4,6 +4,14 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "run": {
+        "default": null,
+        "description": "End this run only: when another one is on by now, nothing ends.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       }
@@ -11,7 +19,7 @@
     "required": [
       "session_id"
     ],
-    "title": "RunStatusInput",
+    "title": "RunStopInput",
     "type": "object"
   },
   "response_schema": {

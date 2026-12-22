@@ -86,6 +86,7 @@
             ]
           },
           "goal": {
+            "description": "Its first 600 characters; so are the other texts here cut.",
             "type": "string"
           },
           "input_keys": {

@@ -17,7 +17,7 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
-import { groups, merged, type Stuck, stretches, stuckOn, withAct } from './model/acts'
+import { groups, merged, type Stuck, steady, stretches, stuckOn, withAct } from './model/acts'
 import {
   type Act,
   FN,
@@ -48,7 +48,11 @@ const [pages, setPages] = createSignal<readonly symbol[]>([])
 export function usePlace(): Accessor<boolean> {
   const me = Symbol()
   setPages((all) => [...all, me])
-  onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
+  onCleanup(() => {
+    setPages((all) => all.filter((page) => page !== me))
+    // On Home it is the one in use that is shown, not the one somebody looked at.
+    if (!untrack(pages).length) setChosen(null)
+  })
   return () => pages()[pages().length - 1] === me
 }
 
@@ -137,15 +141,49 @@ export const inUse = (s: Session): boolean => {
   return holds(s) || s.run?.stage === 'running' || (!!last && now() - last.at < MINUTE)
 }
 
-/** The open computers: the one last used first, or the one the person chose. */
-export const wall = createRoot(() =>
-  createMemo(() => {
-    const at = (s: Session) => Math.max(lastAct(s)?.at ?? 0, s.openedAt)
-    const all = [...(sessions() ?? [])].sort((a, b) => at(b) - at(a))
-    const top = all.find((s) => s.session === chosen())
-    return top ? [top, ...all.filter((s) => s !== top)] : all
-  }),
-)
+const bySession = (s: Session) => s.session
+/** The same ones in the same order. */
+export const sameList = <T>(a: readonly T[], b: readonly T[]): boolean =>
+  a.length === b.length && a.every((one, i) => one === b[i])
+
+/**
+ * The open computers: the one last used first, or the one the person chose.
+ * On a page they stay where they are while it is looked at, or another one
+ * would come under the finger; coming back to it sorts them anew.
+ */
+export const wall = createRoot(() => {
+  let looked: symbol | null = null
+  return createMemo<Session[]>(
+    (before) => {
+      const at = (s: Session) => Math.max(lastAct(s)?.at ?? 0, s.openedAt)
+      const sorted = [...(sessions() ?? [])].sort((a, b) => at(b) - at(a))
+      const page = (iii.env.visible && pages()[pages().length - 1]) || null
+      const all = page && page === looked ? steady(before, sorted, bySession) : sorted
+      looked = page
+      const top = all.find((s) => s.session === chosen())
+      return top ? [top, ...all.filter((s) => s !== top)] : all
+    },
+    [],
+    { equals: sameList },
+  )
+})
+
+/** The computers that wait for the person, a question first: nothing goes on until it is answered. They stay where they are too. */
+export const waiting = createRoot(() => {
+  let looked: symbol | null = null
+  return createMemo<Session[]>(
+    (before) => {
+      const all = wall().filter(needsYou)
+      const sorted = [...all.filter(asks), ...all.filter((s) => !asks(s))]
+      const page = pages()[pages().length - 1] ?? null
+      const out = page && page === looked ? steady(before, sorted, bySession) : sorted
+      looked = page
+      return out
+    },
+    [],
+    { equals: sameList },
+  )
+})
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 
@@ -153,10 +191,50 @@ const PAGE = 200
 export const call = (fn: string, payload: JsonObject = {}, timeoutMs = 15_000): Promise<unknown> =>
   iii.call(fn, payload, { timeoutMs })
 
-// Bumped on each read, so an older answer never overwrites a newer one.
-let generation = 0
-/** What was told since the journal was asked for, until it comes: it may be from before it. */
-let heard: Act[] | null = null
+/**
+ * Every reading and every change has a number, taken as it starts and as it
+ * ends: an answer counts only when nothing newer was shown meanwhile, and
+ * nothing was changed since it was asked for.
+ */
+let moment = 0
+type Kind = 'open' | 'journal'
+const shown: Record<Kind, number> = { open: 0, journal: 0 }
+const changed: Record<Kind, number> = { open: 0, journal: 0 }
+
+/** Changes something on the worker: what was being read before this ends may not have it. */
+export async function change(fn: string, payload: JsonObject, timeoutMs?: number, of: Kind = 'open'): Promise<unknown> {
+  try {
+    return await call(fn, payload, timeoutMs)
+  } finally {
+    changed[of] = ++moment
+  }
+}
+
+/** Reads until the answer is from after every change; `null` when a newer reading is shown already. */
+async function read(of: Kind, fn: string, payload: JsonObject = {}): Promise<unknown> {
+  for (;;) {
+    const began = ++moment
+    const raw = await call(fn, payload)
+    if (began < changed[of]) continue
+    if (began < shown[of]) return null
+    shown[of] = began
+    return raw
+  }
+}
+
+/** What was told while a journal was on its way: it may be from before it. */
+const hearing = new Set<Act[]>()
+
+/** The computer it was, when nothing about it changed: what shows it stays as it is. */
+const showOpen = (raw: unknown) => {
+  const known = new Map((untrack(sessions) ?? []).map((s) => [s.session, s]))
+  setSessions(
+    readSessions(raw).map((s) => {
+      const old = known.get(s.session)
+      return old && JSON.stringify(old) === JSON.stringify(s) ? old : s
+    }),
+  )
+}
 
 const take = (journal: Journal) => {
   setPast((known) => [
@@ -166,37 +244,37 @@ const take = (journal: Journal) => {
 }
 
 export async function load(): Promise<void> {
-  const mine = ++generation
-  heard = []
+  const heard: Act[] = []
+  hearing.add(heard)
   try {
     const [open, raw] = await Promise.all([
-      call(FN.sessions),
-      call(FN.journal, { within_ms: DAY, limit: PAGE }),
+      read('open', FN.sessions),
+      read('journal', FN.journal, { within_ms: DAY, limit: PAGE }),
       holder.ready(),
     ])
-    if (mine !== generation) return
-    const journal = readJournal(raw)
-    synced(journal.now ?? readNow(open))
-    take(journal)
-    setActs(merged(journal.acts, heard ?? []))
-    setMore(journal.more)
-    setSessions(readSessions(open))
+    if (raw !== null) {
+      const journal = readJournal(raw)
+      synced(journal.now ?? readNow(open))
+      take(journal)
+      setActs(merged(journal.acts, journal.keeps.enabled ? heard : []))
+      setMore(journal.more)
+    }
+    if (open !== null) showOpen(open)
     setLoadError('')
   } catch (e) {
-    if (mine === generation) setLoadError(why(e))
+    setLoadError(why(e))
   } finally {
-    if (mine === generation) heard = null
+    hearing.delete(heard)
   }
 }
 
 /** Only the computers: a name, the wheel or a task changed. */
 export async function loadSessions(): Promise<void> {
-  const mine = generation
   try {
-    const raw = await call(FN.sessions)
-    if (mine !== generation) return
+    const raw = await read('open', FN.sessions)
+    if (raw === null) return
     synced(readNow(raw))
-    setSessions(readSessions(raw))
+    showOpen(raw)
   } catch {
     // The next event, or the next load, says it.
   }
@@ -207,9 +285,12 @@ let older: Promise<void> | null = null
 export function loadOlder(): Promise<void> {
   const last = untrack(acts)[untrack(acts).length - 1]
   if (!last || !untrack(more)) return Promise.resolve()
+  const began = ++moment
   older ??= call(FN.journal, { within_ms: DAY, before: last.id, limit: PAGE })
     .then(readJournal)
     .then((journal) => {
+      // Asked for before the list was forgotten, or its pictures were.
+      if (began < changed.journal) return
       take(journal)
       setMore(journal.more)
       setActs((known) => merged(known, journal.acts))
@@ -223,15 +304,17 @@ export function loadOlder(): Promise<void> {
 
 /** A day before the last one, for the page of the day: not kept here. */
 export async function readDay(from: number, to: number): Promise<Journal> {
+  const began = ++moment
   const journal = readJournal(await call(FN.journal, { since: from, until: to, limit: 500 }))
-  take(journal)
+  if (began > changed.journal) take(journal)
   return journal
 }
 
 function onActed(payload: unknown): void {
   const act = readAct(payload)
-  if (!act) return
-  heard?.push(act)
+  // What is not remembered is not listed either.
+  if (!act || !untrack(keeps).enabled) return
+  for (const heard of hearing) heard.push(act)
   setNow(clock())
   setActs((known) => withAct(known, act))
   if (act.settled && act.after) saw(act.session, act.after)
@@ -239,7 +322,7 @@ function onActed(payload: unknown): void {
 
 export async function keep(changes: { picture_days?: number; enabled?: boolean }): Promise<boolean> {
   try {
-    const kept = readKeeps(await call(FN.keep, changes))
+    const kept = readKeeps(await change(FN.keep, changes, undefined, 'journal'))
     setKeeps(kept)
     if (!kept.enabled) setActs([])
     return true

@@ -51,8 +51,8 @@ describe('a task that asks', () => {
     expect(runs()).toEqual([
       {
         session_id: 'c1',
-        goal: 'delivery 4418 is on the stock sheet',
-        app_name: 'Tally',
+        // The worker keeps its goal and its app.
+        goal: '',
         inputs: { Shelf: 'C-14' },
         answers: 'run-1',
         background: true,
@@ -84,7 +84,7 @@ describe('a task that asks', () => {
     expect(host.prop('go-on', 'enabled')).toBe(false)
     await host.press('end')
     await host.tick(100)
-    expect(called(host, 'computer::run::stop')).toEqual([{ session_id: 'c1' }])
+    expect(called(host, 'computer::run::stop')).toEqual([{ session_id: 'c1', run: 'run-1' }])
     expect(items().at(-1)?.slice(0, 2)).toEqual(['Interrupted', 'failed'])
   })
 

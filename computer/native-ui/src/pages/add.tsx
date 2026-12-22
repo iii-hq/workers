@@ -24,7 +24,7 @@ import {
 } from '@iii-dev/native-ui'
 import { FN, type Session, why } from '../model/api'
 import { isNative, nativeName } from '../model/words'
-import { call, load, nameOf, session, sessions, setChosen } from '../store'
+import { call, change, load, nameOf, session, sessions, setChosen } from '../store'
 import { Middle } from '../ui'
 
 type Kind = 'native' | 'sandbox' | 'remote'
@@ -104,14 +104,14 @@ function Form(props: { onOpen: (session: string) => void }) {
             ? { image: image().trim() }
             : { endpoint: address().trim() }
       // A sandbox's first start fetches its image: it takes the longest there is.
-      const { session_id } = (await call(FN.start, payload, 120_000)) as { session_id?: unknown }
+      const { session_id } = (await change(FN.start, payload, 120_000)) as { session_id?: unknown }
       if (typeof session_id !== 'string') throw new Error('It didn’t say which computer it opened.')
       // Its first picture: a screen that can't be seen says so here, not on the wall.
       try {
         await call(FN.look, { session_id }, 30_000)
       } catch (e) {
         if (what === 'native' && missing(why(e)) >= 0) {
-          await call(FN.stop, { session_id }).catch(() => undefined)
+          await change(FN.stop, { session_id }).catch(() => undefined)
           throw e
         }
       }

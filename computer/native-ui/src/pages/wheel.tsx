@@ -13,6 +13,7 @@ import {
   Text,
   usePage,
 } from '@iii-dev/native-ui'
+import { push } from '../actions'
 import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import type { Session } from '../model/api'
 import { nameOf, session, sessions } from '../store'
@@ -66,7 +67,7 @@ function AtTheWheel(props: { of: Session; over: number }) {
             testTag="sideways"
             icon="maximize-2"
             label="Only the screen, sideways"
-            onPress={() => void iii.nav.push('sideways', { session: props.of.session })}
+            onPress={() => push('sideways', { session: props.of.session })}
           />
           <More of={props.of} />
         </>

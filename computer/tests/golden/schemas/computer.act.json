@@ -67,6 +67,16 @@
           "null"
         ]
       },
+      "seen_frame": {
+        "default": null,
+        "description": "The `frame_seq` of the live picture a person made this click on (computer::on-frame-event). When the place under it looks different by now, or that picture is long gone, nothing is clicked and the call fails with `screen_changed`. For a click or the start of a drag; an agent leaves it out.",
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
       },

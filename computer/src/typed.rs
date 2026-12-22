@@ -65,6 +65,9 @@ fn letters(key: &str) -> usize {
     }
 }
 
+/// A shortcut has a few keys: more are not told.
+const MAX_KEYS: usize = 8;
+
 /// What a `press` is, as it may be told to others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
@@ -86,7 +89,7 @@ impl Press {
             && !held(&["alt", "option", "altgr"]);
         let names = |key: &String| is_named(key) || (shortcut && letters(key) == 1);
         if keys.iter().all(names) {
-            Self::Keys(keys.to_vec())
+            Self::Keys(keys.iter().take(MAX_KEYS).cloned().collect())
         } else {
             Self::Characters(
                 keys.iter()

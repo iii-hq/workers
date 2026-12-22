@@ -9,6 +9,7 @@ import {
   Button,
   Card,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   For,
@@ -23,7 +24,7 @@ import {
   type TimelineHighlight,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { mayTake, stop } from '../actions'
+import { mayTake, push, stop } from '../actions'
 import { ChordRow, Driven, KeyRow, NotYours, TypeField, useWheel } from '../drive'
 import { groups } from '../model/acts'
 import type { Act, Session, Task } from '../model/api'
@@ -40,10 +41,12 @@ import {
   stuck,
   usePicture,
   useTask,
+  waiting,
   wall,
 } from '../store'
 import {
   ActRow,
+  Each,
   groupTitle,
   isRoomy,
   More,
@@ -78,7 +81,18 @@ const AROUND = 330
 export function DeskPage(props: { open?: string; drive?: boolean; over?: number }) {
   if (props.open) setChosen(props.open)
   const main = () => wall()[0]
-  const [driving, setDriving] = createSignal(props.drive === true)
+  // The one in the middle stays there until it closes or the person picks another.
+  createEffect(() => {
+    const s = main()
+    if (s) setChosen(s.session)
+  })
+  /** Which computer the person drives: never the next one, when this one closes or another is looked at. */
+  const [driven, setDriven] = createSignal(props.drive ? (props.open ?? null) : null)
+  const driving = () => driven() !== null && driven() === main()?.session
+  const look = (s: Session) => {
+    setDriven(null)
+    setChosen(s.session)
+  }
   return (
     <Page
       title="Computer"
@@ -94,12 +108,12 @@ export function DeskPage(props: { open?: string; drive?: boolean; over?: number 
             visible={!!main()?.sees}
             onPress={() => {
               const s = main()
-              if (s) void iii.nav.push('sideways', { session: s.session, watch: !driving() })
+              if (s) push('sideways', { session: s.session, watch: !driving() })
             }}
           >
             Only the screen
           </Button>
-          <Button testTag="add" kind="outline" icon="plus" onPress={() => void iii.nav.push('add')}>
+          <Button testTag="add" kind="outline" icon="plus" onPress={() => push('add')}>
             Open a computer
           </Button>
         </>
@@ -119,16 +133,17 @@ export function DeskPage(props: { open?: string; drive?: boolean; over?: number 
         >
           {(_: string) => (
             <Row weight={1} align="stretch">
-              <Screens
-                onPick={(s) => {
-                  setDriving(false)
-                  setChosen(s.session)
-                }}
+              <Screens onPick={look} />
+              <Middle
+                of={main()}
+                driving={driving()}
+                over={props.over}
+                onDrive={(on) => setDriven(on ? main().session : null)}
+                onPick={look}
               />
-              <Middle of={main()} driving={driving()} over={props.over} onDrive={setDriving} />
               <Show when={isRoomy()}>
                 <Scroll width={TOLD}>
-                  <ToldOn of={main()} />
+                  <ToldOn of={main()} onPick={look} />
                 </Scroll>
               </Show>
             </Row>
@@ -144,9 +159,9 @@ function Screens(props: { onPick: (s: Session) => void }) {
   return (
     <Scroll width={SCREENS} testTag="screens">
       <Column gap={8} padding={GAP}>
-        <For each={[...(sessions() ?? [])].sort((a, b) => b.openedAt - a.openedAt)}>
-          {(s) => <Screen of={s} onPress={() => props.onPick(s)} />}
-        </For>
+        <Each of={[...(sessions() ?? [])].sort((a, b) => b.openedAt - a.openedAt)} by={(s) => s.session}>
+          {(s) => <Screen of={s()} onPress={() => props.onPick(s())} />}
+        </Each>
       </Column>
     </Scroll>
   )
@@ -177,7 +192,13 @@ function Screen(props: { of: Session; onPress: () => void }) {
   )
 }
 
-function Middle(props: { of: Session; driving: boolean; over?: number; onDrive: (on: boolean) => void }) {
+function Middle(props: {
+  of: Session
+  driving: boolean
+  over?: number
+  onDrive: (on: boolean) => void
+  onPick: (s: Session) => void
+}) {
   const wheel = useWheel(
     () => props.of,
     () => props.driving,
@@ -243,7 +264,13 @@ function Middle(props: { of: Session; driving: boolean; over?: number; onDrive: 
             kind="primary"
             icon="hand"
             visible={props.of.sees}
-            onPress={() => void mayTake(props.of).then((may) => may && props.onDrive(true))}
+            onPress={() =>
+              void mayTake(props.of).then((may) => {
+                if (!may) return
+                wheel.take()
+                props.onDrive(true)
+              })
+            }
           >
             Take the wheel
           </Button>
@@ -281,7 +308,7 @@ function Middle(props: { of: Session; driving: boolean; over?: number; onDrive: 
           </Show>
           <Lately of={props.of} width={width()} pictured={!props.driving} />
           <Show when={!isRoomy()}>
-            <ToldOn of={props.of} />
+            <ToldOn of={props.of} onPick={props.onPick} />
           </Show>
         </Column>
       </Scroll>
@@ -364,22 +391,24 @@ function Lately(props: { of: Session; width: number; pictured: boolean }) {
 }
 
 /** Who waits for the person, and everything done on this one. */
-function ToldOn(props: { of: Session }) {
+function ToldOn(props: { of: Session; onPick: (s: Session) => void }) {
   const mine = createMemo(() => actsOf(props.of.computer))
-  const others = () => wall().filter((s) => s.session !== props.of.session && stuck(s) && !asks(s))
+  const others = () => waiting().filter((s) => s.session !== props.of.session && !asks(s))
   return (
     <Column gap={16} padding={[GAP, 0, 24, 0]}>
       <Column gap={8} padding={[0, SIDE]}>
-        <For each={wall().filter(asks)}>{(s) => <Asks of={s} />}</For>
-        <For each={others()}>
+        <Each of={waiting().filter(asks)} by={(s) => s.session}>
+          {(s) => <Asks of={s()} />}
+        </Each>
+        <Each of={others()} by={(s) => s.session}>
           {(s) => (
             <Notice
-              testTag={`stuck-${s.session}`}
-              text={`${stuckText(s)} on ${nameOf(s)}`}
-              onPress={() => setChosen(s.session)}
+              testTag={`stuck-${s().session}`}
+              text={`${stuckText(s())} on ${nameOf(s())}`}
+              onPress={() => props.onPick(s())}
             />
           )}
-        </For>
+        </Each>
       </Column>
       <Section
         testTag="acts"

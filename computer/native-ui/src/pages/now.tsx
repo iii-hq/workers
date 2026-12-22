@@ -10,7 +10,6 @@ import {
   Column,
   createMemo,
   createSignal,
-  For,
   IconButton,
   iii,
   Page,
@@ -20,11 +19,12 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { push } from '../actions'
 import { groups } from '../model/acts'
 import type { Session, Task } from '../model/api'
 import { asks } from '../model/words'
-import { acts, load, machineOf, nameOf, needsYou, sessions, stuck, useTask, wall } from '../store'
-import { ActRow, Quiet, Section, SIDE, stuckText, Touched, Waiting } from '../ui'
+import { acts, load, machineOf, nameOf, sessions, stuck, useTask, waiting, wall } from '../store'
+import { ActRow, Each, Quiet, Section, SIDE, stuckText, Touched, Waiting } from '../ui'
 import { First } from './add'
 import { Bars } from './did'
 import { Ask } from './task'
@@ -37,11 +37,6 @@ const BARS = 56
 const COUNTS = ['', 'One computer needs you', 'Two computers need you', 'Three computers need you']
 
 export function NowPage() {
-  /** A question first: nothing goes on until it is answered. */
-  const waiting = createMemo(() => {
-    const all = wall().filter(needsYou)
-    return [...all.filter(asks), ...all.filter((s) => !asks(s))]
-  })
   const title = () => COUNTS[waiting().length] || `${waiting().length} computers need you`
   return (
     <Page
@@ -55,7 +50,7 @@ export function NowPage() {
             label="Every screen"
             onPress={() => iii.nav.popToRoot()}
           />
-          <IconButton testTag="add" icon="plus" label="Open a computer" onPress={() => void iii.nav.push('add')} />
+          <IconButton testTag="add" icon="plus" label="Open a computer" onPress={() => push('add')} />
         </>
       }
     >
@@ -70,7 +65,13 @@ export function NowPage() {
                 <Text tone="muted" visible={!waiting().length} testTag="calm">
                   A task that asks for a text, or clicks that change nothing, show up here.
                 </Text>
-                <For each={waiting()}>{(s) => (asks(s) ? <Asks of={s} /> : <Stuck of={s} />)}</For>
+                <Each of={waiting()} by={(s) => s.session}>
+                  {(s) => (
+                    <Show when={asks(s())} fallback={<Stuck of={s()} />}>
+                      <Asks of={s()} />
+                    </Show>
+                  )}
+                </Each>
               </Column>
               <Did />
             </Column>
@@ -146,17 +147,17 @@ function Did() {
           </Row>
         </Column>
         <Column>
-          <For each={rows()}>
+          <Each of={rows()} by={(g) => g.act.id}>
             {(g) => (
               <ActRow
-                group={g}
+                group={g()}
                 named
                 pictured
-                selected={g.act.id === picked()}
-                onPress={() => go.did({ computer: g.act.computer, act: g.act.id })}
+                selected={g().act.id === picked()}
+                onPress={() => go.did({ computer: g().act.computer, act: g().act.id })}
               />
             )}
-          </For>
+          </Each>
         </Column>
         <Row padding={[0, 8]}>
           <Button testTag="all" kind="ghost" small onPress={() => go.did()}>

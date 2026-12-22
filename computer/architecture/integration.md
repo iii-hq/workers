@@ -18,10 +18,10 @@ returned; `sessions::list` and `displays` are the two that do not.
 | `computer::screenshot` | `session_id` | image + text content blocks, `details.width/height/mime` |
 | `computer::observe` | `session_id`, `include_image?` (true), `include_a11y?` (false), `app_pid?`/`app_name?`/`root_ref?`, `max_nodes?` (≤256), `max_depth?` (≤12) | image (optional) + text content; with `include_a11y`, the tree as `[ref=…]` lines |
 | `computer::find` | `session_id`, `selector`, `app_pid?`/`app_name?`/`root_ref?`, `max_nodes?`, `max_depth?`, `timeout_ms?` (≤30000) | `tree`, `matches`, `truncated`, `waited_ms` |
-| `computer::act` | `session_id`, `action`, coordinates / `text` / `keys` / `scroll_px`, or `ref` | `ok`, `detail` |
-| `computer::run` | `session_id`, `goal`, `app_name?`/`app_pid?` (one required), `inputs?`, `max_steps?` (≤60), `timeout_ms?` (≤240000) | `status`, `reason?`, `steps[]`, `needs_text?`, `tree`, `judge_requests`, `elapsed_ms` |
-| `computer::run::status` | `session_id` | `run?`: goal, app, stage (`running` \| `asking` \| `ended`), what it asks for, how it ended |
-| `computer::run::stop` | `session_id` | `ok`, `was_running` |
+| `computer::act` | `session_id`, `action`, coordinates / `text` / `keys` / `scroll_px`, or `ref`; `seen_frame?` with a click or drag a person made on a live picture | `ok`, `detail` |
+| `computer::run` | `session_id`, `goal`, `app_name?`/`app_pid?` (one required), `inputs?`, `max_steps?` (≤60), `timeout_ms?` (≤240000), `background?`, `answers?` (the run that asked: its goal, app and inputs stay unless given) | `status`, `reason?`, `steps[]`, `needs_text?`, `tree`, `judge_requests`, `elapsed_ms` |
+| `computer::run::status` | `session_id` | `run?`: goal, app, stage (`running` \| `asking` \| `ended`), what it asks for, how it ended; long texts cut |
+| `computer::run::stop` | `session_id`, `run?` (that run only) | `ok`, `was_running` |
 | `computer::journal::list` | `computer?`, `session_id?`, `since?`, `until?`, `before?`, `limit?` (≤500) | `acts[]` (newest first), `computers[]`, `more`, `keeps`, `now_ms` |
 | `computer::journal::picture` | `id`, `offset?`, `length?` | `data` (base64), `size`, `mime`; `not_found` once no longer kept |
 | `computer::journal::keep` | `enabled?`, `picture_days?` | what is kept: `enabled`, `days`, `picture_days`, `picture_mb` |
@@ -40,7 +40,8 @@ a click somewhere else.
 `toggle`, `select`, on a ref from `observe` (with `include_a11y`) or `find`.
 Refusals come back as errors with a stable code — `invalid_input`,
 `invalid_selector`, `stale_ref`, `not_supported`, `busy`,
-`permission_denied`, `unsupported_session`, `backend_error` — none of which
+`permission_denied`, `unsupported_session`, `backend_error`, and for a person's
+click with `seen_frame`, `screen_changed` — none of which
 had any effect; `effect_unknown` means the action may or may not have
 happened. With `include_image=true`, `observe` still returns the image when the
 tree cannot be read right now (`unsupported_session`, `permission_denied`,

@@ -26,7 +26,9 @@ use super::invalid;
 use super::observe::TreeScope;
 use crate::journal::{Act, Conversation};
 use crate::judge::{self, JudgeError};
-use crate::presence::{RunBrief, Stage, Task};
+use crate::presence::{
+    APP_CHARS, FIELD_CHARS, FIELDS, GOAL_CHARS, REASON_CHARS, RunBrief, Stage, Task, short,
+};
 use crate::semantic::{
     Code, FIND_POLL, MAX_SET_VALUE_CHARS, Query, Row, SemanticError, SemanticSession, SnapshotOut,
     Target, Verb, is_secret, label, secure_role,
@@ -72,11 +74,20 @@ pub struct RunStatusInput {
     pub session_id: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunStopInput {
+    pub session_id: String,
+    /// End this run only: when another one is on by now, nothing ends.
+    #[serde(default)]
+    pub run: Option<String>,
+}
+
 /// The last run of a session.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RunReport {
     #[serde(flatten)]
     pub brief: RunBrief,
+    /// Its first 600 characters; so are the other texts here cut.
     pub goal: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_name: Option<String>,
@@ -107,13 +118,18 @@ pub fn status(session: &Session) -> RunStatusOutput {
     RunStatusOutput {
         run: session.task().map(|task| RunReport {
             answerable: task.answerable(),
-            input_keys: task.inputs.keys().cloned().collect(),
+            input_keys: task
+                .inputs
+                .keys()
+                .take(FIELDS)
+                .map(|key| short(key, FIELD_CHARS))
+                .collect(),
             brief: task.brief,
-            goal: task.goal,
-            app_name: task.app_name,
+            goal: short(&task.goal, GOAL_CHARS),
+            app_name: task.app_name.map(|app| short(&app, APP_CHARS)),
             app_pid: task.app_pid,
             status: task.status,
-            reason: task.reason,
+            reason: task.reason.map(|why| short(&why, REASON_CHARS)),
             asks: task.asks,
         }),
     }
@@ -157,7 +173,7 @@ pub struct RunInput {
     pub session_id: String,
     /// The end state to reach, as the app would show it ("the contact Ana is
     /// saved and listed"), not the clicks to make. Name every value the
-    /// outcome needs.
+    /// outcome needs. With `answers`, empty keeps the goal of that run.
     pub goal: String,
     /// Exact, case-sensitive app name as the OS reports it (as in
     /// computer::find). One of app_name or app_pid is required.
@@ -188,8 +204,8 @@ pub struct RunInput {
     #[serde(default)]
     pub background: bool,
     /// The run of this session that stopped to ask (`needs_text`), to go on
-    /// with its inputs and the ones given here. It is a new run: it starts
-    /// from what the screen shows now.
+    /// with its inputs and the ones given here, in the same app unless this
+    /// names one. It is a new run: it starts from what the screen shows now.
     #[serde(default)]
     pub answers: Option<String>,
 }
@@ -273,6 +289,9 @@ pub struct NeedsText {
     pub field: Option<String>,
     /// The `inputs` keys the run was given, none of which matched this field.
     pub input_keys: Vec<String>,
+    /// What a person is asked by, and answers by.
+    #[serde(skip)]
+    asks: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -691,8 +710,17 @@ fn text_for<'a>(
                 .count()
                 == 1
     };
-    let rules: [&dyn Fn(&str) -> bool; 3] = [
+    // An answer comes under the name the field was asked by, which is not
+    // always all of it.
+    let asked = |k: &str| {
+        let by_it = |r: &&Row| {
+            matches!(r.el.role, Role::TextField | Role::TextArea) && asked_as(&r.el) == k
+        };
+        asked_as(el) == k && rows.iter().filter(by_it).count() == 1
+    };
+    let rules: [&dyn Fn(&str) -> bool; 4] = [
         &|k| !name.is_empty() && fold(k) == name,
+        &asked,
         &|k| fold(k) == "password" && secure_role(el),
         &only_here,
     ];
@@ -709,6 +737,13 @@ fn text_for<'a>(
         }
     }
     None
+}
+
+/// What a person is asked a field's text by.
+fn asked_as(el: &ElementData) -> String {
+    Target::of(el, None)
+        .name
+        .map_or_else(|| "a field".to_string(), |name| short(&name, FIELD_CHARS))
 }
 
 fn key(r: &Row) -> (u32, &str) {
@@ -849,6 +884,15 @@ where
     S: Future<Output = ()>,
     A: FnOnce(&str) -> S,
 {
+    if let Some(answered) = &req.answers {
+        let asking = asking(session, answered)?;
+        if req.goal.trim().is_empty() {
+            req.goal = asking.goal;
+        }
+        if req.app_name.is_none() && req.app_pid.is_none() {
+            (req.app_name, req.app_pid) = (asking.app_name, asking.app_pid);
+        }
+    }
     if req.goal.trim().is_empty() {
         return Err(invalid("run needs a goal"));
     }
@@ -888,25 +932,18 @@ where
         .into_iii());
     };
     if let Some(answered) = &req.answers {
-        let Some(asking) = session
-            .task()
-            .filter(|t| t.brief.run == *answered && t.answerable())
-        else {
-            return Err(invalid(
-                "that run no longer waits for an answer: start it again with all its inputs",
-            ));
-        };
-        let mut inputs = asking.inputs;
+        // Again, now that nobody else can answer it.
+        let mut inputs = asking(session, answered)?.inputs;
         inputs.append(&mut req.inputs);
         req.inputs = inputs;
     }
     let mut task = Task {
         brief: RunBrief {
             run: format!("{}-{:x}", session.id, now_ms()),
-            app: req
-                .app_name
-                .clone()
-                .unwrap_or_else(|| format!("pid {}", req.app_pid.unwrap_or_default())),
+            app: req.app_name.as_deref().map_or_else(
+                || format!("pid {}", req.app_pid.unwrap_or_default()),
+                |app| short(app, APP_CHARS),
+            ),
             stage: Stage::Running,
             conversation: who,
             started_ms: now_ms(),
@@ -932,10 +969,7 @@ where
         Ok(out) => {
             task.status = Some(out.status);
             task.reason = out.reason.clone();
-            task.asks = out
-                .needs_text
-                .as_ref()
-                .map(|ask| ask.field.clone().unwrap_or_else(|| "a field".to_string()));
+            task.asks = out.needs_text.as_ref().map(|ask| ask.asks.clone());
         }
         Err(e) => {
             task.status = Some(RunStatus::Interrupted);
@@ -958,6 +992,16 @@ where
         session.set_task(Some(task));
     }
     out
+}
+
+/// The run of `session` that waits for an answer, when it is `answered`.
+fn asking(session: &Session, answered: &str) -> Result<Task, Error> {
+    session
+        .task()
+        .filter(|t| t.brief.run == answered && t.answerable())
+        .ok_or_else(|| {
+            invalid("that run no longer waits for an answer: start it again with all its inputs")
+        })
 }
 
 /// The loop: read, ask the judge, check the chosen element still reads as the
@@ -1120,6 +1164,7 @@ where
                         label: row.text.clone(),
                         field: Target::of(&row.el, None).name,
                         input_keys: req.inputs.keys().cloned().collect(),
+                        asks: asked_as(&row.el),
                     };
                     break (RunStatus::NeedsText, None, Some(ask));
                 }
@@ -2207,6 +2252,69 @@ mod tests {
         assert_eq!(announced_runs.load(Ordering::SeqCst), 1);
     }
 
+    /// An app can name a field, and a caller a goal, with a book.
+    #[tokio::test]
+    async fn long_texts_are_told_short_and_answered_whole() {
+        let book = "Shelf é ".repeat(50_000);
+        let t = FakeTree::new("App", 1);
+        let w = t.add(0, Role::Window, "W");
+        t.add(w, Role::TextField, &book);
+        let t = Arc::new(t);
+        let (s, _) = session_with(Some(SemanticSession::new(t.factory())));
+        let fill = |e: Evaluation, _: u64| {
+            let answers = reply(&e, TYPE_TEXT, Some("Shelf"), 0.0);
+            async move { Ok((answers, 1)) }
+        };
+        let inputs: BTreeMap<String, &str> =
+            (0..90).map(|n| (format!("{n} {book}"), "x")).collect();
+        let first = json!({
+            "session_id": "c1", "app_name": "App", "goal": book, "max_steps": 1, "inputs": inputs
+        });
+        handle(&s, req(first), fill).await.unwrap();
+        let report = status(&s).run.unwrap();
+        assert_eq!(report.goal.chars().count(), GOAL_CHARS + 1);
+        assert_eq!(report.input_keys.len(), FIELDS);
+        let asks = report.asks.clone().unwrap();
+        assert!(asks.chars().count() <= FIELD_CHARS, "{asks}");
+        let told = serde_json::to_string(&report).unwrap();
+        assert!(told.len() < 20_000, "{}", told.len());
+
+        // The name it was asked by finds the field, whose own is longer.
+        let answer = json!({
+            "session_id": "c1", "goal": "", "answers": report.brief.run, "inputs": { asks: "C-14" },
+            "max_steps": 1
+        });
+        handle(&s, req(answer), fill).await.unwrap();
+        assert_eq!(t.actions().len(), 1, "typed");
+        assert!(s.task().unwrap().goal.len() > 100_000, "the whole goal");
+    }
+
+    #[tokio::test]
+    async fn a_field_with_no_name_can_be_answered() {
+        let t = FakeTree::new("App", 1);
+        let w = t.add(0, Role::Window, "W");
+        let field = t.add(w, Role::TextField, "");
+        t.edit(field, |el| el.description = Some("Where it is kept".into()));
+        let t = Arc::new(t);
+        let (s, _) = session_with(Some(SemanticSession::new(t.factory())));
+        let fill = |e: Evaluation, _: u64| {
+            let answers = reply(&e, TYPE_TEXT, None, 0.0);
+            async move { Ok((answers, 1)) }
+        };
+        let first = json!({
+            "session_id": "c1", "app_name": "App", "goal": "counted", "max_steps": 1
+        });
+        handle(&s, req(first), fill).await.unwrap();
+        let report = status(&s).run.unwrap();
+        assert_eq!(report.asks.as_deref(), Some("a field"));
+        let answer = json!({
+            "session_id": "c1", "goal": "", "answers": report.brief.run, "max_steps": 1,
+            "inputs": { "a field": "C-14" }
+        });
+        handle(&s, req(answer), fill).await.unwrap();
+        assert_eq!(t.actions().len(), 1, "typed");
+    }
+
     #[tokio::test]
     async fn a_persons_run_waits_for_its_answer_and_goes_on_with_its_inputs() {
         use crate::config::WorkerConfig;
@@ -2264,11 +2372,22 @@ mod tests {
         let said = serde_json::to_string(&status(&s)).unwrap();
         assert!(!said.contains("Ana Torres"), "{said}");
 
-        // The answer goes with what it already had.
-        let more = json!({ "answers": asked.run, "inputs": { "Shelf": "C-14" } });
+        // Somebody who still sees another run ends nothing.
+        assert!(!s.end_task(Some("c1-0")));
+        assert!(status(&s).run.unwrap().answerable);
+
+        // The answer goes with what it already had, the goal too.
+        let more = json!({
+            "answers": asked.run, "inputs": { "Shelf": "C-14" }, "goal": "", "app_name": null
+        });
         let out = handle(&s, run(more), fill("Nome")).await.unwrap();
         assert_eq!(out.status, RunStatus::MaxSteps);
         assert_ne!(out.run, asked.run);
+        let report = status(&s).run.unwrap();
+        assert_eq!(
+            (report.goal.as_str(), report.app_name.as_deref()),
+            ("counted", Some("App"))
+        );
         assert_eq!(t.actions(), ["set_value=Ana Torres:Nome"]);
         assert!(s.task().unwrap().inputs.is_empty());
         let late = json!({ "answers": asked.run, "inputs": { "Shelf": "C-14" } });
@@ -2298,7 +2417,7 @@ mod tests {
         let go = || req(json!({"session_id":"c1","app_name":"App","goal":"saved"}));
         let stopping = s.clone();
         let out = handle(&s, go(), |e, _| {
-            assert!(stopping.end_task());
+            assert!(stopping.end_task(None));
             let answers = reply(&e, CLICK, Some("Salvar"), 0.0);
             async move { Ok((answers, 1)) }
         })
@@ -2306,7 +2425,7 @@ mod tests {
         .unwrap();
         assert_eq!(out.status, RunStatus::Interrupted);
         assert_eq!(out.reason.as_deref(), Some("somebody ended the run"));
-        assert!(!s.end_task(), "nothing runs");
+        assert!(!s.end_task(None), "nothing runs");
 
         let holding = s.clone();
         let out = handle(&s, go(), |e, _| {

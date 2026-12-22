@@ -64,6 +64,13 @@ pub struct ActInput {
     /// kept for the next one.
     #[serde(default)]
     pub scroll_px: Option<[f64; 2]>,
+    /// The `frame_seq` of the live picture a person made this click on
+    /// (computer::on-frame-event). When the place under it looks different by
+    /// now, or that picture is long gone, nothing is clicked and the call
+    /// fails with `screen_changed`. For a click or the start of a drag; an
+    /// agent leaves it out.
+    #[serde(default)]
+    pub seen_frame: Option<u64>,
 }
 
 /// A pixel, from a number that may have a fraction.
@@ -266,6 +273,15 @@ impl Drop for InvalidateOnDrop<'_> {
 }
 
 impl Physical {
+    /// Where a finger went down, for what presses something there.
+    fn pressed(&self) -> Option<(i64, i64)> {
+        match self {
+            Self::Click(x, y) | Self::RightClick(x, y) | Self::DoubleClick(x, y) => Some((*x, *y)),
+            Self::Drag { from, .. } => Some(*from),
+            _ => None,
+        }
+    }
+
     /// What the journal and the observers are told of it.
     fn told(&self) -> Act {
         let (action, act) = match self {
@@ -361,6 +377,17 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
         .refuse_if_held(who.as_ref())
         .map_err(SemanticError::into_iii)?;
     session.touch();
+    // Refused here, nothing was done: there is nothing to tell.
+    let tapped = match req.seen_frame.zip(planned.pressed()) {
+        Some((seen, point)) => {
+            session
+                .aimed(seen, point)
+                .await
+                .map_err(SemanticError::into_iii)?;
+            Some(point)
+        }
+        None => None,
+    };
     let started = session.journal().starts(session, told);
     // Refs taken before this input die now; `_after` (dropped before
     // `_guard`) kills the ones a concurrent walk takes while it lands.
@@ -372,6 +399,9 @@ pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<
     session
         .journal()
         .ended(session, started, detail.is_ok(), None);
+    if let (Some(point), Ok(_)) = (tapped, &detail) {
+        session.tapped(point);
+    }
     // Whatever the input did, the live view shows it without waiting for
     // the screencast's next tick.
     session.frame_soon();
@@ -397,6 +427,7 @@ async fn by_ref(
         ("scroll_x", req.scroll_x.is_some()),
         ("scroll_y", req.scroll_y.is_some()),
         ("scroll_px", req.scroll_px.is_some()),
+        ("seen_frame", req.seen_frame.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
@@ -475,6 +506,81 @@ mod tests {
 
     fn req(v: serde_json::Value) -> ActInput {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_tap_on_a_picture_the_screen_left_clicks_nothing() {
+        use crate::config::WorkerConfig;
+        use crate::test_support::{painted, session_kept};
+        use serde_json::json;
+        use std::time::Duration;
+        let cfg = WorkerConfig {
+            screencast_fps: 200,
+            ..Default::default()
+        };
+        let (s, desktop, _) = session_kept(cfg, None, None);
+        let show = |boxes: &[(u32, u32, u32, u32)]| {
+            *desktop.screen.lock().unwrap() = Some(painted(boxes));
+        };
+        let clicks = || desktop.inputs.load(Ordering::SeqCst);
+        // The picture a phone has once it had time to be seen.
+        let next = async |after: u64| {
+            for _ in 0..1_000 {
+                let seq = s.latest_frame().map_or(0, |f| f.frame_seq);
+                if seq > after {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    return seq;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            panic!("no new picture");
+        };
+        let tap = async |x: i64, seen: Option<u64>| {
+            let mut tap = json!({"session_id": "c1", "action": "click", "x": x, "y": 300});
+            if let Some(seen) = seen {
+                tap["seen_frame"] = seen.into();
+            }
+            handle(&s, req(tap)).await.map(|_| ()).map_err(code)
+        };
+        let refused = Err("screen_changed".to_string());
+        let button = (340, 280, 120, 40);
+
+        show(&[button]);
+        s.hold(60, Some("phone".to_string()));
+        s.acquire_screencast(Some(("phone".to_string(), 60_000)))
+            .await;
+        let first = next(0).await;
+        assert_eq!(tap(400, Some(first)).await, Ok(()));
+        // The second tap of a double tap, whatever the first one did.
+        show(&[button, (200, 200, 500, 300)]);
+        s.tapped((400, 300));
+        assert_eq!(tap(402, Some(first)).await, Ok(()));
+        assert_eq!(clicks(), 2);
+
+        // A dialog is there now, and the phone still shows the button.
+        let second = next(first).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(tap(400, Some(first)).await, refused);
+        assert_eq!(tap(400, Some(first)).await, refused);
+        assert_eq!(clicks(), 2, "nothing was clicked");
+        let (acts, _, _) = s.journal().list(&crate::journal::Query {
+            limit: 9,
+            ..Default::default()
+        });
+        assert_eq!(acts.len(), 2, "and nothing is told");
+        // Beside the dialog nothing changed; on it, the new picture says so.
+        assert_eq!(tap(900, Some(first)).await, Ok(()));
+        assert_eq!(tap(400, Some(second)).await, Ok(()));
+        assert_eq!(clicks(), 4);
+
+        // A picture nobody has any more, and one who names none: an agent.
+        assert_eq!(tap(700, Some(9_999)).await, refused);
+        assert_eq!(tap(700, None).await, Ok(()));
+        // The screen can't be read: nothing says what is there.
+        desktop.fail.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(tap(100, Some(second)).await.is_err());
+        assert_eq!(clicks(), 5);
     }
 
     async fn semantic_session() -> (

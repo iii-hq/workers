@@ -255,6 +255,32 @@ most 60 seconds, renewed while the screen that took it is open.
 `computer::sessions::list` says who has it, and
 `computer::on-session-changed` when that changes.
 
+### What a tap lands on
+
+A phone's picture is a little late, and a dialog can open while the finger is
+on its way. So the app sends each tap with the picture it was made on
+(`seen_frame` of `computer::act`), and the worker looks at the place under the
+finger, about a twentieth of the screen's height, just before it clicks:
+
+- **It looks the same**: the click goes, however old the picture is and
+  whatever moved elsewhere. A clock, a film beside the button or a blinking
+  caret stop nothing.
+- **It looks different** (a dialog, a page that moved): nothing is clicked, and
+  the call fails with `screen_changed`. The app says that the screen changed
+  under the finger and shows the new picture. Tapping again is the yes.
+- **It appeared less than 0.3 s before the tap**: nobody goes for what they
+  have just been shown, so the picture before it counts.
+- **The picture is gone** (older than 10 s and replaced since, or from before
+  the worker restarted): nothing is clicked either.
+
+Two exceptions. A tap within 0.6 s of the last one at the same place goes on
+with it, so a double tap opens a file its first tap selected. And a place that
+never rests, like a film itself, takes the second tap.
+
+Keys and typed text have no place: they go to whatever has the focus, as those
+of a keyboard do. A call without `seen_frame`, an agent's or the console's,
+clicks as before.
+
 ## The journal
 
 The worker remembers what was done on each computer: the action, where, for
@@ -351,9 +377,10 @@ needs a newer one.
   or clicks that change nothing.
 - **One computer**: its screen live, with the last action marked where it was
   made, and the actions as they come.
-- **At the wheel**: tap, press and hold, drag, scroll and type on the screen;
-  held upright or sideways. Taking it from somebody else asks first and says
-  what it does to them.
+- **At the wheel**: a tap clicks, a drag scrolls or moves the enlarged picture,
+  and there are keys and a field to type with; held upright or sideways. Taking
+  it from somebody else asks first and says what it does to them. A tap lands
+  only on what the person saw: see [What a tap lands on](#what-a-tap-lands-on).
 - **What it did**: each action with the picture from before and from after it,
   and the part of the screen it touched. On a wide window, the last 24 hours as
   a lane per computer.
