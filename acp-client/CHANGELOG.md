@@ -15,10 +15,15 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   that `CODEX_HOME`. Another account is another process; a conversation that
   moves account starts a new agent session there with the earlier messages
   as text, as Codex finds no session of another folder. The account in use
-  goes to `metadata.account_in_use`. A chosen account that can't be placed
+  goes to `metadata.account_in_use`: on Codex's own folder, the built-in
+  account (`default`), never `global`. A chosen account that can't be placed
   fails the turn in words, never runs on `~/.codex`; one that isn't signed in
-  says so by name and leaves Codex's state alone. Turns with no `account`
-  run as before.
+  says so by name and leaves Codex's state alone. The default account runs
+  on Codex's own folder, with a notice, when the harness found no owner
+  (`source: "fallback"`) or provider-openai-codex names no folders; an owner
+  that doesn't answer fails the turn as retryable
+  (`failure {code: "harness.accounts_unavailable", retryable: true}`). Turns
+  with no `account` run as before.
 - **A name for a delegated task.** `acp-<agent>::task` takes `display`
   (`name`, `icon`, `color`), as `harness::spawn` does. Without a name, the
   child session is named by the start of its task; it had no title before.

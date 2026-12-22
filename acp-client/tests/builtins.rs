@@ -806,8 +806,17 @@ impl Lab {
     }
 
     fn notice(&self, session: &str, turn: &str) -> Option<String> {
+        self.notice_of(session, turn, "no_resume")
+    }
+
+    /// The notice that `turn` ran on the built-in account (D479).
+    fn fallback_notice(&self, session: &str, turn: &str) -> Option<String> {
+        self.notice_of(session, turn, "account_fallback")
+    }
+
+    fn notice_of(&self, session: &str, turn: &str, kind: &str) -> Option<String> {
         let entries = self.host.transcript(session);
-        let id = format!("e_{turn}_no_resume");
+        let id = format!("e_{turn}_{kind}");
         let notice = entries.iter().find(|e| e["id"] == id)?;
         notice["custom"]["data"]["message"]
             .as_str()
@@ -896,7 +905,8 @@ async fn a_turn_runs_its_agent_in_its_account_s_folder_and_a_new_account_starts_
     .await;
 
     // An older harness names no account: the agent's own folder, the
-    // session it opened there resumed, and no account said to be in use.
+    // session it opened there resumed, and its built-in account said to be
+    // in use, never the default's name (D479).
     lab.turn_on("s1", "t4", None).await;
     lab.completed("s1", "t4").await;
     assert_eq!(agent.envs().len(), probes + 3);
@@ -910,10 +920,11 @@ async fn a_turn_runs_its_agent_in_its_account_s_folder_and_a_new_account_starts_
         Some("session/resume"),
         "{opened:?}"
     );
-    eventually("no account in use", || async {
-        lab.in_use() == [json!("studio"), json!("default"), Value::Null]
+    eventually("the built-in account in use", || async {
+        lab.in_use() == [json!("studio"), json!("default"), json!("default")]
     })
     .await;
+    assert!(lab.fallback_notice("s1", "t4").is_none());
 }
 
 // Prevents: a chosen account that can't be placed running on `~/.codex`
@@ -952,7 +963,8 @@ async fn a_chosen_account_that_can_t_be_placed_fails_in_words_and_starts_nothing
         assert_eq!(agent.envs().len(), probes, "nothing started");
     }
 
-    // An older owner and the default account: as before, on the agent's own.
+    // An older owner and the default account: as before, on the agent's
+    // own, said, and the built-in account in use (D479).
     lab.host
         .answer_with(HOME_FN, |_| Err("function_not_found".into()));
     lab.turn_on("s1", "t9", Some(account("studio", "global", "Studio")))
@@ -960,6 +972,73 @@ async fn a_chosen_account_that_can_t_be_placed_fails_in_words_and_starts_nothing
     let report = lab.completed("s1", "t9").await;
     assert_eq!(report["status"], "completed", "{report}");
     assert!(agent.envs()[probes].get("CODEX_HOME").is_none());
+    assert_eq!(
+        lab.fallback_notice("s1", "t9").as_deref(),
+        Some(
+            "The worker that holds the Found CLI accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in."
+        )
+    );
+    eventually("the built-in account in use", || async {
+        lab.in_use() == [json!("default")]
+    })
+    .await;
+}
+
+// Prevents: a Codex turn on the agent's own sign-in while the conversation
+// reads the default account's name, when the harness found no owner to ask
+// (harness-hub W8, D479).
+#[tokio::test]
+async fn a_turn_the_harness_fell_back_runs_on_the_built_in_account_and_says_so() {
+    let (lab, agent, _dir) = on_accounts(says_ok()).await;
+    let probes = agent.envs().len();
+    let why = "Codex's accounts didn't answer; this ran on the built-in sign-in.";
+    let fallback = json!({"id": "default", "source": "fallback", "family": "codex",
+        "name": "Personal", "why": why});
+    lab.turn_on("s1", "t1", Some(fallback)).await;
+    let report = lab.completed("s1", "t1").await;
+    assert_eq!(report["status"], "completed", "{report}");
+    assert!(agent.envs()[probes].get("CODEX_HOME").is_none());
+    assert!(lab.host.calls().iter().all(|(id, _)| id != HOME_FN));
+    assert_eq!(lab.fallback_notice("s1", "t1").as_deref(), Some(why));
+    eventually("the built-in account in use", || async {
+        lab.in_use() == [json!("default")]
+    })
+    .await;
+}
+
+// Prevents: a turn whose account's owner didn't answer failing for good,
+// or in a transport's words: the apps offer to try again (harness-hub W8).
+#[tokio::test]
+async fn an_owner_that_doesn_t_answer_fails_the_turn_for_now() {
+    let (lab, agent, _dir) = on_accounts(says_ok()).await;
+    let probes = agent.envs().len();
+    lab.host.answer_with(HOME_FN, |_| {
+        Err("timed out after 5000 ms at ws://127.0.0.1:1/?token=abc".into())
+    });
+    for (turn, source) in [("t1", "global"), ("t2", "project")] {
+        lab.turn_on("s1", turn, Some(account("studio", source, "Studio")))
+            .await;
+        let report = lab.completed("s1", turn).await;
+        assert_eq!(report["status"], "failed", "{report}");
+        assert_eq!(
+            report["reason"],
+            "Found CLI's accounts didn't answer in time. Try again."
+        );
+        assert_eq!(
+            report["failure"],
+            json!({"code": "harness.accounts_unavailable", "retryable": true})
+        );
+        assert_eq!(agent.envs().len(), probes, "nothing started");
+    }
+    // A refusal in the owner's words is no reason to try again.
+    lab.host.answer_with(HOME_FN, |_| {
+        Err(r#"handler error: {"code":"unknown_account","message":"No Codex account is called that."}"#.into())
+    });
+    lab.turn_on("s1", "t3", Some(account("studio", "project", "Studio")))
+        .await;
+    let report = lab.completed("s1", "t3").await;
+    assert_eq!(report["status"], "failed", "{report}");
+    assert!(report.get("failure").is_none(), "{report}");
 }
 
 // Prevents: an added account that isn't signed in marking the agent's own

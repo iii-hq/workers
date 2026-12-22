@@ -202,6 +202,11 @@ struct Turn {
     said_before_prompt: usize,
     /// The account and folder the turn's agent runs on (harness-hub W8).
     placed: crate::account::Placed,
+    /// Why the turn runs on the built-in account, still to be said (D479).
+    fallback_notice: Option<String>,
+    /// The failure the turn's report carries, when its words alone don't
+    /// say it may be tried again.
+    failure: Option<crate::report::Failure>,
 }
 
 /// The two wordings of the "new agent session" notice.
@@ -258,6 +263,8 @@ pub(crate) async fn run(
         early_stop: None,
         said_before_prompt: 0,
         placed: Default::default(),
+        fallback_notice: None,
+        failure: None,
         manager,
         entry,
         req,
@@ -340,6 +347,7 @@ impl Turn {
         }
         let cwd = self.folder()?;
         self.placed = self.place().await?;
+        self.fallback_notice = self.placed.fell_back.clone();
         // The process the task hands back stays in `conv.live` until it is
         // in `slot`, so a shutdown finds it in one or the other.
         let answered = lock(&conv.live).as_mut().map(Parked::wake);
@@ -360,11 +368,13 @@ impl Turn {
                 None => return Ok(StopReason::Aborted),
             },
         };
-        if crate::builtin::account_family(builtins, &self.entry).is_some() {
+        if let Some(family) = crate::builtin::account_family(builtins, &self.entry) {
             let host = self.manager.host().clone();
-            let account = live.placed.account_id();
+            let own_folder = crate::builtin::account_home(family)
+                .is_some_and(|variable| self.entry.env.contains_key(variable));
+            let account = crate::account::in_use(&live.placed, family, own_folder);
             let due = live.in_use_due.clone();
-            crate::account::write_in_use(host, &self.req.session_id, account, due);
+            crate::account::write_in_use(host, &self.req.session_id, account.as_deref(), due);
         }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {
@@ -381,14 +391,32 @@ impl Turn {
     }
 
     /// The account the turn's agent runs on, when its row runs on an
-    /// account family; the words the turn fails with when it can't.
-    async fn place(&self) -> Result<crate::account::Placed, Failure> {
+    /// account family; the words the turn fails with when it can't, and a
+    /// failure that may be tried again when its owner didn't answer.
+    async fn place(&mut self) -> Result<crate::account::Placed, Failure> {
         let family = crate::builtin::account_family(self.manager.options.builtins, &self.entry);
         let host = self.manager.host().as_ref();
         let account = self.req.account.as_ref();
-        crate::account::place(host, family, account, &self.entry.name)
-            .await
-            .map_err(Failure::Other)
+        let placed = crate::account::place(host, family, account, &self.entry.name).await;
+        placed.map_err(|unplaced| {
+            if unplaced.retryable {
+                self.failure = Some(crate::report::Failure {
+                    code: crate::account::UNAVAILABLE_CODE.to_string(),
+                    retryable: true,
+                });
+            }
+            Failure::Other(unplaced.words)
+        })
+    }
+
+    /// Says the turn runs on the built-in account, once (D479).
+    async fn write_fallback(&mut self) {
+        let Some(message) = self.fallback_notice.take() else {
+            return;
+        };
+        let data = json!({"reason": "account_fallback", "message": message, "tone": "warn"});
+        let writes = self.mapper.notice("account_fallback", data);
+        self.writer.apply(writes).await;
     }
 
     /// A stale turn writes and saves nothing more.
@@ -644,6 +672,8 @@ impl Turn {
             // account's history or usage is copied into another's (D467).
             Some(_) if self.row.home.as_deref() != self.placed.folder() => {
                 let (name, account) = (&self.entry.name, self.placed.account.as_ref());
+                // A fallen-back turn's built-in account may have no name.
+                let account = account.filter(|account| account.name.is_some());
                 let why = match account {
                     Some(account) => format!(
                         "This conversation now runs on the {name} account {}, so {name} starts a new agent session there",
@@ -1206,6 +1236,7 @@ impl Turn {
             None => (None, None),
         };
         self.write_no_resume(earlier.is_some()).await;
+        self.write_fallback().await;
         let sent_context = earlier.is_some();
         if let Some(error) = failed {
             tracing::warn!(session_id = %self.req.session_id, turn_id = %self.req.turn_id, %error, "could not render the earlier messages; they stay owed");
@@ -2016,6 +2047,7 @@ impl Turn {
     async fn end(&mut self, result: Result<StopReason, Failure>) -> Report {
         use TurnOutcome::{Cancelled, Completed, Failed};
         self.write_no_resume(false).await;
+        self.write_fallback().await;
         // An agent that refuses quietly (a free tier that turned the request
         // down, say) ends its turn normally having said nothing.
         // A notice the agent sent after the prompt went out said something;
@@ -2085,6 +2117,7 @@ impl Turn {
         self.writer.flush().await;
         self.delete_unused_pictures();
         let (session_id, turn_id) = (&self.req.session_id, &self.req.turn_id);
+        let failure = self.failure.take().filter(|_| status == Failed);
         Report::completed(
             session_id,
             turn_id,
@@ -2093,6 +2126,7 @@ impl Turn {
             error_kind,
             self.context,
         )
+        .failing(failure)
     }
 
     /// The pictures parked this turn that no write holds go, in the

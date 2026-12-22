@@ -67,6 +67,17 @@ pub struct Report {
     pub error_kind: Option<ErrorKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<Context>,
+    /// For a `failed` end whose words alone don't say it may be tried
+    /// again: `harness::status` answers it as the turn's `failure`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
+}
+
+/// A failed turn's `failure { code, retryable }`, as the harness keeps it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub code: String,
+    pub retryable: bool,
 }
 
 impl Report {
@@ -79,6 +90,7 @@ impl Report {
             reason: None,
             error_kind: None,
             context: Some(context),
+            failure: None,
         }
     }
 
@@ -99,7 +111,13 @@ impl Report {
             reason,
             error_kind,
             context,
+            failure: None,
         }
+    }
+
+    /// The report with `failure`.
+    pub fn failing(self, failure: Option<Failure>) -> Report {
+        Report { failure, ..self }
     }
 }
 

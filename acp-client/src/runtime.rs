@@ -191,7 +191,8 @@ pub struct TurnRequest {
 pub struct TurnAccount {
     /// The account id in its family.
     pub id: String,
-    /// `session`, `project` or `global` (the default account).
+    /// `session`, `project`, `global` (the default account) or `fallback`
+    /// (the built-in one, as the family's owner didn't answer, D479).
     #[serde(default)]
     pub source: Option<String>,
     /// The account family; absent: Claude Code's.
@@ -200,6 +201,9 @@ pub struct TurnAccount {
     /// The name people gave it, for the turn's words.
     #[serde(default)]
     pub name: Option<String>,
+    /// Why a `fallback` account runs: the family's owner didn't answer.
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 impl TurnAccount {

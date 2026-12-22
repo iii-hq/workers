@@ -44,6 +44,15 @@ pub fn account_home(family: &str) -> Option<&'static str> {
 /// Codex's account family (harness-hub D101).
 pub const CODEX_FAMILY: &str = "codex";
 
+/// The id provider-openai-codex gives Codex's own folder (`~/.codex`), the
+/// account a Codex agent runs on when it is given no other (D479).
+pub const CODEX_BUILTIN_ACCOUNT: &str = "default";
+
+/// The built-in account of `family`: the agent's own sign-in.
+pub fn builtin_account(family: &str) -> Option<&'static str> {
+    (family == CODEX_FAMILY).then_some(CODEX_BUILTIN_ACCOUNT)
+}
+
 /// The agent's npm package, run through `npx`, when the row's command is not
 /// found but `needs` and `npx` are. `npx` downloads the package the first time.
 /// With `needs` found and neither the command nor `npx`, the entry runs
