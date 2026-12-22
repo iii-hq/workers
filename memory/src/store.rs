@@ -1574,6 +1574,8 @@ impl Store {
         })
         .await?;
         let bank = Arc::new(bank);
+        // The folder can have been there, and its sidecar held just now.
+        bank.sweep_vectors(&mut *bank.inner.write().await);
         banks.insert(name.to_string(), bank.clone());
         Ok((bank, true))
     }
@@ -1857,6 +1859,17 @@ impl Bank {
                 };
             }
         });
+    }
+
+    /// Waits for a turn at the sidecar, as [`Bank::set_vector`] does, and
+    /// gives it back: an error is what that one would answer now.
+    pub(crate) async fn takes_vectors(&self) -> Result<(), MemoryError> {
+        let dir = self.dir.clone();
+        aside(move || {
+            sidecar_lock(&dir)?;
+            Ok(())
+        })
+        .await
     }
 
     /// Persist one memory's embedding of `embedded_text` (sidecar append +
@@ -3418,6 +3431,21 @@ mod tests {
         drop(done);
         ends.join().unwrap();
         assert!(left(&bank, "echo").await, "what it could not do is done");
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_was_there_is_swept_later_when_its_sidecar_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        // Started before the other one made the bank.
+        let late = Store::open(dir.path().to_path_buf()).unwrap();
+        let (_store, bank, _) = embedded(dir.path()).await;
+        a_dead_line(&bank, "echo");
+        let other = Elsewhere::holds(bank.dir());
+        let (opened, _) = late.ensure_bank("main", None).await.unwrap();
+        assert_eq!(opened.vector_count().await, 3);
+        assert!(says(&bank, "echo"));
+        drop(other);
+        assert!(left(&bank, "echo").await, "with no write after it");
     }
 
     #[cfg(target_os = "linux")]

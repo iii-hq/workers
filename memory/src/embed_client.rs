@@ -250,8 +250,8 @@ pub async fn backfill_bank(deps: Arc<Deps>, bank_name: String) {
     }
 }
 
-/// Per bank, the latest `router::embed` failure of a backfill pass, kept
-/// until a pass leaves the bank with nothing to embed.
+/// Per bank, the latest failure of a backfill pass, of `router::embed` or of
+/// the write, kept until a pass leaves the bank with nothing to embed.
 fn embed_errors() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
     static ERRORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     ERRORS
@@ -332,7 +332,13 @@ async fn next_window(bank: &Bank, model: &str) -> Vec<Memory> {
 async fn store(bank: &Bank, model: &str, memory: &Memory, v: Vec<f32>) -> Result<bool, ()> {
     bank.set_vector(&memory.id, model, &memory.text, v)
         .await
-        .map_err(|e| tracing::warn!(bank = %bank.name, error = %e, "vector write failed"))
+        .map_err(|e| not_stored(bank, &e))
+}
+
+/// Says why no vector is kept: in the log, and in `memory::doctor`.
+fn not_stored(bank: &Bank, e: &crate::error::MemoryError) {
+    tracing::warn!(bank = %bank.name, error = %e, "vector write failed");
+    embed_errors().insert(bank.name.clone(), format!("vectors not stored: {e}"));
 }
 
 /// The backfill loop with the embedder injected (`router::embed` in
@@ -360,6 +366,12 @@ where
         let pending = next_window(bank, &current).await;
         if pending.is_empty() {
             break;
+        }
+        // While another process has the sidecar, their vectors would be
+        // thrown away, and the same texts sent again a minute later.
+        if let Err(e) = bank.takes_vectors().await {
+            not_stored(bank, &e);
+            return total;
         }
         let texts: Vec<String> = pending.iter().map(|f| f.text.clone()).collect();
         if let Some((reported, vectors)) = embed(texts).await {
@@ -500,6 +512,43 @@ mod tests {
             *seen.lock().unwrap(),
             ["user lives in lisbon", "user lives in porto"]
         );
+    }
+
+    #[tokio::test]
+    async fn no_text_is_sent_while_another_process_has_the_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let bank = bank(&dir, "embed-held").await;
+        bank.commit(memory("user keeps bees")).await.unwrap();
+        let known = || Some("m".to_string());
+        let sent = AtomicUsize::new(0);
+        let embed = |texts: Vec<String>| {
+            sent.fetch_add(texts.len(), Ordering::SeqCst);
+            let v = texts.iter().map(|_| vec![1.0, 0.0]).collect();
+            async move { Some(("m".to_string(), v)) }
+        };
+        // A lock is of who opened the file: this is another one.
+        let other = std::fs::File::create(bank.dir().join("vectors.lock")).unwrap();
+        other.lock().unwrap();
+        for _ in 0..2 {
+            assert_eq!(backfill_pass(&bank, known(), embed).await, 0);
+        }
+        assert_eq!(sent.load(Ordering::SeqCst), 0);
+        let why = last_embed_error("embed-held").unwrap();
+        assert!(why.contains("another process holds vectors.lock"), "{why}");
+
+        // Taken while they are embedded: they are lost, and it says so too.
+        other.unlock().unwrap();
+        embed_errors().remove("embed-held");
+        let taken = |texts: Vec<String>| {
+            other.lock().unwrap();
+            embed(texts)
+        };
+        assert_eq!(backfill_pass(&bank, known(), taken).await, 0);
+        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        assert!(last_embed_error("embed-held").is_some());
+
+        drop(other);
+        assert_eq!(backfill_pass(&bank, known(), embed).await, 1);
     }
 
     #[tokio::test]

@@ -211,7 +211,7 @@ rule; point-in-time information belongs in memories.
   use them; all refused from inside a turn. Point the user to the Memory
   page to move a memory, read what was learnt by day, or take a change back.
 - `memory::doctor` — end-to-end self-test plus sibling, embeddings, vector
-  coverage (with the embed error stalling a bank's backfill) and extraction
+  coverage (with the error stalling a bank's backfill) and extraction
   health; `extraction` reports calls, tokens and cost since boot.
 - `memory::reload` — re-read every bank from disk after hand-editing files;
   refused from inside a turn.
