@@ -2014,6 +2014,8 @@ mod sealed_network {
     use tokio::time::timeout;
 
     const SERVICE: &str = "service.localhost";
+    /// Declared too, but the host's resolver has no address for it.
+    const MISSING: &str = "missing.localhost";
     /// TEST-NET-3, never dialled: a name never pins host loopback, which only
     /// the gateway grant reaches.
     const SERVICE_PIN: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);
@@ -2030,8 +2032,11 @@ mod sealed_network {
             .map(|(host, port)| from_value(json!({ "host": host, "port": port })).unwrap())
             .collect();
         let policy = SealPolicy::compile(&destinations, |name| {
-            assert_eq!(name, SERVICE);
-            Ok(SERVICE_PIN.into())
+            Ok(match name {
+                SERVICE => vec![SERVICE_PIN.into()],
+                MISSING => vec![],
+                other => panic!("{other} is not declared"),
+            })
         })
         .unwrap();
         let seal = SealedNetwork::new(policy, journal.clone());
@@ -2172,7 +2177,8 @@ mod sealed_network {
         let refused_port = unlisted.local_addr().unwrap().port();
         let config = test_config();
         let gateway = config.gateway_ipv4.to_string();
-        let (shared, run, journal) = prepared(&[(&gateway, port), (SERVICE, port)]);
+        let (shared, run, journal) =
+            prepared(&[(&gateway, port), (MISSING, port), (SERVICE, port)]);
         let mut notices = journal.subscribe();
         let handle = tokio::runtime::Handle::current();
         let mut state = build_state(&shared, &config, &handle);
@@ -2182,7 +2188,11 @@ mod sealed_network {
         // Ordinary resolution of localhost returns loopback. A matching negative
         // reply demonstrates that the sealed guest did not get that legacy answer.
         let mut service_ip = None;
-        for (id, name) in [(1, "localhost."), (2, "service.localhost.")] {
+        for (id, name) in [
+            (1, "localhost."),
+            (3, "missing.localhost."),
+            (2, "service.localhost."),
+        ] {
             let mut query = Message::query();
             query.metadata.id = id;
             query.add_query(Query::query(Name::from_ascii(name).unwrap(), RecordType::A));
@@ -2198,11 +2208,9 @@ mod sealed_network {
             let answer = Message::from_bytes(&raw).unwrap();
             assert_eq!(answer.id, id);
             assert_eq!(answer.queries, query.queries);
-            if id == 1 {
-                assert!(
-                    answer.answers.is_empty(),
-                    "unlisted localhost must not resolve"
-                );
+            if id != 2 {
+                assert_eq!(answer.response_code, ResponseCode::NXDomain, "{name}");
+                assert!(answer.answers.is_empty(), "{name} must not resolve");
             } else {
                 assert_eq!(answer.response_code, ResponseCode::NoError);
                 assert_eq!(answer.answers.len(), 1);

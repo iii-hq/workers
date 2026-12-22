@@ -26,7 +26,6 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
-    net::ToSocketAddrs,
     os::{
         fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd},
         unix::{fs::MetadataExt, net::UnixStream, process::CommandExt},
@@ -46,10 +45,12 @@ const SAID_LIMIT: usize = 64 * 1024;
 const SAID_WAIT: Duration = Duration::from_secs(2);
 
 pub(super) async fn install(
-    plan: BootPlan,
+    mut plan: BootPlan,
     mounts: ReceivedGrants,
     journal: Arc<SealJournal>,
 ) -> io::Result<Box<dyn InstalledBackend>> {
+    // Not in `run`: a cancelled lookup must not hold the blocking thread.
+    let policy = crate::cli::sealed_names::pin(std::mem::take(&mut plan.network)).await?;
     let guard = Guard(Stop::default());
     let stop = guard.0.clone();
     let runtime = tokio::runtime::Handle::current();
@@ -60,7 +61,7 @@ pub(super) async fn install(
     // owner drop cannot strand a launcher, its namespace or its cgroup.
     tokio::task::spawn_blocking(move || {
         let mut ready = Some(ready);
-        let result = run(plan, mounts, journal, runtime, stop, &mut ready);
+        let result = run(plan, mounts, policy, journal, runtime, stop, &mut ready);
         if let Some(ready) = ready {
             let error = result
                 .err()
@@ -177,6 +178,7 @@ impl Drop for Running {
 fn run(
     plan: BootPlan,
     mounts: ReceivedGrants,
+    policy: SealPolicy,
     journal: Arc<SealJournal>,
     runtime: tokio::runtime::Handle,
     stop: Stop,
@@ -250,16 +252,6 @@ fn run(
         env: w.env.into_iter().collect(),
     }
     .encode()?;
-    let policy = SealPolicy::compile(
-        &plan.network.into_iter().map(Into::into).collect::<Vec<_>>(),
-        |name| {
-            (name, 0)
-                .to_socket_addrs()?
-                .find(|a| a.is_ipv4())
-                .map(|a| a.ip())
-                .ok_or_else(|| unsupported("sealed destination has no supported IPv4 address"))
-        },
-    )?;
     let mut network = SmoltcpNetwork::new_sealed(
         Default::default(),
         0,

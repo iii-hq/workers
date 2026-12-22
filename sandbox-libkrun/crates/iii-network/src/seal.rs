@@ -10,9 +10,11 @@
 
 mod journal;
 mod policy;
+mod resolve;
 
 pub use journal::{SealBreach, SealEvent, SealEventPage, SealJournal, SealRun};
-pub use policy::{SealDestination, SealPolicy};
+pub use policy::{CompileError, DestinationFault, SealDestination, SealPolicy};
+pub use resolve::lookup;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;

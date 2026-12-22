@@ -467,9 +467,16 @@ mod tests {
         assert!(
             matches!(reply.answers[0].data, RData::A(a) if Some(a.0) == seal.dns_a("echo.test"))
         );
-        let unknown = answer("unlisted.test.", RecordType::A);
-        assert_eq!(unknown.response_code, ResponseCode::NXDomain);
-        assert!(unknown.answers.is_empty());
+        // `gone.test` is declared, but the host found no address for it.
+        for (name, ty) in [
+            ("unlisted.test.", RecordType::A),
+            ("gone.test.", RecordType::A),
+            ("gone.test.", RecordType::AAAA),
+        ] {
+            let unknown = answer(name, ty);
+            assert_eq!(unknown.response_code, ResponseCode::NXDomain, "{name}");
+            assert!(unknown.answers.is_empty());
+        }
         let nodata = answer("echo.test.", RecordType::AAAA);
         assert_eq!(nodata.response_code, ResponseCode::NoError);
         assert!(nodata.answers.is_empty());

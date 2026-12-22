@@ -311,8 +311,12 @@ async fn installer_errors_are_redacted_and_propagated_without_a_receipt() {
 
 #[tokio::test]
 async fn the_jail_refusal_of_exact_files_stays_typed() {
-    use control::StartupFailure::{ExactFilesNeedVm, GroupsDrop};
-    for typed in [ExactFilesNeedVm, GroupsDrop] {
+    use control::StartupFailure::{Destination, ExactFilesNeedVm, GroupsDrop};
+    let destination = Destination {
+        index: 3,
+        fault: iii_network::seal::DestinationFault::OnlyIpv6,
+    };
+    for typed in [ExactFilesNeedVm, GroupsDrop, destination] {
         let (parent, boot) = tokio::io::duplex(64);
         // An Unsupported error, but not the generic JailUnsupported.
         let boot = supervise(boot, run(), SealBoundary::Jail, |_| async move {
