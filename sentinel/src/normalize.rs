@@ -120,10 +120,10 @@ pub fn readable(title: &str) -> String {
     ellipses_re().replace_all(&said, "…").trim().to_string()
 }
 
-/// A time a message begins with, or an address or id set before it, says
-/// nothing masked: `<n>:<n>:<n> no route`, `[<id>] no route`. A number does,
-/// and so does an id in the sentence: `<n> seconds without an answer`,
-/// `<id> was not found`.
+/// A moment that a message begins with, or an address, an id, a date or an
+/// hour set before it, says nothing masked: `<n>-<n>-<n>T<n>:<n>:<n>Z no route`,
+/// `[<id>] no route`. A number does, and so does any of them in the sentence:
+/// `<n> seconds without an answer`, `<n>-<n>-<n> is not a valid date`.
 fn without_preamble(title: &str) -> String {
     match preamble_re().captures(title) {
         Some(at) if at[0].len() < title.len() => format!("{}{}", &at[1], &title[at[0].len()..]),
@@ -263,13 +263,13 @@ fn torn_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?:<[a-z]*|\[[a-z_:]*)…$").expect("torn pattern compiles"))
 }
 
-/// The exception's type, then times, and addresses and ids that a sign sets
-/// apart from what follows.
+/// The exception's type, then moments (a date with its time), and addresses,
+/// ids, dates and hours that a sign sets apart from what follows.
 fn preamble_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        let time = r"(?:<n>-<n>-<n>(?:[T ]<n>:<n>(?::<n>)?Z?)?|<n>:<n>:<n>Z?)";
-        let place = r"(?:<id>|<hex>|<n>\.<n>:<n>)";
+        let time = r"(?:<n>-<n>-<n>[T ]<n>:<n>(?::<n>)?Z?)";
+        let place = r"(?:<id>|<hex>|<n>\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)";
         Regex::new(&format!(
             r"^((?:[^\s:<\[(][^\s:]*(?:::[^\s:]+)*: )?)(?:[\[(]?{time}[\])]?[\s:;,|-]+|[\[(]{place}[\])][\s:;,|-]+|{place}\s*[:;,|-]\s+)+"
         ))
@@ -442,7 +442,14 @@ mod tests {
             ("Error: <n>: no such mailbox", "…: no such mailbox"),
             ("<n> of <n> workers failed", "… of … workers failed"),
             ("DiskError: <n>% used", "DiskError: …% used"),
-            ("<n>:<n>:<n> no route to host", "no route to host"),
+            ("[<n>:<n>:<n>] no route to host", "no route to host"),
+            (
+                "<n>-<n>-<n> <n>:<n>:<n> no route to host",
+                "no route to host",
+            ),
+            ("<n>-<n>-<n> is not a valid date", "… is not a valid date"),
+            ("<n>-<n>-<n> is taken", "… is taken"),
+            ("<n>:<n>:<n> is not a time", "… is not a time"),
             (
                 "<n>-<n>-<n>T<n>:<n>:<n>Z <n> of <n> failed",
                 "… of … failed",

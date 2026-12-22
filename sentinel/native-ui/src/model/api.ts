@@ -246,12 +246,13 @@ function readBrief(v: unknown): Brief | null {
   }
 }
 
-const TIME = '(?:<n>-<n>-<n>(?:[T ]<n>:<n>(?::<n>)?Z?)?|<n>:<n>:<n>Z?)'
-const PLACE = '(?:<id>|<hex>|<n>\\.<n>:<n>)'
+const TIME = '(?:<n>-<n>-<n>[T ]<n>:<n>(?::<n>)?Z?)'
+const PLACE = '(?:<id>|<hex>|<n>\\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)'
 /**
- * The exception's type, then what says nothing masked: times, and addresses
- * and ids that a sign sets apart from what follows. A number stays, and an id
- * in the sentence: `<n> seconds without an answer`, `<id> was not found`.
+ * The exception's type, then what says nothing masked: moments (a date with
+ * its time), and addresses, ids, dates and hours that a sign sets apart from
+ * what follows. A number stays, and any of them in the sentence:
+ * `<n> seconds without an answer`, `<n>-<n>-<n> is not a valid date`.
  */
 const PREAMBLE = new RegExp(
   `^((?:[^\\s:<\\[(][^\\s:]*(?:::[^\\s:]+)*: )?)(?:[\\[(]?${TIME}[\\])]?[\\s:;,|-]+|[\\[(]${PLACE}[\\])][\\s:;,|-]+|${PLACE}\\s*[:;,|-]\\s+)+`,

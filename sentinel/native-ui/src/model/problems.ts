@@ -58,7 +58,7 @@ export interface Card {
   going: boolean
   /** It is known that it went quiet: its pace says so, and it was read without a break since its last error. */
   stopped: boolean
-  /** Open, and its worker's errors are not read any more: whether it goes on is not known. */
+  /** Its worker's errors are not read any more: whether it goes on, or comes back, is not known. */
   ignored: boolean
   back: boolean
   look: Look | undefined
@@ -110,7 +110,7 @@ export function cardsOf(problems: readonly Problem[], around: Around): Card[] {
     const hours = hoursOf(day, problem.id)
     const stretch = stretchOf(hours, problem)
     const { brief, link, backAt } = problem
-    const ignored = isOpen(problem) && unread.has(problem.worker)
+    const ignored = unread.has(problem.worker)
     const mine = sent[problem.id]
     const look = looks.get(problem.id)
     // One that came back after its fix was sent needs a person again.

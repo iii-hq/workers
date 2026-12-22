@@ -113,8 +113,8 @@ export function labelOf(c: Card, clock: Clock, now: number): Label {
   return { word: fresh ? 'New' : 'Open', tone: 'default', detail: begun.replace(/^new today, /, '') }
 }
 
-/** Why nobody hears whether an open one goes on. */
-const UNREAD = 'its worker is ignored now'
+/** Why nobody hears whether one goes on, or comes back. */
+export const UNREAD = 'its worker is ignored now'
 
 /** `quiet since 11:30`; `the last one at 11:30` when nobody can tell whether it stopped. */
 const stoppedText = (c: Card, clock: Clock, now: number): string =>
@@ -309,20 +309,21 @@ export function problemHero(c: Card, clock: Clock, now: number): { title: string
   const quiet = c.going
     ? 'It is still going.'
     : `${upper(stoppedText(c, clock, now))}${c.ignored ? `, ${UNREAD}` : ''}.`
+  const unread = c.ignored ? `${upper(UNREAD)}.` : null
   if (p.status === 'ignored') {
     const s = silence(p)
     return {
       title: p.rule ? ruleSaid(p.rule, p.worker) : 'Silenced',
-      line: s ? `${s.done} of ${s.of} since then. It is still counted.` : 'It is still counted.',
+      line: unread ?? (s ? `${s.done} of ${s.of} since then. It is still counted.` : 'It is still counted.'),
     }
   }
   if (p.status === 'resolved') {
     return p.untilVersion
       ? {
           title: 'Closed until a new version',
-          line: `What ${p.closedOn ?? 'this version'} still does is counted, and stays quiet.`,
+          line: unread ?? `What ${p.closedOn ?? 'this version'} still does is counted, and stays quiet.`,
         }
-      : { title: 'Closed', line: 'The next error opens it again.' }
+      : { title: 'Closed', line: unread ?? 'The next error opens it again.' }
   }
   const errors = c.today || p.count
   if (c.back) {

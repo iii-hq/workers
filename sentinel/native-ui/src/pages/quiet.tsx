@@ -31,7 +31,7 @@ import type { Health, Problem } from '../model/api'
 import { habitOf, hoursOf } from '../model/hours'
 import { near, type Card as ProblemCard, quietSince, sawAll } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
-import { atText, dayName, isBehind, missingText, silentLine, sinceText } from '../model/words'
+import { atText, dayName, isBehind, missingText, silentLine, sinceText, UNREAD } from '../model/words'
 import {
   cards,
   clock,
@@ -270,7 +270,8 @@ function Closed() {
   const all = () => view().closed.filter(late)
   /** One that came back is not in this list any more: it is said of all that were closed, and only when it was read. */
   const noneBack = () =>
-    !cards().some((c) => c.back && late(c)) && all().every((c) => sawAll(watch(), c.problem.closedAt ?? 0))
+    !cards().some((c) => c.back && late(c)) &&
+    all().every((c) => !c.ignored && sawAll(watch(), c.problem.closedAt ?? 0))
   return (
     <Show when={all().length}>
       <Section testTag="closed" title="CLOSED LATELY" aside={noneBack() ? 'none came back' : null} rows>
@@ -284,7 +285,7 @@ function Closed() {
                 zone={clock().timezone}
                 hue={hueOf(c().problem.worker)}
                 title={c().problem.title}
-                subtitle={closedLine(c().problem)}
+                subtitle={closedLine(c())}
                 chevron
                 onPress={() => openProblem(c().problem.id)}
               />
@@ -296,15 +297,18 @@ function Closed() {
   )
 }
 
-function closedLine(p: Problem): string {
+function closedLine(c: ProblemCard): string {
+  const p = c.problem
+  const day = p.closedAt === null ? '' : ` ${dayName(clock(), p.closedAt, now())}`
+  const closed = `Closed${day}${p.closedOn ? ` on ${p.closedOn}` : ''}`
+  if (c.ignored) return `${closed}, ${UNREAD}`
   if (p.untilVersion && p.closedAt !== null && p.last > p.closedAt)
     return `${p.worker} · still counted until a new version runs`
   const habit = habitOf(hoursOf(month(), p.id), clock())
   const on = habit && /, on (\w+)\.$/.exec(habit)?.[1]
   if (on) return `It comes on ${on}: the next one will tell`
-  const day = p.closedAt === null ? '' : ` ${dayName(clock(), p.closedAt, now())}`
   const none = p.closedAt !== null && p.last <= p.closedAt && sawAll(watch(), p.closedAt) ? ', not one since' : ''
-  return `Closed${day}${p.closedOn ? ` on ${p.closedOn}` : ''}${none}`
+  return `${closed}${none}`
 }
 
 // ── Silenced ────────────────────────────────────────────────────────────────

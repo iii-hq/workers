@@ -242,6 +242,28 @@ describe('a worker that reads nothing', () => {
     expect(first).not.toMatch(/quiet since|stopped|still going/i)
   })
 
+  it('says of a closed problem whose worker is ignored that no error is read that would open it', async () => {
+    const w = calm()
+    const words = async (page: string, params: object = {}) => {
+      const host = await on(page, params, w)
+      const said = text(host)
+      host.dispose()
+      return said
+    }
+    const wh = { id: 'grp_wh' }
+    expect(await words('problem', wh)).toMatch(/The next error opens it again[\s\S]*It opens by itself/)
+    expect(await words('root')).toMatch(/none came back[\s\S]*not one since/)
+    w.status = { ...STATUS, ignore_services: ['inventory', 'mailer', 'checkout', 'queue', 'backup'] }
+    const said = await words('problem', wh)
+    expect(said).toContain('Its worker is ignored now')
+    expect(said).not.toMatch(/opens it|opens by itself|stopped/)
+    const first = await words('root')
+    expect(first).toContain('Closed today on 1.8.0, its worker is ignored now')
+    expect(first).not.toMatch(/none came back|not one since|will tell/)
+    Object.assign(w.groups.wh.row, { status: 'ignored', ignore_rule: { kind: 'forever' } })
+    expect(await words('problem', wh)).not.toContain('still counted')
+  })
+
   it('cleans what is stored first: what fails meanwhile waits, and nothing is called quiet', async () => {
     const cleaning = () => {
       const w = calm()

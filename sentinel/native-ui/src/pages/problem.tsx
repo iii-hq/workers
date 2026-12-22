@@ -54,7 +54,7 @@ import {
   silence as silenceOf,
 } from '../model/problems'
 import { clockTime, count, DAY, daysAway, midnight, tookText } from '../model/time'
-import { dayName, firstSentence, moveText, problemHero, ruleSaid, SURE, sinceText, upper } from '../model/words'
+import { dayName, firstSentence, moveText, problemHero, ruleSaid, SURE, sinceText, UNREAD, upper } from '../model/words'
 import {
   BEGINNING,
   card,
@@ -930,6 +930,7 @@ function Closed(props: {
     return p().untilVersion ? 'Closed until a new version' : 'Closed'
   }
   const line = () => {
+    if (props.card.ignored) return upper(UNREAD)
     const s = silenceOf(p())
     return s
       ? `${s.done} of ${s.of} since then`

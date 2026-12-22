@@ -389,6 +389,7 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
         let mut failures: Vec<(&trace_adapter::SpanNode, ErrorEvent, Identity)> = Vec::new();
         for leaf in trace_adapter::leaf_errors(&spans) {
             let mut failed = leaf;
+            let mut callers = None;
             let event = loop {
                 // Somebody else's trace can still fail inside one of ours — the
                 // console timing out on `sentinel::groups::list`, a tab's handler
@@ -405,12 +406,13 @@ impl<D: Db, E: EngineRegistry> Ingest<D, E> {
                 if !config.ignore_services.contains(&event.service_name) {
                     break Some(event);
                 }
-                if failed.span_id == leaf.span_id {
-                    self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
-                }
                 // A caller that went on, and then broke for a reason of its own,
                 // is not the ignored one's.
-                match trace_adapter::own_failure_above(&spans, failed) {
+                let above = callers.get_or_insert_with(|| {
+                    self.count_exclusion(trace_adapter::Exclusion::IgnoredService);
+                    trace_adapter::own_failures_above(&spans, leaf).into_iter()
+                });
+                match above.next() {
                     Some(caller) => failed = caller,
                     None => break None,
                 }

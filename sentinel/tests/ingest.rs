@@ -698,92 +698,153 @@ async fn an_ignored_worker_is_ignored_in_the_logs_as_in_the_traces() {
     }
 }
 
-/// `shop::refund` calls an ignored `state`, which fails, and what each says.
-fn refund(state: &str, refund: Option<&str>, more: Vec<Value>) -> (TraceSummary, Vec<Value>) {
-    let said = |mut span: Value, words: Option<&str>| {
-        span["status_description"] = json!(words);
-        span
-    };
-    let error = |id: &str, name: &str, service: &str, children: Value| {
-        span(id, name, service, "error", children)
-    };
-    let store = error("store", "execute state::get", "state", json!([]));
-    let store = with_parent(said(store, Some(state)), "call");
-    let call = error("call", "call state::get", "iii", json!([store]));
-    let handed = format!("invocation_failed: {state}");
-    let mut children = vec![with_parent(said(call, Some(&handed)), "refund")];
-    children.extend(more);
-    let own = error("refund", "execute shop::refund", "shop", json!(children));
-    let own = with_parent(said(own, refund), "root");
-    let root = error("root", "execute api::post", "api", json!([own]));
-    let handed = refund.map(|words| format!("invocation_failed: handler error: {words}"));
-    (
-        summary("t1", "api", "api::post", &[]),
-        vec![said(root, handed.as_deref())],
-    )
+/// Functions that failed, each called by the one before it, and what each says.
+fn calls(chain: &[(&str, &str)], more: Vec<Value>) -> Vec<Value> {
+    let mut under = more;
+    for (at, (function, words)) in chain.iter().enumerate().rev() {
+        let worker = function.split("::").next().unwrap();
+        let name = format!("execute {function}");
+        let mut one = span(function, &name, worker, "error", json!(under));
+        if !words.is_empty() {
+            one["status_description"] = json!(words);
+        }
+        under = match at {
+            0 => vec![one],
+            _ => vec![with_parent(one, chain[at - 1].0)],
+        };
+    }
+    under
 }
 
 /// A worker that catches an ignored one's failure, and then breaks for a
 /// reason of its own, is heard; one that only hands the failure on is not.
 #[tokio::test]
 async fn behind_an_ignored_worker_the_caller_that_broke_by_itself_is_recorded() {
-    let mailer = |words: &str| {
-        let mut mailer = span("mail", "execute mailer::send", "mailer", "error", json!([]));
-        mailer["status_description"] = json!(words);
-        with_parent(mailer, "refund")
-    };
-    let second = || {
-        let mut second = span("again", "execute state::get", "state", "error", json!([]));
-        second["status_description"] = json!("state is down");
-        with_parent(second, "refund")
+    let state = ("state::get", "state is down");
+    let api = ("api::post", "");
+    let own = ("shop::refund", "refund of 12 has no order");
+    let shop = |words: &'static str| vec![api, ("shop::refund", words), state];
+    // Beside the call of `state`, under the same caller.
+    let beside = |function: &str, words: &str| {
+        let one = calls(&[(function, words)], vec![]).remove(0);
+        vec![with_parent(one, "shop::refund")]
     };
     let groups = "SELECT COUNT(*) FROM sentinel_groups WHERE service_name = ?";
-    for (what, words, more, ignored, heard) in [
-        ("says nothing", None, vec![], vec!["state"], vec![]),
+    let one = || vec!["state"];
+    for (what, chain, more, ignored, heard) in [
+        ("says nothing", shop(""), vec![], one(), None),
         (
             "hands it on",
-            Some("invocation_failed: state is down"),
+            shop("invocation_failed: state is down"),
             vec![],
-            vec!["state"],
-            vec![],
+            one(),
+            None,
         ),
         (
-            "has it within its own words",
-            Some("refund not read: state is down"),
+            "ends its own words with it",
+            shop("refund not read: state is down"),
             vec![],
-            vec!["state"],
+            one(),
+            None,
+        ),
+        (
+            "has it in the middle",
+            shop("refund not read: state is down (after 3 tries)"),
             vec![],
+            one(),
+            Some("shop"),
+        ),
+        (
+            "ends the same, with no colon before",
+            shop("nobody says why state is down"),
+            vec![],
+            one(),
+            Some("shop"),
+        ),
+        (
+            "hands on a word or two",
+            vec![
+                (
+                    "shop::refund",
+                    "invocation_failed: handler error: not found",
+                ),
+                ("state::get", "not found"),
+            ],
+            vec![],
+            one(),
+            None,
+        ),
+        (
+            "ends its own words with the same two",
+            vec![
+                ("shop::refund", "invoice of today: not found"),
+                ("state::get", "not found"),
+            ],
+            vec![],
+            one(),
+            Some("shop"),
         ),
         (
             "breaks by itself",
-            Some("refund of 12 has no order"),
+            vec![api, own, state],
             vec![],
-            vec!["state"],
-            vec!["shop"],
+            one(),
+            Some("shop"),
         ),
         (
             "breaks by itself after two of them",
-            Some("refund of 12 has no order"),
-            vec![second()],
-            vec!["state"],
-            vec!["shop"],
+            vec![api, own],
+            [
+                beside("state::get", "state is down"),
+                beside("state::set", "state is down"),
+            ]
+            .concat(),
+            one(),
+            Some("shop"),
         ),
         (
             "is ignored too",
-            Some("refund of 12 has no order"),
+            vec![api, own, state],
             vec![],
             vec!["state", "shop"],
+            None,
+        ),
+        (
+            "is above two that are ignored too",
+            vec![
+                ("api::post", "no page for this order"),
+                own,
+                ("stock::hold", "nothing left to hold"),
+                state,
+            ],
             vec![],
+            vec!["state", "stock", "shop"],
+            Some("api"),
+        ),
+        (
+            "is above the engine's own",
+            vec![own, ("engine::call", "the channel closed"), state],
+            vec![],
+            one(),
+            Some("shop"),
         ),
         (
             "hands on what another one said",
-            Some("invocation_failed: mailbox full"),
-            vec![mailer("mailbox full")],
-            vec!["state"],
-            vec!["mailer"],
+            vec![
+                api,
+                ("shop::refund", "invocation_failed: the mailbox is full"),
+            ],
+            [
+                beside("state::get", "state is down"),
+                beside("mailer::send", "the mailbox is full"),
+            ]
+            .concat(),
+            one(),
+            Some("mailer"),
         ),
     ] {
-        let (summary, tree) = refund("state is down", words, more);
+        let tree = calls(&chain, more);
+        let summary = summary("t1", "api", "api::post", &[]);
         let mut telemetry = FakeEngineTelemetry::default();
         telemetry.summaries.insert("t1".into(), summary);
         telemetry.trees.insert("t1".into(), tree);
@@ -796,8 +857,8 @@ async fn behind_an_ignored_worker_the_caller_that_broke_by_itself_is_recorded() 
         done.expect(what);
         let occurrences = "SELECT COUNT(*) FROM sentinel_occurrences";
         let kept = count(&harness.store, occurrences).await;
-        assert_eq!(kept, heard.len() as i64, "{what}");
-        for worker in heard {
+        assert_eq!(kept, i64::from(heard.is_some()), "{what}");
+        if let Some(worker) = heard {
             let of = harness.store.db().query(groups, vec![json!(worker)]).await;
             let of = of.unwrap()[0]
                 .values()

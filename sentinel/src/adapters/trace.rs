@@ -293,35 +293,66 @@ pub fn leaf_errors(spans: &[SpanNode]) -> Vec<&SpanNode> {
         .collect()
 }
 
-/// The nearest caller of `failed` that broke with words of its own.
+/// The callers of `failed` that broke with words of their own, the nearest
+/// first.
 ///
 /// One that hands on what a call of it said (`invocation_failed: <its words>`)
 /// or says nothing broke only because that call did. One that did not break
 /// caught the failure: what fails above it is a leaf of its own.
-pub fn own_failure_above<'a>(spans: &'a [SpanNode], failed: &SpanNode) -> Option<&'a SpanNode> {
+pub fn own_failures_above<'a>(spans: &'a [SpanNode], failed: &SpanNode) -> Vec<&'a SpanNode> {
+    let mut own = Vec::new();
+    let mut seen = HashSet::from([failed.span_id.as_str()]);
     let mut parent = failed.parent_span_id.as_deref();
-    while let Some(id) = parent {
-        let at = spans.iter().position(|span| span.span_id == id)?;
+    // A tracer can send spans that name each other as parent.
+    while let Some(id) = parent.filter(|id| seen.insert(id)) {
+        let Some(at) = spans.iter().position(|span| span.span_id == id) else {
+            break;
+        };
         let caller = &spans[at];
         if !caller.is_error() {
-            return None;
+            break;
         }
         // The tree is flat, each span before all that it called.
-        let told = spans[at + 1..]
+        let mut told = spans[at + 1..]
             .iter()
             .take_while(|span| span.depth > caller.depth)
             .filter(|span| span.is_error())
             .filter_map(SpanNode::words);
-        let own = caller.words().is_some_and(|words| {
-            told.into_iter()
-                .all(|said| words != said && !words.ends_with(&format!(": {said}")))
-        });
-        if own && !caller.is_internal() {
-            return Some(caller);
+        if !caller.is_internal()
+            && caller
+                .words()
+                .is_some_and(|words| !told.any(|said| hands_on(&words, &said)))
+        {
+            own.push(caller);
         }
         parent = caller.parent_span_id.as_deref();
     }
-    None
+    own
+}
+
+/// Whether `words` only hand on what a call `said`: the same, or at their end
+/// after a colon. A word or two can end anybody's sentence (`not found`), so
+/// before those there is only what an SDK puts there.
+fn hands_on(words: &str, said: &str) -> bool {
+    let Some(before) = words.strip_suffix(said) else {
+        return false;
+    };
+    let Some(before) = before.strip_suffix(": ") else {
+        return before.is_empty();
+    };
+    said.split_whitespace().count() > 2 || before.split(": ").all(is_code)
+}
+
+/// `invocation_failed`, `handler error`, `remote error (timeout)`, `TypeError`,
+/// `shop::pay`.
+fn is_code(part: &str) -> bool {
+    part == "handler error"
+        || part.starts_with("remote error (")
+        || !part.contains(' ')
+            && (part.contains('_')
+                || part.contains("::")
+                || part.ends_with("Error")
+                || part.ends_with("Exception"))
 }
 
 /// The ancestors that carry the same failure upward.
