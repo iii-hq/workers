@@ -11,6 +11,7 @@
 
 import { defineApp } from '@iii-dev/native-ui'
 import { ItemPage } from './pages/item'
+import { RepoPage } from './pages/repo'
 import { ReposPage } from './pages/repos'
 import { screen } from './ui'
 import { waiting } from './widgets'
@@ -19,6 +20,7 @@ defineApp({
   catalog: 6,
   pages: {
     root: screen(ReposPage),
+    repo: screen(RepoPage),
     item: screen(ItemPage),
   },
   // In the gallery's order.

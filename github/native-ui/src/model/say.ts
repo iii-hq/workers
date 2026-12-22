@@ -327,3 +327,16 @@ export function failureText(code: string, message: string): { title: string; det
       return { title: 'It didn’t work', detail: message }
   }
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const DAY = 86_400_000
+/**
+ * The day of a milestone: a date, which GitHub gives as that day in UTC. It
+ * is never "today" here, since a script doesn't know the reader's zone, and
+ * late only once the day is over everywhere.
+ */
+export function dueText(due: number, now = Date.now()): string {
+  const d = new Date(due)
+  const day = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`
+  return now > Math.floor(due / DAY) * DAY + 1.5 * DAY ? `${day}, late` : day
+}
