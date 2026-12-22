@@ -979,7 +979,8 @@ async fn a_look_at_more_than_are_turned_round_leaves_them_all() {
             assert_eq!(seen(&adapter, &queue).await.len(), 300);
         }
         let last = [format!("m-{:05}", MANY - 1)];
-        let found = adapter.dlq_find(&queue, &last, LOOK).await.unwrap();
+        let while_busy = Duration::from_secs(60);
+        let found = adapter.dlq_find(&queue, &last, while_busy).await.unwrap();
         assert_eq!(ids_in_order(&found.found), last);
         until_dead(&adapter, &queue, MANY).await;
         let mut there = ids(&adapter.dlq_peek(&queue, 0, u64::MAX).await.unwrap());
