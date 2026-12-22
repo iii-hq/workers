@@ -28,6 +28,7 @@ import {
   registerWorker,
   type ObserveSource as SdkObserveSource,
 } from 'iii-browser-sdk'
+import { type ConnectionWatch, watchConnection } from './connection-watch'
 
 export type { IIIConnectionState }
 
@@ -267,6 +268,30 @@ export function wrapSdk(
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
 
+  // A socket that died in silence is dropped, so the SDK reconnects.
+  let connected = false
+  let watch: ConnectionWatch | null = null
+  const offWatch = sdk.addConnectionStateListener((state) => {
+    connected = state === 'connected'
+    if (!connected) return
+    watch ??= startWatch()
+    watch?.heard()
+  })
+
+  function startWatch(): ConnectionWatch | null {
+    if (typeof window === 'undefined') return null
+    return watchConnection({
+      isConnected: () => connected,
+      ping: () =>
+        sdk.call({
+          function_id: 'engine::functions::info',
+          payload: { function_id: 'engine::functions::info' },
+          namespace: 'default',
+        }),
+      drop: () => dropSocket(sdk),
+    })
+  }
+
   // The full function list is the largest answer of the engine, and several
   // parts of the page ask for it in the same moment: they share one call. A
   // later call reads again, since the list may have changed meanwhile.
@@ -300,13 +325,16 @@ export function wrapSdk(
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
-    const read = () =>
-      sdk.call<unknown, T>({
+    const read = async () => {
+      const answer = await sdk.call<unknown, T>({
         function_id: functionId,
         payload,
         timeoutMs,
         ...(namespace === undefined ? {} : { namespace }),
       })
+      watch?.heard()
+      return answer
+    }
     return functionId === FUNCTIONS_LIST_FN
       ? sharedFunctionList(payload, read)
       : read()
@@ -371,6 +399,7 @@ export function wrapSdk(
       // Promise<unknown>). We never want to send a result back, and one
       // listener's failure must not starve the others.
       const wrapped: RemoteFunctionHandler = async (data: unknown) => {
+        watch?.heard()
         const delivered = project(data)
         await Promise.allSettled(
           [...listeners].map(async (fn) => fn(delivered)),
@@ -465,6 +494,8 @@ export function wrapSdk(
   }
 
   async function dispose(): Promise<void> {
+    offWatch?.()
+    watch?.stop()
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }
@@ -489,6 +520,14 @@ export function wrapSdk(
 const FUNCTIONS_LIST_FN = 'engine::functions::list'
 /** Shorter than any wait before a read that follows a change of the list. */
 const SHARE_LIST_MS = 100
+
+/**
+ * Close the SDK's socket. The SDK offers no reconnect, and its own `onclose`
+ * is what makes it connect, register and observe again.
+ */
+export function dropSocket(sdk: ISdk): void {
+  ;(sdk as unknown as { ws?: Pick<WebSocket, 'close'> }).ws?.close()
+}
 
 /**
  * Resolve the engine WebSocket URL. Browser preference order:
