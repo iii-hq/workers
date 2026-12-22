@@ -135,6 +135,8 @@ describe('chat.json', () => {
       /(?<![\p{L}\p{N}_])@[a-z][a-z0-9-]*\(id="(?:(?:[^"\\]|\\.)*"|[^"\\)]+)\)/u.test(text),
     'a skill (ade/web/src/lib/slash-commands.ts)': (text) => /(?<=^|[\s(])\/skill:[\w-]+/.test(text),
     'a file (Claude Code)': (text) => /(?:^|\s)@(?:[/~."]|\S*\/\.)/.test(text.replace(unseen, '')),
+    'a resource of an MCP server (Claude Code)': (text) => /(?:^|\s)@\S+:\S+\b/.test(text.replace(unseen, '')),
+    'an agent (Claude Code)': (text) => /(?:^|\s)@agent-[\w:.@-]*\w/.test(text.replace(unseen, '')),
     'a command (Claude Code; provider-claude-code typed_refusal, acp-client may_read_as_slash)': (text) =>
       /^\s*[/!&]/.test(text) || /^\s*[/!&]/.test(text.replace(unseen, '')),
     // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what is looked for
@@ -189,6 +191,8 @@ describe('chat.json', () => {
         `a @b/${x}../c`,
         `(@b/c/${x}.d`,
         `@${x}"b c"`,
+        `a @b${x}:${x}c`,
+        `@${x}agent${x}-${x}b`,
       ]) {
         expect(found(literalText(text)), JSON.stringify(text)).toEqual([])
         expect(literalText(text), JSON.stringify(text)).toContain('\\')

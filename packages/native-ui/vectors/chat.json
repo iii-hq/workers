@@ -22,7 +22,7 @@
   {
     "name": "a function",
     "text": "run @fn(shell::exec) now",
-    "literal": "run @\u2060fn(shell::exec) now"
+    "literal": "run \\@\u2060fn(shell::exec) now"
   },
   {
     "name": "a function after a letter: the composers read it",
@@ -62,7 +62,7 @@
   {
     "name": "one inside another",
     "text": "@kanban(id=\"@fn(a::b)\")",
-    "literal": "@\u2060kanban(id=\"@\u2060fn(a::b)\")"
+    "literal": "\\@\u2060kanban(id=\"@\u2060fn(a::b)\")"
   },
   {
     "name": "an escaped quote in the id",
@@ -93,6 +93,11 @@
     "name": "a mention after a letter, a digit or _: nobody reads it",
     "text": "me@kanban(id=\"1\") 2@kanban(id=\"2\") x_@kanban(id=\"3\") é@kanban(id=\"4\")",
     "literal": "me@kanban(id=\"1\") 2@kanban(id=\"2\") x_@kanban(id=\"3\") é@kanban(id=\"4\")"
+  },
+  {
+    "name": "a mention after a Hangul filler, a letter that nobody sees",
+    "text": "\u3164@database(id=\"main/.x\")",
+    "literal": "\u3164\\@\u2060database(id=\"main/.x\")"
   },
   {
     "name": "a mention without its quote: nobody reads it",
@@ -173,6 +178,21 @@
     "name": "an @ before a path, after something else",
     "text": "a@/b, \"@.env\", x=@~/a, `@/etc/hosts`",
     "literal": "a@/b, \"@.env\", x=@~/a, `@/etc/hosts`"
+  },
+  {
+    "name": "a resource of an MCP server",
+    "text": "Look at @demo:doc://notes",
+    "literal": "Look at \\@demo:doc://notes"
+  },
+  {
+    "name": "an agent by its name",
+    "text": "@agent-okapi, look at the orders",
+    "literal": "\\@agent-okapi, look at the orders"
+  },
+  {
+    "name": "a : with nothing after it, a name that only starts like it: nobody reads them",
+    "text": "@mira: hello, @agent- and @agents",
+    "literal": "@mira: hello, @agent- and @agents"
   },
   {
     "name": "a file of the folder: the agent works there",
@@ -308,6 +328,11 @@
     "name": "a command behind an emoji: held, though nobody reads it",
     "text": "🎉 /compact",
     "literal": "🎉 \\/compact"
+  },
+  {
+    "name": "a word that closes Claude Code when it is all of the text: left as it is",
+    "text": "exit",
+    "literal": "exit"
   },
   {
     "name": "a control character is no key for a terminal",
