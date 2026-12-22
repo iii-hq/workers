@@ -579,7 +579,9 @@ snapshot). Pinned panes:
   turn, its sub-agents included; or idle, or with only commands and
   monitors left (`shell`), while `jobs/<id>/state.json` lists a running
   sub-agent, `local_agent`, in `inFlight`; idle needs its job to read
-  `working` too) or waiting on the person for a permission or a dialog
+  `working` too; with only commands and monitors left, a job file that is
+  missing, cannot be read or lists no `inFlight.kinds` counts as at work)
+  or waiting on the person for a permission or a dialog
   (`waitingFor`) makes the switch wait
   as a pane in a turn does: the answer and `pending_global` name each one
   in `waiting_for_sessions` (`id`, `pid-<pid>` for a terminal session;

@@ -12,7 +12,8 @@
   (`sessions/<pid>.json`), `shell` for this one, and a switch waits only for a turn, a
   sub-agent, or a permission or a dialog. A `busy` session with no record, one that can't be
   read, or another word in it still counts as at work. So does a `shell` one whose job
-  (`jobs/<id>/state.json`) lists a running sub-agent. A tmux window on that folder with
+  (`jobs/<id>/state.json`) lists a running sub-agent, or that cannot tell (the file missing,
+  unreadable, or with no `inFlight.kinds`): only a job that lists no sub-agent lets it move. A tmux window on that folder with
   such a command waits as before: moving it would end the command.
 
 ## 0.4.0

@@ -379,7 +379,7 @@ pub(super) async fn set_default(
     if let Served::Owner(owned) = served(deps, &request.harness, what).await? {
         return owners::pass(deps, &owned, "set_default", &request.owned(), SWITCH_MS).await;
     }
-    let started = Instant::now();
+    let until = super::switch_now::now_until(deps, Instant::now());
     let account = request.account.trim();
     let before = read_snapshot(deps).await?;
     if before.account(account).is_none() {
@@ -402,8 +402,7 @@ pub(super) async fn set_default(
     // D394: tmux first; only a switch that waits has anything stopped, and
     // a refusal stops nothing.
     if request.now == Some(true) && answer["state"] == "waiting" {
-        let until = super::switch_now::now_until(started);
-        answer = super::switch_now::stop_and_ask_again(deps, account, answer, until).await;
+        answer = super::switch_now::stop_and_ask_again(deps, account, answer, until).await?;
     }
     let default = default_after(deps, &answer).await?;
     let state = if answer["state"] == "waiting" {
@@ -422,7 +421,7 @@ pub(super) async fn set_default(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    super::switch_now::name_conversations(deps, &mut sessions).await;
+    super::switch_now::name_conversations(deps, &mut sessions, until).await;
     Ok(SetDefaultResponse {
         state,
         default,

@@ -1882,7 +1882,9 @@ mod tests {
     /// `slow` makes every listing take 30 seconds; `unlisted` lists no
     /// session. A session stopped (`stopped`) is not listed until the next
     /// one starts (with `ended_listed`, `--all` lists it ended). `hold_stop` holds the next `claude stop` (it writes
-    /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail; with `stop_keeps` it answers done and the session runs on. What `draw` holds is drawn in the
+    /// `stopping`) until `go_stop` exists; `fail_stop` makes it fail; with `stop_keeps` it answers done and the session runs on. `hold_start` holds the next
+    /// start (it writes `starting`) until `go_start` exists. With `no_attach`, the listing
+    /// leaves `claude` unable to run (nothing attaches after it) until the test lets it. What `draw` holds is drawn in the
     /// attached terminal (then removed).
     fn fake_claude(root: &Path) {
         use std::os::unix::fs::PermissionsExt;
@@ -1894,13 +1896,17 @@ OUT='{}'
 case "$1" in
   --bg)
     printf '%s\n' "$*" >> "$OUT/starts"
-    rm -f "$OUT/stopped"
+    if [ -e "$OUT/hold_start" ]; then
+      rm -f "$OUT/hold_start"; : > "$OUT/starting"
+      while [ ! -e "$OUT/go_start" ]; do sleep 0.05; done
+    fi
     left=$(cat "$OUT/fail_start" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then
       echo $((left - 1)) > "$OUT/fail_start"
       echo 'Not logged in · Please run /login'
       exit 1
     fi
+    rm -f "$OUT/stopped"
     echo 'backgrounded · fake1234' ;;
   agents)
     [ -e "$OUT/slow" ] && exec sleep 30
@@ -1932,6 +1938,7 @@ case "$1" in
       [ -e "$OUT/then3_$next" ] && mv "$OUT/then3_$next" "$OUT/then2_$next"
       [ -e "$OUT/then4_$next" ] && mv "$OUT/then4_$next" "$OUT/then3_$next"
     done
+    [ -e "$OUT/no_attach" ] && rm -f "$OUT/no_attach" && chmod -x "${{0%.sh}}"
     exit 0 ;;
   stop)
     if [ -e "$OUT/fail_stop" ]; then

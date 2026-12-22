@@ -2540,16 +2540,26 @@ impl Worker {
     /// notification that woke it alone does not start it again. The Chat
     /// does not show that message, so a notice says Claude Code was asked
     /// to go on (`ensure_claude_for`). A turn that ended or ran again
-    /// meanwhile is left as it is.
+    /// meanwhile is left as it is; one that meets the error again after it
+    /// ran again ends then (it runs again only once).
     pub(crate) fn end_failed_wake_soon(self: &Arc<Self>, id: &str, turn_id: &str) {
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
+        // Whether this error came after the run again: a timer from before
+        // it is stale, one from after it ends the turn.
+        let retried = self
+            .with(&id, |s| {
+                s.turn
+                    .as_ref()
+                    .is_some_and(|t| t.id == turn_id && t.sign_in_retried)
+            })
+            .unwrap_or(false);
         tokio::spawn(async move {
             sleep_ms(WAKE_FAILURE_END_MS).await;
             let waits = me
                 .with(&id, |s| {
                     s.turn
                         .as_ref()
-                        .is_some_and(|t| t.id == turn_id && t.wake && !t.sign_in_retried)
+                        .is_some_and(|t| t.id == turn_id && t.wake && t.sign_in_retried == retried)
                         && s.failure.is_some()
                 })
                 .unwrap_or(false);

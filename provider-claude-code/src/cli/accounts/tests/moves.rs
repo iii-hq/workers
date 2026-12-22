@@ -263,6 +263,14 @@ async fn a_conversation_with_only_a_command_left_moves_with_the_next_message() {
         r#"{"pid":7,"sessionId":"0b1c2d3e-0000-4000-8000-000000000000","status":"shell"}"#,
     )
     .unwrap();
+    // Its job says only the command runs.
+    let job = slot(&live).join("jobs/fake1234/state.json");
+    std::fs::create_dir_all(job.parent().unwrap()).unwrap();
+    std::fs::write(
+        &job,
+        r#"{"state":"working","tempo":"idle","inFlight":{"tasks":1,"kinds":["local_bash"]}}"#,
+    )
+    .unwrap();
     let before = notices(&live).len();
     typed(
         &live,
@@ -627,7 +635,7 @@ async fn a_switch_whose_start_fails_goes_on_with_the_next_message() {
         unreachable!()
     };
     assert!(
-        message.contains("Your next message starts it there."),
+        message.contains("The conversation is on Personal now: your next message starts it there."),
         "{message}"
     );
     assert_eq!(
@@ -680,6 +688,227 @@ async fn a_switch_whose_claude_code_runs_on_where_it_was_is_no_move() {
     );
     assert_eq!(live.starts(), 2);
     written(&live, "personal").await;
+}
+
+// Prevents: a second "Switch now" after a start on the account that
+// failed (the conversation's folder moved there already) answering
+// `unchanged` with Claude Code stopped: it starts Claude Code there, idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_now_again_after_a_start_that_failed_starts_claude_code_there() {
+    let live = live();
+    on_work(&live).await;
+    live.set("fail_start", "9");
+    let error = live.w.switch_now(switch("personal")).await.unwrap_err();
+    assert_eq!(error.code(), "failed");
+    assert_eq!(
+        live.w.with("c1", |s| s.config_dir.clone()).flatten(),
+        Some(personal(&live)),
+        "its folder moved before the start"
+    );
+    live.set("fail_start", "0");
+    let starts = live.starts();
+    let again = live.w.switch_now(switch("personal")).await.unwrap();
+    assert_eq!(again["state"], "moved", "{again}");
+    assert_eq!(live.starts(), starts + 1);
+    written(&live, "personal").await;
+    // It runs there now: one more is no move.
+    assert_eq!(
+        live.w.switch_now(switch("personal")).await.unwrap()["state"],
+        "unchanged"
+    );
+    assert_eq!(live.starts(), starts + 1);
+}
+
+// Prevents: a "Switch now" that stops Claude Code before the account it
+// chose is on disk: a worker that restarted after that stop would not
+// start it on the account. A write that fails stops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_whose_choice_cannot_be_saved_stops_nothing() {
+    let live = live();
+    on_work(&live).await;
+    typed(&live, live.turn("c1", "t2", "Look again."), "Look again.").await;
+    live.set("status", "busy");
+    let blocked = live.w.config.state_file().with_extension("json.tmp");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let typed_before = live.typed();
+    let error = live.w.switch_now(switch("personal")).await.unwrap_err();
+    let SwitchError::Failed { message, retry } = &error else {
+        panic!("{error:?}")
+    };
+    assert!(*retry);
+    assert!(message.ends_with("nothing was stopped."), "{message}");
+    assert!(!live.exists("stopped"), "Claude Code runs on");
+    assert_eq!(live.typed(), typed_before, "its answer goes on");
+    assert!(live.w.with("c1", |s| s.turn.is_some()).unwrap());
+    assert_eq!(
+        live.w
+            .with("c1", |s| s.account.clone().map(|a| a.id))
+            .flatten()
+            .as_deref(),
+        Some("work")
+    );
+    assert!(live.w.with("c1", |s| s.switch_to.is_none()).unwrap());
+    assert_eq!(live.starts(), 1);
+    std::fs::remove_dir(&blocked).unwrap();
+}
+
+// Prevents: a "Switch now" whose start a message's turn took over (it came
+// during the stop) answering `moved` with Claude Code not running on the
+// account: it is a move once Claude Code is seen running there, else busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_whose_start_a_message_took_over_is_a_move_only_once_it_runs() {
+    let live = live();
+    on_work(&live).await;
+    live.set("hold_stop", "");
+    let a = live.w.clone();
+    let switching = tokio::spawn(async move { a.switch_now(switch("personal")).await });
+    eventually("Claude Code stops", || live.exists("stopping")).await;
+    // A message's turn comes, and waits for the launch.
+    live.w.with("c1", |s| {
+        s.turn = Some(crate::cli::sess::Turn::new(
+            "t2",
+            crate::cli::util::now_ms(),
+        ))
+    });
+    live.set("go_stop", "");
+    let error = switching.await.unwrap().unwrap_err();
+    let SwitchError::Busy(message) = &error else {
+        panic!("{error:?}")
+    };
+    assert!(
+        message.starts_with("A message to the conversation starts Claude Code on the account now"),
+        "{message}"
+    );
+    assert!(error.into_error().to_string().contains("\"retry\":true"));
+    assert_eq!(live.starts(), 1, "nothing runs on the account yet");
+}
+
+// Prevents: a "Switch now" that stops Claude Code although a sub-agent did
+// not say it stopped (it would start again with Claude Code, or be lost):
+// nothing more stops, and the answer says what did; "stop what holds the
+// switch" does not count that sub-agent as stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_that_does_not_stop_holds_the_switch() {
+    let live = live();
+    on_work(&live).await;
+    sub_agent(&live, "a1");
+    live.set("status", "busy");
+    let error = live.w.switch_now(switch("personal")).await.unwrap_err();
+    let SwitchError::Failed { message, retry } = &error else {
+        panic!("{error:?}")
+    };
+    assert!(*retry);
+    assert_eq!(
+        message,
+        "1 of its sub-agents did not stop, so Claude Code was not stopped and the conversation did not move to Personal: it stays on its account. Nothing was stopped."
+    );
+    assert_eq!(
+        live.typed().matches(CHORD).count(),
+        2,
+        "its keys were typed"
+    );
+    assert!(!live.exists("stopped"), "Claude Code runs on");
+    assert_eq!(live.starts(), 1);
+    assert_eq!(
+        live.w
+            .with("c1", |s| s.account.clone().map(|a| a.id))
+            .flatten()
+            .as_deref(),
+        Some("work")
+    );
+    assert!(live.w.with("c1", |s| s.switch_to.is_none()).unwrap());
+    // On Personal's folder, as the default account's switch finds it.
+    let live = on_personal().await;
+    sub_agent(&live, "a1");
+    live.set("status", "busy");
+    assert_eq!(
+        live.w
+            .stop_holders(StopHoldersRequest {
+                account: "personal".into(),
+                conversations: vec!["c1".into()],
+            })
+            .await
+            .unwrap(),
+        json!({ "conversations": [] }),
+        "not stopped"
+    );
+    assert_eq!(
+        live.typed().matches(CHORD).count(),
+        2,
+        "its keys were typed"
+    );
+}
+
+/// `c1` pinned to Personal, its first turn over, Claude Code idle in
+/// Personal's folder.
+async fn on_personal() -> Live {
+    let live = live();
+    typed(
+        &live,
+        pinned(&live, "t1", "Fix the login page.", "personal"),
+        "Fix the login page.",
+    )
+    .await;
+    live.w.end_turn("c1", "completed", json!({}), false).await;
+    assert_eq!(
+        live.w.with("c1", |s| s.config_dir.clone()).flatten(),
+        Some(personal(&live))
+    );
+    live
+}
+
+// Prevents: "stop what holds the switch", which leaves Claude Code and its
+// background commands running, taking a command's later end for its own
+// note (no turn would open for it); and what Claude Code writes counted as
+// the stop's when its terminal could not be opened (no key went in).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_holders_owns_only_what_it_stopped() {
+    let live = on_personal().await;
+    sub_agent(&live, "a1");
+    command(&live, "b1", "Wait for the review", "shell");
+    live.set("status", "busy");
+    let watcher = sub_agents_stop_on_the_keys(&live, &["a1"]);
+    let answer = live
+        .w
+        .stop_holders(StopHoldersRequest {
+            account: "personal".into(),
+            conversations: vec!["c1".into()],
+        })
+        .await
+        .unwrap();
+    watcher.abort();
+    assert_eq!(
+        answer["conversations"][0]["stopped"],
+        json!({ "answer": false, "sub_agents": 1, "commands": 0 })
+    );
+    let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Wait for the review\" completed (exit code 0)</summary>\n</task-notification>";
+    assert!(!live.w.stop_caused("c1", note), "its end is its own");
+    // A terminal that does not open: nothing Claude Code writes is the stop's.
+    eventually("the stop is over", || {
+        live.w.with("c1", |s| s.switching == 0 && !s.stop_output) == Some(true)
+    })
+    .await;
+    sub_agent(&live, "a2");
+    live.set("no_attach", "");
+    live.w.set_pane("c1", None);
+    let answer = live
+        .w
+        .stop_holders(StopHoldersRequest {
+            account: "personal".into(),
+            conversations: vec!["c1".into()],
+        })
+        .await
+        .unwrap();
+    let stop_output = live.w.with("c1", |s| s.stop_output).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        live.root.join("claude"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(!live.exists("no_attach"), "the listing ran");
+    assert_eq!(answer, json!({ "conversations": [] }));
+    assert!(!stop_output);
 }
 
 // Prevents: a "Switch now" that waited for another one stopping Claude
@@ -742,7 +971,7 @@ async fn an_account_signed_out_during_the_stop_fails_the_switch() {
     };
     assert_eq!(
         message,
-        "Personal was signed out before Claude Code started there, so the conversation did not move: it stays on its account, and your next message starts Claude Code there."
+        "Personal was signed out before Claude Code started there. Claude Code is stopped, and the conversation stays on its account: your next message starts Claude Code there again."
     );
     assert_eq!(live.starts(), 1, "nothing started on a signed-out account");
     assert_eq!(in_use_writes(&live), [json!("global")]);
@@ -1154,13 +1383,28 @@ async fn a_switch_left_half_done_by_a_restart_finishes_at_the_next_start() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     again.load_state().await;
     assert!(again.with("c1", |s| s.switch_to.is_some()).unwrap());
+    live.set("hold_start", "");
     again.finish_switches().await;
-    eventually("Claude Code starts on the account", || live.starts() == 2).await;
+    // The mark stays while the start runs: a restart now starts it again.
+    eventually("Claude Code starts on the account", || {
+        live.exists("starting")
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(again.with("c1", |s| s.switch_to.is_some()).unwrap());
+    again.flush_state().await;
+    let saved = std::fs::read_to_string(again.config.state_file()).unwrap();
+    assert!(saved.contains("switch_to"), "{saved}");
+    live.set("go_start", "");
     eventually("in Personal's folder", || {
         again.with("c1", |s| s.config_dir.clone()).flatten() == Some(personal(&live))
     })
     .await;
-    assert!(again.with("c1", |s| s.switch_to.is_none()).unwrap());
+    eventually("the mark goes once the start is over", || {
+        again.with("c1", |s| s.switch_to.is_none()) == Some(true)
+    })
+    .await;
+    assert_eq!(live.starts(), 2);
     eventually("the account in use is written", || {
         calls(&again)
             .iter()
@@ -1322,6 +1566,67 @@ async fn a_wake_after_the_account_became_the_default_goes_on_in_the_slot() {
             "The Claude Code account Personal's sign-in is in another folder now: Claude Code restarts there, and is asked to continue what it was doing."
         )
     );
+}
+
+// Prevents: a wake that met the sign-in error again after it ran again in
+// the slot left open until the idle check (its timer taken for the one
+// from before the run again): it ends, and runs again no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_that_meets_the_sign_in_error_again_after_running_again_ends() {
+    let listing = listing_of(Some("work"), &["personal", "work"]);
+    let live = Live::with(listing.clone(), During::default());
+    live.w
+        .stream_on
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    typed(
+        &live,
+        pinned(&live, "t1", "Run the tests.", "personal"),
+        "Run the tests.",
+    )
+    .await;
+    live.w.end_turn("c1", "completed", json!({}), false).await;
+    written(&live, "personal").await;
+    transcript_in(&live, &personal(&live));
+    *listing.lock().unwrap() = Some((Some("personal"), vec!["personal", "work"]));
+    crate::cli::worker::tests_support::reply(
+        &live.w,
+        "harness::send",
+        |_| json!({ "queued": true }),
+    );
+    live.w
+        .on_user(
+            "c1",
+            &task_note(
+                "bk2y7q1zd",
+                "completed",
+                "Background command \"Run the tests\" completed (exit code 0)",
+            ),
+        )
+        .await;
+    let key = calls(&live.w)
+        .into_iter()
+        .find(|(f, _)| f == "harness::send")
+        .map(|(_, p)| p["idempotency_key"].as_str().unwrap().to_string())
+        .expect("a wake");
+    live.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+    let mut wake = live.turn("c1", "w1", "");
+    wake["account"] = json!({ "id": "personal", "source": "project" });
+    wake["user_entry_id"] = json!(format!("e_idem_{key}"));
+    wake["message"] = json!({ "role": "custom", "custom_type": "notice",
+        "content": [{ "type": "text", "text": "Background command \"Run the tests\" completed" }] });
+    let typed_before = live.typed();
+    assert_eq!(live.w.on_turn(wake).await, json!({ "accepted": true }));
+    eventually("Claude Code goes on in the slot", || {
+        live.typed() == typed_before.clone() + &pasted(RETRY_PROMPT)
+    })
+    .await;
+    // The slot refuses it too.
+    live.w.on_assistant("c1", &api_error(NOT_LOGGED_IN)).await;
+    eventually("the wake's turn ends", || {
+        live.reports().iter().any(|(turn, _)| turn == "w1")
+    })
+    .await;
+    assert_eq!(live.typed().matches(&pasted(RETRY_PROMPT)).count(), 1);
 }
 
 // Prevents: a person's message that comes before a wake's turn taking

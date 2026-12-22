@@ -11,7 +11,9 @@
   `{ state: moved | unchanged, account?, stopped: { answer, sub_agents, commands } }`.
   `set_default` takes `now: true`: once tmux answers `waiting` for the Chat's conversations alone,
   the Chat harness that runs each stops what holds the switch in them
-  (`<namespace>::accounts::stop-holders { account, conversations }`), and tmux is asked again.
+  (`<namespace>::accounts::stop-holders { account, conversations }`), and tmux's list is read
+  again until the switch goes through (never a new switch: a newer choice of the default made
+  meanwhile ends it, `replaced`, and nothing more stops).
   While anything else holds it (a terminal, a window, a conversation that went to work after the
   stop), nothing stops, and the answer is `waiting` with it. Each of the Chat's conversations among
   `waiting_for_sessions` (the answer, and `switch.pending` in `list`, asked only while a switch is

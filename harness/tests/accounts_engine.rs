@@ -112,6 +112,9 @@ struct World {
     garbled: BTreeSet<&'static str>,
     /// A switch is refused with an answer that doesn't say so.
     deaf: bool,
+    /// As tmux's daemon: a pending switch shows what holds it now in the
+    /// list, and goes through there once nothing does.
+    finishes: bool,
     /// The sign-in cancelled next has just finished: its account has it,
     /// and so will the answer to its code.
     lands_as_cancelled: bool,
@@ -167,6 +170,7 @@ impl Tmux {
             failing: BTreeMap::new(),
             garbled: BTreeSet::new(),
             deaf: false,
+            finishes: false,
             lands_as_cancelled: false,
             landed: None,
             outlives: false,
@@ -542,6 +546,16 @@ impl World {
                     }
                 }
                 self.forget_ended();
+                if self.finishes && !self.claude["pending_global"].is_null() {
+                    if self.busy {
+                        self.claude["pending_global"]["waiting_for"] = self.waiting_panes.clone();
+                        self.claude["pending_global"]["waiting_for_sessions"] =
+                            self.waiting_sessions.clone();
+                    } else {
+                        self.claude["global"] = self.claude["pending_global"]["account"].clone();
+                        self.claude["pending_global"] = Value::Null;
+                    }
+                }
                 Ok(self.claude.clone())
             }
             "tmux::usage::read" => Ok(json!({ "claude": self.claude, "codex": self.codex,
@@ -720,6 +734,7 @@ fn quick() -> Timings {
         stop_grace: Duration::from_millis(400),
         describe_again: Duration::from_millis(300),
         now_again: vec![Duration::from_millis(100), Duration::from_millis(200)],
+        now_within: Duration::from_secs(80),
     }
 }
 

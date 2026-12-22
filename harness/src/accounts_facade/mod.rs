@@ -114,14 +114,17 @@ pub const SET_DEFAULT_DESC: &str = "Internal (the person approves): make an acco
      switch waits for is the Chat's conversations, also stops what holds it (an answer under way, \
      sub-agents) in those conversations only; anything else that holds it (a terminal, a window, \
      a conversation that went to work after that) stops nothing, and the answer is waiting with \
-     it. Errors not_signed_in, blocked, owner_check_on, signing_in, busy.";
+     it. Errors not_signed_in, blocked, owner_check_on, signing_in, busy, replaced (now: a newer \
+     choice of the default came while the switch waited; nothing more stops).";
 pub const SWITCH_NOW_DESC: &str = "Internal (the person approves): move a Chat conversation to \
      the account it is to run on now (claude-code): its agent stops its answer, its sub-agents and \
      then itself with its background commands, and starts again, idle, on the account. { harness, \
      conversation } answers { state: moved | unchanged, account?, stopped: { answer, sub_agents, \
      commands } }. Errors not_supported, unknown_target (no such conversation), unknown_account, \
      not_signed_in, busy (a sign-in or a switch under way, or its agent still at work where it \
-     was), failed. On an error the conversation stays where it was.";
+     was), failed. An error before its agent stops leaves the conversation where it was; after \
+     that, its message says what stopped, and failed (its agent did not start on the account) \
+     leaves the conversation on the account, its agent stopped, for its next message to start.";
 pub const PIN_DESC: &str = "Internal (the person approves): pin a conversation, a project or a \
      tmux window to an account. { harness, target: { conversation } | { project } | { window }, \
      account: id | \"global\" | null }: global follows the default account even in a pinned \
@@ -186,10 +189,13 @@ pub struct Timings {
     /// How soon the Chat's harnesses are asked again what they run on, and
     /// the accounts' owners what they hold, when one of them did not answer.
     pub describe_again: Duration,
-    /// `set_default { now }`: the pauses before tmux is asked again, once
+    /// `set_default { now }`: the pauses before tmux's list is read again, once
     /// what held the switch stopped (Claude Code says it is idle a moment
     /// later).
     pub now_again: Vec<Duration>,
+    /// The bound of the whole of a `set_default { now }`: within the
+    /// client's ([`SWITCH_MS`]).
+    pub now_within: Duration,
 }
 
 impl Default for Timings {
@@ -205,6 +211,7 @@ impl Default for Timings {
             stop_grace: Duration::from_secs(4),
             describe_again: Duration::from_secs(15),
             now_again: [1, 2, 3, 4].map(Duration::from_secs).to_vec(),
+            now_within: Duration::from_millis(SWITCH_MS),
         }
     }
 }

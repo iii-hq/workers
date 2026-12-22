@@ -69,6 +69,10 @@ const SWITCHING_TAIL_MS: u64 = if cfg!(test) { 500 } else { 3_000 };
 /// before (`turns.rs`, `stop_caused`).
 pub const STOP_TASKS_MS: u64 = if cfg!(test) { 5_000 } else { 30_000 };
 
+/// How long a "Switch now" whose start a message's turn took over waits to
+/// see Claude Code running on the account.
+const BY_TURN_MS: u64 = if cfg!(test) { 3_000 } else { 30_000 };
+
 /// The pause between the two presses of [`STOP_AGENTS_KEYS`].
 const AGENTS_PRESS_GAP_MS: u64 = if cfg!(test) { 100 } else { 700 };
 
@@ -286,14 +290,19 @@ impl Worker {
             self.with(id, |s| s.account = Some(target.clone()));
             return Ok(answer("unchanged", to, Stopped::default()));
         }
-        // Already where the target runs (its folder, or the slot): nothing
-        // moves, and a move told as waiting is off.
-        if folder.as_deref() == wanted {
+        let config = self.config.on(folder.as_deref());
+        // Already where the target runs (its folder, or the slot), and
+        // Claude Code runs there: nothing moves, and a move told as waiting
+        // is off. Stopped there (a start that failed after its folder
+        // moved), it starts there, idle, below.
+        if folder.as_deref() == wanted
+            && let Some(bg) = &bg
+            && matches!(crate::cli::bg::find(&config, bg).await, Ok(Some(_)))
+        {
             self.with(id, |s| s.account = Some(target.clone()));
             self.tell_move_dropped(id).await;
             return Ok(answer("unchanged", in_use.or(to), Stopped::default()));
         }
-        let config = self.config.on(folder.as_deref());
         let Some(launching) = self.with(id, |s| s.launching.clone()) else {
             return Ok(answer("unchanged", to, Stopped::default()));
         };
@@ -313,7 +322,12 @@ impl Worker {
             .map(|what| format!(" Stopped: {what}."))
             .unwrap_or_default();
         self.with(id, |s| s.switch_ended = Some(ended));
-        let started = self.start_idle(id, launch.as_ref()).await;
+        let started = match self.start_idle(id, launch.as_ref()).await {
+            Ok(Start::Started) => Ok(()),
+            // A message's turn starts it instead: a move once it runs there.
+            Ok(Start::ByTurn) => self.started_by_turn(id, wanted, &launching).await,
+            Err(reason) => Err(StartFailed::Reason(reason)),
+        };
         self.with(id, |s| {
             s.switch_to = None;
             s.switch_ended = None;
@@ -343,10 +357,12 @@ impl Worker {
                 tracing::info!(session = %id, account = account.as_deref().unwrap_or("-"), "Switch now: Claude Code runs on the account");
                 Ok(answer("moved", account, stopped))
             }
-            Err(reason) => {
+            Err(StartFailed::Busy(message)) => Err(SwitchError::Busy(format!("{message}{what}"))),
+            Err(StartFailed::Reason(reason)) => {
                 // Signed out after the checks: it did not move. The
                 // conversation is on the account it ran on, and its next
-                // message starts Claude Code there.
+                // message starts Claude Code there (moving its folder back
+                // under the launch lock first, if it moved already).
                 if let Err(SwitchError::NotSignedIn(_) | SwitchError::UnknownTarget(_)) =
                     self.switch_target(target).await
                 {
@@ -358,13 +374,13 @@ impl Worker {
                     });
                     self.save_state();
                     return Err(SwitchError::NotSignedIn(format!(
-                        "{label} was signed out before Claude Code started there, so the conversation did not move: it stays on its account, and your next message starts Claude Code there.{what}"
+                        "{label} was signed out before Claude Code started there. Claude Code is stopped, and the conversation stays on its account: your next message starts Claude Code there again.{what}"
                     )));
                 }
                 tracing::warn!(session = %id, %reason, "Switch now: Claude Code did not start on the account");
                 Err(SwitchError::Failed {
                     message: format!(
-                        "Claude Code stopped, but did not start on {label} ({reason}). Your next message starts it there."
+                        "Claude Code stopped, but did not start on {label} ({reason}). The conversation is on {label} now: your next message starts it there.{what}"
                     ),
                     retry: false,
                 })
@@ -409,14 +425,54 @@ impl Worker {
             s.account = Some(target.clone());
             s.switch_to = Some(target.clone());
         });
-        self.save_state();
+        let back = |me: &Arc<Self>| {
+            me.with(id, |s| {
+                s.account = before.clone();
+                s.switch_to = None;
+            });
+            me.save_state();
+        };
         let mut stopped = Stopped::default();
         let Some(bg) = bg.filter(|_| running) else {
+            self.save_state();
             return Ok((stopped, Ended::default(), before));
         };
-        let held = self.stop_holding(id, bg).await;
+        // On disk before anything stops: a worker that restarts after the
+        // stop starts Claude Code on the account (`finish_switches`).
+        if let Err(error) = self.save_now().await {
+            back(self);
+            return Err(SwitchError::Failed {
+                message: format!(
+                    "The worker could not save the switch ({error}); nothing was stopped."
+                ),
+                retry: true,
+            });
+        }
+        let held = self.stop_holding(id, bg, true).await;
         stopped.answer = held.answer;
-        stopped.sub_agents = held.sub_agents;
+        stopped.sub_agents = held.sub_agents - held.left;
+        // Sub-agents that did not say they stopped would start again with
+        // Claude Code: it is not stopped, and nothing moves.
+        if held.left > 0 {
+            tracing::warn!(session = %id, left = held.left, "Switch now: sub-agents did not stop; Claude Code is not stopped");
+            back(self);
+            let what = crate::cli::in_use::ended_words(&Ended {
+                answer: held.answer,
+                sub_agents: stopped.sub_agents as usize,
+                commands: Vec::new(),
+            });
+            return Err(SwitchError::Failed {
+                message: format!(
+                    "{} of its sub-agents did not stop, so Claude Code was not stopped and the conversation did not move to {label}: it stays on its account. {}",
+                    held.left,
+                    match what {
+                        Some(what) => format!("Stopped: {what}."),
+                        None => "Nothing was stopped.".into(),
+                    }
+                ),
+                retry: true,
+            });
+        }
         let commands = self
             .with(id, |s| s.background.live_labels())
             .unwrap_or_default();
@@ -434,11 +490,7 @@ impl Worker {
             // It may still run: nothing moves, and what was not stopped
             // keeps running.
             tracing::warn!(session = %id, %error, %still, "Switch now: Claude Code could not be stopped; nothing moves");
-            self.with(id, |s| {
-                s.account = before.clone();
-                s.switch_to = None;
-            });
-            self.save_state();
+            back(self);
             let what = crate::cli::in_use::ended_words(&Ended {
                 commands: Vec::new(),
                 ..ended
@@ -465,26 +517,60 @@ impl Worker {
         self: &Arc<Self>,
         id: &str,
         launch: Option<&crate::cli::sess::Launch>,
-    ) -> Result<(), String> {
+    ) -> Result<Start, String> {
         let want = Want {
             model: launch.and_then(|l| l.model.clone()),
             effort: launch.and_then(|l| l.effort.clone()),
             skip_permissions: None,
         };
         match self.ensure_claude_for(id, &want, Owner::Wake, None).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(Start::Started),
             Err(crate::cli::turns::EnsureError::NotTrusted) => Err(
                 "Claude Code does not trust the folder on this account yet; it asks with your next message".into(),
             ),
-            Err(crate::cli::turns::EnsureError::Stopped) => {
-                // A message's turn came meanwhile: it starts Claude Code
-                // itself, on the same account.
-                Ok(())
-            }
+            // A message's turn came meanwhile: it starts Claude Code itself.
+            Err(crate::cli::turns::EnsureError::Stopped) => Ok(Start::ByTurn),
             Err(crate::cli::turns::EnsureError::Failed(reason))
             | Err(crate::cli::turns::EnsureError::Refused(reason)) => Err(reason),
             Err(crate::cli::turns::EnsureError::SignInEnded(failure)) => Err(failure.reason()),
             Err(crate::cli::turns::EnsureError::SignInHeld(held)) => Err(format!("{held:?}")),
+        }
+    }
+
+    /// After a start a message's turn took over: Claude Code is seen
+    /// running in `wanted` once that turn's launch is done (within
+    /// [`BY_TURN_MS`]), else the move is not told as done.
+    async fn started_by_turn(
+        self: &Arc<Self>,
+        id: &str,
+        wanted: Option<&std::path::Path>,
+        launching: &tokio::sync::Mutex<()>,
+    ) -> Result<(), StartFailed> {
+        let until = now_ms() + BY_TURN_MS;
+        loop {
+            // The turn's launch, if it runs now.
+            let left = until.saturating_sub(now_ms());
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(left), launching.lock())
+                .await;
+            let (dir, bg) = self
+                .with(id, |s| (s.config_dir.clone(), s.bg.clone()))
+                .unwrap_or_default();
+            if dir.as_deref() == wanted
+                && let Some(bg) = &bg
+                && matches!(
+                    crate::cli::bg::find(&self.config.on(wanted), bg).await,
+                    Ok(Some(_))
+                )
+            {
+                return Ok(());
+            }
+            if now_ms() >= until {
+                tracing::info!(session = %id, "Switch now: a message's turn took over the start, and Claude Code is not seen running on the account yet");
+                return Err(StartFailed::Busy(
+                    "A message to the conversation starts Claude Code on the account now; it is not running there yet. Try again in a moment.".into(),
+                ));
+            }
+            sleep_ms(200).await;
         }
     }
 
@@ -494,7 +580,9 @@ impl Worker {
     /// lock, or by [`Self::stop_holders`].
     /// What Claude Code does meanwhile opens no Chat turn: the caller sets
     /// `switching` around it.
-    async fn stop_holding(self: &Arc<Self>, id: &str, bg: &str) -> Held {
+    /// `ends_commands`: Claude Code is stopped next, and its background
+    /// commands end with it (their end is the stop's too).
+    async fn stop_holding(self: &Arc<Self>, id: &str, bg: &str, ends_commands: bool) -> Held {
         let mut held = Held::default();
         // Counted before the answer stops: one it ran in the foreground
         // ends with it.
@@ -513,7 +601,7 @@ impl Worker {
                         s.background
                             .items
                             .iter()
-                            .filter(|i| i.state.is_live())
+                            .filter(|i| ends_commands && i.state.is_live())
                             .map(|i| i.id.clone()),
                     )
                     .collect(),
@@ -528,9 +616,13 @@ impl Worker {
         // the person's Stop ends it: Escape in its terminal.
         if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
             held.answer = true;
-            self.with(id, |s| s.stop_output = true);
-            if let Err(error) = self.attach(id, bg).await {
-                tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
+            match self.attach(id, bg).await {
+                // Escape goes into it next: what Claude Code writes now is
+                // the stop's.
+                Ok(_) => self.with(id, |s| s.stop_output = true).unwrap_or(()),
+                Err(error) => {
+                    tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
+                }
             }
             self.on_cancel(json!({ "session_id": id, "turn_id": turn_id }))
                 .await;
@@ -548,9 +640,11 @@ impl Worker {
         // start again at the resume).
         held.sub_agents = agents as u32;
         if self.running_subagents(id) > 0 {
-            self.with(id, |s| s.stop_output = true);
             match self.attach(id, bg).await {
                 Ok(pane) => {
+                    // The keys go into it next: what Claude Code writes now
+                    // is the stop's.
+                    self.with(id, |s| s.stop_output = true);
                     for press in 0..2 {
                         if press > 0 {
                             sleep_ms(AGENTS_PRESS_GAP_MS).await;
@@ -576,6 +670,7 @@ impl Worker {
             if left > 0 {
                 tracing::warn!(session = %id, left, "sub-agents did not say they stopped");
             }
+            held.left = (left as u32).min(held.sub_agents);
         }
         held
     }
@@ -684,15 +779,21 @@ impl Worker {
             };
             let _launching = launching.lock().await;
             self.with(&id, |s| s.switching += 1);
-            let held = self.stop_holding(&id, &bg).await;
+            let held = self.stop_holding(&id, &bg, false).await;
             self.end_switching_soon(&id);
-            if held.answer || held.sub_agents > 0 {
-                tracing::info!(session = %id, answer = held.answer, sub_agents = held.sub_agents, "stopped what held the switch of the default account");
+            // Only what said it stopped: sub-agents still running hold the
+            // switch still.
+            let sub_agents = held.sub_agents - held.left;
+            if held.left > 0 {
+                tracing::warn!(session = %id, left = held.left, "sub-agents that hold the switch of the default account did not stop");
+            }
+            if held.answer || sub_agents > 0 {
+                tracing::info!(session = %id, answer = held.answer, sub_agents, "stopped what held the switch of the default account");
                 conversations.push(StoppedIn {
                     session_id: id,
                     stopped: Stopped {
                         answer: held.answer,
-                        sub_agents: held.sub_agents,
+                        sub_agents,
                         commands: 0,
                     },
                 });
@@ -729,11 +830,16 @@ impl Worker {
             } else {
                 tracing::info!(session = %id, account = %target.id, "a Switch now the last run began: Claude Code starts on its account");
                 let (me, id2, launch) = (self.clone(), id.clone(), launch.clone());
+                // The mark stays until the start is over: a worker that
+                // restarts meanwhile starts it again.
                 tokio::spawn(async move {
                     if let Err(reason) = me.start_idle(&id2, launch.as_ref()).await {
                         tracing::warn!(session = %id2, %reason, "Claude Code did not start on the account a Switch now chose; the next message starts it");
                     }
+                    me.with(&id2, |s| s.switch_to = None);
+                    me.save_state();
                 });
+                continue;
             }
             self.with(&id, |s| s.switch_to = None);
         }
@@ -746,6 +852,29 @@ impl Worker {
 struct Held {
     answer: bool,
     sub_agents: u32,
+    /// Of `sub_agents`, those that did not say they stopped (all of them
+    /// when the keys could not be typed).
+    left: u32,
+}
+
+/// How [`Worker::start_idle`] started Claude Code.
+enum Start {
+    Started,
+    /// A message's turn came meanwhile, and starts it itself.
+    ByTurn,
+}
+
+/// Why a "Switch now"'s start did not end with Claude Code running on the
+/// account.
+enum StartFailed {
+    Reason(String),
+    Busy(String),
+}
+
+impl From<String> for StartFailed {
+    fn from(reason: String) -> Self {
+        Self::Reason(reason)
+    }
 }
 
 fn answer(state: &str, account: Option<String>, stopped: Stopped) -> Value {

@@ -203,10 +203,12 @@ async fn agent_rows(config: &Config, all: bool, limit: Duration) -> Result<Vec<s
         .context("claude agents --json did not answer a JSON array")?;
     for row in &mut rows {
         unflatten(&config.config_dir, row);
-        // A sub-agent holds it whatever Claude Code calls the rest.
+        // A sub-agent holds it whatever Claude Code calls the rest, and so
+        // does a job that can't tell (what runs is not known).
         if row["status"] == SHELL
             && row["kind"] != "interactive"
             && sub_agent_runs(&config.config_dir, row["id"].as_str().unwrap_or_default())
+                != Some(false)
         {
             row["status"] = "busy".into();
         }
@@ -216,18 +218,19 @@ async fn agent_rows(config: &Config, all: bool, limit: Duration) -> Result<Vec<s
 
 /// Whether the job `id` in `folder` has a sub-agent running: its
 /// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`
-/// (tmux reads it the same way). A file that cannot be read says no: the
-/// worker follows its own sub-agents too (`running_subagents`).
-fn sub_agent_runs(folder: &Path, id: &str) -> bool {
+/// (tmux reads it the same way). `None` when that can't be told: no such
+/// file, one that can't be read or has no `inFlight.kinds` list, or an id
+/// that names no job folder.
+fn sub_agent_runs(folder: &Path, id: &str) -> Option<bool> {
     if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
-        return false;
+        return None;
     }
     let file = folder.join("jobs").join(id).join("state.json");
     std::fs::read(&file)
         .ok()
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
         .and_then(|job| job["inFlight"]["kinds"].as_array().cloned())
-        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
+        .map(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
 }
 
 /// Gives a `busy` row of `claude agents` the status its process recorded in
@@ -1131,7 +1134,12 @@ mod tests {
             }
             let job = config.config_dir.join("jobs/5f0c2d1e/state.json");
             std::fs::create_dir_all(job.parent().unwrap()).unwrap();
-            std::fs::write(&job, case["job"].to_string()).unwrap();
+            let _ = std::fs::remove_file(&job);
+            match &case["job"] {
+                serde_json::Value::Null => {}
+                serde_json::Value::String(raw) => std::fs::write(&job, raw).unwrap(),
+                value => std::fs::write(&job, value.to_string()).unwrap(),
+            }
             let row = find_strict(&config, "5f0c2d1e").await.unwrap().unwrap();
             let expected = !case["at_work"].is_null();
             assert_eq!(row.busy(), expected, "{name}");

@@ -15,6 +15,9 @@ struct Chat {
     after_stop: Vec<Value>,
     /// How long `acme::sessions::list` takes.
     list_late: Option<Duration>,
+    /// What tmux's switch is once a stop is done: a newer choice made
+    /// meanwhile (`pending_global` and `global`, as its list gives them).
+    after_stop_switch: Option<(Value, Value)>,
 }
 
 /// The background session of each of the stand-in's conversations.
@@ -24,6 +27,7 @@ const CONVERSATIONS: [(&str, &str); 2] = [("bg1", "s_1"), ("bg2", "s_2")];
 /// now" (no `accounts::*`).
 async fn chat(stack: &Stack) -> Arc<Mutex<Chat>> {
     let chat = Arc::new(Mutex::new(Chat::default()));
+    stack.tmux.world().finishes = true;
     for harness in ["acme", "beta"] {
         stack.tmux.iii.register_function(
             format!("{harness}::harness::describe"),
@@ -68,6 +72,10 @@ async fn chat(stack: &Stack) -> Arc<Mutex<Chat>> {
             });
             rows.append(&mut chat.after_stop);
             world.busy = !rows.is_empty();
+            if let Some((pending, global)) = chat.after_stop_switch.take() {
+                world.claude["pending_global"] = pending;
+                world.claude["global"] = global;
+            }
             let stopped: Vec<Value> = named
                 .iter()
                 .map(|id| {
@@ -284,8 +292,8 @@ async fn set_default_now_stops_only_when_all_that_holds_it_is_the_chats() {
     assert_eq!(waiting["waiting_for"], json!(["%7"]));
     assert!(called(&chat, "stop-holders").is_empty());
 
-    // Only the Chat's: that conversation's work stops, tmux is asked again,
-    // and the switch goes through.
+    // Only the Chat's: that conversation's work stops, tmux's list is read
+    // again, and the switch goes through.
     stack.tmux.world().waiting_panes = json!([]);
     let asked = stack.tmux.calls("tmux::accounts::global").len();
     let switched = stack.ok(facade::SET_DEFAULT_ID, set("personal")).await;
@@ -295,7 +303,11 @@ async fn set_default_now_stops_only_when_all_that_holds_it_is_the_chats() {
         called(&chat, "stop-holders"),
         [json!({ "account": "personal", "conversations": ["s_1"] })]
     );
-    assert_eq!(stack.tmux.calls("tmux::accounts::global").len(), asked + 2);
+    assert_eq!(
+        stack.tmux.calls("tmux::accounts::global").len(),
+        asked + 1,
+        "asked to switch once"
+    );
 
     // A switch that doesn't wait stops nothing.
     stack.tmux.world().waiting_sessions = both_wait();
@@ -346,9 +358,112 @@ async fn work_that_began_after_the_stop_is_not_stopped() {
     assert_eq!(waiting["waiting_for_sessions"], json!([named]));
     assert_eq!(
         stack.tmux.calls("tmux::accounts::global").len(),
-        2,
-        "asked again once: something new holds it"
+        1,
+        "read again, never asked to switch again"
     );
+    stack.finish();
+}
+
+// Prevents: an older `set_default { now }` that asked tmux to switch again
+// after its stop, over a newer choice of the default made meanwhile
+// (another person's, a rule's; PR #2476 review): it only reads tmux's
+// list, and a newer choice ends it, `replaced`, with nothing more stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_choice_of_the_default_replaces_a_switch_that_waits() {
+    let Some(stack) = stack().await else { return };
+    let chat = chat(&stack).await;
+    let set = json!({ "harness": "claude-code", "account": "personal", "now": true });
+    for (pending, global, says) in [
+        // Another person's choice, which waits for a terminal.
+        (
+            json!({ "account": "client", "by": "person", "waiting_for": [],
+                "waiting_for_sessions": [terminal()], "at_ms": 1 }),
+            "default",
+            "the switch waits to make Client the default account now",
+        ),
+        // A choice back to the default account.
+        (Value::Null, "default", "Studio is the default account now"),
+    ] {
+        {
+            let mut world = stack.tmux.world();
+            world.busy = true;
+            world.waiting_panes = json!([]);
+            world.waiting_sessions = json!([chats()]);
+            world.claude["global"] = json!("default");
+            world.claude["pending_global"] = Value::Null;
+        }
+        {
+            let mut chat = chat.lock().unwrap();
+            chat.after_stop_switch = Some((pending.clone(), json!(global)));
+            chat.after_stop = pending["waiting_for_sessions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+        }
+        let asked = stack.tmux.calls("tmux::accounts::global").len();
+        let stops = called(&chat, "stop-holders").len();
+        let error = stack.err(facade::SET_DEFAULT_ID, set.clone()).await;
+        assert_eq!(error["code"], "replaced", "{error}");
+        assert!(error["message"].as_str().unwrap().contains(says), "{error}");
+        assert_eq!(error["default"], "default");
+        assert_eq!(error["pending"], pending["account"]);
+        assert_eq!(stack.tmux.calls("tmux::accounts::global").len(), asked + 1);
+        assert_eq!(called(&chat, "stop-holders").len(), stops + 1);
+        let world = stack.tmux.world();
+        assert_eq!(
+            world.claude["pending_global"]["account"], pending["account"],
+            "left as chosen"
+        );
+        assert_eq!(world.claude["global"], "default");
+    }
+    stack.finish();
+}
+
+// Prevents: a `set_default { now }` that waits on a slow Chat harness's
+// list past its own bound (each naming waited its full 1.5 s, the last two
+// after the bound): with no time left, the rows stay as tmux gave them.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_default_now_names_conversations_only_within_its_bound() {
+    let within = Timings {
+        now_within: Duration::from_millis(1_400),
+        ..quick()
+    };
+    let Some(stack) = stack_with("", within).await else {
+        return;
+    };
+    let chat = chat(&stack).await;
+    {
+        let mut world = stack.tmux.world();
+        world.busy = true;
+        world.waiting_panes = json!([]);
+        world.waiting_sessions = json!([chats()]);
+    }
+    let studio = json!({ "id": "bg2", "session_id": "1c2d3e4f-0000", "cwd": "/w/studio",
+        "state": "working" });
+    {
+        let mut chat = chat.lock().unwrap();
+        chat.after_stop = vec![studio.clone()];
+        chat.list_late = Some(Duration::from_millis(1_000));
+    }
+    let asked = Instant::now();
+    let waiting = stack
+        .ok(
+            facade::SET_DEFAULT_ID,
+            json!({ "harness": "claude-code", "account": "personal", "now": true }),
+        )
+        .await;
+    let took = asked.elapsed();
+    assert_eq!(
+        called(&chat, "stop-holders"),
+        [json!({ "account": "personal", "conversations": ["s_1"] })]
+    );
+    assert_eq!(waiting["state"], "waiting");
+    assert_eq!(
+        waiting["waiting_for_sessions"],
+        json!([studio]),
+        "not named"
+    );
+    assert!(took < Duration::from_millis(2_400), "{took:?}");
     stack.finish();
 }
 

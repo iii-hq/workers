@@ -248,6 +248,40 @@ impl Worker {
         }
     }
 
+    /// Writes the state now and waits for the write: what must be on disk
+    /// before a step goes on (the account a "Switch now" chose, before it
+    /// stops Claude Code). On an error a later save tries again.
+    pub async fn save_now(self: &Arc<Self>) -> Result<(), String> {
+        self.save_pending.store(true, Ordering::SeqCst);
+        let me = self.clone();
+        let written = tokio::task::spawn_blocking(move || me.write_state_now())
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|written| written);
+        if written.is_err() {
+            self.save_state();
+        }
+        written
+    }
+
+    /// [`Self::write_state`], with its error.
+    fn write_state_now(&self) -> Result<(), String> {
+        let _writing = self.saving.lock().unwrap_or_else(|p| p.into_inner());
+        self.save_pending.store(false, Ordering::SeqCst);
+        let state = self.snapshot();
+        let file = self.config.state_file();
+        let tmp = file.with_extension("json.tmp");
+        let written = serde_json::to_vec_pretty(&state)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| hooks::write_private(&tmp, &text))
+            .and_then(|_| Ok(std::fs::rename(&tmp, &file)?));
+        written.map_err(|error| {
+            self.save_pending.store(true, Ordering::SeqCst);
+            tracing::warn!(%error, "saving sessions.json failed");
+            format!("{error:#}")
+        })
+    }
+
     /// The writer of a due save: after `delay`, and again, later and later,
     /// while its write fails and no newer save took it over.
     fn spawn_save(self: &Arc<Self>, mut delay: u64) {

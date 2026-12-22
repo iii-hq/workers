@@ -85,6 +85,11 @@ pub struct InUse {
     /// When the next try is due (ms).
     #[serde(skip)]
     next_ms: u64,
+    /// How many times Claude Code started for the conversation in this
+    /// run: a lookup of the account that began before a later start names
+    /// an older place, and is dropped.
+    #[serde(skip)]
+    pub launch: u64,
 }
 
 impl InUse {
@@ -192,6 +197,20 @@ pub struct Ended {
     pub answer: bool,
     pub sub_agents: usize,
     pub commands: Vec<(Kind, String)>,
+}
+
+/// Where Claude Code was when a lookup of its account began: its start
+/// ([`InUse::launch`]) and its folder.
+struct Seen {
+    launch: u64,
+    dir: Option<std::path::PathBuf>,
+}
+
+impl Seen {
+    /// Claude Code has not started again, nor moved, since.
+    fn holds(&self, s: &crate::cli::sess::Sess) -> bool {
+        s.in_use.launch == self.launch && s.config_dir == self.dir
+    }
 }
 
 impl Ended {
@@ -338,40 +357,71 @@ impl Worker {
         dir: Option<&Path>,
         account: Option<&str>,
     ) {
+        // This start, where it runs now: a lookup that ends after a later
+        // start, or a move, names an older place.
+        let Some(at) = self.with(id, |s| {
+            s.in_use.launch += 1;
+            Seen {
+                launch: s.in_use.launch,
+                dir: s.config_dir.clone(),
+            }
+        }) else {
+            return;
+        };
         match self.in_use_known(dir, account).await {
-            Ok(in_use) => self.runs_on(id, in_use, true),
+            Ok(in_use) => self.runs_on_if(id, in_use, &at),
             // tmux that cannot say never unsets what was known: the last
             // value stays, and tmux is asked again while Claude Code stays
             // there.
             Err(error) => {
                 tracing::info!(session = %id, %error, "tmux could not name the account of the folder Claude Code runs in: the account in use stays as it was, and is asked again");
-                self.name_again(id, dir.map(Path::to_path_buf));
+                self.name_again(id, dir.map(Path::to_path_buf), at);
             }
         }
     }
 
-    /// Asks tmux again for the account of `dir`, where Claude Code runs for
-    /// the conversation `id`, a few times; stops once Claude Code is
-    /// elsewhere.
-    fn name_again(self: &Arc<Self>, id: &str, dir: Option<std::path::PathBuf>) {
+    /// Asks tmux again for the account of the folder Claude Code started in
+    /// for the conversation `id` (`at`), a few times; stops once Claude Code
+    /// started again or is elsewhere.
+    fn name_again(self: &Arc<Self>, id: &str, dir: Option<std::path::PathBuf>, at: Seen) {
         let (me, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
             for _ in 0..NAME_TRIES {
                 tokio::time::sleep(std::time::Duration::from_millis(NAME_AGAIN_MS)).await;
-                if me.with(&id, |s| s.config_dir == dir) != Some(true) {
+                if me.with(&id, |s| at.holds(s)) != Some(true) {
                     return;
                 }
                 if let Ok(in_use) = me.in_use_known(dir.as_deref(), None).await {
-                    me.runs_on(&id, in_use, true);
+                    me.runs_on_if(&id, in_use, &at);
                     return;
                 }
             }
         });
     }
 
+    /// [`Self::runs_on`], only while Claude Code is where `at` saw it: no
+    /// later start and the same folder, checked as it is recorded.
+    fn runs_on_if(self: &Arc<Self>, id: &str, account: Option<String>, at: &Seen) {
+        let due = self
+            .with(id, |s| {
+                if !at.holds(s) {
+                    tracing::debug!(session = %id, "an account lookup from an earlier start of Claude Code is dropped");
+                    return false;
+                }
+                s.parent.is_none() && s.in_use.set(account.clone(), true)
+            })
+            .unwrap_or(false);
+        if due {
+            tracing::info!(session = %id, account = account.as_deref().unwrap_or("-"), "the conversation's Claude Code runs on this account");
+            self.save_state();
+            self.write_in_use(id);
+        }
+    }
+
     /// Records `account` as the account in use of the conversation `id`
     /// and writes it when that is due (`again`: once more, even when it is
-    /// the value known).
+    /// the value known). The worker commits through [`Self::runs_on_if`].
+    #[cfg(test)]
     pub(crate) fn runs_on(self: &Arc<Self>, id: &str, account: Option<String>, again: bool) {
         let due = self
             .with(id, |s| {
@@ -389,9 +439,17 @@ impl Worker {
     /// it runs on, written when nothing was yet; written again when it
     /// was, in case its metadata lost it.
     pub(crate) async fn seen_running(self: &Arc<Self>, id: &str) {
-        let Some((known, dir)) = self
+        let Some((known, at)) = self
             .with(id, |s| {
-                (s.parent.is_none()).then(|| (s.in_use.account.clone(), s.config_dir.clone()))
+                (s.parent.is_none()).then(|| {
+                    (
+                        s.in_use.account.clone(),
+                        Seen {
+                            launch: s.in_use.launch,
+                            dir: s.config_dir.clone(),
+                        },
+                    )
+                })
             })
             .flatten()
         else {
@@ -399,10 +457,10 @@ impl Worker {
         };
         let account = match known {
             Some(known) => Some(known),
-            None => self.in_use_at(dir.as_deref(), None).await,
+            None => self.in_use_at(at.dir.as_deref(), None).await,
         };
         if account.is_some() {
-            self.runs_on(id, account, true);
+            self.runs_on_if(id, account, &at);
         }
     }
 
@@ -688,6 +746,80 @@ mod tests {
             patch("s1", None),
             json!({ "session_id": "s1", "unset": [KEY], "touch": false })
         );
+    }
+
+    // Prevents: the header naming a folder Claude Code already left (the
+    // person's report): a lookup of the account that began before a later
+    // start of Claude Code (tmux slow to answer) wrote its older folder's
+    // account over the later start's: when Claude Code is seen running, as
+    // it starts, and when tmux is asked again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_from_an_earlier_start_never_overwrites_a_later_one() {
+        use crate::accounts::testing::{FakeEngine, tmux_error};
+        for path in ["seen running", "a start", "asked again"] {
+            let root = tempfile::tempdir().unwrap();
+            let accounts = root.path().join("accounts");
+            let up = Arc::new(std::sync::atomic::AtomicBool::new(path != "asked again"));
+            let (answers, listed) = (up.clone(), accounts.clone());
+            let engine = FakeEngine::new(move |_, _| {
+                if !answers.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(tmux_error("failed"));
+                }
+                Ok(json!({ "global": "acme", "accounts": [
+                    { "id": "studio", "name": "Studio", "dir": listed.join("studio"), "signed_in": true },
+                    { "id": "personal", "name": "Personal", "dir": listed.join("personal"), "signed_in": true },
+                ] }))
+            });
+            let config = crate::cli::worker::tests_support::worker(root.path())
+                .config
+                .clone();
+            let w = Worker::with_accounts(
+                iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+                config,
+                Arc::new(crate::accounts::TmuxAccounts::new(engine.clone())),
+            );
+            let (studio, personal) = (accounts.join("studio"), accounts.join("personal"));
+            let mut s = crate::cli::sess::Sess::new("c1", "/w");
+            s.config_dir = Some(studio.clone());
+            w.world().sessions.insert("c1".into(), s);
+            let in_use = |w: &Worker| w.with("c1", |s| s.in_use.account.clone()).flatten();
+            // tmux holds the lookup of Studio's folder.
+            let (open, gate) = tokio::sync::oneshot::channel::<()>();
+            let a = w.clone();
+            let slow = match path {
+                "seen running" => {
+                    engine.pause_next(async move {
+                        let _ = gate.await;
+                    });
+                    tokio::spawn(async move { a.seen_running("c1").await })
+                }
+                "a start" => {
+                    engine.pause_next(async move {
+                        let _ = gate.await;
+                    });
+                    let at = studio.clone();
+                    tokio::spawn(async move { a.now_runs_on("c1", Some(&at), None).await })
+                }
+                _ => {
+                    // tmux away as it starts: asked again, and held then.
+                    w.now_runs_on("c1", Some(&studio), None).await;
+                    engine.pause_next(async move {
+                        let _ = gate.await;
+                    });
+                    up.store(true, std::sync::atomic::Ordering::SeqCst);
+                    tokio::spawn(async {})
+                }
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(NAME_AGAIN_MS * 3)).await;
+            // Claude Code starts again in Personal's folder meanwhile.
+            w.with("c1", |s| s.config_dir = Some(personal.clone()));
+            w.now_runs_on("c1", Some(&personal), Some("personal")).await;
+            assert_eq!(in_use(&w).as_deref(), Some("personal"), "{path}");
+            let _ = open.send(());
+            slow.await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(NAME_AGAIN_MS * 3)).await;
+            assert_eq!(in_use(&w).as_deref(), Some("personal"), "{path}");
+        }
     }
 
     // Prevents: tmux that does not answer once (busy, restarting) taking the

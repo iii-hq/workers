@@ -12,7 +12,8 @@
   (an older session-manager) is tried again, later and later, across
   restarts. The Chat's header can name the account Claude Code really runs
   on, not the one chosen for it while the move waits. tmux that cannot name
-  a folder's account keeps the last value.
+  a folder's account keeps the last value, and a lookup that ends after a
+  later start of Claude Code (or a move) writes nothing.
 
 - **"Switch now"** (harness-hub D393, D394): `claude-code::accounts::switch-now
   {session_id, account?}` and `claude-code::accounts::stop-holders {account,
@@ -32,7 +33,13 @@
   for up to 30 s, and Claude Code's output once the stop typed into it); the
   other wakes open one turn, with every reason, once it is done.
   Stop-holders stops only the conversations it is given (the ones the person
-  was shown).
+  was shown), and answers only what said it stopped. The account chosen is
+  saved before anything stops (a failed write stops nothing); a sub-agent
+  that does not stop stops nothing more (`failed`, retry); `unchanged` only
+  while Claude Code runs on the account (stopped there, it starts there); a
+  message that starts Claude Code during the switch is `moved` once it runs
+  there, else `busy`. A start that fails after the stop leaves the
+  conversation on the account, for the next message or "Switch now" again.
   Errors are one JSON object `{code, message, retry?}`. Each row of
   `claude-code::sessions::list` counts the `sub_agents` and the background
   `commands` that run in it (D395), for the harness's "Switch now"
@@ -58,7 +65,8 @@
   long as they ran. The worker reads the status the session's process
   records (`sessions/<pid>.json`, `shell`); a turn, a sub-agent (also one
   beside a background command: the job lists a `local_agent`), a permission
-  or a dialog still hold it, and so does a record it cannot read.
+  or a dialog still hold it, and so does a record it cannot read, or a job
+  that cannot tell (missing, unreadable, no `inFlight.kinds`).
 
 - **A move's words say where it is** (D391): "Still on Work: it moves to
   Personal when 1 sub-agent finishes.", "Stays on Work." for a choice back,
@@ -70,8 +78,10 @@
   that turn at once (it writes no end of its own) and runs it again where the
   sign-in is, instead of after 30 seconds, with a notice that Claude Code
   was asked to continue (the Chat does not show that `continue`). Only the
-  wake's turn takes that error. The notes Claude Code writes as it resumes
-  ("… before the previous session ended") open no turn. A restart for a
+  wake's turn takes that error; one that gets it again after it ran again
+  ends then. The notes Claude Code writes as it resumes ("… before the
+  previous session ended", after the task's quoted description) open no
+  turn. A restart for a
   sign-in names the background commands that ended with it, as one for
   another setting does.
 

@@ -2057,9 +2057,14 @@ in `waiting_for`, each row of `waiting_for_sessions` a Chat conversation), the
 Chat harness that runs each stops what holds the switch in those
 conversations only (`<namespace>::accounts::stop-holders { account,
 conversations }`: the answer under way, the sub-agents; their agent goes on
-and moves with its next message), and tmux is asked again for the same
-account, a few times, so the switch goes through once nothing holds it. A
-refusal stops nothing, nor does a switch that doesn't wait, nor one that
+and moves with its next message), and tmux's list is read again, a few
+times, until the switch goes through once nothing holds it. tmux is never
+asked to switch again: a newer choice of the default made meanwhile (another
+`set_default`, a rule) stays, and ends this one with the error `replaced`
+(`{ default, pending }`: the default account now, and the account a switch
+waits to make it, if any); nothing more stops. The names of the Chat's
+conversations come within the bound of the whole answer: with no time left,
+the rows stay as tmux gave them. A refusal stops nothing, nor does a switch that doesn't wait, nor one that
 waits for anything else too (a terminal, a window): stopping the Chat's work
 would move nothing, so the answer is `waiting`, and names what holds it. A
 conversation that goes to work after the stop (the person was not shown it)
@@ -2080,8 +2085,15 @@ own conversations take their account at each turn: `unchanged`. Errors:
 worker too old for it), `unknown_target` (no such conversation),
 `unknown_account`, `not_signed_in`, `busy` (retry: a sign-in or a switch under
 way, or its agent still at work where it was), `owner_unavailable`, `failed`.
-On an error the conversation stays where it was, and what was not stopped
-goes on.
+An error before its agent stops leaves the conversation where it was, and
+nothing stops. After that, the error's message says what was stopped:
+`not_signed_in` (the account was signed out before its agent started there:
+the conversation stays on its account, and its next message starts its agent
+there), `busy` (a message to the conversation came, and starts its agent on
+the account), `failed` (a sub-agent did not stop, so nothing more stopped and
+nothing moved; or its agent did not start on the account: the conversation is
+on the account now, its agent stopped, and its next message, or "Switch now"
+again, starts it there).
 
 **Pins.** `target` is one of `{ conversation }`, `{ project }` and
 `{ window }` (a tmux pane id). `account` is an id, `"global"` (follow the

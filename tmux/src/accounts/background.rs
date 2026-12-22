@@ -36,7 +36,9 @@
 //!   for that: a model sums the job up there after each turn (`tempo`,
 //!   `state`), so its words follow the reply's text, not what runs. Only its
 //!   `inFlight.kinds` is read, for a sub-agent: a background session that
-//!   says [`SHELL`] while its job lists a `local_agent` is at work. A job reads `blocked` with an `idle` status and no `waitingFor`
+//!   says [`SHELL`] while its job lists a `local_agent` is at work, and so
+//!   is one whose job can't be read or lists no `inFlight.kinds` (what runs
+//!   is not known). A job reads `blocked` with an `idle` status and no `waitingFor`
 //!   also when the model ended its reply with a question: the person's turn,
 //!   nothing at work.
 //! - A job reads `working` with an `idle` status also when nothing runs: a
@@ -112,9 +114,9 @@ pub struct Row {
     /// When its process took the session, in ms since the epoch.
     #[serde(default)]
     pub started_at: Option<u64>,
-    /// A sub-agent of its runs: an idle session whose job reads `working`
-    /// holds a `local_agent` task in `jobs/<id>/state.json` (read by
-    /// [`list`]).
+    /// A sub-agent of its runs: its `jobs/<id>/state.json` lists a
+    /// `local_agent` (read by [`list`]). For a [`SHELL`] session, also a job
+    /// that can't be read: what runs is not known, so it is at work.
     #[serde(skip)]
     pub sub_agent: bool,
 }
@@ -359,7 +361,10 @@ pub async fn list(
     for row in &mut rows {
         unflatten(folder, row);
         if row.job_to_read() {
-            row.sub_agent = sub_agent_runs(folder, &row.id);
+            // Not known: at work for a session with something left in the
+            // background, idle for one idle by its status.
+            row.sub_agent =
+                sub_agent_runs(folder, &row.id).unwrap_or(row.status.as_deref() == Some(SHELL));
         }
     }
     Ok(rows)
@@ -394,12 +399,14 @@ fn unflatten(folder: &Path, row: &mut Row) {
 }
 
 /// Whether the job `id` on `folder` has a sub-agent running: its
-/// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`. A
-/// file that can't be read says no (noted at debug level).
-fn sub_agent_runs(folder: &Path, id: &str) -> bool {
+/// `jobs/<id>/state.json` lists a `local_agent` among `inFlight.kinds`.
+/// `None` when that can't be told: no such file, one that can't be read or
+/// has no `inFlight.kinds` list, or an id that names no job folder (noted
+/// at debug level).
+fn sub_agent_runs(folder: &Path, id: &str) -> Option<bool> {
     if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
         tracing::debug!(%id, "a background session's id names no job folder");
-        return false;
+        return None;
     }
     let file = folder.join("jobs").join(id).join("state.json");
     let job: Value = match std::fs::read(&file)
@@ -408,13 +415,15 @@ fn sub_agent_runs(folder: &Path, id: &str) -> bool {
     {
         Ok(job) => job,
         Err(error) => {
-            tracing::debug!(file = %file.display(), %error, "a background job's state was not read; its session counts as idle");
-            return false;
+            tracing::debug!(file = %file.display(), %error, "a background job's state was not read");
+            return None;
         }
     };
-    job["inFlight"]["kinds"]
-        .as_array()
-        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
+    let kinds = job["inFlight"]["kinds"].as_array();
+    if kinds.is_none() {
+        tracing::debug!(file = %file.display(), "a background job's state lists no inFlight.kinds");
+    }
+    kinds.map(|kinds| kinds.iter().any(|kind| kind == "local_agent"))
 }
 
 /// The busy ones among `rows`, as the person reads them. A terminal
@@ -549,7 +558,12 @@ pub(crate) mod tests {
             }
             let job = folder.join("jobs/5f0c2d1e/state.json");
             std::fs::create_dir_all(job.parent().unwrap()).unwrap();
-            std::fs::write(&job, case["job"].to_string()).unwrap();
+            let _ = std::fs::remove_file(&job);
+            match &case["job"] {
+                Value::Null => {}
+                Value::String(raw) => std::fs::write(&job, raw).unwrap(),
+                value => std::fs::write(&job, value.to_string()).unwrap(),
+            }
             let rows = list(Some(claude.clone()), &dir, &folder, LIST_TIMEOUT)
                 .await
                 .unwrap();
@@ -954,9 +968,9 @@ pub(crate) mod tests {
         .unwrap();
         let folder = dir.join("folder");
         std::fs::create_dir_all(folder.join("jobs")).unwrap();
-        assert!(!sub_agent_runs(&folder, "../.."));
-        assert!(!sub_agent_runs(&folder, ".."));
-        assert!(!sub_agent_runs(&folder, ""));
+        assert_eq!(sub_agent_runs(&folder, "../.."), None);
+        assert_eq!(sub_agent_runs(&folder, ".."), None);
+        assert_eq!(sub_agent_runs(&folder, ""), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

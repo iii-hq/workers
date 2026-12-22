@@ -1025,14 +1025,50 @@ pub fn notifications(text: &str) -> Vec<Notification> {
 /// restarted after the previous session ended". Measured on 2.1.348 and
 /// 2.1.353: they start no turn, and the model reads them with its next
 /// message, so they open no Chat turn either (D402).
+/// Its words come after the task's quoted description (which may say
+/// anything): `Background <kind> "<description>" <words>`.
 pub fn left_by_a_restart(text: &str) -> bool {
     let found = notifications(text);
     !found.is_empty()
-        && found.iter().all(|n| {
-            n.summary
-                .as_deref()
-                .is_some_and(|s| s.contains("the previous session ended"))
-        })
+        && found
+            .iter()
+            .all(|n| n.summary.as_deref().is_some_and(restart_summary))
+}
+
+/// A summary Claude Code writes of a task its last process left: after
+/// `Background <kind> "<description>"`, "didn't finish before the previous
+/// session ended" or "was restarted after the previous session ended".
+fn restart_summary(summary: &str) -> bool {
+    const WORDS: [&str; 2] = [
+        "didn't finish before the previous session ended",
+        "was restarted after the previous session ended",
+    ];
+    let Some(rest) = summary.trim().strip_prefix("Background ") else {
+        return false;
+    };
+    // The words that follow the kind and the description, if it has one.
+    let words = match (rest.find('"'), rest.rfind('"')) {
+        (Some(open), Some(close)) if close > open && !rest[..open].trim().is_empty() => {
+            rest[close + 1..].trim_start()
+        }
+        (None, None) => {
+            // No description: the kind is a word or two before them.
+            let Some(at) = WORDS.iter().find_map(|w| rest.find(w)) else {
+                return false;
+            };
+            let kind = &rest[..at];
+            if kind.trim().is_empty() || !kind.chars().all(|c| c.is_ascii_lowercase() || c == ' ') {
+                return false;
+            }
+            &rest[at..]
+        }
+        _ => return false,
+    };
+    WORDS.iter().any(|end| {
+        words
+            .strip_prefix(end)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
+    })
 }
 
 /// The exit code a notification's summary names (`… (exit code 1)`,
