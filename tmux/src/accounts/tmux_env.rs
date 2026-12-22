@@ -16,8 +16,12 @@ pub const VAR: &str = "CLAUDE_CONFIG_DIR";
 /// The value `show-environment [-g] CLAUDE_CONFIG_DIR` printed: `None` when
 /// unset or marked removed (`-CLAUDE_CONFIG_DIR`).
 pub fn parse_shown(output: &str) -> Option<String> {
+    parse_shown_of(output, VAR)
+}
+
+fn parse_shown_of(output: &str, var: &str) -> Option<String> {
     let line = output.lines().next()?.trim_end_matches('\r');
-    line.strip_prefix(VAR)?
+    line.strip_prefix(var)?
         .strip_prefix('=')
         .map(str::to_string)
 }
@@ -27,17 +31,25 @@ pub fn parse_shown(output: &str) -> Option<String> {
 /// `Some(Some(dir))`, `Some(None)` when the session removes it, `None` when
 /// the session has none of its own.
 pub async fn session_value(tmux: &Tmux, pane: &str) -> Result<Option<Option<String>>, String> {
-    match tmux.run(["show-environment", "-t", pane, VAR]).await {
+    session_value_of(tmux, pane, VAR).await
+}
+
+async fn session_value_of(
+    tmux: &Tmux,
+    pane: &str,
+    var: &str,
+) -> Result<Option<Option<String>>, String> {
+    match tmux.run(["show-environment", "-t", pane, var]).await {
         Ok(output) => {
             let line = output
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .trim_end_matches('\r');
-            if line == format!("-{VAR}") {
+            if line == format!("-{var}") {
                 Ok(Some(None))
             } else {
-                Ok(parse_shown(&output).map(Some))
+                Ok(parse_shown_of(&output, var).map(Some))
             }
         }
         Err(TmuxError::Failed(message)) if message.contains("unknown variable") => Ok(None),
@@ -47,8 +59,12 @@ pub async fn session_value(tmux: &Tmux, pane: &str) -> Result<Option<Option<Stri
 
 /// tmux's global `CLAUDE_CONFIG_DIR`, `None` when unset or no server runs.
 pub async fn global_value(tmux: &Tmux) -> Result<Option<String>, String> {
-    match tmux.run(["show-environment", "-g", VAR]).await {
-        Ok(output) => Ok(parse_shown(&output)),
+    global_value_of(tmux, VAR).await
+}
+
+async fn global_value_of(tmux: &Tmux, var: &str) -> Result<Option<String>, String> {
+    match tmux.run(["show-environment", "-g", var]).await {
+        Ok(output) => Ok(parse_shown_of(&output, var)),
         Err(TmuxError::NoServer) => Ok(None),
         Err(TmuxError::Failed(message)) if message.contains("unknown variable") => Ok(None),
         Err(error) => Err(error.sentence()),
@@ -58,9 +74,14 @@ pub async fn global_value(tmux: &Tmux) -> Result<Option<String>, String> {
 /// Whether a new process in `pane`'s session gets `CLAUDE_CONFIG_DIR` from
 /// tmux: its session's own value, else the global one.
 pub async fn pane_sets_var(tmux: &Tmux, pane: &str) -> Result<bool, String> {
-    Ok(match session_value(tmux, pane).await? {
+    pane_sets(tmux, pane, VAR).await
+}
+
+/// [`pane_sets_var`] for `var` (Codex's `CODEX_HOME`, harness-hub W8).
+pub async fn pane_sets(tmux: &Tmux, pane: &str, var: &str) -> Result<bool, String> {
+    Ok(match session_value_of(tmux, pane, var).await? {
         Some(own) => own.is_some(),
-        None => global_value(tmux).await?.is_some(),
+        None => global_value_of(tmux, var).await?.is_some(),
     })
 }
 
@@ -107,6 +128,11 @@ mod tests {
         assert_eq!(parse_shown("-CLAUDE_CONFIG_DIR\n"), None);
         assert_eq!(parse_shown(""), None);
         assert_eq!(parse_shown("CLAUDE_CONFIG_DIRX=1"), None);
+        assert_eq!(
+            parse_shown_of("CODEX_HOME=/c/studio\n", "CODEX_HOME").as_deref(),
+            Some("/c/studio")
+        );
+        assert_eq!(parse_shown_of("CLAUDE_CONFIG_DIR=/x\n", "CODEX_HOME"), None);
     }
 
     #[test]

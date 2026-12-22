@@ -377,7 +377,8 @@ index 0 keep the screen where it was.
 
 **A toast with an action**: `iii.ui.toast(text, { action: 'Undo', kind? })`
 resolves `true` when the person tapped the action, `false` when the toast
-went away (at once on an older host).
+went away (at once on an older host). A toast sits above the `Page`'s
+`bottom` (or a Sheet's fixed end) and above the keyboard, never on them.
 
 ```tsx
 const undo = await iii.ui.toast('Message deleted', { action: 'Undo' })
@@ -604,7 +605,8 @@ picture it was pressed; in a List template the place comes after the item:
 wrap the handler in `itemHandler`. **`RemoteScreen`** has the same `region`,
 `point` and `zoom`; with `mode="view"` and no `zoom`, in an app of catalogue
 6 on, it takes no touch unless it has `onLongPress`, so a Card around it gets
-the tap.
+the tap. When the worker refuses a gesture, the app shows its words: the same
+ones at most once in 5 s, other ones at once, in the place of the last.
 
 ```tsx
 <Image
@@ -711,7 +713,9 @@ What catalogue 6 adds to older pieces:
   the first time, the person holds it again to talk.
 - **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
   as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere),
-  each the character it writes in the person's layout. Put a ListDetail
+  each the character it writes in the person's layout. A press counts once:
+  a key held down doesn't repeat it, but for the bare arrows (`arrowdown`),
+  which move. Put a ListDetail
   inside the Page, never a Page in its `list`: side by side the shortcuts of
   the Page around it and of the detail's Page both work, the detail's first.
   A phone shows nothing of them: never the only way to do something. `keys`

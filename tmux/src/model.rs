@@ -370,13 +370,25 @@ pub enum Follow {
     Manual,
 }
 
+/// Who pinned a pane to its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PinnedBy {
+    /// Someone chose the account for this window.
+    Window,
+    /// The project its folder is in was pinned to the account when the
+    /// window was opened.
+    Project,
+}
+
 /// The Claude Code account of one pane (agent-accounts D4, D5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneClaude {
     /// Id of the account the running Claude Code uses: the global account
     /// on the slot (`~/.claude`), else the account whose folder its
     /// `CLAUDE_CONFIG_DIR` names. Null when that folder is no registered
-    /// account (see `config_dir`) or Claude Code is not running.
+    /// account (see `config_dir`). While Claude Code is not running: the
+    /// account the pane is pinned to, null when it isn't.
     #[serde(default)]
     pub account: Option<String>,
     /// The config folder the running Claude Code uses, `~` for the home
@@ -385,6 +397,12 @@ pub struct PaneClaude {
     pub config_dir: Option<String>,
     /// `global`, `pinned` or `manual`.
     pub follow: Follow,
+    /// With `follow: pinned`: who pinned it, `window` (someone chose the account for this window) or `project` (the project its folder is in was pinned to the account when the window was opened). Changing the project's pin later doesn't move the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<PinnedBy>,
+    /// With `pinned_by: project`: the project's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// The account the pane moves to when its turn ends (`global`: the slot).
     #[serde(default)]
     pub pending: Option<String>,
@@ -503,6 +521,11 @@ pub struct ClaudeAccount {
     /// Its access token expired. Claude Code renews it when it runs there,
     /// and so does the worker when `tmux::accounts::credential` asks for it.
     pub token_expired: bool,
+    /// Anthropic refused to renew its sign-in: it works until its token
+    /// expires, then someone has to sign in again. False again with the new
+    /// sign-in, and until the refusal is met again after the worker starts.
+    #[serde(default)]
+    pub sign_in_refused: bool,
     /// The groups its folder shares with `~/.claude`: `settings`,
     /// `extensions`, `plugins`, `conversations`.
     pub shared: Vec<String>,
@@ -763,6 +786,15 @@ pub struct ClaudeLogin {
     /// The account signing in.
     pub account: String,
     pub state: LoginState,
+    /// With `done`: the account that has the sign-in, `account` or, on
+    /// `~/.claude`, another one the person signed in to (it is the global
+    /// one now). A switch made since doesn't change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_on: Option<String>,
+    /// With `failed`: someone did sign in, and nothing tells yet as which
+    /// account (see `error`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
     /// The sign-in page to open on any device: it shows the code to paste.
     pub url: String,
     /// When the link stops working and Claude Code is stopped.

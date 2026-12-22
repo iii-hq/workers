@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- **Codex conversations run on their account** (harness-hub W8). A harness
+  that describes `account_family` of a family another worker holds (`codex`,
+  acp-client's built-in Codex) gets an account at each turn, resolved as
+  Claude Code's is: the conversation's `accounts.codex`, its project's pin,
+  else the default account its owner lists. `<namespace>::harness::turn`
+  gets `account {id, source, family, name}`; the turn record, the verbose
+  `harness::status` and `harness::on-turn-started` carry `family` and `name`
+  (absent for Claude Code's, as before). A pin with no owner to place it, or
+  to an account the owner no longer lists, fails the turn
+  (`harness.accounts_unavailable`, `harness.unknown_account`) in the
+  family's words; no pin and no owner runs as before, on the agent's own
+  sign-in, and says so when the default the owner listed last was another
+  account (`source: "fallback"`, `why`). An owner that answers it can't
+  read its accounts fails the turn as retryable
+  (`harness.accounts_unavailable`). `harness::report` takes `account {id,
+  why}`: the account a worker ran the turn on instead, which the record
+  then names. A multi-account family's `used_by.conversations` counts each
+  account's conversations; a single-account family's counts those its
+  turns named too.
+
 ### Changed
 
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
@@ -24,6 +46,23 @@
   turns and its sub-agents keep the folder and the functions they were opened with: a later
   message may narrow them, never widen them, and a sub-agent in another harness is refused
   (`session_held`). `harness::filesystem::info` answers `session_boundary: true`.
+- Claude Code's accounts, with a tmux that knows these fields: a sign-in's code goes to
+  `tmux::accounts::login_code` as `secret_code`, masked in iii's traces, unless tmux's schema
+  says it takes only `code` (read once until tmux's functions change); with no schema to read,
+  `code` goes only after tmux turned `secret_code` down for its shape. A sign-in is told on the account tmux says it landed on
+  (`landed_on`) before what the switches since tell, and one tmux signed in but can't place
+  (`failed` with `unreadable`) is `done` with no `result` and the problem `unreadable`: never
+  failed, its account never removed, also when a cancel finds it so. While tmux's list can't
+  be read after a `failed` code, it stays `checking`. Without tmux's account to read after a
+  sign-in, `result.default` is whether the account it landed on was the default.
+- An account made for a sign-in is removed with `only_if_signed_out`: one tmux says is signed in
+  stays, the person's; one it can't tell yet (`signing_in`, `unreadable`) is tried again later.
+  A tmux whose schema doesn't take it has none removed: the account stays, signed out.
+- `pin` of a window to `null` sends `over_project: false`: the window goes back to its folder's
+  project's account (to an older tmux, which would move it to the default one, it answers
+  `not_supported` and changes nothing), and the answer says
+  `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
+  only their project pins.
 
 ### Added
 

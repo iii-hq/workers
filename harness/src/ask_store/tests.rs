@@ -2129,6 +2129,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         name: "Acme Agent".into(),
         worker: "acp-worker".into(),
         accounts: false,
+        account_family: None,
         retry: false,
         compact: false,
         steer: false,

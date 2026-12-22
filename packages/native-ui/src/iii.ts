@@ -81,6 +81,7 @@ export interface ToastOptions {
 }
 
 export interface Ui {
+  /** A notice, above the Page's `bottom` and the keyboard, never on them. */
   toast(text: string, kind?: 'info' | 'success' | 'error'): void
   /**
    * A toast with a button (catalogue 3): resolves true when the person

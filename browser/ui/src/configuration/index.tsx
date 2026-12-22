@@ -68,6 +68,9 @@ const BROWSER_OWNED_TOP_LEVEL_FIELDS = [
   'live_view_max_kbps',
   'allowed_schemes',
   'max_snapshot_nodes',
+  'render_pdf_max_bytes',
+  'render_pdf_max_concurrent',
+  'render_pdf_timeout_ms',
   'default_origin_policy',
   'origin_policies',
   'allow_history_access',
@@ -99,6 +102,9 @@ const DEFAULTS = {
   live_view_max_kbps: 25_000,
   allowed_schemes: ['http', 'https', 'file'],
   max_snapshot_nodes: 2_000,
+  render_pdf_max_bytes: 49_283_072,
+  render_pdf_max_concurrent: 2,
+  render_pdf_timeout_ms: 90_000,
   allow_history_access: true,
   allow_cookie_import: true,
   allow_attach: false,
@@ -153,6 +159,9 @@ const FIELD_SECTION: Record<string, SectionId> = {
   console_buffer: 'limits',
   network_buffer: 'limits',
   max_snapshot_nodes: 'limits',
+  render_pdf_max_bytes: 'limits',
+  render_pdf_max_concurrent: 'limits',
+  render_pdf_timeout_ms: 'limits',
   default_timeout_ms: 'behavior',
   max_timeout_ms: 'behavior',
   inactive_after_ms: 'behavior',
@@ -1284,6 +1293,43 @@ export function BrowserConfigEditor({
                   hint={`${formatCount(numberValue(value.max_snapshot_nodes, DEFAULTS.max_snapshot_nodes))} nodes maximum per snapshot.`}
                   error={fieldError(errors, 'max_snapshot_nodes')}
                   onChange={(next) => setNumber('max_snapshot_nodes', next)}
+                />
+              </SettingsList>
+            </ConfigSection>
+            <ConfigSection
+              title="PDF rendering"
+              description="Limits for drawing one page from PDF bytes."
+            >
+              <SettingsList className="br-cfg-section-list">
+                <NumberField
+                  field="render_pdf_max_bytes"
+                  label="Maximum PDF size (bytes)"
+                  value={value.render_pdf_max_bytes}
+                  placeholder={DEFAULTS.render_pdf_max_bytes}
+                  min={1}
+                  hint={`Currently ${formatBytes(numberValue(value.render_pdf_max_bytes, DEFAULTS.render_pdf_max_bytes))}.`}
+                  error={fieldError(errors, 'render_pdf_max_bytes')}
+                  onChange={(next) => setNumber('render_pdf_max_bytes', next)}
+                />
+                <NumberField
+                  field="render_pdf_max_concurrent"
+                  label="Maximum concurrent renders"
+                  value={value.render_pdf_max_concurrent}
+                  placeholder={DEFAULTS.render_pdf_max_concurrent}
+                  min={1}
+                  hint="Each render holds a slot from decoding through cleanup."
+                  error={fieldError(errors, 'render_pdf_max_concurrent')}
+                  onChange={(next) => setNumber('render_pdf_max_concurrent', next)}
+                />
+                <NumberField
+                  field="render_pdf_timeout_ms"
+                  label="Render timeout (ms)"
+                  value={value.render_pdf_timeout_ms}
+                  placeholder={DEFAULTS.render_pdf_timeout_ms}
+                  min={1}
+                  hint="Includes queueing, browser startup, loading and capture."
+                  error={fieldError(errors, 'render_pdf_timeout_ms')}
+                  onChange={(next) => setNumber('render_pdf_timeout_ms', next)}
                 />
               </SettingsList>
             </ConfigSection>

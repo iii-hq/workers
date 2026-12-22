@@ -143,6 +143,8 @@ async fn world(name: &str, others: &[&str]) -> World {
             collector,
             monitor,
             transcripts: Default::default(),
+            projects: Default::default(),
+            codex_homes: Default::default(),
         },
         paths,
         env: sandbox_env.clone(),
@@ -249,11 +251,22 @@ impl World {
         login_id: &str,
         code: &str,
     ) -> Result<account_fns::LoginCodeOutput, serde_json::Value> {
+        self.code_in(login_id, None, Some(code)).await
+    }
+
+    /// [`World::code`] with the code's two fields as they are.
+    async fn code_in(
+        &self,
+        login_id: &str,
+        secret_code: Option<&str>,
+        code: Option<&str>,
+    ) -> Result<account_fns::LoginCodeOutput, serde_json::Value> {
         account_fns::login_code(
             &self.ctx,
             account_fns::LoginCodeInput {
                 login_id: login_id.into(),
-                code: code.into(),
+                secret_code: secret_code.map(str::to_string),
+                code: code.map(str::to_string),
             },
         )
         .await
@@ -573,6 +586,166 @@ async fn on_the_slot_a_sign_in_to_another_account_makes_it_global() {
         w.token_in(&w.paths.claude_home).as_deref(),
         Some("personal")
     );
+}
+
+/// The code as `secret_code`, which iii masks in its traces, or as `code`:
+/// one of them, else nothing reaches Claude Code and the sign-in waits.
+#[tokio::test]
+async fn a_code_comes_in_one_of_two_fields() {
+    let w = world("secret", &["personal"]).await;
+    let started = w.start("personal", None).await;
+    let id = started.login_id.as_str();
+    let ok = "demo-ok#demo-state";
+    for (secret_code, code) in [(None, None), (Some(ok), Some(ok))] {
+        let error = w.code_in(id, secret_code, code).await.unwrap_err();
+        assert_eq!(error["code"], "invalid_code");
+        assert!(!error["message"].as_str().unwrap().contains("demo-"));
+        assert_eq!(w.login(id).await.unwrap().state, LoginState::WaitingCode);
+    }
+    let done = w.code_in(id, Some(ok), None).await.unwrap();
+    assert_eq!(done.account.id, "personal");
+}
+
+#[test]
+fn a_codes_input_cannot_be_printed() {
+    struct Of<T>(std::marker::PhantomData<T>);
+    trait Else {
+        const DEBUG: bool = false;
+    }
+    impl<T> Else for Of<T> {}
+    #[allow(dead_code)]
+    impl<T: std::fmt::Debug> Of<T> {
+        const DEBUG: bool = true;
+    }
+    const { assert!(Of::<account_fns::LoginCancelInput>::DEBUG) };
+    const { assert!(!Of::<account_fns::LoginCodeInput>::DEBUG) };
+}
+
+/// An entry says where its sign-in landed, and goes on saying so once
+/// another switch takes `last_switch`; and that nobody can tell yet, while
+/// a switch left half-way keeps the worker from taking it in.
+#[tokio::test]
+async fn an_entry_names_the_account_it_landed_on() {
+    let w = world("landed", &["personal", "side-project"]).await;
+    let started = w.start("default", None).await;
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!((entry.landed_on, entry.unreadable), (None, false));
+    w.code(&started.login_id, "demo-ok:personal#demo-state")
+        .await
+        .unwrap();
+    account_fns::global(
+        &w.ctx,
+        account_fns::GlobalInput {
+            account: "side-project".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.ctx.collector.accounts().registry().global, "side-project");
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!(entry.account, "default");
+    assert_eq!(entry.state, LoginState::Done);
+    assert_eq!(entry.landed_on.as_deref(), Some("personal"));
+
+    let started = w.start("side-project", None).await;
+    let journal = w.paths.root.join(tmux::accounts::slot::JOURNAL);
+    std::fs::write(
+        &journal,
+        r#"{"from": "side-project", "to": "personal", "step": 4}"#,
+    )
+    .unwrap();
+    let held = w.ctx.collector.accounts().stores().unwrap().hold_swap();
+    let error = w
+        .code(&started.login_id, "demo-ok:personal#demo-state")
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "failed", "{error}");
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!(entry.state, LoginState::Failed);
+    assert!(entry.unreadable, "{entry:?}");
+    assert_eq!(entry.landed_on, None);
+    drop(held);
+    std::fs::remove_file(&journal).unwrap();
+}
+
+/// A sign-in one look saw on ~/.claude and later looks can't read (the
+/// store went unreadable) is still somewhere nobody can tell, not nowhere.
+#[tokio::test]
+async fn a_sign_in_seen_once_stays_unreadable() {
+    let w = world("seen-once", &["personal", "studio"]).await;
+    account_fns::global(
+        &w.ctx,
+        account_fns::GlobalInput {
+            account: "studio".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let started = w.start("studio", None).await;
+    let journal = w.paths.root.join(tmux::accounts::slot::JOURNAL);
+    std::fs::write(
+        &journal,
+        r#"{"from": "studio", "to": "personal", "step": 4}"#,
+    )
+    .unwrap();
+    let held = w.ctx.collector.accounts().stores().unwrap().hold_swap();
+    let slot = w.paths.claude_home.join(".credentials.json");
+    let before = std::fs::read_to_string(&slot).ok();
+    // A moment after the new sign-in is there, before the next look.
+    let spoil = tokio::spawn(async move {
+        while std::fs::read_to_string(&slot).ok() == before {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        std::fs::write(&slot, "{").unwrap();
+    });
+    let error = w
+        .code(&started.login_id, "demo-ok:personal#demo-state")
+        .await
+        .unwrap_err();
+    spoil.await.unwrap();
+    assert_eq!(error["code"], "failed", "{error}");
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!((entry.landed_on, entry.unreadable), (None, true));
+    drop(held);
+    std::fs::remove_file(&journal).unwrap();
+}
+
+/// A sign-in in an account's own folder is that account's only while it is
+/// where the account signs in: another worker may have changed the list.
+#[tokio::test]
+async fn a_folder_that_is_no_longer_its_accounts_tells_nothing() {
+    let w = world("moved", &["personal", "side-project"]).await;
+    let list = w.paths.root.join("accounts.json");
+    let before = std::fs::read_to_string(&list).unwrap();
+    for change in ["gone", "default"] {
+        let started = w.start("personal", None).await;
+        let mut accounts: serde_json::Value = serde_json::from_str(&before).unwrap();
+        match change {
+            "gone" => accounts["accounts"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|account| account["id"] != "personal"),
+            _ => accounts["global"] = "personal".into(),
+        }
+        std::fs::write(&list, accounts.to_string()).unwrap();
+        let error = w
+            .code(&started.login_id, "demo-ok#demo-state")
+            .await
+            .unwrap_err();
+        assert_eq!(error["code"], "failed", "{change}: {error}");
+        let entry = w.login(&started.login_id).await.unwrap();
+        assert_eq!(entry.state, LoginState::Failed);
+        assert_eq!((entry.landed_on, entry.unreadable), (None, true));
+        std::fs::write(&list, &before).unwrap();
+    }
+    // Whoever signed in, the account has it.
+    let started = w.start("personal", None).await;
+    w.code(&started.login_id, "demo-ok:side-project#demo-state")
+        .await
+        .unwrap();
+    let entry = w.login(&started.login_id).await.unwrap();
+    assert_eq!(entry.landed_on.as_deref(), Some("personal"));
 }
 
 /// The link works for its time only; then Claude Code is stopped.
@@ -961,6 +1134,7 @@ async fn removing_an_account_stops_its_sign_in() {
             account_fns::RemoveAccountInput {
                 account: "side-project".into(),
                 delete_files: false,
+                only_if_signed_out: false,
             },
         )
         .await
