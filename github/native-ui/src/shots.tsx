@@ -34,8 +34,9 @@ export function Tile(props: {
   return (
     <Card
       testTag={props.testTag}
-      padding={1}
+      padding={props.selected === undefined ? 1 : 3}
       selected={props.selected}
+      tone={props.selected ? 'accent' : 'default'}
       a11yLabel={props.alt || 'Picture'}
       onPress={props.onPress}
     >
@@ -57,8 +58,9 @@ export function FilmTile(props: { height: number; selected?: boolean; testTag?: 
   return (
     <Card
       testTag={props.testTag}
-      padding={1}
+      padding={props.selected === undefined ? 1 : 3}
       selected={props.selected}
+      tone={props.selected ? 'accent' : 'default'}
       a11yLabel="The recording"
       onPress={props.onPress}
     >
