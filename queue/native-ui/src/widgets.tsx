@@ -338,10 +338,10 @@ function WaitView() {
             <Column weight={1} justify="spaceBetween">
               <Column>
                 <Row gap={4} align="end">
-                  <Text role="title" testTag="wait-value">
+                  <Text role="display" testTag="wait-value">
                     {bigWait(queue()).value}
                   </Text>
-                  <Text role="strong" visible={!!bigWait(queue()).unit}>
+                  <Text role="heading" padding={[0, 0, 3, 0]} visible={!!bigWait(queue()).unit}>
                     {bigWait(queue()).unit}
                   </Text>
                 </Row>

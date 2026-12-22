@@ -48,7 +48,7 @@ import {
 import { count, grouped, MINUTE, plural, spanText, whenText } from '../model/time'
 import { useLine } from '../parts'
 import { clock, now, overview, queueOf, readingOf } from '../store'
-import { Inset, NoQueue, Section, SIDE, Stale, Waiting } from '../ui'
+import { Inset, NoQueue, Section, SIDE, Stale, Waiting, whole } from '../ui'
 import { callsOf } from './queue'
 
 export function RulesPage(props: { params: JsonObject }) {
@@ -145,8 +145,8 @@ function Editor(props: { queue: Queue; rules: Rules }) {
           <Stale />
           <Sentence
             testTag="sentence"
-            role="title"
-            parts={sentenceOf(form())}
+            role="display"
+            parts={sentenceOf(form()).map((p) => (typeof p === 'string' ? p : { ...p, text: whole(p.text) }))}
             active={slot() ?? undefined}
             onSelect={(id) => setSlot(slot() === id ? null : (id as Slot))}
           />

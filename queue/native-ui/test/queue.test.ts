@@ -162,6 +162,9 @@ describe('its rules', () => {
     expect(read(host, 'sentence')).toBe(
       'Try 5 times, wait 10 s and double it. 5 at a time, in any order, up to 30 min each.',
     )
+    // A slot stays on one line.
+    const slots = host.prop('sentence', 'parts') as (string | { text: string })[]
+    expect(slots.flatMap((p) => (typeof p === 'string' ? [] : [p.text]))).toContain('5\u00a0at\u00a0a\u00a0time')
     expect(host.prop('gives-up-at', 'text')).toBe('gives up at 2 min 30 s')
     expect(read(host, 'at-this-pace')).toBe(
       'At 5 at a time it does 36 a minute, and the 312 that wait are gone at about 14:38.',

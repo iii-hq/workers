@@ -198,7 +198,7 @@ export function read(host: TestHost, target?: string): string {
     for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)
   }
   walk(target ? host.find(target) : host.tree())
-  return out.join('\n')
+  return out.join('\n').replaceAll('\u00a0', ' ')
 }
 
 /** The calls of a function, newest last. */

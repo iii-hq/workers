@@ -112,10 +112,9 @@ export function TriagePage(props: { params: JsonObject }) {
       ]}
       onShortcut={keys}
       actions={
-        <>
+        <Row gap={12} align="center">
           <Segmented
             testTag="queues"
-            compact
             visible={tabs().length > 1}
             options={tabs().map((t) => {
               const q = queueOf(t)
@@ -134,7 +133,7 @@ export function TriagePage(props: { params: JsonObject }) {
             value={p.text()}
             onChange={p.setText}
           />
-        </>
+        </Row>
       }
     >
       <Show when={queue() || !overview()} fallback={<NoQueue name={name()} />}>
@@ -291,7 +290,7 @@ function Beside(props: { queue: string; letter: Letter; next: () => void }) {
     <>
       <Inset>
         <Column gap={2}>
-          <Text role="heading" testTag="beside-title">
+          <Text role="title" testTag="beside-title">
             {draft.title()}
           </Text>
           <Text role="small" tone="muted">

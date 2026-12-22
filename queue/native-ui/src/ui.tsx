@@ -41,7 +41,7 @@ export const isWide = (): boolean => iii.env.windowClass === 'wide'
 
 /** A sentence that opens a page: what matters in the ink, the rest muted. `*` begins and ends the ink. */
 export function Headline(props: { text: string; small?: boolean; testTag?: string }) {
-  return <Sentence testTag={props.testTag} role={props.small ? 'heading' : 'title'} parts={inked(props.text)} />
+  return <Sentence testTag={props.testTag} role={props.small ? 'title' : 'display'} parts={inked(props.text)} />
 }
 
 /** What stands at each side of a page. Its body has none of it: rows go from edge to edge, the rest is in an `Inset`. */
@@ -216,7 +216,8 @@ function PutBackForm(props: { ask: Ask; onClose: () => void }) {
       title={`Put back ${count(going().length, 'message')}`}
       onDismiss={() => props.onClose()}
     >
-      <Column gap={16} padding={[4, 16, 16, 16]}>
+      {/* The host brings a sheet's sides. */}
+      <Column gap={16} padding={[4, 0, 16, 0]}>
         <Column gap={8} testTag="put-back-lines">
           {lines().map((line) => (
             <Sentence role="body" parts={inked(line)} />
@@ -258,3 +259,6 @@ export const inked = (text: string): (string | { id: string; text: string })[] =
     .split('*')
     .map((t, i) => (i % 2 ? { id: String(i), text: t.trim() } : t.trim()))
     .filter((part) => (typeof part === 'string' ? part : part.text))
+
+/** A few words that stay on one line, with spaces that do not break. */
+export const whole = (text: string): string => (text.length <= 20 ? text.replace(/ /g, '\u00a0') : text)

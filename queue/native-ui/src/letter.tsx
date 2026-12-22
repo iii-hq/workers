@@ -97,7 +97,7 @@ export function Why(props: { letter: Letter; small?: boolean }) {
   return (
     <Column gap={12} testTag="why">
       <Row gap={12} align="center">
-        <Text role={props.small ? 'heading' : 'title'} weight={1}>
+        <Text role={props.small ? 'title' : 'display'} weight={1}>
           {props.letter.attempts > 0 ? `Gave up after ${count(props.letter.attempts, 'try', 'tries')}` : 'Gave up'}
         </Text>
         <Text role="small" tone="muted" visible={!kept().length && !!steps() && (steps()?.length ?? 0) > 1}>

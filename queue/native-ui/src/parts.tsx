@@ -162,7 +162,14 @@ export function LastMinutes(props: { queue: Queue }) {
 }
 
 /** When what gave up was sent: one bad stretch, or all along. */
-export function WhenSent(props: { queue: Queue; title?: string; bare?: boolean }) {
+export function WhenSent(props: {
+  queue: Queue
+  title?: string
+  /** The line alone. */
+  bare?: boolean
+  /** No words under the line: they are said beside it. */
+  silent?: boolean
+}) {
   const sent = () => lettersOf(props.queue.name).flatMap((l) => (l.sentAt ? [l.sentAt] : []))
   const span = createMemo(() => {
     const all = sent()
@@ -201,7 +208,7 @@ export function WhenSent(props: { queue: Queue; title?: string; bare?: boolean }
         <Show when={!props.bare} fallback={<SentLine span={s()} sent={sent()} />}>
           <Section title={props.title ?? 'GAVE UP, BY WHEN THEY WERE SENT'} aside={share()} testTag="when-sent">
             <SentLine span={s()} sent={sent()} />
-            <Text tone="secondary" testTag="when-sent-text">
+            <Text tone="secondary" visible={!props.silent} testTag="when-sent-text">
               {words()}
             </Text>
           </Section>

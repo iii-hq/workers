@@ -107,7 +107,7 @@ export function DeskPage() {
       ]}
       onShortcut={keys}
       actions={
-        <>
+        <Row gap={8} align="center">
           <TextField
             testTag="search-field"
             width={220}
@@ -122,14 +122,14 @@ export function DeskPage() {
           <IconButton testTag="send" icon="send" label="Send one by hand" onPress={() => void iii.nav.push('send')} />
           <Button
             testTag="all-dead"
-            small
+            kind="outline"
             icon="inbox"
             visible={dead() > 0}
             onPress={() => goThrough(troubled()[troubled().length - 1]?.name)}
           >
             {`${grouped(dead())} gave up`}
           </Button>
-        </>
+        </Row>
       }
     >
       <Show when={overview()} fallback={<Waiting />}>
@@ -333,7 +333,7 @@ function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
           when={isFew(q())}
           fallback={
             <>
-              <WhenSent queue={q()} title={`${grouped(dead())} GAVE UP`} />
+              <WhenSent queue={q()} title={`${grouped(dead())} GAVE UP`} silent />
               <Inset gap={20}>
                 <Kinds queue={name()} />
                 <Text tone="secondary" testTag="panel-text">
