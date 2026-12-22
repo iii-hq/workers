@@ -107,22 +107,26 @@ pub fn printed(output: &[u8], given: &[&str]) -> String {
 fn repeats(output: &str, given: &str) -> bool {
     /// Letters in a row that both have by more than chance.
     const RUN: usize = 12;
-    /// Fewer are part of other words, and are looked for as a word.
+    /// Fewer are part of other words, and are looked for as whole words.
     const LEAST: usize = 4;
     let letters = |text: &str| -> Vec<char> {
         let letters = text.chars().filter(|c| c.is_alphanumeric());
         letters.flat_map(char::to_lowercase).collect()
     };
-    let given = letters(given);
-    if given.is_empty() {
+    let sent = letters(given);
+    if sent.is_empty() {
         return false;
     }
-    if given.len() < LEAST {
-        let mut words = output.split(|c: char| !c.is_alphanumeric());
-        return words.any(|word| letters(word) == given);
+    if sent.len() < LEAST {
+        let words = |text: &str| -> Vec<Vec<char>> {
+            let words = text.split(|c: char| !c.is_alphanumeric()).map(letters);
+            words.filter(|word| !word.is_empty()).collect()
+        };
+        let given = words(given);
+        return words(output).windows(given.len()).any(|part| part == given);
     }
-    let run = given.len().min(RUN);
-    let parts: std::collections::HashSet<&[char]> = given.windows(run).collect();
+    let run = sent.len().min(RUN);
+    let parts: std::collections::HashSet<&[char]> = sent.windows(run).collect();
     letters(output)
         .windows(run)
         .any(|part| parts.contains(part))
@@ -263,6 +267,8 @@ mod tests {
         // Too short to be looked for in the middle of a word.
         assert!(!shown("cannot say: HIV", "HIV"));
         assert!(shown("no archive here", "HIV"));
+        assert!(!shown("cannot say: \"I am\"", "I am."));
+        assert!(shown("I cannot, am I wrong", "I am"));
         // Kept to a length once it is known to be clean, not before.
         let long = format!("{}HIVpositive test result", "!".repeat(289));
         assert!(!shown(&long, "HIVpositive test result"));
