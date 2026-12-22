@@ -25,6 +25,7 @@ describe('database configuration model', () => {
       'databases.{name}.user',
       'databases.{name}.password',
       'databases.{name}.database',
+      'databases.{name}.journal',
       'databases.{name}.capture',
       'databases.{name}.tls.mode',
       'databases.{name}.tls.ca_cert',
