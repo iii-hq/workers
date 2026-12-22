@@ -27,12 +27,13 @@ import {
   StatusDot,
   Text,
   Timeline,
+  type TimelineTrack,
   Timestamp,
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
 import { close, findOut, openProblem, silence, stopLooking, undo } from './actions'
-import type { Problem } from './model/api'
+import { type Problem, readDetails } from './model/api'
 import { heatOf, hoursOf } from './model/hours'
 import { laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
 import {
@@ -56,12 +57,14 @@ import {
   type Done,
   day,
   done,
+  FN,
   health,
   hueOf,
   loadError,
   month,
   now,
   reading,
+  useOf,
   useSentinel,
   view,
 } from './store'
@@ -208,7 +211,9 @@ function Needs(props: { room: number }) {
     const kin = view().with.reduce((n, g) => n + g.rows.length, 0)
     const none = view().also.filter(gaveNothing).length
     const said = [
-      ...(kin ? [`${kin} more came with ${view().with.length === 1 ? 'one of them' : 'them'}`] : []),
+      ...(kin
+        ? [`${kin} more came with ${view().with.length === 1 ? view().with[0].head.problem.title : 'them'}`]
+        : []),
       ...(none ? [`${none} ${none === 1 ? 'is' : 'are'} open with no cause`] : []),
     ]
     return said.join(', ')
@@ -331,7 +336,8 @@ function ProblemView() {
     <Widget
       testTag="problem"
       badge={it() && w.size() !== 'S' ? standing(it() as Card) : null}
-      tone={it() && isOpen((it() as Card).problem) ? toneOf(it()) : 'default'}
+      // The tone is the badge's; a small one has none, and red all over says too much.
+      tone={w.size() !== 'S' && it() && isOpen((it() as Card).problem) ? toneOf(it()) : 'default'}
       open={it() ? 'problem' : 'root'}
       openParams={it() ? { id: it()?.problem.id ?? '' } : {}}
     >
@@ -341,7 +347,11 @@ function ProblemView() {
           fallback={<Nothing text={id() === ANY ? 'No problem was ever seen' : 'This problem is not kept any more'} />}
         >
           {(c: Accessor<Card>) => (
-            <Show when={w.size() === 'L' && heat()} fallback={<Small card={c()} wide={w.size() !== 'S'} />}>
+            <Show
+              // One that began today has no other day to compare with: its bars say more.
+              when={w.size() === 'L' && (heat()?.rows.length ?? 0) > 1}
+              fallback={<Small card={c()} size={w.size()} />}
+            >
               <Column weight={1} gap={8}>
                 <Column>
                   <Text role="strong" maxLines={1}>
@@ -372,19 +382,19 @@ function ProblemView() {
   )
 }
 
-/** The days a heat map has room for: 44 dp each, under the hours, over two lines of words. */
-const rowsIn = (h: number) => Math.max(1, Math.floor((h - 44 - 24 - 48) / 48))
+/** The days a heat map has room for: 31 dp each, under the hours, over two lines of words. */
+const rowsIn = (h: number) => Math.max(1, Math.floor((h - 44 - 24 - 48) / 31))
 /** The cells of the last rows, once `cut` rows were left out. */
 const lastRows = <T extends { r: number }>(cells: readonly T[], cut: number): T[] =>
   cut > 0 ? cells.filter((c) => c.r >= cut).map((c) => ({ ...c, r: c.r - cut })) : [...cells]
 
-function Small(props: { card: Card; wide: boolean }) {
+function Small(props: { card: Card; size: string }) {
   const c = () => props.card
-  const bars = createMemo(() => sinceBars(c(), hoursOf(day(), c().problem.id), now(), 18))
+  const bars = createMemo(() => sinceBars(c(), hoursOf(day(), c().problem.id), now(), props.size === 'S' ? 18 : 24))
   const some = () => bars().some((b) => b.n)
   return (
     <Column weight={1} gap={6}>
-      <Text role="strong" maxLines={props.wide ? 1 : 2}>
+      <Text role="strong" maxLines={props.size === 'M' ? 1 : 2}>
         {c().problem.title}
       </Text>
       <Column weight={1} justify="end">
@@ -392,7 +402,7 @@ function Small(props: { card: Card; wide: boolean }) {
           <Chart
             testTag="problem-bars"
             kind="bar"
-            height={props.wide ? 48 : 28}
+            height={{ S: 28, M: 44, L: 160 }[props.size] ?? 28}
             min={0}
             series={bars().map((b) => b.n)}
             tones={bars().map((b) => (b.n ? (c().going ? 'danger' : c().back ? 'warning' : 'secondary') : 'faint'))}
@@ -627,7 +637,8 @@ function SilencedView() {
   const w = useWidget<typeof silenced>()
   useSentinel()
   const all = () => view().silenced
-  const room = () => Math.max(1, Math.floor((w.box().h - 24) / 44))
+  // Each is a line of text over its bar; the last line says what comes back next.
+  const room = () => Math.max(1, Math.floor((w.box().h - 16) / 40))
   const next = () => {
     const p = all()[0]?.problem
     const s = p && silenceOf(p)
@@ -690,17 +701,21 @@ function FoundView() {
         .filter((c) => c.problem.brief && isFound(c.problem.brief))
         .sort((a, b) => (b.problem.brief?.at ?? 0) - (a.problem.brief?.at ?? 0))[0],
   )
+  /** What it stands on: the list has the cause in short only. */
+  const id = () => it()?.problem.id ?? ''
+  const details = useOf(id, FN.get, () => (id() ? { group_id: id() } : null), readDetails)
   const foot = (c: Card) => {
-    const b = c.problem.brief
-    const kin = b?.related.length ?? 0
+    const cause = details.value()?.cause
+    const proof = cause?.evidence.length ? `${count(cause.evidence.length, 'piece')} of evidence, ` : ''
+    const files = cause?.fix?.files.length ?? 0
     const fix = c.problem.link
       ? 'its fix is linked'
       : c.taken
         ? 'its fix is in a chat'
-        : b?.hasFix
-          ? 'with a fix'
+        : c.problem.brief?.hasFix
+          ? `a fix${files ? ` in ${count(files, 'file')}` : ''}`
           : 'no fix proposed'
-    return `${kin ? `It explains ${count(kin, 'more problem')}, ` : ''}${fix}`.replace(/^./, (x) => x.toUpperCase())
+    return `${proof}${fix}`.replace(/^./, (x) => x.toUpperCase())
   }
   return (
     <Widget
@@ -760,16 +775,25 @@ function TodayView() {
       hueOf,
     }),
   )
-  const words_ = () => (w.size() === 'M' ? 0 : WORDS)
-  const room = () => Math.max(1, Math.floor((w.box().h - words_()) / LANE))
+  /** What is silenced is one lane: it is there to be seen beside the others, not to be read one by one. */
+  const tracks = createMemo((): TimelineTrack[] => {
+    const quiet = new Set(view().silenced.map((c) => c.problem.id))
+    const all = lanes().tracks
+    const heard = all.filter((t) => !quiet.has(t.id))
+    const marks = all.filter((t) => quiet.has(t.id)).flatMap((t) => t.marks)
+    const hue = view().silenced[0] && hueOf(view().silenced[0].problem.worker)
+    const last = marks.length ? [{ id: 'silenced', label: 'Silenced', hue, marks: marks.sort((a, b) => a.at - b.at) }] : []
+    return [...heard.slice(0, room() - last.length), ...last]
+  })
+  const room = () => Math.max(1, Math.floor((w.box().h - (w.size() === 'M' ? 0 : WORDS)) / LANE))
   const labelWidth = () => {
-    const longest = Math.max(0, ...lanes().tracks.map((t) => t.label.length))
+    const longest = Math.max(0, ...tracks().map((t) => t.label.length))
     return Math.round(Math.min(w.box().w * 0.4, Math.max(84, 24 + 7 * longest)))
   }
   return (
     <Widget testTag="today" open="day">
       <Ready>
-        <Show when={lanes().tracks.length} fallback={<Nothing text="No errors today" />}>
+        <Show when={tracks().length} fallback={<Nothing text="No errors today" />}>
           <Column weight={1} gap={8}>
             <Timeline
               testTag="today-lanes"
@@ -778,7 +802,7 @@ function TodayView() {
               from={lanes().window.from}
               to={lanes().window.to}
               zone={clock().timezone}
-              tracks={lanes().tracks.slice(0, room())}
+              tracks={tracks()}
               labelWidth={labelWidth()}
               highlights={lanes().highlights}
             />

@@ -214,12 +214,13 @@ export function heatOf(h: Hours, clock: Clock, now: number, going: boolean, open
       const before = all.find((x) => daysAway(clock, x.start, d.start) === -7)
       const same = before && sameHours(clock, before, d)
       const weekday = WEEKDAY_NAMES[parts(clock, d.start).weekday]
+      const then = daysAway(clock, d.start, now) === 0 ? `last ${weekday}` : `the ${weekday} before`
       const on = going && d === newest && daysAway(clock, d.start, now) === 0
       return {
         title,
         errors: counted(n, 'error'),
         text: [
-          `${d === all[0] ? 'The first time: ' : ''}${spanText(clock, d)}${same ? `, the same hours as the ${weekday} before` : ''}.`,
+          `${d === all[0] ? 'The first time: ' : ''}${spanText(clock, d)}${same ? `, the same hours as ${then}` : ''}.`,
           on ? 'It is still going.' : open && d === newest ? `It stopped by itself${same ? ' again' : ''}.` : '',
         ]
           .filter(Boolean)
