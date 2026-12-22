@@ -25,8 +25,9 @@ import { Ban, LoaderCircle, TriangleAlert, X } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { executePreview, isStale, requestPreview } from './api'
 import { doneWords, extentOf, type Found, type Group, groupsFor, stopsWork } from './confirm'
+import { GroupList } from './group-list'
 import { Button } from './held'
-import { ACTION_ICON, KIND_ICON } from './kinds'
+import { ACTION_ICON } from './kinds'
 import { useIsPhone } from './media'
 import { actionWord, type Asked, askedReducer, failedResults, kindWord, nothingToDoText, type PreviewEvent, type PreviewState, previewView } from './model'
 import { bulkNote, confirmLabel, isDestructive, previewHeadline, progressive, refusalCopy, sharedNote } from './model-detail'
@@ -100,42 +101,6 @@ function ExtentBar({ groups, checking }: { groups: readonly Pick<Group, 'effect'
     <div className={`nui-root cp-ext ${checking ? 'is-checking' : ''}`} aria-hidden="true">
       <Meter segments={blocks} thickness={14} max={checking ? blocks.reduce((n, b) => n + b.value, 2) : null} />
     </div>
-  )
-}
-
-const SHOWN = 6
-
-function GroupList({ effect, n, word, port, items, children }: Omit<Group, 'key'> & { children?: React.ReactNode }) {
-  const [all, setAll] = useState(false)
-  const shown = all ? items : items.slice(0, SHOWN)
-  return (
-    <section className={`cp-grp is-${effect}`} aria-label={`${n} ${word}${port != null ? ` :${port}` : ''}`}>
-      <div className="cp-grp-n">
-        <b>{n}</b>
-        {word}
-        {port != null && <span className="cp-ui-mono">:{port}</span>}
-        {children}
-      </div>
-      <ul>
-        {shown.map((i) => {
-          const Icon = KIND_ICON[i.kind]
-          return (
-            <li key={i.id}>
-              <span className="cp-grp-i" aria-hidden="true">
-                <Icon size={16} />
-              </span>
-              <b className="cp-ui-trunc">{i.name}</b>
-              <span className={`cp-ui-faint ${i.port != null ? 'cp-ui-mono' : ''}`}>{i.port != null ? `:${i.port}` : i.note}</span>
-            </li>
-          )
-        })}
-      </ul>
-      {items.length > shown.length && (
-        <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
-          {`${items.length - shown.length} more`}
-        </Button>
-      )}
-    </section>
   )
 }
 

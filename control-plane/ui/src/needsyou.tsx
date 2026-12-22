@@ -3,8 +3,8 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
-import { answersOf, askedBy, askOf, SEE_ALL } from './approval'
-import { AskWords } from './approval-view'
+import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
+import { AskWords, CommandList } from './approval-view'
 import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
 import { afterName, asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
@@ -26,7 +26,6 @@ export interface NeedsHandlers extends QueueHandlers {
   onOpenPane: (target: { activity?: ActivitySummary | null; item?: AttentionItem }) => void
   /** The project of the row: select the work in the tree and scroll to it. */
   onShow: (activityId: string) => void
-  projectName: (projectId: string | null) => string | null
   /** The item also went to iii cloud: a shared project, sharing on, an approval or a question. */
   viaCloud?: (item: AttentionItem) => boolean
 }
@@ -63,7 +62,8 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
   switch (item.kind) {
     case 'approval': {
       const ask = askOf(item)
-      return ask ? { who: askedBy(item, who), what: <AskWords ask={ask} /> } : { who, what: [item.title ?? 'wants your OK', item.description].filter(Boolean).join('. ') }
+      const by = askedBy(item, who)
+      return { who: by, what: ask ? <AskWords ask={ask} /> : [item.title ? afterName(item.title, by) : 'wants your OK', item.description].filter(Boolean).join('. ') }
     }
     case 'question':
       return { who, what: item.title || item.description ? <>asks <q>{questionText(item)}</q></> : 'has a question for you' }
@@ -199,6 +199,7 @@ export function NeedsYouRow({
   const [phase, setPhase] = useState<Phase>('rest')
   const [picked, setPicked] = useState<AttentionAction | null>(null)
   const [expanded, setExpanded] = useState<AttentionAction | null>(null)
+  const [listed, setListed] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const timers = useRef<number[]>([])
@@ -206,6 +207,7 @@ export function NeedsYouRow({
   const words = rowWords(item, activity, step)
   const project = handlers.projectName(item.project_id)
   const note = fixNote(item)
+  const more = answersOf(item).find((a) => a === SEE_ALL || a === SEE_LIST)
   const finish = (action: AttentionAction | null) => {
     setPicked(action)
     setPhase('done')
@@ -231,6 +233,7 @@ export function NeedsYouRow({
       if (item.activity_id) handlers.onOpenChat({ id: item.activity_id })
       return
     }
+    if (action.id === 'see_list') return setListed((open) => !open)
     if (isNavigation(action)) {
       if (action.id === 'review_resources') handlers.onResources()
       else if (action.open) handlers.onOpenPane({ activity, item })
@@ -300,9 +303,9 @@ export function NeedsYouRow({
         {done
           ? doneBadge
           : rowButtons(item).map((b, i) => (
-              <Button acts={!opens(b)} key={b.key} size="sm" className="cp-wk-need-b" variant={i === 0 || b.input != null ? 'secondary' : 'ghost'} disabled={busy} title={b.input} onClick={() => press(b)}>
+              <Button acts={!opens(b)} key={b.key} aria-expanded={b.action.id === 'see_list' ? listed : undefined} size="sm" className="cp-wk-need-b" variant={i === 0 || b.input != null ? 'secondary' : 'ghost'} disabled={busy} title={b.input} onClick={() => press(b)}>
                 {busy && i === 0 ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-                <span className="cp-ui-trunc">{b.label}</span>
+                <span className="cp-ui-trunc">{listed && b.action.id === 'see_list' ? 'Show less' : b.label}</span>
               </Button>
             ))}
       </span>
@@ -341,15 +344,16 @@ export function NeedsYouRow({
       data-row=""
       data-key={`need:${item.id}`}
       tabIndex={-1}
-      className={`cp-wk-need ${item.kind === 'approval' ? 'is-ask' : ''} ${narrow ? 'is-narrow' : ''} ${expanded ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
+      className={`cp-wk-need ${item.kind === 'approval' ? 'is-ask' : ''} ${narrow ? 'is-narrow' : ''} ${expanded || listed ? 'is-open' : ''} ${phase === 'leaving' ? (reduced ? 'is-gone' : 'is-leaving') : ''}`}
     >
       <div className="cp-wk-need-in">
         {narrow ? phone : wide}
-        {narrow && !done && answersOf(item).includes(SEE_ALL) && (
-          <Button size="lg" variant="ghost" className="cp-wk-all" onClick={() => void act(SEE_ALL)}>
-            {SEE_ALL.label}
+        {narrow && !done && more && (
+          <Button size="lg" variant="ghost" className="cp-wk-all" aria-expanded={more === SEE_LIST ? listed : undefined} onClick={() => void act(more)}>
+            {listed ? 'Show less' : more.label}
           </Button>
         )}
+        {listed && !done && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
         {problem ? <p className="cp-wk-note is-alert">{problem}</p> : note && !done && <p className="cp-wk-note">{note}</p>}
         {expanded && !done && (
           <Expanded

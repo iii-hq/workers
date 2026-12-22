@@ -16,7 +16,8 @@ vi.mock('./messages', () => ({ MessageRow: () => null }))
 vi.mock('./queue', () => ({ isNavigation: () => false }))
 vi.mock('./schedules', () => ({ useMinute: () => 1_000_000 }))
 import { startedAsks } from './first'
-import type { NeedsHandlers } from './needsyou'
+import type { QueueEntry } from './model'
+import { type NeedsHandlers, NeedsYouRow } from './needsyou'
 import { JustStarted } from './started-view'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -50,6 +51,44 @@ beforeEach(() => {
   root = createRoot(box)
 })
 afterEach(() => act(() => root.unmount()))
+
+describe("an agent's command that waits", () => {
+  const names = Array.from({ length: 8 }, (_, i) => `Work ${i + 1}`)
+  const stop = {
+    ...approval, id: 'control-plane:approval:c', source: 'control-plane', title: 'An agent wants to stop 8 activities', description: `stop ${names.slice(0, 5).join(', ')}`, subject: { type: 'command', value: 'stop' },
+    call: { function_id: null, words: 'Stop “Work 1” and 7 more', arguments: null, asked_by: null, cut: true },
+  } as unknown as AttentionItem
+  const row = (phone: boolean) => act(async () => root.render(<NeedsYouRow entry={{ item: stop, activity: null, tone: 'wait', pin: 1 } as unknown as QueueEntry} handlers={handlers} narrow={phone} now={1_000_000} step={null} onActing={() => undefined} />))
+
+  it('opens all it would touch in its own row, by name and project, and approves nothing', async () => {
+    for (const phone of [false, true]) {
+      await row(phone)
+      expect(box.textContent).toContain('An agent')
+      expect(box.textContent).not.toContain('Work 8')
+      await act(async () => button('See all of it')?.click())
+      expect(sent.splice(0)).toEqual([{ fn: 'control-plane::attention::get', input: { item_id: 'control-plane:approval:c' } }])
+      await act(async () => settle({ ...stop, call: { ...stop.call, will_apply: names.map((name) => ({ activity_id: name, name, kind: 'agent.session', project_id: 'p' })) } }))
+      expect([...box.querySelectorAll('li')].map((li) => li.textContent)).toEqual(names.map((n) => `${n}Project X`))
+      await act(async () => button('Show less')?.click())
+      expect(box.querySelectorAll('li')).toHaveLength(0)
+    }
+    expect(chats).toEqual([])
+  })
+  it('says that it changed since it was asked when the machine has no list, never an empty one', async () => {
+    await row(false)
+    await act(async () => button('See all of it')?.click())
+    await act(async () => settle(stop))
+    expect(box.textContent).toContain("changed since the agent asked, so approving it won't run")
+  })
+  it('says why the list did not come, and asks again', async () => {
+    await row(false)
+    await act(async () => button('See all of it')?.click())
+    await act(async () => settle(Promise.reject(new Error('no answer'))))
+    expect(box.textContent).toContain("The list didn't load. Error: no answer")
+    await act(async () => button('Try again')?.click())
+    expect(sent).toHaveLength(2)
+  })
+})
 
 describe('what just started and waits', () => {
   it('leads to the whole call when its words leave something out, on a phone too', async () => {

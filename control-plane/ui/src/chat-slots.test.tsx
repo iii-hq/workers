@@ -36,3 +36,15 @@ it('a card of the chat leads to the whole call, in the conversation of who asks'
   expect(called).not.toContain('control-plane::attention::respond')
   act(() => root.unmount())
 })
+
+it("a card of the chat opens all an agent's command would touch", async () => {
+  const stop = { ...item, id: 'c', source: 'control-plane', title: 'An agent wants to stop 8 activities', subject: { type: 'command', value: 'stop' }, call: { function_id: null, words: 'Stop “Dev server” and 7 more', arguments: null, asked_by: null, cut: true } }
+  const iii = { call: async (fn: string) => (fn === 'control-plane::attention::get' ? { ...stop, call: { ...stop.call, will_apply: [{ activity_id: 'x', name: 'Dev server', kind: 'shell.job', project_id: null }] } } : { projects: [] }), addConnectionStateListener: () => () => undefined }
+  const message = { functionId: 'control-plane::attention::list', input: {}, output: { items: [stop] } } as unknown as FunctionCallMessage
+  const box = document.createElement('div')
+  const root = createRoot(box)
+  await act(async () => root.render(createCardRenderer({ iii } as unknown as Host).tryRender(message)))
+  await act(async () => [...box.querySelectorAll('button')].find((b) => b.textContent === 'See all of it')?.click())
+  expect([...box.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Dev serverNo project'])
+  act(() => root.unmount())
+})

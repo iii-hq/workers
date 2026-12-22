@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answersOf, argsText, askedBy, askLine, askOf } from './approval'
+import { answersOf, argsText, askedBy, askLine, askOf, commandGroup } from './approval'
 import { opens, rowButtons } from './first'
 import type { AttentionItem } from './types'
 
@@ -41,10 +41,24 @@ describe('what an approval would do', () => {
     expect(askOf(item(call({ words: 'Read a' }), { kind: 'question' }))).toBeNull()
     expect(answersOf(item(null, { subject: null })).map((a) => a.id)).toEqual(['approve', 'deny'])
     // Its activity is what would stop, not who asks: "Dev server wants to stop Dev server" would be wrong, and so would its chat.
-    const stop = item(call({ function_id: null, words: 'Stop “Dev server” and 3 more', cut: true }), { subject: { type: 'command', value: 'stop' }, title: 'An agent wants to stop 8 activities' })
+    const stop = item(call({ function_id: null, words: 'Stop “Dev server” and 3 more', cut: true }), { source: 'control-plane', subject: { type: 'command', value: 'stop' }, title: 'An agent wants to stop 8 activities' })
     expect(askOf(stop)).toBeNull()
     expect(askLine(stop)).toBeNull()
-    expect(answersOf(stop).map((a) => a.id)).toEqual(['approve', 'deny'])
+    expect(askedBy(stop, 'Dev server')).toBe('An agent')
+    // The list of what would stop opens in the row; when the sentence has it all, there is nothing more to see.
+    expect(rowButtons(stop).map((b) => [b.action.id, b.label, opens(b)])).toEqual([['approve', 'Approve', false], ['see_list', 'See all of it', true], ['deny', 'Deny', false]])
+    expect(answersOf({ ...stop, call: { ...call(), function_id: null, words: 'Stop “Dev server”' } }).map((a) => a.id)).toEqual(['approve', 'deny'])
+    // A provider's own approval has no list to open.
+    expect(answersOf({ ...stop, source: 'release', subject: null }).map((a) => a.id)).toEqual(['approve', 'deny'])
+  })
+  it('lists all a command would touch, each with its project', () => {
+    const group = commandGroup('stop', [
+      { activity_id: 'a', name: 'Dev server', kind: 'shell.job', project_id: 'p' },
+      { activity_id: 'b', name: '', label: 'Agent session', kind: 'agent.session', project_id: null },
+      { activity_id: 'c', name: 'Daily report', kind: 'schedule', project_id: 'p', effect: 'deleted' },
+    ], (id) => (id === 'p' ? 'Project X' : null))
+    expect(group).toMatchObject({ effect: 'stop', n: 3, word: 'will stop' })
+    expect(group.items.map((i) => [i.name, i.note, i.kind])).toEqual([['Dev server', 'Project X', 'shell'], ['Agent session', 'No project', 'agent'], ['Daily report', "Project X · won't run again", 'schedule']])
   })
   it('reads the arguments however they come', () => {
     expect(argsText('{}')).toBe('no arguments')

@@ -35,7 +35,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { executePreview, isStale, respond } from './api'
 import { chatScope } from './api-company'
 import { answersOf, askedBy, askOf } from './approval'
-import { AskWords } from './approval-view'
+import { AskWords, CommandList } from './approval-view'
 import { ContextChip, ContextMenu, openChatOfActivity } from './askbar'
 import { briefingOf, aboutLabel, activitySectionCopy, CHAT_SECTION_COPY, cardCaption, cardKindOf, type CardKind, contextBlock, contextSubject, isTerminalWait, terminalAgentWord, terminalWaitText } from './company'
 import { effectiveContext, useChatState } from './chat-context'
@@ -172,9 +172,10 @@ function BriefingCardView({ host, message }: { host: Host; message: FunctionCall
 
 const KIND_ICON = { approval: Shield, question: CircleHelp, failure: CircleX, resource_warning: Gauge, conflict: GitCompareArrows, orphan: Unplug, action_required: Hand } as const
 
-function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onDone: () => void }) {
+function NeedsRow({ host, item, projectName, onDone }: { host: Host; item: AttentionItem; projectName: (id: string | null) => string | null; onDone: () => void }) {
   const [phase, setPhase] = useState<'rest' | 'busy' | 'done' | 'refused'>('rest')
   const [problem, setProblem] = useState<string | null>(null)
+  const [listed, setListed] = useState(false)
   /** What a stop, a pause or a restart would do: the machine answers its preview, and it runs only from there. */
   const [asked, setAsked] = useState<Preview | null>(null)
   const down = useDown(host)
@@ -186,6 +187,7 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
   const actions = answersOf(item).filter((a) => !['inspect', 'review_resources', 'open_session'].includes(a.id))
 
   const run = async (action: AttentionAction, input?: string) => {
+    if (action.id === 'see_list') return setListed((open) => !open)
     if (action.id === 'open_chat') {
       if (!item.activity_id || !(await openChatOfActivity(host, item.activity_id))) openPage(host, { view: 'attention' })
       return
@@ -294,14 +296,15 @@ function NeedsRow({ host, item, onDone }: { host: Host; item: AttentionItem; onD
                 </Button>
               ))
             ) : a.input?.type === 'text' ? null : (
-              <Button key={a.id} size="sm" variant={a.id === 'deny' || a.style === 'ghost' ? 'ghost' : 'secondary'} title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void run(a)}>
+              <Button key={a.id} aria-expanded={a.id === 'see_list' ? listed : undefined} size="sm" variant={a.id === 'deny' || a.style === 'ghost' ? 'ghost' : 'secondary'} title={down ? HELD : undefined} disabled={down || phase === 'busy'} onClick={() => void run(a)}>
                 {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : null}
-                {a.label}
+                {listed && a.id === 'see_list' ? 'Show less' : a.label}
               </Button>
             ),
           )
         )}
       </span>
+      {listed && phase !== 'done' && <CommandList host={host} item={item} projectName={projectName} />}
       {problem && <span className="cp-co-nprob">{problem}</span>}
     </div>
   )
@@ -320,7 +323,7 @@ function NeedsCardView({ host, message }: { host: Host; message: FunctionCallMes
       <div className="cp-co-nlist">
         {items.length === 0 && <span className="cp-ui-faint">Nothing needs you.</span>}
         {items.map((item) => (
-          <NeedsRow key={item.id} host={host} item={item} onDone={() => setTimeout(() => setGone((s) => new Set(s).add(item.id)), 1500)} />
+          <NeedsRow key={item.id} host={host} item={item} projectName={(id) => rows.find((p) => p.id === id)?.name ?? null} onDone={() => setTimeout(() => setGone((s) => new Set(s).add(item.id)), 1500)} />
         ))}
       </div>
     </Card>

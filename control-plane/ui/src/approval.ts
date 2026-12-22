@@ -1,6 +1,8 @@
 /** What an approval would do, said before anyone approves it: in the machine's words, or the function with what it is called with. */
 
-import type { AttentionAction, AttentionItem } from './types'
+import { deletesItem, type Group } from './confirm'
+import { rowKindOf } from './model-work'
+import type { ActivitySummary, AttentionAction, AttentionItem, PreviewItem } from './types'
 
 export interface Ask {
   /** "delete loja-api/testes/dist, with everything in it": what follows "wants to". */
@@ -14,6 +16,11 @@ export interface Ask {
 }
 
 export const SEE_ALL: AttentionAction = { id: 'open_chat', label: 'See all of it', style: 'ghost' }
+/** No chat has it: the list of all it would touch opens in the row. */
+export const SEE_LIST: AttentionAction = { ...SEE_ALL, id: 'see_list' }
+
+/** An agent asked for a command of the control plane. Its activity is the first thing the command would touch, not who asks. */
+const isCommand = (item: Pick<AttentionItem, 'source' | 'subject'>): boolean => item.source === 'control-plane' && item.subject?.type === 'command'
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value))
 
@@ -39,14 +46,26 @@ export function askOf(item: Pick<AttentionItem, 'kind' | 'call' | 'subject'>): A
 }
 
 /** What to call who asks. A session without a name yet gives way to the work's own. */
-export const askedBy = (item: Pick<AttentionItem, 'call'>, name: string): string => item.call?.asked_by || name
+export const askedBy = (item: Pick<AttentionItem, 'call' | 'source' | 'subject'>, name: string): string => item.call?.asked_by || (isCommand(item) ? 'An agent' : name)
 
 /** The chat has the whole call: the way there is beside Approve when the call does more than the words say, and in its place when only a name is known. */
 export function answersOf(item: AttentionItem): AttentionAction[] {
   const ask = askOf(item)
   if (ask?.blind) return [{ id: 'open_chat', label: 'Open chat' }, ...item.actions.filter((a) => a.id !== 'approve')]
-  if (!ask || !item.call?.cut) return item.actions
-  return item.actions.flatMap((a) => (a.id === 'approve' ? [a, SEE_ALL] : [a]))
+  const more = !item.call?.cut ? null : ask ? SEE_ALL : isCommand(item) ? SEE_LIST : null
+  return more ? item.actions.flatMap((a) => (a.id === 'approve' ? [a, more] : [a])) : item.actions
+}
+
+/** All a command would touch, as the confirmation lists it, each with its project. */
+export function commandGroup(action: string, items: readonly PreviewItem[], projectName: (id: string | null) => string | null): Group {
+  return {
+    key: 'all', effect: 'stop', n: items.length, word: `will ${action.replace('_', ' ')}`, port: null,
+    items: items.map((i) => {
+      const kind = rowKindOf({ kind: i.kind ?? '' } as ActivitySummary, null)
+      const project = projectName(i.project_id ?? null) ?? 'No project'
+      return { id: i.activity_id, name: i.name || i.label || 'Activity', kind, note: deletesItem(i, action, kind) ? `${project} · won't run again` : project, port: null }
+    }),
+  }
 }
 
 /** In one line of text, for a list of what was answered. */

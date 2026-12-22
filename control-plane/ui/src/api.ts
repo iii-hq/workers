@@ -159,6 +159,11 @@ export function getCommand(iii: ExtensionIii, id: string): Promise<Command> {
   return iii.call<Command>('control-plane::commands::get', { command_id: id })
 }
 
+/** One item with what its list leaves out: the arguments of a call, all a command would touch. */
+export function fetchItem(iii: ExtensionIii, itemId: string): Promise<AttentionItem> {
+  return iii.call('control-plane::attention::get', { item_id: itemId })
+}
+
 export function respond(
   iii: ExtensionIii,
   itemId: string,

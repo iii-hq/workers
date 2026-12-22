@@ -284,7 +284,7 @@ export interface RowButton {
 
 /** It only opens what waits; the others answer it. */
 export function opens(b: RowButton): boolean {
-  return b.action.open != null || b.action.id === 'inspect' || b.action.id === 'open_chat'
+  return b.action.open != null || ['inspect', 'open_chat', 'see_list'].includes(b.action.id)
 }
 
 /** The buttons of a row, the first one leads: a question's first two choices, then the way to write one. */

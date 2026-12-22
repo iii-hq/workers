@@ -93,8 +93,8 @@ export interface AttentionItem {
   title: string | null
   description: string | null
   subject?: { type: string; value: string } | null
-  /** On an approval: what it would do. `words` is one line for the person, null when the machine has none; `cut` when there is more to it than they say. `function_id` is null when it isn't an agent's call. */
-  call?: { function_id: string | null; words: string | null; arguments: string | null; asked_by: string | null; cut?: boolean } | null
+  /** On an approval: what it would do. `words` is one line for the person, null when the machine has none; `cut` when there is more to it than they say. `function_id` is null when it isn't an agent's call. `will_apply`, read one at a time, is all an agent's command would touch; without it, that changed. */
+  call?: { function_id: string | null; words: string | null; arguments: string | null; asked_by: string | null; cut?: boolean; will_apply?: PreviewItem[] } | null
   actions: AttentionAction[]
   state: string
   created_at: number | null
@@ -320,6 +320,8 @@ export interface PreviewItem {
   activity_id: string
   name: string
   label?: string
+  kind?: string
+  project_id?: string | null
   used_by?: string[]
   /** What the action does to it beyond the verb: `deleted` on the Stop of a saved schedule. */
   effect?: string | null

@@ -421,6 +421,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onPreview: ask,
     onOpenChat: openChatOf,
     onChanged: work.refresh,
+    projectName,
   }
 
   let body: React.ReactNode

@@ -21,7 +21,7 @@ import {
 import { useState } from 'react'
 import { respond } from './api'
 import { answersOf, askedBy, askOf } from './approval'
-import { AskWords } from './approval-view'
+import { AskWords, CommandList } from './approval-view'
 import { fixNote } from './company'
 import { nameOfWork } from './first'
 import { Button } from './held'
@@ -57,6 +57,7 @@ export interface QueueHandlers {
   /** The chat of the work: the whole call is there. */
   onOpenChat: (activity: { id: string }) => void
   onChanged: () => void
+  projectName: (projectId: string | null) => string | null
 }
 
 type Feedback = { tone: 'alert' | 'warn'; text: string }
@@ -136,15 +137,19 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
   const [busy, setBusy] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [asking, setAsking] = useState<AttentionAction | null>(null)
+  const [listed, setListed] = useState(false)
   const label = activityWord(item, activity)
   const name = item.title ?? activity?.name ?? 'Needs you'
   const ask = askOf(item)
+  // What is approved, and which works are in the same place, are read whole.
+  const whole = item.kind === 'conflict' || item.kind === 'approval'
   const note = fixNote(item)
   const run = async (action: AttentionAction) => {
     if (action.id === 'open_chat') {
       if (item.activity_id) handlers.onOpenChat({ id: item.activity_id })
       return
     }
+    if (action.id === 'see_list') return setListed((open) => !open)
     if (isNavigation(action)) {
       if (action.id === 'review_resources') handlers.onResources()
       else if (item.activity_id) handlers.onInspect(item.activity_id)
@@ -191,7 +196,7 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
               <b>{askedBy(item, nameOfWork(item, activity))}</b> <AskWords ask={ask} />
             </span>
           ) : (
-            <span className={`cp-ui-qn ${item.kind === 'conflict' ? 'is-ask' : ''}`}>{item.kind === 'conflict' ? <b>{name}</b> : name}</span>
+            <span className={`cp-ui-qn ${whole ? 'is-ask' : ''}`}>{whole ? <b>{name}</b> : name}</span>
           )}
           {!ask && item.kind === 'approval' && item.description && <span className="cp-ui-qk">{item.description}</span>}
         </div>
@@ -202,18 +207,20 @@ export function QueueCard({ entry, big, handlers }: { entry: QueueEntry; big: bo
         <div className="cp-ui-qc-a">
           {actions.map((action, index) => (
             <Button
-              acts={!action.open && action.id !== 'open_chat'}
+              acts={!action.open && action.id !== 'open_chat' && action.id !== 'see_list'}
+              aria-expanded={action.id === 'see_list' ? listed : undefined}
               key={action.id}
               size="sm"
               variant={big && index === primary ? 'primary' : action.style === 'danger' ? 'ghost' : 'secondary'}
               disabled={busy != null}
               onClick={() => void run(action)}
             >
-              {action.label}
+              {listed && action.id === 'see_list' ? 'Show less' : action.label}
             </Button>
           ))}
         </div>
       )}
+      {listed && <CommandList host={handlers.host} item={item} projectName={handlers.projectName} />}
       {asking && (
         <AnswerDialog
           item={item}
