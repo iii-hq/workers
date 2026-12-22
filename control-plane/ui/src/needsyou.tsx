@@ -2,6 +2,7 @@ import { Badge, Button, IconButton, Input, StatusPanel } from '@iii-dev/console-
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Acting } from './acting'
 import { fetchClosed, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
 import { failedStep, failureWords, nameOfWork, needRows, phoneButtons, type RowButton, rowButtons } from './first'
@@ -167,9 +168,24 @@ function Expanded({
 /**
  * One row of Needs you: the work's kind, its name, what it asks, its project,
  * its age and what to do. Acting runs rest → busy → done (held) → leaving,
- * then the list refreshes and the row is gone.
+ * then the list refreshes and the row is gone. The machine closes the item
+ * before it answers, so `onActing` asks the panel to keep the row until then.
  */
-export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: QueueEntry; handlers: NeedsHandlers; narrow: boolean; now: number; step: string | null }) {
+export function NeedsYouRow({
+  entry,
+  handlers,
+  narrow,
+  now,
+  step,
+  onActing,
+}: {
+  entry: QueueEntry
+  handlers: NeedsHandlers
+  narrow: boolean
+  now: number
+  step: string | null
+  onActing: (state: 'started' | 'refused' | 'said') => void
+}) {
   const { item, activity } = entry
   const reduced = useReducedMotion()
   const [phase, setPhase] = useState<Phase>('rest')
@@ -188,7 +204,15 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
     timers.current.push(
       window.setTimeout(() => {
         setPhase('leaving')
-        timers.current.push(window.setTimeout(() => handlers.onChanged(), reduced ? 0 : 220))
+        timers.current.push(
+          window.setTimeout(
+            () => {
+              onActing('said')
+              handlers.onChanged()
+            },
+            reduced ? 0 : 220,
+          ),
+        )
       }, 1500),
     )
   }
@@ -215,19 +239,24 @@ export function NeedsYouRow({ entry, handlers, narrow, now, step }: { entry: Que
       return
     }
     setPhase('busy')
+    onActing('started')
     try {
       const answer = await respond(handlers.host.iii, item.id, action.id, input)
       if (answer.status === 'completed') {
         setExpanded(null)
-        if (action.id === 'keep') handlers.onChanged()
-        else finish(action)
+        if (action.id === 'keep') {
+          onActing('said')
+          handlers.onChanged()
+        } else finish(action)
       } else {
         setPhase('rest')
+        onActing('refused')
         if (expanded) setRefused(answer.message || 'The session had already moved on. Nothing was sent; the question is closed.')
         else setProblem(answer.message || 'It was not applied. Nothing changed.')
       }
     } catch (cause) {
       setPhase('rest')
+      onActing('refused')
       if (expanded) setRefused(errorMessage(cause))
       else setProblem(errorMessage(cause))
     }
@@ -348,6 +377,7 @@ function ClosedRow({ item, activity, words, narrow, leaving, reduced }: { item: 
  * The Needs you panel: at most five rows, people first, and "+n more" to the
  * rest. A row the person did not act on here that closes (answered in Slack, a
  * terminal that went on) stays 1.5 s with where it was resolved, then leaves.
+ * One they did act on stays until it has said what happened.
  */
 export function NeedsYouPanel({
   items,
@@ -376,13 +406,12 @@ export function NeedsYouPanel({
   const visible = items.filter((i) => i.kind !== 'resource_warning' && !isMessageItem(i))
   const { people, entries: shown, more } = needRows(messages, queueEntries(visible, known, visible.length).shown, total)
   const [closed, setClosed] = useState<{ item: AttentionItem; words: { text: string; chip: string }; leaving: boolean; at: number }[]>([])
+  const [held, setHeld] = useState<{ entry: QueueEntry; at: number }[]>([])
+  const mine = useRef(new Acting())
   const seen = useRef<Map<string, { item: AttentionItem; at: number }>>(new Map())
   const timers = useRef<number[]>([])
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), [])
-  useEffect(() => {
-    const now = new Map(shown.map((e, at) => [e.item.id, { item: e.item, at }]))
-    const gone = [...seen.current.values()].filter((s) => !now.has(s.item.id) && !visible.some((v) => v.id === s.item.id))
-    seen.current = now
+  const tellClosed = (gone: { item: AttentionItem; at: number }[]) => {
     if (gone.length === 0) return
     const ids = gone.map((g) => g.item.id)
     void fetchClosed(handlers.host.iii, ids)
@@ -401,10 +430,33 @@ export function NeedsYouPanel({
           )
         }
       })
+  }
+  useEffect(() => {
+    const now = new Map(shown.map((e, at) => [e.item.id, { item: e.item, at }]))
+    const gone = [...seen.current.values()].filter((s) => !now.has(s.item.id) && !visible.some((v) => v.id === s.item.id))
+    seen.current = now
+    tellClosed(gone.filter((g) => !mine.current.gone(g.item.id)))
     // The shown list is what changes; `visible` follows it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items])
-  if (shown.length === 0 && closed.length === 0 && people.length === 0) return null
+  const acting = (entry: QueueEntry, state: 'started' | 'refused' | 'said') => {
+    const id = entry.item.id
+    if (state === 'started') {
+      const at = seen.current.get(id)?.at ?? shown.length
+      mine.current.started(id, at)
+      setHeld((h) => [...h, { entry, at }])
+      return
+    }
+    setHeld((h) => h.filter((x) => x.entry.item.id !== id))
+    if (state === 'said') return mine.current.said(id)
+    const at = mine.current.refused(id)
+    if (at != null) tellClosed([{ item: entry.item, at }])
+  }
+  const kept = held.filter((h) => !shown.some((e) => e.item.id === h.entry.item.id))
+  if (shown.length === 0 && closed.length === 0 && kept.length === 0 && people.length === 0) return null
+  const open = (entry: QueueEntry) => (
+    <NeedsYouRow key={entry.item.id} entry={entry} handlers={handlers} narrow={narrow} now={now} step={entry.item.kind === 'failure' ? failedStep(entry.activity, known) : null} onActing={(state) => acting(entry, state)} />
+  )
   return (
     <section className="cp-wk-needs is-waiting" aria-label="Needs you">
       <div className="cp-wk-needs-h">
@@ -420,13 +472,12 @@ export function NeedsYouPanel({
         {people.map((p) => (
           <MessageRow key={p.itemId} row={p} handlers={messageHandlers} narrow={narrow} now={now} nameCount />
         ))}
-        {placeClosed(shown, closed).map((e) =>
-          e.type === 'open' ? (
-            <NeedsYouRow key={e.value.item.id} entry={e.value} handlers={handlers} narrow={narrow} now={now} step={e.value.item.kind === 'failure' ? failedStep(e.value.activity, known) : null} />
-          ) : (
-            <ClosedRow key={`closed:${e.value.item.id}`} item={e.value.item} activity={known.find((a) => a.id === e.value.item.activity_id) ?? null} words={e.value.words} narrow={narrow} leaving={e.value.leaving} reduced={reduced} />
-          ),
-        )}
+        {placeClosed(shown, [...closed, ...kept]).map((e) => {
+          if (e.type === 'open') return open(e.value)
+          const row = e.value
+          if ('entry' in row) return open(row.entry)
+          return <ClosedRow key={`closed:${row.item.id}`} item={row.item} activity={known.find((a) => a.id === row.item.activity_id) ?? null} words={row.words} narrow={narrow} leaving={row.leaving} reduced={reduced} />
+        })}
       </div>
     </section>
   )
