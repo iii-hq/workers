@@ -1,4 +1,4 @@
-import { type ConfigFormProps, Input, SettingsField } from '@iii-dev/console-ui'
+import { type ConfigFormProps, Input, type JsonValue, SettingsField } from '@iii-dev/console-ui'
 import { dictionarySetting, type JsonObject, setPath, stringAt } from '../lib/config'
 
 export type InvalidWorker = { draft: JsonObject; raw: string }
@@ -6,6 +6,17 @@ export type InvalidWorker = { draft: JsonObject; raw: string }
 type Props = Pick<ConfigFormProps, 'value' | 'onChange'> & {
   invalid: InvalidWorker | null
   onInvalid: (next: InvalidWorker | null) => void
+}
+
+export function editVoiceSetting(
+  { value, onChange, invalid, onInvalid }: Props,
+  path: readonly string[],
+  next: JsonValue | undefined,
+) {
+  const draft = setPath(value, path, next)
+  // Carry the warning through local edits only. Never revive it after a host reset.
+  if (invalid?.draft === value && path[0] !== 'dictionary') onInvalid({ ...invalid, draft })
+  onChange(draft)
 }
 
 export function DictionaryWorker({ value, onChange, invalid, onInvalid }: Props) {

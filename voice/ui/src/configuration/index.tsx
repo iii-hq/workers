@@ -26,11 +26,11 @@ import { ModelDownload } from '../lib/ModelDownload'
 import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
-import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, NONE, numberAt, stringAt } from '../lib/config'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
 import type { ModelInfo } from '../lib/types'
-import { DictionaryWorker, type InvalidWorker } from './DictionaryWorker'
+import { DictionaryWorker, editVoiceSetting, type InvalidWorker } from './DictionaryWorker'
 
 function describeModel(m: ModelInfo): string {
   return `${m.name} · ${formatBytes(m.size_bytes)} · ${m.installed ? 'installed' : 'not downloaded'}`
@@ -80,7 +80,9 @@ export function createVoiceConfigForm(host: Host) {
       }
     }, [])
 
-    const set = (path: readonly string[], next: JsonValue | undefined) => onChange(setPath(value, path, next))
+    const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
+    const draft = { value, onChange, invalid: invalidWorker, onInvalid: setInvalidWorker }
+    const set = (path: readonly string[], next: JsonValue | undefined) => editVoiceSetting(draft, path, next)
     const setNumber = (path: readonly string[], raw: string, integer: boolean, min = 0) => {
       if (raw.trim() === '') {
         set(path, undefined)
@@ -90,7 +92,6 @@ export function createVoiceConfigForm(host: Host) {
       if (!Number.isFinite(n) || n < min || (integer && !Number.isInteger(n))) return
       set(path, n)
     }
-    const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
     const [drafts, setDrafts] = useState<Record<string, string>>({})
     const numberField = (path: readonly string[], fallback: number, integer: boolean, min = 0) => {
       const key = path.join('.')
@@ -691,7 +692,7 @@ export function createVoiceConfigForm(host: Host) {
 
         <SettingsSection title="Dictionary">
           <SettingsList>
-            <DictionaryWorker value={value} onChange={onChange} invalid={invalidWorker} onInvalid={setInvalidWorker} />
+            <DictionaryWorker {...draft} />
           </SettingsList>
         </SettingsSection>
 
