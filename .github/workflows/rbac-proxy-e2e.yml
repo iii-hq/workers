@@ -22,6 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Reserve the fixed ports
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false

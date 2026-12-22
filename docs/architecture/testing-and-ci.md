@@ -126,6 +126,22 @@ inputs behind it: compare two commits to see why a worker was rebuilt.
 - **Expiry.** An entry is never updated, only replaced by another key. Keep a
   lifecycle rule on the bucket that deletes objects after 30 days.
 
+## Fixed ports
+
+The engine's port, 49134, and the other fixed ports CI listens on (49200 for
+rbac-proxy, 49234, 49271 and 49771 in the suites) are inside the range Linux
+takes the port of an outgoing connection from (32768-60999). A download or a
+test client may get the engine's, and holds it for another minute after it
+closes (`TIME-WAIT`): the engine then logs `address 0.0.0.0:49134 is already in
+use` and keeps running without it.
+
+So the first step of every job that starts an engine on one of them is
+"Reserve the fixed ports" (`net.ipv4.ip_local_reserved_ports`). It has to be the
+first: a reservation keeps a port from new connections and doesn't free one
+that is taken, so the step also prints who has the engine's port (`ss -tanp`;
+nothing, as a rule). In a job container it is an option of the container
+(`--sysctl`). Suites that pick a free port need none.
+
 ## Interface registration checks and release capture
 
 **Why it exists:** Registry discovery is generated from the functions a worker
@@ -136,7 +152,8 @@ prove that this metadata is present or typed.
 **Flow** ([`.github/actions/interface-smoke`](../../.github/actions/interface-smoke/action.yml)):
 
 1. `cargo build --locked` (default features — same as release binary)
-2. Install `iii` CLI + start engine
+2. Install `iii` CLI + start engine; when its port is taken, the step fails at
+   once and names who holds it
 3. Start the worker's binary from a clean copy of its folder, so nothing its
    tests left behind hides a crash (with `--config config.collect.yaml` when
    shipped)
