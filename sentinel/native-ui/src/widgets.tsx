@@ -646,9 +646,11 @@ export const hours = defineWidget({
 
 function HoursView() {
   useSentinel()
-  const { bars, total, said: all, selected, pick } = useLastDay()
+  const { bars, total, whole, said, selected, pick } = useLastDay()
+  // There is no room here for since when it reads: the count says that there may be more.
+  const all = () => (total() && !whole() ? `${grouped(total())} known` : said())
   const it = () => bars()[selected()]
-  const said = () => {
+  const hour = () => {
     const [first, ...rest] = it()?.inIt ?? []
     if (!first) return it()?.known ? 'No errors' : 'None known'
     const more = rest.reduce((n, r) => n + r.n, 0)
@@ -676,7 +678,7 @@ function HoursView() {
             <Row gap={8} testTag="hours-says">
               <Text role="codeSmall">{total() ? (it()?.slot.label ?? '') : ''}</Text>
               <Text role="small" tone="secondary" maxLines={1} weight={1}>
-                {total() ? said() : (gap(bars()[0].slot.from) ?? 'A bar for each hour with errors')}
+                {total() ? hour() : (gap(bars()[0].slot.from) ?? 'A bar for each hour with errors')}
               </Text>
             </Row>
           </Column>

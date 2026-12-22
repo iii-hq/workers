@@ -221,8 +221,10 @@ export function useLastDay() {
     })
   })
   const total = () => bars().reduce((n, b) => n + b.n, 0)
+  /** Every hour of it was read. */
+  const whole = () => bars().every((b) => b.known)
   /** `44 errors`; with none, whether that is known of the whole day. */
-  const said = () => (total() ? count(total(), 'error') : bars().every((b) => b.known) ? 'No errors' : 'None known')
+  const said = () => (total() ? count(total(), 'error') : whole() ? 'No errors' : 'None known')
   /** The hour picked; before that, the one with the most. */
   const selected = () => {
     const at = picked()
@@ -230,7 +232,7 @@ export function useLastDay() {
     const counts = bars().map((b) => b.n)
     return counts.lastIndexOf(Math.max(...counts))
   }
-  return { bars, total, said, selected, pick: setPicked }
+  return { bars, total, whole, said, selected, pick: setPicked }
 }
 
 /** Bars of errors: none is a tick, and what nobody read is nothing at all. */

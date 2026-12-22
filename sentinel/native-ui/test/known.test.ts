@@ -155,6 +155,7 @@ describe('a worker that was just started', () => {
     expect(read(host, 'hour')).toContain('None known')
     const widget = await home('hours', 'M', {}, fresh(none()))
     expect(widget.prop('hours', 'badge')).toBe('None known')
+    expect((await home('hours', 'M', {}, fresh(world()))).prop('hours', 'badge')).toBe('71 known')
     const day = await home('today', 'L', {}, fresh(none()))
     expect(read(day, 'widget-empty')).toEqual(['No error of today is known'])
     const known = await home('today', 'L', {}, none())
