@@ -28,7 +28,7 @@ use iii_activity::{
 };
 use iii_control_plane::config::{PolicyConfig, config_id};
 use iii_control_plane::federation::seal::{
-    CHAT_INFO, chat_frame_aad, chat_request_aad, open_auth, seal_auth,
+    CHAT_INFO, NAMES_INFO, chat_frame_aad, chat_request_aad, names_aad, open_auth, seal_auth,
 };
 use iii_sdk::{CallRequest, Capture, Error, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
@@ -1119,7 +1119,8 @@ async fn a_request_cannot_be_replayed_on_time_on_another_machine_or_with_another
 // --- the keys ----------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_asks_the_person() {
+async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_asks_nothing_of_the_person()
+ {
     let Some(w) = rig().await else { return };
     let (a, b) = (w.a.clone(), w.b.clone());
     // Only the iii-cloud worker hands over keys.
@@ -1146,52 +1147,13 @@ async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_as
         !shown.to_string().contains(&a.public),
         "the public key of a browser is not shown"
     );
-    // The new key raises an info item with the action Block.
-    let item_id = format!("control-plane:chat-key:{}", a.id);
-    let items = call(
-        &w.person,
-        "control-plane::attention::list",
-        json!({ "state": "open" }),
-    )
-    .await
-    .unwrap();
-    let item = items["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| i["id"] == item_id.as_str())
-        .unwrap_or_else(|| panic!("no item for the new key in {items}"));
-    assert_eq!(item["severity"], "info");
-    assert_eq!(item["kind"], "action_required");
-    assert_eq!(item["title"], "A new browser can chat with this machine");
     let fingerprint = shown["chat_keys"][0]["fingerprint"].as_str().unwrap();
     assert_eq!(
         fingerprint,
         iii_control_plane::federation::seal::fingerprint(&a.public).unwrap()
     );
     assert_eq!(fingerprint.len(), 19, "{fingerprint}");
-    assert!(
-        item["description"].as_str().unwrap().contains(fingerprint),
-        "the item carries the fingerprint: {item}"
-    );
-    let actions: Vec<&str> = item["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x["id"].as_str().unwrap())
-        .collect();
-    assert!(actions.contains(&"review"), "{actions:?}");
-    let review = call(
-        &w.person,
-        "control-plane::attention::respond",
-        json!({ "item_id": item_id, "action_id": "review" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(review["key"]["fingerprint"], fingerprint, "{review}");
-    assert_eq!(review["key"]["blocked"], false);
-    assert!(actions.contains(&"block"), "{actions:?}");
-    // A key that is not a key is ignored; a repeated list raises nothing twice.
+    // A key that is not a key is ignored.
     w.keys(&[&a]).await;
     call(
         &w.cloud,
@@ -1208,15 +1170,14 @@ async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_as
         .await
         .unwrap();
     assert_eq!(shown["chat_keys"].as_array().unwrap().len(), 1, "{shown}");
-    // Block, through the item: it closes and the key stays blocked after the next list.
-    let answered = call(
+    // Block, from Sharing: the key stays blocked after the next list.
+    call(
         &w.person,
-        "control-plane::attention::respond",
-        json!({ "item_id": item_id, "action_id": "block" }),
+        "control-plane::federation::set",
+        json!({ "chat_key": { "id": a.id, "blocked": true } }),
     )
     .await
     .unwrap();
-    assert_eq!(answered["status"], "completed", "{answered}");
     let shown = call(&w.person, "control-plane::federation::get", json!({}))
         .await
         .unwrap();
@@ -1246,19 +1207,10 @@ async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_as
     )
     .await
     .unwrap();
-    let ids: Vec<&str> = items["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|i| i["id"].as_str().unwrap())
-        .collect();
-    assert!(
-        !ids.contains(&item_id.as_str()),
-        "the answered item is closed: {ids:?}"
-    );
-    assert!(
-        ids.contains(&format!("control-plane:chat-key:{}", b.id).as_str()),
-        "{ids:?}"
+    assert_eq!(
+        items["items"],
+        json!([]),
+        "a new browser is listed in Sharing and waits on nobody"
     );
     // Only a person blocks or allows a key; an agent cannot, and neither can iii cloud.
     let agent = ExecutionContext {
@@ -1306,7 +1258,7 @@ async fn the_list_of_keys_replaces_the_old_one_keeps_the_blocks_and_a_new_key_as
     .await
     .unwrap_err();
     assert!(unknown.to_string().contains("not_found"), "{unknown}");
-    // A key that is not on the list any more is revoked: it is gone, and so is its item.
+    // A key that is not on the list any more is revoked: it is gone.
     w.keys(&[&b]).await;
     let shown = call(&w.person, "control-plane::federation::get", json!({}))
         .await
@@ -1841,6 +1793,250 @@ async fn what_the_person_and_the_agent_say_is_in_no_database_file_no_log_and_no_
     assert!(leaks.is_empty(), "privacy found:\n- {}", leaks.join("\n- "));
 }
 
+// --- the names of the work, sealed for each browser (§5.1) -------------------------------------------
+
+impl Rig {
+    /// `federation::view` as the iii-cloud worker asks for it, with the sets iii cloud has.
+    async fn names(&self, have: Value) -> Value {
+        call(
+            &self.cloud,
+            "control-plane::federation::view",
+            json!({ "names_have": have }),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Opens a browser's set, as its page does: `(names, items)`.
+    fn open_names(&self, browser: &Browser, view: &Value) -> Option<(Value, Value)> {
+        let set = view["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key_id"] == browser.id)?;
+        let local = view["machine"]["local_id"].as_str().unwrap();
+        let (rev, parts) = (
+            set["rev"].as_i64().unwrap(),
+            set["parts"].as_array().unwrap(),
+        );
+        let (mut names, mut items) = (json!({}), json!({}));
+        for (i, part) in parts.iter().enumerate() {
+            let opened = open_auth(
+                &browser.secret,
+                &self.machine_public,
+                part["enc"].as_str().unwrap(),
+                part["ct"].as_str().unwrap(),
+                &names_aad(local, browser.id, rev, i, parts.len()),
+                NAMES_INFO,
+            )
+            .expect("the browser opens its own set");
+            let body: Value = serde_json::from_slice(&opened).unwrap();
+            assert_eq!(body["v"], 1);
+            assert_eq!(body["local_id"], local);
+            assert_eq!(body["key_id"], browser.id);
+            assert_eq!((&body["rev"], &body["part"]), (&json!(rev), &json!(i)));
+            assert_eq!(body["of"], json!(parts.len()));
+            assert!(body["at"].as_i64().unwrap() > 0);
+            for (into, from) in [(&mut names, "names"), (&mut items, "items")] {
+                for (id, value) in body[from].as_object().unwrap() {
+                    into[id] = value.clone();
+                }
+            }
+        }
+        Some((names, items))
+    }
+
+    /// Counts `on-federation-changed`, as the iii-cloud worker observes it.
+    fn announcements(&self) -> Arc<AtomicUsize> {
+        let count = Arc::new(AtomicUsize::new(0));
+        let sink = count.clone();
+        self.cloud.register_function(
+            "iii-cloud::on-federation",
+            RegisterFunction::new(move |_: Value| {
+                sink.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, Error>(json!({ "ok": true }))
+            }),
+        );
+        self.cloud.observe(
+            Source::function("control-plane::on-federation-changed").capture([Capture::Input]),
+            "iii-cloud::on-federation",
+        );
+        count
+    }
+}
+
+fn have(view: &Value) -> Vec<Value> {
+    view["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| json!({ "key_id": s["key_id"], "rev": s["rev"] }))
+        .collect()
+}
+
+/// Waits for one more announcement than `before`, and gives the count.
+async fn one_more(count: &AtomicUsize, before: usize, what: &str) -> usize {
+    until(15, || async {
+        let now = count.load(Ordering::SeqCst);
+        (now > before).then_some(now)
+    })
+    .await
+    .unwrap_or_else(|| panic!("not announced: {what}"))
+}
+
+/// Lets what was announced settle, so the next announcement is the next change's.
+async fn quiet(count: &AtomicUsize) -> usize {
+    let mut last = count.load(Ordering::SeqCst);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let now = count.load(Ordering::SeqCst);
+        if now == last {
+            return now;
+        }
+        last = now;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_names_go_sealed_for_each_browser_when_they_change_and_never_in_the_clear() {
+    let Some(mut w) = rig().await else { return };
+    // Sharing alone, the chat off: the names follow what is shared.
+    w.share(json!({})).await;
+    let (named, renamed, hidden) = (sentinel("name"), sentinel("renamed"), sentinel("hidden"));
+    let started = iii_activity::now_ms();
+    let called = |external: &str, project: &str, name: &str| {
+        let mut record = session(external, Some(project));
+        record.name = name.to_owned();
+        record.started_at = Some(started);
+        record
+    };
+    w.put(called("s1", "p1", &named)).await;
+    w.put(called("s2", "p2", &hidden)).await;
+    let (a, b) = (w.a.clone(), w.b.clone());
+    let count = w.announcements();
+    w.keys(&[&a, &b]).await;
+    let mut seen = one_more(&count, 0, "a new browser").await;
+
+    // Without `names_have` the answer is the one an older worker knows.
+    let mut answers = vec![
+        call(&w.cloud, "control-plane::federation::view", json!({}))
+            .await
+            .unwrap(),
+    ];
+    assert!(answers[0].get("names").is_none(), "{}", answers[0]);
+    assert_eq!(answers[0]["machine"]["names"], true);
+    // With an empty one, a set for each browser: the shared project's work, and nothing else's.
+    let id = session_id("s1");
+    let first = until(10, || async {
+        let view = w.names(json!([])).await;
+        let (names, _) = w.open_names(&a, &view)?;
+        (names == json!({ id.clone(): named })).then_some(view)
+    })
+    .await
+    .expect("the set of the shared project");
+    assert_eq!(
+        w.open_names(&b, &first).unwrap().0,
+        json!({ id.clone(): named })
+    );
+    // What iii cloud has is not sent again, and one it lacks comes alone.
+    let both = have(&first);
+    assert_eq!(both.len(), 2);
+    assert_eq!(w.names(json!(both)).await["names"], json!([]));
+    let only = w.names(json!([both[0]])).await;
+    assert_eq!(have(&only), vec![both[1].clone()]);
+
+    // A name that changes alone is announced, and the view stays as it was.
+    seen = seen.max(quiet(&count).await);
+    let before = w.names(json!(both)).await;
+    w.put(called("s1", "p1", &renamed)).await;
+    seen = one_more(&count, seen, "a name that changed").await;
+    let after = w.names(json!(both)).await;
+    for part in ["projects", "activities", "attention"] {
+        assert_eq!(after[part], before[part], "the view does not say a name");
+    }
+    assert_eq!(
+        w.open_names(&a, &after).unwrap().0,
+        json!({ id.clone(): renamed })
+    );
+    let both = have(&after);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[0]["rev"].as_i64() > have(&first)[0]["rev"].as_i64());
+
+    // A blocked browser gets an empty set in place of the one it had; the other gets nothing.
+    let block = |id: &'static str, blocked: bool| {
+        let person = w.person.clone();
+        async move {
+            call(
+                &person,
+                "control-plane::federation::set",
+                json!({ "chat_key": { "id": id, "blocked": blocked } }),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    seen = seen.max(quiet(&count).await);
+    let shown = block(b.id, true).await;
+    seen = one_more(&count, seen, "a blocked browser").await;
+    let blocked_at = shown["chat_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["id"] == b.id)
+        .unwrap()["blocked_at"]
+        .clone();
+    let blocked = w.names(json!(both)).await;
+    assert_eq!(
+        blocked["names"],
+        json!([{ "key_id": b.id, "rev": blocked_at, "parts": [] }])
+    );
+    let a_now = both.iter().find(|h| h["key_id"] == a.id).unwrap().clone();
+    let with_block = json!([a_now, { "key_id": b.id, "rev": blocked_at }]);
+    assert_eq!(w.names(with_block.clone()).await["names"], json!([]));
+    // Allowed again, it reads the names again.
+    seen = seen.max(quiet(&count).await);
+    block(b.id, false).await;
+    one_more(&count, seen, "a browser allowed again").await;
+    let again = w.names(with_block).await;
+    assert_eq!(have(&again).len(), 1);
+    assert_eq!(
+        w.open_names(&b, &again).unwrap().0,
+        json!({ id.clone(): renamed })
+    );
+
+    // What the person stops sharing leaves the set in the next pass.
+    w.share(json!({ "projects": { "p1": false, "p2": true } }))
+        .await;
+    let moved = w.names(json!(both)).await;
+    assert_eq!(
+        w.open_names(&a, &moved).unwrap().0,
+        json!({ session_id("s2"): hidden })
+    );
+    // A revoked key is sealed for no more.
+    w.keys(&[&a]).await;
+    assert_eq!(have(&w.names(json!([])).await).len(), 1);
+
+    answers.extend([first, only, before, after, blocked, again, moved]);
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    assert!(log.contains("control-plane"), "the log was captured");
+    let private = {
+        let db = w.db();
+        db.query_row(
+            "SELECT value FROM settings WHERE key = 'machine_secret_key'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    for secret in [&named, &renamed, &hidden, &private] {
+        for answer in &answers {
+            assert!(!answer.to_string().contains(secret.as_str()), "{answer}");
+        }
+        assert!(!log.contains(secret.as_str()), "the log has {secret}");
+    }
+}
+
 // --- the grant of the chat ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1957,13 +2153,17 @@ async fn an_item_is_asked_for_by_id_and_the_list_of_conversations_is_watched() {
     assert_eq!(done["item"]["kind"], "question", "{done}");
     let (_, none) = w.chat("item", json!({ "item_id": "nope" })).await;
     assert_eq!(reason(&none), "item_closed");
-    let (_, wrong) = w
-        .chat(
-            "item",
-            json!({ "item_id": format!("control-plane:chat-key:{}", a.id) }),
-        )
-        .await;
-    assert_eq!(reason(&wrong), "action_not_allowed");
+    // One of a kind the chat does not answer.
+    let review_id = format!("default:{PROVIDER}:attention:review");
+    let mut review = attention(&review_id, &external, "action_required", &["review"]);
+    review.activity_id = Some(conversation.clone());
+    w.raise(review).await;
+    until(10, || async {
+        let (_, wrong) = w.chat("item", json!({ "item_id": review_id })).await;
+        (reason(&wrong) == "action_not_allowed").then_some(())
+    })
+    .await
+    .expect("not an item the chat answers");
 }
 
 /// From iii cloud's chat, the person has the agent of the conversation pause,

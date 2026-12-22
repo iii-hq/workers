@@ -8,6 +8,7 @@
 //! cloud may ask or send has a grant of its own, all off by default (§7.10).
 
 pub mod chat;
+pub mod names;
 pub mod others;
 pub mod remote;
 pub mod seal;
@@ -62,6 +63,8 @@ pub struct State {
     /// Wakes the announcer: something that may be in the view changed.
     pub kick: Notify,
     announced: Mutex<Announced>,
+    /// The names of the work, sealed for the browsers.
+    pub names: names::State,
     /// One `set` at a time: each reads, changes and writes the whole
     /// configuration, so two at once would each drop the other's change.
     setting: tokio::sync::Mutex<()>,
@@ -71,6 +74,8 @@ pub struct State {
 struct Announced {
     structural: Option<String>,
     history_seq: i64,
+    /// The `rev` of the set of names.
+    names: Option<i64>,
 }
 
 impl State {
@@ -83,6 +88,13 @@ impl State {
     /// sharing settings changed).
     fn forget(&self) {
         *self.announced.lock().unwrap_or_else(|e| e.into_inner()) = Announced::default();
+    }
+
+    /// Announces though the view did not move: what changed goes beside it (a browser that
+    /// reads the names, the counts of the other machines).
+    fn announce_again(&self) {
+        self.forget();
+        self.kick();
     }
 }
 
@@ -433,7 +445,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
     person_only(ctx)?;
     let _one_at_a_time = ctx.federation.setting.lock().await;
     if let Some(change) = &req.chat_key {
-        chat::set_blocked(ctx, &change.id, change.blocked).await?;
+        chat::set_blocked(ctx, &change.id, change.blocked)?;
     }
     let mut config = config::current(&ctx.policy);
     let before = grants(&config);
@@ -601,6 +613,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
             .map_err(db)?;
     }
     config::store(ctx, &config).await?;
+    ctx.federation.names.renew();
     ctx.federation.forget();
     ctx.federation.kick();
     crate::admission::promote(ctx).await;
@@ -647,36 +660,46 @@ pub async fn budgets(ctx: &Ctx, req: FederationBudgetsRequest) -> Result<Applied
 
 /// Tells whoever observes `on-federation-changed` when the view changed: the
 /// hash of the view without the resource numbers, at most once per
-/// `federation.debounce_ms`; new history entries announce themselves too.
+/// `federation.debounce_ms`; new history entries announce themselves too, and
+/// so does a name that changed alone.
 pub async fn run(ctx: std::sync::Arc<Ctx>) {
+    let mut again = None;
     loop {
-        ctx.federation.kick.notified().await;
+        // A big set of names that changed too soon after the last one is looked at again.
+        match again {
+            Some(wait) => {
+                let _ = tokio::time::timeout(wait, ctx.federation.kick.notified()).await;
+            }
+            None => ctx.federation.kick.notified().await,
+        }
         let debounce = config::current(&ctx.policy).federation.debounce_ms;
         tokio::time::sleep(std::time::Duration::from_millis(u64::from(debounce))).await;
-        announce(&ctx).await;
+        again = announce(&ctx).await;
     }
 }
 
-async fn announce(ctx: &Ctx) {
-    let Ok(built) = view::build(ctx) else {
-        return;
-    };
+/// Gives how long until a set of names left as it was may be made again.
+async fn announce(ctx: &Ctx) -> Option<std::time::Duration> {
+    let built = view::build(ctx).ok()?;
     let structural = view::structural_hash(&built.json);
     let history_seq = built.history_seq;
+    let (names, wait) = ctx.federation.names.refresh(built.names, now_ms());
     let changed = {
         let mut announced = ctx.federation.announced();
-        let same = announced.structural.as_deref() == Some(structural.as_str());
+        let same = announced.structural.as_deref() == Some(structural.as_str())
+            && announced.names == Some(names);
         let more_history = history_seq > announced.history_seq;
         if same && !more_history {
             false
         } else {
             announced.structural = Some(structural);
+            announced.names = Some(names);
             announced.history_seq = announced.history_seq.max(history_seq);
             true
         }
     };
     if !changed || !ctx.iii.is_observed(CHANGED) {
-        return;
+        return wait;
     }
     let revision = view::revision_of(&ctx.store, &built.json).unwrap_or(0);
     ctx.send(vec![Emit {
@@ -687,6 +710,7 @@ async fn announce(ctx: &Ctx) {
         }),
     }])
     .await;
+    wait
 }
 
 impl State {

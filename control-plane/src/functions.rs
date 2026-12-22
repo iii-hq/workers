@@ -676,7 +676,9 @@ fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "federation::view",
         "What would leave this machine, as iii cloud sees it.",
-        |ctx, _: Empty| crate::federation::view::view(ctx).map_err(db),
+        |ctx, req: crate::federation::names::ViewRequest| {
+            crate::federation::view::view(ctx, req).map_err(db)
+        },
     );
     register(
         iii,

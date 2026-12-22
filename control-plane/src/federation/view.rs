@@ -1,8 +1,9 @@
 //! What leaves the machine (ARCHITECTURE §7.4, §7.13): two serializers of a
 //! closed list. A field that is not written here cannot be in the answer, so
 //! adding one to the registry shares nothing. Only projects the person chose
-//! enter; names, descriptions, commands, paths, ports, urls and the text of an
-//! item never do.
+//! enter; descriptions, commands, paths, ports, urls and the text of an item
+//! never do, and the names of the work only sealed for the person's browsers
+//! ([`names`]).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,7 +12,7 @@ use rusqlite::{Connection, params_from_iter, types::Value as Sql};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Grants, SharedProject, grants, history_since, shared};
+use super::{Grants, SharedProject, grants, history_since, names, shared};
 use crate::config;
 use crate::ctx::Ctx;
 use crate::resources::usage;
@@ -28,6 +29,8 @@ pub struct Built {
     pub json: Value,
     /// The newest history entry that may leave, or 0.
     pub history_seq: i64,
+    /// What the work is called, before it is sealed: never part of `json`.
+    pub names: Vec<names::Part>,
 }
 
 fn labels(ctx: &Ctx) -> HashMap<String, String> {
@@ -56,7 +59,7 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
         json!({
             "cpu_percent": m.cpu_percent, "memory_used": m.memory_used, "memory_total": m.memory_total,
             "pressure": matches!(m.pressure.as_str(), "normal" | "warning" | "critical").then_some(m.pressure),
-            "sampled_at": m.sampled_at,
+            "cpu_count": m.cpu_count, "sampled_at": m.sampled_at,
         })
     });
     json!({
@@ -73,6 +76,8 @@ fn machine(ctx: &Ctx, grants: &Grants) -> Value {
         },
         "accept_work": grants.accept_work,
         "chat": grants.chat,
+        // This machine seals the names of the work for the browsers.
+        "names": true,
         "fleet_budgets": grants.fleet_budgets,
         "history_sync": grants.history_sync,
         "public_key": super::seal::public_key(&ctx.store),
@@ -144,7 +149,7 @@ fn activities(
 }
 
 /// At most 50 finished ones per project, the newest.
-fn trim_finished(rows: Vec<Row>) -> Vec<Value> {
+fn trim_finished(rows: Vec<Row>) -> Vec<Row> {
     let mut finished: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
     for row in rows.iter().filter(|r| r.finished.is_some()) {
         finished
@@ -159,7 +164,6 @@ fn trim_finished(rows: Vec<Row>) -> Vec<Value> {
     }
     rows.into_iter()
         .filter(|r| !dropped.contains(&r.id))
-        .map(|r| r.value)
         .collect()
 }
 
@@ -238,14 +242,14 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
     let day_start = usage::day_start(now, config.resources.day_offset_minutes);
     let since = history_since(&ctx.store);
     // The names the harness gives today win over the ones kept when it was chosen.
-    let names: HashMap<String, String> = ctx
+    let project_names: HashMap<String, String> = ctx
         .projects_cache()
         .unwrap_or_default()
         .iter()
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
         .collect();
-    let (rows, items, usage_by_project, history_seq, active, attention_count, mut summaries) = ctx.store.with_conn(|conn| {
-        let rows = activities(conn, &chosen, &labels, now)?;
+    let (activities, items, names, usage_by_project, history_seq, active, attention_count, mut summaries) = ctx.store.with_conn(|conn| {
+        let rows = trim_finished(activities(conn, &chosen, &labels, now)?);
         let summaries = crate::summary::counts(conn, None, now - DAY_MS, now, day_start)?;
         let items = attention(conn, &chosen)?;
         let mut usage = HashMap::new();
@@ -271,14 +275,16 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
                 *attention_count.entry(project.to_owned()).or_default() += 1;
             }
         }
-        Ok((rows, items, usage, history_seq, active, attention_count, summaries))
+        let activities: Vec<Value> = rows.into_iter().map(|r| r.value).collect();
+        let names = names::read(conn, &chosen, &activities, &items, now)?;
+        Ok((activities, items, names, usage, history_seq, active, attention_count, summaries))
     })?;
     let projects: Vec<Value> = chosen
         .iter()
         .map(|(id, project)| {
             let mut value = json!({
                 "id": id,
-                "name": names.get(id).unwrap_or(&project.name),
+                "name": project_names.get(id).unwrap_or(&project.name),
                 "active": active.get(id).copied().unwrap_or(0),
                 "attention": attention_count.get(id).copied().unwrap_or(0),
             });
@@ -295,10 +301,14 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         "generated_at": now,
         "machine": machine(ctx, &grants),
         "projects": projects,
-        "activities": trim_finished(rows),
+        "activities": activities,
         "attention": items,
     });
-    Ok(Built { json, history_seq })
+    Ok(Built {
+        json,
+        history_seq,
+        names,
+    })
 }
 
 /// The origins that may leave, by type only (company view §1.1, §4.3).
@@ -333,7 +343,7 @@ fn summary(counts: crate::summary::Counts) -> Value {
     })
 }
 
-fn is_final(activity: &Value) -> bool {
+pub(super) fn is_final(activity: &Value) -> bool {
     matches!(
         activity["observed_state"].as_str(),
         Some("stopped" | "completed" | "failed")
@@ -408,11 +418,19 @@ pub fn revision_of(store: &Store, view: &Value) -> Result<u64, StoreError> {
     })
 }
 
-/// `federation::view`.
-pub fn view(ctx: &Ctx) -> Result<SharedViewResponse, StoreError> {
+/// `federation::view`. The names are no part of the view: neither its revision nor its hash
+/// moves with them.
+pub fn view(ctx: &Ctx, request: names::ViewRequest) -> Result<SharedViewResponse, StoreError> {
     let mut built = build(ctx)?;
     let revision = revision_of(&ctx.store, &built.json)?;
     built.json["revision"] = json!(revision);
+    let names = match request.names_have {
+        Some(have) => {
+            ctx.federation.names.refresh(built.names, now_ms());
+            Some(names::missing(ctx, &have, built.json.to_string().len())?)
+        }
+        None => None,
+    };
     let take = |key: &str| built.json[key].as_array().cloned().unwrap_or_default();
     Ok(SharedViewResponse {
         contract: 1,
@@ -422,6 +440,7 @@ pub fn view(ctx: &Ctx) -> Result<SharedViewResponse, StoreError> {
         projects: take("projects").into_iter().map(Json).collect(),
         activities: take("activities").into_iter().map(Json).collect(),
         attention: take("attention").into_iter().map(Json).collect(),
+        names,
     })
 }
 

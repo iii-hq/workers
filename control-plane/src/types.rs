@@ -528,6 +528,10 @@ pub struct SharedViewResponse {
     pub projects: Vec<Json>,
     pub activities: Vec<Json>,
     pub attention: Vec<Json>,
+    /// The names of the work iii cloud lacks, sealed for each browser; only
+    /// when the request says which ones it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<crate::federation::names::NamesSet>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

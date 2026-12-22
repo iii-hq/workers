@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_activity::{
-    Actor, AttentionAction, AttentionRecord, AttentionSeverity, AttentionState, Authority,
-    CallerCheck, IIICLOUD_REFERENCE, MessageRequest, Origin, TranscriptRequest, now_ms,
+    Actor, Authority, CallerCheck, IIICLOUD_REFERENCE, MessageRequest, Origin, TranscriptRequest,
+    now_ms,
 };
 use iii_sdk::{
     CallAction, CallRequest, Error, IIIClient, ObserverHandle, RegisterFunction, Source,
@@ -38,8 +38,8 @@ pub const FRAMES: &str = "control-plane::on-chat-frames";
 /// Where `session::on-message-added` is observed into, only while a watch lives.
 const WAKE: &str = "control-plane::on-chat-message";
 const MESSAGE_ADDED: &str = "session::on-message-added";
-/// The prefix of the item raised for a key that is new on this machine.
-pub const KEY_ITEM_PREFIX: &str = "control-plane:chat-key:";
+/// The prefix of the item an older version raised for a key that was new on this machine.
+const KEY_ITEM_PREFIX: &str = "control-plane:chat-key:";
 
 /// How long a `watch` lasts unless the browser renews it.
 const WATCH_MS: i64 = 5 * 60 * 1000;
@@ -118,25 +118,36 @@ pub struct ChatFramesEvent {
 
 // --- the keys -------------------------------------------------------------------------------
 
-struct Key {
-    id: String,
-    public_key: String,
-    blocked: bool,
+pub(super) struct Key {
+    pub(super) id: String,
+    pub(super) public_key: String,
+    pub(super) blocked_at: Option<i64>,
+}
+
+fn key_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Key> {
+    Ok(Key {
+        id: row.get(0)?,
+        public_key: row.get(1)?,
+        blocked_at: row.get(2)?,
+    })
+}
+
+/// Every key iii cloud says is alive, the blocked ones included.
+pub(super) fn live_keys(store: &Store) -> Result<Vec<Key>, StoreError> {
+    store.with_conn(|c| {
+        c.prepare("SELECT id, public_key, blocked_at FROM chat_keys ORDER BY created_at, id")?
+            .query_map([], key_of)?
+            .collect()
+    })
 }
 
 fn key_row(store: &Store, id: &str) -> Option<Key> {
     store
         .with_conn(|c| {
             c.query_row(
-                "SELECT id, public_key, blocked_at IS NOT NULL FROM chat_keys WHERE id = ?1",
+                "SELECT id, public_key, blocked_at FROM chat_keys WHERE id = ?1",
                 [id],
-                |r| {
-                    Ok(Key {
-                        id: r.get(0)?,
-                        public_key: r.get(1)?,
-                        blocked: r.get(2)?,
-                    })
-                },
+                key_of,
             )
             .optional()
         })
@@ -182,53 +193,9 @@ fn valid_key_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// The item of a key that is new here (Q7, variant A): the key already works; the person may
-/// look at it or block it.
-fn key_item(id: &str, label: Option<&str>, public_key: &str) -> AttentionRecord {
-    let name = label.unwrap_or("an unnamed browser");
-    let fingerprint = seal::fingerprint(public_key).unwrap_or_default();
-    let mut block = AttentionAction::new("block", "Block");
-    block.style = Some("danger".into());
-    AttentionRecord {
-        id: format!("{KEY_ITEM_PREFIX}{id}"),
-        activity_id: None,
-        project_id: None,
-        source: "control-plane".into(),
-        kind: "action_required".into(),
-        severity: AttentionSeverity::Info,
-        title: "A new browser can chat with this machine".into(),
-        description: format!(
-            "{name}, key {fingerprint}. It signed in to iii cloud with your account. Block it if it is not yours."
-        ),
-        subject: None,
-        actions: vec![AttentionAction::new("review", "Review…"), block],
-        state: AttentionState::Open,
-        created_at: now_ms(),
-        resolved_at: None,
-        resolved_by: None,
-    }
-}
-
-/// What "Review…" shows: the key of a browser, to compare with the one its own screen shows.
-pub fn review_key(store: &Store, id: &str) -> Option<Value> {
-    let (label, public_key, blocked): (Option<String>, String, bool) = store
-        .with_conn(|c| {
-            c.query_row(
-                "SELECT label, public_key, blocked_at IS NOT NULL FROM chat_keys WHERE id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-        })
-        .ok()
-        .flatten()?;
-    Some(json!({
-        "id": id, "label": label, "fingerprint": seal::fingerprint(&public_key), "blocked": blocked,
-    }))
-}
-
 /// `control-plane::federation::chat_keys`: replaces the list with iii cloud's, keeping what the
-/// person blocked. A key that is not on the list is revoked.
+/// person blocked. A key that is not on the list is revoked. A new one works at once, and gets
+/// the names of the work in the next pass; Sharing lists it, with Block.
 pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<AppliedFlag, Error> {
     CallerCheck::new(IIICLOUD_REFERENCE)
         .require(&ctx.iii)
@@ -251,26 +218,22 @@ pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<Appl
     let (added, removed) = ctx
         .store
         .with_tx(|conn| {
-            let mut known: Vec<String> = Vec::new();
-            {
-                let mut statement = conn.prepare("SELECT id FROM chat_keys")?;
-                for id in statement.query_map([], |r| r.get::<_, String>(0))? {
-                    known.push(id?);
-                }
-            }
-            let mut added = Vec::new();
+            let known: Vec<(String, String)> = conn
+                .prepare("SELECT id, public_key FROM chat_keys")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut added = false;
             for (id, public_key, label, created_at) in &listed {
                 conn.execute(
                     "INSERT INTO chat_keys (id, public_key, label, created_at) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT(id) DO UPDATE SET public_key = excluded.public_key, label = excluded.label",
                     params![id, public_key, label, created_at.unwrap_or(now)],
                 )?;
-                if !known.contains(id) {
-                    added.push((id.clone(), label.clone(), public_key.clone()));
-                }
+                added |= !known.iter().any(|(k, public)| k == id && public == public_key);
             }
             let removed: Vec<String> = known
                 .into_iter()
+                .map(|(id, _)| id)
                 .filter(|id| !listed.iter().any(|(listed_id, ..)| listed_id == id))
                 .collect();
             for id in &removed {
@@ -283,25 +246,32 @@ pub async fn apply_keys(ctx: &Arc<Ctx>, request: ChatKeysRequest) -> Result<Appl
     ctx.chat
         .sent()
         .retain(|(key, _)| !removed.iter().any(|gone| gone == key));
-    let system = crate::attention::itself();
-    for id in &removed {
-        crate::attention::close_and_tell(
-            ctx,
-            &format!("{KEY_ITEM_PREFIX}{id}"),
-            &system,
-            "dismissed",
-        )
-        .await;
-    }
-    for (id, label, public_key) in added {
-        let _ = crate::attention::raise(ctx, key_item(&id, label.as_deref(), &public_key)).await;
+    if added {
+        ctx.federation.announce_again();
     }
     Ok(AppliedFlag { applied: true })
 }
 
-/// Blocks, or allows again, one browser's key (only the person asks: `federation::set` and
-/// the answer to the item of a new key).
-pub async fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error> {
+/// A new browser no longer waits on the person (§5.1.8): what an older version left open goes.
+async fn close_key_items(ctx: &Ctx) {
+    let open: Vec<String> = ctx
+        .store
+        .with_conn(|c| {
+            c.prepare("SELECT id FROM attention WHERE state = 'open' AND substr(id, 1, ?1) = ?2")?
+                .query_map(
+                    params![KEY_ITEM_PREFIX.len() as i64, KEY_ITEM_PREFIX],
+                    |r| r.get(0),
+                )?
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in open {
+        crate::attention::close_and_tell(ctx, &id, &crate::attention::itself(), "dismissed").await;
+    }
+}
+
+/// Blocks, or allows again, one browser's key (only the person asks: `federation::set`).
+pub(super) fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error> {
     let changed = ctx
         .store
         .with_tx(|conn| {
@@ -321,14 +291,8 @@ pub async fn set_blocked(ctx: &Ctx, id: &str, blocked: bool) -> Result<(), Error
     }
     if blocked {
         ctx.chat.sent().retain(|(key, _)| key.as_str() != id);
-        crate::attention::close_and_tell(
-            ctx,
-            &format!("{KEY_ITEM_PREFIX}{id}"),
-            &Authority::local_user(),
-            "resolved",
-        )
-        .await;
     }
+    ctx.federation.announce_again();
     Ok(())
 }
 
@@ -433,7 +397,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
     let Some(key) = key_row(&ctx.store, key_id) else {
         return early("key_unknown");
     };
-    if key.blocked {
+    if key.blocked_at.is_some() {
         return early("key_blocked");
     }
     // 5.
@@ -1366,6 +1330,7 @@ async fn drop_observer(ctx: &Ctx) {
 /// Seals frames for the browsers that watch a conversation, while one does. With nobody
 /// watching nothing is observed, read, sealed or sent (D62).
 pub async fn run(ctx: Arc<Ctx>) {
+    close_key_items(&ctx).await;
     loop {
         if live_watches(&ctx) == 0 {
             drop_observer(&ctx).await;
@@ -1404,7 +1369,7 @@ fn watches(ctx: &Ctx) -> Vec<Watch> {
                         key: Key {
                             id: r.get(0)?,
                             public_key: r.get(1)?,
-                            blocked: false,
+                            blocked_at: None,
                         },
                         conversation: r.get(2)?,
                         cursor: r.get(3)?,
