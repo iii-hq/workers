@@ -146,7 +146,7 @@ export function stateOf(s: Session): State {
   const last = lastAct(s)
   if (asks(s)) return { text: 'Waits for your answer', tone: 'attention', live: false }
   if (iHold(s)) return { text: 'You have the wheel', tone: 'default', live: true }
-  if (holds(s)) return { text: 'Something else has the wheel', tone: 'default', live: true }
+  if (holds(s)) return { text: 'The wheel is taken', tone: 'default', live: true }
   if (works(s) && !last) return { text: `A task is on ${s.run?.app || 'it'}`, tone: 'muted', live: true }
   if (last && inUse(s)) return { text: `${did(last)} ${ago(last.at, now())}`, tone: 'muted', live: true }
   if (last) return { text: `Quiet for ${ago(last.at, now()).replace(' ago', '')}`, tone: 'muted', live: false }

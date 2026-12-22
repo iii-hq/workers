@@ -141,7 +141,7 @@ describe('what happens while it is open', () => {
   it('somebody takes the wheel, and gives it back', async () => {
     const world = await wall()
     await changes(host, world, 'c2', held(world, 'c2', NOW))
-    expect(host.prop('main-state', 'text')).toBe('Something else has the wheel')
+    expect(host.prop('main-state', 'text')).toBe('The wheel is taken')
     await changes(host, world, 'c2', { hold: undefined })
     expect(host.prop('main-state', 'text')).toMatch(/^An agent clicked/)
   })
