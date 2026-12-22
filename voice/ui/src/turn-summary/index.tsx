@@ -8,8 +8,10 @@
 import type { Host, SessionTurnSummaryProps, SessionTurnSummaryRegistration } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Volume2 } from '@iii-workers/icons'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { doctor, speakFromReport } from '../lib/client'
+import { useSettingsChanged } from '../lib/settings-events'
+import { readingRoute } from '../lib/reading-route'
 import type { DoctorResponse } from '../lib/types'
 import { useBrowserPlayback } from '../lib/playback'
 import { fetchSpokenReply, selectedChatText, subscribeAutoReplies, type SpokenReply } from '../lib/voice-chat'
@@ -21,28 +23,41 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     const [report, setReport] = useState<DoctorResponse | null>(null)
     const { state: speakState, play, enqueue, stop: onStop } = useBrowserPlayback()
     const failed = speakState.phase === 'error'
-    const needsReport = report === null
-    useEffect(() => {
-      // Keep the request bound to its original report. A failure refreshes
-      // the next explicit attempt without replaying any text.
-      if (!needsReport && !failed) return
-      let cancelled = false
-      doctor(host.iii)
-        .then((res) => {
-          if (!cancelled) setReport(res)
+    const latest = useRef(0)
+    const refresh = useCallback(() => {
+      const request = ++latest.current
+      void doctor(host.iii)
+        .then((next) => {
+          if (request === latest.current) setReport(next)
         })
         .catch(() => {
-          if (!cancelled && !failed) setReport(null)
+          // Keep the last report. The worker still checks every request.
         })
-      return () => {
-        cancelled = true
-      }
-    }, [failed, host, needsReport])
+    }, [host])
+    useEffect(() => {
+      refresh()
+      return () => { latest.current++ }
+    }, [refresh])
+    useEffect(() => { if (failed) refresh() }, [failed, refresh])
+    useSettingsChanged(host, refresh)
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
-    const [autoSession, setAutoSession] = useState<string | null>(null)
+    const [autoSession, setAutoSession] = useState<{ id: string; local: boolean } | null>(null)
     const [autoError, setAutoError] = useState<string | null>(null)
-    const autoRead = autoSession === sessionId
+    const route = report && readingRoute(report.tts)
+    const local = route?.engineIsLocal === true && route.presetLanguages === 0
+    const autoRead = autoSession?.id === sessionId && autoSession.local === local
+      && report?.chat_controls !== false && route !== null && route.state !== 'off'
+    // A refresh must neither resubscribe mid-reply nor silently take a local
+    // session to a provider. Only future chunks use the refreshed version.
+    const streamReport = useRef<DoctorResponse | null>(null)
+    useEffect(() => {
+      streamReport.current = autoRead ? report : null
+      if (autoSession && !autoRead) {
+        setAutoSession(null)
+        onStop()
+      }
+    }, [autoRead, autoSession, report, onStop])
     const replyRef = useRef(lastReply)
     replyRef.current = lastReply
     const hasReply = lastReply !== null
@@ -58,7 +73,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     }, [sessionId])
 
     useEffect(() => {
-      if (!autoRead || !report) return
+      if (!autoRead) return
       try {
         return subscribeAutoReplies(host.iii, sessionId, {
           initialReplyId: replyRef.current?.id,
@@ -66,7 +81,10 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
           onStarted: onStop,
           streaming: {
             prepare: (text, complete) => host.iii.call('voice::speech::prepare', { text, complete }),
-            onChunk: (text) => enqueue(() => speakFromReport(host.iii, { text, text_format: 'plain' }, report)),
+            onChunk: (text) => {
+              const snapshot = streamReport.current
+              if (snapshot) enqueue(() => speakFromReport(host.iii, { text, text_format: 'plain' }, snapshot))
+            },
           },
           onReply: setLastReply,
           onError: (error) => { setAutoError(errorMessage(error)); setAutoSession(null); onStop() },
@@ -74,7 +92,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
       } catch (error) {
         setAutoError(errorMessage(error))
       }
-    }, [sessionId, autoRead, enqueue, onStop, report])
+    }, [sessionId, autoRead, enqueue, onStop])
 
     useEffect(() => {
       if (isStreaming) return
@@ -117,22 +135,23 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
           <span className="voice-sub">Reading sends chat text to a speech provider.</span>
         ) : null}
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
-          title="Read replies as they arrive. Language presets can send text to a speech provider even with a local engine."
-          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : sessionId); if (autoRead) onStop() }}>
+          title="Read replies as they arrive."
+          disabled={route?.state === 'off'}
+          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, local }); if (autoRead) onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
         </button>
         {selected && !busy ? <button type="button" className="voice-turn-action"
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => { const text = selected; void play(() => speakFromReport(host.iii, { text, text_format: 'plain' }, report)) }}
-          title={`Read only the selected passage (${selected.length} characters). Language presets may send text to a provider.`}>
+          title={`Read only the selected passage (${selected.length} characters).`}>
           <Volume2 size={16} />Read selection
         </button> : null}
         <button
           type="button"
           className="voice-turn-action"
           disabled={!busy && (!hasReply || isStreaming)}
-          title={busy ? 'Stop reading' : 'Read the last reply aloud. Language presets may send text to a provider.'}
+          title={busy ? 'Stop reading' : 'Read the last reply aloud.'}
           aria-label={busy ? 'Stop reading aloud' : 'Read aloud'}
           onClick={busy ? () => { setAutoSession(null); onStop() } : onReadAloud}
         >

@@ -24,6 +24,13 @@ export function useSettingsChanged(host: Host, onChange: () => void): void {
     const visible = () => {
       if (document.visibilityState === 'visible') reload()
     }
+    // The SDK delivers the initial state synchronously. The caller already
+    // loads on mount, so only subsequent connections need a refresh.
+    let subscribing = true
+    const offConnection = host.iii.addConnectionStateListener((state) => {
+      if (!subscribing && state === 'connected') reload()
+    })
+    subscribing = false
     const timer = window.setInterval(visible, 60_000)
     window.addEventListener('online', visible)
     document.addEventListener('visibilitychange', visible)
@@ -37,6 +44,7 @@ export function useSettingsChanged(host: Host, onChange: () => void): void {
       window.clearInterval(timer)
       window.removeEventListener('online', visible)
       document.removeEventListener('visibilitychange', visible)
+      offConnection()
       offObserver?.()
       offHandler()
     }

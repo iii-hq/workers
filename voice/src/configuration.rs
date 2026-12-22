@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use iii_sdk::{
+    CallRequest, Capture, IIIClient, Observed, ObserverHandle, RegisterFunction, Source,
+};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -115,7 +117,7 @@ pub async fn apply_config(cell: &ConfigCell, mut cfg: WorkerConfig) {
 }
 
 /// Payload of the internal config-change handler: the `configuration::on-updated`
-/// event, captured as output. The handler re-fetches the authoritative value,
+/// event, captured as input. The handler re-fetches the authoritative value,
 /// so it reads only the advisory id.
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct OnConfigChangeEvent {
@@ -144,7 +146,7 @@ pub fn observe_config_changes(
     let engine = iii.clone();
     iii.register_function(
         CONFIG_FN_ID,
-        RegisterFunction::new_async(move |event: OnConfigChangeEvent| {
+        RegisterFunction::new_async(move |event: Observed<OnConfigChangeEvent>| {
             let cell = cell_for_fn.clone();
             let engine = engine.clone();
             let on_reload = on_reload.clone();
@@ -170,7 +172,7 @@ pub fn observe_config_changes(
                 config_id(),
                 speech_entry::speech_id(),
             ))
-            .capture([Capture::Output]),
+            .capture([Capture::Input]),
         CONFIG_FN_ID,
     )
 }
@@ -183,8 +185,8 @@ fn config_update_filters(id: &str, speech_id: &str) -> Value {
     })
 }
 
-fn reload_deployment(event: &OnConfigChangeEvent, speech_id: &str) -> bool {
-    event.id.as_deref() != Some(speech_id)
+fn reload_deployment(event: &Observed<OnConfigChangeEvent>, speech_id: &str) -> bool {
+    event.input.as_ref().and_then(|change| change.id.as_deref()) != Some(speech_id)
 }
 
 /// Reload from the AUTHORITATIVE configuration. Returns true on success.
@@ -296,17 +298,27 @@ mod tests {
 
     #[test]
     fn a_speech_change_skips_deployment_and_recognizer_reload() {
-        let reload = |id: Option<&str>| {
-            reload_deployment(
-                &OnConfigChangeEvent {
-                    id: id.map(str::to_owned),
-                },
-                "speech-id",
-            )
+        let reload = |input: Value| {
+            let activation = serde_json::from_value(json!({
+                "observer_id": "obs-1",
+                "activation_id": "act-1",
+                "function_id": ON_UPDATED_FN,
+                "invocation_id": "inv-1",
+                "status": "success",
+                "started_at_ms": 1,
+                "duration_ms": 0.5,
+                "input": input,
+            }))
+            .unwrap();
+            reload_deployment(&activation, "speech-id")
         };
-        assert!(!reload(Some("speech-id")));
-        assert!(reload(Some("voice")));
-        assert!(reload(None));
+        assert!(!reload(
+            json!({"id": "speech-id", "event_type": "configuration:updated"})
+        ));
+        assert!(reload(
+            json!({"id": "voice", "event_type": "configuration:updated"})
+        ));
+        assert!(reload(Value::Null));
     }
 
     #[test]

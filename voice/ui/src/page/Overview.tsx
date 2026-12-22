@@ -204,8 +204,11 @@ export function Overview({
               label="Default model"
               hint={
                 <>
-                  Language settings can override this default. Live words stay local. New dictation sessions send
-                  finished sentences to {stt.dictation_model ?? stt.model}. Open sessions keep their original route.
+                  Language settings can override this default. Live words stay local.{' '}
+                  {(stt.dictation_model ?? stt.model) === 'router picks'
+                    ? 'The router chooses a provider for each finished sentence in new sessions.'
+                    : `New dictation sessions send finished sentences to ${stt.dictation_model ?? stt.model}.`}{' '}
+                  Open sessions keep their original route.
                 </>
               }
             >

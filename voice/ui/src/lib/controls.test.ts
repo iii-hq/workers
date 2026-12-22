@@ -8,6 +8,8 @@ import { useBarTail } from './bar-tail'
 import type { DictationStatus } from './dictation'
 import { createVoiceTurnSummary } from '../turn-summary'
 import { doctor } from './client'
+import type { DoctorResponse } from './types'
+import { useSettingsChanged } from './settings-events'
 import { subscribeAutoReplies } from './voice-chat'
 
 // Small deterministic hook host: real control code and controller, no DOM or
@@ -26,7 +28,14 @@ vi.mock('react', async (original) => {
       const i = hooks.cursor++
       return hooks.values[i] ?? (hooks.values[i] = { current: initial })
     },
-    useCallback(fn: any) { return fn },
+    useCallback(fn: any, deps: unknown[]) {
+      const i = hooks.cursor++
+      const previous = hooks.values[i]
+      if (!previous || deps.some((value, j) => !Object.is(value, previous.deps[j]))) {
+        hooks.values[i] = { fn, deps }
+      }
+      return hooks.values[i].fn
+    },
     useSyncExternalStore(_subscribe: any, snapshot: any) { return snapshot() },
     useEffect(effect: () => any, deps: unknown[]) {
       const i = hooks.cursor++
@@ -55,6 +64,7 @@ vi.mock('./client', async (original) => ({
   dictationStart: (iii: any, req: any) => iii.call('voice::dictation::start', req),
   dictationStop: (iii: any, req: any) => iii.call('voice::dictation::stop', req),
 }))
+vi.mock('./settings-events', () => ({ useSettingsChanged: vi.fn() }))
 vi.mock('./playback', () => ({ useBrowserPlayback: () => playback }))
 vi.mock('./voice-chat', () => ({
   fetchSpokenReply: vi.fn(async () => ({ id: 'reply', text: 'Hello.' })),
@@ -211,6 +221,46 @@ describe('microphone button gestures with unresolved permission', () => {
 })
 
 describe('chat read-aloud controls use current availability on every attempt', () => {
+  it('follows a speed edit without restarting the stream or changing queued requests', async () => {
+    const call = vi.fn()
+    const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
+    const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
+    view(); await Promise.resolve(); await Promise.resolve()
+    const toggle = all(view()).find((node) => isValidElement(node)
+      && (node.props as any)['aria-pressed'] === false) as ReactElement<any>
+    toggle.props.onClick(); view()
+    const stream = vi.mocked(subscribeAutoReplies).mock.calls.at(-1)![2].streaming!
+    stream.onChunk('Before.')
+    const original = await vi.mocked(doctor).mock.results[0].value
+    vi.mocked(doctor).mockResolvedValueOnce({ ...original, speech_version: 4 })
+    vi.mocked(useSettingsChanged).mock.calls.at(-1)![1]()
+    await Promise.resolve(); await Promise.resolve(); view()
+    expect(subscribeAutoReplies).toHaveBeenCalledOnce()
+    stream.onChunk('After.')
+    for (const [synthesize] of playback.enqueue.mock.calls) await synthesize()
+    expect(call.mock.calls.map(([, req]) => req.if_speech_version)).toEqual([3, 4])
+  })
+
+  it('turns off automatic reading before a local session can start using a provider', async () => {
+    vi.mocked(doctor).mockResolvedValueOnce({
+      chat_controls: true, speech_version: 2, tts: { backend: 'host', available: true, playing: 0 },
+    } as DoctorResponse)
+    const registration = createVoiceTurnSummary({ iii: { call: vi.fn() } } as unknown as Host)
+    const component = registration.render as (props: SessionTurnSummaryProps) => ReactNode
+    const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
+    const toggle = () => all(view()).find((node) => isValidElement(node)
+      && (node.props as any)['aria-pressed'] !== undefined) as ReactElement<any>
+    view(); await Promise.resolve(); await Promise.resolve()
+    toggle().props.onClick()
+    expect(toggle().props['aria-pressed']).toBe(true)
+    vi.mocked(useSettingsChanged).mock.calls.at(-1)![1]()
+    await Promise.resolve(); await Promise.resolve()
+    expect(toggle().props['aria-pressed']).toBe(false)
+    expect(playback.stop).toHaveBeenCalled()
+    expect(playback.enqueue).not.toHaveBeenCalled()
+  })
+
   it('queues prepared streaming prose without replaying the final reply', async () => {
     const call = vi.fn(async () => ({ text: 'Olá.', max_chunk_chars: 600 }))
     const registration = createVoiceTurnSummary({ iii: { call } } as unknown as Host)
