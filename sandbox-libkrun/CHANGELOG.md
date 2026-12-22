@@ -382,6 +382,15 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   a start only when one of its write grants is at or above that path (S505,
   naming the VM and the folder). A VM's own record is still trusted only
   when it verifies.
+- **A declared name with no address does not stop a sealed start.** One name
+  that does not exist on this host (`metadata.google.internal` outside Google
+  Cloud) refused the whole start. Now that name stays closed for the run, the
+  guest gets NXDOMAIN for it at once, and one warning in the worker's console
+  log names the host. The aliases of the other names do not change. A failure
+  of the resolver, a loopback or non-unicast address, or only IPv6 still
+  refuses the start (S300), and the error now names the host and the reason in
+  place of `sealed VM installation unconfirmed: SealedNetwork`. The jail has
+  the same 10 s limit for the lookups as the VM.
 - **A failed sealed start names its first cause.** When a sealed start
   failed and the stop after it failed too, the stop's text (for example
   `sealed-stop/filtered-witness`) replaced the start's error. The error is

@@ -220,7 +220,7 @@ async fn run(
 /// door's exec, which arrives here as a root-step refusal. An ambiguous
 /// installer error has no more authority than a failed preparation.
 #[cfg(any(target_os = "linux", sealed_hvf))]
-fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
+pub(super) fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
     use crate::sealed::control::StartupFailure;
     #[cfg(target_os = "linux")]
     if let Some(refusal) = crate::sealed::root_step::refusal(&error) {
@@ -234,6 +234,9 @@ fn backend_failure(error: io::Error) -> crate::sealed::control::StartupFailure {
         Some(StartupFailure::ExactFilesNeedVm) => return StartupFailure::ExactFilesNeedVm,
         Some(StartupFailure::GuestCommandLine) => return StartupFailure::GuestCommandLine,
         Some(StartupFailure::GroupsDrop) => return StartupFailure::GroupsDrop,
+        Some(&StartupFailure::Destination { index, fault }) => {
+            return StartupFailure::Destination { index, fault };
+        }
         _ => (),
     }
     match error.kind() {
