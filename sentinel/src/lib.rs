@@ -31,6 +31,7 @@ pub mod observers;
 pub mod offload;
 pub mod redact;
 pub mod registry;
+pub mod rescan;
 pub mod retention;
 pub mod service;
 mod status;
@@ -61,8 +62,8 @@ pub use contract::{
     InvestigationsListResponseV1, LogsListRequestV1, LogsListResponseV1, OccurrenceSummaryV1,
     OccurrencesListRequestV1, OccurrencesListResponseV1, ProposedFixV1, RelevanceV1,
     RepositoryStatusV1, ResolveRequestV1, RiskV1, RootCauseV1, SourcesStatusV1, StatusRequestV1,
-    StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1, TraceStoreStateV1, TriageKindV1,
-    TriageSourceV1, TurnCompletedEventV1,
+    StatusResponseV1, StoredPassV1, TraceGetRequestV1, TraceGetResponseV1, TraceStoreStateV1,
+    TriageKindV1, TriageSourceV1, TurnCompletedEventV1,
 };
 pub use contract::{InvestigateManyRequestV1, InvestigateManyResponseV1};
 pub use error::SentinelError;

@@ -33,11 +33,15 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The conversation each fork was copied from.
+    forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
     metadata: Value,
     /// The `status` and `status_reason` `session::get` answers; unset, absent.
     status: Value,
     status_reason: Value,
+    /// What `session::patch-meta` wrote, by session, over `metadata`.
+    patched: BTreeMap<String, serde_json::Map<String, Value>>,
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
@@ -156,9 +160,22 @@ impl Data {
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.gone => Ok(Value::Null),
-            "session::get" => Ok(
-                json!({"meta":{"session_id":session,"metadata":self.of_child(session, &self.metadata),"harness":self.harness,"status":self.status,"status_reason":self.status_reason}}),
-            ),
+            "session::get" => {
+                let mut metadata = self.of_child(session, &self.metadata);
+                if let Some(patched) = self.patched.get(session) {
+                    for (key, value) in patched {
+                        metadata[key] = value.clone();
+                    }
+                }
+                Ok(
+                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":self.status,"status_reason":self.status_reason,"forked_from":self.forked_from.get(session)}}),
+                )
+            }
+            "session::patch-meta" => {
+                let patched = self.patched.entry(session.into()).or_default();
+                patched.extend(p["set"].as_object().cloned().unwrap_or_default());
+                Ok(json!({}))
+            }
             "session::ensure" => Ok(
                 json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
             ),

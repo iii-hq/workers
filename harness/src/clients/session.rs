@@ -553,6 +553,18 @@ impl SessionClient {
             .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
     }
 
+    /// The session `session::fork` copied this one from, when it did, and this
+    /// one's metadata: `Ok(None)` when it does not exist.
+    pub async fn origin(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(Option<String>, serde_json::Map<String, Value>)>, HarnessError> {
+        Ok(self
+            .meta(session_id)
+            .await?
+            .map(|meta| (meta.forked_from, meta.metadata.unwrap_or_default())))
+    }
+
     /// When `session::fork` created this session — `Ok(None)` for a session
     /// it did not create, or one that does not exist.
     pub async fn forked_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
