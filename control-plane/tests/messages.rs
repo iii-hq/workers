@@ -518,6 +518,252 @@ async fn the_brief_comes_from_a_session_that_can_only_read_and_a_new_message_red
     assert!(failed["messages"].as_array().unwrap().len() == 2);
 }
 
+/// Now, as iii cloud writes an hour.
+fn utc_now() -> String {
+    rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// 6.5.1 and 6.5.3: "is it live?" is answered by what iii cloud runs, the code writes the facts,
+/// nothing of a failure goes in a request, and what is not known is said as not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_knows_what_is_live_and_never_guesses_it() {
+    let Some(w) = world().await else { return };
+    let keys =
+        |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+    // Three pieces of work ended: one served, one not sent, one nobody can place.
+    let db = rusqlite::Connection::open(w.data.path().join("control-plane.db")).unwrap();
+    let now = iii_activity::now_ms();
+    for (id, sha) in [("s-up", "aaa"), ("s-here", "bbb"), ("s-lost", "ccc")] {
+        db.execute(
+            "INSERT INTO activities (id, kind, label, project_id, root_id, observed_state, finished_at, updated_at)
+             VALUES (?1, 'command', ?1, 'p1', ?1, 'completed', ?2, ?2)",
+            rusqlite::params![id, now],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO commit_made (sha, activity_id, project_id, at) VALUES (?1, ?2, 'p1', ?3)",
+            rusqlite::params![sha, id, now],
+        )
+        .unwrap();
+    }
+    // And its worktrees: at the commit that is live, not up, merged some day, and with no work.
+    let worktree = connect(&w._engine.url, "worktree-fake").await;
+    worktree.register_function(
+        "worktree::list",
+        RegisterFunction::new(|_: Value| {
+            let tree = |id: &str, head: &str, integrated: bool| {
+                json!({ "worktree_id": id, "path": format!("/work/app/{id}"), "branch": id,
+                    "base_sha": "base", "status": { "ahead": 1, "behind": 0, "head_sha": head,
+                    "integrated": integrated } })
+            };
+            Ok::<_, Error>(json!({ "worktrees": [
+                tree("w-up", "aaa", true), tree("w-here", "bbb", false),
+                tree("w-merged", "bbb", true), tree("w-new", "base", false),
+            ] }))
+        }),
+    );
+    // Without the iii-cloud worker, a message is the one of before.
+    let id = w
+        .receive(inbound("T:L:0", "m1", "Is my-app live already?"))
+        .await;
+    let request = w.sends(1).await[0]["message"].as_str().unwrap().to_owned();
+    assert!(!request.contains("iii cloud"), "{request}");
+    let context = w.thread(&id).await["context"].clone();
+    assert_eq!(keys(&context), ["changes", "running", "tickets", "unread"]);
+    assert!(
+        !context["unread"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cloud"))
+    );
+    for change in context["changes"].as_array().unwrap() {
+        let of_before: &[&str] = match change["kind"] == "worktree" {
+            true => &["kind", "label", "ref"],
+            false => &["at", "kind", "label", "ref"],
+        };
+        assert_eq!(keys(change), of_before);
+    }
+    assert_eq!(context["changes"].as_array().unwrap().len(), 7);
+
+    let cloud = connect(&w._engine.url, "iii-cloud").await;
+    cloud.register_function(
+        "iii-cloud::on-change",
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+    );
+    cloud.register_function(
+        "iii-cloud::machine::status",
+        RegisterFunction::new(|_: Value| {
+            Ok::<_, Error>(
+                json!({ "state": "linked", "url": "https://cloud.example", "pending": [] }),
+            )
+        }),
+    );
+    let account = Arc::new(Mutex::new("connected"));
+    let who = account.clone();
+    cloud.register_function(
+        "iii-cloud::project::status",
+        RegisterFunction::new(move |request: Value| {
+            let account = *who.lock().unwrap();
+            let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop",
+                "team_slug": "acme", "slug": "shop", "how": "repository", "environments": [{
+                    "id": "e1", "name": "production", "production": true, "status": "active",
+                    "health": "healthy", "url": "https://shop.example",
+                    "current": { "id": "d", "number": 41, "sha": "aaa",
+                        "finished_at": "2026-12-22T09:00:00Z",
+                        "commits": [{ "sha": "aaa", "message": "Fix login\n\nSENTINEL_BODY" }] },
+                    "latest": { "id": "d2", "number": 42, "status": "failed", "stage": "build",
+                        "sha": "bbb", "reason": "SENTINEL_LOG error: DATABASE_URL is not set",
+                        "log": ["SENTINEL_LOG"] },
+                    "not_live": { "served": "aaa", "count": 1, "on_github": 1,
+                        "commits": [{ "sha": "bbb", "message": "Add coupons" }] },
+                }] });
+            let folders: Vec<Value> = request["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|folder| match (folder == "/work/app", account) {
+                    (true, "connected") => json!({ "folder": folder, "projects": [shop] }),
+                    _ => json!({ "folder": folder, "root": folder, "why": "no_github" }),
+                })
+                .collect();
+            let read_at = (account == "connected").then(utc_now);
+            Ok::<_, Error>(json!({ "account": account, "read_at": read_at,
+                "folders": folders, "fixes": [] }))
+        }),
+    );
+    // The memory of the link says `account` for the project.
+    let told = |linked: bool| {
+        let (cloud, w) = (&cloud, &w);
+        async move {
+            until(20, || async {
+                let event = json!({ "kind": "environment" });
+                let _ = call(cloud, "iii-cloud::on-change", event).await;
+                let briefing = call(&w.person, "control-plane::summary::get", json!({}))
+                    .await
+                    .unwrap();
+                let cloud = briefing["projects"][0].get("cloud")?;
+                (cloud.is_object() == linked).then_some(())
+            })
+            .await
+            .expect("the memory of the link was read")
+        }
+    };
+    told(true).await;
+    let id = w
+        .receive(inbound("T:L:1", "m1", "Is my-app live already?"))
+        .await;
+    let sends = w.sends(2).await;
+    let request = sends[1]["message"].as_str().unwrap();
+    let context = w.thread(&id).await["context"].clone();
+    let production = &context["cloud"][0];
+    assert_eq!(production["live"]["deployment"], 41, "{context}");
+    assert_eq!(production["live"]["changes"], json!(["Fix login"]));
+    assert_eq!(production["last_failed"], json!({ "deployment": 42 }));
+    assert_eq!(production["not_live"], json!(["Add coupons"]));
+    let live = |id: &str| {
+        let changes = context["changes"].as_array().unwrap();
+        let change = changes.iter().find(|c| c["ref"] == id).unwrap();
+        change.get("live").cloned()
+    };
+    assert_eq!(
+        live("s-up"),
+        Some(json!({ "project": "shop", "deployment": 41 }))
+    );
+    assert_eq!(live("s-here"), Some(json!(false)));
+    assert_eq!(live("s-lost"), None, "not known is not said");
+    assert_eq!(live("w-up"), live("s-up"));
+    assert_eq!(live("w-here"), Some(json!(false)));
+    assert_eq!((live("w-merged"), live("w-new")), (None, None));
+    assert!(request.contains("never guess") && request.contains("Add coupons"));
+    // The model may not say what is live: those facts are the code's.
+    let session = sends[1]["session_id"].as_str().unwrap().to_owned();
+    w.briefing(&id).await;
+    let answer = json!({ "project_id": "p1", "wants": "Bob asks if it is live.", "reply": "Yes, since #41.",
+        "facts": [{ "kind": "deploy", "ref": "x", "label": "#99 is live" },
+                  { "kind": "ticket", "ref": "KAN-1", "label": "Fix login" }] });
+    w.turn_done(&session, "turn-2", answer.clone()).await;
+    let facts = w.brief_state(&id, "ready").await["brief"]["facts"].clone();
+    let said: Vec<_> = facts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "shop #41 is live",
+            "shop: 1 commit is not live yet",
+            "Fix login"
+        ]
+    );
+    assert_eq!(
+        facts[0]["ref"],
+        "https://cloud.example/acme/shop/production/deployments/41"
+    );
+    // The draft is for somebody else: it reads the same, and nothing of the failure.
+    let item = w.items("open").await;
+    let item = item
+        .iter()
+        .find(|i| i["subject"]["thread_id"] == json!(id) || i["id"].as_str().unwrap().contains(&id))
+        .expect("the item of the thread")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.respond(&item, "draft", Value::Null).await;
+    let draft = w.sends(3).await[2]["message"].as_str().unwrap().to_owned();
+    assert!(
+        draft.contains("Fix login") && draft.contains("never guess"),
+        "{draft}"
+    );
+    for request in [request, &draft] {
+        for hidden in [
+            "SENTINEL",
+            "DATABASE_URL",
+            "cloud.example",
+            "\"head\"",
+            "\"merged\"",
+        ] {
+            assert!(!request.contains(hidden), "{hidden} in {request}");
+        }
+    }
+
+    // Signed out: it was not read, and nothing says yes or no.
+    *account.lock().unwrap() = "signed_out";
+    told(false).await;
+    let id = w
+        .receive(inbound("T:L:2", "m1", "Is my-app live already?"))
+        .await;
+    let sends = w.sends(4).await;
+    let context = w.thread(&id).await["context"].clone();
+    assert!(
+        context["unread"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cloud")),
+        "{context}"
+    );
+    assert!(context.get("cloud").is_none());
+    let changes = context["changes"].as_array().unwrap();
+    assert!(changes.iter().all(|c| c.get("live").is_none()), "{context}");
+    let request = sends[3]["message"].as_str().unwrap();
+    assert!(
+        request.contains("never guess") && !request.contains("#41"),
+        "{request}"
+    );
+    w.briefing(&id).await;
+    let session = sends[3]["session_id"].as_str().unwrap();
+    w.turn_done(session, "turn-4", answer).await;
+    let facts = w.brief_state(&id, "ready").await["brief"]["facts"].clone();
+    assert_eq!(facts.as_array().unwrap().len(), 1, "{facts}");
+    assert_eq!(facts[0]["kind"], "ticket");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agent_places_a_message_nothing_else_placed_and_no_model_means_no_brief() {
     let Some(w) = world().await else { return };

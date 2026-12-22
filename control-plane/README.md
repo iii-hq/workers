@@ -400,6 +400,15 @@ is dropped; a draft that does is asked for again once, and if it repeats again i
 send it, also when they asked the agent to answer. A risk only warns: it
 blocks nothing, and what protects is that the session can only read.
 
+**"Is it live?"** With the `iii-cloud` worker on the machine, the context also has `cloud` (what each environment
+of the project runs, what is on its way, that the last deployment failed, and which commits are not live), and each
+recent change says `live`: the deployment that has its commits, `false` when the last of them is not up, or nothing
+when it is not known. A draft reads the same, afresh. No line of a log, no variable and no reason of a failure is in
+a request, because the answer goes to someone else. When iii cloud could not be read in the last ten minutes, or the
+project is linked to nothing there, `cloud` is in `unread` and the agent is told to say that it does not know. The
+facts of kind `deploy` (`state`: `live`, `moving` or `not_live`; `ref` is the page in iii cloud) are written by the
+code from that context, and one the model writes is dropped. Without that worker the requests are the ones of before.
+
 **Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
 agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),
 `dismiss` and `move {project_id}`. A refusal of the channel (`window_closed`, `no_user_token`, `not_allowed`,
