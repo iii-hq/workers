@@ -83,8 +83,10 @@ import { onPaletteOpenRequest } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
+  paneRoot,
   requestPaneFocus,
   takePaneFocusRequest,
+  usePaneFocus,
 } from '@/lib/pane-focus'
 import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
@@ -142,12 +144,6 @@ function firstPartyPageTitle(screen: TabScreen): string {
   return screen
 }
 
-function paneRoot(paneId: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(
-    `[data-workspace-pane-id="${CSS.escape(paneId)}"]`,
-  )
-}
-
 /** Focus the pane of the screen the keyboard asked for, if it is open. */
 function focusRequestedPane(tab: WorkspaceTab): void {
   const screen = takePaneFocusRequest(tab.screens)
@@ -157,7 +153,9 @@ function focusRequestedPane(tab: WorkspaceTab): void {
   const root = paneRoot(paneId)
   // Already inside it (the chat's composer takes the caret as it mounts):
   // moving focus to the pane's root would only take it away again.
-  if (root && !root.contains(document.activeElement)) focusPane(root)
+  if (!root) return
+  const active = document.activeElement
+  if (active === root || !root.contains(active)) focusPane(root)
 }
 
 /**
@@ -294,6 +292,9 @@ export function App({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the layout signature is the trigger, not a value read here.
   useEffect(() => {
     const live = new Set(workspaceRef.current.tabs.map((tab) => tab.id))
+    pruneDirty(live, paneIdsByTab(workspaceRef.current.tabs))
+    // The temporary layout may not contain the workspace being restored.
+    if (layoutSource === 'pending') return
     setMobilePanelIndexes((current) => {
       const kept = Object.fromEntries(
         Object.entries(current).filter(([id]) => live.has(id)),
@@ -303,8 +304,7 @@ export function App({
       persistMobilePanelIndexes(kept)
       return kept
     })
-    pruneDirty(live, paneIdsByTab(workspaceRef.current.tabs))
-  }, [layoutSignature])
+  }, [layoutSignature, layoutSource])
 
   // Unsaved work: the console's own dialog on close; the native prompt only for reload.
   const dirtyEntries = useDirtyEntries()
@@ -679,6 +679,7 @@ export function App({
         />
         {view === 'configuration' ? (
           <ConfigurationOverlay
+            hasWorkspace
             theme={themePreference}
             onThemeChange={setThemePreference}
             onDirtyChange={setSettingsDirty}
@@ -762,7 +763,7 @@ const PANEL_MOTION_FALLBACK_MS = 400
  * on release). The container's edge slivers grow the split — hover (or
  * tap) one to reveal the add-panel affordance.
  */
-function WorkspacePanes({
+export function WorkspacePanes({
   workspace,
   commandsRef,
   mobilePanelIndex,
@@ -781,10 +782,17 @@ function WorkspacePanes({
     )
     return () => window.cancelAnimationFrame(frame)
   }, [activeTab])
+  // Match Tailwind's sm breakpoint even with a custom browser font size.
+  const singleColumn = useMediaQuery('(width < 40rem)')
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
   const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
   const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
+  usePaneFocus(
+    workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
+    JSON.stringify([activeTab.id, paneIds, activeTab.screens]),
+  )
   const workspaceSignature = useMemo(
     () => JSON.stringify([workspace.activeTabId, workspace.tabs]),
     [workspace.activeTabId, workspace.tabs],
@@ -1000,12 +1008,19 @@ function WorkspacePanes({
       }
       return
     }
-    if (mobilePanelIndex < columns) return
+    if (workspace.layoutSource === 'pending' || mobilePanelIndex < columns)
+      return
     const next = Math.max(0, columns - 1)
     onMobilePanelIndexChange(next)
     const container = containerRef.current
     if (container) container.scrollTo({ left: container.clientWidth * next })
-  }, [activeTab.id, columns, mobilePanelIndex, onMobilePanelIndexChange])
+  }, [
+    activeTab.id,
+    columns,
+    mobilePanelIndex,
+    onMobilePanelIndexChange,
+    workspace.layoutSource,
+  ])
 
   // Fractions while a divider drag is live. Committing does NOT clear
   // them: the store notifies through useSyncExternalStore, which doesn't
@@ -1565,8 +1580,6 @@ function WorkspacePanes({
     [clearPanelDrag, requestPanelReorder],
   )
 
-  const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
-
   return (
     // The edge add zones are absolutely positioned siblings of the scroller,
     // not children: their nudge/preview transforms push past the scroller's
@@ -1581,6 +1594,7 @@ function WorkspacePanes({
         {Array.from({ length: columns }, (_, column) => {
           const screen = activeTab.screens[column] ?? null
           const paneId = paneIds[column]
+          const selectedOnMobile = column === shownMobilePanel
           const isDragged = panelDrag?.paneId === paneId
           const isDropTarget =
             panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
@@ -1623,7 +1637,7 @@ function WorkspacePanes({
                 'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
                 // A phone shows one panel at a time, picked with the header
                 // dots; no sideways swiping.
-                column !== shownMobilePanel && 'max-sm:hidden',
+                !selectedOnMobile && 'max-sm:hidden',
                 'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
                 'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
                 isDragged && 'opacity-60',
@@ -1748,6 +1762,9 @@ function WorkspacePanes({
                   >
                     <PaneScreens
                       tab={activeTab}
+                      paneVisible={
+                        !isExiting && (!singleColumn || selectedOnMobile)
+                      }
                       paneId={paneId}
                       screen={screen}
                       panelSide={panelSide}
@@ -1833,6 +1850,7 @@ function WorkspacePanes({
 
 interface ScreenBodyProps {
   screen: TabScreen
+  visible: boolean
   /** Which side of the tab this column occupies (forwarded to ext pages). */
   panelSide: PanelSide
   /** Hosting workspace tab id (forwarded to ext pages for per-tab state). */
@@ -1847,6 +1865,7 @@ interface ScreenBodyProps {
  Configuration never appears here — it opens as an overlay page. */
 function ScreenBody({
   screen,
+  visible,
   panelSide,
   tabId,
   paneId,
@@ -1897,6 +1916,7 @@ function ScreenBody({
     return (
       <ExtPage
         pageId={extId}
+        visible={visible}
         panelSide={panelSide}
         tabId={tabId}
         paneId={paneId}
@@ -1924,6 +1944,7 @@ function ScreenBody({
 
 interface PaneScreensProps {
   tab: WorkspaceTab
+  paneVisible: boolean
   paneId: string
   /** The screen the pane shows. */
   screen: TabScreen
@@ -1947,6 +1968,7 @@ interface PaneScreensProps {
  */
 function PaneScreens({
   tab,
+  paneVisible,
   paneId,
   screen,
   panelSide,
@@ -2001,6 +2023,7 @@ function PaneScreens({
               <ScreenBody
                 key={entry.screen}
                 screen={entry.screen}
+                visible={paneVisible && shown}
                 panelSide={panelSide}
                 tabId={tab.id}
                 paneId={entry.id}
@@ -2015,6 +2038,7 @@ function PaneScreens({
 }
 
 interface ConfigurationOverlayProps {
+  hasWorkspace?: boolean
   theme: ThemePreference
   onThemeChange: (next: ThemePreference) => void
   onDirtyChange: (dirty: boolean) => void
@@ -2029,6 +2053,7 @@ interface ConfigurationOverlayProps {
  * were. Deep-linkable via `#/configuration` and its worker sub-routes.
  */
 export function ConfigurationOverlay({
+  hasWorkspace,
   theme,
   onThemeChange,
   onDirtyChange,
@@ -2059,6 +2084,7 @@ export function ConfigurationOverlay({
           Configure the ADE and registered workers.
         </DialogDescription>
         <Configuration
+          hasWorkspace={hasWorkspace}
           theme={theme}
           onThemeChange={onThemeChange}
           onDirtyChange={onDirtyChange}

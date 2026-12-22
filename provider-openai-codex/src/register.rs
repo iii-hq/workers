@@ -44,6 +44,7 @@ pub fn declaration() -> ProviderDeclaration {
         // The authenticated Codex `/models` endpoint is reconciled after
         // registration and periodically while the worker is running.
         supports_model_listing: Some(true),
+        supports_voice_listing: None,
         // Starting point for callers that name no model. The router ranks
         // by variant in this order (Terra, then Sol, then Astra, then Luna), then the
         // newest version within the variant.

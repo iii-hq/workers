@@ -7,6 +7,17 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **pi without its adapter installed.** With `pi` and `npx` on the agent PATH
+  and no `pi-acp`, the worker runs the adapter through `npx`, as it does for
+  Codex: `npx --prefix=<prefix> -y pi-acp@0.0.36`. npm downloads that
+  community package at the first start, with no question asked. With `pi`
+  and neither `pi-acp` nor `npx`, pi shows as `soon`, with a `detail` that
+  says to install the adapter. pi did not show without `pi-acp` before.
+  Through `npx` the adapter is told which `pi` to run: the file the worker
+  found. An entry that runs a fork of the adapter under a scope, such as
+  `@you/pi-acp@1.0.0`, hides the built-in as `pi-acp` does. To
+  avoid the download, install `pi-acp`, set
+  `"agents": {"pi": {"disabled": true}}`, or set `"auto_detect": false`.
 - **Codex runs on its accounts** (harness-hub W8). The built-in `codex`
   describes `account_family: "codex"`; a turn's `account` (as the harness
   resolved it: the conversation's choice, its project's pin, else the
@@ -220,7 +231,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A whole number is checked and sent as typed.** In a question card's number field, digits
   past 2^53 were compared with the field's bounds, and could be sent, as a rounded float. A
   whole-number field now takes only what can be sent as an integer.
-
+- A sign-in or a sign-out of an agent found without its adapter (Codex or
+  pi with neither the adapter nor `npx`) starts nothing and says what to
+  install. It tried to start the adapter by its name before.
 - A question whose free text is named `<key>__other`, as omp's are, has its
   question in the title: the card shows the title in full as the question
   and the description, when there is one, as the header. The title was the

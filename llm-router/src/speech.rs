@@ -11,6 +11,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use base64::Engine as _;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
@@ -94,8 +95,8 @@ pub struct RouterSpeakRequest {
     /// when omitted.
     #[serde(default)]
     pub voice: Option<String>,
-    /// Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus`.
-    /// Providers answer with what they can and say so in `mime`.
+    /// Audio container wanted: `mp3` (default), `wav`, `pcm16`, `opus`
+    /// (Ogg Opus). Providers answer with what they can and say so in `mime`.
     #[serde(default)]
     pub format: Option<String>,
     /// BCP-47 language hint for multilingual voices.
@@ -104,6 +105,24 @@ pub struct RouterSpeakRequest {
     /// Speaking-rate multiplier; 1.0 is the voice's own pace.
     #[serde(default)]
     pub speed: Option<f64>,
+    /// Ask for word timings; returned as `words` when the provider has them.
+    #[serde(default)]
+    pub words: Option<bool>,
+    /// Provider-specific voice settings, forwarded as a nested `voice_settings` object.
+    #[serde(default)]
+    pub settings: Option<serde_json::Map<String, Value>>,
+}
+
+/// When one word of the input text is spoken, in seconds from the start of
+/// the returned audio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpokenWord {
+    /// The word as it appears in the input text.
+    pub text: String,
+    /// Seconds from the start of the audio to where the word begins.
+    pub start: f64,
+    /// Seconds from the start of the audio to where the word ends.
+    pub end: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -117,8 +136,18 @@ pub struct RouterSpeakResponse {
     /// Voice the provider used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
+    /// Playback length: the provider's figure, else measured from the audio
+    /// (PCM or float WAV, single-track Ogg Opus, MP3, PCM with a `rate` in `mime`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
+    /// Word timings, when asked for with `words` and the provider has them:
+    /// the input text split on whitespace, markup tags left out, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<SpokenWord>>,
+    /// Characters the provider billed for this call, when it reports them.
+    /// Absent means unknown, not zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characters_billed: Option<u64>,
 }
 
 /// What `provider::<id>::transcribe` answers; `provider` is stamped on by
@@ -146,7 +175,13 @@ struct ProviderSpeakReply {
     #[serde(default)]
     voice: Option<String>,
     #[serde(default)]
-    duration_secs: Option<f64>,
+    duration_secs: Option<Value>,
+    /// Read loosely: a provider that already sent fields by these names in
+    /// another shape keeps working; what does not parse is dropped.
+    #[serde(default)]
+    words: Option<Value>,
+    #[serde(default)]
+    characters_billed: Option<Value>,
 }
 
 fn surface_name(modality: SpeechModality) -> &'static str {
@@ -386,54 +421,113 @@ pub fn make_speak(
                 &models,
             )?;
             let format = req.format.unwrap_or_else(|| "mp3".to_string());
+            let mut payload = json!({
+                "model": model,
+                "text": req.text,
+                "voice": req.voice,
+                "format": format,
+                "language": req.language,
+                "speed": req.speed,
+            });
+            // Sent only when asked, so a provider that rejects unknown
+            // fields keeps working for every caller that does not ask.
+            let words = req.words.unwrap_or(false);
+            if words {
+                payload["words"] = json!(true);
+            }
+            if let Some(settings) = req.settings.filter(|s| !s.is_empty()) {
+                payload["voice_settings"] = Value::Object(settings);
+            }
             let reply = forward(
                 &iii,
                 &provider,
                 SpeechModality::Tts,
-                json!({
-                    "model": model,
-                    "text": req.text,
-                    "voice": req.voice,
-                    "format": format,
-                    "language": req.language,
-                    "speed": req.speed,
-                }),
+                payload,
                 SPEAK_TIMEOUT_MS,
             )
             .await?;
-            let reply: ProviderSpeakReply = serde_json::from_value(reply).map_err(|e| {
-                bad_reply(
-                    &provider,
-                    SpeechModality::Tts,
-                    &format!("returned no usable audio: {e}"),
-                )
-            })?;
-            if reply.model.is_empty() {
-                return Err(bad_reply(
-                    &provider,
-                    SpeechModality::Tts,
-                    "returned no model",
-                ));
-            }
-            if reply.audio_base64.is_empty() {
-                return Err(bad_reply(
-                    &provider,
-                    SpeechModality::Tts,
-                    "returned empty audio_base64",
-                ));
-            }
-            Ok(RouterSpeakResponse {
-                provider,
-                model: reply.model,
-                audio_base64: reply.audio_base64,
-                mime: reply
-                    .mime
-                    .unwrap_or_else(|| mime_for_format(&format).to_string()),
-                voice: reply.voice,
-                duration_secs: reply.duration_secs,
-            })
+            speak_response(provider, &format, words, reply)
         })
     }
+}
+
+/// The caller's reply from a provider's: validated, with the MIME type
+/// defaulted from the requested `format`, the duration measured from the
+/// audio when the provider gave none, and word timings only when asked for.
+fn speak_response(
+    provider: String,
+    format: &str,
+    words: bool,
+    reply: Value,
+) -> Result<RouterSpeakResponse, Error> {
+    let reply: ProviderSpeakReply = serde_json::from_value(reply).map_err(|e| {
+        bad_reply(
+            &provider,
+            SpeechModality::Tts,
+            &format!("returned no usable audio: {e}"),
+        )
+    })?;
+    if reply.model.is_empty() {
+        return Err(bad_reply(
+            &provider,
+            SpeechModality::Tts,
+            "returned no model",
+        ));
+    }
+    if reply.audio_base64.is_empty() {
+        return Err(bad_reply(
+            &provider,
+            SpeechModality::Tts,
+            "returned empty audio_base64",
+        ));
+    }
+    let mime = reply
+        .mime
+        .unwrap_or_else(|| mime_for_format(format).to_string());
+    let duration_secs = reply
+        .duration_secs
+        .as_ref()
+        .and_then(Value::as_f64)
+        // Audio is never empty here, so 0 is a placeholder, not a length.
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .or_else(|| measured_duration(&reply.audio_base64, &mime));
+    Ok(RouterSpeakResponse {
+        provider,
+        model: reply.model,
+        audio_base64: reply.audio_base64,
+        mime,
+        voice: reply.voice,
+        duration_secs,
+        words: reply
+            .words
+            .filter(|_| words)
+            .and_then(|w| serde_json::from_value(w).ok()),
+        characters_billed: reply.characters_billed.as_ref().and_then(whole_count),
+    })
+}
+
+/// A non-negative whole number, written as an integer or as a float.
+fn whole_count(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| {
+        v.as_f64()
+            .filter(|f| *f >= 0.0 && f.fract() == 0.0 && *f < u64::MAX as f64)
+            .map(|f| f as u64)
+    })
+}
+
+/// `None` for audio that is not valid base64 or whose container the router
+/// cannot read; the reply then carries no duration.
+fn measured_duration(audio_base64: &str, mime: &str) -> Option<f64> {
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    // Providers pass upstream base64 through as they got it: padded or not,
+    // sometimes wrapped into lines.
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+    let compact: String = audio_base64.split_ascii_whitespace().collect();
+    let audio = LENIENT.decode(compact).ok()?;
+    crate::audio_duration::measure(&audio, mime)
 }
 
 /// The MIME type a requested `format` implies when a provider answers
@@ -463,6 +557,175 @@ mod tests {
         assert_eq!(mime_for_format("wav"), "audio/wav");
         assert_eq!(mime_for_format("pcm16"), "audio/pcm");
         assert_eq!(mime_for_format("opus"), "audio/ogg");
+    }
+
+    /// A mono 16-bit WAV of `secs` at 16 kHz, base64.
+    fn wav_base64(secs: f64) -> String {
+        let pcm_len = (secs * 32_000.0) as u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + pcm_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        for (v, n) in [
+            (16u32, 4),
+            (1, 2),
+            (1, 2),
+            (16_000, 4),
+            (32_000, 4),
+            (2, 2),
+            (16, 2),
+        ] {
+            wav.extend_from_slice(&v.to_le_bytes()[..n]);
+        }
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&pcm_len.to_le_bytes());
+        wav.resize(wav.len() + pcm_len as usize, 0);
+        base64::engine::general_purpose::STANDARD.encode(wav)
+    }
+
+    #[test]
+    fn speak_measures_the_duration_when_the_provider_gives_none() {
+        let said = speak_response(
+            "p".into(),
+            "wav",
+            true,
+            json!({ "model": "m", "audio_base64": wav_base64(1.25) }),
+        )
+        .unwrap();
+        assert_eq!(said.mime, "audio/wav");
+        assert_eq!(said.duration_secs, Some(1.25));
+    }
+
+    #[test]
+    fn unpadded_or_wrapped_base64_is_still_measured() {
+        let padded = wav_base64(0.5);
+        let unpadded = padded.trim_end_matches('=').to_string();
+        let wrapped: String = padded
+            .as_bytes()
+            .chunks(76)
+            .map(|line| format!("{}\r\n", std::str::from_utf8(line).unwrap()))
+            .collect();
+        for audio in [unpadded, wrapped] {
+            let said = speak_response(
+                "p".into(),
+                "wav",
+                true,
+                json!({ "model": "m", "audio_base64": audio }),
+            )
+            .unwrap();
+            assert_eq!(said.duration_secs, Some(0.5));
+        }
+    }
+
+    #[test]
+    fn the_providers_duration_wins_unless_it_is_unusable() {
+        let audio = wav_base64(1.25);
+        let reply = |d: Value| json!({ "model": "m", "audio_base64": audio, "duration_secs": d });
+        let said = speak_response("p".into(), "wav", true, reply(json!(2.0))).unwrap();
+        assert_eq!(said.duration_secs, Some(2.0));
+        for unusable in [
+            json!(-1.0),
+            json!(0.0),
+            json!(null),
+            json!("unknown"),
+            json!({"seconds": 3}),
+        ] {
+            let said = speak_response("p".into(), "wav", true, reply(unusable)).unwrap();
+            assert_eq!(said.duration_secs, Some(1.25));
+            assert_eq!(said.audio_base64, audio);
+        }
+    }
+
+    #[test]
+    fn word_timings_and_billed_characters_pass_through() {
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            true,
+            json!({
+                "model": "m",
+                "audio_base64": wav_base64(1.0),
+                "words": [
+                    { "text": "Hello,", "start": 0.0, "end": 0.4 },
+                    { "text": "world.", "start": 0.45, "end": 0.9 }
+                ],
+                "characters_billed": 13
+            }),
+        )
+        .unwrap();
+        let words = said.words.as_deref().unwrap();
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[1].text, "world.");
+        assert_eq!(words[1].start, 0.45);
+        assert_eq!(said.characters_billed, Some(13));
+
+        // Words nobody asked for are not passed on.
+        let unasked = speak_response(
+            "p".into(),
+            "mp3",
+            false,
+            json!({ "model": "m", "audio_base64": "AAAA", "words": [] }),
+        )
+        .unwrap();
+        assert_eq!(unasked.words, None);
+
+        // Neither is invented when the provider leaves them out.
+        let said = speak_response(
+            "p".into(),
+            "wav",
+            true,
+            json!({ "model": "m", "audio_base64": wav_base64(1.0) }),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&said).unwrap();
+        assert!(wire.get("words").is_none());
+        assert!(wire.get("characters_billed").is_none());
+    }
+
+    #[test]
+    fn fields_in_another_shape_are_dropped_not_fatal() {
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            true,
+            json!({
+                "model": "m", "audio_base64": "AAAA",
+                "words": [{ "text": "hi", "start_secs": 0.0, "end_secs": 0.3 }],
+                "characters_billed": "13"
+            }),
+        )
+        .unwrap();
+        assert_eq!(said.words, None);
+        assert_eq!(said.characters_billed, None);
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            false,
+            json!({ "model": "m", "audio_base64": "AAAA", "words": ["hi"], "characters_billed": 12.0 }),
+        )
+        .unwrap();
+        assert_eq!(said.words, None);
+        assert_eq!(said.characters_billed, Some(12));
+    }
+
+    #[test]
+    fn audio_the_router_cannot_read_has_no_duration_and_is_still_returned() {
+        let said = speak_response(
+            "p".into(),
+            "mp3",
+            true,
+            json!({ "model": "m", "audio_base64": "not base64!" }),
+        )
+        .unwrap();
+        assert_eq!(said.audio_base64, "not base64!");
+        assert_eq!(said.duration_secs, None);
+        let err = speak_response(
+            "p".into(),
+            "mp3",
+            true,
+            json!({ "model": "m", "audio_base64": "" }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("router/bad_provider_response"));
     }
 
     fn speech(id: &str, provider: &str, modality: SpeechModality) -> Model {
