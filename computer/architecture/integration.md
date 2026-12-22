@@ -134,8 +134,10 @@ envelope. `on-frame-changed` carries no image: read it with `computer::frame`
 then. Order by `(epoch, frame_seq)`. Delivery is latest-state only:
 while a call through an observer is in flight, newer notifications replace the
 pending one, so a slow consumer sees fewer notifications, never a backlog. One
-that failed or took over 5 s goes again, or the newer one, after 0.5 s and then
-twice as long each time, up to 8 s.
+that failed or wasn't answered within 5 s goes again, or the newer one, after
+0.5 s and then twice as long each time, up to 8 s: the same one 6 times at most,
+and no more once it was answered, up to 30 s late. An agent's observer gets it
+once.
 Nothing is stored or replayed: observe first, then read `computer::frame` for
 the current frame, and read again after a reconnect.
 

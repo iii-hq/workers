@@ -293,8 +293,10 @@ a second name once the number has one, nobody can tell whose wheel it shares,
 and `computer::sessions::start` refuses it and says which to close.
 
 The hold ends by itself: at most 60 seconds, renewed while the screen that took
-it is open. Closing the computer gives it back at once; an app that went away
-keeps it for the 30 seconds it last asked for. A device that was away does not
+it is open. The app gives it back when its person closes the page or the computer.
+So does the end of the last session on that screen, whoever ends it; with
+another one still open there it lasts the 30 seconds it was last asked for, and
+as long after an app that went away without a word. A device that was away does not
 take it back: it renews only what is still its own (`renew`), and otherwise asks
 the person. `computer::sessions::list` says that it is taken (and `yours`, for
 the `holder` who asks), and `computer::on-session-changed` when that changes.
@@ -310,7 +312,8 @@ caller says of itself proves nothing. So whatever can run `iii call` here, an
 agent with a shell too, can watch, take the wheel over, answer a question and
 stop a run, as it can already do whatever the person can on this machine. That
 is why the app says "Something else took the wheel" and never that it was
-somebody.
+somebody, and why it says under the field to type in, before anything is typed,
+that a program on the computer that runs iii can still watch.
 Nor does the wheel stop whoever reaches the desktop another way: its own mouse,
 a shell on that machine or another `computer` worker.
 
@@ -330,10 +333,11 @@ finger, about a twentieth of the screen's height, right before it clicks:
   shows the new picture.
 - **It keeps looking different**: "This keeps moving. Tap again: it clicks unless
   something new appeared". The next tap there passes, once, on what that place has
-  shown in the pictures since, up to 0.3 s before the tap: another step of the
-  same spinner. A page or a dialog that came in its place is refused as changed,
-  and so are most taps on a film that never shows the same again: press a key
-  there instead, as space to pause it. The app shows the same words once in 5
+  shown since then or in the 2 s before, up to 0.3 s before the tap: another step
+  of the same spinner. A page or a dialog that came in its place is refused as
+  changed, and so is one from earlier, which a dialog that closes uncovers again.
+  A film that never shows the same again hardly ever takes such a tap: pause it
+  with the app's Space key. The app shows the same words once in 5
   seconds, so this is said again only when it is read again: until then a tap
   there is refused like any other.
 - **The screen has another size** than the picture, because it was turned or its
@@ -461,8 +465,8 @@ needs a newer one.
 - **One computer**: its screen live, with the last action marked where it was
   made, and the actions as they come.
 - **At the wheel**: a tap clicks, a drag scrolls or moves the enlarged picture,
-  and there are keys and a field to type with; held upright or sideways. Taking
-  it over from something else asks first and says what that does. A tap that
+  and there are keys (Space pauses a film) and a field to type with; held upright
+  or sideways. Taking it over from something else asks first and says what that does. A tap that
   finds something else than the person saw clicks nothing: see [What a tap lands
   on](#what-a-tap-lands-on).
 - **What it did**: each action with the picture from before and from after it,
@@ -552,12 +556,15 @@ session stopped (`change: "cleared"`). Its args `{ "session_id": "..." }` are
 change itself:
 
 - a change goes only to the observers of its session;
-- each observer has one delivery slot: one call through the observer in
-  flight (bounded by 5 s) and one pending notification, which a newer one
-  replaces, so a slow viewer skips frames and never queues them;
-- what didn't arrive goes again after half a second, or the newer one that came
-  meanwhile, then after twice as long each time, up to 8 seconds: a viewer that
-  comes back gets the screen as it is, also when it no longer changes;
+- each observer has one delivery slot: one call through the observer whose
+  answer it waits for (5 s at most) and one pending notification, which a newer
+  one replaces, so a slow viewer skips frames and never queues them;
+- what a viewer didn't answer in time goes again after half a second, or the
+  newer one that came meanwhile, then after twice as long each time, up to 8
+  seconds: one that was away for a moment gets the screen as it is, also when it
+  no longer changes. The same frame goes 6 times at most, and not again once it
+  was answered, be it up to 30 s late. An agent's observer is told once, answered
+  or not;
 - an observer's filters apply as usual; its target receives the notification
   itself, and the caller gets `{ offered }`, the number of observers it was
   offered to;

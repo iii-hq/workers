@@ -216,14 +216,18 @@ picture as a delivery goes out.
 open (`UNKNOWN_SESSION`; so the hooks are registered after the sessions of
 before were restored), a required `session_id` arg that the match
 hook files each observer under, and per observer one coalescing slot (one
-delivery in flight, one pending notification; newer replaces pending), opened
+delivery waited for, one pending notification; newer replaces pending), opened
 by the added hook and closed by the removed hook. The deliver hook offers each
 change to the slots of the matched observers whose filters match; each slot
-calls through its observer with a 5 s timeout, so a slow consumer keeps its
-slot busy and only loses intermediate notifications; the pump never waits on a
-viewer. A delivery that failed is not the last word, since the screen may never
-change again: the slot takes it back and offers the newest one after 0.5 s, twice
-as long after each failure, up to 8 s. The engine applies each observer's target namespace and metadata. A
+calls through its observer and waits 5 s for the answer, so a slow consumer
+keeps its slot busy and only loses intermediate notifications; the pump never
+waits on a viewer. A delivery that failed is not the last word, since the screen
+may never change again: the slot takes it back and offers the newest one after
+0.5 s, twice as long after each failure, up to 8 s. The call itself goes on for
+30 s, and its answer ends that, however late; so does the sixth try of the same
+frame. A late answer doesn't shorten the pause: a line that is that slow would
+get more than it can carry. What goes to the harness goes once, as an agent's
+function would run each time. The engine applies each observer's target namespace and metadata. A
 screencast whose session has had no observer for 10 seconds stops itself.
 
 `epoch` (ms when this process created or restored the session object) orders
@@ -272,7 +276,8 @@ by who answered there when one of the two was asked for by a bare IP address.
 Each desktop keeps every address it was reached by; a place that fits two of
 them, or brings a second name to one, is refused. It stays known while a session
 or a hold does. `Desktop::hold` and `give_back` tell every session on it, and
-closing its last session gives the wheel back. `refuse_if_held` runs under the
+closing its last session gives the wheel back; with another one open the app has
+to, and does before it closes one. `refuse_if_held` runs under the
 act lock, and again right before the input: the picture from before an act takes
 a while. A run waits for its judge and for whoever ends it at once.
 `sessions::hold` answers once it could take that lock itself: the act under way
@@ -305,7 +310,9 @@ arrives less than 60 ms after the last waits until that one had 0.3 s to show.
 A place that changed three times in the pictures of the last 5 s, one a second,
 or refuses twice within 10 s, "keeps moving": the person is told, and their next
 tap there, on a newer picture, passes once, when the place shows what it has shown
-in the last 60 pictures they had 0.3 s to see: each pixel had its colour in one of
+since they were told, or in the 2 s before (what it showed earlier can be the
+page under a dialog that closes): of those pictures, the last 60 they had 0.3 s
+to see. Each pixel had its colour in one of
 them (two things that move never look the same twice), and the whole is no further
 from the nearest picture than two in a row are from each other. A page that takes
 the spinner's place is neither. A rule that takes a film's next picture for known
