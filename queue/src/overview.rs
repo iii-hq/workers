@@ -219,8 +219,8 @@ pub struct OverviewQueue {
     /// Absent when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_behind: Option<LeftCounts>,
-    /// What waits. `null` when the transport doesn't say (a topic on
-    /// RabbitMQ, anything on Redis).
+    /// What waits, also for its next try. `null` when the transport doesn't
+    /// say (Redis).
     pub depth: Option<u64>,
     /// Handed out and not settled yet; `null` when the transport doesn't say.
     pub running: Option<u64>,
@@ -306,11 +306,8 @@ pub async fn overview(
     for topic in topics {
         let left = left.remove(&topic.name).map(|(counts, _)| counts);
         let config = runtime_queues.get(&topic.name);
-        // RabbitMQ counts the queues it declares itself: a topic's live in
-        // its subscribers', and it answers zero for them. Not the same as
-        // nothing waiting.
-        let counts = can.totals || (can.dead && config.is_some());
-        let stats = if counts {
+        // Redis tells nothing: its zeros are not the same as nothing waiting.
+        let stats = if can.totals || can.dead {
             let stats = adapter.topic_stats(&topic.name).await;
             Some(stats.map_err(|e| Error::Handler(e.to_string()))?)
         } else {

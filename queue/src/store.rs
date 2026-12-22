@@ -123,6 +123,18 @@ pub enum Counted {
     Never,
 }
 
+impl Counted {
+    /// Of a sum of two counts: as old as the older one.
+    pub fn or_older(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Never, _) | (_, Self::Never) => Self::Never,
+            (Self::At(one), Self::At(other)) => Self::At(one.min(other)),
+            (Self::At(at), Self::Now) | (Self::Now, Self::At(at)) => Self::At(at),
+            (Self::Now, Self::Now) => Self::Now,
+        }
+    }
+}
+
 /// Makes a dead letter's new payload of the one it has. An error refuses, and
 /// nothing changes.
 pub type FixPayload<'a> = dyn Fn(&Value) -> anyhow::Result<Value> + Send + Sync + 'a;

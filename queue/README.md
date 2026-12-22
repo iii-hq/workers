@@ -111,6 +111,17 @@ iii.observe_with(
   consumer while any member remains. A call through an observer that is not
   active (its target unregistered, say) fails with `OBSERVER_NOT_ACTIVE`: the
   message stays queued and is retried.
+- **Delivery is at-least-once.** A message is acked after its target
+  succeeds, or after its retry or DLQ copy is published, never before. When
+  the worker stops (SIGTERM or Ctrl-C) it stops consuming and lets running
+  jobs finish for up to 8 s (an iii cloud pod gets 30 s in all, and its code containers stop first, up to
+  10 s); a job still running after that goes back to the queue with its
+  attempt count and runs again on the next worker. Write targets so a second
+  run of the same message is safe.
+- **Known limit.** A retry can wait behind a longer one in the same
+  subscription: RabbitMQ expires a message only at the head of its queue, so
+  the delay is at least the configured backoff and at most the longest pending
+  one. Jobs are late, never lost.
 - **Timeouts.** The worker calls each target through its observer, and the
   engine bounds every call through an observer by
   `observers.activation_timeout_ms` (30 s by default). A target that has not
@@ -230,21 +241,26 @@ environment keeps both out of the traces for all of its functions.
 
 | | builtin | redis | rabbitmq |
 |---|---|---|---|
-| What gave up, putting back, discarding | yes | no | named queues only; a topic's subscribers not (see Known Gaps) |
-| How many wait | yes | no | named queues only |
+| What gave up, putting back, discarding | yes | no | yes; of a topic, for the subscribers of this worker |
+| How many wait | yes | no | yes; of a topic, for the subscribers of this worker |
 | How many run now | yes | no | no |
 | Why each try failed | yes | no | no (only when it gave up) |
 | `queue::waiting`, `queue::replace` | yes | no | no |
 | Totals since the store began, and the last five minutes | yes | no | no |
 
 RabbitMQ gives a queue's messages from its head only. To read or take one by
-its id the worker takes the ones before it, holds them, and hands them back
-together. A classic queue puts them back in their places. A quorum queue, if
-that is the broker's default, doesn't: what was looked at comes back in another
-order, and on RabbitMQ 3 behind some that were not. An answer is in the order they gave up in all the same,
-but two pages of `queue::dead` can have the same message and miss another: ask
-for the list in one call, without payloads if it is long, and for what they
-hold by their ids.
+its id the worker takes the ones before it, holds them, and leaves them in the
+queue together, in the order they had. In a quorum queue that order can take
+more work than the look itself (see [below](#dead-letters-in-quorum-queues)),
+so with more than 10,000 dead letters, or 64 MB of them, the ones that were
+looked at go behind the others: the next page by `offset` is then of others,
+and nothing says which were the first.
+
+Of a topic every subscriber has dead letters of its own, and one message can
+give up at several. With more than one subscriber in this worker the `id` of a
+dead letter is `<message id>@<subscriber id>`, and what is put back goes to
+that subscriber only. The message id alone is taken too: it means the first
+subscriber that has it.
 
 Within one worker the passes over a queue's dead letters take turns, and a turn
 ends when the broker has everything back. Whoever asks for a count meanwhile
@@ -472,6 +488,44 @@ adapter:
 Per-subscriber queue tuning uses the subscriber's `queue_config` arg below;
 `maxPriority` is RabbitMQ-only and ignored by the other adapters.
 
+##### Dead letters in quorum queues
+
+RabbitMQ deletes a message that was returned to a quorum queue more often than
+the queue's delivery limit allows, when the queue has no dead-letter exchange,
+and a DLQ has none. The limit is 20 by default from RabbitMQ 4.0 on, and any
+number by policy; 3.13 has none unless a policy sets one. Browsing a DLQ, and
+finding one message in it by its id, returns every message on the way.
+
+This worker returns nothing where that counts. Up to RabbitMQ 4.2 a look
+publishes what it took to the DLQ again, as it was, and acks the old ones once
+the broker has the new ones: no message is ever counted. It then does the same
+with the ones it did not come to, up to 10,000, which keeps their order. From
+4.3 on a message that is handed back doesn't count, and only one that was
+returned by a cut look is published again. What is left:
+
+- A look that is cut in the middle (the worker is killed, the connection drops)
+  returns what it held, on every version. So many cut looks in a row as the
+  limit allows still delete, and with a limit of 0 one does.
+- A worker killed between the two steps leaves up to 100 messages in the DLQ
+  twice, and both run when both are put back in line: delivery is
+  at-least-once here too. Nothing tells the copies from two messages that say
+  the same, so none is dropped.
+- Up to 4.2, while the broker is low on memory or disk and takes no messages, a
+  look at such a queue is refused with an error that says so.
+
+On RabbitMQ 4.0 and later, turning the limit off for the dead-letter queues
+removes the first. It applies to the queues that exist too:
+
+```sh
+rabbitmqctl set_policy --vhost / --apply-to queues --priority 10 \
+  iii-dead-letters '^iii\..*(\.dlq|::dlq\.queue)$' '{"delivery-limit": -1}'
+```
+
+A queue follows one policy, the matching one of the highest priority. If you
+have one that matches these queues, add the key to it instead. RabbitMQ 3.13
+refuses `-1`: there, leave these queues out of any policy with a
+`delivery-limit`.
+
 #### `memory` (dev/test only)
 
 An in-process, test-only transport (`adapters::memory::MemoryAdapter`)
@@ -598,9 +652,9 @@ enqueue actions through the registered `engine::queue::enqueue` provider.
   behavior (and its naming quirk) exactly, rather than fixing it here.
   The builtin adapter also counts the bare name itself, so a function queue
   with the topic's name stays visible next to its subscriptions.
-  On the rabbitmq transport this makes DLQ browse/redrive against a
-  subscriber topic find no queue (retries write to the per-subscriber DLQ).
-  Upstream engine fix tracked as MOT-3904; this worker follows once the engine lands it.
+  On the rabbitmq transport a topic's DLQs are those of this worker's own
+  subscribers. What gave up at a subscriber of another worker, or at one that
+  is gone, is in that subscriber's DLQ on the broker and not seen here.
 - **`dlq_topics` filters to `dlq_count > 0`.** The engine's equivalent also
   iterates every known topic but returns all of them regardless of DLQ
   depth; this worker only returns topics that currently have dead-lettered

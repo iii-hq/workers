@@ -194,6 +194,8 @@ const CONFIGURATION_NAMES: Record<string, string> = {
 }
 
 interface ConfigurationProps {
+  /** Only the workspace can reveal another pane behind Settings. */
+  hasWorkspace?: boolean
   theme: ThemePreference
   onThemeChange: (next: ThemePreference) => void
   onDirtyChange: (dirty: boolean) => void
@@ -210,6 +212,7 @@ interface ConfigurationProps {
  * narrow; the route remains the source of truth in both layouts.
  */
 export function Configuration({
+  hasWorkspace,
   theme,
   onThemeChange,
   onDirtyChange,
@@ -482,6 +485,7 @@ export function Configuration({
                   key={selectedEntry.id}
                   entry={selectedEntry}
                   onDirtyChange={onDirtyChange}
+                  requestCloseSettings={hasWorkspace ? onClose : undefined}
                   onBack={narrow ? showMobileNavigation : undefined}
                 />
               ) : route.configurationId ? (

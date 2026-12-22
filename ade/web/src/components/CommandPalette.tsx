@@ -753,6 +753,8 @@ export function CommandPalette({
 
   // The shared Dialog: its scrim (no blur over the page), focus trap,
   // Escape and scroll lock; the card keeps only the palette's own layout.
+  // The palette already restores its opener. A second restore can focus the
+  // pane's first button and cancel the page command before its first frame.
   return (
     <Dialog
       open
@@ -761,6 +763,7 @@ export function CommandPalette({
       }}
     >
       <DialogContent
+        finalFocus={false}
         showCloseButton={false}
         aria-label="Command palette"
         style={viewportStyle}
