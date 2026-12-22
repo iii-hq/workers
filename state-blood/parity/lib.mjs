@@ -1,0 +1,165 @@
+// Starts a private engine and the two workers for the tests. Nothing here touches port 49134 or
+// real data: every port is free and every directory is temporary.
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { connect, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { registerWorker } from 'iii-sdk'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const ENGINE = process.env.III_BIN ?? 'iii'
+const BLOOD = process.env.STATE_BLOOD_BIN ?? join(here, '../dist/state-blood')
+const RUST = process.env.STATE_RUST_BIN ?? join(here, '../../state/target/release/state')
+
+// Whatever a test leaves behind goes away with the test process.
+const live = new Set()
+const dirs = []
+process.on('exit', () => {
+  for (const proc of live) proc.kill('SIGKILL')
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+})
+
+export const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+export function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'state-blood-'))
+  dirs.push(dir)
+  return dir
+}
+
+/** Retries fn until it returns something other than undefined or false. */
+export async function waitFor(fn, ms) {
+  const end = Date.now() + ms
+  let last
+  for (;;) {
+    try {
+      const got = await fn()
+      if (got !== undefined && got !== false) return got
+    } catch (error) {
+      last = error
+    }
+    if (Date.now() > end) throw new Error('timed out after ' + ms + ' ms', { cause: last })
+    await sleep(50)
+  }
+}
+
+function start(command, args) {
+  const env = { ...process.env, NO_COLOR: '1' }
+  delete env.III_URL
+  delete env.III_NAMESPACE
+  const proc = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  live.add(proc)
+  const out = { proc, logs: '' }
+  for (const stream of [proc.stdout, proc.stderr]) stream.on('data', (chunk) => (out.logs += chunk))
+  out.exited = new Promise((done) => {
+    proc.on('error', (error) => {
+      live.delete(proc)
+      out.logs += String(error)
+      done({ code: null, signal: null })
+    })
+    proc.on('exit', (code, signal) => {
+      live.delete(proc)
+      done({ code, signal })
+    })
+  })
+  out.stop = (signal = 'SIGTERM') => {
+    proc.kill(signal)
+    return out.exited
+  }
+  return out
+}
+
+function freePort() {
+  return new Promise((done) => {
+    const server = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => done(port))
+    })
+  })
+}
+
+function portOpen(port) {
+  return new Promise((done) => {
+    const socket = connect(port, '127.0.0.1')
+    socket.on('connect', () => (socket.destroy(), done(true)))
+    socket.on('error', () => done(false))
+  })
+}
+
+export async function startEngine() {
+  const port = await freePort()
+  const dir = tempDir()
+  const config = join(dir, 'engine.yaml')
+  mkdirSync(join(dir, 'configuration'))
+  writeFileSync(
+    config,
+    [
+      'workers:',
+      '  - name: configuration',
+      '    config:',
+      '      adapter: { name: fs, config: { directory: ' + JSON.stringify(join(dir, 'configuration')) + ' } }',
+      '      ttl_seconds: 0',
+      '  - name: iii-worker-manager',
+      '    config: { port: ' + port + ' }',
+      '',
+    ].join('\n'),
+  )
+  const engine = { url: 'ws://127.0.0.1:' + port }
+  const boot = async () => {
+    const run = start(ENGINE, ['--no-update-check', '-c', config])
+    engine.stop = run.stop
+    await waitFor(() => portOpen(port), 20000).catch((cause) => {
+      throw new Error('engine did not start:\n' + run.logs, { cause })
+    })
+  }
+  engine.restart = async () => {
+    await engine.stop('SIGKILL')
+    await boot()
+  }
+  await boot()
+  return engine
+}
+
+/** A TCP relay to the engine whose connections the test can cut. */
+export async function startRelay(engineUrl) {
+  const target = Number(new URL(engineUrl).port)
+  const pairs = new Set()
+  const server = createServer((near) => {
+    const pair = [near, connect(target, '127.0.0.1')]
+    pairs.add(pair)
+    pair.forEach((socket, i) => {
+      socket.pipe(pair[1 - i])
+      socket.on('error', () => {})
+      socket.on('close', () => (pair[1 - i].destroy(), pairs.delete(pair)))
+    })
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const cut = () => pairs.forEach((pair) => pair.forEach((socket) => socket.destroy()))
+  return { url: 'ws://127.0.0.1:' + server.address().port, cut, close: () => (cut(), server.close()) }
+}
+
+export function startBlood({ url, dataDir, namespace = 'blood', saveMs = 200 }) {
+  return start(BLOOD, ['--url', url, '--namespace', namespace, '--data-dir', dataDir, '--save-interval-ms', String(saveMs)])
+}
+
+export function startRust({ url, dataDir, saveMs = 200 }) {
+  const config = join(tempDir(), 'state.yaml')
+  const settings = { store_method: 'file_based', file_path: dataDir, save_interval_ms: saveMs }
+  writeFileSync(config, JSON.stringify({ adapter: { name: 'kv', config: settings } }))
+  return start(RUST, ['--url', url, '--config', config])
+}
+
+/** call() rejects with the engine's error: { code, message }. */
+export function client(url) {
+  const iii = registerWorker(url, { workerName: 'state-blood-tests', invocationTimeoutMs: 15000 })
+  return {
+    call: (functionId, payload, namespace) => iii.trigger({ function_id: functionId, payload, namespace }),
+    close: () => iii.shutdown(),
+  }
+}
+
+/** Resolves when the worker in this namespace answers. */
+export const ready = (c, namespace, ms = 10000) =>
+  waitFor(async () => (await c.call('state::list_groups', {}, namespace)).groups !== undefined, ms)

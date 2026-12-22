@@ -1,0 +1,157 @@
+/// The worker: one loop that answers calls, writes changed scopes to disk and watches for signals.
+namespace state_blood
+
+@derive(cli.Command)
+priv struct Args {
+    @cli.Command(default: "", value_name: "URL", help: "Engine address (or III_URL) [ws://127.0.0.1:49134]")
+    url: str,
+    @cli.Command(default: "", value_name: "NAME", help: "Namespace to serve (or III_NAMESPACE)")
+    r#namespace: str,
+    @cli.Command(long: "data-dir", default: "data/state-blood", value_name: "DIR", help: "Where the scopes are saved")
+    data_dir: str,
+    @cli.Command(long: "save-interval-ms", default: "5000", value_name: "MS", help: "Time between saves, at least 100")
+    save_interval_ms: u64,
+}
+
+priv const TURN_MS: u64 = 250
+priv const RETRY_MS: u64 = 2_000
+
+/// save_at and retry_at are the clock readings of the next save and the next connection attempt.
+priv struct Worker {
+    cfg: session.Config
+    dir: str
+    save_ms: u64
+    save_at: u64
+    retry_at: u64
+    store: store.Store
+}
+
+/// Why serving ended: a signal, or the engine refused the worker.
+priv enum End { Stopped, Refused }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { http.DnsLookup } {
+        let args: Args = try { cli.try_parse_env_as<Args>("state-blood", "0.1.0")? } catch { u => return cli.report(u) }
+        let ns: Option<str> = std.sys.Env.var_non_empty("III_NAMESPACE")
+        if args.r#namespace.len() > 0 { ns = .Some(args.r#namespace.clone()) }
+        let url = std.sys.Env.var_non_empty("III_URL") ?? "ws://127.0.0.1:49134"
+        if args.url.len() > 0 { url = args.url.clone() }
+        work(
+            session.Config { url: move url, ns: move ns, name: "state-blood", version: "0.1.0" },
+            args.data_dir,
+            std.num.max(args.save_interval_ms, 100),
+        )
+    }
+}
+
+priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std.sys.Host, http.HostLookup } {
+    let loaded = try { disk.load(dir)? } catch {
+        e => {
+            note("cannot read $dir: $e")
+            return 1
+        },
+    }
+    for file in loaded.skipped { note("skipped a file it cannot read: $dir/$file") }
+    let signals = try { std.sys.Signals.open([.Term, .Int])? } catch {
+        e => {
+            note("cannot watch for signals: $e")
+            return 1
+        },
+    }
+    let w = Worker {
+        cfg: move cfg,
+        dir: dir.clone(),
+        save_ms,
+        save_at: after(save_ms),
+        retry_at: 0,
+        store: store.Store.from_loaded(move loaded),
+    }
+    let end = serve(mut w, signals)
+    try { std.sys.Signals.close(move signals)? } catch { _ => {} }
+    // The connection is closed, so no call can change the store after this save.
+    let failed = w.store.flush(dir)
+    if failed > 0 { note("left with $failed scope(s) not saved to $dir") }
+    if failed > 0 || end is .Refused { 1 } else { 0 }
+}
+
+priv fn serve(mut w: Worker, signals: std.sys.SignalWatcher) -> End needs { std.sys.Host, http.HostLookup } {
+    let functions = handlers.functions()
+    let id = session.Identity { worker_id: .None, reattach_token: .None }
+    loop {
+        let .Some(link) = connect(mut w, id, functions, signals) else { return End.Stopped }
+        note("connected to ${w.cfg.url}")
+        let end = talk(mut w, mut link, mut id, signals)
+        session.Session.close(move link)
+        if end is .Some(e) { return e }
+    }
+}
+
+/// Tries until it connects. .None when a signal arrives first.
+priv fn connect(
+    mut w: Worker,
+    id: session.Identity,
+    functions: [handlers.FunctionSpec],
+    signals: std.sys.SignalWatcher,
+) -> Option<session.Session> needs { std.sys.Host, http.HostLookup } {
+    loop {
+        if std.sys.Clock.now() >= w.retry_at {
+            w.retry_at = after(RETRY_MS)
+            try { return .Some(session.Session.open(w.cfg, id, functions)?) } catch {
+                e => note("cannot connect to ${w.cfg.url}: $e"),
+            }
+        }
+        if turn(mut w, signals, TURN_MS) { return .None }
+    }
+}
+
+/// Answers calls until the connection ends. .None means connect again.
+priv fn talk(
+    mut w: Worker,
+    mut link: session.Session,
+    mut id: session.Identity,
+    signals: std.sys.SignalWatcher,
+) -> Option<End> needs { std.sys.Host } {
+    loop {
+        if turn(mut w, signals, 0) { return .Some(End.Stopped) }
+        match link.next(mut id, TURN_MS) {
+            .Call { invocation_id, function_id, data } => {
+                let reply = answer(mut w.store, invocation_id ?? "", function_id, data)
+                if invocation_id is .Some(_) && !link.send(reply) {
+                    note("lost the connection while replying")
+                    return .None
+                }
+            },
+            .Idle => {},
+            .Lost { why } => {
+                note("lost the connection: $why")
+                return .None
+            },
+            .Fatal { message } => {
+                note(message)
+                return .Some(End.Refused)
+            },
+        }
+    }
+}
+
+priv fn answer(mut store: store.Store, invocation_id: str, function_id: str, data: std.json.Value) -> str {
+    try {
+        wire.result_ok(invocation_id, function_id, handlers.dispatch(mut store, function_id, data)?)
+    } catch {
+        e => wire.result_err(invocation_id, function_id, e.code, e.message),
+    }
+}
+
+/// The work between events: saves when it is time, then waits up to wait_ms for a signal to stop.
+priv fn turn(mut w: Worker, signals: std.sys.SignalWatcher, wait_ms: u64) -> bool needs { std.sys.Host } {
+    if std.sys.Clock.now() >= w.save_at {
+        let failed = w.store.flush(w.dir)
+        if failed > 0 { note("could not save $failed scope(s) to ${w.dir}; next try in ${w.save_ms} ms") }
+        w.save_at = after(w.save_ms)
+    }
+    try { std.sys.Signals.wait(signals, .Some(wait_ms * 1_000_000))? is .Some(_) } catch { _ => false }
+}
+
+priv fn after(ms: u64) -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), ms) }
+
+priv fn note(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("state-blood: $line") }

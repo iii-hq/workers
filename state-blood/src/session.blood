@@ -1,0 +1,146 @@
+/// One connection to the engine: connect, register, receive calls, send replies. It knows the
+/// protocol and nothing about state.
+namespace state_blood.session
+
+pub struct Config { pub url: str, pub ns: Option<str>, pub name: str, pub version: str }
+
+/// What the engine called this worker, needed to take over after a lost connection.
+pub struct Identity { pub worker_id: Option<str>, pub reattach_token: Option<str> }
+
+pub enum Event {
+    Call { invocation_id: Option<str>, function_id: str, data: std.json.Value }
+    /// The wait ended with nothing to do.
+    Idle
+    /// The connection is gone; a new one may work.
+    Lost { why: str }
+    /// The engine refused this worker; trying again cannot help.
+    Fatal { message: str }
+}
+
+/// heard and pinged are clock readings: the last traffic from the engine and our last ping.
+pub linear struct Session { priv conn: http.WsConn, priv heard: u64, priv pinged: u64 }
+
+priv const MAX_MESSAGE_BYTES: u64 = 67_108_864
+priv const PING_EVERY_NS: u64 = 20_000_000_000
+priv const DEAD_AFTER_NS: u64 = 60_000_000_000
+priv const SEND_TIMEOUT_MS: u64 = 30_000
+priv const CLOSE_TIMEOUT_MS: u64 = 1_000
+
+pub fn Session.open(cfg: Config, id: Identity, functions: [state_blood.handlers.FunctionSpec]) -> Session
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
+    fails { http.WsConnError }
+{
+    let headers: Vec<(str, str)> = []
+    if cfg.ns is .Some(ns) { headers.push(state_blood.wire.namespace_header(ns)) }
+    let conn = http.WsConn.connect(cfg.url, headers, .None, http.WsDialConfig {
+        allow_insecure: true,
+        allow_private_ips: true,
+        connect_timeout_ms: 5_000,
+        client: http.WsClientConfig { max_frame_bytes: MAX_MESSAGE_BYTES, max_message_bytes: MAX_MESSAGE_BYTES },
+    })?
+    errdefer http.WsConn.abort(move conn)
+    if id.worker_id is .Some(old) {
+        conn.send_text(state_blood.wire.reattach(old, id.reattach_token), send_deadline())?
+    }
+    conn.send_text(state_blood.wire.announce(cfg.name, cfg.version, cfg.ns, std.sys.Process.pid()), send_deadline())?
+    for f in functions { conn.send_text(state_blood.wire.register_function(f), send_deadline())? }
+    let now = std.sys.Clock.now()
+    Session { conn: move conn, heard: now, pinged: now }
+}
+
+/// Waits up to wait_ms for the next thing the caller must act on. Pings, registration and
+/// messages that make no sense are dealt with here.
+pub fn Session.next(mut s: Session, mut id: Identity, wait_ms: u64) -> Event
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+{
+    let deadline = http.read_deadline(std.sys.Clock.now(), wait_ms)
+    loop {
+        try {
+            keep_alive(mut s)?
+            // The end of the wait is a Timeout failure; .None is a closed connection.
+            let got = try { s.conn.next_event(deadline)? } catch {
+                e => {
+                    if e is .Transport(.Timeout {}) { return Event.Idle }
+                    fail move e
+                },
+            }
+            let .Some(event) = move got else { return Event.Lost { why: "the engine closed the connection" } }
+            s.heard = std.sys.Clock.now()
+            match move event {
+                .Message(message) => {
+                    if act_on(mut s, mut id, move message)? is .Some(out) { return out }
+                },
+                .Closed(_) => return Event.Lost { why: "the engine closed the connection" },
+                _ => {},
+            }
+        } catch {
+            Silent {} => return Event.Lost { why: "no traffic for 60 s" },
+            e => return Event.Lost { why: "$e" },
+        }
+    }
+}
+
+/// false when the connection is lost.
+pub fn Session.send(mut s: Session, text: str) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+{
+    try {
+        s.conn.send_text(text, send_deadline())?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+pub fn Session.close(move s: Session) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Session { conn, .. } = move s
+    http.WsConn.close(move conn, http.WsClose.Status { code: 1000, reason: "" }, CLOSE_TIMEOUT_MS)
+}
+
+priv struct Silent {}
+
+priv fn keep_alive(mut s: Session)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    fails { http.WsConnError, Silent }
+{
+    let now = std.sys.Clock.now()
+    if now - s.heard > DEAD_AFTER_NS { fail Silent {} }
+    if now - std.num.max(s.heard, s.pinged) > PING_EVERY_NS {
+        s.conn.send_ping(b"", send_deadline())?
+        s.pinged = now
+    }
+}
+
+priv fn act_on(mut s: Session, mut id: Identity, move message: http.WsMessage) -> Option<Event>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+    fails { http.WsConnError }
+{
+    let .Text(text) = move message else { return .None }
+    let inbound = try { state_blood.wire.parse_inbound(std.bytes.of_str(text))? } catch {
+        e => {
+            std.sys.Stdio.eprintln("state-blood: ignored a broken message: ${e.why}")
+            return .None
+        },
+    }
+    match move inbound {
+        .Invoke { invocation_id, function_id, data } => {
+            return .Some(Event.Call { invocation_id: move invocation_id, function_id: move function_id, data: move data })
+        },
+        .Ping => s.conn.send_text(state_blood.wire.PONG, send_deadline())?,
+        .Registered { worker_id, reattach_token } => {
+            id = Identity { worker_id: .Some(move worker_id), reattach_token: move reattach_token }
+        },
+        .Rejected { code, function_id } => {
+            let .Some(f) = move function_id else {
+                return .Some(Event.Fatal { message: "the engine refused this worker: $code" })
+            }
+            std.sys.Stdio.eprintln("state-blood: the engine refused $f: $code")
+        },
+        .Ignored => {},
+    }
+    .None
+}
+
+priv fn send_deadline() -> u64 needs { std.sys.Clock } {
+    http.read_deadline(std.sys.Clock.now(), SEND_TIMEOUT_MS)
+}

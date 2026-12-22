@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { existsSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { client, ready, sleep, startBlood, startEngine, startRelay, tempDir, waitFor } from './lib.mjs'
+
+let engine, c
+const call = (fn, payload) => c.call('state::' + fn, payload, 'blood')
+
+before(async () => {
+  engine = await startEngine()
+  c = client(engine.url)
+})
+after(async () => {
+  await c?.close()
+  await engine?.stop()
+})
+
+/** Runs body against a fresh worker and shows the worker's log when it fails. */
+async function withWorker(options, body) {
+  const worker = startBlood({ url: engine.url, dataDir: join(tempDir(), 'data'), ...options })
+  try {
+    await ready(c, 'blood')
+    await body(worker)
+  } catch (error) {
+    error.message += '\n--- worker log\n' + worker.logs
+    throw error
+  } finally {
+    await worker.stop()
+  }
+}
+
+test('serves set and get', () =>
+  withWorker({}, async () => {
+    assert.deepEqual(await call('set', { scope: 's', key: 'k', value: { b: 1, a: 'ação' } }), {
+      old_value: null,
+      new_value: { b: 1, a: 'ação' },
+    })
+    assert.deepEqual(await call('get', { scope: 's', key: 'k' }), { b: 1, a: 'ação' })
+    await assert.rejects(call('get', { scope: 's' }), { code: 'invocation_failed' })
+  }))
+
+test('keeps one connection while idle', () =>
+  withWorker({}, async (worker) => {
+    await sleep(1000)
+    assert.equal(worker.logs.match(/connected to/g).length, 1)
+    assert.doesNotMatch(worker.logs, /lost the connection/)
+  }))
+
+test('flushes on SIGTERM', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir, saveMs: 60000 }, async (worker) => {
+    await call('set', { scope: 's', key: 'k', value: 42 })
+    assert.equal(existsSync(join(dataDir, 's.bin')), false)
+    const from = Date.now()
+    assert.deepEqual(await worker.stop('SIGTERM'), { code: 0, signal: null })
+    assert.ok(Date.now() - from < 2000)
+  })
+  await withWorker({ dataDir }, async () => assert.equal(await call('get', { scope: 's', key: 'k' }), 42))
+})
+
+test('survives an engine restart', () =>
+  withWorker({ saveMs: 60000 }, async (worker) => {
+    await call('set', { scope: 's', key: 'k', value: 'kept' })
+    await engine.restart()
+    await waitFor(async () => (await call('get', { scope: 's', key: 'k' })) === 'kept', 10000)
+    assert.equal(worker.proc.exitCode, null)
+  }))
+
+test('takes over after a cut connection', async () => {
+  const relay = await startRelay(engine.url)
+  try {
+    await withWorker({ url: relay.url, saveMs: 60000 }, async (worker) => {
+      await call('set', { scope: 's', key: 'k', value: 'kept' })
+      for (let round = 0; round < 3; round++) {
+        relay.cut()
+        await waitFor(async () => (await call('get', { scope: 's', key: 'k' })) === 'kept', 10000)
+      }
+      assert.equal(worker.proc.exitCode, null)
+    })
+  } finally {
+    relay.close()
+  }
+})
+
+test('waits between reconnections', async () => {
+  const relay = await startRelay(engine.url)
+  try {
+    await withWorker({ url: relay.url }, async (worker) => {
+      const cutting = setInterval(relay.cut, 20)
+      await sleep(1000)
+      clearInterval(cutting)
+      assert.ok(worker.logs.match(/connected to|cannot connect/g).length <= 2)
+      await ready(c, 'blood')
+    })
+  } finally {
+    relay.close()
+  }
+})
+
+test('answers after a large value', () =>
+  withWorker({}, async () => {
+    const big = 'x'.repeat(5 * 1024 * 1024)
+    for (const key of ['a', 'b', 'c', 'd']) await call('set', { scope: 'big', key, value: big })
+    assert.equal(await call('get', { scope: 'big', key: 'a' }), big)
+    await assert.rejects(call('list', { scope: 'big' }), { code: 'invocation_failed' })
+    assert.deepEqual(await call('list_keys', { scope: 'big' }), { keys: ['a', 'b', 'c', 'd'] })
+  }))
+
+test('exits when the name is taken', () =>
+  withWorker({}, async () => {
+    const second = startBlood({ url: engine.url, dataDir: join(tempDir(), 'data') })
+    assert.equal((await second.exited).code, 1)
+    assert.match(second.logs, /WORKER_NAMESPACE_CONFLICT/)
+    await ready(c, 'blood')
+  }))
+
+test('keeps serving when the disk fails', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir }, async (worker) => {
+    await call('set', { scope: 's', key: 'k', value: 1 })
+    await waitFor(() => existsSync(join(dataDir, 's.bin')), 3000)
+    renameSync(dataDir, dataDir + '.away')
+    writeFileSync(dataDir, 'not a directory')
+    await call('set', { scope: 's', key: 'k', value: 2 })
+    await waitFor(() => /could not save/.test(worker.logs), 3000)
+    assert.equal(await call('get', { scope: 's', key: 'k' }), 2)
+    renameSync(dataDir, dataDir + '.file')
+    await waitFor(() => existsSync(join(dataDir, 's.bin')), 3000)
+  })
+})
