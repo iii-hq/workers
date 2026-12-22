@@ -555,6 +555,10 @@ pub struct UpdateRequest {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub pinned: Option<bool>,
+    /// A person says it again: it counts as said once more, now, and a
+    /// forgotten one is told again. Refused from inside a turn.
+    #[serde(default)]
+    pub again: bool,
     /// Optional snapshot of the memory as the caller read it (a full record
     /// or a revision-bound projection): the write is refused when the memory
     /// changed since.
@@ -588,6 +592,9 @@ async fn update_once(
             "pinning or unpinning a memory",
         ));
     }
+    if in_turn && req.again {
+        return Err(crate::scope::not_from_a_turn("saying a memory again"));
+    }
     let (bank_name, _) = crate::scope::write_bank(deps, &caller, req.bank.clone(), false).await?;
     let store = deps.store().await;
     let bank = store.bank(&bank_name).await?;
@@ -598,7 +605,8 @@ async fn update_once(
     // An edit of a retired record is never shown (its words only route recall
     // to the live memory); a record retired after this read fails the commit,
     // and the retry lands here.
-    if !memory.is_live() {
+    let forgotten = !memory.is_live();
+    if forgotten && !(req.again && bank.live_successor(&memory.id).await.is_none()) {
         return Err(MemoryError::InvalidInput(
             match bank.live_successor(&memory.id).await {
                 Some(live) => format!(
@@ -670,6 +678,12 @@ async fn update_once(
     if let Some(pinned) = req.pinned {
         memory.pinned = pinned;
     }
+    if req.again {
+        memory.invalid_at = None;
+        memory.superseded_by = None;
+        memory.corroboration = memory.corroboration.saturating_add(1);
+        memory.stated_at = Some(stated_now_ms());
+    }
     // A legacy record goes by `updated_at`, which moves below: pin it first.
     memory.stated_at = Some(memory.last_stated());
     memory.updated_at = now_ms();
@@ -684,12 +698,18 @@ async fn update_once(
     let asked = clamp_reason(req.reason);
     let by = by(in_turn, asked.as_deref());
     let reason = update_reason(asked, &labels);
-    let cause = Cause::by(by).why(reason.as_deref());
-    deps.emitter
-        .item(ItemEvent::Updated, &bank, &memory, cause)
-        .await;
+    let mut cause = Cause::by(by).why(reason.as_deref());
+    if req.again && !forgotten {
+        cause = cause.kind(Kind::Said);
+    }
+    let event = if forgotten {
+        ItemEvent::Created
+    } else {
+        ItemEvent::Updated
+    };
+    deps.emitter.item(event, &bank, &memory, cause).await;
     // The commit dropped the vector of the old text; embed the new one.
-    if text_changed {
+    if text_changed || forgotten {
         crate::embed_client::spawn_backfill(deps, &bank_name);
     }
     Ok(Some(MemoryResponse { memory }))
@@ -820,6 +840,7 @@ pub async fn pin(deps: &Deps, req: PinRequest) -> Result<MemoryResponse, MemoryE
             entities: None,
             tags: None,
             pinned: Some(req.pinned),
+            again: false,
             expected_memory: None,
             reason: None,
         },
@@ -1308,6 +1329,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_person_says_a_memory_again_by_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path(), 8);
+        let old = save_to(&deps, "shop", "The dock closes at noon.", "x").await;
+        // Edited in place: a save of these words would make a second memory.
+        let reworded = json!({ "bank": "shop", "id": old.id, "text": "The dock closes at one." });
+        let edited = update(&deps, serde_json::from_value(reworded).unwrap())
+            .await
+            .unwrap()
+            .memory;
+        let again = |expected: u64| {
+            serde_json::from_value::<UpdateRequest>(json!({
+                "bank": "shop", "id": old.id, "again": true,
+                "expected_memory": { "revision": expected },
+            }))
+            .unwrap()
+        };
+        let said = update(&deps, again(edited.revision)).await.unwrap().memory;
+        assert_eq!((said.corroboration, said.id.as_str()), (1, &*old.id));
+        assert!(said.last_stated() > edited.last_stated());
+        assert!(
+            update(&deps, again(edited.revision)).await.is_err(),
+            "stale"
+        );
+        let refused = crate::scope::in_turn("s", "t", update(&deps, again(said.revision))).await;
+        assert!(
+            matches!(refused, Err(MemoryError::Forbidden(_))),
+            "{refused:?}"
+        );
+
+        // Forgotten, it is told again, with its count.
+        let gone = delete(
+            &deps,
+            serde_json::from_value(json!({ "bank": "shop", "id": old.id })).unwrap(),
+        )
+        .await
+        .unwrap()
+        .memory;
+        let back = update(&deps, again(gone.revision)).await.unwrap().memory;
+        assert!(back.is_live() && back.corroboration == 2, "{back:?}");
+        let bank = deps.store().await.bank("shop").await.unwrap();
+        assert_eq!(bank.counts().await.0, 1);
+        let kinds: Vec<_> = crate::journal::read(bank.dir(), 0)
+            .into_iter()
+            .map(|line| line.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Learnt,
+                Kind::Changed,
+                Kind::Said,
+                Kind::Forgotten,
+                Kind::Back
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn an_undo_never_writes_over_a_later_change() {
         let dir = tempfile::tempdir().unwrap();
         let deps = deps(dir.path(), 8);
@@ -1653,6 +1733,7 @@ mod tests {
             entities: None,
             tags: None,
             pinned: None,
+            again: false,
             expected_memory: None,
             reason: None,
         }

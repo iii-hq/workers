@@ -37,7 +37,8 @@ pub const BANK_CREATE_DESC: &str = "Create a named memory bank: an isolated scop
 
 pub const BANK_LIST_ID: &str = "memory::bank::list";
 pub const BANK_LIST_DESC: &str = "List every memory bank with memory/vector/rule/pin counts, its largest \
-     entity and how many entities pass 5 and 4 x recall_limit live memories.";
+     entity and how many entities pass 5 and 4 x recall_limit live memories; with the default \
+     bank, how many pinned memories a chat is told, and whether recall goes by meaning too.";
 
 pub const BANK_DELETE_ID: &str = "memory::bank::delete";
 pub const BANK_DELETE_DESC: &str =
@@ -68,7 +69,8 @@ pub const UPDATE_ID: &str = "memory::update";
 pub const UPDATE_DESC: &str = "Revise a memory's text, entities, or pin flag in place (same id, bumped revision; the \
      prior revision stays in the on-disk log). A retired memory is refused with \
      `memory_retired`, naming the memory that replaced it. From a turn: only a note saved \
-     from a turn, in the turn's own bank, never a pinned one, never the pin flag.";
+     from a turn, in the turn's own bank, never a pinned one, never the pin flag. `again` is a \
+     person saying it once more: the count goes up, and a forgotten one is told again.";
 
 pub const DELETE_ID: &str = "memory::delete";
 pub const DELETE_DESC: &str = "Delete a memory (tombstone: sets invalid_at). It leaves recall immediately but stays \

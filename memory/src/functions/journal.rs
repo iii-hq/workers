@@ -3,7 +3,7 @@
 //! come from the banks' records, so they reach back before this worker kept
 //! a journal; the authors and the reasons come from [`crate::journal`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -23,6 +23,9 @@ pub const JOURNAL_DESC: &str = "Internal: what memory learnt and dropped since a
 
 /// Days a response spans at most.
 const MAX_DAYS: i64 = 400;
+
+/// How far apart the writes of a memory and of the one it replaces may be.
+const RENEWED_MS: u64 = 60_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct JournalRequest {
@@ -47,7 +50,8 @@ pub struct JournalDay {
     pub day: String,
     /// When it begins, epoch ms.
     pub start: i64,
-    /// Memories first learnt that day, whatever became of them.
+    /// Memories first learnt that day, whatever became of them. One that came
+    /// in the place of another is new words for it: that is `dropped`.
     pub learnt: usize,
     /// Memories replaced or forgotten that day and not brought back since.
     pub dropped: usize,
@@ -174,6 +178,14 @@ fn changes(bank: &str, records: &[Memory], lines: &[Line]) -> Vec<JournalEntry> 
         reason: line.and_then(|l| l.reason.clone()),
         by: line.map(|l| l.by),
     };
+    // The ones that came to take another's place.
+    let renewed: HashSet<&str> = records
+        .iter()
+        .filter_map(|m| {
+            let next = by_id.get(m.superseded_by.as_deref()?)?;
+            (next.created_at.abs_diff(m.invalid_at?) < RENEWED_MS).then_some(next.id.as_str())
+        })
+        .collect();
     let mut out = Vec::new();
     for m in records {
         let last = written.get(&(m.id.as_str(), m.revision));
@@ -193,7 +205,9 @@ fn changes(bank: &str, records: &[Memory], lines: &[Line]) -> Vec<JournalEntry> 
         }
         // A person's rewording keeps the date: the newest words carry it.
         let successor = m.superseded_by.as_deref().and_then(|id| by_id.get(id));
-        if successor.is_none_or(|next| next.created_at != m.created_at) {
+        if !renewed.contains(m.id.as_str())
+            && successor.is_none_or(|next| next.created_at != m.created_at)
+        {
             let first = written.get(&(m.id.as_str(), 0));
             let mut learnt = entry(m, m.created_at, Kind::Learnt, first);
             learnt.by = learnt.by.or(Some(match &m.source {
@@ -327,6 +341,24 @@ mod tests {
             ),
             "an unknown bank is an error, not an empty journal"
         );
+    }
+
+    #[tokio::test]
+    async fn words_that_take_anothers_place_are_not_a_new_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path());
+        let old = save(&deps, "shop", "The freeze starts at 17:00.").await;
+        let new = save(&deps, "shop", "The freeze starts at 16:00.").await;
+        let req = json!({ "bank": "shop", "id": old.id, "superseded_by": new.id });
+        items::supersede(&deps, serde_json::from_value(req).unwrap())
+            .await
+            .unwrap();
+        let all = read(&deps, None).await;
+        // The old one was learnt today and replaced today.
+        assert_eq!(today(&all), (1, 1));
+        assert_eq!(kinds(&all, &new.id), []);
+        let replaced = all.entries.iter().find(|e| e.kind == Kind::Replaced);
+        assert_eq!(replaced.unwrap().into.as_deref(), Some(new.id.as_str()));
     }
 
     #[tokio::test]

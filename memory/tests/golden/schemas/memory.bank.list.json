@@ -1,5 +1,5 @@
 {
-  "description": "List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories.",
+  "description": "List every memory bank with memory/vector/rule/pin counts, its largest entity and how many entities pass 5 and 4 x recall_limit live memories; with the default bank, how many pinned memories a chat is told, and whether recall goes by meaning too.",
   "function_id": "memory::bank::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -85,10 +85,27 @@
           "$ref": "#/definitions/BankInfo"
         },
         "type": "array"
+      },
+      "default_bank": {
+        "description": "The bank read under every repository's: what is about the user.",
+        "type": "string"
+      },
+      "pinned_limit": {
+        "description": "Pinned memories a chat is told first, at most.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "semantic": {
+        "description": "Whether recall also goes by meaning: an embedding model answered since this worker started. False: by words and labels alone.",
+        "type": "boolean"
       }
     },
     "required": [
-      "banks"
+      "banks",
+      "default_bank",
+      "pinned_limit",
+      "semantic"
     ],
     "title": "BankListResponse",
     "type": "object"

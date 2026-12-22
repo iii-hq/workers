@@ -73,6 +73,13 @@ pub struct BankListRequest {}
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BankListResponse {
     pub banks: Vec<BankInfo>,
+    /// The bank read under every repository's: what is about the user.
+    pub default_bank: String,
+    /// Pinned memories a chat is told first, at most.
+    pub pinned_limit: usize,
+    /// Whether recall also goes by meaning: an embedding model answered
+    /// since this worker started. False: by words and labels alone.
+    pub semantic: bool,
 }
 
 pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse, MemoryError> {
@@ -84,7 +91,14 @@ pub async fn list(deps: &Deps, _req: BankListRequest) -> Result<BankListResponse
         };
         banks.push(info(deps, &bank).await);
     }
-    Ok(BankListResponse { banks })
+    let cfg = deps.config().await;
+    Ok(BankListResponse {
+        banks,
+        default_bank: cfg.default_bank.clone(),
+        pinned_limit: cfg.pinned_limit,
+        semantic: cfg.embeddings_enabled
+            && crate::embed_client::current_model(&cfg.embedding_model).is_some(),
+    })
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
