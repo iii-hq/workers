@@ -152,20 +152,26 @@ async fn pruning_keeps_the_beginning_the_present_and_one_of_every_version() {
     assert_eq!(count, 12, "an incident's size is part of what it means");
 }
 
-/// The day was full from the seventh on, and the first shared its trace with a
-/// later one, which has the evidence of both.
+/// The day was full from the eighth on. The first of each version shared its
+/// trace with a later one, which has the evidence of both.
 #[tokio::test]
 async fn errors_without_evidence_do_not_push_out_what_there_is() {
     let store = store().await;
     let group_id = seed(&store).await;
-    store
-        .db()
-        .execute(
-            "UPDATE sentinel_occurrences SET evidence = NULL WHERE at_ms = ? OR at_ms >= ?",
-            vec![json!(NOW - 12 * 3_600_000), json!(NOW - 6 * 3_600_000)],
-        )
-        .await
-        .expect("a full day");
+    let at = |index: i64| json!(NOW - (12 - index) * 3_600_000);
+    for (sql, params) in [
+        (
+            "SET evidence = NULL WHERE at_ms IN (?, ?) OR at_ms >= ?",
+            vec![at(0), at(4), at(7)],
+        ),
+        ("SET worker_version = NULL WHERE at_ms = ?", vec![at(1)]),
+    ] {
+        store
+            .db()
+            .execute(&format!("UPDATE sentinel_occurrences {sql}"), params)
+            .await
+            .expect("a full day");
+    }
     let mut config = WorkerConfig::default();
     config.retention.evidence_per_group = 1;
 
@@ -178,7 +184,8 @@ async fn errors_without_evidence_do_not_push_out_what_there_is() {
         .iter()
         .map(|(at_ms, _)| 12 - (NOW - at_ms) / 3_600_000)
         .collect();
-    assert_eq!(kept, [1, 4, 5], "the first, one per version, and the last");
+    let why = "the first, one of each version, and the last";
+    assert_eq!(kept, [1, 2, 5, 6], "{why}");
 }
 
 #[tokio::test]
