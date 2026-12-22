@@ -736,9 +736,9 @@ before it, which the person sees and the agent reads. Control characters go;
 a text of nothing else is `invalid`, as an empty one. What stays as it is:
 `@src/a.ts`, a file of the folder, which an agent may attach (it works there
 already), and the words that Claude Code obeys without a sign: `ultracode`
-anywhere sets more agents to work, and `exit`, `quit` or `:q` as the whole
-text closes it. Put words of your own around a stranger's, so that a text is
-never only such a word.
+anywhere sets more agents to work, and `exit`, `quit`, `:q` or `:wq` (these
+two with a `!` too) as the whole text closes it. Put words of your own around
+a stranger's, so that a text is never only such a word.
 
 **The microphone.** The app records and sends the sound to a function of
 the worker; the script never has it:

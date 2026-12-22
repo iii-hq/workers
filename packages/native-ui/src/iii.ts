@@ -148,7 +148,7 @@ export interface Chat {
    * resource or `agent-…` (a backslash before the sign, or a character nobody
    * sees after it). A path inside the folder, `@src/a.ts`, may be attached,
    * and Claude Code still obeys `ultracode` in the text and closes on one
-   * that is only `exit`, `quit` or `:q`.
+   * that is only `exit`, `quit`, `:q` or `:wq`.
    * Resolves false when this environment has no Chat. From a widget it needs
    * a touch on a widget of the app in the last 5 s, else `forbidden`.
    */
