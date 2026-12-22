@@ -44,7 +44,9 @@ const said = () => host.toasts.map((t) => t.text)
 describe('the page of a message that is not among the first ones', () => {
   it('says how far it was looked for, and looks further', async () => {
     await open('message', { queue: 'emails', id: 'x410' }, broker(420, 100))
-    expect(read(host, 'message-not-yet')).toBe('Not there yet\nLooked at 100 of about 420.\nLook further')
+    expect(read(host, 'message-not-yet')).toBe(
+      'Not there yet\nLooked at 100 of about 420. It can take minutes.\nLook further',
+    )
     expect(has(host, 'message-gone')).toBe(false)
     await host.press('look-further')
     expect(read(host, 'message-not-yet')).toContain('Looked at 300 of about 420.')
@@ -90,7 +92,7 @@ describe('what was not found in time', () => {
     await host.settle()
     expect(said()).toEqual([
       '120 messages go back in line',
-      '60 went back. Looked at 60 of about 120. 60 not there yet',
+      '60 went back. Looked at 60 of about 120. 60 not there yet: it can take minutes. Putting all back doesn’t search',
     ])
     expect(host.toasts[1].action).toBe('Look further')
     expect(called(host, REDRIVE).map((p) => [(p.message_ids as string[]).length, p.max_ms])).toEqual([
@@ -132,7 +134,7 @@ describe('what was not found in time', () => {
     await host.tick(1500)
     await host.press('throw')
     await host.tick(8000)
-    expect(said()).toEqual(['60 thrown away. Looked at 60 of about 120. 60 not there yet'])
+    expect(said()).toEqual(['60 thrown away. Looked at 60 of about 120. 60 not there yet: it can take minutes'])
     expect(called(host, DISCARD)).toHaveLength(1)
     expect((host.find('letters').items as unknown[]).length).toBe(60)
     expect(host.prop('throw', 'enabled')).not.toBe(false)
@@ -144,7 +146,7 @@ describe('what was not found in time', () => {
     w.reach = 60
     await host.press('put-back')
     await host.settle()
-    expect(said()).toEqual(['Looked at 60 of about 120. Not there yet'])
+    expect(said()).toEqual(['Looked at 60 of about 120. Not there yet: it can take minutes'])
     expect(has(host, 'ended')).toBe(false)
     await host.tick(3000)
     expect(host.prop('put-back', 'enabled')).not.toBe(false)

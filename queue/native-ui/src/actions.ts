@@ -68,11 +68,14 @@ async function move(fn: string, queue: string, ids: readonly string[], ms: numbe
 /** `Looked at 2,400 of about 6,000` */
 export const lookedText = ({ lookedAt, of }: NotYet): string => `Looked at ${grouped(lookedAt)} of about ${grouped(of)}`
 
-/** The search ended before the list did: says so, and resolves with whether to look further. */
-function lookFurther(notYet: NotYet, moved: number, did: string): Promise<boolean> {
+/**
+ * The search ended before the list did: says so, and resolves with whether to look further. `but`: what is
+ * quicker. Of tens of thousands a broker has to go through, the ones that were just looked at can be the last.
+ */
+function lookFurther(notYet: NotYet, moved: number, did: string, but = ''): Promise<boolean> {
   const n = notYet.ids.length
   const them = moved || n > 1 ? `${grouped(n)} not there yet` : 'Not there yet'
-  const said = `${moved ? `${grouped(moved)} ${did}. ` : ''}${lookedText(notYet)}. ${them}`
+  const said = `${moved ? `${grouped(moved)} ${did}. ` : ''}${lookedText(notYet)}. ${them}: it can take minutes${but}`
   return Promise.race([iii.ui.toast(said, { action: 'Look further' }), away().then(() => false)])
 }
 
@@ -143,7 +146,7 @@ async function putBackNow(queue: string, ids: readonly string[], ms = LOOK): Pro
     if (moved) went(queue, moved, 0)
     void load()
     if (notYet) {
-      if (!(await lookFurther(notYet, moved, 'went back'))) return moved
+      if (!(await lookFurther(notYet, moved, 'went back', '. Putting all back doesn’t search'))) return moved
       hide(queue, notYet.ids, true)
       return moved + (await putBackNow(queue, notYet.ids, further(ms)))
     }

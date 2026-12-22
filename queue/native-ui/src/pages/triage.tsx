@@ -114,6 +114,12 @@ export function TriagePage(props: { params: JsonObject }) {
   const chosen = () => p.chosen()
   const aim = useAim({ letters: p.chosen, by: p.by })
   const free = () => iii.env.online && !isActing(name()) && !p.looking() && aim().ready
+  /** The picked ones that are not like the others, which "all that haven't expired" takes too. */
+  const oddOnes = () => chosen().filter((l) => p.reading().odd.has(l.id))
+  const nextOdd = () => {
+    const all = oddOnes()
+    return all[(all.findIndex((l) => l.id === letter()?.id) + 1) % all.length]
+  }
   const behind = () => {
     const q = queue()
     if (!q || q.waiting === null) return ''
@@ -252,9 +258,31 @@ export function TriagePage(props: { params: JsonObject }) {
                   }
                 >
                   <Column weight={1}>
-                    <Text role="strong" testTag="footer-count">
-                      {chosen().length ? `${chosen().length} picked` : 'The ones you picked left'}
-                    </Text>
+                    <Row gap={8} align="center">
+                      <Text role="strong" testTag="footer-count">
+                        {chosen().length ? `${chosen().length} picked` : 'The ones you picked left'}
+                      </Text>
+                      <Show when={oddOnes().length > 0}>
+                        <Show
+                          when={nextOdd().id !== letter()?.id}
+                          fallback={
+                            <Text role="small" tone="attention" maxLines={1} testTag="footer-odd-beside">
+                              The one beside isn’t like the others
+                            </Text>
+                          }
+                        >
+                          <Text
+                            role="small"
+                            tone="attention"
+                            maxLines={1}
+                            testTag="footer-odd"
+                            onPress={() => go(nextOdd().id)}
+                          >
+                            {`${oddOnes().length} ${oddOnes().length === 1 ? 'isn’t' : 'aren’t'} like the others`}
+                          </Text>
+                        </Show>
+                      </Show>
+                    </Row>
                     <Text role="small" tone="muted" maxLines={1} visible={chosen().length > 0} testTag="footer-behind">
                       {behind()}
                     </Text>

@@ -113,7 +113,9 @@ function NotThere(props: { queue: string; id: string; found: (letter: Letter) =>
                 testTag="message-not-yet"
                 icon="search"
                 title={how() instanceof Error ? 'Couldn’t look for it' : 'Not there yet'}
-                description={how() instanceof Error ? why(how()) : `${lookedText(how() as NotYet)}.`}
+                description={
+                  how() instanceof Error ? why(how()) : `${lookedText(how() as NotYet)}. It can take minutes.`
+                }
                 actions={
                   <Button testTag="look-further" small onPress={() => void lookOn()}>
                     {how() instanceof Error ? 'Retry' : 'Look further'}

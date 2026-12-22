@@ -423,6 +423,24 @@ describe('on a computer', () => {
     expect(host.prop('footer-count', 'text')).toBe('6 messages')
   })
 
+  it('says that one of the picked ones is not like the others, and shows it', async () => {
+    await triage()
+    await host.press('pick-good')
+    expect(host.prop('footer-odd-beside', 'text')).toBe('The one beside isn’t like the others')
+    expect(has(host, 'footer-odd')).toBe(false)
+    await host.shortcut('arrowdown')
+    expect(selected()).not.toBe(ODD)
+    expect(host.prop('footer-odd', 'text')).toBe('1 isn’t like the others')
+    await host.press('footer-odd')
+    expect(selected()).toBe(ODD)
+    expect(host.prop('beside-title', 'text')).toBe('compras@casa-lume')
+    expect(host.prop('footer-count', 'text')).toBe('35 picked')
+    // Not picked, it is nobody's business here.
+    await host.shortcut('space')
+    expect(host.prop('footer-count', 'text')).toBe('34 picked')
+    expect([has(host, 'footer-odd'), has(host, 'footer-odd-beside')]).toEqual([false, false])
+  })
+
   it('fixes the one beside it and goes on', async () => {
     await triage()
     await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
