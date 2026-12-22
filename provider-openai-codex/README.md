@@ -192,6 +192,34 @@ while one runs no account is removed and no token renewed. macOS shows no
 environment of its own programs: a shell opened on an account isn't seen there,
 the Codex it starts is.
 
+### An account's folder, for the other workers
+
+`provider::openai-codex::accounts::home {account?}` (internal; denied to
+agents, never called by the apps) answers
+`{account, builtin, codex_home?}`: the folder Codex runs in on `account` (an
+id; none or `global` is the default account). acp-client starts a Chat
+conversation's `codex-acp` with it, and tmux a window's `codex`
+(`env CODEX_HOME=<folder> codex`). `codex_home` is absent for the built-in
+account while nothing points `CODEX_HOME` elsewhere: Codex's own folder.
+`unknown_account`, `accounts_unavailable` and `failed` (an added account whose
+folder is gone) say why there is none; a caller never runs a chosen account
+on another folder instead.
+
+An added account starts without the person's settings. The first time its
+folder is asked for, it gets links to what the built-in folder has of
+`config.toml`, `AGENTS.md`, `AGENTS.override.md`, `prompts/`, `skills/` and
+`rules/`: its MCP servers, instructions and prompts are the person's. Only
+once (`<id>.links.json` beside `accounts.json` says so), and never over a file
+the account has of its own, so what is removed there stays removed. Never
+`auth.json`, `sessions/`, the history, logs or state: those are each
+account's. Codex rewrites `config.toml` by renaming a new file over the one
+the link points at (measured, 0.159 and 0.172): the link stays, and a change
+made in either folder is the person's in both. `config.toml` isn't linked
+while it keeps sign-ins in the keyring (`cli_auth_credentials_store`), and the
+link is taken back once it does: that store is the same for every folder.
+Removing an account with its files removes the links, never what they point
+at.
+
 ## Behavior
 
 - **Registration:** self-declares via `router::provider::register` with backoff,

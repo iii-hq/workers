@@ -23,6 +23,7 @@ use crate::session::AuthManager;
 
 mod call;
 mod file;
+pub mod home;
 mod notes;
 mod person;
 mod renew;
