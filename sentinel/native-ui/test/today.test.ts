@@ -102,13 +102,56 @@ describe('the buttons of a problem', () => {
     const w = world()
     w.broken['sentinel::investigate'] = new HostError(
       'invocation_failed',
-      'sentinel/unavailable: no model is set for the agent',
+      'sentinel/harness_unavailable: no agent worker',
     )
     const host = await on('root', {}, w)
     await host.press('find-out:grp_smtp')
     expect(host.toasts.at(-1)).toMatchObject({ kind: 'error' })
     expect(host.toasts.at(-1)?.text).toContain('Couldn’t start an agent')
     expect(shown(host, 'problem')).toBe(false)
+  })
+
+  it('ask for a model when the configuration names none, and start with the one picked', async () => {
+    const offers = [
+      { model: 'large-2', provider: 'acme', name: 'Large 2' },
+      { model: 'small-1', provider: 'norte', name: 'Small 1' },
+    ]
+    const host = await on('root', {}, world({ offers }), { ui: { actionMenu: () => 1 } })
+    await host.press('find-out:grp_smtp')
+    expect(host.menus).toMatchObject([
+      {
+        title: 'Which model looks into it?',
+        actions: [
+          { label: 'Large 2', hint: 'acme' },
+          { label: 'Small 1', hint: 'norte' },
+        ],
+      },
+    ])
+    expect(called(host, 'sentinel::investigate')).toEqual([
+      { group_id: 'grp_smtp' },
+      { group_id: 'grp_smtp', model: 'small-1', provider: 'norte' },
+    ])
+    expect(host.toasts).toEqual([])
+    expect(shown(host, 'problem')).toBe(true)
+  })
+
+  it('start nothing when the person leaves the models, and say so when there is none', async () => {
+    const left = await on('root', {}, world({ offers: [{ model: 'm', provider: 'acme', name: 'M' }] }))
+    await left.press('find-out:grp_smtp')
+    expect(called(left, 'sentinel::investigate')).toEqual([{ group_id: 'grp_smtp' }])
+    expect([left.toasts, shown(left, 'problem')]).toEqual([[], false])
+    left.dispose()
+
+    const none = await on('root', {}, world({ offers: [] }))
+    await none.press('find-out:grp_smtp')
+    expect(none.toasts.at(-1)?.text).toContain('no provider offers one')
+    none.dispose()
+
+    const w = world({ offers: [] })
+    w.broken['sentinel::investigate::models'] = new HostError('function_not_found', 'no such function')
+    const older = await on('root', {}, w)
+    await older.press('find-out:grp_smtp')
+    expect(older.toasts.at(-1)?.text).toContain('Choose one in the sentinel worker’s configuration')
   })
 
   it('silence one until it happens some more times, with its way back in its place', async () => {

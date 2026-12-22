@@ -2,11 +2,16 @@
 
 import { iii, type JsonObject } from '@iii-dev/native-ui'
 import type { Cause, Look, Problem, Rule } from './model/api'
-import { ruleSaid, why } from './model/words'
+import { codeOfError, ruleSaid, why } from './model/words'
 import { FN, forget, load, remember, toast } from './store'
 
-/** Calls a write; a failure is a toast that begins with `Couldn’t` and `what`. */
-async function act(what: string, fn: string, payload: JsonObject): Promise<JsonObject | null> {
+/** Calls a write; a failure is a toast that begins with `Couldn’t` and `what`, unless it is `expected`. */
+async function act(
+  what: string,
+  fn: string,
+  payload: JsonObject,
+  expected?: (e: unknown) => boolean,
+): Promise<JsonObject | null> {
   if (!iii.env.online) {
     toast('The engine is not connected', 'error')
     return null
@@ -14,6 +19,7 @@ async function act(what: string, fn: string, payload: JsonObject): Promise<JsonO
   try {
     return await iii.call<JsonObject>(fn, payload)
   } catch (e) {
+    if (expected?.(e)) return null
     toast(`Couldn’t ${what}: ${why(e)}`, 'error')
     // Something else may have happened to it: show what is there.
     void load()
@@ -21,12 +27,50 @@ async function act(what: string, fn: string, payload: JsonObject): Promise<JsonO
   }
 }
 
+/** The most a menu shows. */
+const MODELS = 40
+
+/**
+ * Asks which model looks into it, where the configuration names none; null
+ * when the person left it, or when there is nothing to pick (it says so).
+ */
+async function pickModel(): Promise<JsonObject | null> {
+  const none = 'Couldn’t start an agent: no model is set for it'
+  let offers: { model: string; provider: string; name: string }[]
+  try {
+    offers = (await iii.call<{ models: typeof offers }>(FN.models, {})).models.slice(0, MODELS)
+  } catch {
+    // An older worker, or no router: the configuration is the place to say it.
+    toast(`${none}. Choose one in the sentinel worker’s configuration`, 'error')
+    return null
+  }
+  if (!offers.length) {
+    toast(`${none}, and no provider offers one. Sign in to a provider first`, 'error')
+    return null
+  }
+  const at = await iii.ui.actionMenu(null, {
+    title: 'Which model looks into it?',
+    subtitle: 'The sentinel worker’s configuration names none',
+    actions: offers.map((o) => ({ label: o.name, hint: o.provider })),
+  })
+  const offer = offers[at]
+  return offer ? { model: offer.model, provider: offer.provider } : null
+}
+
 /** Asks an agent why. It begins at the error given, else at the last one. */
-export async function findOut(p: Problem, more: { errorId?: string; hint?: string } = {}): Promise<boolean> {
+export async function findOut(
+  p: Problem,
+  more: { errorId?: string; hint?: string; pick?: () => Promise<null> } = {},
+): Promise<boolean> {
   const payload: JsonObject = { group_id: p.id }
   if (more.errorId) payload.occurrence_id = more.errorId
   if (more.hint?.trim()) payload.hypothesis = more.hint.trim()
-  return (await act('start an agent', FN.investigate, payload)) !== null
+  let bare = false
+  const noModel = (e: unknown) => (bare = codeOfError(e) === 'no_model')
+  if (await act('start an agent', FN.investigate, payload, noModel)) return true
+  // No model is how the worker ships, not a failure: the person picks one.
+  const model = bare ? await (more.pick ?? pickModel)() : null
+  return !!model && !!(await act('start an agent', FN.investigate, { ...payload, ...model }))
 }
 
 export async function stopLooking(look: Look): Promise<boolean> {
@@ -93,6 +137,16 @@ export async function openChat(sessionId: string): Promise<void> {
   const opened = await iii.chat.open(sessionId).catch(() => false)
   if (!opened) toast('The Chat did not open it', 'error')
 }
+
+/** From a widget: with no model set, its page is where one is picked. */
+export const findOutFromHome = (p: Problem): Promise<boolean> =>
+  findOut(p, {
+    pick: async () => {
+      openProblem(p.id)
+      toast('Press Find out why there and pick a model: none is set yet')
+      return null
+    },
+  })
 
 export const openProblem = (id: string): void => {
   void iii.nav.push('problem', { id })

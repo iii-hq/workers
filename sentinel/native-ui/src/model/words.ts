@@ -306,6 +306,10 @@ export function tookLine(looks: readonly Look[]): string | null {
   return ended.length > 1 ? `The last two took ${span} min.` : `The last one took ${span} min.`
 }
 
+/** The worker's own code of an error: `no_model` of `sentinel/no_model: …`. */
+export const codeOfError = (e: unknown): string | null =>
+  /sentinel\/([a-z_]+): /.exec(String((e as { message?: string } | null)?.message ?? e ?? ''))?.[1] ?? null
+
 /** The words of an error of the worker's, without its code. */
 export function why(e: unknown): string {
   const { code, message } = (e ?? {}) as { code?: string; message?: string }

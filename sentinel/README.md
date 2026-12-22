@@ -210,12 +210,14 @@ the first one ever, the day in lanes, and a silence written as a sentence.
 On a wide window the problems stand beside the one picked. Eight widgets go on
 Home. It needs an iii app with catalogue 6; an older one says so.
 
-It calls only functions of this worker. The two it added for its own use:
+It calls only functions of this worker. The three it added for its own use:
 
 | Function | Args | Returns |
 |---|---|---|
 | `sentinel::groups::activity` | `{ group_ids? (at most 200), from_ms?, to_ms?, times?, viewer_timezone? }` | `{ clock: { timezone, now, offsets }, from_ms, to_ms, cut, groups: [{ group_id, hours: [{ at_ms, count }], times?, times_cut? }] }`: the errors of each hour, and each moment with `times: true`; at most 5,000 hours and 3,000 moments, `cut` when there were more. `clock` lets a reader without timezone data write local times. |
 | `sentinel::groups::options` | none | `{ options: [{ value, label, detail? }] }`: the open and the silenced groups by name, for the form of a widget; at most 64, `any` first. |
+
+| `sentinel::investigate::models` | none | `{ models: [{ model, provider, name }] }`: the router's models that take tools, the one the latest investigation ran on first. With no `investigation.model` in the configuration, "Find out why" asks which one to use and passes the two to `sentinel::investigate`. |
 
 A worker without them still shows its problems: the pages say that the hours
 are missing instead of drawing none.

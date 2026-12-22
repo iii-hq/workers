@@ -34,9 +34,10 @@ use crate::{
     ConfigCell, DoorbellResponseV1, GroupStateResponseV1, GroupStatusV1, InvestigateRequestV1,
     InvestigateResponseV1, InvestigationCancelRequestV1, InvestigationChangedEventV1,
     InvestigationChangedOpV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
-    InvestigationModeV1, InvestigationStatusV1, InvestigationSummaryV1,
-    InvestigationsListRequestV1, InvestigationsListResponseV1, NamedRow, SentinelError, Statement,
-    TurnCompletedEventV1, ids, lifecycle,
+    InvestigationModeV1, InvestigationModelV1, InvestigationModelsResponseV1,
+    InvestigationStatusV1, InvestigationSummaryV1, InvestigationsListRequestV1,
+    InvestigationsListResponseV1, NamedRow, SentinelError, Statement, TurnCompletedEventV1, ids,
+    lifecycle,
 };
 
 use message::{MessageContext, PreviousOccurrence};
@@ -91,6 +92,10 @@ pub trait Harness: Send + Sync {
         Err(SentinelError::dependency(
             "installed profile catalog unavailable",
         ))
+    }
+    /// What `router::models::list` answers for the models that take tools.
+    async fn models(&self) -> Result<Value, SentinelError> {
+        Err(SentinelError::dependency("no model catalog"))
     }
     /// Open the filesystem jail on one checkout. Best effort: a refused grant
     /// costs the agent its source, not the investigation.
@@ -457,6 +462,24 @@ impl<D: Db> Investigations<D> {
             investigations,
             total,
         })
+    }
+
+    /// The models a person can start one with when none is configured: the
+    /// router's that take tools, the one the latest investigation ran on first.
+    pub async fn models(&self) -> Result<InvestigationModelsResponseV1, SentinelError> {
+        let mut models = offered_models(&self.harness.models().await?);
+        let (latest, _) = self.store.list_investigations(None, &[], 0, 1).await?;
+        if let Some(latest) = latest.first() {
+            // A stable sort: the rest stays by name.
+            models.sort_by_key(|offer| {
+                offer.model != latest.model
+                    || latest
+                        .provider
+                        .as_ref()
+                        .is_some_and(|provider| *provider != offer.provider)
+            });
+        }
+        Ok(InvestigationModelsResponseV1 { models })
     }
 
     /// Stop the first pass. The group goes back where it came from unless
@@ -1066,6 +1089,27 @@ fn send_request(
             },
         },
     })
+}
+
+/// The rows of a `router::models::list` answer that can be addressed, by name.
+fn offered_models(listing: &Value) -> Vec<InvestigationModelV1> {
+    let word = |row: &Value, key: &str| {
+        let word = row[key].as_str()?.trim();
+        (!word.is_empty()).then(|| word.to_string())
+    };
+    let rows = listing["models"].as_array().into_iter().flatten();
+    let mut models: Vec<_> = rows
+        .filter_map(|row| {
+            let model = word(row, "id")?;
+            Some(InvestigationModelV1 {
+                provider: word(row, "provider")?,
+                name: word(row, "display_name").unwrap_or_else(|| model.clone()),
+                model,
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| (&a.name, &a.provider).cmp(&(&b.name, &b.provider)));
+    models
 }
 
 fn text(row: &NamedRow, column: &str) -> Option<String> {

@@ -70,6 +70,14 @@ describe('Need you', () => {
     expect(read(host, 'need').slice(-3)).toEqual(['2', '1 still going', '1 came back'])
   })
 
+  it('leads to the page of the problem when there is a model to pick', async () => {
+    const host = await home('need', 'L', {}, world({ offers: [{ model: 'm', provider: 'acme', name: 'M' }] }))
+    await host.press('need-go:grp_smtp')
+    expect(host.menus).toEqual([])
+    expect(shown(host, 'problem')).toBe(true)
+    expect(host.toasts.at(-1)?.text).toBe('Press Find out why there and pick a model: none is set yet')
+  })
+
   it('has for each what to do, and takes it back', async () => {
     const w = world()
     const host = await home('need', 'L', {}, w)

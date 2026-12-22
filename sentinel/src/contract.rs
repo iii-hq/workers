@@ -1223,6 +1223,33 @@ pub struct DiagnosisNoteResponseV1 {
     pub left: u32,
 }
 
+/// The models a person can start an investigation with.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationModelsRequestV1 {
+    /// Injected by the iii engine. Accepted on the wire, absent from the
+    /// published schema, and never part of a request's meaning.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _caller_worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationModelsResponseV1 {
+    /// The one the latest investigation ran on first, then by name.
+    pub models: Vec<InvestigationModelV1>,
+}
+
+/// `model` and `provider` are what `sentinel::investigate` takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationModelV1 {
+    pub model: String,
+    pub provider: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InvestigationsListRequestV1 {

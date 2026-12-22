@@ -32,7 +32,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
-import { close, findOut, openProblem, silence, stopLooking, undo } from './actions'
+import { close, findOutFromHome, openProblem, silence, stopLooking, undo } from './actions'
 import { type Problem, readDetails } from './model/api'
 import { heatOf, hoursOf } from './model/hours'
 import { laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
@@ -300,7 +300,9 @@ function NeedRow(props: { card: Card; said: string | null; ids: readonly string[
             loading={busy()}
             enabled={props.card.found || iii.env.online}
             onPress={() =>
-              props.card.found ? openProblem(p().id) : void go(async () => (await findOut(p())) && openProblem(p().id))
+              props.card.found
+                ? openProblem(p().id)
+                : void go(async () => (await findOutFromHome(p())) && openProblem(p().id))
             }
           >
             {props.card.found ? (p().brief?.hasFix ? 'See why and fix it' : 'See why') : 'Find out why'}
@@ -534,7 +536,7 @@ function StepView() {
     try {
       if (isLooking(c)) {
         if (c.look) await stopLooking(c.look)
-      } else await findOut(c.problem)
+      } else await findOutFromHome(c.problem)
     } finally {
       setBusy(false)
     }

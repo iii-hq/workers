@@ -63,12 +63,13 @@ pub use contract::{
     IgnoreRuleV1, IngestStatusV1, InvestigateRequestV1, InvestigateResponseV1,
     InvestigationCancelRequestV1, InvestigationChangedEventV1, InvestigationChangedOpV1,
     InvestigationCountsV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
-    InvestigationModeV1, InvestigationNoteV1, InvestigationStatusV1, InvestigationSummaryV1,
-    InvestigationsListRequestV1, InvestigationsListResponseV1, LogsListRequestV1,
-    LogsListResponseV1, OccurrenceSummaryV1, OccurrencesListRequestV1, OccurrencesListResponseV1,
-    ProposedFixV1, RelevanceV1, RepositoryStatusV1, ResolveRequestV1, RiskV1, RootCauseV1,
-    SourcesStatusV1, StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1,
-    TraceStoreStateV1, TriageKindV1, TriageSourceV1, TurnCompletedEventV1,
+    InvestigationModeV1, InvestigationModelV1, InvestigationModelsRequestV1,
+    InvestigationModelsResponseV1, InvestigationNoteV1, InvestigationStatusV1,
+    InvestigationSummaryV1, InvestigationsListRequestV1, InvestigationsListResponseV1,
+    LogsListRequestV1, LogsListResponseV1, OccurrenceSummaryV1, OccurrencesListRequestV1,
+    OccurrencesListResponseV1, ProposedFixV1, RelevanceV1, RepositoryStatusV1, ResolveRequestV1,
+    RiskV1, RootCauseV1, SourcesStatusV1, StatusRequestV1, StatusResponseV1, TraceGetRequestV1,
+    TraceGetResponseV1, TraceStoreStateV1, TriageKindV1, TriageSourceV1, TurnCompletedEventV1,
 };
 pub use contract::{InvestigateManyRequestV1, InvestigateManyResponseV1};
 pub use error::SentinelError;

@@ -51,6 +51,7 @@ export const FN = {
   errors: 'sentinel::occurrences::list',
   evidence: 'sentinel::evidence::get',
   investigate: 'sentinel::investigate',
+  models: 'sentinel::investigate::models',
   looks: 'sentinel::investigations::list',
   look: 'sentinel::investigations::get',
   stop: 'sentinel::investigations::cancel',

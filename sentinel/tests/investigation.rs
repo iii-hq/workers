@@ -131,6 +131,15 @@ impl Harness for FakeHarness {
             json!({"id":id,"name":"Reviewer","system_prompt":"Inspect independently","model":"test-provider::test-model","functions":["shell::exec","harness::spawn"],"skills":["unsafe-example"],"metadata":{"fs_scope":{"root":"/"}}}),
         )
     }
+    async fn models(&self) -> Result<Value, SentinelErrorAlias> {
+        Ok(json!({ "models": [
+            { "id": "large-2", "provider": "acme", "display_name": "Large 2" },
+            { "id": "large-2", "provider": "norte", "display_name": "Large 2" },
+            { "id": "bare", "provider": "acme" },
+            { "id": "nobody", "display_name": "No provider" },
+            { "id": " ", "provider": "acme" },
+        ] }))
+    }
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         self.state.lock().unwrap().calls.push(Call::Grant {
             session_id: session_id.into(),
@@ -564,6 +573,44 @@ async fn without_a_model_nothing_is_opened() {
         .expect_err("a model is required");
     assert_eq!(error.code(), "no_model");
     assert!(fixture.harness.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_person_can_pick_the_model_the_configuration_does_not_name() {
+    let fixture = fixture("").await;
+    let offered = async || {
+        let models = fixture.investigations.models().await.expect("a catalog");
+        models
+            .models
+            .into_iter()
+            .map(|offer| (offer.name, offer.model, offer.provider))
+            .collect::<Vec<_>>()
+    };
+    let row = |name: &str, model: &str, provider: &str| {
+        (name.to_string(), model.to_string(), provider.to_string())
+    };
+    // By name; a row without an id or a provider cannot be asked for.
+    assert_eq!(
+        offered().await,
+        [
+            row("Large 2", "large-2", "acme"),
+            row("Large 2", "large-2", "norte"),
+            row("bare", "bare", "acme"),
+        ]
+    );
+
+    fixture
+        .investigations
+        .investigate(InvestigateRequestV1 {
+            group_id: fixture.group_id.clone(),
+            model: Some("large-2".into()),
+            provider: Some("norte".into()),
+            ..InvestigateRequestV1::default()
+        })
+        .await
+        .expect("the picked model runs it");
+    // The latest investigation's comes first.
+    assert_eq!(offered().await[0], row("Large 2", "large-2", "norte"));
 }
 
 #[tokio::test]

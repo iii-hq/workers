@@ -32,6 +32,11 @@ impl Harness for IiiHarness {
             .call("directory::agents::get", json!({"id":id}))
             .await
     }
+    async fn models(&self) -> Result<Value, SentinelError> {
+        self.runtime
+            .call("router::models::list", json!({ "capability": "tools" }))
+            .await
+    }
     async fn grant_filesystem(&self, session_id: &str, root: &str) {
         if root.is_empty() {
             return;

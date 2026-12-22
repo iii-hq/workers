@@ -33,10 +33,11 @@ use crate::{
     GroupStateResponseV1, GroupsListRequestV1, GroupsListResponseV1, IgnoreRequestV1,
     InvestigateRequestV1, InvestigateResponseV1, InvestigationCancelRequestV1,
     InvestigationChangedEventV1, InvestigationGetRequestV1, InvestigationGetResponseV1,
-    InvestigationSummaryV1, InvestigationsListRequestV1, InvestigationsListResponseV1,
-    LogsListRequestV1, LogsListResponseV1, OccurrencesListRequestV1, OccurrencesListResponseV1,
-    ResolveRequestV1, StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1,
-    TurnCompletedEventV1, ids,
+    InvestigationModelsRequestV1, InvestigationModelsResponseV1, InvestigationSummaryV1,
+    InvestigationsListRequestV1, InvestigationsListResponseV1, LogsListRequestV1,
+    LogsListResponseV1, OccurrencesListRequestV1, OccurrencesListResponseV1, ResolveRequestV1,
+    StatusRequestV1, StatusResponseV1, TraceGetRequestV1, TraceGetResponseV1, TurnCompletedEventV1,
+    ids,
 };
 
 pub const STATUS_ID: &str = "sentinel::status";
@@ -87,6 +88,8 @@ pub const SOURCE_READ_DESC: &str = "Read up to 200 lines of a regular source fil
 
 pub const INVESTIGATE_ID: &str = "sentinel::investigate";
 pub const INVESTIGATE_DESC: &str = "Open an investigation on a group: a harness session beside the page that starts from the frozen evidence. Mode assisted runs a first pass immediately; mode chat only seats the evidence and waits for a person. A first pass already running is returned rather than duplicated.";
+pub const INVESTIGATE_MODELS_ID: &str = "sentinel::investigate::models";
+pub const INVESTIGATE_MODELS_DESC: &str = "The models an investigation can run on, as the `model` and `provider` that sentinel::investigate takes, with a name to show: for a person to pick one when the configuration names none. The one the latest investigation ran on comes first. Reads only.";
 pub const INVESTIGATIONS_GET_ID: &str = "sentinel::investigations::get";
 pub const INVESTIGATIONS_GET_DESC: &str =
     "Read one investigation and every diagnosis it recorded, newest first.";
@@ -441,6 +444,21 @@ pub fn register_all<E: EngineRegistry + 'static>(iii: &IIIClient, deps: &Arc<Dep
             }
         })
         .description(INVESTIGATE_DESC),
+    );
+
+    let current = deps.clone();
+    iii.register_function(
+        INVESTIGATE_MODELS_ID,
+        RegisterFunction::new_async(move |_request: InvestigationModelsRequestV1| {
+            let deps = current.clone();
+            async move {
+                deps.investigations
+                    .models()
+                    .await
+                    .map_err(iii_sdk::errors::Error::from)
+            }
+        })
+        .description(INVESTIGATE_MODELS_DESC),
     );
 
     let current = deps.clone();
@@ -916,6 +934,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::investigation::source::SourceReadRequest,
             crate::investigation::source::SourceReadResponse,
         >(SOURCE_READ_ID, SOURCE_READ_DESC),
+        spec::<InvestigationModelsRequestV1, InvestigationModelsResponseV1>(
+            INVESTIGATE_MODELS_ID,
+            INVESTIGATE_MODELS_DESC,
+        ),
         spec::<InvestigationGetRequestV1, InvestigationGetResponseV1>(
             INVESTIGATIONS_GET_ID,
             INVESTIGATIONS_GET_DESC,
@@ -1017,7 +1039,7 @@ pub const INVESTIGATION_ALLOW: [&str; 32] = [
 
 /// Denied outright. Deny wins over allow in the harness policy, so a function
 /// added to this worker later is refused until somebody decides otherwise.
-pub const INVESTIGATION_DENY: [&str; 22] = [
+pub const INVESTIGATION_DENY: [&str; 23] = [
     SOURCE_READ_ID,
     "shell::*",
     "state::*",
@@ -1033,6 +1055,7 @@ pub const INVESTIGATION_DENY: [&str; 22] = [
     "router::*",
     "sentinel::groups::*",
     "sentinel::investigate",
+    INVESTIGATE_MODELS_ID,
     INVESTIGATE_MANY_ID,
     "sentinel::investigations::*",
     "sentinel::on-*",

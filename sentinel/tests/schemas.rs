@@ -30,6 +30,7 @@ fn catalog_matches_the_registered_surface() {
             "sentinel::investigate",
             "sentinel::investigate_many",
             "sentinel::source::read",
+            "sentinel::investigate::models",
             "sentinel::investigations::get",
             "sentinel::investigations::list",
             "sentinel::investigations::cancel",

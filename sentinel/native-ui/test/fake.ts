@@ -18,6 +18,8 @@ export interface World {
   before: Record<string, Json>
   /** A function that fails, and how. */
   broken: Record<string, HostError>
+  /** What the router offers while the configuration names no model. */
+  offers?: Json[]
 }
 
 export const world = (more: Partial<World> = {}): World => ({
@@ -257,7 +259,11 @@ export function answersOf(w: World): Record<string, (payload: Json, host: Wall) 
       w.groups[keyOf(it.group_id)].row.status = 'new'
       return it
     },
-    'sentinel::investigate': ({ group_id, occurrence_id }, host) => {
+    'sentinel::investigate::models': () => ({ models: w.offers ?? [] }),
+    'sentinel::investigate': ({ group_id, occurrence_id, model }, host) => {
+      if (w.offers && !model) {
+        throw new HostError('invocation_failed', 'handler error: sentinel/no_model: no model in the request')
+      }
       const [key, g] = find(group_id)
       const it = look(key, {
         id: `inv_${key}_${w.looks.length}`,
