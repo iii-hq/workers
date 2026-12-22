@@ -20,6 +20,15 @@ impl Resource for Sessions {
     };
 }
 
+/// The stream of `session::on-*` events: observers change their data on it.
+pub struct SessionEvents;
+
+impl Resource for SessionEvents {
+    const PLACE: Place = Place::Memory {
+        name: "session-events",
+    };
+}
+
 /// The functions of the `configuration` worker that `session-manager` calls
 /// at start, through `config-client`: the id is a value there.
 pub struct ConfigurationEnsure;
