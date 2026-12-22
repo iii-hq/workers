@@ -33,7 +33,7 @@
     "src/events/pollers/pubsub.rs": "sha256:dcec791d59c7f4a6690a70b77b18f9b63a2fc31297156b956d49b6572516787c",
     "src/events/pollers/sqs.rs": "sha256:8ed427b2b9c47fb8d02e5f080d060e889ae52436410084345efb899984b16ceb",
     "src/events/source.rs": "sha256:05c088799d3978233752423b6cdaeef5d21fc22aeda8fac87fbbe93c2354eed8",
-    "src/fx.rs": "sha256:f2bda9a213137181d7c84939963712d2d33e5ce1ea1dc179db45e8d06d4a90a6",
+    "src/fx.rs": "sha256:39483a161069625c0a0e04ac994d2870e6185ba369e41e5b5a373396248c76ec",
     "src/handlers/bucket_probe.rs": "sha256:18a6db247851cd84c1c95992defa06006f22f53830797ee22094e49ecd498553",
     "src/handlers/buckets.rs": "sha256:43f1da5240948a42cc12bd1bf28a631a4b70b14ce7497ff14d8b8b4c0cb7fddf",
     "src/handlers/copy_object.rs": "sha256:777b0f43d47193460e8732c9ed873eba8dce07401ddad33fce041af3072e7e7f",

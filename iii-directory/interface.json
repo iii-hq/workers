@@ -5,7 +5,7 @@
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/config-client/src/lib.rs": "sha256:f6a0d7bee51dac457a8e1ee05cbc87e19a5147d17292af1d39b28d7d68727a5b",
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
-    "../crates/console-ui/src/lib.rs": "sha256:071fd5381da2239fe82acf8c581cb9c1ebdd726c6caddf81db891b7a56c8cfc6",
+    "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/judge-contract/Cargo.toml": "sha256:d699bb04317901763fd0d936c002ad80c5882b1134cce5c435d01b8355f5de8b",
     "../crates/judge-contract/src/answers.rs": "sha256:673e1831917881156224ce348e99dd6020dbe2def15c4282d932404b330d5a12",
@@ -16,57 +16,57 @@
     "../crates/judge-contract/src/questions.rs": "sha256:adf33d00ce6d5e02d08cfaac736250ec8ef61ee3c6a27e05815d45f9972bc2f3",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:4cbb8264b5bf23d85fce64707c7a8c5a52accbcc284c1c1b066e0e01c18080ec",
-    "Cargo.toml": "sha256:e8a803eeb8fdc3c2ad37142761da551b1d8b8bc4c3a8943537af6896abdf6aae",
+    "../kits/base/agents/default.md": "sha256:be6d3f0477b2e6a02982615f3a173916a1efd21555484b113c8c1a37ea0a55c4",
+    "Cargo.lock": "sha256:909f3c9ce7db3cb06ea1fbcaa1222d1d474fa9c7b9b4d90f2c0795208f03a921",
+    "Cargo.toml": "sha256:7d0e6bdaeac9e890ba4fa711ebdb0d5f2c8292d9efe2c948ce78bb37a074554e",
     "build.rs": "sha256:0aa59a64c21757a75e2295e1f1b266794bb65f726a09313a8ae7f8c93b137b91",
-    "cases.json": "sha256:e1fc7545087fbe699964bf4e2408aac24015b124f54bcaf09a7c69e66f8cf328",
+    "cases.json": "sha256:ad03d9fe764a88175b182f15d19dbe27987e585b88abbc3c8e1bfee7fc37ebb6",
     "iii.worker.yaml": "sha256:c771c671c9afdae978db69b1ed5e1c2d0c7933aabbdff4610fb1d82c4fda78f6",
-    "src/bundled.rs": "sha256:a9dd7ddfa32bbf961743a4f9c09ccda20931fb81dc21b73a25ddf6d991a97eff",
-    "src/config.rs": "sha256:d8e71feb037ed06ffe8e6e6eabcd8e2abc7ff45a96d38c49cac42b174ae14603",
+    "prompts/iii-minimal.md": "sha256:33ed8d74ff22e1aeabfebde068a7f554c57a1c44c1e71512a9319d70591ba618",
+    "prompts/iii.md": "sha256:e079a630e921480b19217bbcbff7d729a408333a7f3578b7c5f77cff1bdd3a64",
+    "src/bundled.rs": "sha256:301bf0bda46a197c8b9d34a94141b7ed62fc85a35ec58253add9ef75fea2ac3f",
+    "src/config.rs": "sha256:345108aef6c64ab8308ee2f2268efb0fa4ef32398f09d27a4e55bcc36e47fae6",
     "src/configuration.rs": "sha256:ec48905557f485f89be253968added7e41cce4ceb9cb52f098b780600d66d565",
-    "src/events.rs": "sha256:2d13ede21ca66fcd09e6387167ef57ee1af48d61ed278fb4eb8a318b7f8e3ad8",
-    "src/fs_source.rs": "sha256:e120599a634639b4cb7a26d6a5d0d1ee8f565d9dcaefa220ea155c3ba90df9a5",
-    "src/functions/agents.rs": "sha256:e0a6a58d592cb14d0c69271c27751824eed3dc72dc9ea54b3cafde711fe4f5da",
-    "src/functions/download.rs": "sha256:9771c496fd58bf17592dad053e17a155fbb2755e047cbb89cde5a526f5d341e0",
+    "src/events.rs": "sha256:3014eea3c2599eaa23e1ee8a7e9bedf218f10a9cf95a9e0de621202b66054ad0",
+    "src/fs_source.rs": "sha256:4537a3f69d8af9f8f1bf0e0c6aadd9883f75886894a1efc9486a53ad12fa2a6c",
+    "src/functions/agents.rs": "sha256:2c11f2ce18f10d1c995be7ef6f9697d5d1de19ded26b5bb057079712b5f853d0",
+    "src/functions/download.rs": "sha256:1dff3485b14c1cba813d19c499f3c08fea790002d0d189841709c00a4187b512",
     "src/functions/embed_provider.rs": "sha256:195f2c6e07e09cf6117f7a80206a6e0ee11ffffb372c85105e9cb6663721663f",
     "src/functions/engine_fn.rs": "sha256:fff478fa51a0e23664ba97e4c20a9cb06f3a9f4390fe005753d90bddb32abe45",
     "src/functions/error.rs": "sha256:e53c484725c60a8f0fb86ab21a42ee5b823bf6a6b887849fe4b8a3a18c61c34f",
-    "src/functions/kits.rs": "sha256:8ba755ea16af8737a6da92b0474040f69aa59f95c96a41c7650c7cd40ce261ae",
-    "src/functions/mod.rs": "sha256:005b4033a6db5e39690ca0caf05b4b688e73f69880c76cbadacc00a9c9659e30",
+    "src/functions/kits.rs": "sha256:24a0c01280f685695d635db6aa8779ea234c0e2b8eff14954d992d73c2deeeca",
+    "src/functions/mod.rs": "sha256:a656e857a97303849efb9b16da0e8ad84a12c208a4144a8e0a9d454aad1e4081",
     "src/functions/prompts.rs": "sha256:38762af92b3e0ede8c4492d4ce3c6a88aa47fff56fc953e2c5af9de792631d90",
-    "src/functions/registry/catalog/tests.rs": "sha256:94d42aff42171ed3c99a22ccef3707c23891f1f31e01dedfa62bfc07e9cefbf4",
-    "src/functions/registry/catalog.rs": "sha256:4a64ebaba769d6a9e98c723806d9a027e4393c44f0c6ed0985fa64fa6d8791c8",
-    "src/functions/registry.rs": "sha256:dfceaa5e840c90360a95d76136935abec1908dd60fad38414e4f334214772575",
-    "src/functions/search.rs": "sha256:84f439fd18251fccc308ca00c05c60a4a69d8aedb49f812c9ffa1e4c20f55f31",
+    "src/functions/registry/catalog.rs": "sha256:ad1d95128caa30517e11ff9e4bca8c044cd77fd94c7cdf22f8dc4daf84f2b84f",
+    "src/functions/registry.rs": "sha256:093e91f4e7ca05402430c176e1f4b129cd54365e638a0cd48fc08df96a616fbc",
+    "src/functions/search.rs": "sha256:54d161740cbd07ff7b3b12eea1f463e5eee864973cd35093c0efb0b697650c34",
     "src/functions/search_index.rs": "sha256:d9c579a8441ece68c05c810b44674d624d551b5d8fe2bc055582860604d795e9",
     "src/functions/search_judge.rs": "sha256:b59fdeafd822b390831b2db384fc058bbb5f7be9386e59058dce8f58ab9d5d4c",
-    "src/functions/search_judge_integration.rs": "sha256:915383be9069e5784b1c780f8872131964a4eec11b9f0a835ab1c7fcd1ca2b3d",
-    "src/functions/search_relevance.rs": "sha256:c0d6ce3995340b4599f2c6ac69fc74108e50b73bdc9d6a8b09f61c2ca4588755",
-    "src/functions/search_semantic.rs": "sha256:17c76d15391a5b7ac21cd0f8d33702a14eed1d65b78856fdb6bcefd7871d333e",
+    "src/functions/search_semantic.rs": "sha256:85bc7b7df44f48e1ec6840f8ed33c589f308b50ce9990f547b49df3e980b3b9a",
     "src/functions/skills.rs": "sha256:6f6de259d477d7c94b964bd77e6e6dc6e964ff27b1e04581e486deb7a9f82003",
-    "src/functions/update.rs": "sha256:23bee07052986d10843f1676e78a37bff662867eda7b9d7fb3a04f9f99f7c3cb",
-    "src/fx.rs": "sha256:c3e47e0dca35dac3f35b2d4cf5ca5f83a235742f243a8d75b8d837ed45e659c0",
-    "src/hook.rs": "sha256:f163a63f4e2f03ee0880ba5708e41b92e1dd9f15625002f429e68a4e9d30cc8b",
-    "src/kits/apply.rs": "sha256:90e5ec929824d177d463f7b3f686f02162fdff3c11caa0991b3864b3c7e67c2f",
-    "src/kits/claude.rs": "sha256:6a51fe49cb58677528a0bd5efb7d99404b49a658c5ff00335252b0c697ef929c",
-    "src/kits/compose.rs": "sha256:ed8c451dfb1b746f6fabfe1bf12d75607fc061c97f45cbc5c829686b8b8779e4",
+    "src/functions/update.rs": "sha256:78105aa5d597d2565d7ca6674e06e9e07d92398744a7880c1c61a031aeb53192",
+    "src/fx.rs": "sha256:4348a33025bef7eaf2471cf154ff69d3c6b6e82a2114d3160c513ed5c6c38767",
+    "src/hook.rs": "sha256:82347012e8d4fdc45a604ba7d3e544f84e2ec232cdc5960bcb0116e8c45f13b4",
+    "src/kits/apply.rs": "sha256:8f46cb7a46d2c29a9a28d90f6e5b5b0782f3f0b5217b229c76470faf099653a6",
+    "src/kits/auto.rs": "sha256:5bb89860fa0aa14126ef1588909e9b49a4cec722d6ad6c91ea2cfb760ad8e8e9",
+    "src/kits/claude.rs": "sha256:5134e8529003d66255272ea79dcea62ef9f1254ba3a2974c19bc78c5d40fb34b",
+    "src/kits/compose.rs": "sha256:6fe7cf62a0976e8a0da2277fcaa3071da63f0b1e18aa0be34c5d130b873caf76",
     "src/kits/kitref.rs": "sha256:218c77594475bd709e1357102dd4a262fbb2a241e6acac19828659af5a502ca4",
-    "src/kits/lock.rs": "sha256:87a52fa866abbfff0cc124792e188adb9fa398c50948996a0ffda3dc10f962e2",
+    "src/kits/lock.rs": "sha256:a6aacc77d66284b4cc3d514b7cae4ae8d2f9a0de161385d79f486171bd576224",
     "src/kits/merge.rs": "sha256:b5823f81c3d04a80a82c57088d35f34177e009008a9165ca8ddd5d7167325eb6",
-    "src/kits/mod.rs": "sha256:14b408e5ef138539819636cc4b025db84324652c93c9905840ab579ee3a34614",
-    "src/kits/origin.rs": "sha256:87834584ef6e5b0188ede6b5e997f100ded6973aa87f7239b51411444fa62e2a",
-    "src/kits/paths.rs": "sha256:b0e5295f2a2e2a44b5ba24615d4b128f99f9c8954afe5a2c7690732fe05e976f",
-    "src/kits/plan.rs": "sha256:f8f7f9a0196ea8cd12825c307918b6f8f3b3bd550bf2360ffb8091d9ddf8a36a",
-    "src/kits/registry.rs": "sha256:f02e75cf1722f696e07d9ebbc27c18d8f5616294a20f57f872cdffc2d617a33a",
-    "src/kits/service.rs": "sha256:4fc20197280c507cdb4e89c93c4ab61573a299c8305b45823d103dbf4acefc54",
-    "src/kits/store.rs": "sha256:de03484793495c5ecdb45bc755ffc6ff1402f90bceb9fe1a1c42cb7ce6f27efb",
-    "src/kits/tests.rs": "sha256:5b81ee8107d1082c50e62a40e11e498ef0f165f4a46e0ae5dee8864c058c3257",
+    "src/kits/mod.rs": "sha256:ee77551797fd87ab292fdaf1dc03653ede850909de9c2238a27753d746fcbe1f",
+    "src/kits/origin.rs": "sha256:08360f51de25d752a9d5f40e1c17fd1a2ad93cac3b16e4f63059a458519267f0",
+    "src/kits/paths.rs": "sha256:6298a50281045c9a044ceca06ee2f952e02100888b49a48506bd01e0bea7de31",
+    "src/kits/plan.rs": "sha256:9f217e17ceeccb3b24fdc49a2c6e9857d84822b123bf0b12cd8e817366ae02ae",
+    "src/kits/registry.rs": "sha256:58a63f76f7a8d7783107904b5920304fe6c5ea7724f4066f81e4359287dc102d",
+    "src/kits/service.rs": "sha256:98f36a9ce599e736712ff3ebe79fb5984d8c08b3653e85c9566b60eea7f567ca",
+    "src/kits/store.rs": "sha256:d544b25909c2dbd0e703aa9465e8e534282b3d456db70a7210a023f594fb14b6",
     "src/lib.rs": "sha256:8d47b7088e906f0dcc8989c42b02e1c7c810f89523744020c74585457ae93f48",
-    "src/main.rs": "sha256:6ad10ebf200fcfec441b5c8c9f2a44e0ea4480c54d7b22132ff41b37991681e2",
+    "src/main.rs": "sha256:dfd8401e27d22e9a7a999aae6408aeba8982fd93f28a9a692868f96af5217556",
     "src/manifest.rs": "sha256:df3253f167a40daec76a6d3b1b0bafd3873c0fec2e87df2fafb04aebf3535416",
-    "src/sources/git.rs": "sha256:4c2b8909210090cc858b8439693a87a8a3b178c62c6018160637f5eaf4d82dcd",
-    "src/sources/mod.rs": "sha256:666de4070643edcad3be3fc6c669592a9f7ab0ff9d646a8b6ed39626273bdf0c",
-    "src/sources/registry.rs": "sha256:c1a16e12b723041daccdf8c059eae082f3bba4135b252324f2ba03a5e0ef2a7b",
+    "src/sources/git.rs": "sha256:c0d6a8f70e83825e54bcee61a9c8db996fdf2735226de0f93a01ae569a2b436f",
+    "src/sources/mod.rs": "sha256:b4bf993e3fa06e61f0f5bb7aa2fe111ba27b42e34aa2f8d40660fd3e128bb477",
+    "src/sources/registry.rs": "sha256:eae693f2409cc1358dd641fb92b9dff8d5b39be1a881a2268227b4af9b892750",
     "src/surface.rs": "sha256:14af0a0f5d03ffc3fc85f738e1fb8cb03e49da7bc1f107ee2113b74b3e49bc65",
     "src/ui.rs": "sha256:4efed1b57675234edb607c40cf38b35c41adf46949ea2c0f22f9ab3951809e73",
     "src/watch.rs": "sha256:f6ac75f1831c26399edf4acda463dc70013533cbaeffdfc1d5b028e3722bc9c7",
@@ -75,9 +75,9 @@
     "ui/src/configuration/model.ts": "sha256:71474f444e4741b49bffe1a71cac184955e6a0350d85c074ff61a935050bc511",
     "ui/src/function-call/parsers.ts": "sha256:e0bfdcdabb1a75d877e7df0d3ec013db8518027014c11c7a2d4a10175f2283f6",
     "ui/src/kits/api.ts": "sha256:2e0e3e9a90c657b981c768a639efcde78a06f5c6740dc1824af4ebfd6984069d",
-    "ui/src/kits/model.ts": "sha256:848c4f38dfff1a61392851c640fd20653f3ea73ee4f69f2a9aa989a7aa8a2e68",
+    "ui/src/kits/model.ts": "sha256:d758fbb313c2af26eac1b56bb9e659133a6864e68491d5991bf62a6ba8c22079",
     "ui/src/kits/registry.ts": "sha256:1fb13fff5e1ec4c19ef9e0f811755d10371645c606a943b03c9697b89b21fb0d",
-    "ui/src/kits/types.ts": "sha256:5a2d14784e74d69eac97e9d64229a92a8ead6e72a309b4ce295ac44252a4b188",
+    "ui/src/kits/types.ts": "sha256:1cfbedb8012fac8abd1b4521a61099f22340440ae74e3e2285119c48f071c8ea",
     "ui/src/lib/envelope.ts": "sha256:8ab1d3d3add1cf06d60eb10988b5cefba5b13ac442b9a7e0bcfba5268f028587",
     "ui/src/lib/format.ts": "sha256:cb75ffcdedd9e11f26c3d0115785763f59f38360a22ad022a183834640748fea",
     "ui/src/page/agent-starters.ts": "sha256:b5aaf9c6da3a22e98f20e3a059d0d12b6a1464f97431dd0cdbd03417d5d71479",
@@ -175,8 +175,8 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         }
       ]
@@ -251,8 +251,8 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         }
       ]
@@ -369,8 +369,8 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         }
       ]
@@ -487,8 +487,8 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         }
       ]
@@ -768,21 +768,21 @@
         },
         {
           "kind": "read",
-          "name": "iii-directory:LocalSkillsFolder",
-          "place": {
-            "folder": "skills/iii",
-            "config": "local_skills_folder",
-            "default": "skills/iii"
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "read",
           "name": "iii-directory:SkillsFolder",
           "place": {
             "folder": "skills",
             "config": "skills_folder",
             "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:LocalSkillsFolder",
+          "place": {
+            "folder": "skills/iii",
+            "config": "local_skills_folder",
+            "default": "skills/iii"
           },
           "grade": "ran"
         },
@@ -817,24 +817,8 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::functions::info",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
           "grade": "in code"
         },
         {
@@ -1012,6 +996,16 @@
         },
         {
           "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
             "folder": ".",
@@ -1019,22 +1013,6 @@
             "default": "."
           },
           "grade": "ran"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         }
       ]
     },
@@ -1116,7 +1094,7 @@
         "title": "ChangeEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -1214,15 +1192,15 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         }
       ]
     },
     {
       "id": "directory::download-kit",
-      "description": "Plan the install of a kit \u2014 agent profiles, skills and registry workers published as <author>/<kit>[@version|tag|range] \u2014 without writing anything; an installed kit gets an update plan. The plan lists every file, collisions with existing profiles (kit profiles win, with a warning), worker changes and the functions the profiles preload. A kit's skills/claude-code/<name>/ folders are also copied to Claude Code's skills folder (claude_skills_folder, ~/.claude/skills by default). Review it in the ADE (Agents & Skills \u2192 Kits) or apply it with directory::kits::apply plan_id=\u2026. apply=true applies at once only when the plan has no warnings, blocks or pending decisions.",
+      "description": "Plan the install of a kit \u2014 agent profiles, skills and registry workers published as <author>/<kit>[@version|tag|range] \u2014 without writing anything; an installed kit gets an update plan. The plan lists every file, collisions with existing profiles (kit profiles win, with a warning), worker changes and the functions the profiles preload. A kit's skills/claude-code/<name>/ folders are also copied to the skills folders of the coding agents on this machine: Claude Code's (claude_skills_folder, ~/.claude/skills) and the one the others read (kit_agents_skills_folder, ~/.agents/skills). Review it in the ADE (Agents & Skills \u2192 Kits) or apply it with directory::kits::apply plan_id=\u2026. apply=true applies at once only when the plan has no warnings, blocks or pending decisions.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
@@ -1376,11 +1354,27 @@
               "agents_changed": {
                 "type": "boolean"
               },
+              "agents_skills": {
+                "default": [],
+                "description": "The same three for the folder the other coding agents read (`~/.agents/skills`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "agents_skills_changed": {
+                "default": false,
+                "type": "boolean"
+              },
+              "agents_skills_folder": {
+                "default": null,
+                "type": ["string", "null"]
+              },
               "backups": {
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Claude Code files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
+                "description": "Coding agents' files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
                 "type": "object"
               },
               "claude_skills": {
@@ -1448,7 +1442,7 @@
                 "type": "string"
               },
               "skills_changed": {
-                "description": "iii skill files changed (Claude Code copies: `claude_skills_changed`).",
+                "description": "iii skill files changed (the coding agents' copies: `claude_skills_changed`, `agents_skills_changed`).",
                 "type": "boolean"
               },
               "steps": {
@@ -1461,7 +1455,7 @@
                 "type": ["string", "null"]
               },
               "warnings": {
-                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a Claude Code skill folder's ownership marker could not be confirmed or released).",
+                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a coding agent's skill folder's ownership marker could not be confirmed or released).",
                 "items": {
                   "$ref": "#/definitions/Issue"
                 },
@@ -1579,29 +1573,6 @@
               }
             ]
           },
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Collision": {
             "properties": {
               "kit": {
@@ -1690,11 +1661,16 @@
             "type": "string"
           },
           "FileTarget": {
-            "description": "Where a file installs besides the project: only Claude Code skills say.",
+            "description": "Where a file installs besides the project: a coding agent's skills folder.",
             "oneOf": [
               {
                 "description": "A native Claude Code skill (`claude-skills/<name>/\u2026`).",
                 "enum": ["claude_code"],
+                "type": "string"
+              },
+              {
+                "description": "The copy the other coding agents read (`agents-skills/<name>/\u2026`, under `~/.agents/skills`).",
+                "enum": ["agents_skills"],
                 "type": "string"
               }
             ]
@@ -1812,6 +1788,20 @@
           },
           "Plan": {
             "properties": {
+              "agents_skills": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/TargetFolder"
+                  }
+                ],
+                "default": {
+                  "detected": false,
+                  "display": null,
+                  "enabled": false,
+                  "folder": null
+                },
+                "description": "The folder the other coding agents read, when the plan was made."
+              },
               "author": {
                 "anyOf": [
                   {
@@ -1838,7 +1828,7 @@
               "claude_code": {
                 "allOf": [
                   {
-                    "$ref": "#/definitions/ClaudeTarget"
+                    "$ref": "#/definitions/TargetFolder"
                   }
                 ],
                 "default": {
@@ -1973,6 +1963,20 @@
                 "minimum": 0.0,
                 "type": "integer"
               },
+              "agents_skills": {
+                "default": 0,
+                "description": "Skill folders the other coding agents read (`~/.agents/skills`).",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "description": "Files of those folders.",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
               "claude_files": {
                 "default": 0,
                 "description": "Claude Code skill files.",
@@ -2019,7 +2023,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -2085,7 +2089,7 @@
                 "$ref": "#/definitions/Change"
               },
               "claude_skill": {
-                "description": "The Claude Code skill (folder name) the file belongs to.",
+                "description": "The Claude Code skill (folder name) the file belongs to; only with `target: claude_code`.",
                 "type": ["string", "null"]
               },
               "collision": {
@@ -2115,7 +2119,7 @@
                 "description": "Applied when the caller decides nothing; `null` = a decision is required."
               },
               "id": {
-                "description": "Agent profile id, or skill id (a Claude Code file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
+                "description": "Agent profile id, or skill id (a coding agent's file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
                 "type": "string"
               },
               "kind": {
@@ -2181,7 +2185,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "`claude_code` for a Claude Code skill's file; absent otherwise."
+                "description": "`claude_code` for a Claude Code skill's file, `agents_skills` for the copy the other coding agents read; absent for the project's files."
               },
               "theirs": {
                 "description": "Content hash of the kit's version this plan installs.",
@@ -2325,6 +2329,36 @@
             "enum": ["pending", "running", "done", "failed", "skipped"],
             "type": "string"
           },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
+          },
           "WorkerAction": {
             "oneOf": [
               {
@@ -2395,12 +2429,42 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:GlobalAgentsFolder",
+          "kind": "write",
+          "name": "iii-directory:SkillsFolder",
           "place": {
-            "folder": "~/.iii/agents",
-            "config": "global_agents_folder",
-            "default": "~/.iii/agents"
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
           "grade": "in code"
         },
@@ -2412,15 +2476,115 @@
             "config": "agents_folder",
             "default": "agents"
           },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
           "grade": "in code"
         },
         {
           "kind": "write",
-          "name": "iii-directory:SkillsFolder",
+          "name": "iii-directory:KitAgentsSkillsFolder",
           "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:GlobalAgentsFolder",
+          "place": {
+            "folder": "~/.iii/agents",
+            "config": "global_agents_folder",
+            "default": "~/.iii/agents"
           },
           "grade": "in code"
         },
@@ -2436,106 +2600,6 @@
           "grade": "seen"
         },
         {
-          "kind": "read",
-          "name": "iii-directory:SearchModel",
-          "place": {
-            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
-            "config": "function_search_model_path",
-            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "post",
           "name": "iii-directory:registry_url",
           "place": {
@@ -2547,28 +2611,23 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::observers::list",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::functions::list",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::functions::info",
+          "function": "directory::skills::on-change",
           "grade": "in code"
         },
         {
@@ -2691,34 +2750,8 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::functions::info",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
           "grade": "in code"
         }
       ]
@@ -2746,13 +2779,13 @@
         "title": "HintPreviewResponse",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
     {
       "id": "directory::kits::apply",
-      "description": "Apply a kit plan from directory::download-kit / plan-update / remove: re-checks the project, downloads the kit (counted), adds or moves its workers through Compose, writes the files atomically and records kits.lock last. decisions maps install paths to overwrite|keep|kit|mine|merged|remove (or {choice: merged, content}); claude-skills/<name>/ decides a whole Claude Code skill folder; files left out take the plan's default. If the project changed since the plan, nothing is applied and a fresh plan comes back (status replanned).",
+      "description": "Apply a kit plan from directory::download-kit / plan-update / remove: re-checks the project, downloads the kit (counted), adds or moves its workers through Compose, writes the files atomically and records kits.lock last. decisions maps install paths to overwrite|keep|kit|mine|merged|remove (or {choice: merged, content}); claude-skills/<name>/ or agents-skills/<name>/ decides a whole skill folder of the coding agents; files left out take the plan's default. If the project changed since the plan, nothing is applied and a fresh plan comes back (status replanned).",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
@@ -2974,11 +3007,27 @@
               "agents_changed": {
                 "type": "boolean"
               },
+              "agents_skills": {
+                "default": [],
+                "description": "The same three for the folder the other coding agents read (`~/.agents/skills`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "agents_skills_changed": {
+                "default": false,
+                "type": "boolean"
+              },
+              "agents_skills_folder": {
+                "default": null,
+                "type": ["string", "null"]
+              },
               "backups": {
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Claude Code files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
+                "description": "Coding agents' files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
                 "type": "object"
               },
               "claude_skills": {
@@ -3046,7 +3095,7 @@
                 "type": "string"
               },
               "skills_changed": {
-                "description": "iii skill files changed (Claude Code copies: `claude_skills_changed`).",
+                "description": "iii skill files changed (the coding agents' copies: `claude_skills_changed`, `agents_skills_changed`).",
                 "type": "boolean"
               },
               "steps": {
@@ -3059,7 +3108,7 @@
                 "type": ["string", "null"]
               },
               "warnings": {
-                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a Claude Code skill folder's ownership marker could not be confirmed or released).",
+                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a coding agent's skill folder's ownership marker could not be confirmed or released).",
                 "items": {
                   "$ref": "#/definitions/Issue"
                 },
@@ -3177,29 +3226,6 @@
               }
             ]
           },
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Collision": {
             "properties": {
               "kit": {
@@ -3288,11 +3314,16 @@
             "type": "string"
           },
           "FileTarget": {
-            "description": "Where a file installs besides the project: only Claude Code skills say.",
+            "description": "Where a file installs besides the project: a coding agent's skills folder.",
             "oneOf": [
               {
                 "description": "A native Claude Code skill (`claude-skills/<name>/\u2026`).",
                 "enum": ["claude_code"],
+                "type": "string"
+              },
+              {
+                "description": "The copy the other coding agents read (`agents-skills/<name>/\u2026`, under `~/.agents/skills`).",
+                "enum": ["agents_skills"],
                 "type": "string"
               }
             ]
@@ -3410,6 +3441,20 @@
           },
           "Plan": {
             "properties": {
+              "agents_skills": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/TargetFolder"
+                  }
+                ],
+                "default": {
+                  "detected": false,
+                  "display": null,
+                  "enabled": false,
+                  "folder": null
+                },
+                "description": "The folder the other coding agents read, when the plan was made."
+              },
               "author": {
                 "anyOf": [
                   {
@@ -3436,7 +3481,7 @@
               "claude_code": {
                 "allOf": [
                   {
-                    "$ref": "#/definitions/ClaudeTarget"
+                    "$ref": "#/definitions/TargetFolder"
                   }
                 ],
                 "default": {
@@ -3571,6 +3616,20 @@
                 "minimum": 0.0,
                 "type": "integer"
               },
+              "agents_skills": {
+                "default": 0,
+                "description": "Skill folders the other coding agents read (`~/.agents/skills`).",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "description": "Files of those folders.",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
               "claude_files": {
                 "default": 0,
                 "description": "Claude Code skill files.",
@@ -3617,7 +3676,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -3683,7 +3742,7 @@
                 "$ref": "#/definitions/Change"
               },
               "claude_skill": {
-                "description": "The Claude Code skill (folder name) the file belongs to.",
+                "description": "The Claude Code skill (folder name) the file belongs to; only with `target: claude_code`.",
                 "type": ["string", "null"]
               },
               "collision": {
@@ -3713,7 +3772,7 @@
                 "description": "Applied when the caller decides nothing; `null` = a decision is required."
               },
               "id": {
-                "description": "Agent profile id, or skill id (a Claude Code file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
+                "description": "Agent profile id, or skill id (a coding agent's file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
                 "type": "string"
               },
               "kind": {
@@ -3779,7 +3838,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "`claude_code` for a Claude Code skill's file; absent otherwise."
+                "description": "`claude_code` for a Claude Code skill's file, `agents_skills` for the copy the other coding agents read; absent for the project's files."
               },
               "theirs": {
                 "description": "Content hash of the kit's version this plan installs.",
@@ -3923,6 +3982,36 @@
             "enum": ["pending", "running", "done", "failed", "skipped"],
             "type": "string"
           },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
+          },
           "WorkerAction": {
             "oneOf": [
               {
@@ -3993,12 +4082,42 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:GlobalAgentsFolder",
+          "kind": "write",
+          "name": "iii-directory:SkillsFolder",
           "place": {
-            "folder": "~/.iii/agents",
-            "config": "global_agents_folder",
-            "default": "~/.iii/agents"
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
           "grade": "in code"
         },
@@ -4014,11 +4133,111 @@
         },
         {
           "kind": "write",
-          "name": "iii-directory:SkillsFolder",
+          "name": "iii-directory:AgentsFolder",
           "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:ClaudeSkillsFolder",
+          "place": {
+            "folder": "~/.claude/skills",
+            "config": "claude_skills_folder",
+            "default": "~/.claude/skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:GlobalAgentsFolder",
+          "place": {
+            "folder": "~/.iii/agents",
+            "config": "global_agents_folder",
+            "default": "~/.iii/agents"
           },
           "grade": "in code"
         },
@@ -4034,106 +4253,6 @@
           "grade": "in code"
         },
         {
-          "kind": "read",
-          "name": "iii-directory:SearchModel",
-          "place": {
-            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
-            "config": "function_search_model_path",
-            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "post",
           "name": "iii-directory:registry_url",
           "place": {
@@ -4145,28 +4264,23 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "engine::health::check",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::observers::list",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::functions::list",
+          "function": "directory::agents::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::functions::info",
+          "function": "directory::skills::on-change",
           "grade": "in code"
         },
         {
@@ -4355,24 +4469,13 @@
           "grade": "seen"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "engine::health::check",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         }
       ]
@@ -4443,6 +4546,16 @@
       "effects": [
         {
           "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
             "folder": "~/.claude/skills",
@@ -4469,6 +4582,26 @@
             "default": "https://api.workers.iii.dev",
             "host": "api.workers.iii.dev",
             "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
           "grade": "in code"
         },
@@ -4511,16 +4644,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
@@ -4541,8 +4664,8 @@
           "grade": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         }
       ]
@@ -4661,29 +4784,6 @@
             },
             "type": "object"
           },
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Deprecation": {
             "properties": {
               "message": {
@@ -4700,6 +4800,25 @@
           "FileCounts": {
             "properties": {
               "agents": {
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills": {
+                "default": 0,
+                "description": "The same three for the folder the other coding agents read: skill folders, files, and files gone from disk.",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_missing": {
+                "default": 0,
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -4741,7 +4860,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -4770,11 +4889,16 @@
             ]
           },
           "FileTarget": {
-            "description": "Where a file installs besides the project: only Claude Code skills say.",
+            "description": "Where a file installs besides the project: a coding agent's skills folder.",
             "oneOf": [
               {
                 "description": "A native Claude Code skill (`claude-skills/<name>/\u2026`).",
                 "enum": ["claude_code"],
+                "type": "string"
+              },
+              {
+                "description": "The copy the other coding agents read (`agents-skills/<name>/\u2026`, under `~/.agents/skills`).",
+                "enum": ["agents_skills"],
                 "type": "string"
               }
             ]
@@ -4782,11 +4906,11 @@
           "InstalledFile": {
             "properties": {
               "claude_skill": {
-                "description": "The Claude Code skill (folder name) the file belongs to.",
+                "description": "The Claude Code skill (folder name) the file belongs to; only with `target: claude_code`.",
                 "type": ["string", "null"]
               },
               "id": {
-                "description": "Agent id, or the skill id (a Claude Code file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
+                "description": "Agent id, or the skill id (a coding agent's file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
                 "type": "string"
               },
               "kind": {
@@ -4815,7 +4939,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "`claude_code` for a Claude Code skill's file; absent otherwise."
+                "description": "`claude_code` for a Claude Code skill's file, `agents_skills` for the copy the other coding agents read; absent for the project's files."
               },
               "written_by": {
                 "anyOf": [
@@ -4826,7 +4950,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "An `edited` Claude Code file whose content another project's install of the same kit wrote (that project updated the shared folder)."
+                "description": "An `edited` file of a coding agent whose content another project's install of the same kit wrote (that project updated the shared folder)."
               }
             },
             "required": ["id", "kind", "path", "sha256", "state"],
@@ -5076,8 +5200,38 @@
             },
             "type": "object"
           },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
+          },
           "WrittenBy": {
-            "description": "Another project that wrote a shared Claude Code skill file.",
+            "description": "Another project that wrote a file of a shared skill folder.",
             "properties": {
               "project": {
                 "description": "Its folder (absolute).",
@@ -5093,10 +5247,24 @@
           }
         },
         "properties": {
+          "agents_skills": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/TargetFolder"
+              }
+            ],
+            "default": {
+              "detected": false,
+              "display": null,
+              "enabled": false,
+              "folder": null
+            },
+            "description": "Where kits install the copies the other coding agents read."
+          },
           "claude_code": {
             "allOf": [
               {
-                "$ref": "#/definitions/ClaudeTarget"
+                "$ref": "#/definitions/TargetFolder"
               }
             ],
             "description": "Where kits install Claude Code skills on this host."
@@ -5189,6 +5357,16 @@
       "effects": [
         {
           "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
             "folder": "~/.claude/skills",
@@ -5204,6 +5382,26 @@
             "folder": ".",
             "env": "III_COMPOSE_DIR",
             "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
           "grade": "ran"
         },
@@ -5311,8 +5509,8 @@
           "grade": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         }
       ]
@@ -5328,29 +5526,6 @@
       "response": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Deprecation": {
             "properties": {
               "message": {
@@ -5367,6 +5542,25 @@
           "FileCounts": {
             "properties": {
               "agents": {
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills": {
+                "default": 0,
+                "description": "The same three for the folder the other coding agents read: skill folders, files, and files gone from disk.",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_missing": {
+                "default": 0,
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -5408,7 +5602,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -5504,9 +5698,53 @@
             },
             "required": ["current", "major"],
             "type": "object"
+          },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
           }
         },
         "properties": {
+          "agents_skills": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/TargetFolder"
+              }
+            ],
+            "default": {
+              "detected": false,
+              "display": null,
+              "enabled": false,
+              "folder": null
+            },
+            "description": "Where kits install the copies the other coding agents on this host read (Codex, OpenCode, \u2026): `~/.agents/skills`."
+          },
           "attention": {
             "description": "Pending plans plus available updates: what the Kits badge counts.",
             "format": "uint",
@@ -5516,7 +5754,7 @@
           "claude_code": {
             "allOf": [
               {
-                "$ref": "#/definitions/ClaudeTarget"
+                "$ref": "#/definitions/TargetFolder"
               }
             ],
             "description": "Where kits install Claude Code skills on this host. Its presence tells a client this iii-directory has the Claude Code target."
@@ -5551,6 +5789,16 @@
       "effects": [
         {
           "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
           "name": "iii-directory:ClaudeSkillsFolder",
           "place": {
             "folder": "~/.claude/skills",
@@ -5570,15 +5818,24 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
           "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
           },
-          "grade": "in code"
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "grade": "ran"
         },
         {
           "kind": "delete",
@@ -5588,11 +5845,6 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
           "grade": "in code"
         }
       ]
@@ -5665,7 +5917,7 @@
         "title": "KitsChangeEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -5914,29 +6166,6 @@
               }
             ]
           },
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Collision": {
             "properties": {
               "kit": {
@@ -6025,11 +6254,16 @@
             "type": "string"
           },
           "FileTarget": {
-            "description": "Where a file installs besides the project: only Claude Code skills say.",
+            "description": "Where a file installs besides the project: a coding agent's skills folder.",
             "oneOf": [
               {
                 "description": "A native Claude Code skill (`claude-skills/<name>/\u2026`).",
                 "enum": ["claude_code"],
+                "type": "string"
+              },
+              {
+                "description": "The copy the other coding agents read (`agents-skills/<name>/\u2026`, under `~/.agents/skills`).",
+                "enum": ["agents_skills"],
                 "type": "string"
               }
             ]
@@ -6165,6 +6399,20 @@
           },
           "Plan": {
             "properties": {
+              "agents_skills": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/TargetFolder"
+                  }
+                ],
+                "default": {
+                  "detected": false,
+                  "display": null,
+                  "enabled": false,
+                  "folder": null
+                },
+                "description": "The folder the other coding agents read, when the plan was made."
+              },
               "author": {
                 "anyOf": [
                   {
@@ -6191,7 +6439,7 @@
               "claude_code": {
                 "allOf": [
                   {
-                    "$ref": "#/definitions/ClaudeTarget"
+                    "$ref": "#/definitions/TargetFolder"
                   }
                 ],
                 "default": {
@@ -6329,7 +6577,7 @@
                 "additionalProperties": {
                   "$ref": "#/definitions/FolderView"
                 },
-                "description": "Who used each Claude Code skill folder the plan deletes from, when it was made: the apply deletes only if nobody else started to since.",
+                "description": "Who used each skill folder of a coding agent the plan deletes from (by [`SkillFolder::prefix`]), when it was made: the apply deletes only if nobody else started to since.",
                 "type": "object"
               },
               "merged": {
@@ -6359,6 +6607,20 @@
                 "type": "integer"
               },
               "agents": {
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills": {
+                "default": 0,
+                "description": "Skill folders the other coding agents read (`~/.agents/skills`).",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "description": "Files of those folders.",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -6409,7 +6671,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -6475,7 +6737,7 @@
                 "$ref": "#/definitions/Change"
               },
               "claude_skill": {
-                "description": "The Claude Code skill (folder name) the file belongs to.",
+                "description": "The Claude Code skill (folder name) the file belongs to; only with `target: claude_code`.",
                 "type": ["string", "null"]
               },
               "collision": {
@@ -6505,7 +6767,7 @@
                 "description": "Applied when the caller decides nothing; `null` = a decision is required."
               },
               "id": {
-                "description": "Agent profile id, or skill id (a Claude Code file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
+                "description": "Agent profile id, or skill id (a coding agent's file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
                 "type": "string"
               },
               "kind": {
@@ -6571,7 +6833,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "`claude_code` for a Claude Code skill's file; absent otherwise."
+                "description": "`claude_code` for a Claude Code skill's file, `agents_skills` for the copy the other coding agents read; absent for the project's files."
               },
               "theirs": {
                 "description": "Content hash of the kit's version this plan installs.",
@@ -6690,6 +6952,36 @@
           "StepState": {
             "enum": ["pending", "running", "done", "failed", "skipped"],
             "type": "string"
+          },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
           },
           "WorkerAction": {
             "oneOf": [
@@ -6922,11 +7214,27 @@
               "agents_changed": {
                 "type": "boolean"
               },
+              "agents_skills": {
+                "default": [],
+                "description": "The same three for the folder the other coding agents read (`~/.agents/skills`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "agents_skills_changed": {
+                "default": false,
+                "type": "boolean"
+              },
+              "agents_skills_folder": {
+                "default": null,
+                "type": ["string", "null"]
+              },
               "backups": {
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Claude Code files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
+                "description": "Coding agents' files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
                 "type": "object"
               },
               "claude_skills": {
@@ -6994,7 +7302,7 @@
                 "type": "string"
               },
               "skills_changed": {
-                "description": "iii skill files changed (Claude Code copies: `claude_skills_changed`).",
+                "description": "iii skill files changed (the coding agents' copies: `claude_skills_changed`, `agents_skills_changed`).",
                 "type": "boolean"
               },
               "steps": {
@@ -7007,7 +7315,7 @@
                 "type": ["string", "null"]
               },
               "warnings": {
-                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a Claude Code skill folder's ownership marker could not be confirmed or released).",
+                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a coding agent's skill folder's ownership marker could not be confirmed or released).",
                 "items": {
                   "$ref": "#/definitions/Issue"
                 },
@@ -7125,29 +7433,6 @@
               }
             ]
           },
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Collision": {
             "properties": {
               "kit": {
@@ -7236,11 +7521,16 @@
             "type": "string"
           },
           "FileTarget": {
-            "description": "Where a file installs besides the project: only Claude Code skills say.",
+            "description": "Where a file installs besides the project: a coding agent's skills folder.",
             "oneOf": [
               {
                 "description": "A native Claude Code skill (`claude-skills/<name>/\u2026`).",
                 "enum": ["claude_code"],
+                "type": "string"
+              },
+              {
+                "description": "The copy the other coding agents read (`agents-skills/<name>/\u2026`, under `~/.agents/skills`).",
+                "enum": ["agents_skills"],
                 "type": "string"
               }
             ]
@@ -7358,6 +7648,20 @@
           },
           "Plan": {
             "properties": {
+              "agents_skills": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/TargetFolder"
+                  }
+                ],
+                "default": {
+                  "detected": false,
+                  "display": null,
+                  "enabled": false,
+                  "folder": null
+                },
+                "description": "The folder the other coding agents read, when the plan was made."
+              },
               "author": {
                 "anyOf": [
                   {
@@ -7384,7 +7688,7 @@
               "claude_code": {
                 "allOf": [
                   {
-                    "$ref": "#/definitions/ClaudeTarget"
+                    "$ref": "#/definitions/TargetFolder"
                   }
                 ],
                 "default": {
@@ -7519,6 +7823,20 @@
                 "minimum": 0.0,
                 "type": "integer"
               },
+              "agents_skills": {
+                "default": 0,
+                "description": "Skill folders the other coding agents read (`~/.agents/skills`).",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "description": "Files of those folders.",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
               "claude_files": {
                 "default": 0,
                 "description": "Claude Code skill files.",
@@ -7565,7 +7883,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -7631,7 +7949,7 @@
                 "$ref": "#/definitions/Change"
               },
               "claude_skill": {
-                "description": "The Claude Code skill (folder name) the file belongs to.",
+                "description": "The Claude Code skill (folder name) the file belongs to; only with `target: claude_code`.",
                 "type": ["string", "null"]
               },
               "collision": {
@@ -7661,7 +7979,7 @@
                 "description": "Applied when the caller decides nothing; `null` = a decision is required."
               },
               "id": {
-                "description": "Agent profile id, or skill id (a Claude Code file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
+                "description": "Agent profile id, or skill id (a coding agent's file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
                 "type": "string"
               },
               "kind": {
@@ -7727,7 +8045,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "`claude_code` for a Claude Code skill's file; absent otherwise."
+                "description": "`claude_code` for a Claude Code skill's file, `agents_skills` for the copy the other coding agents read; absent for the project's files."
               },
               "theirs": {
                 "description": "Content hash of the kit's version this plan installs.",
@@ -7871,6 +8189,36 @@
             "enum": ["pending", "running", "done", "failed", "skipped"],
             "type": "string"
           },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
+          },
           "WorkerAction": {
             "oneOf": [
               {
@@ -7941,12 +8289,22 @@
       "laws": [],
       "effects": [
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:SkillsFolder",
           "place": {
             "folder": "skills",
             "config": "skills_folder",
             "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
           },
           "grade": "in code"
         },
@@ -7961,16 +8319,6 @@
           "grade": "in code"
         },
         {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
@@ -7979,6 +8327,26 @@
             "default": "."
           },
           "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:GlobalAgentsFolder",
+          "place": {
+            "folder": "~/.iii/agents",
+            "config": "global_agents_folder",
+            "default": "~/.iii/agents"
+          },
+          "grade": "in code"
         },
         {
           "kind": "get",
@@ -7992,13 +8360,12 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
+          "kind": "write",
+          "name": "iii-directory:ProjectFolder",
           "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
           },
           "grade": "in code"
         },
@@ -8013,23 +8380,13 @@
           "grade": "in code"
         },
         {
-          "kind": "write",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "engine::health::check",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         },
         {
@@ -8198,11 +8555,27 @@
               "agents_changed": {
                 "type": "boolean"
               },
+              "agents_skills": {
+                "default": [],
+                "description": "The same three for the folder the other coding agents read (`~/.agents/skills`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "agents_skills_changed": {
+                "default": false,
+                "type": "boolean"
+              },
+              "agents_skills_folder": {
+                "default": null,
+                "type": ["string", "null"]
+              },
               "backups": {
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Claude Code files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
+                "description": "Coding agents' files the apply replaced while they held other content (someone else's skill, local edits): install path \u2192 the copy kept under `<project>/.iii/directory/claude-replaced/<plan_id>/`.",
                 "type": "object"
               },
               "claude_skills": {
@@ -8270,7 +8643,7 @@
                 "type": "string"
               },
               "skills_changed": {
-                "description": "iii skill files changed (Claude Code copies: `claude_skills_changed`).",
+                "description": "iii skill files changed (the coding agents' copies: `claude_skills_changed`, `agents_skills_changed`).",
                 "type": "boolean"
               },
               "steps": {
@@ -8283,7 +8656,7 @@
                 "type": ["string", "null"]
               },
               "warnings": {
-                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a Claude Code skill folder's ownership marker could not be confirmed or released).",
+                "description": "What the apply did but could not finish cleanly, after the files and `kits.lock` were written (`claude_marker_not_updated`: a coding agent's skill folder's ownership marker could not be confirmed or released).",
                 "items": {
                   "$ref": "#/definitions/Issue"
                 },
@@ -8401,29 +8774,6 @@
               }
             ]
           },
-          "ClaudeTarget": {
-            "description": "Where Claude Code skills go on this host, as listings and plans show it.",
-            "properties": {
-              "detected": {
-                "description": "The folder, or its parent (`~/.claude`), exists: Claude Code has run here.",
-                "type": "boolean"
-              },
-              "display": {
-                "description": "`folder` with the home directory written as `~`.",
-                "type": ["string", "null"]
-              },
-              "enabled": {
-                "description": "`claude_skills_folder` is set.",
-                "type": "boolean"
-              },
-              "folder": {
-                "description": "Absolute folder, `null` when disabled.",
-                "type": ["string", "null"]
-              }
-            },
-            "required": ["detected", "enabled"],
-            "type": "object"
-          },
           "Collision": {
             "properties": {
               "kit": {
@@ -8512,11 +8862,16 @@
             "type": "string"
           },
           "FileTarget": {
-            "description": "Where a file installs besides the project: only Claude Code skills say.",
+            "description": "Where a file installs besides the project: a coding agent's skills folder.",
             "oneOf": [
               {
                 "description": "A native Claude Code skill (`claude-skills/<name>/\u2026`).",
                 "enum": ["claude_code"],
+                "type": "string"
+              },
+              {
+                "description": "The copy the other coding agents read (`agents-skills/<name>/\u2026`, under `~/.agents/skills`).",
+                "enum": ["agents_skills"],
                 "type": "string"
               }
             ]
@@ -8634,6 +8989,20 @@
           },
           "Plan": {
             "properties": {
+              "agents_skills": {
+                "allOf": [
+                  {
+                    "$ref": "#/definitions/TargetFolder"
+                  }
+                ],
+                "default": {
+                  "detected": false,
+                  "display": null,
+                  "enabled": false,
+                  "folder": null
+                },
+                "description": "The folder the other coding agents read, when the plan was made."
+              },
               "author": {
                 "anyOf": [
                   {
@@ -8660,7 +9029,7 @@
               "claude_code": {
                 "allOf": [
                   {
-                    "$ref": "#/definitions/ClaudeTarget"
+                    "$ref": "#/definitions/TargetFolder"
                   }
                 ],
                 "default": {
@@ -8795,6 +9164,20 @@
                 "minimum": 0.0,
                 "type": "integer"
               },
+              "agents_skills": {
+                "default": 0,
+                "description": "Skill folders the other coding agents read (`~/.agents/skills`).",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "agents_skills_files": {
+                "default": 0,
+                "description": "Files of those folders.",
+                "format": "uint",
+                "minimum": 0.0,
+                "type": "integer"
+              },
               "claude_files": {
                 "default": 0,
                 "description": "Claude Code skill files.",
@@ -8841,7 +9224,7 @@
                 "type": "integer"
               },
               "skills": {
-                "description": "iii skill files (Claude Code copies are counted in `claude_files`).",
+                "description": "iii skill files (the coding agents' copies are counted apart, in `claude_files` and `agents_skills_files`).",
                 "format": "uint",
                 "minimum": 0.0,
                 "type": "integer"
@@ -8907,7 +9290,7 @@
                 "$ref": "#/definitions/Change"
               },
               "claude_skill": {
-                "description": "The Claude Code skill (folder name) the file belongs to.",
+                "description": "The Claude Code skill (folder name) the file belongs to; only with `target: claude_code`.",
                 "type": ["string", "null"]
               },
               "collision": {
@@ -8937,7 +9320,7 @@
                 "description": "Applied when the caller decides nothing; `null` = a decision is required."
               },
               "id": {
-                "description": "Agent profile id, or skill id (a Claude Code file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
+                "description": "Agent profile id, or skill id (a coding agent's file: `<name>` for its `SKILL.md`, `<name>/<rest>` otherwise).",
                 "type": "string"
               },
               "kind": {
@@ -9003,7 +9386,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "`claude_code` for a Claude Code skill's file; absent otherwise."
+                "description": "`claude_code` for a Claude Code skill's file, `agents_skills` for the copy the other coding agents read; absent for the project's files."
               },
               "theirs": {
                 "description": "Content hash of the kit's version this plan installs.",
@@ -9147,6 +9530,36 @@
             "enum": ["pending", "running", "done", "failed", "skipped"],
             "type": "string"
           },
+          "TargetFolder": {
+            "description": "Where a target's skills go on this host, as listings and plans show it.",
+            "properties": {
+              "detected": {
+                "description": "The folder, or its parent (`~/.claude`), exists: the agent has run here.",
+                "type": "boolean"
+              },
+              "display": {
+                "description": "`folder` with the home directory written as `~`.",
+                "type": ["string", "null"]
+              },
+              "enabled": {
+                "description": "Kits copy skills here: its folder is configured, and for the default folder an agent that reads it was found on this machine.",
+                "type": "boolean"
+              },
+              "folder": {
+                "description": "Absolute folder, `null` when disabled.",
+                "type": ["string", "null"]
+              },
+              "readers": {
+                "description": "The agents found on this machine that read the folder.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["detected", "enabled"],
+            "type": "object"
+          },
           "WorkerAction": {
             "oneOf": [
               {
@@ -9217,12 +9630,22 @@
       "laws": [],
       "effects": [
         {
-          "kind": "write",
+          "kind": "read",
           "name": "iii-directory:SkillsFolder",
           "place": {
             "folder": "skills",
             "config": "skills_folder",
             "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:KitAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "kit_agents_skills_folder",
+            "default": "~/.agents/skills"
           },
           "grade": "in code"
         },
@@ -9237,16 +9660,6 @@
           "grade": "in code"
         },
         {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "read",
           "name": "iii-directory:ProjectFolder",
           "place": {
@@ -9257,13 +9670,22 @@
           "grade": "ran"
         },
         {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
           "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
           },
           "grade": "in code"
         },
@@ -9278,34 +9700,8 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::kits::on-change",
           "grade": "in code"
         },
         {
@@ -9348,37 +9744,6 @@
       "effects": [
         {
           "kind": "read",
-          "name": "iii-directory:GlobalAgentsFolder",
-          "place": {
-            "folder": "~/.iii/agents",
-            "config": "global_agents_folder",
-            "default": "~/.iii/agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
           "name": "iii-directory:SearchModel",
           "place": {
             "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
@@ -9388,197 +9753,9 @@
           "grade": "in code"
         },
         {
-          "kind": "write",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "configuration::get",
           "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::observers::list",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::list",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::info",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::add",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::add",
-          "from": {
-            "function": "compose::add",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::operation",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::operation",
-          "from": {
-            "function": "compose::operation",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -9606,9 +9783,30 @@
         "title": "AckResponse",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "read",
+          "name": "iii-directory:SearchModel",
+          "place": {
+            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            "config": "function_search_model_path",
+            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "grade": "in code"
+        }
+      ]
     },
     {
       "id": "directory::pre-generate",
@@ -9824,9 +10022,18 @@
         "title": "PreGenerateHookResponse",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "write",
+          "name": "iii-directory:HintSessions",
+          "place": {
+            "memory": "hinted sessions"
+          },
+          "grade": "ran"
+        }
+      ]
     },
     {
       "id": "directory::registry::kits::info",
@@ -10206,16 +10413,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "get",
           "name": "iii-directory:registry_url",
           "place": {
@@ -10374,26 +10571,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "get",
           "name": "iii-directory:registry_url",
           "place": {
@@ -10403,21 +10580,6 @@
             "port": 443
           },
           "grade": "seen"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         }
       ]
     },
@@ -10638,21 +10800,6 @@
             "port": 443
           },
           "grade": "seen"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         }
       ]
     },
@@ -10829,21 +10976,6 @@
             "port": 443
           },
           "grade": "seen"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         }
       ]
     },
@@ -11062,9 +11194,115 @@
         "title": "SearchFunctionsResponse",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "get",
+          "name": "iii-directory:registry_url",
+          "place": {
+            "config": "registry_url",
+            "default": "https://api.workers.iii.dev",
+            "host": "api.workers.iii.dev",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:LocalSkillsFolder",
+          "place": {
+            "folder": "skills/iii",
+            "config": "local_skills_folder",
+            "default": "skills/iii"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:GlobalAgentsSkillsFolder",
+          "place": {
+            "folder": "~/.agents/skills",
+            "config": "global_agents_skills_folder",
+            "default": "~/.agents/skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsSkillsFolder",
+          "place": {
+            "folder": ".agents/skills",
+            "config": "agents_skills_folder",
+            "default": ".agents/skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::observers::list",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "judge::models::list",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "judge::models::list",
+          "from": {
+            "function": "judge::models::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "judge::evaluate",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "judge::evaluate",
+          "from": {
+            "function": "judge::evaluate",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "compose::status",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "compose::status",
+          "from": {
+            "function": "compose::status",
+            "grade": "unknown"
+          }
+        }
+      ]
     },
     {
       "id": "directory::skills::create",
@@ -11183,27 +11421,6 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "compose::status",
           "grade": "in code"
@@ -11215,6 +11432,11 @@
             "function": "compose::status",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "call",
+          "function": "directory::skills::on-change",
+          "grade": "in code"
         }
       ]
     },
@@ -11319,27 +11541,6 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "compose::status",
           "grade": "in code"
@@ -11351,6 +11552,11 @@
             "function": "compose::status",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "call",
+          "function": "directory::skills::on-change",
+          "grade": "in code"
         }
       ]
     },
@@ -11458,26 +11664,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:GlobalAgentsFolder",
-          "place": {
-            "folder": "~/.iii/agents",
-            "config": "global_agents_folder",
-            "default": "~/.iii/agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "write",
           "name": "iii-directory:SkillsFolder",
           "place": {
@@ -11486,6 +11672,26 @@
             "default": "skills"
           },
           "grade": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
         },
         {
           "kind": "get",
@@ -11500,13 +11706,13 @@
         },
         {
           "kind": "read",
-          "name": "iii-directory:SearchModel",
+          "name": "iii-directory:AgentsFolder",
           "place": {
-            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
-            "config": "function_search_model_path",
-            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "write",
@@ -11519,172 +11725,19 @@
           "grade": "in code"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::skills::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::system-prompts::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::observers::list",
+          "function": "directory::agents::on-change",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::list",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::info",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::add",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::add",
-          "from": {
-            "function": "compose::add",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::operation",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::operation",
-          "from": {
-            "function": "compose::operation",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -11778,26 +11831,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "iii-directory:GlobalAgentsFolder",
-          "place": {
-            "folder": "~/.iii/agents",
-            "config": "global_agents_folder",
-            "default": "~/.iii/agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
           "kind": "write",
           "name": "iii-directory:SkillsFolder",
           "place": {
@@ -11806,6 +11839,26 @@
             "default": "skills"
           },
           "grade": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "ran"
         },
         {
           "kind": "get",
@@ -11820,13 +11873,13 @@
         },
         {
           "kind": "read",
-          "name": "iii-directory:SearchModel",
+          "name": "iii-directory:AgentsFolder",
           "place": {
-            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
-            "config": "function_search_model_path",
-            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "write",
@@ -11839,172 +11892,19 @@
           "grade": "seen"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::skills::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::system-prompts::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::observers::list",
+          "function": "directory::agents::on-change",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::list",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::info",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::add",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::add",
-          "from": {
-            "function": "compose::add",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::operation",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::operation",
-          "from": {
-            "function": "compose::operation",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -12093,29 +11993,10 @@
         "title": "DownloadOutput",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": ["directory::skills::download_from_repo: tcp git.fx.test:443: seen, no type on a line that ran"],
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "iii-directory:GlobalAgentsFolder",
-          "place": {
-            "folder": "~/.iii/agents",
-            "config": "global_agents_folder",
-            "default": "~/.iii/agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
         {
           "kind": "write",
           "name": "iii-directory:SkillsFolder",
@@ -12125,6 +12006,26 @@
             "default": "skills"
           },
           "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "grade": "in code"
         },
         {
           "kind": "get",
@@ -12139,11 +12040,11 @@
         },
         {
           "kind": "read",
-          "name": "iii-directory:SearchModel",
+          "name": "iii-directory:AgentsFolder",
           "place": {
-            "folder": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
-            "config": "function_search_model_path",
-            "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
           },
           "grade": "in code"
         },
@@ -12158,172 +12059,19 @@
           "grade": "in code"
         },
         {
-          "kind": "delete",
-          "name": "iii-directory:SkillsFolder",
-          "place": {
-            "folder": "skills",
-            "config": "skills_folder",
-            "default": "skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:AgentsFolder",
-          "place": {
-            "folder": "agents",
-            "config": "agents_folder",
-            "default": "agents"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ClaudeSkillsFolder",
-          "place": {
-            "folder": "~/.claude/skills",
-            "config": "claude_skills_folder",
-            "default": "~/.claude/skills"
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "post",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::skills::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::system-prompts::on-change",
           "grade": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::observers::list",
+          "function": "directory::agents::on-change",
           "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::list",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::info",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::add",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::add",
-          "from": {
-            "function": "compose::add",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::remove",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::remove",
-          "from": {
-            "function": "compose::remove",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "compose::operation",
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::operation",
-          "from": {
-            "function": "compose::operation",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -12444,22 +12192,6 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "compose::status",
           "grade": "in code"
@@ -12552,22 +12284,6 @@
             "default": "."
           },
           "grade": "ran"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         },
         {
           "kind": "call",
@@ -12722,22 +12438,6 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "compose::status",
           "grade": "in code"
@@ -12830,7 +12530,7 @@
         "title": "ChangeEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -12961,27 +12661,6 @@
           "grade": "ran"
         },
         {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
           "function": "compose::status",
           "grade": "in code"
@@ -12993,6 +12672,11 @@
             "function": "compose::status",
             "grade": "unknown"
           }
+        },
+        {
+          "kind": "call",
+          "function": "directory::skills::on-change",
+          "grade": "in code"
         }
       ]
     },
@@ -13045,6 +12729,26 @@
       "laws": [],
       "effects": [
         {
+          "kind": "read",
+          "name": "iii-directory:LocalSkillsFolder",
+          "place": {
+            "folder": "skills/iii",
+            "config": "local_skills_folder",
+            "default": "skills/iii"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:SkillsFolder",
           "place": {
@@ -13055,8 +12759,8 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::system-prompts::on-change",
           "grade": "in code"
         }
       ]
@@ -13092,6 +12796,26 @@
       "laws": [],
       "effects": [
         {
+          "kind": "read",
+          "name": "iii-directory:LocalSkillsFolder",
+          "place": {
+            "folder": "skills/iii",
+            "config": "local_skills_folder",
+            "default": "skills/iii"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
           "kind": "delete",
           "name": "iii-directory:LocalSkillsFolder",
           "place": {
@@ -13112,8 +12836,8 @@
           "grade": "seen"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
+          "kind": "call",
+          "function": "directory::system-prompts::on-change",
           "grade": "in code"
         }
       ]
@@ -13186,32 +12910,6 @@
             "default": "skills"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         }
       ]
     },
@@ -13280,32 +12978,6 @@
             "default": "skills"
           },
           "grade": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
-          "grade": "in code"
         }
       ]
     },
@@ -13387,7 +13059,7 @@
         "title": "ChangeEvent",
         "type": "object"
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
       "effects": []
     },
@@ -13440,6 +13112,26 @@
       "laws": [],
       "effects": [
         {
+          "kind": "read",
+          "name": "iii-directory:LocalSkillsFolder",
+          "place": {
+            "folder": "skills/iii",
+            "config": "local_skills_folder",
+            "default": "skills/iii"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "grade": "ran"
+        },
+        {
           "kind": "write",
           "name": "iii-directory:SkillsFolder",
           "place": {
@@ -13460,34 +13152,8 @@
           "grade": "ran"
         },
         {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "an id not known",
-          "grade": "in code"
-        },
-        {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "directory::system-prompts::on-change",
           "grade": "in code"
         }
       ]
@@ -13586,32 +13252,6 @@
             "config": "function_search_model_path",
             "default": "~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"
           },
-          "grade": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "iii-directory:ProjectFolder",
-          "place": {
-            "folder": ".",
-            "env": "III_COMPOSE_DIR",
-            "default": "."
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "get",
-          "name": "iii-directory:registry_url",
-          "place": {
-            "config": "registry_url",
-            "default": "https://api.workers.iii.dev",
-            "host": "api.workers.iii.dev",
-            "port": 443
-          },
-          "grade": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "engine::health::check",
           "grade": "in code"
         }
       ]

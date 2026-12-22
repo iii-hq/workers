@@ -26,7 +26,7 @@
     "src/driver/postgres.rs": "sha256:12d3863209eddcc118bcd2ca9cb87b9c1760567ccd07dd615631c94512390b93",
     "src/driver/sqlite.rs": "sha256:dc03b6dcfd750499eef10bdd5bf3c79c23deb141ccacd6bdffcf0de52c10482a",
     "src/error.rs": "sha256:ec400b2ad2f8e2516c9ad1b029373bda50a209a19a6307025c8f842e700d2c77",
-    "src/fx.rs": "sha256:050e4b0e431752d53986cf488c496041f4937338b4222640eaab504395ca5316",
+    "src/fx.rs": "sha256:843cb3fefefad2fe01589fed449b1ec91b48eea9067f9380060ab6b08519b9bc",
     "src/handle.rs": "sha256:f13548342fa7e4a0759e5ac5423c0a8e864495975de0430cb98b27e43c799f14",
     "src/handlers/begin_transaction.rs": "sha256:3aa7406eeeb336128e61a062c8b47665d54376baaf8b864669eb37eb8700dee1",
     "src/handlers/browse.rs": "sha256:5256dd2aa14a580cc96e9908840cf085aea5e149f1afe446816acfb693e430d3",
