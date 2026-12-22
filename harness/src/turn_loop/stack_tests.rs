@@ -4047,6 +4047,45 @@ async fn a_session_held_to_its_folder_is_stamped_workspace_without_approval_gate
     );
 }
 
+/// What it may not call is refused in the words of the person in the chat, who
+/// asked for it, and never runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_held_to_its_folder_says_what_does_change_it() {
+    let (result, calls, _) = run_on_fake_engine(
+        json!({}),
+        json!([]),
+        Some(worktree_reply(false)),
+        json!({"turn_functions": {"allow": ["coder::read-file"], "deny": [], "expose": "agent_call"}}),
+        |deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            record.options.metadata =
+                Some(json!({"fs_scope": {"root": "/repo", "boundary": "workspace"}}));
+            crate::state::put_turn(&deps.iii, &record, timeout)
+                .await
+                .unwrap();
+            step_one(deps).await
+        },
+    )
+    .await;
+    result.unwrap();
+    assert!(calls.iter().all(|(function, _)| function != "shell::exec"));
+    let told: Vec<String> = calls
+        .iter()
+        .filter(|(function, _)| function == "session::append")
+        .map(|(_, data)| data.to_string())
+        .filter(|text| text.contains("policy_denied"))
+        .collect();
+    assert_eq!(told.len(), 1, "{calls:?}");
+    assert!(
+        told[0].contains("Open a new chat to change things."),
+        "{told:?}"
+    );
+}
+
 /// No move on a failed call, on an unscoped session, or while another call of
 /// the turn awaits approval; the last one tells the model why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

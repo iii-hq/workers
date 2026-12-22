@@ -2617,6 +2617,7 @@ async fn finish_step(
                     call::closest_permitted(&namespace, &call.function_id, &policy, &functions);
                 let data = call::denied_result_with_hint(
                     &call.function_id,
+                    record.options.keeps_to_folder(),
                     did_you_mean.as_deref(),
                     &call::permitted_namespaces(&call.function_id, &policy, &functions),
                 );

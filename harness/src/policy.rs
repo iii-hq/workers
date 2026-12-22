@@ -334,6 +334,16 @@ pub fn clamp_to(functions: &mut Option<FunctionPolicy>, ceiling: &FunctionPolicy
     }
 }
 
+/// Keep `functions` within what the session's `prior` turn could call: each
+/// side's globs that the other covers, and both deny lists. A prior turn that
+/// could call nothing (no policy, or one that does not compile) leaves nothing.
+pub fn keep_within(functions: &mut Option<FunctionPolicy>, prior: Option<&FunctionPolicy>) {
+    match prior.filter(|p| compiles(p)) {
+        Some(prior) => clamp_to(functions, prior),
+        None => *functions = None,
+    }
+}
+
 /// Whether every glob of `p` compiles — [`CompiledPolicy::from`] otherwise
 /// falls back to deny-all without saying so.
 pub(crate) fn compiles(p: &FunctionPolicy) -> bool {

@@ -5,6 +5,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
+#[path = "send_held_tests.rs"]
+mod held;
+
 #[derive(Default)]
 struct Data {
     state: BTreeMap<(String, String), Value>,
@@ -203,6 +206,8 @@ impl Data {
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            // No approval-gate on this stack.
+            "approval::evaluate" => Err(format!("function_not_found: {function}")),
             _ => Err(format!("unexpected isolated delivery RPC {function}")),
         }
     }

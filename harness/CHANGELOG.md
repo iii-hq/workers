@@ -36,6 +36,11 @@
   `not_supported` and changes nothing), and the answer says
   `source: "project"` with `project_id` when its project pins it. `pins` leaves out the windows
   only their project pins.
+- A send may hold its session to its folder with `metadata.fs_scope.boundary: "workspace"`,
+  whatever `filesystem_boundary` is and with or without approval-gate. The session, its later
+  turns and its sub-agents keep the folder and the functions they were opened with: a later
+  message may narrow them, never widen them, and a sub-agent in another harness is refused
+  (`session_held`). `harness::filesystem::info` answers `session_boundary: true`.
 
 ### Added
 

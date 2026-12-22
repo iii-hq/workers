@@ -293,8 +293,9 @@ impl TurnOptions {
 
     /// Whether the send asked for the narrow boundary
     /// (`metadata.fs_scope.boundary: "workspace"`): scoped calls then reach
-    /// the root and the session's grants only, with or without approval-gate.
-    /// It can only narrow: any other value asks for nothing.
+    /// the root and the session's grants only, with or without approval-gate,
+    /// and the session keeps its functions ([`Self::stay_held_as`]). It can
+    /// only narrow: any other value asks for nothing.
     pub fn keeps_to_folder(&self) -> bool {
         self.metadata
             .as_ref()
@@ -302,33 +303,35 @@ impl TurnOptions {
             == Some(FilesystemBoundary::Workspace.as_str())
     }
 
-    /// Hold this turn to a folder when `prior` was held to one: a session
-    /// that asked for the narrow boundary keeps it, and never ends up with no
-    /// root, which would leave its calls unscoped.
+    /// The next turn of a session held to its folder keeps what holds it,
+    /// whatever its message brings: the narrow boundary, and no function the
+    /// `prior` turn could not call. A client sends `functions: { allow: ["*"] }`
+    /// with every message, which would otherwise undo both. A message may
+    /// narrow, never widen.
+    pub fn stay_held_as(&mut self, prior: &TurnOptions) {
+        if prior.keeps_to_folder() {
+            crate::policy::keep_within(&mut self.functions, prior.functions.as_ref());
+        }
+        self.keep_to_folder_as(prior);
+    }
+
+    /// Hold this turn to a folder when `prior` was held to one: its own, or
+    /// `prior`'s when it names none.
     pub fn keep_to_folder_as(&mut self, prior: &TurnOptions) -> bool {
-        if !prior.keeps_to_folder() || (self.keeps_to_folder() && self.filesystem_root().is_some())
-        {
+        if !prior.keeps_to_folder() {
             return false;
         }
-        let Some(root) = self
-            .filesystem_root()
-            .or(prior.filesystem_root())
-            .map(str::to_string)
-        else {
-            return false;
-        };
-        self.set_filesystem_root(&root);
-        if let Some(scope) = self
-            .metadata
-            .as_mut()
-            .and_then(|m| m.get_mut(FS_SCOPE_KEY)?.as_object_mut())
+        let was = self.metadata.clone();
+        if self.filesystem_root().is_none()
+            && let Some(root) = prior.filesystem_root()
         {
-            scope.insert(
-                FS_SCOPE_BOUNDARY_KEY.to_string(),
-                FilesystemBoundary::Workspace.as_str().into(),
-            );
+            self.set_filesystem_root(root);
         }
-        true
+        self.write_fs_scope(
+            FS_SCOPE_BOUNDARY_KEY,
+            FilesystemBoundary::Workspace.as_str(),
+        );
+        self.metadata != was
     }
 
     /// Adopt `incoming`'s response language when this turn has none yet — a
@@ -344,7 +347,7 @@ impl TurnOptions {
 
     pub fn refresh_filesystem_root_from(&mut self, incoming: &TurnOptions) -> bool {
         let Some(root) = incoming.filesystem_root() else {
-            return false;
+            return self.keep_to_folder_as(incoming);
         };
         if self.filesystem_root() == Some(root) {
             return self.keep_to_folder_as(incoming);
@@ -358,26 +361,31 @@ impl TurnOptions {
     /// the narrow boundary.
     pub fn set_filesystem_root(&mut self, root: &str) {
         let narrow = self.keeps_to_folder();
-        let metadata = self
-            .metadata
-            .get_or_insert_with(|| Value::Object(Default::default()));
-        if !metadata.is_object() {
-            *metadata = Value::Object(Default::default());
+        if let Some(metadata) = self.metadata.as_mut().and_then(Value::as_object_mut) {
+            metadata.remove(FS_SCOPE_KEY);
         }
-        if let Some(map) = metadata.as_object_mut() {
-            let mut fs_scope = serde_json::Map::new();
-            fs_scope.insert(
-                FS_SCOPE_ROOT_KEY.to_string(),
-                Value::String(root.to_string()),
+        self.write_fs_scope(FS_SCOPE_ROOT_KEY, root);
+        if narrow {
+            self.write_fs_scope(
+                FS_SCOPE_BOUNDARY_KEY,
+                FilesystemBoundary::Workspace.as_str(),
             );
-            if narrow {
-                fs_scope.insert(
-                    FS_SCOPE_BOUNDARY_KEY.to_string(),
-                    FilesystemBoundary::Workspace.as_str().into(),
-                );
-            }
-            map.insert(FS_SCOPE_KEY.to_string(), Value::Object(fs_scope));
         }
+    }
+
+    /// Write one key of `metadata.fs_scope`, making both objects where there
+    /// are none.
+    fn write_fs_scope(&mut self, key: &str, value: &str) {
+        let empty = || Value::Object(Default::default());
+        let metadata = self.metadata.get_or_insert_with(empty);
+        if !metadata.is_object() {
+            *metadata = empty();
+        }
+        let scope = &mut metadata[FS_SCOPE_KEY];
+        if !scope.is_object() {
+            *scope = empty();
+        }
+        scope[key] = value.into();
     }
 }
 
