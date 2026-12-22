@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Content-addressed CI cache of prebuilt worker binaries, on Cloudflare R2.
+"""Content-addressed CI cache on Cloudflare R2: prebuilt worker binaries, and
+which workers' checks already passed.
 
 One entry per worker, keyed by what that worker is built from and nothing
 else, so a change to one worker (or one line of the shared pnpm lockfile)
@@ -20,6 +21,14 @@ checkout must not publish under a clean key, so `store` refuses one. It also
 refuses a binary whose dep-info (the files Cargo says it was built from) names
 a tracked file its key does not cover.
 
+A worker's checks are keyed the same way, with its tests, the files they name,
+and the CI itself (ci.yml, the actions and scripts) added:
+
+    <repo>/v1/passed/<trust>/<job>/<worker>/<key>.json
+
+`unpassed` prints the workers without such a record from the last seven days.
+Only pull requests ask: the push to main runs every changed worker.
+
 Trust: a push to main reads and writes `main`; anything else reads `main`
 and `pr` and writes `pr`. Without credentials (a fork's pull request) every
 lookup is a miss and every store is a no-op: the build is slower, never red.
@@ -29,6 +38,8 @@ Usage:
     ci_cache.py key    --profile ci queue state
     ci_cache.py fetch  --profile ci --bin-dir DIR queue state   (misses on stdout)
     ci_cache.py store  --profile ci --bin-dir DIR --target-dir DIR queue state
+    ci_cache.py unpassed --job rust queue state                 (to run, on stdout)
+    ci_cache.py passed   --job rust queue
 """
 from __future__ import annotations
 
@@ -55,6 +66,8 @@ import urllib.parse
 import urllib.request
 import zlib
 
+from discover_changed_workers import CRATE_FIXTURE_PREFIXES, SHARED_TEST_SUPPORT
+
 SCHEMA = "v1"
 # A binary whose crate is not a worker's folder: (worker folder, crate folder).
 CRATE_OF = {"harness-integration": ("harness", "harness/tests/integration")}
@@ -64,6 +77,9 @@ COMMON = ("rust-toolchain.toml", ".cargo/config.toml",
           ".github/scripts/harness_stack.mk", ".github/scripts/harness_stack_build.sh")
 # Inputs of every build that has a frontend; pnpm-lock.yaml goes in by closure.
 FRONTEND_COMMON = ("package.json", "pnpm-workspace.yaml")
+# What runs a worker's checks: any change to it runs them all again.
+CHECKS = (".github/workflows/ci.yml", ".github/actions", ".github/scripts", ".deploy/workers.yaml")
+PASS_LASTS = 7 * 24 * 3600
 SOURCES = (".rs", ".ts", ".tsx", ".js", ".mjs", ".jsx", ".css", ".json", ".html")
 # Never compiled into a binary: a string in a test must not widen a key.
 NOT_BUILT = re.compile(r"(^|/)(tests?|e2e|__tests__|benches|examples|stories)/|\.(test|spec|stories)\.[a-z]+$")
@@ -167,7 +183,7 @@ def built_files(tree: Tree, folder: str) -> list[str]:
     return kept
 
 
-def outside_references(tree: Tree, folder: str) -> set[str]:
+def outside_references(tree: Tree, folder: str, tests: bool = False) -> set[str]:
     """What `folder`'s sources name by a relative path that leaves it.
 
     A path in Rust is relative to its file (`include_str!`, `#[path]`) or to
@@ -176,7 +192,7 @@ def outside_references(tree: Tree, folder: str) -> set[str]:
     left out (a script that finds it is not reading all of it).
     """
     sources = [path for path in tree.files(folder)
-               if path.endswith(SOURCES) and not NOT_BUILT.search(path[len(folder) :])]
+               if path.endswith(SOURCES) and (tests or not NOT_BUILT.search(path[len(folder) :]))]
     found: set[str] = set()
     for path, text in tree.read(sources).items():
         for match in ESCAPES.findall(COMMENT.sub("", text)):
@@ -284,10 +300,12 @@ def _snapshot(name: str, version: str) -> str:
 
 
 class Keys:
-    """Content keys of the workers of one checkout."""
+    """Content keys of the workers of one checkout: of their binaries, or with
+    `checks` of everything their lint, tests and boot smoke read."""
 
-    def __init__(self, tree: Tree, profile: str, environment: dict[str, str]) -> None:
+    def __init__(self, tree: Tree, profile: str, environment: dict[str, str], checks: bool = False) -> None:
         self.tree = tree
+        self.checks = checks
         self.names = workspace_packages(tree)
         self.lock = split_lock(tree.text("pnpm-lock.yaml")) if "pnpm-lock.yaml" in tree.blobs else {}
         self.context = {"schema": SCHEMA, "profile": profile, **environment}
@@ -312,14 +330,28 @@ class Keys:
                 queue |= outside_references(self.tree, path)
             projects |= frontend_projects(self.tree, {path}, self.names)
             queue |= {project for project in projects if project not in paths}
+            if self.checks and path == worker:
+                queue |= outside_references(self.tree, path, tests=True) | self.lent_to_tests(worker)
         return paths, projects
+
+    def lent_to_tests(self, worker: str) -> set[str]:
+        """What discover_changed_workers.py knows a worker's tests read."""
+        lent = {path.rstrip("/") for path, workers in SHARED_TEST_SUPPORT.items() if worker in workers}
+        crates = {path.split("/")[1] for path in cargo_path_dependencies(self.tree, worker) if path.startswith("crates/")}
+        lent |= {path.rstrip("/") for crate in crates for path in CRATE_FIXTURE_PREFIXES.get(crate, ())}
+        return {path for path in lent if self.tree.exists(path)}
 
     def files(self, worker: str) -> tuple[dict[str, list[str]], set[str]]:
         """(files by input path, pnpm projects) `worker` is built from."""
         paths, projects = self.inputs(worker)
-        common = COMMON + (FRONTEND_COMMON if projects else ())
+        common = COMMON + (FRONTEND_COMMON if projects else ()) + (CHECKS if self.checks else ())
         paths |= {path for path in common if self.tree.exists(path)}
-        return {path: sorted(built_files(self.tree, path)) for path in sorted(paths)}, projects
+
+        def files(path: str) -> list[str]:
+            whole = self.checks and path == worker
+            return self.tree.files(path) if whole else built_files(self.tree, path)
+
+        return {path: sorted(files(path)) for path in sorted(paths)}, projects
 
     def describe(self, worker: str) -> dict[str, str]:
         files, projects = self.files(worker)
@@ -447,9 +479,11 @@ def writable_scope() -> str:
     return "main" if trusted() else "pr"
 
 
-def object_name(scope: str, profile: str, worker: str, key: str) -> str:
+def object_name(kind: str, scope: str, group: str, worker: str, key: str) -> str:
+    """`group` is the build profile of a binary, the job of a pass."""
     repository = os.environ.get("GITHUB_REPOSITORY", "iii-hq/workers").rsplit("/", 1)[-1]
-    return f"{repository}/{SCHEMA}/bin/{scope}/{profile}/{worker}/{key}.tar.gz"
+    extension = {"bin": "tar.gz", "passed": "json"}[kind]
+    return f"{repository}/{SCHEMA}/{kind}/{scope}/{group}/{worker}/{key}.{extension}"
 
 
 def warn(text: str) -> None:
@@ -467,7 +501,7 @@ def command_fetch(args: argparse.Namespace, keys: Keys) -> int:
         key = keys.key(worker)
         for scope in readable_scopes():
             try:
-                data = bucket.request("GET", object_name(scope, args.profile, worker, key))
+                data = bucket.request("GET", object_name("bin", scope, args.profile, worker, key))
             except UNREACHABLE as error:
                 warn(f"cache lookup of {worker} failed ({error}); building it")
                 return worker, None
@@ -504,13 +538,62 @@ def command_store(args: argparse.Namespace, keys: Keys) -> int:
                         f"({', '.join(left_out[:5])}); not publishing it. Fix ci_cache.py")
         try:
             data = pack(args.bin_dir, worker, key, keys.describe(worker))
-            bucket.request("PUT", object_name(writable_scope(), args.profile, worker, key), data)
+            bucket.request("PUT", object_name("bin", writable_scope(), args.profile, worker, key), data)
             print(f"{worker:24} stored ({writable_scope()}, {len(data) >> 20} MB)", file=sys.stderr)
         except UNREACHABLE as error:
             warn(f"could not store {worker}: {error}")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(store, args.workers))
+    return 0
+
+
+def command_unpassed(args: argparse.Namespace, keys: Keys) -> int:
+    bucket = Bucket.from_environment()
+
+    def record(worker: str) -> dict | None:
+        if bucket is None:
+            return None
+        key = keys.key(worker)
+        for scope in readable_scopes():
+            try:
+                data = bucket.request("GET", object_name("passed", scope, args.job, worker, key))
+                found = json.loads(data) if data else {}
+            except (*UNREACHABLE, ValueError) as error:
+                warn(f"could not look up {worker}'s last pass ({error}); running it")
+                return None
+            if not isinstance(found, dict) or not isinstance(found.get("at"), int):
+                continue
+            if found.get("key") == key and 0 <= time.time() - found["at"] < PASS_LASTS:
+                return found
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        records = dict(zip(args.workers, pool.map(record, args.workers)))
+    for worker, found in records.items():
+        if not found:
+            print(worker)
+    passed = {worker: found for worker, found in records.items() if found}
+    if passed and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            summary.write(f"### {args.job}: {len(passed)} of {len(records)} already passed with this content\n\n")
+            summary.write("| Worker | Passed in |\n| --- | --- |\n")
+            summary.writelines(f"| {worker} | {found.get('run', '')} |\n" for worker, found in sorted(passed.items()))
+    return 0
+
+
+def command_passed(args: argparse.Namespace, keys: Keys) -> int:
+    bucket = Bucket.from_environment()
+    if bucket is None:
+        return 0
+    server, repository, run = (os.environ.get(name, "") for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
+    for worker in args.workers:
+        key = keys.key(worker)
+        body = json.dumps({"key": key, "at": int(time.time()), "run": f"{server}/{repository}/actions/runs/{run}"})
+        try:
+            bucket.request("PUT", object_name("passed", writable_scope(), args.job, worker, key), body.encode())
+        except UNREACHABLE as error:
+            warn(f"could not record that {worker} passed: {error}")
     return 0
 
 
@@ -523,19 +606,21 @@ def command_key(args: argparse.Namespace, keys: Keys) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name, function in (("key", command_key), ("fetch", command_fetch), ("store", command_store)):
+    for name, function in (("key", command_key), ("fetch", command_fetch), ("store", command_store),
+                           ("unpassed", command_unpassed), ("passed", command_passed)):
         command = commands.add_parser(name)
-        command.add_argument("--profile", required=True)
+        checks = function in (command_unpassed, command_passed)
+        command.add_argument("--job" if checks else "--profile", required=True)
         command.add_argument("workers", nargs="*")
-        if name != "key":
+        if function in (command_fetch, command_store):
             command.add_argument("--bin-dir", type=pathlib.Path, required=True)
-        if name == "store":
+        if function is command_store:
             command.add_argument("--target-dir", type=pathlib.Path, required=True)
-        command.set_defaults(function=function)
+        command.set_defaults(function=function, checks=checks)
     args = parser.parse_args(argv)
     # The image decides the glibc and the C toolchain a binary is linked with.
     environment = {name: os.environ.get(name, "") for name in ("ImageOS", "RUNNER_ARCH", "RUSTFLAGS")}
-    return args.function(args, Keys(Tree(), args.profile, environment))
+    return args.function(args, Keys(Tree(), args.job if args.checks else args.profile, environment, args.checks))
 
 
 if __name__ == "__main__":

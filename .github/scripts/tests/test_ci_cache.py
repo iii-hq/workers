@@ -355,6 +355,76 @@ def test_a_failed_build_publishes_what_it_finished(repository, bucket, monkeypat
     assert "beta was not built" in capsys.readouterr().err
 
 
+def unpassed(capsys, *workers: str) -> list[str]:
+    capsys.readouterr()
+    assert ci_cache.main(["unpassed", "--job", "rust", *workers]) == 0
+    return capsys.readouterr().out.split()
+
+
+def passed(*workers: str) -> None:
+    assert ci_cache.main(["passed", "--job", "rust", *workers]) == 0
+
+
+def test_a_push_repeats_only_the_workers_whose_content_changed(repository, bucket, monkeypatch, capsys, tmp_path):
+    as_pull_request(monkeypatch)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    assert unpassed(capsys, "alpha", "beta") == ["alpha", "beta"]
+    passed("alpha", "beta")
+    assert unpassed(capsys, "alpha", "beta") == []
+    assert "| alpha | " in (tmp_path / "summary.md").read_text()
+    assert "/actions/runs/42 |" in (tmp_path / "summary.md").read_text()
+    change(repository, "beta/src/main.rs")
+    assert unpassed(capsys, "alpha", "beta") == ["beta"]
+
+
+@pytest.mark.parametrize("name", [
+    "alpha/tests/e2e.rs",              # its tests
+    "gamma/fixture.txt",               # what they read
+    "crates/leaf/src/lib.rs",
+    ".github/workflows/ci.yml",        # how they run
+    ".github/scripts/check.py",
+    ".github/actions/smoke/action.yml",
+])
+def test_a_pass_does_not_outlive_what_the_checks_read(repository, bucket, monkeypatch, capsys, name):
+    path = repository / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(path.read_text() if path.exists() else "before\n")
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "commit", "-qm", "before", "--allow-empty"], check=True)
+    as_pull_request(monkeypatch)
+    passed("alpha")
+    assert unpassed(capsys, "alpha") == []
+    change(repository, name)
+    assert unpassed(capsys, "alpha") == ["alpha"]
+
+
+def test_a_pass_expires_and_a_broken_record_is_none(repository, bucket, monkeypatch, capsys):
+    as_pull_request(monkeypatch)
+    passed("alpha")
+    name = next(iter(bucket.objects))
+    fresh = json.loads(bucket.objects[name])
+    for record in ({**fresh, "at": fresh["at"] - ci_cache.PASS_LASTS}, {**fresh, "key": "other"}, {**fresh, "at": fresh["at"] + 3600}):
+        bucket.objects[name] = json.dumps(record).encode()
+        assert unpassed(capsys, "alpha") == ["alpha"]
+    for broken in (b"{", b"[]", b"{}", json.dumps({**fresh, "at": "now"}).encode()):
+        bucket.objects[name] = broken
+        assert unpassed(capsys, "alpha") == ["alpha"]
+
+
+def test_an_unreachable_bucket_runs_every_check(repository, monkeypatch, capsys):
+    import urllib.error
+
+    class Down:
+        def request(self, *_: object) -> bytes:
+            raise urllib.error.URLError("unreachable")
+
+    monkeypatch.setattr(ci_cache.Bucket, "from_environment", classmethod(lambda cls: Down()))
+    as_pull_request(monkeypatch)
+    passed("alpha")
+    assert unpassed(capsys, "alpha", "beta") == ["alpha", "beta"]
+
+
 def test_the_signature_is_sigv4(monkeypatch):
     # The published AWS example (GET Object, no Range), with R2's region.
     import datetime
