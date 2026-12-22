@@ -398,11 +398,20 @@ export async function app(w: World = world(), { zone = SAO_PAULO, ...options }: 
       fn,
       (payload: unknown, host: TestHost) => {
         if (w.broken[fn]) throw w.broken[fn]
-        // What it says is how things were when it was asked, however late it comes.
-        const said = JSON.parse(JSON.stringify(answer(payload as Json, { clock: host.clock + (w.ahead ?? 0) })))
-        if (w.lost?.includes(fn)) throw new HostError('timeout', `${fn} did not answer`)
+        // What it says, a refusal too, is how things were when it was asked, however late it comes.
+        const says = (): unknown => {
+          const said = JSON.parse(JSON.stringify(answer(payload as Json, { clock: host.clock + (w.ahead ?? 0) })))
+          if (w.lost?.includes(fn)) throw new HostError('timeout', `${fn} did not answer`)
+          return said
+        }
         const wait = w.hold?.(fn)
-        return wait ? wait.then(() => said) : said
+        if (!wait) return says()
+        try {
+          const said = says()
+          return wait.then(() => said)
+        } catch (e) {
+          return wait.then(() => Promise.reject(e))
+        }
       },
     ]),
   )
