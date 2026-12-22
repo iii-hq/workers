@@ -21,13 +21,14 @@ import {
   Scroll,
   Show,
   Text,
+  untrack,
 } from '@iii-dev/native-ui'
 import { bringBack } from '../actions'
 import type { Entry, Memory } from '../model/api'
 import { keyOf } from '../model/api'
 import { clockTime, count, DAY, parts, SECOND, WEEKDAYS } from '../model/time'
-import { day } from '../model/words'
-import { journal, memories, memory, moment, place, ready, useGone } from '../store'
+import { capital, day } from '../model/words'
+import { DAYS, journal, lastDays, memories, memory, moment, place, ready, useGone } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Notice, Open, type Opened, openPage, screen, useOpened, Waiting } from '../ui'
 import { actions } from './book'
@@ -58,7 +59,7 @@ export function linesOf(entries: readonly Entry[], start: number, end: number): 
 /** The day picked, by where it starts; the last one while none is. */
 export function useDays() {
   const [picked, setPicked] = createSignal<number | null>(null)
-  const days = () => journal()?.days ?? []
+  const days = () => lastDays(DAYS)
   const at = createMemo(() => {
     const i = days().findIndex((d) => d.start === picked())
     return i < 0 ? days().length - 1 : i
@@ -103,14 +104,10 @@ export const WeekPage = screen(() => {
   )
 })
 
-/** The two weeks, and what the day picked taught. */
-export function Days(props: { aside?: (m: Memory) => void }) {
-  const { days, at, chosen, lines, pick } = useDays()
+/** One at a time: the first of `lines` is open, and an answer opens the next. `of` says when they are others. */
+export function useOneByOne(lines: () => readonly Line[], of: () => unknown) {
   const [rights, setRights] = createSignal<ReadonlySet<string>>(new Set())
-  const learnt = () => lines().filter((l) => l.kind === 'learnt')
-  const live = () => learnt().filter((l) => memory(l.key))
-
-  // One at a time: the first of the day is open, and an answer opens the next.
+  const live = () => lines().filter((l) => l.kind === 'learnt' && memory(l.key))
   const opened = useOpened('', (m, right) => {
     const all = live()
     const i = all.findIndex((l) => memory(l.key)?.key === m.key)
@@ -120,15 +117,23 @@ export function Days(props: { aside?: (m: Memory) => void }) {
     if (todo) opened.show(todo)
     else opened.close()
   })
-  createEffect((before: number | undefined) => {
-    const start = chosen()?.start
-    if (start === before) return start
-    const first = live()[0]
-    const m = first && memory(first.key)
-    if (m && !props.aside) opened.show(m)
+  createEffect((before: unknown) => {
+    const now = of()
+    if (now === before) return now
+    const first = untrack(live)[0]
+    const m = first && untrack(() => memory(first.key))
+    if (m) opened.show(m)
     else opened.close()
-    return start
-  }, undefined)
+    return now
+  }, NONE)
+  return { opened, rights }
+}
+const NONE = {}
+
+/** The two weeks, and what the day picked taught. */
+export function Days() {
+  const { days, at, chosen, lines, pick } = useDays()
+  const { opened, rights } = useOneByOne(lines, () => chosen()?.start)
 
   const named = () => (chosen() ? day(moment(), chosen()?.start ?? 0) : '')
   const head = () => (['today', 'yesterday'].includes(named()) ? `learnt ${named()}` : `learnt on ${named()}`)
@@ -170,7 +175,7 @@ export function Days(props: { aside?: (m: Memory) => void }) {
       </Column>
       <Divider />
       <For each={lines().map((l) => l.row)}>
-        {(row) => <DayRow row={row} lines={lines()} opened={opened} right={rights()} aside={props.aside} />}
+        {(row) => <DayRow row={row} lines={lines()} opened={opened} right={rights()} />}
       </For>
       <Show when={!lines().length}>
         <EmptyState
@@ -185,44 +190,52 @@ export function Days(props: { aside?: (m: Memory) => void }) {
   )
 }
 
-function DayRow(props: {
+export function DayRow(props: {
   row: string
   lines: readonly Line[]
   opened: Opened
   right: ReadonlySet<string>
-  /** Wide: the memory opens beside the days, not under its row. */
-  aside?: (m: Memory) => void
+  /** Rows of several days: each says which. */
+  dated?: boolean
+  /** Where all of a memory opens; its page, when missing. */
+  all?: (m: Memory) => void
 }) {
   const line = createMemo<Line | null>((last) => props.lines.find((l) => l.row === props.row) ?? last, null)
   return (
     <Show when={line()}>
       {(line) => (
-        <Show when={line().kind === 'learnt'} fallback={<Dropped line={line()} />}>
-          <Learnt line={line()} opened={props.opened} right={props.right.has(line().key)} aside={props.aside} />
+        <Show when={line().kind === 'learnt'} fallback={<Dropped line={line()} dated={props.dated} />}>
+          <Learnt
+            line={line()}
+            opened={props.opened}
+            right={props.right.has(line().key)}
+            dated={props.dated}
+            all={props.all}
+          />
         </Show>
       )}
     </Show>
   )
 }
 
-function At(props: { at: number; muted?: boolean }) {
+function At(props: { at: number; muted?: boolean; dated?: boolean }) {
+  const time = () => clockTime(moment().clock, props.at)
   return (
     <Text
       role="codeSmall"
-      width={44}
+      width={props.dated ? 120 : 44}
       tone={props.muted ? 'muted' : 'default'}
-      text={clockTime(moment().clock, props.at)}
+      text={props.dated ? `${capital(day(moment(), props.at))} ${time()}` : time()}
     />
   )
 }
 
-function Learnt(props: { line: Line; opened: Opened; right: boolean; aside?: (m: Memory) => void }) {
+function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boolean; all?: (m: Memory) => void }) {
   const m = () => memory(props.line.key)
   const tap = () => {
     const now = m()
-    if (!now) openPage(props.line)
-    else if (props.aside) props.aside(now)
-    else props.opened.toggle(now)
+    if (now) props.opened.toggle(now)
+    else openPage(props.line)
   }
   const meta = () => {
     const now = m()
@@ -233,7 +246,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; aside?: (m:
   return (
     <Column testTag={`day:${props.line.key}`}>
       <Row gap={12} align="start" padding={[12, 16]}>
-        <At at={props.line.at} muted={!m()} />
+        <At at={props.line.at} muted={!m()} dated={props.dated} />
         <Column weight={1} gap={2}>
           <Text testTag={`text:${props.line.key}`} role="strong" tone={m() ? 'default' : 'muted'} onPress={tap}>
             {m()?.text ?? props.line.text}
@@ -242,7 +255,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; aside?: (m:
             {meta()}
           </Text>
           <Show when={props.opened.is(m()) && m()}>
-            {(now) => <Open memory={now()} opened={props.opened} all={() => openPage(now())} />}
+            {(now) => <Open memory={now()} opened={props.opened} all={() => (props.all ?? openPage)(now())} />}
           </Show>
         </Column>
         <Show when={props.right}>
@@ -255,7 +268,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; aside?: (m:
 }
 
 /** What stopped being told: forgotten, or newer words took its place. */
-function Dropped(props: { line: Line }) {
+function Dropped(props: { line: Line; dated?: boolean }) {
   const line = () => props.line
   const now = () => (line().into ? memory(keyOf(line().bank, line().into ?? '')) : null)
   const back = () => memory(line().key) !== null
@@ -274,7 +287,7 @@ function Dropped(props: { line: Line }) {
   return (
     <Column testTag={`dropped:${line().key}`}>
       <Row gap={12} align="start" padding={[12, 16]}>
-        <At at={line().at} muted />
+        <At at={line().at} muted dated={props.dated} />
         <Column weight={1} gap={2}>
           <Show
             when={now()}

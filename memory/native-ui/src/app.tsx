@@ -11,20 +11,21 @@
 
 import { defineApp } from '@iii-dev/native-ui'
 import { AskPage } from './pages/ask'
-import { BookPage } from './pages/book'
+
 import { EndingPage } from './pages/ending'
 import { FindPage } from './pages/find'
 import { MemoryPage } from './pages/memory'
 import { NewPage } from './pages/new'
+import { RootPage } from './pages/root'
 import { TidyPage } from './pages/tidy'
 import { WeekPage } from './pages/week'
 import { screen } from './ui'
-import { still } from './widgets'
+import { ask, latest, made, next, still, today, week, you } from './widgets'
 
 defineApp({
   catalog: 6,
   pages: {
-    root: screen(BookPage),
+    root: screen(RootPage),
     week: WeekPage,
     tidy: TidyPage,
     ending: screen(EndingPage),
@@ -34,5 +35,5 @@ defineApp({
     new: { component: screen(NewPage), modal: true },
   },
   // In the gallery's order.
-  widgets: { still },
+  widgets: { today, next, still, week, you, made, latest, ask },
 })

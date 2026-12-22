@@ -50,8 +50,10 @@ export const FN = {
   onBank: 'memory::on-bank-changed',
 } as const
 
-/** How many days the week and the bars go back. */
+/** How many days the bars go back on a phone, and in a wide window. */
 export const DAYS = 14
+export const FAR = 35
+let back = DAYS
 const PAGE = 500
 /** Memories read of one bank: past it, the newest are here and Find says so. */
 const MOST = 3000
@@ -163,12 +165,29 @@ async function readBank(bank: string, more: JsonObject = {}): Promise<Memory[]> 
 const readDays = async (): Promise<Journal> => {
   const ask = async (since: number) =>
     readJournal(await read(FN.journal, { since, zone: iii.env.timeZone, limit: 2000 }))
-  const days = await ask(present() - (DAYS - 1) * DAY)
+  const days = await ask(present() - (back - 1) * DAY)
   const before = ahead
   readClock(days)
-  // The device's clock is wrong: these are not the last two weeks.
-  return Math.abs(ahead - before) < HOUR ? days : ask(present() - (DAYS - 1) * DAY)
+  // The device's clock is wrong: these are not the last days.
+  return Math.abs(ahead - before) < HOUR ? days : ask(present() - (back - 1) * DAY)
 }
+
+/** Reads the days further back, for as long as the app is open. */
+export async function reach(days: number): Promise<void> {
+  if (days <= back) return
+  back = days
+  // Not read yet: the first reading takes them.
+  if (!untrack(journal)) return
+  try {
+    const read = await readDays()
+    if (days === back) setJournal(read)
+  } catch {
+    // The days there are stay; the next change reads them all.
+  }
+}
+
+/** The days of the bars, today last. */
+export const lastDays = (n: number) => journal()?.days.slice(-n) ?? []
 
 /** Every call of the worker in words a person can act on. */
 export function why(e: unknown): string {

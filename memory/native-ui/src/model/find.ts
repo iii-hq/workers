@@ -91,3 +91,25 @@ export function inTile(m: Memory, tile: string, all: readonly TreemapItem[]): bo
   const about = subject(m) ?? REST
   return tile === REST + REST ? !all.some((t) => t.id === about) : about === tile
 }
+
+/** Subjects of fewer than this share the tile of their place. */
+const FEW = 3
+
+/** What all of it is about, in one map: the id is the JSON of [bank, subject or null]. */
+export function pieces(memories: readonly Memory[], places: readonly Place[]): TreemapItem[] {
+  return places.flatMap((p) => {
+    const by = new Map<string | null, number>()
+    const own = memories.filter((m) => m.bank === p.bank)
+    for (const m of own) by.set(subject(m), (by.get(subject(m)) ?? 0) + 1)
+    const large = [...by].filter(([about, n]) => about !== null && n >= FEW)
+    const rest = own.length - large.reduce((n, [, x]) => n + x, 0)
+    const tile = (about: string | null, n: number) => ({
+      id: JSON.stringify([p.bank, about]),
+      label: about ?? p.name,
+      detail: String(n),
+      value: n,
+      hue: p.hue,
+    })
+    return [...large.map(([about, n]) => tile(about, n)), ...(rest ? [tile(null, rest)] : [])]
+  })
+}

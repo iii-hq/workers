@@ -31,7 +31,19 @@ import {
 } from '@iii-dev/native-ui'
 import { count } from '../model/time'
 import { ends, heard } from '../model/words'
-import { journal, memories, memoriesOf, moment, place, places, ready, ruleCount, rulesOf } from '../store'
+import {
+  DAYS,
+  journal,
+  lastDays,
+  memories,
+  memoriesOf,
+  moment,
+  place,
+  places,
+  ready,
+  ruleCount,
+  rulesOf,
+} from '../store'
 import { useQuestions } from '../tidying'
 import { Heading, Notice, Open, openPage, useKept, useOpened, Waiting } from '../ui'
 
@@ -89,7 +101,7 @@ export function BookPage() {
   )
 }
 
-function Nothing() {
+export function Nothing() {
   return (
     <EmptyState
       testTag="empty"
@@ -124,7 +136,7 @@ function AskField() {
 /** What came today and what is worth a look, over the last two weeks. */
 export function NewToday() {
   const { count: asked } = useQuestions()
-  const days = () => journal()?.days ?? []
+  const days = () => lastDays(DAYS)
   const today = () => days()[days().length - 1]?.learnt ?? 0
   const line = () => {
     const n = asked()

@@ -1,6 +1,6 @@
 /** A question tried on this device, and what the worker says a chat would be told. */
 
-import { createEffect, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
+import { createEffect, createMemo, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
 import { type Memory, type Preview, readPreview } from './model/api'
 import { FN, memories, place, places, ready, settings, why } from './store'
 
@@ -62,9 +62,11 @@ export interface Asking {
   waiting: () => boolean
 }
 
-export function useAsking(from: string, first = ''): Asking {
+/** `first`: what is asked until the person types. */
+export function useAsking(from: string, first: () => string = () => ''): Asking {
   void restore()
-  const [text, setText] = createSignal(first)
+  const [typed, setText] = createSignal<string | null>(null)
+  const text = createMemo(() => typed() ?? first())
   const [picked, setPicked] = createSignal('')
   const bank = () => picked() || usual(from)
   const [told, setTold] = createSignal<Preview | null>(null)

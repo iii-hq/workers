@@ -30,7 +30,20 @@ import { dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
 import { capital, clipped, dayTime, quote, WEEK } from './model/words'
 import { load, loadError, memory, moment, place, places, ready, settings, sourceOf, useMemory } from './store'
 
-export const isWide = (): boolean => iii.env.windowClass === 'wide'
+export const isWide = (): boolean => iii.env.windowClass === 'wide' && !(iii.env.width > 0 && iii.env.width < WIDE)
+/** Under it, a wide window takes the phone's screens, in a column. */
+const WIDE = 900
+
+/** What is read, no wider than a line can be. */
+export function Measure(props: { children?: JSX.Element }) {
+  return (
+    <Row justify="center">
+      <Column weight={isWide() ? 0 : 1} width={isWide() ? 640 : undefined}>
+        {props.children}
+      </Column>
+    </Row>
+  )
+}
 
 /** A page of the app: it follows the worker while it is open. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {

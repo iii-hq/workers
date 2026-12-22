@@ -34,8 +34,7 @@ import { copy, memory, moment, place, ready, rulesOf } from '../store'
 import { Busy, Heading, Notice, Open, type Opened, openPage, useOpened, Waiting } from '../ui'
 
 export function AskPage(props: { params: JsonObject }) {
-  const asking = useAsking(
-    typeof props.params.bank === 'string' ? props.params.bank : '',
+  const asking = useAsking(typeof props.params.bank === 'string' ? props.params.bank : '', () =>
     typeof props.params.question === 'string' ? props.params.question : '',
   )
   const opened = useOpened()

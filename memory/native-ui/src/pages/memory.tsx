@@ -239,7 +239,7 @@ function Left(props: { memory: Memory }) {
   )
 }
 
-function How(props: { memory: Memory }) {
+export function How(props: { memory: Memory }) {
   const m = () => props.memory
   return (
     <Column gap={10} padding={[24, 16, 0, 16]}>
@@ -346,7 +346,7 @@ function Said(props: { by: string; text: string }) {
   )
 }
 
-function UsedToSay(props: { memory: Memory }) {
+export function UsedToSay(props: { memory: Memory }) {
   const was = useWas(() => props.memory)
   return (
     <Column gap={4} padding={[24, 16, 0, 16]} visible={was().length > 0} testTag="was">
@@ -370,7 +370,7 @@ function UsedToSay(props: { memory: Memory }) {
   )
 }
 
-function AlsoAbout(props: { memory: Memory }) {
+export function AlsoAbout(props: { memory: Memory; onPick?: (m: Memory) => void }) {
   const about = () => subject(props.memory)
   const others = createMemo(() =>
     memories()
@@ -391,7 +391,7 @@ function AlsoAbout(props: { memory: Memory }) {
             title={m.text}
             subtitle={heard(m, moment())}
             chevron
-            onPress={() => openPage(m)}
+            onPress={() => (props.onPick ?? openPage)(m)}
           />
         )}
       </For>
