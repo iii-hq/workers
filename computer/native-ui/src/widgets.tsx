@@ -101,7 +101,7 @@ function One() {
               <Thumb of={s()} picture={picture()} width={w.box().w} height={height()} pointed />
               <Show when={stuck(s())} fallback={<StateLine of={s()} testTag="state" />}>
                 <Text role="small" tone="attention" maxLines={1} testTag="state">
-                  {stuckText(s()) ?? ''}
+                  {large() ? (stuckText(s()) ?? '') : 'Stuck'}
                 </Text>
               </Show>
               <Show when={large()}>

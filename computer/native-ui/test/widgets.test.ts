@@ -72,6 +72,7 @@ describe('on a computer', () => {
   it('small, it has no buttons, and moves on with what is done', async () => {
     const world = await home('one', 'S')
     expect(visible(host, 'wheel')).toBe(false)
+    expect(host.prop('state', 'text')).toBe('Stuck')
     await acts(host, world, act(SANDBOX, NOW + 1000, { action: 'click', x: 600, y: 100 }))
     expect(host.prop('state', 'text')).toBe('An agent clicked now')
   })
