@@ -933,9 +933,10 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     if events.is_empty() {
         return;
     }
+    let mut looked = std::collections::BTreeSet::new();
     for event in &events {
-        // Before anybody can answer it.
-        if event.op == NeedsYouOp::Set {
+        // Before anybody can answer it, and once for the whole conversation.
+        if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
             crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
         }
         deps.events.emit_needs_you(event).await;
