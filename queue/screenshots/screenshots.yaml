@@ -1,0 +1,68 @@
+# Store screenshots of the queue worker, in display order (the registry CLI's
+# `registry publish --screenshots` list). None is taken yet: each comes from
+# the iii app over a made-up day of acme (41 emails and 3 stock syncs gave up,
+# 245 emails wait), dark on black, without a status bar, and takes its line
+# below when it is here.
+#
+# Before the first one: the worker has been up for over 5 minutes, so the
+# charts are full and say "last 5 min", not "counted since". Emails still wait.
+# Nothing of the Home: its header has the engine's address.
+#
+# What each shows:
+#   needs    the opening, from its title: 44 gave up in 2 queues, "Try one
+#            first" for the 3 syncs, "Put back 35" for the emails
+#   odd      what gave up in emails: "One is not like the other 40", in amber
+#            over the list
+#   fix      that message with its address put right: "Now it looks like the
+#            other 40", the diff and "Put back". The keyboard is closed
+#   line     the queue emails: how many wait, when it is clear, the chart
+#   wide     what gave up as a table, and the message picked beside it. On an
+#            unfolded phone the table has room for "sent" and "to"
+#   desk     every queue on one scale, emails picked beside them. On an iPad
+#            the 13-inch one on its side: the 11-inch has no room for the charts
+#   picked   the same table with "Pick the 35 that haven't expired" pressed:
+#            the last line says when they would be done
+#
+# - file: android-needs.webp
+#   platform: android
+#   caption: "What gave up, and what to do about it"
+# - file: android-odd.webp
+#   platform: android
+#   caption: "Find the one that is not like the rest"
+# - file: android-fix.webp
+#   platform: android
+#   caption: "Fix it, and put it back in line"
+# - file: android-line.webp
+#   platform: android
+#   caption: "How many wait, and when they are done"
+# - file: android-wide.webp
+#   platform: android
+#   caption: "Side by side, unfolded"
+# - file: iphone-needs.webp
+#   platform: iphone
+#   caption: "What gave up, and what to do about it"
+# - file: iphone-odd.webp
+#   platform: iphone
+#   caption: "Find the one that is not like the rest"
+# - file: iphone-fix.webp
+#   platform: iphone
+#   caption: "Fix it, and put it back in line"
+# - file: iphone-line.webp
+#   platform: iphone
+#   caption: "How many wait, and when they are done"
+# - file: ipad-desk.webp
+#   platform: ipad
+#   caption: "Every queue on one scale"
+# - file: ipad-wide.webp
+#   platform: ipad
+#   caption: "What gave up, and what is inside"
+# - file: mac-desk.webp
+#   platform: mac
+#   caption: "Every queue on one scale"
+# - file: mac-wide.webp
+#   platform: mac
+#   caption: "What gave up, and what is inside"
+# - file: mac-picked.webp
+#   platform: mac
+#   caption: "Pick the ones that still matter"
+[]
