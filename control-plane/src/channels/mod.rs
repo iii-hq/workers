@@ -5,6 +5,7 @@
 //! A channel is a function whose metadata carries `iii.attention_channel`; it
 //! is found on demand through `engine::functions::list`, as providers are.
 
+pub mod destination;
 pub mod item;
 pub mod off;
 pub mod refs;
@@ -14,8 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use iii_activity::channel::{
     ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest,
-    DeliverResponse, DeliverTo, PairRequest, PairResponse, ReplyResponse, StatusRequest,
-    StatusResponse, WithdrawRequest,
+    DeliverResponse, DeliverTo, PairRequest, ReplyResponse, StatusRequest, StatusResponse,
+    WithdrawRequest,
 };
 use iii_activity::{Actor, AttentionAction, Authority, CallerCheck, Origin, now_ms};
 use iii_sdk::{CallRequest, Error, IIIClient};
@@ -227,6 +228,12 @@ pub struct ChannelsResponse {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct UnpairResponse {
     pub unpaired: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConnectedResponse {
+    /// Where the channel sends now; null while it waits for a message.
+    pub sends_to: Option<ChannelSendsTo>,
 }
 
 /// The state of one channel for the Console: what is configured, what is
@@ -470,20 +477,6 @@ async fn test(ctx: &Ctx, request: ChannelRequest) -> Result<DeliverResponse, Err
     })
 }
 
-async fn unpair(ctx: &Ctx, request: ChannelRequest) -> Result<UnpairResponse, Error> {
-    person_only(ctx)?;
-    ctx.store
-        .with_conn(|c| {
-            c.execute(
-                "DELETE FROM channel_bindings WHERE channel = ?1",
-                [&request.channel],
-            )
-            .map(|_| ())
-        })
-        .map_err(db)?;
-    Ok(UnpairResponse { unpaired: true })
-}
-
 // --- the worker's functions -------------------------------------------------------
 
 pub(crate) async fn the_channel(ctx: &Ctx, name: &str) -> Result<Found, Error> {
@@ -492,34 +485,6 @@ pub(crate) async fn the_channel(ctx: &Ctx, name: &str) -> Result<Found, Error> {
         .ok_or_else(|| remote("forbidden", "No such channel is connected."))?;
     worker_only(ctx, &found).await?;
     Ok(found)
-}
-
-/// The channel's worker says where it sends; the newest one wins. A worker says
-/// it again at each start, and that is still since when it sends there.
-async fn pair(ctx: &Ctx, request: PairRequest) -> Result<PairResponse, Error> {
-    the_channel(ctx, &request.channel).await?;
-    let sender = request.sender.id.trim();
-    if sender.is_empty() {
-        return Ok(PairResponse {
-            paired: false,
-            machine_name: None,
-        });
-    }
-    ctx.store
-        .with_conn(|c| {
-            c.execute(
-                "INSERT INTO channel_bindings (channel, sender_id, label, paired_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (channel) DO UPDATE SET label = ?3, sender_id = ?2,
-                    paired_at = CASE WHEN sender_id = ?2 THEN paired_at ELSE ?4 END",
-                params![request.channel, sender, request.sender.label, now_ms()],
-            )
-            .map(|_| ())
-        })
-        .map_err(db)?;
-    Ok(PairResponse {
-        paired: true,
-        machine_name: Some(crate::federation::machine_name(&ctx.store)),
-    })
 }
 
 fn refused(reason: &str) -> ReplyResponse {
@@ -1146,15 +1111,22 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         iii,
         ctx,
         "channels::unpair",
-        "Forgets where a channel sends, until its worker says it again.",
-        |ctx, req: ChannelRequest| async move { unpair(&ctx, req).await },
+        "Forgets where a channel sends, here and in its worker, until the person or a message to it connects it again.",
+        |ctx, req: ChannelRequest| async move { destination::unpair(&ctx, req).await },
+    );
+    register_async(
+        iii,
+        ctx,
+        "channels::connect",
+        "Connects a channel the person disconnected: its worker says where it sends.",
+        |ctx, req: ChannelRequest| async move { destination::connect(&ctx, req).await },
     );
     register_async(
         iii,
         ctx,
         "channels::pair",
         "A channel's worker says where it sends (the chat of `/start` or the first message, its configured address). Only that worker.",
-        |ctx, req: PairRequest| async move { pair(&ctx, req).await },
+        |ctx, req: PairRequest| async move { destination::pair(&ctx, req).await },
     );
     register_async(
         iii,

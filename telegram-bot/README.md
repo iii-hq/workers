@@ -190,6 +190,9 @@ while the functions keep this worker's `telegram-bot::` prefix.
 - **Session chats.** The approval buttons in the chats of harness sessions (`a:`,
   `d:`, `w:`) accept anybody in the chat. An approval resolved somewhere else
   already edits its prompt and removes its buttons.
+- **Disconnect.** `telegram-bot::attention::connect {connected: false}`: the bot
+  forgets the chat at once. The next private message, or a `/start` anywhere,
+  links its chat; the chat of before is then one more that writes to the bot.
 - **Status, link and more kinds.** `telegram-bot::attention::status` answers
   `{ready, account}` (the bot's @name); `telegram-bot::origin::link {ref}` answers the
   `url` of the thread or conversation that started a session (no url for an

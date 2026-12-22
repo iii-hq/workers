@@ -31,7 +31,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Attention | `attention::list`, `::get`, `::respond` |
 | State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::unpair`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -340,7 +340,10 @@ A kind whose provider says `adoptable: false` is never adopted.
 **Channels** (`channels::*`): Slack, Telegram, WhatsApp and e-mail carry what needs the person, every project,
 with the question's text and options. A channel's worker says where it sends with `channels::pair` (Telegram
 and WhatsApp: the chat of `/start` or of the first message; e-mail: the configured address; Slack: the channel
-the installed app posts to); `channels::unpair` forgets it until the worker says it again. Anybody in the
+the installed app posts to). Disconnect (`channels::unpair`) forgets it at once, here and in the worker (one that is
+off hears of it when it is back), and it holds: a worker that starts again does not connect the channel by itself. The
+next message to Telegram or WhatsApp connects it again, to the chat it came from; `channels::connect` does it for
+Slack and e-mail, whose settings say where they send. Anybody in the
 channel may answer an item it was sent; the record names who answered. A terminal agent's wait goes with
 Approve, Deny and Answer (in the person's words); opening its pane stays on the machine. `channels::set` turns a channel on or
 off and chooses the kinds it receives; `channels::test` sends a test notice.

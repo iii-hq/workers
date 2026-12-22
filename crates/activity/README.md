@@ -73,6 +73,12 @@ kind, severity, the kind's label, the function id of an approval, a question's t
 the platform's authenticated entry, and `channel::reply` with what the person answered and who they are, as the
 platform proved it.
 
+`pair` says why (`by`): the worker's configuration (`config`), a message that came while it knew of nowhere to send
+(`message`) or somebody asking (`request`: `/start`, or Connect in the Console). The person's Connect and Disconnect
+reach the worker through the manifest's optional `connect` (`channel::register_connect`, `{connected}`): on
+`false` it forgets where it sends at once; on `true` a worker whose configuration says where calls `pair` with
+`request`. After a Disconnect the control plane does not take a `pair` by `config`.
+
 What arrives while the machine, or only its control plane, is off is not lost: a worker confirms a message to its
 platform (or moves its own mark) only when somebody took it. `channel::unreachable(&error)` says that a call never
 reached the control plane, and `channel::report_again(&error)` that a report is to be made again (a control plane that

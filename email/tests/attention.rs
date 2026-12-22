@@ -14,6 +14,7 @@ use email::attention;
 use email::config::{AccountConfig, ImapConfig, Provider, SmtpConfig, WorkerConfig};
 use email::events::Event;
 use email::events::auth::Authentication;
+use iii_activity::channel::PairedBy;
 use iii_sdk::runtime::{IIIConnectionState, WorkerMetadata};
 use iii_sdk::{CallRequest, IIIClient, InitOptions, RegisterFunction, register_worker};
 use serde_json::{Value, json};
@@ -263,7 +264,7 @@ async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_doc
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    assert!(attention.announce().await);
+    assert!(attention.announce(PairedBy::Config).await);
     attention
         .on_mail(&mail(
             &["r_abc123.iii@mail.example.com"],
@@ -281,7 +282,8 @@ async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_doc
         .await
         .unwrap();
 
-    let mut seen = seen.lock().unwrap().clone();
+    let calls = seen;
+    let mut seen = calls.lock().unwrap().clone();
     for (_, input) in seen.iter_mut() {
         // The engine stamps the caller's id on a payload.
         input.as_object_mut().unwrap().remove("_caller_worker_id");
@@ -291,7 +293,8 @@ async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_doc
     assert_eq!(
         seen[0].1,
         json!({"channel": "email",
-               "sender": {"id": "iii@mail.example.com", "label": "iii@mail.example.com"}})
+               "sender": {"id": "iii@mail.example.com", "label": "iii@mail.example.com"},
+               "by": "config"})
     );
     assert_eq!(
         seen[1].1,
@@ -300,4 +303,21 @@ async fn the_configured_address_and_an_answer_reach_the_control_plane_in_the_doc
     );
     assert_eq!(seen[2].1["sender"]["verified"], false);
     assert_eq!(seen[2].1["sender"]["label"], "ana@example.org");
+    drop(seen);
+
+    // The person connects it again in the Console: it says where it sends.
+    control_plane.register_function(
+        "control-plane::status",
+        RegisterFunction::new(|_: Value| Ok::<_, iii_sdk::Error>(json!({"ok": true}))),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let connect = "email::attention::connect";
+    call(&control_plane, connect, json!({"connected": false}))
+        .await
+        .unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 3);
+    call(&control_plane, connect, json!({"connected": true}))
+        .await
+        .unwrap();
+    assert_eq!(calls.lock().unwrap()[3].1["by"], "request");
 }

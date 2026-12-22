@@ -137,6 +137,7 @@ pub async fn start(iii: Arc<IIIClient>, data_dir: &Path) -> anyhow::Result<Boote
             refresh_discovery.kick.notified().await;
             tokio::time::sleep(providers::DEBOUNCE).await;
             refresh_discovery.run_once(&refresh_ctx, true).await;
+            crate::channels::destination::tell(&refresh_ctx).await;
             refresh_engine.refresh(&refresh_ctx).await;
             refresh_ctx.resources.kick.notify_one();
         }

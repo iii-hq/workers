@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use iii_activity::channel::{
-    ChannelManifest, ChannelReply, ChannelWindow, DeliverRequest, DeliverResponse, PairRequest,
-    PairSender, ReplyInput, ReplySender, StatusResponse, WithdrawRequest, WithdrawResponse,
+    ChannelManifest, ChannelReply, ChannelWindow, ConnectRequest, ConnectResponse, DeliverRequest,
+    DeliverResponse, PairRequest, PairSender, PairedBy, ReplyInput, ReplySender, StatusResponse,
+    WithdrawRequest, WithdrawResponse,
 };
 use iii_activity::{
     ActivityRecord, AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity,
@@ -31,6 +32,8 @@ struct Channel {
     mode: String,
     /// What `status` answers: `ready`, `not_ready` or `fail`.
     status: String,
+    /// What it was told of the person's Connect and Disconnect.
+    connected: Vec<bool>,
 }
 
 struct World {
@@ -52,7 +55,7 @@ struct World {
 
 async fn channel_worker(
     engine: &Engine,
-    name: &str,
+    name: &'static str,
     pairing: &str,
     with_status: bool,
 ) -> (Arc<IIIClient>, Arc<Mutex<Channel>>) {
@@ -64,6 +67,20 @@ async fn channel_worker(
     }));
     let (on_deliver, on_withdraw) = (seen.clone(), seen.clone());
     let mut manifest = ChannelManifest::new(name, name, pairing);
+    manifest.connect = Some(format!("{name}::attention::connect"));
+    let on_connect = seen.clone();
+    let worker = client.clone();
+    let config = (pairing == "config").then(|| format!("the {name} address"));
+    iii_activity::channel::register_connect(&client, &manifest, move |request: ConnectRequest| {
+        on_connect.lock().unwrap().connected.push(request.connected);
+        let (worker, address, channel) = (worker.clone(), config.clone(), name);
+        async move {
+            if let Some(address) = address.filter(|_| request.connected) {
+                say_where(&worker, channel, &address, Some(PairedBy::Request)).await;
+            }
+            Ok(ConnectResponse {})
+        }
+    });
     if with_status {
         manifest.status = Some(format!("{name}::attention::status"));
         let on_status = seen.clone();
@@ -120,6 +137,21 @@ async fn channel_worker(
     (client, seen)
 }
 
+async fn say_where(worker: &IIIClient, channel: &str, who: &str, by: Option<PairedBy>) -> bool {
+    let request = PairRequest {
+        channel: channel.into(),
+        sender: PairSender {
+            id: who.into(),
+            label: Some(format!("@{who}")),
+        },
+        by,
+    };
+    iii_activity::channel::pair(worker, &request)
+        .await
+        .unwrap()
+        .paired
+}
+
 async fn world() -> Option<World> {
     let engine = Engine::start_configured()?;
     let harness = connect(&engine.url, "harness-fake").await;
@@ -165,7 +197,7 @@ async fn world() -> Option<World> {
     });
     let runtime = ProviderRuntime::register(&provider, manifest, handlers);
     let (slack, slack_seen) = channel_worker(&engine, "slack", "dm", true).await;
-    let (email, email_seen) = channel_worker(&engine, "email", "email", false).await;
+    let (email, email_seen) = channel_worker(&engine, "email", "config", false).await;
     let data = tempfile::tempdir().unwrap();
     let plane = ControlPlane::start(&engine.url, data.path());
     let person = connect(&engine.url, "person").await;
@@ -282,19 +314,7 @@ impl World {
         } else {
             &self.email
         };
-        let paired = iii_activity::channel::pair(
-            client,
-            &PairRequest {
-                channel: channel.into(),
-                sender: PairSender {
-                    id: who.into(),
-                    label: Some(format!("@{who}")),
-                },
-            },
-        )
-        .await
-        .unwrap();
-        assert!(paired.paired);
+        assert!(say_where(client, channel, who, None).await);
     }
 
     /// Waits until the channel was delivered `count` items.
@@ -440,6 +460,64 @@ async fn a_channels_own_worker_says_where_it_sends_and_the_newest_wins() {
     assert!(w.dump().is_empty(), "{}", w.dump());
 }
 
+/// D-82: the worker hears of a Disconnect at once, and what its configuration
+/// says does not undo it.
+#[tokio::test]
+async fn a_disconnect_reaches_the_worker_and_holds_until_somebody_connects_it_again() {
+    let Some(w) = world().await else { return };
+    let ask = |function: &'static str, channel: &'static str| {
+        let person = &w.person;
+        async move {
+            let function = format!("control-plane::channels::{function}");
+            call(person, &function, json!({ "channel": channel })).await
+        }
+    };
+    let sends_to = |channel: &'static str| {
+        let person = &w.person;
+        async move {
+            let listed = call(person, "control-plane::channels::list", json!({}))
+                .await
+                .unwrap();
+            row(&listed, channel)["sends_to"]["label"].clone()
+        }
+    };
+
+    // A channel that learns where to send from a message.
+    assert!(say_where(&w.slack, "slack", "bob", Some(PairedBy::Message)).await);
+    ask("unpair", "slack").await.unwrap();
+    assert_eq!(w.slack_seen.lock().unwrap().connected, [false]);
+    assert!(sends_to("slack").await.is_null());
+    let waiting = ask("connect", "slack").await.unwrap();
+    assert!(waiting["sends_to"].is_null(), "it waits for a message");
+    assert!(say_where(&w.slack, "slack", "ada", Some(PairedBy::Message)).await);
+    assert_eq!(sends_to("slack").await, "@ada");
+
+    // One whose configuration says it: it starts again, and stays disconnected.
+    let config = Some(PairedBy::Config);
+    assert!(say_where(&w.email, "email", "a@acme.dev", config).await);
+    ask("unpair", "email").await.unwrap();
+    assert!(!say_where(&w.email, "email", "a@acme.dev", config).await);
+    assert!(!say_where(&w.email, "email", "a@acme.dev", None).await);
+    assert!(sends_to("email").await.is_null());
+    let back = ask("connect", "email").await.unwrap();
+    assert_eq!(back["sends_to"]["label"], "@the email address");
+    assert_eq!(w.email_seen.lock().unwrap().connected, [false, true]);
+    // Connected again, its configuration says where as before.
+    assert!(say_where(&w.email, "email", "b@acme.dev", config).await);
+    assert_eq!(sends_to("email").await, "@b@acme.dev");
+
+    // A worker that is off hears of it when it is back.
+    ask("unpair", "whatsapp").await.unwrap();
+    let (_whatsapp, seen) = channel_worker(&w._engine, "whatsapp", "message", false).await;
+    for _ in 0..80 {
+        if seen.lock().unwrap().connected == [false] {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    panic!("the worker that came back was not told");
+}
+
 #[tokio::test]
 async fn the_person_sets_a_channel_to_known_kinds_and_another_agent_cannot() {
     let Some(w) = world().await else { return };
@@ -460,7 +538,7 @@ async fn the_person_sets_a_channel_to_known_kinds_and_another_agent_cannot() {
         session_id: Some("agent-1".into()),
         ..ExecutionContext::default()
     };
-    for function in ["set", "list", "unpair"] {
+    for function in ["set", "list", "unpair", "connect"] {
         let error = with_context(
             &agent,
             call(

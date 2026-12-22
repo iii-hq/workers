@@ -14,10 +14,10 @@
 use std::sync::Arc;
 
 use iii_activity::channel::{
-    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, InboundManifest, LinkRequest, LinkResponse, PairRequest, PairSender,
-    ReplyInput, ReplyResponse, ReplySender, SendsAs, StatusResponse, WithdrawRequest,
-    WithdrawResponse,
+    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectRequest,
+    ConnectResponse, DeliverRequest, DeliverResponse, InboundManifest, LinkRequest, LinkResponse,
+    PairRequest, PairSender, PairedBy, ReplyInput, ReplyResponse, ReplySender, SendsAs,
+    StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -65,6 +65,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     let mut manifest = ChannelManifest::new(CHANNEL, "Slack", "config");
     manifest.status = Some("slack::attention::status".to_string());
     manifest.link = Some("slack::origin::link".to_string());
+    manifest.connect = Some("slack::attention::connect".to_string());
     // With the person's user token an answer goes out as the person, else as
     // the bot; the manifest says which as the worker starts.
     let sends_as = match deps.config.try_read() {
@@ -89,6 +90,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     channel::register_status(iii, &manifest, move |_| {
         let deps = for_status.clone();
         async move { Ok(status(&deps).await) }
+    });
+    let for_connect = deps.clone();
+    channel::register_connect(iii, &manifest, move |req| {
+        let deps = for_connect.clone();
+        async move { connect(&deps, req).await }
     });
     let for_link = deps.clone();
     channel::register_link(iii, &manifest, move |req| {
@@ -189,6 +195,24 @@ fn click_sender(payload: &InteractionPayload) -> Option<String> {
 
 fn destination_key() -> &'static str {
     "channel:sender"
+}
+
+/// `slack::attention::connect`: the person's Connect says where the app posts;
+/// their Disconnect makes the worker forget it at once.
+pub async fn connect(deps: &Deps, request: ConnectRequest) -> Result<ConnectResponse, Error> {
+    if request.connected {
+        announce_by(deps, true, PairedBy::Request).await;
+    } else {
+        forget(deps).await?;
+    }
+    Ok(ConnectResponse {})
+}
+
+async fn forget(deps: &Deps) -> Result<(), Error> {
+    let timeout = deps.cfg().await.timeout_ms;
+    state::delete(&deps.iii, STATE_SCOPE, destination_key(), timeout).await?;
+    crate::inbound::forget_person(deps);
+    Ok(())
 }
 
 async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &str) {
@@ -557,6 +581,10 @@ pub enum Announced {
 /// the one already said. The first time a target is said, the channel gets a
 /// short confirmation that names the machine.
 pub async fn announce(deps: &Deps, force: bool) -> Announced {
+    announce_by(deps, force, PairedBy::Config).await
+}
+
+async fn announce_by(deps: &Deps, force: bool, by: PairedBy) -> Announced {
     let Some(target) = target(deps).await else {
         return Announced::NoTarget;
     };
@@ -572,6 +600,7 @@ pub async fn announce(deps: &Deps, force: bool) -> Announced {
             id: target.channel.clone(),
             label: Some(target.label),
         },
+        by: Some(by),
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {
@@ -598,7 +627,11 @@ pub async fn announce(deps: &Deps, force: bool) -> Announced {
             }
             Announced::Said
         }
-        Ok(_) => Announced::NoTarget,
+        Ok(_) => {
+            // The person disconnected Slack while this worker was off.
+            let _ = forget(deps).await;
+            Announced::NoTarget
+        }
         Err(error) => {
             tracing::warn!(error = %error, "channels::pair failed");
             Announced::Retry
@@ -641,6 +674,7 @@ pub async fn link_first_dm(deps: &Deps, user: &str, dm: &str) {
             id: dm.to_string(),
             label: Some(label_of(deps, user).await),
         },
+        by: Some(PairedBy::Message),
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {

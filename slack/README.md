@@ -265,6 +265,10 @@ channel manifest (`slack`, "Slack", pairing `config`) in the first one's metadat
   the first time a target is said. With a bot token alone nobody is known as the
   installer: the first person who writes to the bot in a DM makes that DM the
   place it posts to.
+- **Disconnect and Connect.** `slack::attention::connect {connected}`: on
+  `false` the worker forgets where it posts, at once, and starting again does not
+  bring it back. On `true` it says again where it posts. With no channel and no
+  user token configured, the next direct message to the bot also does.
 - **Delivery.** `deliver` posts the item in that channel with Block Kit buttons
   whose value is the item's opaque `item_ref`. The message shows the machine, the
   project (or "Other work"), the kind's label, the function id of an approval, and

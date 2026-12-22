@@ -22,19 +22,19 @@ function ms(value: number | string | null | undefined): number | null {
   return Number.isNaN(parsed) ? null : parsed
 }
 
-/** Where to go to tell each channel where to send. */
+/** What tells each channel where to send. */
 export const OPEN_WORD: Record<string, string> = {
-  slack: "Open iii's app in Slack",
+  slack: "Its worker's settings say which channel",
   telegram: "Open iii's bot in Telegram",
   whatsapp: "Open iii's number in WhatsApp",
-  email: "Send it to iii's address",
+  email: "Its worker's settings say which address",
 }
 
 export const OPEN_BUTTON: Record<string, string> = {
-  slack: 'Open Slack',
+  slack: 'Open settings',
   telegram: 'Open Telegram',
   whatsapp: 'Open WhatsApp',
-  email: 'Write the email',
+  email: 'Open settings',
 }
 
 export function sendsTo(row: ChannelRow | undefined): string {

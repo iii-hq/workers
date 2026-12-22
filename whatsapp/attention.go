@@ -112,7 +112,16 @@ type attentionSender struct {
 type attentionPairRequest struct {
 	Channel string          `json:"channel"`
 	Sender  attentionSender `json:"sender"`
+	// By is what makes the worker say it: always a message, here.
+	By string `json:"by,omitempty"`
 }
+
+// attentionConnectRequest: the person connected or disconnected the channel in
+// the Console.
+type attentionConnectRequest struct {
+	Connected bool `json:"connected"`
+}
+type attentionConnectResponse struct{}
 type attentionPairResponse struct {
 	Paired      bool   `json:"paired"`
 	MachineName string `json:"machine_name,omitempty"`
@@ -151,6 +160,7 @@ func attentionMetadata(sendsAs string) json.RawMessage {
 			"deliver":  "whatsapp::attention::deliver",
 			"withdraw": "whatsapp::attention::withdraw",
 			"status":   "whatsapp::attention::status",
+			"connect":  "whatsapp::attention::connect",
 			"pairing":  "message",
 			"inbound":  map[string]any{"reply": inboundReplyFn, "sends_as": sendsAs},
 		},
@@ -459,6 +469,18 @@ func registerAttention(client *iii.Client, manager *Manager) error {
 	}, status); err != nil {
 		return err
 	}
+	connect := iii.RegisterFunctionOptions{Metadata: json.RawMessage(`{"internal":true}`), Description: "The person connected or disconnected the channel; only the control plane may call it."}
+	if _, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::connect", func(ctx context.Context, request attentionConnectRequest) (attentionConnectResponse, error) {
+		if err := gate.require(ctx); err != nil {
+			return attentionConnectResponse{}, err
+		}
+		if service != nil && !request.Connected {
+			service.disconnect()
+		}
+		return attentionConnectResponse{}, nil
+	}, connect); err != nil {
+		return err
+	}
 	withdraw := iii.RegisterFunctionOptions{Metadata: json.RawMessage(`{"internal":true}`), Description: "Marks a delivered item as resolved elsewhere; only the control plane may call it."}
 	if _, err := iii.RegisterFunctionTyped(client, "whatsapp::attention::withdraw", func(ctx context.Context, request attentionWithdrawRequest) (attentionWithdrawResponse, error) {
 		if err := gate.require(ctx); err != nil {
@@ -506,6 +528,14 @@ func (s *attentionService) isDestination(chat string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.destination != "" && s.destination == chat
+}
+
+// disconnect: the person disconnected the channel, so it sends nowhere until the
+// next message to the number connects its chat.
+func (s *attentionService) disconnect() {
+	s.mu.Lock()
+	s.destination = ""
+	s.mu.Unlock()
 }
 
 // isDelivery reports whether id is a message the channel sent as an item.
@@ -985,7 +1015,7 @@ func (s *attentionService) onFirstMessage(ctx context.Context, in attentionInbou
 	s.pairing = true
 	s.mu.Unlock()
 	label := attentionLabel(chat)
-	response, err := s.link.Pair(ctx, attentionPairRequest{Channel: attentionChannel, Sender: attentionSender{ID: chat, Label: &label}})
+	response, err := s.link.Pair(ctx, attentionPairRequest{Channel: attentionChannel, Sender: attentionSender{ID: chat, Label: &label}, By: "message"})
 	s.mu.Lock()
 	s.pairing = false
 	if err == nil && response.Paired {

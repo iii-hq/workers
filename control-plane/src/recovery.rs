@@ -443,6 +443,7 @@ pub async fn maintenance(ctx: &Arc<Ctx>, hourly: bool) {
     }
     crate::messages::maintain(ctx).await;
     crate::channels::off::look(ctx).await;
+    crate::channels::destination::tell(ctx).await;
     if hourly {
         let policy = crate::config::current(&ctx.policy).retention;
         match ctx

@@ -7,7 +7,9 @@ import {
   cardKindOf,
   channelState,
   channelStatus,
+  changeLine,
   connectLine,
+  disconnectLine,
   channelTrail,
   contextBlock,
   contextOf,
@@ -316,8 +318,13 @@ describe('channels', () => {
   it('tells each channel how to connect and always sends the question', () => {
     expect(leavesFor('Slack').question.on).toBe(true)
     expect(connectLine('telegram')).toBe('Send /start to the bot from the chat that should receive.')
-    expect(connectLine('whatsapp')).toBe('Send any message to the number.')
-    expect(channelStatus(row({ sends_to: null, channel: 'slack' }), 'Slack')).toBe('Install the app; it posts to its configured channel.')
+    expect(connectLine('whatsapp')).toBe('Send any message to the number from the phone that should receive.')
+    // D-82: only Telegram changes on a new message; each says what it does.
+    expect(changeLine('telegram')).toBe('To change where it goes, send /start to the bot from the other chat.')
+    expect(changeLine('whatsapp')).toBe('To change where it goes, disconnect it, then write to the number from the other phone.')
+    expect(disconnectLine('whatsapp')).toBe('Needs you stops going there now. The next person who writes to the number connects it again, to their chat.')
+    expect(disconnectLine('email')).toBe('Needs you stops going there now. Connect brings it back.')
+    expect(channelStatus(row({ sends_to: null, channel: 'slack' }), 'Slack')).toBe('It posts to the channel in its settings or, with none, to your direct message with the bot.')
   })
 })
 

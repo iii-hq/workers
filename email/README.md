@@ -281,7 +281,9 @@ The channel uses the first account (by name) that has both `smtp` and `imap`
 with `provider: imap`. Its manifest `pairing` is `config`: the worker calls
 `control-plane::channels::pair` with that account's address (id and label) at
 start and whenever the configuration changes, and the newest call wins. There
-is no pairing code.
+is no pairing code. After the person disconnects the channel in the Console, only
+their Connect (`email::attention::connect {connected: true}`) brings it back; mail
+to the person is still reported.
 
 - **Delivery.** A mail to that address whose `Message-ID` is
   `<{item_ref}.iii@{domain of the account's from}>`; the subject and body hold

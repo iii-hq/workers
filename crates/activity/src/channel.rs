@@ -74,6 +74,11 @@ pub struct ChannelManifest {
     /// that started a piece of work, from its `started_from_ref` ([`LinkRequest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Optional `<c>::attention::connect`: the person's Connect and Disconnect
+    /// in the Console ([`ConnectRequest`]). Without it the worker learns of a
+    /// Disconnect only when it starts again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<String>,
     /// Present when the worker reports messages addressed to the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<InboundManifest>,
@@ -122,6 +127,7 @@ impl ChannelManifest {
             pairing: pairing.to_owned(),
             status: None,
             link: None,
+            connect: None,
             inbound: None,
         }
     }
@@ -254,7 +260,37 @@ pub struct PairSender {
 pub struct PairRequest {
     pub channel: String,
     pub sender: PairSender,
+    /// What makes the worker say it. A channel the person disconnected stays
+    /// so while only the worker's own configuration says where it sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<PairedBy>,
 }
+
+/// What makes a worker say where its channel sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairedBy {
+    /// Its configuration, as it starts or when it changes.
+    Config,
+    /// Somebody wrote while the worker knew of nowhere to send.
+    Message,
+    /// Somebody asked for it: `/start`, or Connect in the Console.
+    Request,
+}
+
+/// The input of `<c>::attention::connect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectRequest {
+    /// `false`, the person disconnected the channel: the worker forgets where
+    /// it sends, at once, and treats every chat as before any was connected.
+    /// `true`: a worker whose configuration says where it sends calls
+    /// `channels::pair` ([`PairedBy::Request`]); one that learns it from a
+    /// message has nothing to do.
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectResponse {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PairResponse {
@@ -429,6 +465,35 @@ where
         })
         .description(
             "Says whether the channel can deliver now; only the control plane may call it.",
+        )
+        .metadata(internal_metadata()),
+    );
+}
+
+/// Registers the manifest's optional `connect` function (when it names one);
+/// only the control plane may call it.
+pub fn register_connect<C, CFut>(iii: &IIIClient, manifest: &ChannelManifest, connect: C)
+where
+    C: Fn(ConnectRequest) -> CFut + Send + Sync + 'static,
+    CFut: Future<Output = Result<ConnectResponse, Error>> + Send + 'static,
+{
+    let Some(id) = manifest.connect.clone() else {
+        return;
+    };
+    let check = Arc::new(CallerCheck::new(CONTROL_PLANE_REFERENCE));
+    let connect = Arc::new(connect);
+    let client = iii.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: ConnectRequest| {
+            let (client, gate, connect) = (client.clone(), check.clone(), connect.clone());
+            async move {
+                gate.require(&client).await?;
+                connect(req).await
+            }
+        })
+        .description(
+            "The person connected or disconnected the channel; only the control plane may call it.",
         )
         .metadata(internal_metadata()),
     );
@@ -727,6 +792,7 @@ mod tests {
         full.deliver = "telegram-bot::attention::deliver".into();
         full.status = Some("telegram-bot::attention::status".into());
         full.link = Some("telegram-bot::origin::link".into());
+        full.connect = Some("telegram-bot::attention::connect".into());
         assert_eq!(
             ChannelManifest::from_metadata(&full.to_metadata()),
             Some(full)
@@ -759,6 +825,16 @@ mod tests {
                 until: None
             })
         );
+    }
+
+    #[test]
+    fn a_pairing_says_why_and_a_worker_of_before_says_nothing() {
+        let old = serde_json::json!({ "channel": "slack", "sender": { "id": "C1" } });
+        let mut request: PairRequest = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(request.by, None);
+        assert_eq!(serde_json::to_value(&request).unwrap(), old);
+        request.by = Some(PairedBy::Config);
+        assert_eq!(serde_json::to_value(&request).unwrap()["by"], "config");
     }
 
     #[test]

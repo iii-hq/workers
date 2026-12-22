@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_activity::channel::{
-    CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, DeliverRequest, DeliverTo,
-    InboundReplyRequest, InboundReplyResponse, LinkRequest, WithdrawRequest,
+    CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, ConnectRequest, DeliverRequest,
+    DeliverTo, InboundReplyRequest, InboundReplyResponse, LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -373,7 +373,7 @@ async fn start_says_where_the_channel_sends_every_time_and_the_bot_names_the_mac
     assert_eq!(pairs.len(), 2);
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "telegram", "sender": { "id": "77", "label": "@ana" } })
+        json!({ "channel": "telegram", "sender": { "id": "77", "label": "@ana" }, "by": "request" })
     );
     let said = rig.telegram.calls("sendMessage")[0]["text"]
         .as_str()
@@ -390,7 +390,7 @@ async fn start_in_a_group_sends_there_with_the_groups_title() {
     let pairs = rig.calls_of("control-plane::channels::pair");
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "telegram", "sender": { "id": "-100", "label": "Team" } })
+        json!({ "channel": "telegram", "sender": { "id": "-100", "label": "Team" }, "by": "request" })
     );
 }
 
@@ -402,6 +402,28 @@ async fn the_first_private_message_links_the_chat_and_later_ones_do_not() {
     assert_eq!(rig.stored("channel:sender"), Some(json!("77")));
     let _ = webhook::process_update(&rig.deps, private_message(PAIRED, "again", None)).await;
     assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
+}
+
+#[tokio::test]
+async fn after_a_disconnect_the_next_message_links_its_chat_and_the_others_are_reported() {
+    let rig = linked_rig(&[]).await;
+    channel::connect(&rig.deps, ConnectRequest { connected: false })
+        .await
+        .unwrap();
+    assert_eq!(rig.stored("channel:sender"), None);
+    webhook::process_update(&rig.deps, from_chat(300, "private", 300, "hello"))
+        .await
+        .unwrap();
+    let pair = &rig.calls_of("control-plane::channels::pair")[0].data;
+    assert_eq!(pair["sender"]["id"], "300");
+    assert_eq!(pair["by"], "message");
+    // The chat of before is now one that writes to the person.
+    webhook::process_update(&rig.deps, private_message(PAIRED, "are you there?", None))
+        .await
+        .unwrap();
+    let received = rig.calls_of("control-plane::messages::received");
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].data["text"], "are you there?");
 }
 
 #[tokio::test]
@@ -623,7 +645,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     ));
     channel::register(&iii, &deps);
     let mut seen = HashMap::new();
-    while seen.len() < 5 {
+    while seen.len() < 6 {
         let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("registered")
@@ -639,6 +661,8 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     assert!(seen.contains_key("telegram-bot::attention::withdraw"));
     assert_eq!(manifest["status"], "telegram-bot::attention::status");
     assert_eq!(manifest["link"], "telegram-bot::origin::link");
+    assert_eq!(manifest["connect"], "telegram-bot::attention::connect");
+    assert!(seen.contains_key("telegram-bot::attention::connect"));
     assert!(seen.contains_key("telegram-bot::attention::status"));
     assert!(seen.contains_key("telegram-bot::origin::link"));
     assert_eq!(

@@ -21,9 +21,9 @@
 
 use async_trait::async_trait;
 use iii_activity::channel::{
-    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, PairRequest, PairResponse, PairSender, ReplyInput, ReplyResponse, ReplySender,
-    StatusRequest, StatusResponse, WithdrawRequest, WithdrawResponse,
+    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectResponse,
+    DeliverRequest, DeliverResponse, PairRequest, PairResponse, PairSender, PairedBy, ReplyInput,
+    ReplyResponse, ReplySender, StatusRequest, StatusResponse, WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::{IIIClient, errors::Error};
 use lettre::message::Mailbox;
@@ -202,6 +202,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
     let mut manifest = ChannelManifest::new(CHANNEL, "E-mail", "config");
     manifest.inbound = Some(crate::inbound::inbound_manifest());
     manifest.status = Some("email::attention::status".into());
+    manifest.connect = Some("email::attention::connect".into());
     let (for_deliver, for_withdraw) = (attention.clone(), attention.clone());
     channel::register(
         iii,
@@ -219,6 +220,18 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) -> Arc<Attention> {
     channel::register_status(iii, &manifest, move |request| {
         let attention = for_status.clone();
         async move { attention.status(request).await }
+    });
+    let for_connect = attention.clone();
+    channel::register_connect(iii, &manifest, move |request| {
+        let attention = for_connect.clone();
+        async move {
+            // Where mail goes is the configuration's word: a Disconnect leaves
+            // nothing to forget here.
+            if request.connected {
+                attention.announce(PairedBy::Request).await;
+            }
+            Ok(ConnectResponse {})
+        }
     });
     attention
 }
@@ -370,7 +383,7 @@ impl Attention {
     /// Says where the channel sends: the configured account's address. Called
     /// at start and whenever the configuration changes; the newest call wins.
     /// Returns false when the control plane did not take it, so the caller may try again.
-    pub async fn announce(&self) -> bool {
+    pub async fn announce(&self, by: PairedBy) -> bool {
         let cfg = self.cell.read().await.clone();
         let Some(account) = channel_account(&cfg) else {
             return true;
@@ -381,6 +394,7 @@ impl Attention {
                 id: account.address.clone(),
                 label: Some(account.address),
             },
+            by: Some(by),
         };
         match self.transport.pair(request).await {
             Ok(answer) => {
@@ -1235,7 +1249,7 @@ mod tests {
     #[tokio::test]
     async fn the_channel_says_the_configured_address_is_where_it_sends() {
         let (attention, fake) = setup(true, true);
-        assert!(attention.announce().await);
+        assert!(attention.announce(PairedBy::Config).await);
         let pairs = fake.pairs.lock().unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].channel, "email");
@@ -1261,7 +1275,7 @@ mod tests {
             Arc::new(RwLock::new(Arc::new(WorkerConfig::default()))),
             fake.clone(),
         );
-        assert!(empty.announce().await);
+        assert!(empty.announce(PairedBy::Config).await);
         assert!(fake.pairs.lock().unwrap().is_empty());
         assert!(fake.replies.lock().unwrap().is_empty());
         assert!(fake.sent.lock().unwrap().is_empty());

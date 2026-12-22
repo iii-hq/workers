@@ -183,7 +183,7 @@ func TestAttentionMetadataIsTheDocumentedManifest(t *testing.T) {
 	}
 	manifest := metadata["iii.attention_channel"].(map[string]any)
 	if metadata["internal"] != true || manifest["contract"] != float64(1) || manifest["channel"] != "whatsapp" || manifest["label"] != "WhatsApp" ||
-		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["status"] != "whatsapp::attention::status" || manifest["pairing"] != "message" || len(manifest) != 8 {
+		manifest["deliver"] != "whatsapp::attention::deliver" || manifest["withdraw"] != "whatsapp::attention::withdraw" || manifest["status"] != "whatsapp::attention::status" || manifest["connect"] != "whatsapp::attention::connect" || manifest["pairing"] != "message" || len(manifest) != 9 {
 		t.Fatalf("unexpected manifest: %v", metadata)
 	}
 	inbound, _ := manifest["inbound"].(map[string]any)

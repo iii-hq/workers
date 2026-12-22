@@ -12,6 +12,7 @@ use std::time::Duration;
 use email::config::{AccountConfig, ImapConfig, Provider, SmtpConfig, WorkerConfig};
 use email::configuration::AppState;
 use email::events::dispatcher::EngineDispatcher;
+use iii_activity::channel::PairedBy;
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -231,7 +232,7 @@ async fn start(bus: &Arc<Mutex<Bus>>, port: u16, sent: Option<&str>) -> Worker {
     dispatcher.attach_inbound(email::inbound::register(&iii, &state.cell));
     state.start_idle().await;
     tokio::spawn(async move {
-        while !attention.announce().await {
+        while !attention.announce(PairedBy::Config).await {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });

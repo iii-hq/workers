@@ -719,13 +719,44 @@ export function connectLine(channel: string): string {
     case 'telegram':
       return 'Send /start to the bot from the chat that should receive.'
     case 'whatsapp':
-      return 'Send any message to the number.'
+      return 'Send any message to the number from the phone that should receive.'
     case 'email':
-      return 'It sends to the configured address.'
+      return 'It sends to the address in its settings.'
     case 'slack':
-      return 'Install the app; it posts to its configured channel.'
+      return 'It posts to the channel in its settings or, with none, to your direct message with the bot.'
     default:
       return 'Not connected yet.'
+  }
+}
+
+/** How to send somewhere else, once connected. */
+export function changeLine(channel: string): string {
+  switch (channel) {
+    case 'telegram':
+      return 'To change where it goes, send /start to the bot from the other chat.'
+    case 'whatsapp':
+      return 'To change where it goes, disconnect it, then write to the number from the other phone.'
+    case 'email':
+      return 'To change where it goes, change the address in its settings.'
+    case 'slack':
+      return 'To change where it goes, change the channel in its settings.'
+    default:
+      return ''
+  }
+}
+
+/** What Disconnect does, and what connects the channel again. */
+export function disconnectLine(channel: string): string {
+  const stops = 'Needs you stops going there now.'
+  switch (channel) {
+    case 'telegram':
+      return `${stops} The next person who writes to the bot connects it again, to their chat.`
+    case 'whatsapp':
+      return `${stops} The next person who writes to the number connects it again, to their chat.`
+    case 'slack':
+      return `${stops} Connect brings it back and so does, with no channel in its settings, the next direct message to the bot.`
+    default:
+      return `${stops} Connect brings it back.`
   }
 }
 

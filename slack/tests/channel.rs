@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iii_activity::channel::{
-    CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, DeliverRequest, DeliverTo,
-    LinkRequest, WithdrawRequest,
+    CHANNEL_CONTRACT, ChannelAction, ChannelItem, ChannelQuestion, ConnectRequest, DeliverRequest,
+    DeliverTo, LinkRequest, WithdrawRequest,
 };
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -349,7 +349,7 @@ async fn the_configured_channel_is_where_the_app_posts_and_it_says_so_once() {
     let pairs = rig.calls_of("control-plane::channels::pair");
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "slack", "sender": { "id": "C7", "label": "#alerts" } })
+        json!({ "channel": "slack", "sender": { "id": "C7", "label": "#alerts" }, "by": "config" })
     );
     let said = &rig.slack_calls("chat.postMessage")[0];
     assert_eq!(said["channel"], "C7");
@@ -377,6 +377,50 @@ async fn the_configured_channel_is_where_the_app_posts_and_it_says_so_once() {
 }
 
 #[tokio::test]
+async fn a_disconnect_is_forgotten_at_once_and_connect_says_where_it_posts_again() {
+    let rig = rig(true).await;
+    with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
+    channel::announce(&rig.deps, true).await;
+    let connect = |connected| channel::connect(&rig.deps, ConnectRequest { connected });
+    connect(false).await.unwrap();
+    assert_eq!(rig.stored("channel:sender"), None);
+    // A message to the bot is for the agent: the channel stays disconnected.
+    slack::dispatch::process_event(&rig.deps, message("UANA", "hello", "1.1", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 1);
+
+    connect(true).await.unwrap();
+    let pairs = rig.calls_of("control-plane::channels::pair");
+    assert_eq!(
+        pairs[1].data,
+        json!({ "channel": "slack", "sender": { "id": "C7", "label": "#alerts" }, "by": "request" })
+    );
+    assert_eq!(rig.stored("channel:sender"), Some(json!("C7")));
+}
+
+#[tokio::test]
+async fn with_nowhere_configured_the_next_dm_connects_slack_again() {
+    let rig = rig(true).await;
+    slack::dispatch::process_event(&rig.deps, message("UANA", "hello", "1.1", None)).await;
+    channel::connect(&rig.deps, ConnectRequest { connected: false })
+        .await
+        .unwrap();
+    slack::dispatch::process_event(&rig.deps, message("UANA", "again", "1.2", None)).await;
+    assert_eq!(rig.calls_of("control-plane::channels::pair").len(), 2);
+    assert_eq!(rig.stored("channel:sender"), Some(json!("D1")));
+}
+
+/// Disconnected while the worker was off: the control plane does not take where
+/// it posts, and the worker forgets it.
+#[tokio::test]
+async fn a_worker_that_was_off_learns_of_the_disconnect_as_it_starts() {
+    let rig = rig(false).await;
+    with_config(&rig, |cfg| cfg.default_channel = Some("C7".into()));
+    rig.store("channel:sender", json!("C7"));
+    channel::announce(&rig.deps, true).await;
+    assert_eq!(rig.stored("channel:sender"), None);
+}
+
+#[tokio::test]
 async fn without_a_channel_the_installers_dm_is_where_it_posts() {
     let rig = rig(true).await;
     with_config(&rig, |cfg| cfg.user_token = Some("xoxp-installer".into()));
@@ -388,7 +432,7 @@ async fn without_a_channel_the_installers_dm_is_where_it_posts() {
     let pairs = rig.calls_of("control-plane::channels::pair");
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" } })
+        json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" }, "by": "config" })
     );
 }
 
@@ -414,7 +458,7 @@ async fn with_a_bot_token_alone_the_first_dm_is_where_it_posts() {
     let pairs = rig.calls_of("control-plane::channels::pair");
     assert_eq!(
         pairs[0].data,
-        json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" } })
+        json!({ "channel": "slack", "sender": { "id": "D1", "label": "@ana" }, "by": "message" })
     );
     assert!(
         rig.slack_calls("chat.postMessage")[0]["text"]
@@ -634,7 +678,7 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     ));
     channel::register(&iii, &deps);
     let mut seen = HashMap::new();
-    while seen.len() < 5 {
+    while seen.len() < 6 {
         let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .expect("registered")
@@ -648,6 +692,8 @@ async fn the_worker_registers_the_two_channel_functions_with_the_manifest() {
     assert!(seen.contains_key("slack::attention::withdraw"));
     assert_eq!(manifest["status"], "slack::attention::status");
     assert_eq!(manifest["link"], "slack::origin::link");
+    assert_eq!(manifest["connect"], "slack::attention::connect");
+    assert!(seen.contains_key("slack::attention::connect"));
     assert!(seen.contains_key("slack::attention::status"));
     assert!(seen.contains_key("slack::origin::link"));
     // No user token: an answer goes out as the bot.

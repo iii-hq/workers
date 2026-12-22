@@ -26,6 +26,7 @@ type standInControlPlane struct {
 	mu sync.Mutex
 	// refuse is the error code every control-plane call gets; empty is up.
 	refuse   string
+	conn     *websocket.Conn
 	calls    int
 	offered  []string
 	reported []string
@@ -55,7 +56,16 @@ func startControlPlane(t *testing.T) *standInControlPlane {
 					Text string `json:"text"`
 				} `json:"data"`
 			}
-			if json.Unmarshal(body, &frame) != nil || frame.Type != "invokefunction" {
+			if json.Unmarshal(body, &frame) != nil {
+				continue
+			}
+			if frame.Type == "registerfunction" {
+				// The SDK's telemetry has a connection of its own, which takes no call.
+				p.mu.Lock()
+				p.conn = conn
+				p.mu.Unlock()
+			}
+			if frame.Type != "invokefunction" {
 				continue
 			}
 			reply := map[string]any{"type": "invocationresult", "function_id": frame.FunctionID, "invocation_id": frame.InvocationID}
@@ -78,6 +88,9 @@ func startControlPlane(t *testing.T) *standInControlPlane {
 func (p *standInControlPlane) answer(function, text string) (any, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if function == "engine::workers::info" {
+		return map[string]any{"worker": map[string]any{"id": "w1", "name": "control-plane"}, "functions": []any{map[string]any{"function_id": attentionReference, "namespace": "default"}}}, ""
+	}
 	if !strings.HasPrefix(function, "control-plane::") {
 		return map[string]any{}, ""
 	}
@@ -104,6 +117,19 @@ func (p *standInControlPlane) set(refuse string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.refuse = refuse
+}
+
+// tells is the control plane calling a function of the worker, in the frame
+// the engine sends.
+func (p *standInControlPlane) tells(t *testing.T, function string, data any) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	frame, _ := json.Marshal(map[string]any{"type": "invokefunction", "function_id": function, "invocation_id": "11111111-1111-4111-8111-111111111111", "data": data,
+		"caller": map[string]any{"worker_id": "w1", "worker_name": "control-plane"}})
+	if err := p.conn.Write(context.Background(), websocket.MessageText, frame); err != nil {
+		t.Fatal(err)
+	}
 }
 func (p *standInControlPlane) seen() (offered, reported []string) {
 	p.mu.Lock()
@@ -285,5 +311,26 @@ func TestMetaIsToldThatADeliveryArrivedOnlyWhenTheControlPlaneTookIt(t *testing.
 	p.mu.Unlock()
 	if len(reported) == 0 || reported[0] != "Lunch?" || replies != 1 {
 		t.Fatalf("reported %q, %d answers", reported, replies)
+	}
+}
+
+// D-82: after Disconnect the next message connects its chat, and what the chat
+// of before writes is a message for the person again.
+func TestADisconnectIsForgottenAtOnceAndNoMessageIsLost(t *testing.T) {
+	p := startControlPlane(t)
+	config := DefaultConfig()
+	config.DataDir = t.TempDir()
+	worker := startChannelWorker(t, p, config)
+	worker.receives(t, inboundBobJID, "hello")
+	eventually(t, "the link", func() bool { return worker.manager.attention.isDestination(inboundBobJID) })
+
+	p.tells(t, "whatsapp::attention::connect", map[string]any{"connected": false})
+	eventually(t, "the disconnect", func() bool { return !worker.manager.attention.isDestination(inboundBobJID) })
+	worker.receives(t, adaChat, "hi")
+	eventually(t, "the new link", func() bool { return worker.manager.attention.isDestination(adaChat) })
+	worker.receives(t, inboundBobJID, "are you there?")
+	eventually(t, "the report", func() bool { _, reported := p.seen(); return len(reported) == 1 })
+	if _, reported := p.seen(); !slices.Equal(reported, []string{"are you there?"}) {
+		t.Fatalf("reported: %q", reported)
 	}
 }

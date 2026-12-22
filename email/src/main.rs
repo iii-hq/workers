@@ -104,7 +104,10 @@ async fn main() -> Result<()> {
     tokio::spawn(async move {
         // The control plane may start long after this worker, or be installed later.
         let mut wait = std::time::Duration::from_secs(3);
-        while !attention.announce().await {
+        while !attention
+            .announce(iii_activity::channel::PairedBy::Config)
+            .await
+        {
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(std::time::Duration::from_secs(60));
         }

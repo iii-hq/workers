@@ -26,7 +26,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Ban, Check, ChevronDown, ChevronRight, Globe, Hash, Lock, Mail, MessageCircle, Plug, RefreshCw, Send } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LIVE_EVENTS } from './api'
-import { fetchChannels, sendTest, setChannel, unpair } from './api-company'
+import { connect, fetchChannels, sendTest, setChannel, unpair } from './api-company'
 import {
   activeKeys,
   CHAT_FOOT,
@@ -43,12 +43,14 @@ import {
 } from './channels-model'
 import {
   CHANNELS,
+  changeLine,
   type ChannelId,
   channelLinkAction,
   channelState,
   channelStatus,
   channelSwitchEnabled,
   connectLine,
+  disconnectLine,
   fingerprintText,
   KIND_CHIPS,
   lastSentLine,
@@ -86,6 +88,15 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
   const label = LABEL[channel]
   const [account, setAccount] = useState<string | null>(null)
   const [linked, setLinked] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const asked = useRef(false)
+
+  // Its settings may already say where it sends; after a Disconnect, this is what connects it again.
+  useEffect(() => {
+    if (asked.current) return
+    asked.current = true
+    connect(host.iii, channel).catch((cause) => setError(errorMessage(cause)))
+  }, [host, channel])
 
   useEffect(() => {
     if (linked) return
@@ -129,6 +140,7 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
             </div>
           </li>
         </ol>
+        {error && !linked && <StatusPanel variant="alert" role="alert" headline={`Couldn't connect ${label}`} detail={error} />}
         <div className="cp-sh-actions">
           <Button variant={linked ? 'primary' : 'secondary'} onClick={onClose}>
             {linked ? 'Done' : 'Close'}
@@ -200,7 +212,7 @@ function ChannelItem({
     }
   }
   const disconnect = async () => {
-    const agreed = await confirm({ title: `Disconnect ${label}?`, description: `Needs you stops going there. To bring it back: ${connectLine(id)}`, confirmLabel: 'Disconnect', tone: 'danger' })
+    const agreed = await confirm({ title: `Disconnect ${label}?`, description: disconnectLine(id), confirmLabel: 'Disconnect', tone: 'danger' })
     if (!agreed) return
     try {
       await unpair(host.iii, id)
@@ -256,7 +268,7 @@ function ChannelItem({
                 </Button>
               )}
             </div>
-            <p className="cp-ui-desc">{row.sends_to ? `${connectLine(id)} Send it again to change where it goes.` : connectLine(id)}</p>
+            <p className="cp-ui-desc">{row.sends_to ? changeLine(id) : connectLine(id)}</p>
           </section>
           <section className="cp-ch-sec">
             <h4 className="cp-ch-h4">What it sends</h4>

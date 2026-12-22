@@ -20,9 +20,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use iii_activity::channel::{
-    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, DeliverRequest,
-    DeliverResponse, InboundManifest, LinkRequest, LinkResponse, PairRequest, PairSender,
-    ReplyInput, ReplySender, SendsAs, StatusResponse, WithdrawRequest, WithdrawResponse,
+    self, ChannelAction, ChannelItem, ChannelManifest, ChannelReply, ConnectRequest,
+    ConnectResponse, DeliverRequest, DeliverResponse, InboundManifest, LinkRequest, LinkResponse,
+    PairRequest, PairSender, PairedBy, ReplyInput, ReplySender, SendsAs, StatusResponse,
+    WithdrawRequest, WithdrawResponse,
 };
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
@@ -71,6 +72,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     manifest.withdraw = "telegram-bot::attention::withdraw".to_string();
     manifest.status = Some("telegram-bot::attention::status".to_string());
     manifest.link = Some("telegram-bot::origin::link".to_string());
+    manifest.connect = Some("telegram-bot::attention::connect".to_string());
     // What other chats write to the bot is reported; the answer goes out from the bot.
     manifest.inbound = Some(InboundManifest::new("telegram-bot", SendsAs::Bot));
     let (for_deliver, for_withdraw) = (deps.clone(), deps.clone());
@@ -90,6 +92,11 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     channel::register_status(iii, &manifest, move |_| {
         let deps = for_status.clone();
         async move { Ok(status(&deps).await) }
+    });
+    let for_connect = deps.clone();
+    channel::register_connect(iii, &manifest, move |req| {
+        let deps = for_connect.clone();
+        async move { connect(&deps, req).await }
     });
     let for_link = deps.clone();
     channel::register_link(iii, &manifest, move |req| {
@@ -234,6 +241,17 @@ pub(crate) fn not_taken(error: Error) -> Error {
 
 pub(crate) fn is_not_taken(error: &Error) -> bool {
     matches!(error, Error::Remote { code, .. } if code == NOT_TAKEN)
+}
+
+/// `telegram-bot::attention::connect`: after the person's Disconnect the bot
+/// sends nowhere, and the next private message or `/start` links its chat. For
+/// a Connect there is nothing to do: a message says which chat.
+pub async fn connect(deps: &Deps, request: ConnectRequest) -> Result<ConnectResponse, Error> {
+    if !request.connected {
+        let timeout = deps.cfg().await.timeout_ms;
+        state::delete(&deps.iii, STATE_SCOPE, destination_key(), Some(timeout)).await?;
+    }
+    Ok(ConnectResponse {})
 }
 
 async fn remember_destination(deps: &Deps, chat_id: i64) {
@@ -560,7 +578,12 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, 
         command == "/start" || command.starts_with("/start@")
     });
     if starts || (private && destination(deps).await?.is_none()) {
-        link_chat(deps, message).await;
+        let by = if starts {
+            PairedBy::Request
+        } else {
+            PairedBy::Message
+        };
+        link_chat(deps, message, by).await;
     }
     let Some(text) = text else {
         return Ok(false);
@@ -603,7 +626,7 @@ pub async fn on_message(deps: &Deps, message: &TelegramMessage) -> Result<bool, 
 
 /// Tells the control plane this chat is where the channel sends, and confirms
 /// in the chat with the machine's name.
-async fn link_chat(deps: &Deps, message: &TelegramMessage) {
+async fn link_chat(deps: &Deps, message: &TelegramMessage, by: PairedBy) {
     let chat_id = message.chat.id;
     if !identity_proven(&*deps.cfg().await) {
         say(deps, chat_id, NEEDS_SECRET).await;
@@ -615,6 +638,7 @@ async fn link_chat(deps: &Deps, message: &TelegramMessage) {
             id: chat_id.to_string(),
             label: Some(chat_label(message)),
         },
+        by: Some(by),
     };
     match channel::pair(&deps.iii, &request).await {
         Ok(answer) if answer.paired => {

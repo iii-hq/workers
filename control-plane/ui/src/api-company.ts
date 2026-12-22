@@ -99,6 +99,11 @@ export function unpair(iii: ExtensionIii, channel: string): Promise<unknown> {
   return iii.call('control-plane::channels::unpair', { channel })
 }
 
+/** Connect: a channel whose settings say where it sends is connected now; any other waits for a message. */
+export function connect(iii: ExtensionIii, channel: string): Promise<{ sends_to: ChannelRow['sends_to'] }> {
+  return iii.call('control-plane::channels::connect', { channel })
+}
+
 export function sendTest(iii: ExtensionIii, channel: string): Promise<unknown> {
   return iii.call('control-plane::channels::test', { channel })
 }

@@ -179,6 +179,11 @@ pub async fn person(deps: &Deps) -> Option<String> {
     found
 }
 
+/// Who the person is may come from the chat the channel was linked to.
+pub(crate) fn forget_person(deps: &Deps) {
+    *deps.runtime.inbound.person.lock().unwrap() = None;
+}
+
 async fn find_person(deps: &Deps) -> Option<String> {
     let cfg = deps.cfg().await;
     if cfg.has_user()

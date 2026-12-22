@@ -235,7 +235,9 @@ fn announce_channel(state: &AppState) {
     if let Some(attention) = state.attention.get() {
         let attention = attention.clone();
         tokio::spawn(async move {
-            attention.announce().await;
+            attention
+                .announce(iii_activity::channel::PairedBy::Config)
+                .await;
         });
     }
 }
