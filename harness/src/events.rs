@@ -401,15 +401,15 @@ impl TurnEvents {
              and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<MessageQueuedEvent>(),
         );
-        register_event(
-            iii,
-            ON_MESSAGE_RETURNED_FN,
+        let returned = event_registration(
             "Words said aloud (harness::send with options.voice.returnable) left a session's \
              queue unread, because something began to wait for the person's tap before the agent \
              got to them. The agent never sees them. For UIs and infrastructure only (filter on \
              input.session_id): agents cannot observe it.",
             schema_value::<MessageReturnedEvent>(),
         );
+        let title = serde_json::json!({ "title": "Words said aloud were given back" });
+        iii.register_function(ON_MESSAGE_RETURNED_FN, returned.metadata(title));
         register_event(
             iii,
             ON_OBSERVERS_CHANGED_FN,
