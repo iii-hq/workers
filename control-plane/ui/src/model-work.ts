@@ -20,7 +20,7 @@ import {
   ticketKey,
   ticketTitle,
 } from './company'
-import { inOutsidePart, isOutside, outsideActions, outsideKind, outsideStartedBy, outsideStatus } from './model-outside'
+import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideKind, outsideStartedBy, outsideStatus } from './model-outside'
 import { buildTree, isActive, managedByIii, rowActions, type TreeNode, totalsOf, type Totals } from './model'
 import type { ActivitySummary, AttentionItem, ProjectRow } from './types'
 
@@ -59,7 +59,9 @@ const NOT_WORK = new Set(['workflow.node', 'worker.instance', 'process.listener'
  * listener). Queued, waiting and paused work, scheduled tasks and a terminal agent
  * idle at its prompt all count, as they do in the summary.
  */
-export function countsAsRunning(a: Pick<ActivitySummary, 'kind' | 'observed_state'>): boolean {
+export function countsAsRunning(a: Pick<ActivitySummary, 'kind' | 'observed_state' | 'attributes'>): boolean {
+  // An outside agent nobody can see (the other outside kinds are never work) is not said to be running.
+  if (a.observed_state === 'unknown' && isOutsideAgent(a)) return false
   return isActive(a) && !NOT_WORK.has(a.kind)
 }
 
@@ -165,7 +167,7 @@ export function statusOf(a: ActivitySummary, kind: RowKind, ctx: StatusContext):
   const ended = a.observed_state === 'completed' || a.observed_state === 'stopped' || a.observed_state === 'failed'
   if (isOutside(a) && !ended) {
     const o = outsideStatus(a, ctx.terminalWaits)
-    return base(o.tone, o.word, o.detail, { pulse: o.pulse })
+    return base(o.tone, o.word, o.detail, { pulse: o.pulse, hollow: a.observed_state === 'unknown' })
   }
   if (kind === 'terminal' && !ended) {
     const t = terminalStatus(a, ctx.terminalWaits)

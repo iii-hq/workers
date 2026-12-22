@@ -101,9 +101,11 @@ export function outsideTitle(a: ActivitySummary): { title: string; sub: string |
   return { title: a.name, sub: null, mono: false }
 }
 
-/** The status of an outside row: Listening, Running, Exited, and for an agent "· outside tmux". */
+/** The status of an outside row: Unknown, Listening, Running, Exited, and for an agent "· outside tmux". */
 export function outsideStatus(a: ActivitySummary, waits: boolean): { word: string; detail: string | null; tone: 'accent' | 'warn' | 'ghost' | 'ink'; pulse: boolean } {
   const k = outsideKind(a)
+  // Nobody can see it now: the last thing its attributes said is not what it is doing.
+  if (a.observed_state === 'unknown') return { word: 'Unknown', detail: k === 'agent' ? 'outside tmux' : null, tone: 'ghost', pulse: false }
   if (k === 'port') return { word: 'Listening', detail: null, tone: 'accent', pulse: false }
   if (k === 'container') {
     const state = (text(attr(a, 'state')) ?? (a.observed_state === 'stopped' ? 'exited' : 'running')).toLowerCase()

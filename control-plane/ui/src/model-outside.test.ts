@@ -1,6 +1,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
 import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, stopFailure, stopOutside, stopQuestion } from './model-outside'
+import { countsAsRunning, rowKindOf, statusOf } from './model-work'
 import type { ActivitySummary } from './types'
 
 const act = (o: Partial<ActivitySummary>): ActivitySummary =>
@@ -52,6 +53,21 @@ describe('labels', () => {
     expect(outsideStatus(act({ kind: 'container', observed_state: 'stopped' }), false).word).toBe('Exited')
     expect(outsideStatus(act({ kind: 'terminal.agent', attributes: { where: 'outside' } }), true)).toMatchObject({ word: 'Waits for you', detail: 'outside tmux', tone: 'warn', pulse: true })
     expect(outsideStatus(act({ kind: 'terminal.agent', attributes: { where: 'outside' } }), false)).toMatchObject({ word: 'Running', detail: 'outside tmux' })
+  })
+  it('says Unknown when the state is unknown, whatever the kind and the last attributes say', () => {
+    const rows = [
+      act({ observed_state: 'unknown' }),
+      act({ kind: 'process.listener', observed_state: 'unknown' }),
+      act({ kind: 'container', observed_state: 'unknown', attributes: { state: 'running' } }),
+      act({ kind: 'terminal.agent', observed_state: 'unknown', attributes: { where: 'outside' } }),
+    ]
+    for (const a of rows) expect(outsideStatus(a, false)).toMatchObject({ word: 'Unknown', tone: 'ghost', pulse: false })
+    for (const a of rows) expect(statusOf(a, rowKindOf(a, null), { orphan: false, heavy: false, waitsOn: null, terminalWaits: false, noAgent: false, now: 0 })).toMatchObject({ word: 'Unknown', hollow: true })
+  })
+  it('does not count an outside agent in an unknown state as running', () => {
+    const outside = act({ kind: 'terminal.agent', attributes: { where: 'outside' } })
+    expect(countsAsRunning(outside)).toBe(true)
+    expect(countsAsRunning({ ...outside, observed_state: 'unknown' })).toBe(false)
   })
   it('starts from Outside iii, and Docker for a container', () => {
     expect(outsideStartedBy(act({}))?.word).toBe('Outside iii')
