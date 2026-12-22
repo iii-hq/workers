@@ -438,8 +438,10 @@ impl Worker {
         };
         static COMMAND: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"^<command-(name|message)>").unwrap());
-        static OUTPUT: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"^<local-command-std(out|err)>").unwrap());
+        // Also its answer to a `/` with no name after it, which has no tag.
+        static OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^(<local-command-std(out|err)>|Commands are in the form `/)").unwrap()
+        });
         // Slash commands and their output (older Claude Code writes them as user entries).
         if COMMAND.is_match(&text) {
             return self.on_command(id, &text).await;
@@ -785,6 +787,7 @@ fn assistant_text(content: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::worker::tests_support;
 
     fn running_with_steer(text: &str) -> crate::cli::sess::Sess {
         let mut s = crate::cli::sess::Sess::new("s1", "/tmp");
@@ -807,7 +810,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_that_looks_like_a_note_is_still_matched() {
         let dir = tempfile::tempdir().unwrap();
-        let w = crate::cli::worker::tests_support::worker(dir.path());
+        let w = tests_support::worker(dir.path());
         for text in [
             "<system-reminder>keep it short</system-reminder> and end with KIWI",
             "<task-notification> is the tag to look for",
@@ -824,6 +827,33 @@ mod tests {
             assert_eq!(w.with("s1", |s| s.steers.len()), Some(0), "{text}");
             assert_eq!(w.with("s1", |s| s.external.len()), Some(0), "{text}");
         }
+    }
+
+    // Prevents: Claude Code's own answer to a `/` typed in the terminal with
+    // no name after it shown as the person's words, and a turn for it.
+    #[tokio::test]
+    async fn how_a_command_is_written_is_claude_codes_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = tests_support::worker(dir.path());
+        tests_support::record_calls(&w);
+        w.world()
+            .sessions
+            .insert("s1".into(), crate::cli::sess::Sess::new("s1", "/tmp"));
+        let said = "Commands are in the form `/command [args]`";
+
+        w.on_user(
+            "s1",
+            &json!({ "type": "user", "uuid": "u1", "message": { "role": "user", "content": said } }),
+        )
+        .await;
+
+        assert_eq!(tests_support::notices(&w), [said]);
+        assert_eq!(w.with("s1", |s| s.external.len()), Some(0));
+        assert!(
+            !tests_support::calls(&w)
+                .iter()
+                .any(|(f, _)| f == "harness::send")
+        );
     }
 
     fn interrupted() -> Value {

@@ -99,6 +99,17 @@
   the terminal, and a second turn ran for it; or the Chat said that it did not
   reach Claude Code, which had answered it.
 
+- **A message that starts with `/` always runs as a turn of its own.** One
+  with no name after it, or whose name begins with a digit or a letter that
+  isn't Latin (`/ x`, `/9x`), was typed into the turn Claude Code was in:
+  Claude Code answered it itself, the model never read it, and the Chat said
+  that it was lost. Claude Code's words on how a command is written show as
+  its answer, not as something typed in the terminal.
+
+- **An attachment opens whatever its name.** Claude Code writes a prompt, and
+  the path in it, with a letter and its marks as one character, and Read
+  didn't find a file named with them apart, as a Mac names one in Korean.
+
 - **A background command alone no longer holds a move** (harness-hub D392,
   D397). Claude Code 2.1.353 lists a session with only background commands
   or monitors left as `busy`, which held a move to another account for as
@@ -127,11 +138,15 @@
 
 ### Changed
 
-- **A plugin's command takes its whole name, `/plugin:name`.** Alone in a
-  message, its short name (`/greet` for `/demo:greet`) ran it, because the
-  Enter picked it from Claude Code's list. The Chat shows Claude Code's
-  answer now, "Unknown command: /greet", as it did for one with arguments. A
-  skill's short name works as before.
+- **A command alone in a message takes its whole name.** The Enter picked the
+  one most like it from Claude Code's list, so these ran and don't any more:
+  the short name of a plugin's command (`/greet` for `/demo:greet`) or of one
+  in a subfolder (`/review-it` for `/team:review-it`), an MCP prompt written
+  `/server:prompt` (its name is `/mcp__server__prompt`), and a name in other
+  capitals (`/Cost`). The Chat shows Claude Code's answer now, "Unknown
+  command: /greet", as it did for one with arguments. A skill's short name
+  works as before. One whose name begins with a digit or with a letter that
+  isn't Latin (`/1on1`) is sent as text before Claude Code 2.1.348.
 
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,

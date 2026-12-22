@@ -373,8 +373,9 @@ pub(crate) fn refusal(s: &Sess, turn_id: &str) -> Option<&'static str> {
     None
 }
 
-/// Why `message` is not typed into a running turn, or None. A slash
-/// command runs as a turn of its own.
+/// Why `message` is not typed into a running turn, or None. One that starts
+/// with a `/` runs as a turn of its own, a command or not: Claude Code trims
+/// what it queues, and reads a command in it whatever comes before the `/`.
 fn message_refusal(message: &Value) -> Option<&'static str> {
     let blocks: Vec<Value> = match message {
         Value::String(text) => vec![json!({ "type": "text", "text": text })],
@@ -398,12 +399,7 @@ fn message_refusal(message: &Value) -> Option<&'static str> {
     if words.is_empty() && !attached {
         return Some("the message is empty");
     }
-    if words.starts_with('/')
-        && words
-            .chars()
-            .nth(1)
-            .is_some_and(|c| c.is_ascii_alphabetic())
-    {
+    if words.starts_with('/') {
         return Some("a slash command runs as a turn of its own");
     }
     None
@@ -654,6 +650,15 @@ mod tests {
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"/compact"}]})),
             Some("a slash command runs as a turn of its own")
         );
+        // Prevents: one Claude Code answers itself, which the model never
+        // reads and the Chat says is lost.
+        for text in ["/ x and more", "/", "/9x", "/日报", " \n/_x", "//"] {
+            assert_eq!(
+                message_refusal(&json!(text)),
+                Some("a slash command runs as a turn of its own"),
+                "{text:?}"
+            );
+        }
         assert_eq!(
             message_refusal(&json!({"role":"user","content":[{"type":"text","text":"  "}]})),
             Some("the message is empty")
@@ -667,10 +672,7 @@ mod tests {
             Some("the message is empty")
         );
         assert_eq!(message_refusal(&json!("end with BANANA")), None);
-        assert_eq!(
-            message_refusal(&json!({"role":"user","content":"/ alone is text"})),
-            None
-        );
+        assert_eq!(message_refusal(&json!("see /tmp or a/b")), None);
         assert_eq!(
             message_refusal(
                 &json!({"role":"user","content":[{"type":"image","attachment_id":"a1"}]})
