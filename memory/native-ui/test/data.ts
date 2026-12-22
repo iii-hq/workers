@@ -190,3 +190,9 @@ export function records(): Record<string, Json[]> {
 export const BY: Record<string, string> = { x8: 'nightly', x3: 'you', x5: 'you' }
 
 export { DAY }
+
+/** One of them, by its id. */
+export const record = (id: string): Json =>
+  Object.values(records())
+    .flat()
+    .find((m) => m.id === id) ?? {}

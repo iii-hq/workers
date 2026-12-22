@@ -7,6 +7,7 @@ import {
   Button,
   Card,
   Column,
+  createEffect,
   createMemo,
   createSignal,
   For,
@@ -19,6 +20,7 @@ import {
   Scroll,
   Show,
   Text,
+  untrack,
   usePage,
 } from '@iii-dev/native-ui'
 import { type Answer, answer, takeBack } from '../answers'
@@ -43,7 +45,24 @@ export const TidyPage = screen(() => {
   const [at, setAt] = createSignal('')
   const [picks, setPicks] = createSignal<Readonly<Record<string, number>>>({})
 
-  const left = createMemo(() => all().filter((q) => !done().some((d) => d.q.id === q.id)))
+  // The ones there were when it opened: an answer that raises another question doesn't move the end.
+  const [round, setRound] = createSignal<readonly { q: Question; as: string }[] | null>(null)
+  /** Its memories as they were asked about: one that changed since is asked anew, if at all. */
+  const as = (q: Question) => q.keys.map((key) => `${memory(key)?.key} ${memory(key)?.revision}`).join(' ')
+  const start = () => {
+    setDone([])
+    setRound(untrack(all).map((q) => ({ q, as: untrack(() => as(q)) })))
+  }
+  createEffect(() => {
+    if (ready() && !untrack(round)) start()
+  })
+  const has = (qs: readonly Question[], id: string) => qs.some((q) => q.id === id)
+  const left = createMemo(() =>
+    (round() ?? [])
+      .filter((r) => !done().some((d) => d.q.id === r.q.id) && (r.as === as(r.q) || has(all(), r.q.id)))
+      .map((r) => r.q),
+  )
+  const others = () => all().filter((q) => !round()?.some((r) => r.q.id === q.id)).length
   const now = createMemo(() => left().find((q) => q.id === at()) ?? left()[0] ?? null)
   const total = () => done().length + left().length
   const pick = () => picks()[now()?.id ?? ''] ?? 0
@@ -128,7 +147,7 @@ export const TidyPage = screen(() => {
     >
       <Show when={ready()} fallback={<Waiting />}>
         <Scroll weight={1} testTag="tidy-body">
-          <Show when={now()} fallback={<Over done={done()} back={back} />}>
+          <Show when={now()} fallback={<Over done={done()} back={back} others={others()} more={start} />}>
             {(q) => (
               <>
                 <Ask question={q()} pick={pick()} onPick={(i) => setPicks((all) => ({ ...all, [q().id]: i }))} />
@@ -223,16 +242,29 @@ function Choice(props: { id: string; index: number; on: boolean; two: boolean; p
   )
 }
 
-function Over(props: { done: readonly Done[]; back: (d: Done) => Promise<void> }) {
+function Over(props: {
+  done: readonly Done[]
+  back: (d: Done) => Promise<void>
+  /** What came up since it opened. */
+  others: number
+  more: () => void
+}) {
   return (
     <Column testTag="over">
       <Column gap={6} padding={[28, 16, 14, 16]}>
-        <Text role="display">{props.done.length ? 'Nothing else to look at' : 'Nothing to look at'}</Text>
+        <Text role="display">
+          {props.others ? 'That’s it for now' : props.done.length ? 'Nothing else to look at' : 'Nothing to look at'}
+        </Text>
         <Text tone="muted">
           {props.done.length
             ? 'What you kept will not be asked again.'
             : 'No two memories disagree, and nothing is about to run out.'}
         </Text>
+        <Row padding={[8, 0, 0, 0]} visible={props.others > 0}>
+          <Button testTag="more" kind="outline" small onPress={() => props.more()}>
+            {`${props.others} more to look at`}
+          </Button>
+        </Row>
       </Column>
       <Column visible={props.done.length > 0}>
         <Column padding={[8, 16, 6, 16]}>

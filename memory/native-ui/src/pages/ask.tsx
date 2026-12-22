@@ -1,0 +1,371 @@
+/**
+ * What a chat would be told (M11 C): the person asks as they would, and sees
+ * the lines that would reach the agent, why each, and what was left out.
+ */
+
+import {
+  Button,
+  Card,
+  Chip,
+  Column,
+  createMemo,
+  Divider,
+  For,
+  Icon,
+  IconButton,
+  iii,
+  type JsonObject,
+  Markdown,
+  Meter,
+  Page,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { pin } from '../actions'
+import { type Asking, asked, questions, readBy, starts, useAsking } from '../asking'
+import { type LeftOut, type Matched, type Memory, type Preview, type Told, WEEK_TAG } from '../model/api'
+import { count, grouped } from '../model/time'
+import { shown, sizeOf, through, whyNot } from '../model/told'
+import { heard } from '../model/words'
+import { copy, memory, moment, place, ready, rulesOf } from '../store'
+import { Busy, Heading, Notice, Open, type Opened, openPage, useOpened, Waiting } from '../ui'
+
+export function AskPage(props: { params: JsonObject }) {
+  const asking = useAsking(
+    typeof props.params.bank === 'string' ? props.params.bank : '',
+    typeof props.params.question === 'string' ? props.params.question : '',
+  )
+  const opened = useOpened()
+  return (
+    <Page
+      testTag="ask-page"
+      title="What it would be told"
+      subtitle={ready() ? from(asking.bank()) : null}
+      actions={<IconButton testTag="new" icon="plus" label="Tell it something" onPress={() => tell(asking)} />}
+      top={
+        <>
+          <Notice />
+          <Show when={ready()}>
+            <Column gap={10} padding={[14, 16, 12, 16]}>
+              <Question asking={asking} />
+              <Tried asking={asking} />
+              <From asking={asking} />
+            </Column>
+            <Divider />
+          </Show>
+        </>
+      }
+      bottom={
+        <Show when={asking.told()}>
+          {(p) => (
+            <Row gap={8} align="center" padding={[10, 16]}>
+              <Text testTag="fits" role="small" tone={whole(p()) ? 'muted' : 'warning'} weight={1}>
+                {fits(p())}
+              </Text>
+              <Copy told={p()} />
+            </Row>
+          )}
+        </Show>
+      }
+    >
+      <Show when={ready()} fallback={<Waiting />}>
+        <Scroll weight={1} testTag="told-body">
+          <Failed asking={asking} />
+          <Show when={asking.told()}>
+            {(p) => (
+              <>
+                <Size asking={asking} told={p()} />
+                <Because asking={asking} told={p()} opened={opened} />
+                <Close told={p()} opened={opened} />
+                <Always bank={asking.bank()} told={p()} />
+              </>
+            )}
+          </Show>
+          <Column height={20} />
+        </Scroll>
+      </Show>
+    </Page>
+  )
+}
+
+const from = (bank: string): string => {
+  const p = place(bank)
+  return p.kind === 'you' ? 'As a new chat without a repository' : `As a new chat in ${p.name}`
+}
+
+export const tell = (asking: Asking): void => {
+  void iii.nav.push('new', { bank: asking.bank() })
+}
+
+export function Question(props: { asking: Asking; autofocus?: boolean }) {
+  return (
+    <TextField
+      testTag="question"
+      leadingIcon="message-circle-question-mark"
+      placeholder="What would you ask it?"
+      clearable
+      autofocus={props.autofocus}
+      imeAction="search"
+      value={props.asking.text()}
+      onChange={props.asking.setText}
+      onSubmit={() => asked(props.asking.text())}
+    />
+  )
+}
+
+/** The last questions tried here. */
+export function Tried(props: { asking: Asking }) {
+  return (
+    <Scroll axis="horizontal" gap={8} visible={questions().length > 0} testTag="tried">
+      <For each={questions()}>
+        {(q) => (
+          <Chip
+            testTag={`tried:${q}`}
+            selected={q === props.asking.text().trim()}
+            onPress={() => props.asking.setText(q)}
+          >
+            {q}
+          </Chip>
+        )}
+      </For>
+    </Scroll>
+  )
+}
+
+/** Where the chat would start: what it reads depends on it. */
+export function From(props: { asking: Asking }) {
+  return (
+    <Row gap={10} align="center" visible={starts().length > 1} testTag="from">
+      <Text role="small" tone="muted">
+        Asked from
+      </Text>
+      <Scroll axis="horizontal" gap={8} weight={1}>
+        <For each={starts()}>
+          {(p) => (
+            <Chip
+              testTag={`from:${p.bank}`}
+              hue={p.hue}
+              selected={p.bank === props.asking.bank()}
+              onPress={() => props.asking.setBank(p.bank)}
+            >
+              {p.kind === 'you' ? 'No repository' : p.name}
+            </Chip>
+          )}
+        </For>
+      </Scroll>
+    </Row>
+  )
+}
+
+export function Failed(props: { asking: Asking }) {
+  return (
+    <Show when={props.asking.error()}>
+      <Text testTag="ask-error" tone="warning" padding={16}>
+        {`Couldn’t try it: ${props.asking.error()}`}
+      </Text>
+    </Show>
+  )
+}
+
+const rulesFor = (bank: string): string[] => readBy(bank).flatMap((b) => [...rulesOf(b)])
+const pinnedOf = (p: Preview): Told[] => p.told.filter((t) => t.memory.pinned)
+const askedFor = (p: Preview): Told[] => p.told.filter((t) => !t.memory.pinned)
+
+const whole = (p: Preview): boolean => p.injects && !p.cut && !p.unpinned && !p.leftOut.some((l) => l.why === 'budget')
+/** Whether all of it is told, or what was cut. */
+export function fits(p: Preview): string {
+  if (!p.injects) return 'Memories are off here: a chat is told only the rules.'
+  const cut = [
+    p.cut ? 'The rules were too long, and were cut.' : '',
+    p.unpinned ? `${count(p.unpinned, 'pinned memory', 'pinned memories')} had no room.` : '',
+    p.leftOut.some((l) => l.why === 'budget') ? 'Some memories had no room.' : '',
+  ].filter(Boolean)
+  return cut.join(' ') || 'Everything fits. Nothing was cut.'
+}
+
+export const exact = (p: Preview): string => [p.section.trim(), p.message.trim()].filter(Boolean).join('\n\n')
+
+export function Copy(props: { told: Preview }) {
+  return (
+    <Button
+      testTag="copy"
+      kind="outline"
+      small
+      icon="copy"
+      enabled={exact(props.told) !== ''}
+      onPress={() => copy(exact(props.told), 'Copied, word for word.')}
+    >
+      Copy the exact text
+    </Button>
+  )
+}
+
+/** How much it is, and of what. */
+export function Size(props: { asking: Asking; told: Preview }) {
+  const size = createMemo(() => sizeOf(props.told, rulesFor(props.asking.bank())))
+  const lines = () => props.told.told.length
+  const head = () => {
+    const n = askedFor(props.told).length
+    if (!props.asking.text().trim())
+      return lines() ? `Every chat is told ${count(lines(), 'memory', 'memories')}` : 'Every chat gets the rules'
+    return n ? `It will be told ${count(n, 'memory', 'memories')} for this` : 'Nothing it knows is about this'
+  }
+  return (
+    <Column gap={10} padding={[16, 16, 14, 16]} testTag="size">
+      <Row gap={8} align="center">
+        <Text testTag="head" role="title" weight={1}>
+          {head()}
+        </Text>
+        <Text role="codeSmall" tone="muted">
+          {`~${grouped(size().all)} tokens`}
+        </Text>
+      </Row>
+      <Meter
+        testTag="parts"
+        legend
+        values={[size().asked, size().always, size().rules, size().works]}
+        labels={['Because you asked', 'In every chat', 'Rules', 'How memory works']}
+        hues={['blue', 'amber', 'purple', 'none']}
+        a11yLabel="What it is made of, in tokens"
+      />
+    </Column>
+  )
+}
+
+export function Because(props: { asking: Asking; told: Preview; opened: Opened }) {
+  const lines = () => askedFor(props.told)
+  const question = () => props.asking.text().trim()
+  return (
+    <Column testTag="because">
+      <Column padding={[4, 16, 8, 16]}>
+        <Heading text="Because you asked this" aside={lines().length > 1 ? 'In this order' : null} />
+      </Column>
+      <Column gap={8} padding={[0, 16]}>
+        <For each={lines().map((t) => t.memory.key)}>
+          {(key, i) => (
+            <Line
+              key={key}
+              no={i() + 1}
+              find={() => lines().find((t) => t.memory.key === key) ?? null}
+              opened={props.opened}
+            />
+          )}
+        </For>
+        <Column gap={10} visible={!lines().length} padding={[2, 0, 8, 0]} testTag="nothing">
+          <Text tone="muted">
+            {question()
+              ? 'No memory shares two words with this, or means the same, so the agent is told only what goes in every chat.'
+              : 'Type a question, and the memories that join it show here.'}
+          </Text>
+          <Row visible={question() !== ''}>
+            <Button testTag="tell" kind="outline" small icon="plus" onPress={() => tell(props.asking)}>
+              Tell it something about this
+            </Button>
+          </Row>
+        </Column>
+      </Column>
+    </Column>
+  )
+}
+
+/** One line that is told, or that is close: its words, the ones of the question strong. */
+function Line(props: { key: string; no?: number; find: () => (Told & { why?: LeftOut }) | null; opened: Opened }) {
+  const line = createMemo<(Told & { why?: LeftOut }) | null>((last) => props.find() ?? last, null)
+  const now = () => memory(props.key) ?? line()?.memory ?? null
+  const meta = (m: Memory, by: readonly Matched[], why?: LeftOut) =>
+    [place(m.bank).name, why ? whyNot(why, by) : (through(by) ?? heard(m, moment()))].join(' · ')
+  return (
+    <Show when={line()}>
+      {(line) => (
+        <Show when={now()}>
+          {(m) => (
+            <Card
+              testTag={`line:${props.key}`}
+              selected={props.opened.is(m())}
+              onPress={() => props.opened.toggle(m())}
+            >
+              <Row gap={12} align="start">
+                <Show when={props.no} fallback={<Icon name="minus" size={16} tone="faint" />}>
+                  <Text role="code" tone="accent">
+                    {String(props.no)}
+                  </Text>
+                </Show>
+                <Column weight={1} gap={2}>
+                  <Markdown text={shown({ memory: m(), by: line().by })} />
+                  <Text role="small" tone="muted">
+                    {meta(m(), line().by, line().why)}
+                  </Text>
+                  <Show when={props.opened.is(m())}>
+                    <Open memory={m()} opened={props.opened} all={() => openPage(m())}>
+                      <Busy
+                        testTag={`always:${props.key}`}
+                        kind="outline"
+                        visible={line().why !== undefined && !m().pinned && !m().tags.includes(WEEK_TAG)}
+                        act={() => pin(m(), true, { said: 'Every chat is told it from now on.' })}
+                      >
+                        In every chat
+                      </Busy>
+                    </Open>
+                  </Show>
+                </Column>
+              </Row>
+            </Card>
+          )}
+        </Show>
+      )}
+    </Show>
+  )
+}
+
+/** Close to the question and not told, each with why. */
+export function Close(props: { told: Preview; opened: Opened }) {
+  const lines = () => props.told.leftOut.slice(0, 6)
+  return (
+    <Column visible={lines().length > 0} testTag="close">
+      <Column padding={[20, 16, 8, 16]}>
+        <Heading text="Close, but not told" />
+      </Column>
+      <Column gap={8} padding={[0, 16]}>
+        <For each={lines().map((t) => t.memory.key)}>
+          {(key) => (
+            <Line key={key} find={() => lines().find((t) => t.memory.key === key) ?? null} opened={props.opened} />
+          )}
+        </For>
+      </Column>
+    </Column>
+  )
+}
+
+export function Always(props: { bank: string; told: Preview }) {
+  const rules = () => rulesFor(props.bank)
+  const pins = () => pinnedOf(props.told)
+  return (
+    <Column gap={10} padding={[22, 16, 0, 16]} testTag="always">
+      <Heading text="In every chat" aside="Whatever you ask" />
+      <For each={pins()}>
+        {(t) => (
+          <Row gap={12} align="start">
+            <Icon name="check" size={16} />
+            <Text weight={1} tone="secondary" onPress={() => openPage(t.memory)}>
+              {t.memory.text}
+            </Text>
+          </Row>
+        )}
+      </For>
+      <For each={rules()}>
+        {(rule) => (
+          <Row gap={12} align="start">
+            <Icon name="check" size={16} />
+            <Markdown weight={1} dense text={rule} />
+          </Row>
+        )}
+      </For>
+      <Text tone="muted" visible={!pins().length && !rules().length}>
+        No rules, and no memory told in every chat.
+      </Text>
+    </Column>
+  )
+}

@@ -26,6 +26,9 @@ export interface Question {
   after: string
 }
 
+/** The questions about one memory that picking it over another answers too. */
+export const settledBy = (key: string): string[] => [`note ${key}`, `old ${key}`]
+
 /** Nights a memory can go without a word before it is worth asking. */
 const QUIET = 21
 /** How near its end one that runs out is asked about. */

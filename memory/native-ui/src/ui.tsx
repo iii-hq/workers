@@ -166,14 +166,15 @@ const origin = (m: Memory): string => dayTime(moment(), learntAt(m))
 /** The three things to do with a memory under the finger. */
 export function Decide(props: { memory: Memory; opened: Opened; all?: () => void; children?: JSX.Element }) {
   const key = () => props.memory.key
+  /** Its row may be gone by the time the worker answers: what is needed after is read before. */
+  const decide = async (act: (m: Memory) => Promise<unknown>, right: boolean) => {
+    const { memory: m, opened } = props
+    if (await act(m)) opened.settled(m, right)
+  }
   return (
     <Row gap={8} wrap align="center">
       {props.children}
-      <Busy
-        testTag={`right:${key()}`}
-        kind="primary"
-        act={() => right(props.memory).then((ok) => ok && props.opened.settled(props.memory, true))}
-      >
+      <Busy testTag={`right:${key()}`} kind="primary" act={() => decide(right, true)}>
         That’s right
       </Busy>
       <Button
@@ -185,11 +186,7 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
       >
         Change
       </Button>
-      <Busy
-        testTag={`forget:${key()}`}
-        kind="outline"
-        act={() => forget(props.memory).then((ok) => ok && props.opened.settled(props.memory, false))}
-      >
+      <Busy testTag={`forget:${key()}`} kind="outline" act={() => decide(forget, false)}>
         Forget
       </Busy>
       <Button

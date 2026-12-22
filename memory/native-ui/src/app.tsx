@@ -10,7 +10,10 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { AskPage } from './pages/ask'
 import { BookPage } from './pages/book'
+import { EndingPage } from './pages/ending'
+import { FindPage } from './pages/find'
 import { MemoryPage } from './pages/memory'
 import { NewPage } from './pages/new'
 import { TidyPage } from './pages/tidy'
@@ -24,6 +27,9 @@ defineApp({
     root: screen(BookPage),
     week: WeekPage,
     tidy: TidyPage,
+    ending: screen(EndingPage),
+    ask: screen(AskPage),
+    find: screen(FindPage),
     memory: screen(MemoryPage),
     new: { component: screen(NewPage), modal: true },
   },

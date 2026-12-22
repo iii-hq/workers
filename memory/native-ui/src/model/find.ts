@@ -1,0 +1,93 @@
+/** Finding a memory by its words, and what it is made of. */
+
+import type { TreemapItem } from '@iii-dev/native-ui'
+import type { Memory } from './api'
+import type { Place } from './places'
+import { count } from './time'
+import { type Moment, subject } from './words'
+
+/** Without case nor accents: "sao" finds "São". */
+export function folded(text: string): string {
+  const small = text.toLowerCase()
+  try {
+    return small.normalize('NFD').replace(/\p{M}/gu, '')
+  } catch {
+    // An engine without the tables: accents count.
+    return small
+  }
+}
+
+const WORD = /[\p{L}\p{N}]+/gu
+
+/** Whether every word of `query` begins a word of `text`, or the whole of it is in it. */
+export function has(text: string, query: string): boolean {
+  const [t, q] = [folded(text), folded(query.trim())]
+  if (!q || t.includes(q)) return true
+  const words = q.match(WORD) ?? []
+  const own = t.match(WORD) ?? []
+  return words.length > 0 && words.every((w) => own.some((o) => o.startsWith(w)))
+}
+
+/** The words of `query`, to show in what was found. */
+export function hits(query: string): (word: string) => boolean {
+  const words = folded(query).match(WORD) ?? []
+  return (word) => words.some((w) => folded(word).startsWith(w))
+}
+
+export type View = 'all' | 'note' | 'once' | 'ending' | 'gone'
+export const VIEWS: readonly { view: View; text: string }[] = [
+  { view: 'all', text: 'All' },
+  { view: 'note', text: 'Agents’ notes' },
+  { view: 'once', text: 'Said once' },
+  { view: 'ending', text: 'Running out' },
+  { view: 'gone', text: 'Forgotten' },
+]
+
+export function inView(m: Memory, view: View, at: Moment): boolean {
+  if (view === 'note') return m.note
+  if (view === 'once') return m.said === 1 && !m.agent
+  if (view === 'ending') return m.until !== null && m.until > at.now
+  return view === 'all'
+}
+
+const REST = '…'
+/** Subjects of one memory are one tile, past this many. */
+const TILES = 12
+
+/** The tiles of what `memories` are about: by place, or by subject inside one. */
+export function tiles(memories: readonly Memory[], places: readonly Place[], inside: Place | null): TreemapItem[] {
+  if (!inside) {
+    return places.flatMap((p) => {
+      const n = memories.filter((m) => m.bank === p.bank).length
+      return n ? [{ id: p.bank, label: p.name, detail: count(n, 'memory', 'memories'), value: n, hue: p.hue }] : []
+    })
+  }
+  const by = new Map<string, number>()
+  for (const m of memories) {
+    if (m.bank !== inside.bank) continue
+    const about = subject(m) ?? REST
+    by.set(about, (by.get(about) ?? 0) + 1)
+  }
+  const all = [...by].sort((a, b) => b[1] - a[1])
+  const small = all.slice(TILES - 1)
+  const kept = small.length > 1 ? all.slice(0, TILES - 1) : all
+  const tile = (id: string, label: string, n: number) => ({ id, label, detail: String(n), value: n, hue: inside.hue })
+  return [
+    ...kept.map(([about, n]) => tile(about, about === REST ? 'No subject' : about, n)),
+    ...(small.length > 1
+      ? [
+          tile(
+            REST + REST,
+            'The rest',
+            small.reduce((n, [, x]) => n + x, 0),
+          ),
+        ]
+      : []),
+  ]
+}
+
+/** Whether a memory is in the tile picked inside a place. */
+export function inTile(m: Memory, tile: string, all: readonly TreemapItem[]): boolean {
+  const about = subject(m) ?? REST
+  return tile === REST + REST ? !all.some((t) => t.id === about) : about === tile
+}

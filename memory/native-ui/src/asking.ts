@@ -1,0 +1,96 @@
+/** A question tried on this device, and what the worker says a chat would be told. */
+
+import { createEffect, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
+import { type Preview, readPreview } from './model/api'
+import { FN, memories, place, places, ready, settings, why } from './store'
+
+const LAST = 'questions'
+const MOST = 6
+/** A question rests this long before it counts as one that was asked. */
+const REST = 4000
+
+const [questions, setQuestions] = createSignal<readonly string[]>([])
+let read: Promise<void> | null = null
+const restore = (): Promise<void> =>
+  (read ??= iii.storage.get(LAST).then(
+    (stored) =>
+      Array.isArray(stored) &&
+      void setQuestions((now) =>
+        [...new Set([...now, ...stored.filter((q): q is string => typeof q === 'string')])].slice(0, MOST),
+      ),
+    () => undefined,
+  ) as Promise<void>)
+
+/** The last ones asked here, the newest first. */
+export { questions }
+
+export function asked(question: string): void {
+  const q = question.trim()
+  // One being typed is not a question yet.
+  if (q.length < 3 || questions()[0] === q) return
+  setQuestions((all) => [q, ...all.filter((x) => x !== q)].slice(0, MOST))
+  void restore()
+    .then(() => iii.storage.set(LAST, [...untrack(questions)]))
+    .catch(() => undefined)
+}
+
+/** Where a new chat can start: with the person's bank alone, or in a repository. */
+export const starts = () => places().filter((p) => p.kind !== 'agent')
+
+/** The banks a new chat there reads, the largest last. */
+export const readBy = (bank: string): string[] => (place(bank).kind === 'repository' ? [settings().main, bank] : [bank])
+
+export interface Asking {
+  text: () => string
+  setText: (text: string) => void
+  bank: () => string
+  setBank: (bank: string) => void
+  /** What a chat would be told; null: not known yet. */
+  told: () => Preview | null
+  error: () => string
+  /** The answer on screen is of a question before this one. */
+  waiting: () => boolean
+}
+
+export function useAsking(from: string, first = ''): Asking {
+  void restore()
+  const [text, setText] = createSignal(first)
+  const [picked, setPicked] = createSignal(from)
+  const bank = () => (starts().some((p) => p.bank === picked()) ? picked() : (starts()[0]?.bank ?? settings().main))
+  const [told, setTold] = createSignal<Preview | null>(null)
+  const [error, setError] = createSignal('')
+  const [waiting, setWaiting] = createSignal(false)
+  let mine = 0
+  createEffect(() => {
+    if (!ready()) return
+    const query = text().trim()
+    const at = bank()
+    // What it knows changed: so may what is told.
+    memories()
+    const turn = ++mine
+    setWaiting(true)
+    const ask = async () => {
+      try {
+        const answer = readPreview(await iii.call(FN.preview, { query, bank: at, explain: true }))
+        if (turn !== mine) return
+        setTold(answer)
+        setError('')
+      } catch (e) {
+        if (turn === mine) setError(why(e))
+      } finally {
+        if (turn === mine) setWaiting(false)
+      }
+    }
+    // The first one at once; then as the typing stops.
+    const timer = setTimeout(() => void ask(), untrack(told) ? 300 : 0)
+    const rest = setTimeout(() => asked(query), REST)
+    onCleanup(() => {
+      clearTimeout(timer)
+      clearTimeout(rest)
+    })
+  })
+  onCleanup(() => {
+    mine++
+  })
+  return { text, setText, bank, setBank: setPicked, told, error, waiting }
+}

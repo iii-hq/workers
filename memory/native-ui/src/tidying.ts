@@ -26,13 +26,8 @@ const store = (): void => {
 }
 
 /** Not asked again; or asked again, when it is taken back. */
-export function keep(id: string, on = true): void {
-  setKept((all) => {
-    const next = new Set(all)
-    next.delete(id)
-    if (on) next.add(id)
-    return next
-  })
+export function keep(ids: readonly string[], on = true): void {
+  setKept((all) => new Set([...[...all].filter((id) => !ids.includes(id)), ...(on ? ids : [])]))
   store()
 }
 
