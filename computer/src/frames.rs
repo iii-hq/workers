@@ -22,17 +22,20 @@
 //! - per observer, one [`DeliverySlot`], opened by the added hook and closed
 //!   by the removed hook: at most ONE call in flight and ONE pending
 //!   notification. A newer notification replaces the pending one (latest
-//!   wins), so a slow or stuck viewer costs O(1) memory and one task, never
-//!   a queue. iii's own delivery would be one, whatever the observer's
+//!   wins), so a slow or stuck viewer costs O(1) memory, never a queue. iii's
+//!   own delivery would be one, whatever the observer's
 //!   `max_in_flight`: what comes past it waits its turn in the engine, and a
 //!   viewer on a slow line would see an ever older screen;
 //! - the slot calls through its observer and waits for the answer, bounded
 //!   by [`DELIVERY_TIMEOUT_MS`], so a slow consumer keeps its slot busy and
 //!   the worker coalesces instead of pushing into engine or socket buffers;
-//! - what didn't arrive, or was not answered in time, is offered again after
-//!   [`RETRY_MS`], then after twice as long each time, up to [`RETRY_MOST_MS`]:
-//!   a viewer that comes back never stays on an old picture, and one that never
-//!   answers costs next to nothing.
+//! - to a viewer, what didn't arrive, or was not answered in time, goes again
+//!   after [`RETRY_MS`], then after twice as long each time, up to
+//!   [`RETRY_MOST_MS`]: one that was away for a moment doesn't stay on an old
+//!   picture. The same picture goes [`TRIES`] times at most, and no more once
+//!   one of them was answered, however late ([`LATE_MS`]): a still screen costs
+//!   nothing, whoever watches it. An agent is told once: its function runs each
+//!   time.
 //!
 //! The deliver hook applies each observer's filters, offers the change to
 //! the slots of those that match, and answers the caller with
@@ -77,9 +80,14 @@ const NOT_FOR_AGENTS: &str = "the live picture is for people who watch, also whi
 pub const MAX_FRAME_OBSERVERS: usize = 64;
 /// How many of them agents may have, all together: the rest is for people.
 pub const MAX_AGENT_OBSERVERS: usize = 16;
-/// Per-call timeout; a consumer slower than this only loses intermediate
-/// notifications, never blocks the pump.
+/// How long the answer to a call is waited for; a consumer slower than this
+/// only loses intermediate notifications, never blocks the pump.
 pub const DELIVERY_TIMEOUT_MS: u64 = 5_000;
+/// An answer still says that a call arrived for this long: on a slow line a
+/// picture takes a while.
+pub const LATE_MS: u64 = 30_000;
+/// How often a viewer gets the same news at most, the first time too.
+const TRIES: u32 = 6;
 /// How long after a delivery that failed the next one goes, and the longest it
 /// gets to be when they keep failing.
 const RETRY_MS: u64 = 500;
@@ -179,7 +187,7 @@ pub trait FrameTarget: Send + Sync {
 }
 
 /// A call through the observer, waiting for the target's answer, bounded by
-/// [`DELIVERY_TIMEOUT_MS`]. The engine applies the observer's metadata and
+/// [`LATE_MS`]. The engine applies the observer's metadata and
 /// target namespace.
 pub struct ObserverTarget {
     iii: IIIClient,
@@ -199,8 +207,8 @@ impl FrameTarget for ObserverTarget {
     }
 
     async fn deliver(&self, payload: Value) -> Result<(), String> {
-        let request = CallRequest::observer(&self.observer, payload)
-            .timeout(Duration::from_millis(DELIVERY_TIMEOUT_MS));
+        let request =
+            CallRequest::observer(&self.observer, payload).timeout(Duration::from_millis(LATE_MS));
         self.iii
             .call(request)
             .await
@@ -211,7 +219,9 @@ impl FrameTarget for ObserverTarget {
 
 /// Where a notification stands among those of its session: `(epoch,
 /// frame_seq, cleared)`. A clear of frame N comes after frame N.
-fn order_of(payload: &Value) -> (i64, u64, bool) {
+type Order = (i64, u64, bool);
+
+fn order_of(payload: &Value) -> Order {
     (
         payload["epoch"].as_i64().unwrap_or_default(),
         payload["frame_seq"].as_u64().unwrap_or_default(),
@@ -224,18 +234,22 @@ struct SlotState {
     pending: Option<Value>,
     /// The newest notification offered, so one that arrives late (calls of
     /// the function can overtake each other) is dropped.
-    newest: Option<(i64, u64, bool)>,
+    newest: Option<Order>,
     /// The last picture that went out, `(epoch, frame_seq)`: none that arrived
     /// goes twice.
     sent: Option<(i64, u64)>,
+    /// The newest that was answered, in time or not.
+    arrived: Option<Order>,
     in_flight: bool,
     closed: bool,
 }
 
 /// One observer's coalescing mailbox: one pending notification, one call
-/// in flight.
+/// whose answer is waited for.
 pub struct DeliverySlot {
     target: Arc<dyn FrameTarget>,
+    /// How often the same news goes at most.
+    tries: u32,
     /// Where the pictures are, for an observer that gets them.
     pictures: Option<Pictures>,
     state: Mutex<SlotState>,
@@ -244,9 +258,10 @@ pub struct DeliverySlot {
 }
 
 impl DeliverySlot {
-    fn new(target: Arc<dyn FrameTarget>, pictures: Option<Pictures>) -> Arc<Self> {
+    fn new(target: Arc<dyn FrameTarget>, tries: u32, pictures: Option<Pictures>) -> Arc<Self> {
         Arc::new(Self {
             target,
+            tries,
             pictures,
             state: Mutex::new(SlotState::default()),
             delivered: AtomicU64::new(0),
@@ -282,6 +297,8 @@ impl DeliverySlot {
 
     async fn drain(self: Arc<Self>) {
         let mut pause = RETRY_MS;
+        // What went out last, and how often.
+        let (mut last, mut times) = (None, 0);
         loop {
             let next = {
                 let mut st = self.lock();
@@ -294,30 +311,53 @@ impl DeliverySlot {
                     }
                 }
             };
-            let Some(goes) = self.with_picture(next.clone()) else {
+            let Some((order, goes)) = self.with_picture(next.clone()) else {
                 continue;
             };
-            let Err(e) = self.target.deliver(goes).await else {
-                self.delivered.fetch_add(1, Ordering::Relaxed);
+            times = if last == Some(order) { times + 1 } else { 1 };
+            last = Some(order);
+            let Err(e) = self.deliver(order, goes).await else {
                 pause = RETRY_MS;
                 continue;
             };
             tracing::debug!(observer_id = %self.target.id(), error = %e, "frame change not delivered");
-            // The screen may never change again: this one goes once more,
-            // unless a newer one comes meanwhile.
-            self.lock().sent = None;
+            // A late answer doesn't shorten this: a line that is that slow
+            // would get more than it can carry.
             tokio::time::sleep(Duration::from_millis(pause)).await;
             pause = (pause * 2).min(RETRY_MOST_MS);
-            self.lock().pending.get_or_insert(next);
+            let mut st = self.lock();
+            if times < self.tries && st.arrived < last {
+                // The screen may never change again: this one goes once more,
+                // unless a newer one came meanwhile.
+                st.sent = None;
+                st.pending.get_or_insert(next);
+            }
+        }
+    }
+
+    /// One call. `Err` when it failed, or was not answered in time: an answer
+    /// that comes later still says that it `arrived`.
+    async fn deliver(self: &Arc<Self>, order: Order, payload: Value) -> Result<(), String> {
+        let slot = self.clone();
+        let call = tokio::spawn(async move {
+            slot.target.deliver(payload).await?;
+            slot.delivered.fetch_add(1, Ordering::Relaxed);
+            let mut st = slot.lock();
+            st.arrived = st.arrived.max(Some(order));
+            Ok(())
+        });
+        match tokio::time::timeout(Duration::from_millis(DELIVERY_TIMEOUT_MS), call).await {
+            Ok(done) => done.map_err(|e| e.to_string())?,
+            Err(_) => Err("no answer so far".to_string()),
         }
     }
 
     /// For an observer that gets pictures, the newest one: taken as it goes
     /// out, not when it was offered, so that it is never an old one. `None`
     /// when it went out before, or is gone.
-    fn with_picture(&self, payload: Value) -> Option<Value> {
+    fn with_picture(&self, payload: Value) -> Option<(Order, Value)> {
         let Some(pictures) = &self.pictures else {
-            return Some(payload);
+            return Some((order_of(&payload), payload));
         };
         let session_id = payload["session_id"].as_str()?;
         let (epoch, frame) = lock(pictures).get(session_id).cloned()?;
@@ -328,7 +368,7 @@ impl DeliverySlot {
         }
         st.sent = this;
         drop(st);
-        serde_json::to_value(FrameEvent {
+        let event = serde_json::to_value(FrameEvent {
             session_id: session_id.to_string(),
             epoch,
             frame_seq: frame.frame_seq,
@@ -338,7 +378,8 @@ impl DeliverySlot {
             height: frame.height,
             timestamp: frame.timestamp,
         })
-        .ok()
+        .ok()?;
+        Some(((epoch, frame.frame_seq, false), event))
     }
 
     fn close(&self) {
@@ -463,7 +504,7 @@ impl FrameNotifier {
             function_id,
             session_id,
             agents,
-            slot: DeliverySlot::new(target, pictures),
+            slot: DeliverySlot::new(target, if agents { 1 } else { TRIES }, pictures),
         };
         if let Some(old) = map.insert(id, observer) {
             old.slot.close();
@@ -1023,7 +1064,8 @@ mod tests {
                 n.show("c1", 7, picture(seq));
                 n.notify(&change("c1", seq));
             };
-            rec.lost.store(7, Ordering::SeqCst);
+            // The last one that may go again is the one that arrives.
+            rec.lost.store(u64::from(TRIES), Ordering::SeqCst);
             tell(1);
             tokio::time::sleep(Duration::from_millis(100)).await;
             // What comes meanwhile waits too, and only the newest goes.
@@ -1040,18 +1082,77 @@ mod tests {
                 .map(|two| (two[1] - two[0]).as_millis())
                 .collect();
             // Give or take the timer's own millisecond.
-            for (pause, want) in pauses
-                .iter()
-                .zip([500, 1_000, 2_000, 4_000, 8_000, 8_000, 8_000])
-            {
+            for (pause, want) in pauses.iter().zip([500, 1_000, 2_000, 4_000, 8_000, 8_000]) {
                 assert!(pause.abs_diff(want) <= 2, "{pauses:?}");
             }
-            assert_eq!(pauses.len(), 7, "{pauses:?}");
+            assert_eq!(pauses.len(), 6, "{pauses:?}");
             // It answers again: the next one that is lost is tried again soon.
             rec.lost.store(1, Ordering::SeqCst);
             tell(4);
             tokio::time::sleep(Duration::from_millis(600)).await;
             assert_eq!(rec.seen.lock().unwrap().len(), 2, "{function_id}");
+        }
+    }
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    fn tried(rec: &Recorder) -> usize {
+        rec.tried.lock().unwrap().len()
+    }
+
+    /// A still screen costs nothing, whoever watches it.
+    #[tokio::test(start_paused = true)]
+    async fn who_never_answers_is_not_asked_for_ever() {
+        for (agents, function_id, most) in [
+            (false, ON_FRAME_EVENT_FN, TRIES as usize),
+            (false, ON_FRAME_CHANGED_FN, TRIES as usize),
+            (true, ON_FRAME_CHANGED_FN, 1),
+        ] {
+            let rec = recorder(0);
+            let n = FrameNotifier::detached();
+            n.session_opened("c1");
+            n.open(function_id, "c1".to_string(), agents, viewer(&rec, "v"))
+                .unwrap();
+            let tell = |seq| {
+                n.show("c1", 7, picture(seq));
+                n.notify(&change("c1", seq));
+            };
+            rec.lost.store(u64::MAX, Ordering::SeqCst);
+            tell(1);
+            tokio::time::sleep(HOUR).await;
+            assert_eq!(tried(&rec), most, "{function_id}, {agents}");
+            // The next one goes at once.
+            rec.lost.store(0, Ordering::SeqCst);
+            tell(2);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let seen = rec.seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].1["frame_seq"], 2);
+        }
+    }
+
+    /// On a slow line, or in a script that thinks about each picture: it has
+    /// it, and answers after more than 5 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_is_an_answer() {
+        for (function_id, agents, took, most) in [
+            (ON_FRAME_EVENT_FN, false, 6_000, 2),
+            (ON_FRAME_EVENT_FN, false, 13_000, 3),
+            (ON_FRAME_CHANGED_FN, false, 6_000, 2),
+            (ON_FRAME_CHANGED_FN, true, 6_000, 1),
+        ] {
+            let rec = recorder(took);
+            let n = FrameNotifier::detached();
+            n.session_opened("c1");
+            n.open(function_id, "c1".to_string(), agents, viewer(&rec, "v"))
+                .unwrap();
+            for seq in [1, 2] {
+                n.show("c1", 7, picture(seq));
+                n.notify(&change("c1", seq));
+                tokio::time::sleep(HOUR).await;
+                assert_eq!(tried(&rec), most * seq as usize, "{took}, {agents}");
+            }
+            assert_eq!(rec.seen.lock().unwrap().last().unwrap().1["frame_seq"], 2);
         }
     }
 
