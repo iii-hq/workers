@@ -789,18 +789,18 @@ end: a Slider let go, a time taken, something dropped. A yes to `confirm`, an
 item taken from `actionMenu` and the button of a `toast` are touches too, from
 when they are given. Typing in a field, its submit, a `prompt`'s answer, a
 `ValueView`'s edit, a scroll and a focus are none, nor is the end of a hold:
-its release takes back the start's, so a quick tap starts no recording that
-nobody holds. One touch starts one recording: a script that starts again when
-one ends gets `forbidden`, and so it does after the app's own Stop, or on
-another page than the one that was touched, `iii.nav.push` included. The
-recording uses the touch up for a widget's `iii.nav.push` and `iii.chat` too.
-The app asks them once per environment and worker, before the first recording,
-with no default button (Return doesn't answer it): `start` rejects with
-`denied` when they or the system say no (the next `start` asks again), and
-with `busy` when a recording runs already. Without `to`, the app keeps up to
-10 s until `sendTo` says where it goes, which covers a worker that has to open
-a session first. `done` always resolves, with `reason`: `stopped`, `limit`,
-`left`, `interrupted` or `failed`. The app shows the person that the
+`release` and `cancel` take back the start's, so a quick tap starts no
+recording that nobody holds. One touch starts one recording: a script that
+starts again when one ends gets `forbidden`, and so it does after the app's
+own Stop, or on another page than the one that was touched, `iii.nav.push`
+included. The recording uses the touch up for a widget's `iii.nav.push` and
+`iii.chat` too. The app asks them once per environment and worker, before the
+first recording, with no default button (Return doesn't answer it): `start`
+rejects with `denied` when they or the system say no (the next `start` asks
+again), and with `busy` when a recording runs already. Without `to`, the app
+keeps up to 10 s until `sendTo` says where it goes, which covers a worker that
+has to open a session first. `done` always resolves, with `reason`: `stopped`,
+`limit`, `left`, `interrupted` or `failed`. The app shows the person that the
 microphone is on, with a Stop of its own.
 
 ### Home widgets (catalogue 4)

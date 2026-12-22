@@ -354,6 +354,8 @@ class TestHost {
     this.touch = null
     /** The last one on a widget, the end of a hold too: what it may open the app or the Chat from. */
     this.widgetTouch = null
+    /** The touch the last hold began with. */
+    this.startOfHold = null
     this.microphone = new Microphone(this)
     /** The person is being asked for the microphone, and said yes: it is remembered (media.mic). */
     this.askingForMic = false
@@ -545,11 +547,16 @@ class TestHost {
     const { name } = eventsByTag.get(event)
     if (NO_TOUCH[name]?.has(typesByTag.get(this.model.nodes.get(id)?.type)?.name)) return
     const touch = { at: this.clock, inst: this._instanceOf(place) }
-    if (name === 'hold' && args?.[0] !== 'start') {
-      if (args?.[0] !== 'release') return
-      // Whoever talked for longer than a touch lasts still opens the Chat; no recording begins that nobody holds.
-      this.touch = null
+    const phase = name === 'hold' ? args?.[0] : null
+    if (phase === 'out' || phase === 'back') return
+    if (phase === 'release' || phase === 'cancel') {
+      // No recording begins that nobody holds: the touch of the start goes with it.
+      if (this.touch === this.startOfHold) this.touch = null
+      if (this.widgetTouch === this.startOfHold) this.widgetTouch = null
+      if (phase === 'cancel') return
+      // Whoever talked for longer than a touch lasts still opens the Chat.
     } else this.touch = touch
+    if (phase === 'start') this.startOfHold = touch
     if (this.widgetMounts.has(touch.inst)) this.widgetTouch = touch
   }
 

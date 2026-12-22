@@ -50,7 +50,11 @@ function Root() {
         <Button testTag="nothing" text="Nothing" onPress={() => {}} onLongPress={() => {}} />
         <Button testTag="press" text="Talk" onPress={() => record('press')} onLongPress={() => record('long')} />
         <Button testTag="hold" text="Hold" onHold={(phase) => record(phase)} />
-        <Button testTag="let-go" text="Hold" onHold={(phase) => phase === 'release' && record(phase)} />
+        <Button
+          testTag="let-go"
+          text="Hold"
+          onHold={(phase) => phase !== 'start' && phase !== 'out' && record(phase)}
+        />
         <TextField testTag="field" value="" onChange={() => record('typed')} onSubmit={() => record('submit')} />
         <Slider testTag="slider" value={1} max={9} onChange={() => record('slid')} onCommit={() => record('slider')} />
         <Dial testTag="dial" value={0} onChange={() => record('turned')} onCommit={() => record('dial')} />
