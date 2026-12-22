@@ -278,7 +278,7 @@ impl<D: Db> Investigations<D> {
                 hypothesis.map(str::to_string),
             )
             .await?;
-        let title = format!("Sentinel: {}", context.title);
+        let title = format!("Sentinel: {}", message::inline(&context.title));
         let metadata = json!({
             "sentinel": true,
             "sentinel_group_id": request.group_id,

@@ -320,6 +320,12 @@ stack traces, log bodies, attributes — passes a redactor before the first
 insert, and the agent reaches live telemetry only through proxies that apply
 the same redactor. `status.ingest.redactions` shows it working.
 
+What a failure says is somebody else's text. The message an investigation
+opens with begins with a sentence of Sentinel's, quotes the title, the logs
+and the spans under it line by line, and holds no control character: the
+harness may type it into a program whose prompt runs a line that begins with
+`!`.
+
 Every field and its default lives in
 [`src/config.rs`](src/config.rs).
 
