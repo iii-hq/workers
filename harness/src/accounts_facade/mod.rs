@@ -237,6 +237,17 @@ struct HubInner {
     feed: feed::Feed,
     runs: Mutex<RunsCache>,
     schemas: Mutex<Schemas>,
+    /// What each family's owner listed last, by family id (D479).
+    listed: Mutex<std::collections::BTreeMap<String, Listed>>,
+}
+
+/// What a family's owner listed last: its default account and its built-in
+/// one (id, name). A turn whose owner is gone runs on the built-in account
+/// as before, and says so when the default was another one (D479).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub default: Option<String>,
+    pub builtin: Option<(String, String)>,
 }
 
 /// tmux's request schemas the engine described, for the registry as it was
@@ -281,6 +292,23 @@ impl Hub {
 
     fn owners(&self) -> &owners::Owners {
         &self.0.owners
+    }
+
+    /// Keeps what `family`'s owner listed now.
+    fn remember(&self, family: &wire::Family) {
+        let builtin = family.accounts.iter().find(|account| account.builtin);
+        let listed = Listed {
+            default: family.default.clone(),
+            builtin: builtin.map(|account| (account.id.clone(), account.name.clone())),
+        };
+        let mut all = self.0.listed.lock().unwrap_or_else(|p| p.into_inner());
+        all.insert(family.id.clone(), listed);
+    }
+
+    /// What `family`'s owner listed last, while this harness runs.
+    pub(crate) fn last_listed(&self, family: &str) -> Option<Listed> {
+        let all = self.0.listed.lock().unwrap_or_else(|p| p.into_inner());
+        all.get(family).cloned()
     }
 }
 

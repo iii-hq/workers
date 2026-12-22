@@ -90,6 +90,10 @@ pub enum AccountSource {
     /// It is the global account (nothing pins the conversation, or it
     /// names `"global"`).
     Global,
+    /// The family's built-in account, Codex's own sign-in: the worker that
+    /// holds the family didn't answer, and the default it listed last is
+    /// another account (harness-hub W8, D479). `why` says so.
+    Fallback,
 }
 
 /// `account {id, source, family?, name?}`: what the verbose
@@ -106,6 +110,9 @@ pub struct AccountRef {
     /// The name people gave it, for the words of a turn that can't run on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Why a `fallback` turn runs on the built-in account, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// The account a turn runs on, as its record keeps it.
@@ -125,6 +132,9 @@ pub struct TurnAccount {
     /// Its name when the turn began, for another family's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Why a `fallback` turn runs on the built-in account, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 impl TurnAccount {
@@ -134,6 +144,7 @@ impl TurnAccount {
             source: self.source,
             family: self.family.clone(),
             name: self.name.clone(),
+            why: self.why.clone(),
         }
     }
 
@@ -419,6 +430,7 @@ fn pick(list: &TmuxClaude, pin: Pin) -> Resolved {
                 project_id: pin.project_id,
                 family: None,
                 name: None,
+                why: None,
             };
             if list.has(&account.id) {
                 Resolved::Account(account)
@@ -433,6 +445,7 @@ fn pick(list: &TmuxClaude, pin: Pin) -> Resolved {
             project_id: pin.project_id,
             family: None,
             name: None,
+            why: None,
         }),
     }
 }
@@ -508,6 +521,7 @@ async fn inherited(
             project_id: None,
             family: None,
             name: None,
+            why: None,
         }),
     };
     Ok(match account {
@@ -538,6 +552,7 @@ async fn side_chat_account(
             project_id: project_id_of(metadata).map(str::to_string),
             family: None,
             name: None,
+            why: None,
         })
     });
     if let Some(account) = locked {
@@ -710,7 +725,7 @@ async fn resolve_owned(deps: &Deps, family: &str, metadata: &Map<String, Value>)
     match crate::accounts_facade::owner_family(deps, family).await {
         Ok(Some(listed)) => pick_owned(family, &listed, pin),
         Ok(None) => match pin.account {
-            None => Resolved::None,
+            None => fallback(deps, family, pin.project_id),
             Some((id, _)) => Resolved::Unavailable(format!(
                 "no worker holds the {} accounts, and the conversation runs on {id}",
                 family_name(family).unwrap_or(family)
@@ -718,6 +733,41 @@ async fn resolve_owned(deps: &Deps, family: &str, metadata: &Map<String, Value>)
         },
         Err(error) => Resolved::Unavailable(error),
     }
+}
+
+/// A turn of `family` with no pin while no worker holds the family (gone,
+/// restarting, or two claim it): its agent runs on its own sign-in, as
+/// before. When the default its owner listed last is another account, the
+/// turn says it runs on the built-in one, so nobody reads the default's name
+/// over it (D479); with nothing listed while this harness runs, `None`.
+fn fallback(deps: &Deps, family: &str, project_id: Option<String>) -> Resolved {
+    let Some(listed) = deps.accounts_facade.last_listed(family) else {
+        return Resolved::None;
+    };
+    let Some((id, name)) = listed.builtin else {
+        return Resolved::None;
+    };
+    if listed
+        .default
+        .as_deref()
+        .is_none_or(|default| default == id)
+    {
+        return Resolved::None;
+    }
+    Resolved::Account(TurnAccount {
+        id,
+        source: AccountSource::Fallback,
+        project_id,
+        family: Some(family.to_string()),
+        name: Some(name),
+        why: Some(fallback_why(family)),
+    })
+}
+
+/// Why a turn of `family` runs on its built-in account (D479).
+pub fn fallback_why(family: &str) -> String {
+    let name = family_name(family).unwrap_or(family);
+    format!("{name}'s accounts didn't answer; this ran on the built-in sign-in.")
 }
 
 fn pick_owned(family: &str, listed: &crate::accounts_facade::wire::Family, pin: Pin) -> Resolved {
@@ -731,6 +781,7 @@ fn pick_owned(family: &str, listed: &crate::accounts_facade::wire::Family, pin: 
         source,
         project_id: pin.project_id.clone(),
         family: Some(family.to_string()),
+        why: None,
     };
     match pin.account.clone() {
         Some((id, source)) if name_of(&id).is_some() => Resolved::Account(account(id, source)),

@@ -258,6 +258,7 @@ fn main_record() -> TurnRecord {
         project_id: Some("prj_1".into()),
         family: None,
         name: None,
+        why: None,
     });
     record.parent = Some(ParentLink {
         session_id: "s_root".into(),

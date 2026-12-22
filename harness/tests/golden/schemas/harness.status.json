@@ -52,6 +52,13 @@
           },
           "source": {
             "$ref": "#/definitions/AccountSource"
+          },
+          "why": {
+            "description": "Why a `fallback` turn runs on the built-in account, in words.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -81,6 +88,13 @@
             "description": "It is the global account (nothing pins the conversation, or it names `\"global\"`).",
             "enum": [
               "global"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The family's built-in account, Codex's own sign-in: the worker that holds the family didn't answer, and the default it listed last is another account (harness-hub W8, D479). `why` says so.",
+            "enum": [
+              "fallback"
             ],
             "type": "string"
           }

@@ -14,8 +14,10 @@
   (absent for Claude Code's, as before). A pin with no owner to place it, or
   to an account the owner no longer lists, fails the turn
   (`harness.accounts_unavailable`, `harness.unknown_account`) in the
-  family's words; no pin and no owner runs as before. A multi-account
-  family's `used_by.conversations` counts each account's conversations.
+  family's words; no pin and no owner runs as before, on the agent's own
+  sign-in, and says so when the default the owner listed last was another
+  account (`source: "fallback"`, `why`). A multi-account family's
+  `used_by.conversations` counts each account's conversations.
 
 ### Changed
 

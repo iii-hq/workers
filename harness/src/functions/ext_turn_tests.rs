@@ -3178,6 +3178,62 @@ async fn without_the_codex_owner_only_a_pinned_codex_turn_fails() {
     assert!(turns[0].get("account").is_none(), "{}", turns[0]);
 }
 
+// Prevents: a Codex turn that runs on Codex's own sign-in while the
+// conversation reads the default account's name (harness-hub W8, D479): the
+// owner left after it listed Studio as the default. One whose last default
+// was the built-in account, or that was never heard, runs as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_whose_owner_left_runs_on_the_built_in_account_and_says_so() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+
+    // The owner goes (a restart, say): no worker holds the family now.
+    let stack = stack
+        .with_registry(&["acp-codex::harness::describe", "acp-codex::harness::turn"])
+        .await;
+    stack.data.lock().unwrap().calls.clear();
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    let why = "Codex's accounts didn't answer; this ran on the built-in sign-in.";
+    let expected =
+        json!({"id":"default","source":"fallback","family":"codex","name":"Personal","why":why});
+    assert_eq!(turns[0]["account"], expected);
+    assert_eq!(verbose_status(&stack).await["account"], expected);
+    let record = stack.record("s1").await;
+    assert_eq!(
+        record.account.as_ref().map(|a| a.id.as_str()),
+        Some("default")
+    );
+    assert!(record.failure.is_none());
+
+    // A pin is never kept on the built-in account instead.
+    let turn_id = record.turn_id.clone();
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    stack.data.lock().unwrap().metadata = json!({"accounts":{"codex":"studio"}});
+    stack.data.lock().unwrap().calls.clear();
+    assert!(codex_turn(&stack).await.is_empty());
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+
+    // Its last default was the built-in account: as before, no account.
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    codex_turn(&stack).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let stack = stack
+        .with_registry(&["acp-codex::harness::describe", "acp-codex::harness::turn"])
+        .await;
+    stack.data.lock().unwrap().calls.clear();
+    let turns = codex_turn(&stack).await;
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+}
+
 // Prevents: a harness that declares neither `accounts` nor a family handed
 // one, or the Codex owner asked for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

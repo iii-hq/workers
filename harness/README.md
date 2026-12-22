@@ -1828,9 +1828,15 @@ pin on `accounts.<family>`, else the default account the family's owner
 lists now (`"global"` in the conversation follows the default, even in a
 pinned project); its owner is asked, never tmux. `<namespace>::harness::turn`
 gets it as `account {id, source, family, name}`, the record and the verbose
-`harness::status` keep it. With no worker holding the family, a turn gets no
-account, as before; one pinned to an account fails with
-`harness.accounts_unavailable` then, so it never runs on another (D308). A
+`harness::status` keep it. With no worker holding the family (it left, is
+restarting, or two workers claim it), a turn gets no account and its agent
+runs on its own sign-in, as before; when the default its owner listed last,
+while this harness runs, is another account than the built-in one, the turn
+says so: `account {id: <the built-in one's>, source: "fallback", family,
+name, why: "Codex's accounts didn't answer; this ran on the built-in
+sign-in."}`, so nobody reads the default's name over it. One pinned to an
+account fails with `harness.accounts_unavailable` then, so it never runs on
+another (D308). A
 pin to an account the owner no longer lists fails with
 `harness.unknown_account` ("The Codex account … no longer exists."), and an
 owner that can't answer, asked twice 500 ms apart, with
@@ -1838,6 +1844,10 @@ owner that can't answer, asked twice 500 ms apart, with
 each account's conversations (`used_by.conversations`) by the account their
 last turn ran on. `switch_now` for such a family answers `not_supported`: its
 agents start on the account at each turn, and nothing waits.
+
+Known limits: pins name account ids, so an account removed and a new one
+given its id later inherits its conversations' and projects' pins, as Claude
+Code's do.
 
 **Skipping Claude Code's permission prompts.** Every turn of the harness
 `claude-code` (provider-claude-code) that reaches its worker resolves, when it

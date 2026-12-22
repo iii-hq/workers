@@ -8601,6 +8601,7 @@ mod tests {
             project_id: None,
             family: None,
             name: None,
+            why: None,
         });
         assert_eq!(
             serde_json::to_value(super::stored_failure(&record, failure)).unwrap(),
@@ -8636,6 +8637,7 @@ mod tests {
             project_id: None,
             family: None,
             name: None,
+            why: None,
         });
         let stored = super::stored_failure(&record, super::UNKNOWN_ACCOUNT_FAILURE);
         assert_eq!(stored.code, "harness.unknown_account");
