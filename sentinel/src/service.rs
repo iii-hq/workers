@@ -77,14 +77,10 @@ impl<D: Db> Service<D> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            where_sql
-                .push_str(" AND (title LIKE ? OR message_sample LIKE ? OR function_id LIKE ?)");
-            let pattern = format!("%{}%", escape_like(search));
-            params.extend([
-                json!(pattern.clone()),
-                json!(pattern.clone()),
-                json!(pattern),
-            ]);
+            const COLUMNS: [&str; 4] = ["title", "message_sample", "function_id", "service_name"];
+            where_sql.push_str(&format!(" AND ({} LIKE ?)", COLUMNS.join(" LIKE ? OR ")));
+            let pattern = json!(format!("%{}%", escape_like(search)));
+            params.extend(COLUMNS.map(|_| pattern.clone()));
         }
 
         // Both sides are counted under the same filters, so the page can say
@@ -709,6 +705,8 @@ fn summary(row: &NamedRow, sessions_affected: u64, sparkline: Vec<u64>) -> Group
         has_diagnosis: text(row, "diagnosis_id").is_some(),
         ignore_rule: text(row, "ignore_rule")
             .and_then(|json| serde_json::from_str::<IgnoreRuleV1>(&json).ok()),
+        ignore_baseline: text(row, "ignore_baseline")
+            .and_then(|json| serde_json::from_str::<IgnoreBaselineV1>(&json).ok()),
         regressed_at_ms: number(row, "regressed_at_ms"),
         resolved_at_ms: number(row, "resolved_at_ms"),
         resolved_version: text(row, "resolved_version"),

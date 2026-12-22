@@ -1,5 +1,5 @@
 {
-  "description": "List error groups, regressions first. Filters by state, worker, time window and a search over title, message and function id; defaults to the open states.",
+  "description": "List error groups, regressions first. Filters by state, worker, time window and a search over title, message, function id and worker; defaults to the open states.",
   "function_id": "sentinel::groups::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -86,7 +86,7 @@
       },
       "search": {
         "default": null,
-        "description": "Matches the title, the message sample and the function id.",
+        "description": "Matches the title, the message sample, the function id and the worker.",
         "type": [
           "string",
           "null"
@@ -221,6 +221,17 @@
           },
           "id": {
             "type": "string"
+          },
+          "ignore_baseline": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IgnoreBaselineV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the rule counts from: how many occurrences there were, and which version ran, when it was set. `occurrence_count` less the one here is how many came since."
           },
           "ignore_rule": {
             "anyOf": [
@@ -368,6 +379,27 @@
           "confidence",
           "kind",
           "source"
+        ],
+        "type": "object"
+      },
+      "IgnoreBaselineV1": {
+        "additionalProperties": false,
+        "description": "What the ignore rule is measured against, captured when it was set.",
+        "properties": {
+          "occurrence_count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "worker_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "occurrence_count"
         ],
         "type": "object"
       },

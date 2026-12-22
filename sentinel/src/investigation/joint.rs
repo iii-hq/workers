@@ -18,7 +18,10 @@ impl<D: Db> Investigations<D> {
             || request.profile_id.len() > 128
             || request.request_id.trim().is_empty()
             || request.request_id.len() > 128
-            || request.hypothesis.as_ref().is_some_and(|s| s.len() > 2000)
+            || request
+                .hypothesis
+                .as_ref()
+                .is_some_and(|s| s.len() > MAX_HYPOTHESIS_BYTES)
         {
             return Err(SentinelError::invalid(
                 "select 2..5 distinct issues; bounded profile/request id required; hypothesis <= 2000 UTF-8 bytes",

@@ -41,7 +41,7 @@ pub const STATUS_ID: &str = "sentinel::status";
 pub const STATUS_DESC: &str = "Health and counters: whether ingest is enabled, the state of the engine's telemetry stores, per-source ingest counters (including values redacted on capture and traces lost before capture), group and investigation counts, and which mapped repositories are present on this machine.";
 
 pub const GROUPS_LIST_ID: &str = "sentinel::groups::list";
-pub const GROUPS_LIST_DESC: &str = "List error groups, regressions first. Filters by state, worker, time window and a search over title, message and function id; defaults to the open states.";
+pub const GROUPS_LIST_DESC: &str = "List error groups, regressions first. Filters by state, worker, time window and a search over title, message, function id and worker; defaults to the open states.";
 pub const GROUPS_GET_ID: &str = "sentinel::groups::get";
 pub const GROUPS_GET_DESC: &str = "Read one error group with its latest occurrence, and whether that occurrence's trace is still readable in the engine or only as the frozen snapshot.";
 pub const GROUPS_RESOLVE_ID: &str = "sentinel::groups::resolve";

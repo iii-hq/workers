@@ -47,6 +47,8 @@ use message::{MessageContext, PreviousOccurrence};
 const RECONCILE_BATCH: usize = 25;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
+/// What a person may add to an investigation, one group or several.
+const MAX_HYPOTHESIS_BYTES: usize = 2000;
 
 /// What a turn looked like when the harness was last asked.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -171,6 +173,14 @@ impl<D: Db> Investigations<D> {
         request: InvestigateRequestV1,
     ) -> Result<Outcome<InvestigateResponseV1>, SentinelError> {
         let config = self.config.read().await.clone();
+        let hypothesis = request
+            .hypothesis
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        if hypothesis.is_some_and(|text| text.len() > MAX_HYPOTHESIS_BYTES) {
+            return Err(SentinelError::invalid("hypothesis <= 2000 UTF-8 bytes"));
+        }
         let group = self.group_row(&request.group_id).await?;
 
         let mode = request.mode.unwrap_or_default();
@@ -260,6 +270,7 @@ impl<D: Db> Investigations<D> {
                 &occurrence,
                 repository.clone(),
                 checkout_ref.clone(),
+                hypothesis.map(str::to_string),
             )
             .await?;
         let title = format!("Sentinel: {}", context.title);
@@ -935,6 +946,7 @@ impl<D: Db> Investigations<D> {
         occurrence: &NamedRow,
         repository: Option<crate::RepositoryConfigV1>,
         checkout_ref: Option<String>,
+        hypothesis: Option<String>,
     ) -> Result<MessageContext, SentinelError> {
         let group_id = text(group, "id").unwrap_or_default();
         let occurrence_id = text(occurrence, "id").unwrap_or_default();
@@ -988,6 +1000,7 @@ impl<D: Db> Investigations<D> {
             evidence: text(occurrence, "evidence")
                 .and_then(|json| serde_json::from_str(&json).ok()),
             previous,
+            hypothesis,
         })
     }
 }

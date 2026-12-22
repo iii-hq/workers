@@ -338,6 +338,70 @@ async fn ignoring_captures_its_baseline_from_the_moment_somebody_said_so() {
     );
 }
 
+#[tokio::test]
+async fn a_silenced_group_says_what_its_rule_counts_from() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    service
+        .ignore(ignore(&group, IgnoreRuleV1::Occurrences { count: 50 }))
+        .await
+        .expect("ignore");
+    for at in 1..=3 {
+        store
+            .record_occurrence(&write("fp", &format!("more-{at}"), "queue", NOW + at))
+            .await
+            .expect("record");
+    }
+
+    let listed = service
+        .list(GroupsListRequestV1 {
+            status: Some(vec![GroupStatusV1::Ignored]),
+            ..Default::default()
+        })
+        .await
+        .expect("list");
+    let got = service
+        .get(GroupGetRequestV1::new(&group))
+        .await
+        .expect("get");
+    for summary in [&listed.groups[0], &got.group] {
+        let baseline = summary.ignore_baseline.as_ref().expect("a baseline");
+        assert_eq!(baseline.occurrence_count, 1);
+        assert_eq!(baseline.worker_version.as_deref(), Some("0.23.0"));
+        assert_eq!(summary.occurrence_count - baseline.occurrence_count, 3);
+    }
+
+    service
+        .unignore(GroupActionRequestV1::new(&group))
+        .await
+        .expect("unignore");
+    let open = service
+        .get(GroupGetRequestV1::new(&group))
+        .await
+        .expect("get");
+    assert_eq!(open.group.ignore_baseline, None);
+}
+
+#[tokio::test]
+async fn a_search_finds_a_worker_by_its_name() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let mut mail = write("fp_mail", "a", "mailer", NOW);
+    mail.title = "SMTP 421".into();
+    mail.function_id = None;
+    let mail = create(&store, &mail).await;
+    create(&store, &write("fp_queue", "b", "queue", NOW)).await;
+
+    let found = service
+        .list(GroupsListRequestV1 {
+            search: Some("mailer".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("list");
+    let ids: Vec<&str> = found.groups.iter().map(|g| g.id.as_str()).collect();
+    assert_eq!(ids, [mail.as_str()]);
+}
+
 /// The columns a decision writes, as the store has them.
 async fn decision(store: &Store<TestDb>, group_id: &str) -> Value {
     let rows = store

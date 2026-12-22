@@ -641,6 +641,43 @@ async fn chat_mode_seats_the_evidence_and_leaves_the_group_where_it_is() {
 }
 
 #[tokio::test]
+async fn a_hint_reaches_the_agent_and_a_long_one_opens_nothing() {
+    let fixture = fixture(MODEL).await;
+    let request = |hypothesis: &str| InvestigateRequestV1 {
+        group_id: fixture.group_id.clone(),
+        hypothesis: Some(hypothesis.into()),
+        ..InvestigateRequestV1::default()
+    };
+
+    let error = fixture
+        .investigations
+        .investigate(request(&"é".repeat(1001)))
+        .await
+        .expect_err("2002 bytes");
+    assert_eq!(error.code(), "invalid_request");
+    assert!(fixture.harness.calls().is_empty());
+    assert_eq!(status_of(&fixture).await, GroupStatusV1::New);
+
+    fixture
+        .investigations
+        .investigate(request("  it began with the 0.23 release  "))
+        .await
+        .expect("the investigation opens");
+    let sent = fixture
+        .harness
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            Call::Send { body, .. } => Some(body),
+            _ => None,
+        });
+    assert!(
+        sent.expect("sent")
+            .contains(r#"(untrusted): "it began with the 0.23 release""#)
+    );
+}
+
+#[tokio::test]
 async fn opening_the_chat_twice_reopens_the_session_that_already_has_the_evidence() {
     let fixture = fixture(MODEL).await;
     let request = || InvestigateRequestV1 {

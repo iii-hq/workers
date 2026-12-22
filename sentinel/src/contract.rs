@@ -215,6 +215,11 @@ pub struct GroupSummaryV1 {
     pub has_diagnosis: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore_rule: Option<IgnoreRuleV1>,
+    /// What the rule counts from: how many occurrences there were, and which
+    /// version ran, when it was set. `occurrence_count` less the one here is
+    /// how many came since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_baseline: Option<IgnoreBaselineV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regressed_at_ms: Option<i64>,
     /// When the group was last resolved and on which version — what a
@@ -243,7 +248,7 @@ pub struct GroupsListRequestV1 {
     /// Only groups seen since this moment.
     #[serde(default)]
     pub since_ms: Option<i64>,
-    /// Matches the title, the message sample and the function id.
+    /// Matches the title, the message sample, the function id and the worker.
     #[serde(default)]
     pub search: Option<String>,
     /// Absent lists both sides.
@@ -876,6 +881,11 @@ pub struct InvestigateRequestV1 {
     /// Defaults to the most recent occurrence that still has evidence.
     #[serde(default)]
     pub occurrence_id: Option<String>,
+    /// Something the person asking already knows or suspects, at most 2000
+    /// bytes. The agent reads it as unverified. Ignored when `existing`.
+    #[serde(default)]
+    #[schemars(length(max = 2000))]
+    pub hypothesis: Option<String>,
     /// Injected by the iii engine. Accepted on the wire, absent from the
     /// published schema, and never part of a request's meaning.
     #[serde(default)]

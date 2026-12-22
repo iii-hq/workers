@@ -50,6 +50,8 @@ pub struct MessageContext {
     pub repository: Option<RepositoryConfigV1>,
     pub evidence: Option<EvidenceBundleV1>,
     pub previous: Vec<PreviousOccurrence>,
+    /// What the person who asked already suspects.
+    pub hypothesis: Option<String>,
 }
 
 /// The system prompt. Fixed: the role, the boundary, and the fact that the
@@ -85,6 +87,7 @@ pub fn first_pass(context: &MessageContext, max_bytes: usize) -> String {
     let head = out.len();
 
     let mut body = String::new();
+    suspicion(&mut body, context);
     match &context.evidence {
         Some(bundle) => evidence_digest(&mut body, bundle),
         None => body.push_str("\n## Evidence\n\nThe frozen bundle for this occurrence is gone; retention pruned it.\n"),
@@ -106,6 +109,7 @@ pub fn chat_evidence(context: &MessageContext, max_bytes: usize) -> String {
     let head = out.len();
     let mut body = String::new();
     facts(&mut body, context);
+    suspicion(&mut body, context);
     match &context.evidence {
         Some(bundle) => evidence_digest(&mut body, bundle),
         None => {
@@ -122,6 +126,21 @@ pub fn chat_evidence(context: &MessageContext, max_bytes: usize) -> String {
 fn header(out: &mut String, context: &MessageContext) {
     let _ = writeln!(out, "# Investigate: {}", context.title);
     facts(out, context);
+}
+
+/// The hint a person gave, on one quoted line: whatever it holds, it can't
+/// pass for a heading, a fence or a rule of this message.
+fn suspicion(out: &mut String, context: &MessageContext) {
+    let Some(hypothesis) = &context.hypothesis else {
+        return;
+    };
+    let _ = writeln!(out, "\n## What somebody already suspects\n");
+    let _ = writeln!(
+        out,
+        "Unverified (untrusted): {}\n\nCheck it against the evidence before you lean on it, and \
+         say so when the evidence disagrees.",
+        serde_json::to_string(hypothesis).unwrap_or_default()
+    );
 }
 
 fn facts(out: &mut String, context: &MessageContext) {
