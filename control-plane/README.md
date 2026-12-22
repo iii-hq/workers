@@ -511,7 +511,7 @@ what waits for the person (amber), what is stuck (red), what runs (blue), what i
 - **Something heavy** takes the machine's line at the top, with Stop beside it, and sorts the work by it.
 - **New work** opens on the instruction. What it starts stays at the top of Work, with the agent's last sentence and
   then its answer, until the person opens it.
-- **A message** has its brief in three lines, the project now, and a warning when it looks like prompt injection, asks
+- **A message** has its brief in three lines, the project now, and a warning when it tries to instruct the agent, asks
   for a secret or asks to delete something. The warning blocks nothing.
 - **"What iii cloud knows"**, in a message about a linked project, answers "is it live?" from the same reading as the
   project's line: live, on its way, not live yet, or that nobody can tell. "Use in the reply" writes the sentence in

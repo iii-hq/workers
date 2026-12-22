@@ -53,6 +53,7 @@ import {
   lineText,
   marked,
   nowRows,
+  type RiskWords,
   riskWords,
   isAnswered,
   isRefusal,
@@ -408,13 +409,13 @@ function AnswerBox({
 // --- what the agent says of it (guide 2.6) --------------------------------------------------------------------------
 
 /** The warning at the top of the thread. It folds to its first line, and blocks nothing. */
-function RiskBand({ words, reason }: { words: string; reason?: string }) {
+function RiskBand({ risk, reason }: { risk: RiskWords; reason?: string }) {
   const [open, setOpen] = useState(true)
   return (
-    <div className="cp-ms-riskb" role="note">
+    <div className={`cp-ms-riskb is-${risk.tone}`} role="note">
       <button type="button" aria-expanded={reason ? open : undefined} disabled={!reason} onClick={() => setOpen(!open)}>
         <ShieldAlert size={16} aria-hidden="true" />
-        <span>{words}</span>
+        <span>{risk.long}</span>
         {reason && <ChevronDown size={16} aria-hidden="true" className={open ? 'is-open' : ''} />}
       </button>
       {reason && open && <p>{reason}</p>}
@@ -807,7 +808,7 @@ export function MessageScreen(props: MessageScreenProps) {
   )
 
   const risk = t && briefState(t) === 'ready' ? riskWords(t.brief?.risk?.kind) : null
-  const band = risk && <RiskBand words={risk.long} reason={t?.brief?.risk?.reason} />
+  const band = risk && <RiskBand risk={risk} reason={t?.brief?.risk?.reason} />
   const canUse = state === 'ready' || state === 'writing' || state === 'draft_ready'
   const cloud = t?.project ? props.cloudOf(t.project.id) : null
   const knows = t && cloudKnows(cloud, t.brief, now)
@@ -817,7 +818,7 @@ export function MessageScreen(props: MessageScreenProps) {
   const known = knows && <CloudKnowsCard knows={knows} reply={reply} text={text} onUse={onUse} />
   const thread =
     t == null ? null : (
-      <section className="cp-ms-thread" aria-label={`Conversation with ${who}`}>
+      <section className={`cp-ms-thread ${risk?.tone === 'warn' ? 'is-warned' : ''}`} aria-label={`Conversation with ${who}`}>
         <ThreadHeader t={t} onBack={wide ? null : onBack} onOpenChannel={() => props.onOpenChannel(null)} menu={menu} />
         {band}
         {!wide && brief}

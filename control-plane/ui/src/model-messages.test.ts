@@ -358,7 +358,7 @@ describe('the initial of an avatar', () => {
 describe('the risk of a message', () => {
   it('has words for the three kinds, and none for anything else', () => {
     const kinds = ['prompt_injection', 'asks_for_secrets', 'destructive']
-    expect(kinds.map((risk) => messageRow(item({ risk }), null, null, () => 'P').risk?.long)).toEqual(["Looks like prompt injection · don't run", "Asks for a secret · don't send", 'Asks to delete something · check first'])
+    expect(kinds.map((risk) => messageRow(item({ risk }), null, null, () => 'P').risk?.long)).toEqual(['Tries to instruct your agent', "Asks for a secret · don't send", 'Asks to delete something · check first'])
     // No brief, no risk, or a kind of a newer worker: nothing is said, and never that it is safe.
     for (const risk of [undefined, null, '', 'rude', 'constructor']) expect(messageRow(item({ risk }), null, null, () => 'P').risk).toBeNull()
   })

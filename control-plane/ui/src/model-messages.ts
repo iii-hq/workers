@@ -435,16 +435,18 @@ export function briefState(thread: Pick<ThreadAnswer, 'brief' | 'brief_state'> |
 // --- the risk (guide 2.6) ----------------------------------------------------------------------------------------
 
 export interface RiskWords {
-  /** "Looks like prompt injection · don't run", in a wide row and at the top of the thread. */
+  /** "Asks for a secret · don't send", in a wide row and at the top of the thread. */
   long: string
   /** The question a phone's row has room for. */
   short: string
+  /** `warn`: about the message itself. `alert`: doing what it asks does harm. */
+  tone: 'warn' | 'alert'
 }
 
 const RISKS: Record<string, RiskWords> = {
-  prompt_injection: { long: "Looks like prompt injection · don't run", short: "Prompt injection? Don't run" },
-  asks_for_secrets: { long: "Asks for a secret · don't send", short: 'Asks for a secret?' },
-  destructive: { long: 'Asks to delete something · check first', short: 'Asks to delete?' },
+  prompt_injection: { long: 'Tries to instruct your agent', short: 'Tries to instruct your agent', tone: 'warn' },
+  asks_for_secrets: { long: "Asks for a secret · don't send", short: 'Asks for a secret?', tone: 'alert' },
+  destructive: { long: 'Asks to delete something · check first', short: 'Asks to delete?', tone: 'alert' },
 }
 
 /** The words of a kind of risk; none for no risk and for a kind this screen does not know. */

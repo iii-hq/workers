@@ -368,13 +368,12 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
                 {row.project?.name ?? row.where} · {age}
               </span>
             </span>
-            {row.risk ? (
-              <span className="cp-ms-risk">
+            <span className="cp-wk-need-x2">{row.firstLine ? `“${row.firstLine}”` : row.where}</span>
+            {row.risk && (
+              <span className={`cp-ms-risk is-${row.risk.tone}`}>
                 <ShieldAlert size={16} aria-hidden="true" />
                 {row.risk.short}
               </span>
-            ) : (
-              <span className="cp-wk-need-x2">{row.firstLine ? `“${row.firstLine}”` : row.where}</span>
             )}
           </button>
           <span className="cp-wk-need-a">
@@ -407,7 +406,7 @@ export function MessageRow({ row, handlers, narrow, now, nameCount, indent, lead
           </button>
         )}
         {row.risk && (
-          <button type="button" className="cp-ms-risk" onClick={open}>
+          <button type="button" className={`cp-ms-risk is-${row.risk.tone}`} onClick={open}>
             <ShieldAlert size={16} aria-hidden="true" />
             {row.risk.long}
           </button>

@@ -943,10 +943,13 @@
 [data-iii-ui='control-plane'] .cp-ms-rows li > span { display: inline-flex; align-items: center; gap: 7px; flex: none; margin-left: auto; font-size: 12px; color: var(--color-ink-faint); }
 /* the risk: a warning in the row and over the thread, and the words that caused it */
 [data-iii-ui='control-plane'] .cp-ms-risk { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 100%; height: 24px; padding: 0 9px 0 7px; border: 0; border-radius: var(--radius-sm); background: var(--color-alert-muted); color: var(--color-alert-strong); font: inherit; font-size: 12px; line-height: 1; font-weight: var(--font-weight-medium); white-space: nowrap; }
+[data-iii-ui='control-plane'] .cp-ms-risk.is-warn, [data-iii-ui='control-plane'] .cp-ms-riskb.is-warn { background: var(--color-warn-muted); }
+[data-iii-ui='control-plane'] .cp-ms-risk.is-warn, [data-iii-ui='control-plane'] .cp-ms-riskb.is-warn button { color: var(--color-warn-strong); }
 [data-iii-ui='control-plane'] button.cp-ms-risk { cursor: pointer; }
-[data-iii-ui='control-plane'] .cp-wk-need-x > .cp-ms-risk { align-self: flex-start; }
+[data-iii-ui='control-plane'] .cp-wk-need-x > .cp-ms-risk { align-self: flex-start; margin-top: 4px; }
 [data-iii-ui='control-plane'] .cp-ms-risk svg, [data-iii-ui='control-plane'] .cp-ms-riskb svg { flex: none; color: var(--color-alert); }
 [data-iii-ui='control-plane'] .cp-ms-risk svg { width: 14px; height: 14px; }
+[data-iii-ui='control-plane'] .cp-ms-risk.is-warn svg, [data-iii-ui='control-plane'] .cp-ms-riskb.is-warn svg { color: var(--color-warn); }
 [data-iii-ui='control-plane'] .cp-ms-riskb { flex: none; margin: 12px 12px 0; border-radius: var(--radius-lg); background: var(--color-alert-muted); font-size: 14px; line-height: 20px; overflow: clip; }
 [data-iii-ui='control-plane'] .cp-ms-riskb button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px 0 14px; border: 0; background: none; color: var(--color-alert-strong); font: inherit; font-weight: var(--font-weight-semibold); text-align: left; }
 [data-iii-ui='control-plane'] .cp-ms-riskb button:not(:disabled) { cursor: pointer; }
@@ -954,6 +957,7 @@
 [data-iii-ui='control-plane'] .cp-ms-riskb .is-open { transform: rotate(180deg); }
 [data-iii-ui='control-plane'] .cp-ms-riskb p { margin: 0; padding: 0 14px 14px 40px; color: var(--color-ink); }
 [data-iii-ui='control-plane'] .cp-ms-bub mark { padding: 1px 2px; border-radius: var(--radius-xs) var(--radius-xs) 0 0; background: var(--color-alert-muted); color: inherit; box-shadow: inset 0 -2px 0 var(--color-alert); }
+[data-iii-ui='control-plane'] .cp-ms-thread.is-warned .cp-ms-bub mark { background: var(--color-warn-muted); box-shadow: inset 0 -2px 0 var(--color-warn); }
 /* on a phone the screen is the thread: its header is the bar, and nothing has a frame of its own */
 [data-iii-ui='control-plane'] .cp-ms-one .cp-ms-thread { gap: 10px; border-radius: 0; background: none; box-shadow: none; overflow: visible; }
 [data-iii-ui='control-plane'] .cp-ms-one .cp-ms-riskb { margin: 0; }
