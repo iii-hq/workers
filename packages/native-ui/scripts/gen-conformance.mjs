@@ -465,7 +465,7 @@ export const FLOWS = [
     name: 'catalog6-rows',
     app: 'catalog6-rows',
     description:
-      "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series.",
+      "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series. ListRow subtitleTone (31): danger under a name, and back to the default when the bar is selected; the next row's subtitle is a path, in mono.",
     host: { ns: 'demo', ...HOST, now: NOW, env: { windowClass: 'wide' } },
     async run(h) {
       await h.mount('root')

@@ -95,10 +95,10 @@ page whose pieces send events says the last one on top, `<prefix>-last`.
 | `rows` | `dg-letters` (41 rows, two marked) with `dg-only-<all, receipt, shipped, password-reset>` and `dg-put-back`, `dg-last`; `dg-few`: the script keeps three at most, a fourth mark goes back |
 | `bars` | `br-call` (opposed, live, a fifth of a second a bar), `br-planned` (to pick), `br-beside`, `br-live`, `br-only-ahead`, `br-no-ahead`, `br-thin` |
 | `hold` | `hd-mic` with `hd-says`, `hd-all` (press and long press too), `hd-only`, `hd-off`, `hd-loading` |
-| `keys` | A Page around a ListDetail: `ky-last`, `ky-field` (a field keeps the letters), `ky-sheet` (nothing works under it), `ky-row-0` to `ky-row-7`, `ky-detail`. The list has j, k, enter, mod+enter, shift+a, shift+mod+arrowdown, `/` and one that is wrong; the detail a, j, mod+arrowleft. Side by side both work, the detail's first; on a phone only the detail's |
+| `keys` | A Page around a ListDetail: `ky-last`, `ky-field` (a field keeps the letters), `ky-sheet` (nothing works under it), `ky-row-0` to `ky-row-7` (a reason under each, `subtitleTone`: 0 danger, 1 attention and cut at its end, 2 a path cut in its middle, 3 success, 4 none), `ky-detail`. The list has j, k, enter, mod+enter, shift+a, shift+mod+arrowdown, `/` and one that is wrong; the detail a, j, mod+arrowleft. Side by side both work, the detail's first; on a phone only the detail's |
 | `chat` | `ch-start`, `ch-open` (`demo-session`), `ch-gone`, `ch-empty` (invalid) |
 | `mic` | `mc-wave`, `mc-wave-hue`; `mc-hold`, `mc-start`, `mc-short` (3 s at most), `mc-later` (says where it goes after 1.5 s), `mc-stop` |
-| `feed` | `fd-list`: 30 items with `fd-picture` (its `zoom` is ignored there) and `fd-words` |
+| `feed` | `fd-list`: 30 items, a `ListRow` whose `subtitleTone` is the item's (warning every third) with `fd-picture` (its `zoom` is ignored there) and `fd-words` |
 
 The widget `last-click` (M, L): `wg-picture`, `wg-last`, `wg-talk` (records
 for 10 s), `wg-open` (opens the app at `zoom`).

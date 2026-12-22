@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { calls, files } from '../examples/catalog6/fixtures.mjs'
 import { sealedFor, serveOutside } from '../examples/catalog6/outside.mjs'
 import { buildNativeUi } from '../src/build.mjs'
+import { ENUMS, TYPES } from '../src/generated/catalog'
 import { createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
 import { pkg } from './helpers'
 
@@ -672,6 +673,19 @@ describe('examples/catalog6', () => {
     await h.press('dg-only-all')
     for (const key of ['m2', 'm3', 'm4']) await h.check('dg-few', key)
     expect(h.prop('dg-few', 'checked')).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('says why under each name, in its tone, also from an item of a List', async () => {
+    const h = await open('keys')
+    const tones = [0, 1, 2, 3, 4].map((i) => h.prop(`ky-row-${i}`, 'subtitleTone'))
+    expect(tones).toEqual(['danger', 'attention', undefined, 'success', undefined])
+    expect(h.prop('ky-row-2', 'subtitleMono')).toBe(true)
+    const feed = await open('feed')
+    const row = feed.ops.find((op) => op[0] === 1 && op[2] === TYPES.ListRow.tag)
+    const bound = feed.ops.find((op) => op[0] === 2 && op[1] === row?.[1] && op[2] === 31)
+    expect(bound?.[3]).toEqual({ $item: 'tone' })
+    const items = feed.items('fd-list') as { tone: number }[]
+    expect(items.slice(0, 2).map((i) => i.tone)).toEqual([ENUMS.tone.indexOf('warning'), 0])
   })
 
   it('answers keys, the detail before the list, and none under a sheet', async () => {

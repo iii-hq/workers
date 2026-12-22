@@ -29,6 +29,7 @@ import {
   Show,
   Text,
   TextField,
+  type Tone,
   Waveform,
   Widget,
 } from '@iii-dev/native-ui'
@@ -385,6 +386,18 @@ export function HoldPage() {
 
 // ── Shortcuts ───────────────────────────────────────────────────────────────
 
+/** Why a pull request waits, in its tone; the longest is cut at its end, the path in its middle. */
+const REASONS: { says: string; tone?: Tone; mono?: boolean }[] = [
+  { says: 'Mira approved, 1 check failed', tone: 'danger' },
+  {
+    says: 'Asked for your review 2 h ago, after Client said that the total on the receipt was wrong',
+    tone: 'attention',
+  },
+  { says: 'packages/checkout/src/receipts/totals/count-a-coupon-once.test.ts', mono: true },
+  { says: 'Ready to merge', tone: 'success' },
+  { says: 'Draft' },
+]
+
 export function KeysPage() {
   const [last, setLast] = createSignal('none')
   const [at, setAt] = createSignal(0)
@@ -434,6 +447,9 @@ export function KeysPage() {
                 <ListRow
                   testTag={`ky-row-${i}`}
                   title={`Pull request #${482 - i}`}
+                  subtitle={REASONS[i % REASONS.length].says}
+                  subtitleTone={REASONS[i % REASONS.length].tone ?? 'default'}
+                  subtitleMono={REASONS[i % REASONS.length].mono ?? false}
                   selected={at() === i}
                   onPress={() => {
                     setAt(i)
@@ -580,6 +596,8 @@ export function FeedPage() {
     items: Array.from({ length: 30 }, (_, i) => ({
       id: `f${i}`,
       title: i % 3 ? 'Clicked “Confirm receipt”' : 'Clicked the field under “Counted”',
+      detail: i % 3 ? 'The total went from 11 to 12' : 'Nothing changed in 4 s, so it pressed again',
+      tone: (i % 3 ? 'default' : 'warning') as Tone,
       time: now - i * 47_000,
       file: file(i % 2 ? 'delivery-done.jpg' : 'delivery.jpg', `delivery-${i % 2}`),
       region: i % 3 ? regionAround(CONFIRM.x, CONFIRM.y, 0.2, 0.18) : regionAround(0.582, 0.372, 0.2, 0.18),
@@ -605,6 +623,8 @@ export function FeedPage() {
               <ListRow
                 time={row.time}
                 title={row.title}
+                subtitle={row.detail}
+                subtitleTone={row.tone}
                 onPress={(item: { id: string }) => setLast(`row ${item.id}`)}
               />
               <Image

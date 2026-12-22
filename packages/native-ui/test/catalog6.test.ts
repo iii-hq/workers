@@ -47,6 +47,7 @@ describe('the version an app declares', () => {
         'Image.region',
         'Scroll.snap',
         'Markdown.images',
+        'ListRow.subtitleTone',
         'DataGrid.checked',
         'Diff kind="words"',
         'Chart.ahead',

@@ -433,6 +433,7 @@ export interface ListBaseProps extends CommonProps {
 /** ListRow (31). */
 export interface ListRowProps extends CommonProps {
   title?: Prop<string>
+  /** One line under the title. Where it is too long, it is cut in the middle with subtitleMono (a path, an id), at its end otherwise (a sentence). */
   subtitle?: Prop<string>
   icon?: Prop<IconName>
   selected?: Prop<boolean>
@@ -454,6 +455,8 @@ export interface ListRowProps extends CommonProps {
   zone?: Prop<string>
   /** Catalogue 5: the time's colour (warning for a start shared with another); default = the ink. */
   timeTone?: Prop<Tone>
+  /** Catalogue 6: the subtitle's colour, for the reason under a name (Mira approved, 1 check failed); default = its usual faint ink. Never the colour alone: the words say it too. */
+  subtitleTone?: Prop<Tone>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   leading?: JSX.Element
@@ -658,7 +661,7 @@ export interface MeterProps extends CommonProps {
 export interface StepsProps extends CommonProps {
   /** [{title, detail?, state?, progress?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step. */
   items?: Prop<readonly StepItem[]>
-  /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them (scrolls sideways when they do not fit). */
+  /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them, at least 88 dp a step where any step has a detail, 64 otherwise (scrolls sideways when they do not fit). */
   axis?: Prop<Axis>
   /** Titles only: no details and no progress. */
   compact?: Prop<boolean>
@@ -717,7 +720,7 @@ export interface TimelineProps extends CommonProps {
   selected?: Prop<string>
   /** The small form, for a widget: lanes 24 dp tall, no detail, no axis labels and no chip (the now line and the marks stay). */
   dense?: Prop<boolean>
-  /** The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width. */
+  /** The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width. 0 = no names: neither a lane's dot nor its label is drawn, and a screen reader still says them. */
   labelWidth?: Prop<number>
   onSelect?: (track: string, mark: string | null) => void
 }

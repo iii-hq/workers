@@ -155,6 +155,7 @@ const ADDED = {
     'Scroll.onSelect',
     'Markdown.images',
     'Markdown.onOpen',
+    'ListRow.subtitleTone',
     'DataGrid.checked',
     'DataGrid.onCheck',
     'Diff.role',

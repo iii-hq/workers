@@ -135,11 +135,13 @@ export interface ShareFile {
 export interface Chat {
   /**
    * Opens a new conversation with `text` in its field, for the person to
-   * read, change and send: nothing is sent by itself. Resolves false when
-   * this environment has no Chat.
+   * read, change and send: nothing is sent by itself. The text is words and
+   * nothing else: no `#file(…)`, mention or command in it attaches or runs.
+   * Resolves false when this environment has no Chat. From a widget it needs
+   * a touch on a widget of the app in the last 5 s, else `forbidden`.
    */
   start(text: string): Promise<boolean>
-  /** Opens a conversation by its session id; false when there is none. */
+  /** Opens a conversation by its session id; false when there is none. From a widget: as `start`. */
   open(session: string): Promise<boolean>
 }
 
@@ -147,7 +149,7 @@ export interface Chat {
 export interface MicTarget {
   fn: string
   /**
-   * Its input. A string equal to `$seq` becomes the piece's number (from 0),
+   * Its input. A string equal to `$seq` becomes the call's number (from 0),
    * `$pcm` its sound (base64 of 16-bit mono PCM at 16,000 Hz) and `$last`
    * true in the last one: `{ id, seq: '$seq', pcm16_base64: '$pcm' }`.
    */
@@ -188,8 +190,10 @@ export interface MicRecording {
 export interface Mic {
   /**
    * Starts a recording, within 5 s of a touch of the person (an `onPress`,
-   * an `onHold`). Fails with `denied` (no permission), `busy` (one runs
-   * already), `forbidden` (nobody touched the app) or `unsupported`.
+   * an `onHold`). The app itself asks the person before the worker's first
+   * one, and remembers a yes. Fails with `denied` (they or the system said
+   * no; the next start asks again), `busy` (one runs already), `forbidden`
+   * (nobody touched the app) or `unsupported`.
    */
   start(opts?: MicOptions): Promise<MicRecording>
 }

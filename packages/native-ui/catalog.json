@@ -507,7 +507,7 @@
       "tag": 31, "name": "ListRow", "group": "collection", "consoleUi": "ListItem",
       "props": [
         { "tag": 16, "name": "title", "type": "string", "default": "" },
-        { "tag": 17, "name": "subtitle", "type": "string", "default": null },
+        { "tag": 17, "name": "subtitle", "type": "string", "default": null, "doc": "One line under the title. Where it is too long, it is cut in the middle with subtitleMono (a path, an id), at its end otherwise (a sentence)." },
         { "tag": 18, "name": "icon", "type": "icon", "default": null },
         { "tag": 19, "name": "selected", "type": "bool", "default": false },
         { "tag": 20, "name": "enabled", "type": "bool", "default": true },
@@ -520,7 +520,8 @@
         { "tag": 27, "name": "expandable", "type": "bool", "default": false, "doc": "Catalogue 5: the row opens and closes others: a 12 dp chevron in the row's start padding, right before the content. It takes no space of its own, so titles of one depth line up whether their rows expand or not. With time set it is not drawn (a schedule is no tree). A tap anywhere on the row is press, as always; the script flips expanded and adds or removes the rows." },
         { "tag": 28, "name": "expanded", "type": "bool", "default": false, "doc": "Catalogue 5: with expandable, the chevron points down instead of to the end side (a turn of 150 ms; none with reduced motion), and a screen reader says expanded or collapsed. Nothing is optimistic." },
         { "tag": 29, "name": "zone", "type": "string", "default": null, "doc": "Catalogue 5: the zone time is written in (timeAndData.zone)." },
-        { "tag": 30, "name": "timeTone", "type": "enum", "enum": "tone", "default": 0, "doc": "Catalogue 5: the time's colour (warning for a start shared with another); default = the ink." }
+        { "tag": 30, "name": "timeTone", "type": "enum", "enum": "tone", "default": 0, "doc": "Catalogue 5: the time's colour (warning for a start shared with another); default = the ink." },
+        { "tag": 31, "name": "subtitleTone", "type": "enum", "enum": "tone", "default": 0, "doc": "Catalogue 6: the subtitle's colour, for the reason under a name (Mira approved, 1 check failed); default = its usual faint ink. Never the colour alone: the words say it too." }
       ],
       "events": ["press", "longPress"],
       "slots": [
@@ -680,7 +681,7 @@
       "tag": 77, "name": "Steps", "group": "data", "consoleUi": "Steps",
       "props": [
         { "tag": 16, "name": "items", "type": "json", "default": [], "doc": "[{title, detail?, state?, progress?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step." },
-        { "tag": 17, "name": "axis", "type": "enum", "enum": "axis", "default": 0, "doc": "vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them (scrolls sideways when they do not fit)." },
+        { "tag": 17, "name": "axis", "type": "enum", "enum": "axis", "default": 0, "doc": "vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them, at least 88 dp a step where any step has a detail, 64 otherwise (scrolls sideways when they do not fit)." },
         { "tag": 18, "name": "compact", "type": "bool", "default": false, "doc": "Titles only: no details and no progress." }
       ],
       "events": ["select"],
@@ -725,7 +726,7 @@
         { "tag": 21, "name": "highlights", "type": "json", "default": null, "doc": "[{at, for, tone?, label?}], at most limits.maxTimelineHighlights: a stretch of time marked down every lane, under the marks, a 12 % fill of tone (missing = muted), 12 dp wide at least around its middle. label: what it means, for a screen reader (two start together), read before the lanes." },
         { "tag": 22, "name": "selected", "type": "string", "default": null, "doc": "The id of the track picked: its label and lane on the app's selected fill. null or no such track = none. Nothing is optimistic." },
         { "tag": 23, "name": "dense", "type": "bool", "default": false, "doc": "The small form, for a widget: lanes 24 dp tall, no detail, no axis labels and no chip (the now line and the marks stay)." },
-        { "tag": 24, "name": "labelWidth", "type": "dp", "default": null, "doc": "The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width." }
+        { "tag": 24, "name": "labelWidth", "type": "dp", "default": null, "doc": "The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width. 0 = no names: neither a lane's dot nor its label is drawn, and a screen reader still says them." }
       ],
       "events": ["select"],
       "slots": []
