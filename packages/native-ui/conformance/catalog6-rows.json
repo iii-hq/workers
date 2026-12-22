@@ -1,6 +1,6 @@
 {
   "name": "catalog6-rows",
-  "description": "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series.",
+  "description": "Catalogue 6, data, in a wide window. Diff kind words (2) with role (21). DataGrid checked (19): the person marks m4 and then m1 (26, [keys], every key marked, in the order of the rows); the script keeps them and leaves only the receipts, so m2 is hidden and still marked: marking m3 sends the visible ones first and m2 last. The header's box unmarks all the visible ones. The second grid keeps its own: the SDK sends checked again. Chart ahead (31): a tap on the second planned bar selects 4, after the three of series. ListRow subtitleTone (31): danger under a name, and back to the default when the bar is selected; the next row's subtitle is a path, in mono.",
   "catalog": 6,
   "encoding": "json-v0",
   "app": "conformance/apps/catalog6-rows.tsx",
@@ -16,13 +16,13 @@
   ],
   "fromVm": [
     "[[23,{\"sdk\":\"0.1.0\",\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
-    "[[1,1,40],[2,1,16,\"Rows\"],[1,2,1],[2,2,16,16],[2,2,5,1],[1,3,85],[2,3,16,[\"warehouse-api is slow at noon.\"]],[2,3,17,[\"warehouse-api is slow around noon on Fridays.\"]],[2,3,18,2],[2,3,21,2],[2,3,3,\"words\"],[3,2,0,0,3],[1,4,34],[2,4,16,[{\"id\":\"to\",\"title\":\"to\"},{\"id\":\"template\",\"title\":\"template\",\"type\":\"choice\"}]],[2,4,19,[\"m2\"]],[2,4,2,67108864],[2,4,3,\"grid\"],[2,4,5,1],[8,4,0,0,[{\"key\":\"m1\",\"cells\":[\"lia@moreira.example\",\"receipt\"]},{\"key\":\"m2\",\"cells\":[\"rui@tavares.example\",\"shipped\"]},{\"key\":\"m3\",\"cells\":[\"davi@rocha.example\",\"receipt\"]},{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"]}]],[3,2,0,1,4],[1,5,34],[2,5,16,[{\"id\":\"to\",\"title\":\"to\"},{\"id\":\"template\",\"title\":\"template\",\"type\":\"choice\"}]],[2,5,19,[\"m3\"]],[2,5,2,67108864],[2,5,3,\"one\"],[8,5,0,0,[{\"key\":\"m1\",\"cells\":[\"lia@moreira.example\",\"receipt\"]},{\"key\":\"m2\",\"cells\":[\"rui@tavares.example\",\"shipped\"]},{\"key\":\"m3\",\"cells\":[\"davi@rocha.example\",\"receipt\"]},{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"]}]],[3,2,0,2,5],[1,6,74],[2,6,16,2],[2,6,17,[3,5,4]],[2,6,19,[\"8h\",\"9h\",\"10h\",\"11h\",\"12h\"]],[2,6,31,[6,2]],[2,6,2,32],[2,6,3,\"hours\"],[3,2,0,3,6],[1,7,10],[2,7,16,\"m2 / none\"],[2,7,3,\"said\"],[3,2,0,4,7],[3,1,0,0,2],[7,1,1]]",
+    "[[1,1,40],[2,1,16,\"Rows\"],[1,2,1],[2,2,16,16],[2,2,5,1],[1,3,85],[2,3,16,[\"warehouse-api is slow at noon.\"]],[2,3,17,[\"warehouse-api is slow around noon on Fridays.\"]],[2,3,18,2],[2,3,21,2],[2,3,3,\"words\"],[3,2,0,0,3],[1,4,34],[2,4,16,[{\"id\":\"to\",\"title\":\"to\"},{\"id\":\"template\",\"title\":\"template\",\"type\":\"choice\"}]],[2,4,19,[\"m2\"]],[2,4,2,67108864],[2,4,3,\"grid\"],[2,4,5,1],[8,4,0,0,[{\"key\":\"m1\",\"cells\":[\"lia@moreira.example\",\"receipt\"]},{\"key\":\"m2\",\"cells\":[\"rui@tavares.example\",\"shipped\"]},{\"key\":\"m3\",\"cells\":[\"davi@rocha.example\",\"receipt\"]},{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"]}]],[3,2,0,1,4],[1,5,34],[2,5,16,[{\"id\":\"to\",\"title\":\"to\"},{\"id\":\"template\",\"title\":\"template\",\"type\":\"choice\"}]],[2,5,19,[\"m3\"]],[2,5,2,67108864],[2,5,3,\"one\"],[8,5,0,0,[{\"key\":\"m1\",\"cells\":[\"lia@moreira.example\",\"receipt\"]},{\"key\":\"m2\",\"cells\":[\"rui@tavares.example\",\"shipped\"]},{\"key\":\"m3\",\"cells\":[\"davi@rocha.example\",\"receipt\"]},{\"key\":\"m4\",\"cells\":[\"noa@pires.example\",\"receipt\"]}]],[3,2,0,2,5],[1,6,74],[2,6,16,2],[2,6,17,[3,5,4]],[2,6,19,[\"8h\",\"9h\",\"10h\",\"11h\",\"12h\"]],[2,6,31,[6,2]],[2,6,2,32],[2,6,3,\"hours\"],[3,2,0,3,6],[1,7,10],[2,7,16,\"m2 / none\"],[2,7,3,\"said\"],[3,2,0,4,7],[1,8,31],[2,8,16,\"Count a coupon once\"],[2,8,17,\"Mira approved, 1 check failed\"],[2,8,31,7],[2,8,3,\"reason\"],[3,2,0,5,8],[1,9,31],[2,9,16,\"coupon.ts\"],[2,9,17,\"packages/checkout/src/coupon.ts\"],[2,9,21,true],[2,9,3,\"path\"],[3,2,0,6,9],[3,1,0,0,2],[7,1,1]]",
     "[[2,4,19,[\"m2\",\"m4\"]],[2,7,16,\"m2 m4 / none\"]]",
     "[[8,4,1,1,[]],[8,5,1,1,[]],[2,4,19,[\"m1\",\"m2\",\"m4\"]],[2,7,16,\"m1 m2 m4 / none\"]]",
     "[[2,4,19,[\"m1\",\"m3\",\"m4\",\"m2\"]],[2,7,16,\"m1 m3 m4 m2 / none\"]]",
     "[[2,4,19,[\"m2\"]],[2,7,16,\"m2 / none\"]]",
     "[[2,5,19,[\"m3\"]]]",
-    "[[2,6,28,4],[2,7,16,\"m2 / 4\"]]"
+    "[[2,6,28,4],[2,8,31,0],[2,7,16,\"m2 / 4\"]]"
   ],
   "order": [
     "fromVm",
@@ -158,6 +158,26 @@
                   "props": {
                     "testTag": "said",
                     "text": "m2 / 4"
+                  }
+                },
+                {
+                  "type": "ListRow",
+                  "id": 8,
+                  "props": {
+                    "testTag": "reason",
+                    "title": "Count a coupon once",
+                    "subtitle": "Mira approved, 1 check failed",
+                    "subtitleTone": "default"
+                  }
+                },
+                {
+                  "type": "ListRow",
+                  "id": 9,
+                  "props": {
+                    "testTag": "path",
+                    "title": "coupon.ts",
+                    "subtitle": "packages/checkout/src/coupon.ts",
+                    "subtitleMono": true
                   }
                 }
               ]

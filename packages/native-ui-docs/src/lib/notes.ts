@@ -100,7 +100,8 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`fit\` (catalogue 4) is for a [Widget](/widget)'s body: no scrolling; the host draws the rows that fit in the List's box, then one "+N more" line. Outside a Widget it is ignored.
 `,
   ListRow: `
-- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle.
+- 56 tall with a subtitle, 48 without; \`subtitleMono\` draws an id or an address in Geist Mono, cut in the middle; any other subtitle is cut at its end.
+- \`subtitleTone\` (catalogue 6) gives the subtitle a colour, for the reason under a name: "1 check failed" in danger. The words say it too, never the colour alone.
 - \`leading\` replaces the icon; \`trailing\` holds badges, buttons or a timestamp.
 `,
   Card: `

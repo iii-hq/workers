@@ -112,7 +112,8 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
 `Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
 `Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
-`Markdown.images`, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`,
+`Markdown.images`, `ListRow.subtitleTone`, `DataGrid.checked`,
+`Diff kind="words"`, `Chart.ahead`,
 `Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
@@ -643,6 +644,8 @@ What catalogue 6 adds to older pieces:
 - **`Scroll`**: `snap="start"` or `"center"`, so that a drag comes to rest at
   a child, and `onSelect(index)` says which. `at` moves it there from the
   script; the index `onSelect` gave can go straight back into it.
+- **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
+  failed" in `danger`). The words say it too, never the colour alone.
 - **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
   it there are no boxes), and `onCheck(keys)` with all of them, those of rows
   a filter hides too. Marking shows at once; set `checked` to what you keep.
