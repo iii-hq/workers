@@ -77,7 +77,8 @@ export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<Wo
     iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'all', provider: 'containers' }, limit: LIMIT }).catch(() => null),
   ])
   const seen = new Set(active.activities.map((a) => a.id))
-  const stoppedContainers = (containers?.activities ?? []).filter((a) => !seen.has(a.id))
+  // One that left Docker (`removed`, a `--rm` run) has nothing to restart: it leaves the list.
+  const stoppedContainers = (containers?.activities ?? []).filter((a) => !seen.has(a.id) && a.reason !== 'removed')
   return {
     active: [...active.activities, ...stoppedContainers],
     // A worker that stopped cleanly is not news; one that failed still is.
