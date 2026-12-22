@@ -504,6 +504,22 @@ describe('the branch it goes into', () => {
     for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(true)
   })
 
+  it('and lines that come back the same were read again all the same', async () => {
+    const w = only(482, 95)
+    const files = slowly(FILES)
+    await open('root', {}, w, { ...WIDE, calls: files.calls(reads(w, FILES)) })
+    itemOf(w, 482).pull.base = 'production'
+    files.hold()
+    await until('moved')
+    await press('seen-it')
+    await host.tick(600)
+    for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(false)
+    await files.go()
+    await host.tick(600)
+    expect(shown(host, 'missing')).toBe(false)
+    for (const tag of ['approve', 'ask', 'merge']) expect(on(tag), tag).toBe(true)
+  })
+
   it('goes with the merge, which stops when it is another one by then', async () => {
     const w = world()
     Object.assign(itemOf(w, 477).pull, { merge_state: 'CLEAN' })
