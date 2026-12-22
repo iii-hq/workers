@@ -68,6 +68,17 @@ pub struct FunctionPolicy {
     pub expose: ExposeMode,
 }
 
+/// What holds a session to its folder: the folder, and what it could call.
+/// The session's metadata says it too, which a copy of the session takes along.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hold {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// None: it could call nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub functions: Option<FunctionPolicy>,
+}
+
 /// New-format, names-only skill context. The filter remains live against the
 /// harness catalog; the baseline is the immutable index admitted to the
 /// session's system-prompt prefix.
@@ -309,21 +320,35 @@ impl TurnOptions {
     /// with every message, which would otherwise undo both. A message may
     /// narrow, never widen.
     pub fn stay_held_as(&mut self, prior: &TurnOptions) {
-        if prior.keeps_to_folder() {
-            crate::policy::keep_within(&mut self.functions, prior.functions.as_ref());
+        if let Some(hold) = prior.hold() {
+            self.stay_held_by(&hold);
         }
-        self.keep_to_folder_as(prior);
+    }
+
+    /// The same, by what the session's metadata says holds it.
+    pub fn stay_held_by(&mut self, hold: &Hold) {
+        crate::policy::keep_within(&mut self.functions, hold.functions.as_ref());
+        self.keep_to_folder(hold.root.as_deref());
+    }
+
+    /// What holds this turn to its folder, when something does.
+    pub fn hold(&self) -> Option<Hold> {
+        self.keeps_to_folder().then(|| Hold {
+            root: self.filesystem_root().map(str::to_string),
+            functions: self.functions.clone(),
+        })
     }
 
     /// Hold this turn to a folder when `prior` was held to one: its own, or
     /// `prior`'s when it names none.
     pub fn keep_to_folder_as(&mut self, prior: &TurnOptions) -> bool {
-        if !prior.keeps_to_folder() {
-            return false;
-        }
+        prior.keeps_to_folder() && self.keep_to_folder(prior.filesystem_root())
+    }
+
+    fn keep_to_folder(&mut self, root: Option<&str>) -> bool {
         let was = self.metadata.clone();
         if self.filesystem_root().is_none()
-            && let Some(root) = prior.filesystem_root()
+            && let Some(root) = root
         {
             self.set_filesystem_root(root);
         }

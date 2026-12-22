@@ -83,9 +83,9 @@ pub const SIDE_CHAT_SUMMARIES: &str = "side_chat_summaries";
 /// only the side chat's own).
 pub const SIDE_CHAT_FORK_POINT: &str = "side_chat_fork_point";
 /// Session metadata of a chat that its opener says only reads (sentinel's
-/// investigations): the chat's own id, so that a fork, which copies it,
-/// doesn't say so. Clients show it beside the composer.
-const HELD_TO_READS: &str = "held_to_reads";
+/// investigations): the chat's own id. A fork copies it, and says so of itself
+/// from its first turn on. Clients show it beside the composer.
+pub(crate) const HELD_TO_READS: &str = "held_to_reads";
 /// Turn metadata (`options.metadata`) of a `summarize` turn.
 pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 

@@ -381,3 +381,95 @@ async fn a_copy_of_a_held_session_is_held_as_well() {
         assert!(!turn.options.keeps_to_folder(), "{other}");
     }
 }
+
+/// The session is gone, with its turn: `session::delete`.
+async fn delete(stack: &Stack, session: &str) {
+    crate::state::delete_turn(&stack.deps.iii, session, 1000)
+        .await
+        .unwrap();
+    stack.data.lock().unwrap().patched.remove(session);
+}
+
+/// `session::fork`: the metadata goes along, and no turn does.
+fn fork(stack: &Stack, copy: &str, of: &str) {
+    let mut data = stack.data.lock().unwrap();
+    let metadata = data.patched.get(of).cloned().unwrap_or_default();
+    data.patched.insert(copy.into(), metadata);
+    data.forked_from.insert(copy.into(), of.into());
+}
+
+/// The person deletes the investigation and goes on in a copy of it, or in a
+/// copy of a copy: what holds them is written in each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_stays_held_when_the_original_is_deleted() {
+    let stack = stack().await;
+    held(&stack, "copy-0", TurnStatus::Completed, reads()).await;
+    say(&stack, "copy-0", None, None).await;
+    finish(&stack, "copy-0").await;
+    let mut names = vec!["copy-0".to_string()];
+    for n in 1..=12 {
+        let (copy, of) = (format!("copy-{n}"), names.last().unwrap().clone());
+        fork(&stack, &copy, &of);
+        names.push(copy);
+    }
+    for gone in &names[..12] {
+        delete(&stack, gone).await;
+    }
+    let mut req = request("copy-12", "Thanks! Why, in one line?", None, None);
+    req.model = Some("m".into());
+    req.options.as_mut().unwrap().functions = Some(policy(&["*"], &[]));
+    handle(&stack.deps, req).await.unwrap();
+    let turn = stored(&stack, "copy-12").await;
+    assert!(may(&turn, READ) && !may(&turn, "shell::exec"));
+    assert_eq!(
+        turn.options.metadata.unwrap()["fs_scope"],
+        json!({ "root": "/repo", "boundary": "workspace" })
+    );
+}
+
+/// A client shows "only reads" when the session's metadata names the session
+/// itself, and a copy brings the name of the one it was made from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_only_reads_says_so_of_itself() {
+    let stack = stack().await;
+    let says = |session: &str| stack.data.lock().unwrap().patched[session]["held_to_reads"].clone();
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    stack.data.lock().unwrap().patched.insert(
+        "s".into(),
+        serde_json::from_value(json!({ "held_to_reads": "s" })).unwrap(),
+    );
+    say(&stack, "s", None, None).await;
+    assert_eq!(says("s"), "s");
+    fork(&stack, "copy", "s");
+    assert_eq!(says("copy"), "s");
+    let mut req = request("copy", "And the fix?", None, None);
+    req.model = Some("m".into());
+    handle(&stack.deps, req).await.unwrap();
+    assert_eq!(says("copy"), "copy");
+}
+
+/// What holds a session is written once, and a session nothing holds is told
+/// nothing about it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_is_written_when_it_changes() {
+    let stack = stack().await;
+    let written = || {
+        let data = stack.data.lock().unwrap();
+        let patches = data.calls.iter().filter(|(id, p)| {
+            id == "session::patch-meta" && p["set"].get("held_to_folder").is_some()
+        });
+        patches.count()
+    };
+    stack.reset("free", TurnStatus::Completed).await;
+    say(&stack, "free", Some(policy(&["*"], &[])), None).await;
+    assert_eq!(written(), 0);
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    for (deny, times) in [(None, 1), (None, 1), (Some(SAVE), 2)] {
+        let deny: Vec<&str> = deny.into_iter().collect();
+        say(&stack, "s", Some(policy(&["*"], &deny)), None).await;
+        finish(&stack, "s").await;
+        assert_eq!(written(), times, "{deny:?}");
+    }
+    let hold = stack.data.lock().unwrap().patched["s"]["held_to_folder"].clone();
+    assert_eq!(hold["root"], "/repo");
+}

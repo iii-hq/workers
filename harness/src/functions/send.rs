@@ -8,19 +8,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
+use crate::side_chat::HELD_TO_READS;
 use crate::turn_loop;
 use crate::types::content::ContentBlock;
 use crate::types::message::{AgentMessage, UserMessage, UserRoleTag};
 use crate::types::model::{Model, ProviderDefaults, ThinkingLevel};
 use crate::types::output::OutputContract;
 use crate::types::turn::{
-    FunctionContractLedgerEntry, FunctionPolicy, IdemRecord, ParentLink, ResponseLanguage,
+    FunctionContractLedgerEntry, FunctionPolicy, Hold, IdemRecord, ParentLink, ResponseLanguage,
     SkillContext, TurnOptions, TurnRecord, TurnStatus,
 };
 
@@ -2776,30 +2778,72 @@ fn apply_default_filesystem_root(
     }
 }
 
-/// The turn a fork's first one is held by: the last of the conversation
-/// `session::fork` copied it from, when that one is held to its folder. The
-/// copy has the words of it and no turn of its own yet, and would otherwise
-/// start with whatever its message brings.
-async fn turn_a_fork_is_held_by(
+/// Session metadata: what holds the session to its folder, as its last turn
+/// was held. `session::fork` copies it with the rest, so a copy stays held
+/// whatever becomes of the conversation it was made from.
+const HELD_TO_FOLDER: &str = "held_to_folder";
+
+/// What holds a session with no turn yet, which is what a copy is: it has the
+/// words of a conversation and would otherwise start with whatever its message
+/// brings. Its own metadata says so, or, in a copy of a conversation no turn
+/// of this version ran in, the last turn of that one.
+async fn hold_of_a_copy(
     deps: &Deps,
     cfg: &WorkerConfig,
     session_id: &str,
-) -> Result<Option<TurnRecord>, HarnessError> {
-    /// A copy of a copy of a copy, none of which was written in.
-    const COPIES: usize = 8;
+) -> Result<Option<Hold>, HarnessError> {
     let session = deps.session().await;
+    let mut seen = std::collections::BTreeSet::new();
     let mut at = session_id.to_string();
-    for _ in 0..COPIES {
-        let Some(source) = session.forked_from(&at).await? else {
+    // A copy of a copy of a copy, none of which was written in.
+    while seen.insert(at.clone()) {
+        let Some((source, metadata)) = session.origin(&at).await? else {
+            return Ok(None);
+        };
+        if let Some(hold) = metadata.get(HELD_TO_FOLDER) {
+            // One that can't be read holds the session to nothing at all.
+            return Ok(Some(
+                serde_json::from_value(hold.clone()).unwrap_or_default(),
+            ));
+        }
+        let Some(source) = source else {
             return Ok(None);
         };
         let turn = crate::state::get_turn(&deps.iii, &source, cfg.session_timeout_ms).await?;
         if let Some(turn) = turn {
-            return Ok(Some(turn).filter(|turn| turn.options.keeps_to_folder()));
+            return Ok(turn.options.hold());
         }
         at = source;
     }
     Ok(None)
+}
+
+/// Write what holds this turn into its session's metadata, for the copies a
+/// person makes of it, and give a copy that says it only reads its own name
+/// there. Best effort: a copy also looks at the conversation it came from.
+async fn say_what_holds(deps: &Deps, session_id: &str, hold: &Hold) {
+    let session = deps.session().await;
+    let write = async {
+        let Some((_, metadata)) = session.origin(session_id).await? else {
+            return Ok(());
+        };
+        let mut patch = MetaPatch::default().quiet();
+        let hold = json!(hold);
+        if metadata.get(HELD_TO_FOLDER) != Some(&hold) {
+            patch.set.insert(HELD_TO_FOLDER.into(), hold);
+        }
+        let named = metadata.get(HELD_TO_READS).and_then(Value::as_str);
+        if named.is_some_and(|of| of != session_id) {
+            patch.set.insert(HELD_TO_READS.into(), json!(session_id));
+        }
+        if !patch.set.is_empty() {
+            session.patch_meta(session_id, &patch).await?;
+        }
+        Ok::<_, HarnessError>(())
+    };
+    if let Err(error) = write.await {
+        tracing::warn!(session_id, %error, "could not write what holds the session to its folder");
+    }
 }
 
 /// The turn CAS + merge double-check (harness.md § Concurrency & steering).
@@ -2814,9 +2858,9 @@ async fn seed_or_merge(
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     if existing.is_none()
-        && let Some(source) = turn_a_fork_is_held_by(deps, cfg, session_id).await?
+        && let Some(hold) = hold_of_a_copy(deps, cfg, session_id).await?
     {
-        options.stay_held_as(&source.options);
+        options.stay_held_by(&hold);
     }
     apply_default_filesystem_root(
         &mut options,
@@ -3012,6 +3056,9 @@ pub(crate) async fn seed_new(
         if prior.options.budget_ledger.is_some() {
             options.budget_ledger = prior.options.budget_ledger.clone();
         }
+    }
+    if let Some(hold) = options.hold() {
+        say_what_holds(deps, session_id, &hold).await;
     }
     let lineage = lineage.for_seed(prior);
     let turn_id = ids::new_turn_id();
