@@ -380,7 +380,7 @@ export const Asked = (props: { act: Act | undefined; padding?: Padding }) => (
 )
 
 /** Nothing on the list: nobody did anything, or nothing is remembered. */
-function Nothing() {
+export function Nothing() {
   return (
     <Column weight={1}>
       <EmptyState

@@ -326,18 +326,30 @@ export function Ask(props: { of: Session; task: Task; wide?: boolean }) {
     () => props.task,
   )
   const picture = usePicture(() => props.of, 5 * SECOND)
-  const width = () => (props.wide ? 128 : 104)
+  const words = () => (
+    <Column weight={props.wide ? undefined : 1} gap={2}>
+      <Text role={props.wide ? 'heading' : 'strong'} testTag="asks">{`What goes in “${answer.field()}”?`}</Text>
+      <Text role="small" tone="secondary" maxLines={3}>
+        {props.wide
+          ? `${nameOf(props.of)} stopped here. Your task: ${props.task.goal}.`
+          : `Your task on ${nameOf(props.of)} waits: ${props.task.goal}.`}
+      </Text>
+    </Column>
+  )
   return (
     <Card tone="attention" testTag={`ask-${props.of.session}`} gap={12}>
-      <Row gap={12} align="center">
-        <Thumb of={props.of} picture={picture()} width={width()} />
-        <Column weight={1} gap={2}>
-          <Text role="strong" testTag="asks">{`What goes in “${answer.field()}”?`}</Text>
-          <Text role="small" tone="secondary" maxLines={3}>
-            {`Your task on ${nameOf(props.of)} waits: ${props.task.goal}.`}
-          </Text>
-        </Column>
-      </Row>
+      <Show
+        when={props.wide}
+        fallback={
+          <Row gap={12} align="center">
+            <Thumb of={props.of} picture={picture()} width={104} />
+            {words()}
+          </Row>
+        }
+      >
+        <Thumb of={props.of} picture={picture()} width={iii.env.width - 2 * 16 - 2 * 14} height={150} />
+        {words()}
+      </Show>
       <Show when={props.task.answerable} fallback={<TooLate />}>
         <Row gap={8} align="center">
           <AnswerField answer={answer} weight={1} />

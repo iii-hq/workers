@@ -10,15 +10,17 @@
  */
 import { defineApp, Show } from '@iii-dev/native-ui'
 import { AddPage } from './pages/add'
+import { DayPage } from './pages/day'
 import { DeskPage } from './pages/desk'
 import { DidPage } from './pages/did'
 import { LivePage } from './pages/live'
+import { NowPage } from './pages/now'
 import { SidewaysPage } from './pages/sideways'
 import { TaskPage } from './pages/task'
 import { WallPage } from './pages/wall'
 import { WheelPage } from './pages/wheel'
 import { isWide, screen } from './ui'
-import { one } from './widgets'
+import { did, minutes, needs, one, screens } from './widgets'
 
 defineApp({
   catalog: 6,
@@ -31,9 +33,14 @@ defineApp({
     live: screen(LivePage),
     wheel: screen(WheelPage),
     sideways: { component: screen(SidewaysPage), fullScreen: true },
-    did: screen(DidPage),
+    did: screen((props) => (
+      <Show when={isWide()} fallback={<DidPage params={props.params} />}>
+        <DayPage params={props.params} />
+      </Show>
+    )),
     task: screen(TaskPage),
     add: screen(AddPage),
+    now: screen(NowPage),
   },
-  widgets: { one },
+  widgets: { one, needs, did, screens, minutes },
 })

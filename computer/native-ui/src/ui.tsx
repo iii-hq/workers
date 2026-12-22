@@ -207,7 +207,14 @@ export const Touched = (props: { act: Act; width: number; height: number; part?:
 }
 
 /** A computer's screen as it was a moment ago, small. A new node per computer: no other one's picture stands under its name. */
-export const Thumb = (props: { of: Session; picture: Picture | null; width: number; height?: number }) => (
+export const Thumb = (props: {
+  of: Session
+  picture: Picture | null
+  width: number
+  height?: number
+  /** With the pointer where it was last pressed, when the picture is not from before that. */
+  pointed?: boolean
+}) => (
   <Show when={`${props.of.computer} ${props.picture ? 1 : 0}`} keyed>
     {(_: string) => (
       <Show
@@ -233,6 +240,7 @@ export const Thumb = (props: { of: Session; picture: Picture | null; width: numb
             height={props.height ?? Math.round(props.width / shapeOf(p()))}
             fit="cover"
             radius={8}
+            point={props.pointed && p().at >= (lastAct(props.of)?.at ?? Infinity) ? pointOf(lastAct(props.of)) : null}
           />
         )}
       </Show>
