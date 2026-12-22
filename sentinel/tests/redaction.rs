@@ -360,7 +360,7 @@ fn a_second_time_takes_nothing_more() {
             .chain(shapes::not_hidden())
             .map(|(_, text)| text),
     );
-    let (now, stored) = (Redactor::default(), Redactor::for_stored(&[]).unwrap());
+    let (now, stored) = (Redactor::default(), Redactor::for_stored());
     for text in texts {
         let once = now.redact(&text).0;
         assert_eq!(now.redact(&once), (once.clone(), 0));
@@ -375,7 +375,7 @@ fn what_an_older_version_left_in_a_document_goes_as_well() {
     let kept: Vec<String> =
         serde_json::from_str(include_str!("fixtures/redact/left_behind_in_json.json")).unwrap();
     assert!(kept.len() >= 37);
-    let stored = Redactor::for_stored(&[]).unwrap();
+    let stored = Redactor::for_stored();
     for text in kept {
         let (safe, hits) = stored.redact(&text);
         for left in [
@@ -387,4 +387,30 @@ fn what_an_older_version_left_in_a_document_goes_as_well() {
         assert_eq!(stored.redact(&safe), (safe.clone(), 0), "a second pass");
         assert!(safe.starts_with("{\"error\":"), "{safe}");
     }
+}
+
+/// What failures said right behind the value of a secret, and how version
+/// 0.2.10 stored them. Each reads as a failure captured today does: a word
+/// more or less would open its problem a second time.
+#[test]
+fn the_sentence_behind_an_old_mark_stays() {
+    let lines: Vec<(String, String)> =
+        serde_json::from_str(include_str!("fixtures/redact/after_an_old_mark.json")).unwrap();
+    assert_eq!(lines.len(), 22);
+    for (said, kept) in lines {
+        assert_eq!(
+            Redactor::for_stored().redact(&kept).0,
+            Redactor::default().redact(&said).0,
+            "{kept:?}"
+        );
+    }
+}
+
+/// `[0-9]+` is in `[redacted:custom:0]` as well.
+#[test]
+fn a_pattern_of_the_operators_does_not_take_its_own_mark() {
+    let redactor = Redactor::new(&["[0-9]+".to_string()]).unwrap();
+    let once = redactor.redact("card 4929 refused").0;
+    assert_eq!(once, "card [redacted:custom:0] refused");
+    assert_eq!(redactor.redact(&once), (once.clone(), 0));
 }

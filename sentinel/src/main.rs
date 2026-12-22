@@ -28,7 +28,6 @@ use sentinel::iii_runtime::{
 use sentinel::ingest::{Ingest, ring::PhantomRing};
 use sentinel::investigation::Investigations;
 use sentinel::investigation::proxies::Proxies;
-use sentinel::normalize::Normalizer;
 use sentinel::observers::Observers;
 use sentinel::registry::Registry;
 use sentinel::service::Service;
@@ -47,8 +46,6 @@ const JOIN_SWEEP_BATCH: usize = 100;
 /// How often groups due for triage are looked at.
 const TRIAGE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// How often what is stored goes through the redactor again.
-const RESCAN_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// Ingest jobs in flight. Four traces at a time keeps up with a burst
 /// without turning it into database contention.
 const INGEST_CONCURRENCY: u32 = 4;
@@ -222,8 +219,8 @@ async fn claim_dependencies(
     observers: Observers,
     deps: Arc<functions::Deps<IiiRegistry>>,
 ) {
-    dependencies::claim(store.clone(), queue, counters).await;
-    tokio::spawn(rescan_store(store, config.clone()));
+    dependencies::claim(store.clone(), queue, counters.clone()).await;
+    tokio::spawn(sentinel::rescan::keep(store, config.clone(), counters));
 
     let mut interval = tokio::time::interval(RECOVERY_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -236,21 +233,6 @@ async fn claim_dependencies(
         let events = deps.investigations.reconcile().await;
         functions::broadcast(&deps, events).await;
         interval.tick().await;
-    }
-}
-
-/// Take out of the store what an older redactor let in.
-async fn rescan_store(store: Arc<Store<IiiDb>>, config: sentinel::ConfigCell) {
-    loop {
-        let snapshot = config.read().await.clone();
-        let patterns = &snapshot.redaction.patterns;
-        let normalizer = Normalizer::new(&snapshot.fingerprint.identity_numbers);
-        match sentinel::rescan::rescan(&store, patterns, &normalizer).await {
-            Ok(0) => {}
-            Ok(rows) => tracing::info!(rows, "redacted what an older version had stored"),
-            Err(error) => tracing::warn!(%error, "could not go through the store again"),
-        }
-        tokio::time::sleep(RESCAN_INTERVAL).await;
     }
 }
 
@@ -297,7 +279,8 @@ async fn sweep_triage(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
-        if !counters.is_ready() {
+        // Until then a group may still hold a secret, and a judge reads it.
+        if !counters.is_ready() || !counters.may_jobs_go() {
             continue;
         }
         let snapshot = config.read().await.clone();

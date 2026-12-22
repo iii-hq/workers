@@ -547,6 +547,10 @@ async fn status<E: EngineRegistry>(deps: &Deps<E>) -> StatusResponseV1 {
     if let Ok(pending) = deps.store.pending_log_count().await {
         deps.counters.set_logs_pending_join(pending);
     }
+    if let Ok(groups) = deps.store.same_as_count().await {
+        deps.counters
+            .set_pass(|pass| pass.groups_same_as_another = groups);
+    }
     deps.counters
         .snapshot(&config, ids::now_ms(), groups, investigations, config_error)
 }
@@ -659,6 +663,9 @@ async fn ingest<E: EngineRegistry>(
             "the store and queue are not claimed yet".into(),
         ));
     }
+    // Waited for here and not refused: the queue tries a refused job three more
+    // times within seconds, and gives one that waits half an hour.
+    deps.counters.jobs_may_go().await;
     let config = deps.config.read().await.clone();
     let report = deps.ingest.handle(job, &config).await?;
     deps.counters.sub_queued(1);

@@ -162,12 +162,12 @@ impl Redactor {
         Ok(Self { rules })
     }
 
-    /// The same, for what an older version stored: a value it took only the
-    /// beginning of goes whole.
-    pub fn for_stored(extra_patterns: &[String]) -> Result<Self, String> {
-        let mut redactor = Self::new(extra_patterns)?;
+    /// The built-in rules, for what an older version stored: a value it took
+    /// only the beginning of goes whole.
+    pub fn for_stored() -> Self {
+        let mut redactor = Self::default();
         redactor.rules.insert(0, Rule::LeftBehind);
-        Ok(redactor)
+        redactor
     }
 
     /// Redact one string, reporting how many values were rewritten.
@@ -661,26 +661,29 @@ fn rest_of_the_value(before: &str, rest: &str) -> usize {
     // `Authorization: token …`.
     let word = &word[..unquoted_end(word, 0, false)];
     let word = word.split(['"', '\\']).next().unwrap_or_default();
-    let assigns = word
-        .split_once(['=', ':'])
-        .is_some_and(|(_, value)| !value.trim_matches('=').is_empty());
-    let dated = word.len() > 9
-        && word.bytes().zip(*b"0000-00-00").all(|(c, like)| {
-            if like == b'0' {
-                c.is_ascii_digit()
-            } else {
-                c == like
-            }
-        });
-    let version = word
-        .strip_prefix('v')
-        .unwrap_or(word)
-        .chars()
-        .all(|c| c == '.' || c.is_ascii_digit());
-    if !assigns && !dated && !version && looks_like_a_secret(word) {
+    if stands_for_a_key(word) {
         return gap + word.len();
     }
     0
+}
+
+/// Whether an unquoted word right behind an old mark can only be the rest of
+/// a value. The next word of the sentence stands there as often, and one taken
+/// for a rest opens a problem people know a second time: `E11000`, `node18`,
+/// `us-east-1`, `pod/pay-7f9c` and `usr_01HV3` stay, and so does a short rest.
+fn stands_for_a_key(word: &str) -> bool {
+    let word = word.trim_end_matches('.');
+    // `PaymentIntentService2` is a name with a number.
+    let name = word.trim_end_matches(|c: char| c.is_ascii_digit());
+    word.len() >= 16
+        && !word.contains(['-', '_', '/', '.', ':'])
+        && !word.trim_end_matches('=').contains('=')
+        && !name.is_empty()
+        && looks_like_a_secret(if name.contains(|c: char| c.is_ascii_digit()) {
+            word
+        } else {
+            name
+        })
 }
 
 /// Whether the `=` at the end pads a value, and names none: `user="…"`.

@@ -2,9 +2,11 @@
 //!
 //! Capture redacts before the first insert, so a shape the redactor learns
 //! today protects only what is captured from today on. The rows that are
-//! already there go through it in the background, after each start and once a
+//! already there go through its built-in rules after each start and once a
 //! day: nothing marks the store as done, since an older sentinel may be
-//! writing to it, and the next version may know one shape more.
+//! writing to it, and the next version may know one shape more. A pattern of
+//! the operator's holds from the moment it is written, and not for the past:
+//! nobody can take back what one that takes too much took from every row.
 //!
 //! It is cheap because retention keeps it so: a handful of bundles and at
 //! most a thousand messages a group, read in small pages, and a row is
@@ -17,16 +19,31 @@
 //! what that one captured never had a rest, and a second time the word after
 //! it would go.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use crate::normalize::Normalizer;
 use crate::redact::Redactor;
-use crate::store::{Db, NamedRow, Statement, Store, schema};
-use crate::{ErrorSourceV1, SentinelError, fingerprint};
+use crate::store::{Db, NamedRow, Statement, StepResult, Store, schema};
+use crate::{ConfigCell, Counters, ErrorSourceV1, SentinelError, fingerprint, ids};
 
 /// With the name of a table: the last of its rows that lost such a rest.
 const THROUGH_KEY: &str = "whole_values_through:";
-const PAGE: usize = 25;
+/// With the id of a group: the one that takes its failures since they read the
+/// same.
+pub(crate) const SAME_AS_KEY: &str = "same_as:";
+/// How long the jobs of the queue wait for the groups. Past it they go on: a
+/// problem that opens twice is said, a failure nobody counted is not.
+const JOBS_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How often a row is read again that somebody else wrote in between.
+const TRIES: usize = 5;
+/// The most text one transaction carries, over which it ends with a row.
+const BYTES: usize = 1024 * 1024;
+const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const RETRY: Duration = Duration::from_secs(1);
+const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// Where words of a failure are kept, or words about one.
 #[derive(Clone, Copy)]
@@ -36,6 +53,20 @@ struct Table {
     /// the id this worker made with the row, so it says when that was.
     key: &'static str,
     columns: &'static [&'static str],
+    /// What is read beside them.
+    beside: &'static [&'static str],
+    /// How many rows one answer brings. Evidence can be a megabyte each.
+    page: usize,
+}
+
+impl Table {
+    fn select(&self) -> String {
+        let columns = [self.columns, self.beside].concat().join(", ");
+        format!(
+            "SELECT {} AS row_key, {columns} FROM {}",
+            self.key, self.name
+        )
+    }
 }
 
 const fn table(name: &'static str, columns: &'static [&'static str]) -> Table {
@@ -43,27 +74,41 @@ const fn table(name: &'static str, columns: &'static [&'static str]) -> Table {
         name,
         key: "id",
         columns,
+        beside: &[],
+        page: 25,
     }
 }
 
-/// The groups first: until one is through, its next failure opens another.
-const TABLES: [Table; 6] = [
-    table(
+/// Until a group is through, its next failure opens another.
+const GROUPS: [Table; 1] = [Table {
+    beside: &[
+        "source",
+        "namespace",
+        "service_name",
+        "function_id",
+        "exception_type",
+    ],
+    ..table(
         "sentinel_groups",
         &["title", "summary", "triage", "message_sample"],
-    ),
-    table("sentinel_occurrences", &["message", "evidence"]),
+    )
+}];
+const THE_REST: [Table; 5] = [
+    Table {
+        page: 5,
+        ..table("sentinel_occurrences", &["message", "evidence"])
+    },
     table("sentinel_investigations", &["error"]),
     Table {
-        name: "sentinel_investigation_members",
         key: "investigation_id || ':' || group_id",
-        columns: &["evidence"],
+        page: 5,
+        ..table("sentinel_investigation_members", &["evidence"])
     },
     table("sentinel_diagnoses", &["diagnosis", "raw_result"]),
     Table {
-        name: "sentinel_joint_requests",
         key: "investigation_id",
-        columns: &["payload"],
+        page: 5,
+        ..table("sentinel_joint_requests", &["payload"])
     },
 ];
 
@@ -71,30 +116,104 @@ const TABLES: [Table; 6] = [
 /// them. The others hold documents of this worker's.
 const WORDS: [&str; 4] = ["title", "summary", "message_sample", "message"];
 
-/// Redact what is stored, with the operator's own `patterns` too when they
-/// are valid. Answers how many rows lost something.
+/// Keep what is stored without secrets for as long as the worker runs. The
+/// groups go first, and only then may a job of the queue look for the group of
+/// its failure; everything else goes while they run.
+pub async fn keep<D: Db>(store: Arc<Store<D>>, config: ConfigCell, counters: Arc<Counters>) {
+    {
+        let groups = until_it_ends(&store, &config, &counters, &GROUPS);
+        tokio::pin!(groups);
+        if tokio::time::timeout(JOBS_WAIT, &mut groups).await.is_err() {
+            tracing::warn!(
+                "the groups already stored are not through yet; new failures go on, \
+                 and one of a group that still waits opens another"
+            );
+            counters.let_jobs_go();
+            groups.await;
+        }
+    }
+    counters.let_jobs_go();
+    let mut told = 0;
+    loop {
+        counters.set_pass(|pass| pass.rows_read = 0);
+        // The groups again: another sentinel on this store may have written one.
+        until_it_ends(&store, &config, &counters, &GROUPS).await;
+        until_it_ends(&store, &config, &counters, &THE_REST).await;
+        counters.set_pass(|pass| pass.finished_ms = Some(ids::now_ms()));
+        let rows = counters.pass().rows_rewritten - told;
+        if rows > 0 {
+            tracing::info!(rows, "redacted what an older version had stored");
+        }
+        told += rows;
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+/// Go through `tables` again and again until one time ends well, and say in
+/// the status why the last one did not. The database worker restarts, a disk
+/// fills up, a call takes too long: none of them may cost a day.
+async fn until_it_ends<D: Db>(
+    store: &Store<D>,
+    config: &ConfigCell,
+    counters: &Counters,
+    tables: &[Table],
+) {
+    let mut wait = RETRY;
+    let read = counters.pass().rows_read;
+    loop {
+        let numbers = &config.read().await.fingerprint.identity_numbers.clone();
+        counters.set_pass(|pass| pass.rows_read = read);
+        let error = match go(store, &Normalizer::new(numbers), counters, tables).await {
+            Ok(()) => return counters.set_pass(|pass| pass.error = None),
+            Err(error) => Redactor::default().redact(&error.to_string()).0,
+        };
+        tracing::warn!(%error, ?wait, "could not go through the store; it is tried again");
+        counters.set_pass(|pass| pass.error = Some(error));
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(LONGEST_RETRY);
+    }
+}
+
+/// One pass over everything stored. What it did is in `counters`.
 pub async fn rescan<D: Db>(
     store: &Store<D>,
-    patterns: &[String],
     normalizer: &Normalizer,
-) -> Result<u64, SentinelError> {
+    counters: &Counters,
+) -> Result<(), SentinelError> {
+    go(store, normalizer, counters, &GROUPS).await?;
+    go(store, normalizer, counters, &THE_REST).await
+}
+
+async fn go<D: Db>(
+    store: &Store<D>,
+    normalizer: &Normalizer,
+    counters: &Counters,
+    tables: &[Table],
+) -> Result<(), SentinelError> {
     let pass = Pass {
         store,
         normalizer,
+        counters,
         since_ms: meta(store, schema::WHOLE_VALUES_SINCE_KEY)
             .await?
             .and_then(|since| since.parse().ok())
             .unwrap_or(0),
-        now: Redactor::new(patterns).unwrap_or_default(),
-        before: Redactor::for_stored(patterns)
-            .or_else(|_| Redactor::for_stored(&[]))
-            .map_err(SentinelError::dependency)?,
+        sqlite: store.db().is_sqlite().await?,
+        now: Redactor::default(),
+        before: Redactor::for_stored(),
     };
-    let mut rewritten = 0;
-    for table in TABLES {
-        rewritten += pass.over(table).await?;
+    for table in tables {
+        pass.over(table).await?;
     }
-    Ok(rewritten)
+    Ok(())
+}
+
+/// The group that takes the failures of this one, when both read the same.
+pub(crate) async fn same_as<D: Db>(
+    store: &Store<D>,
+    group_id: &str,
+) -> Result<Option<String>, SentinelError> {
+    meta(store, &format!("{SAME_AS_KEY}{group_id}")).await
 }
 
 async fn meta<D: Db>(store: &Store<D>, key: &str) -> Result<Option<String>, SentinelError> {
@@ -113,90 +232,195 @@ async fn meta<D: Db>(store: &Store<D>, key: &str) -> Result<Option<String>, Sent
 struct Pass<'a, D: Db> {
     store: &'a Store<D>,
     normalizer: &'a Normalizer,
+    counters: &'a Counters,
     since_ms: i64,
+    sqlite: bool,
     now: Redactor,
     before: Redactor,
 }
 
+/// What takes the secrets out of one row. The first step says whether it did:
+/// it changes nothing in a row that no longer holds what was read of it.
+struct Rewrite {
+    key: String,
+    steps: Vec<Statement>,
+}
+
+impl Rewrite {
+    fn bytes(&self) -> usize {
+        let params = self.steps.iter().flat_map(|step| &step.params);
+        params.filter_map(Value::as_str).map(str::len).sum()
+    }
+}
+
 impl<D: Db> Pass<'_, D> {
-    async fn over(&self, table: Table) -> Result<u64, SentinelError> {
-        let Table {
-            name: table,
-            key,
-            columns,
-        } = table;
-        let db = self.store.db();
+    async fn over(&self, table: &Table) -> Result<(), SentinelError> {
         let page = format!(
-            "SELECT {key} AS row_key, {} FROM {table} \
-             WHERE {key} > ? ORDER BY {key} LIMIT {PAGE}",
-            columns.join(", ")
+            "{} WHERE {key} > ? ORDER BY {key} LIMIT {}",
+            table.select(),
+            table.page,
+            key = table.key
         );
-        let through_key = format!("{THROUGH_KEY}{table}");
-        let through = meta(self.store, &through_key).await?.unwrap_or_default();
-        let mut rewritten = 0;
+        let mut through = self.through(table).await?;
         let mut after = String::new();
         loop {
-            let rows = db.query(&page, vec![json!(after)]).await?;
+            let rows = self.store.db().query(&page, vec![json!(after)]).await?;
+            let mut batch = Vec::new();
             for row in &rows {
                 after = column(row, "row_key").unwrap_or_default().to_string();
-                let old =
-                    after > through && written_ms(&after).is_some_and(|at| at < self.since_ms);
-                let redactor = if old { &self.before } else { &self.now };
-                let changed: Vec<(&str, &str, String)> = columns
-                    .iter()
-                    .filter_map(|name| {
-                        let old = column(row, name)?;
-                        Some((*name, old, redacted(redactor, name, old)?))
-                    })
-                    .collect();
-                if changed.is_empty() {
-                    continue;
+                batch.extend(self.rewrite(table, &after, row, &mut through));
+                if batch.iter().map(Rewrite::bytes).sum::<usize>() > BYTES {
+                    self.write(table, std::mem::take(&mut batch), &mut through)
+                        .await?;
                 }
-                // The old text in the condition: a row somebody rewrote since
-                // it was read went through the new rules on the way in.
-                let of = |sign: &str, between: &str| {
-                    let parts: Vec<_> = changed
-                        .iter()
-                        .map(|c| format!("{} {sign} ?", c.0))
-                        .collect();
-                    parts.join(between)
-                };
-                let params = changed
-                    .iter()
-                    .map(|(_, _, new)| json!(new))
-                    .chain([json!(after)])
-                    .chain(changed.iter().map(|(_, old, _)| json!(old)))
-                    .collect();
-                let update = format!(
-                    "UPDATE {table} SET {} WHERE {key} = ? AND {}",
-                    of("=", ", "),
-                    of("=", " AND ")
-                );
-                // Both or neither: a group that lost its secret and not its
-                // old identity could never be told from another afterwards.
-                let mut steps = vec![Statement::new(update, params)];
-                if let Some((_, old, new)) = changed.iter().find(|c| c.0 == "message_sample") {
-                    steps.extend(
-                        keep_identity(self.store, self.normalizer, &after, old, new).await?,
-                    );
-                }
-                if old {
-                    steps.push(Statement::new(
-                        "INSERT INTO sentinel_meta (key, value) VALUES (?, ?) \
-                         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                        vec![json!(through_key), json!(after)],
-                    ));
-                }
-                rewritten += db
-                    .transaction(&steps)
-                    .await?
-                    .first()
-                    .map_or(0, |step| step.affected_rows);
             }
-            if rows.len() < PAGE {
-                return Ok(rewritten);
+            self.write(table, batch, &mut through).await?;
+            self.counters
+                .set_pass(|pass| pass.rows_read += rows.len() as u64);
+            if rows.len() < table.page {
+                return Ok(());
             }
         }
+    }
+
+    /// The last row of `table` that lost what an older version left behind.
+    async fn through(&self, table: &Table) -> Result<String, SentinelError> {
+        let through = meta(self.store, &format!("{THROUGH_KEY}{}", table.name)).await?;
+        Ok(through.unwrap_or_default())
+    }
+
+    /// Several rows in one transaction, all of it or nothing: a group that lost
+    /// its secret and not its old identity could never be told from another
+    /// afterwards.
+    async fn write(
+        &self,
+        table: &Table,
+        batch: Vec<Rewrite>,
+        through: &mut String,
+    ) -> Result<(), SentinelError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let steps = batch.iter().flat_map(|one| one.steps.clone()).collect();
+        let done = self.erasing(steps).await?;
+        let (mut at, mut all) = (0, true);
+        for one in batch {
+            let went = done.get(at).is_some_and(|step| step.affected_rows > 0);
+            at += one.steps.len();
+            all &= went;
+            if went || self.again(table, &one.key).await? {
+                self.counters.set_pass(|pass| pass.rows_rewritten += 1);
+            }
+        }
+        if !all {
+            *through = self.through(table).await?;
+        }
+        Ok(())
+    }
+
+    /// A row that somebody else wrote since it was read, the pass of another
+    /// sentinel on this store maybe. What it holds now is read again, and so is
+    /// how far that pass has come. Answers whether it lost something here.
+    async fn again(&self, table: &Table, key: &str) -> Result<bool, SentinelError> {
+        let select = format!("{} WHERE {} = ?", table.select(), table.key);
+        for _ in 0..TRIES {
+            let mut through = self.through(table).await?;
+            let rows = self.store.db().query(&select, vec![json!(key)]).await?;
+            let rewrite = rows
+                .first()
+                .and_then(|row| self.rewrite(table, key, row, &mut through));
+            let Some(rewrite) = rewrite else {
+                return Ok(false);
+            };
+            let done = self.erasing(rewrite.steps).await?;
+            if done.first().is_some_and(|step| step.affected_rows > 0) {
+                return Ok(true);
+            }
+        }
+        Err(SentinelError::dependency(format!(
+            "{} {key} is written all the time",
+            table.name
+        )))
+    }
+
+    /// What one row loses, or `None` when it holds nothing to lose.
+    ///
+    /// `through` is the last row that lost what an older version left behind,
+    /// and this one once it is written. A row of that time is only written when
+    /// the store says the same: one that could not be keeps those after it
+    /// waiting, or they would be the last ones and nobody came back for it.
+    fn rewrite(
+        &self,
+        table: &Table,
+        key: &str,
+        row: &NamedRow,
+        through: &mut String,
+    ) -> Option<Rewrite> {
+        let old = key > through.as_str() && written_ms(key).is_some_and(|at| at < self.since_ms);
+        let redactor = if old { &self.before } else { &self.now };
+        // A column, what it holds, and what it holds without its secrets.
+        let changed: Vec<(&str, &str, String)> = table
+            .columns
+            .iter()
+            .filter_map(|name| {
+                let was = column(row, name)?;
+                Some((*name, was, redacted(redactor, name, was)?))
+            })
+            .collect();
+        let (first, _, first_is) = changed.first()?;
+        let of = |between: &str| {
+            let parts: Vec<_> = changed.iter().map(|c| format!("{} = ?", c.0)).collect();
+            parts.join(between)
+        };
+        let (name, key_of) = (table.name, table.key);
+        let note = json!(format!("{THROUGH_KEY}{name}"));
+        let mut update = format!(
+            "UPDATE {name} SET {} WHERE {key_of} = ? AND {}",
+            of(", "),
+            of(" AND ")
+        );
+        let mut params: Vec<Value> = changed.iter().map(|(_, _, is)| json!(is)).collect();
+        params.push(json!(key));
+        params.extend(changed.iter().map(|(_, was, _)| json!(was)));
+        if old {
+            update
+                .push_str(" AND COALESCE((SELECT value FROM sentinel_meta WHERE key = ?), '') = ?");
+            params.extend([note.clone(), json!(through)]);
+            *through = key.to_string();
+        }
+        let mut steps = vec![Statement::new(update, params)];
+        if let Some((_, was, is)) = changed.iter().find(|c| c.0 == "message_sample") {
+            steps.extend(keep_identity(self.normalizer, key, row, was, is));
+        }
+        if old {
+            steps.push(Statement::new(
+                format!(
+                    "INSERT INTO sentinel_meta (key, value) SELECT ?, ? \
+                     WHERE EXISTS (SELECT 1 FROM {name} WHERE {key_of} = ? AND {first} = ?) \
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value \
+                     WHERE sentinel_meta.value < excluded.value"
+                ),
+                vec![note, json!(key), json!(key), json!(first_is)],
+            ));
+        }
+        Some(Rewrite {
+            key: key.to_string(),
+            steps,
+        })
+    }
+
+    /// A transaction that overwrites the text it replaces. SQLite only gives
+    /// its place in the file back, where the text would stay until another
+    /// takes it.
+    async fn erasing(&self, mut steps: Vec<Statement>) -> Result<Vec<StepResult>, SentinelError> {
+        if self.sqlite {
+            steps.insert(0, Statement::new("PRAGMA secure_delete = ON", vec![]));
+        }
+        let mut done = self.store.db().transaction(&steps).await?;
+        if self.sqlite && !done.is_empty() {
+            done.remove(0);
+        }
+        Ok(done)
     }
 }
 
@@ -216,31 +440,21 @@ fn redacted(redactor: &Redactor, name: &str, text: &str) -> Option<String> {
     (hits > 0).then_some(new)
 }
 
-/// The step that keeps a group in its place. It is known by its redacted
+/// The steps that keep a group in its place. It is known by its redacted
 /// message, so one whose message just changed would be opened a second time by
 /// its next failure: it goes on under the identity that failure will have, when
 /// the old one is really what the store holds (the update says so).
 ///
-/// Two groups that differed only in the secret read the same now: the first
-/// takes the identity, the other keeps its history.
-async fn keep_identity<D: Db>(
-    store: &Store<D>,
+/// Another group can have that identity already: it differed only in the
+/// secret, or a failure opened it before this one was through. That one goes on
+/// counting, this one keeps its history, and the store says which it is.
+fn keep_identity(
     normalizer: &Normalizer,
     group_id: &str,
+    row: &NamedRow,
     old: &str,
     new: &str,
-) -> Result<Option<Statement>, SentinelError> {
-    let rows = store
-        .db()
-        .query(
-            "SELECT source, namespace, service_name, function_id, exception_type \
-             FROM sentinel_groups WHERE id = ?",
-            vec![json!(group_id)],
-        )
-        .await?;
-    let Some(row) = rows.first() else {
-        return Ok(None);
-    };
+) -> Vec<Statement> {
     let of = |name: &str| column(row, name).unwrap_or_default();
     let identity = |message: &str| {
         let message = normalizer.normalize(message);
@@ -259,20 +473,35 @@ async fn keep_identity<D: Db>(
     };
     let (was, is) = (identity(old), identity(new));
     if was == is {
-        return Ok(None);
+        return Vec::new();
     }
-    Ok(Some(Statement::new(
-        "UPDATE sentinel_groups SET fingerprint = ? \
-         WHERE id = ? AND fingerprint = ? AND message_sample = ? \
-         AND NOT EXISTS (SELECT 1 FROM sentinel_groups WHERE fingerprint = ?)",
-        vec![
-            json!(is),
-            json!(group_id),
-            json!(was),
-            json!(new),
-            json!(is),
-        ],
-    )))
+    vec![
+        Statement::new(
+            "UPDATE sentinel_groups SET fingerprint = ? \
+             WHERE id = ? AND fingerprint = ? AND message_sample = ? \
+             AND NOT EXISTS (SELECT 1 FROM sentinel_groups WHERE fingerprint = ?)",
+            vec![
+                json!(is),
+                json!(group_id),
+                json!(was),
+                json!(new),
+                json!(is),
+            ],
+        ),
+        Statement::new(
+            "INSERT INTO sentinel_meta (key, value) \
+             SELECT ?, id FROM sentinel_groups WHERE fingerprint = ? AND EXISTS \
+             (SELECT 1 FROM sentinel_groups WHERE id = ? AND fingerprint = ? AND message_sample = ?) \
+             ON CONFLICT (key) DO NOTHING",
+            vec![
+                json!(format!("{SAME_AS_KEY}{group_id}")),
+                json!(is),
+                json!(group_id),
+                json!(was),
+                json!(new),
+            ],
+        ),
+    ]
 }
 
 /// When a row was written: every id of this worker's begins with it.
