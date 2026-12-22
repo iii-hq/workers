@@ -1,5 +1,5 @@
 {
-  "description": "Find UI elements by selector (e.g. button[name='Save'], text_field[name='Name'][value='x']) in an app's accessibility tree, optionally waiting up to timeout_ms for one to appear. One line per match with a ref for computer::act; never picks a match for you. A find with matches replaces the previous refs. Native sessions only.",
+  "description": "Find UI elements by selector (e.g. button[name='Save'], text_field[name='Name'][value='x']) in an app's accessibility tree, optionally waiting up to timeout_ms for one to appear. One line per match with a ref for computer::act; never picks a match for you. A find with matches replaces the previous refs. Native sessions only. Refused with `busy` while a person has the wheel (`hold` in computer::sessions::list).",
   "function_id": "computer::find",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

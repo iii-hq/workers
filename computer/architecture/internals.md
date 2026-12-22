@@ -267,6 +267,9 @@ by who answered there when one of the two was asked for by a bare IP address. It
 stays known while a session or a hold does, so stopping a session and starting
 another is no way around the wheel. `Desktop::hold` and `give_back` tell every
 session on it. `refuse_if_held` runs under the act lock, right before the input.
+`sessions::hold` answers once it could take that lock itself: the act under way
+is over then, and those behind it find the wheel taken. `sessions::reading`
+wraps what reads the screen, and asks before and after.
 
 ## A person's tap
 

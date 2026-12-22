@@ -268,8 +268,14 @@ A person who opens a computer in the iii app can take the wheel
 (`computer::sessions::hold`). Until it is given back, **only they act there**:
 `computer::act` and `computer::run` from anybody else are refused with `busy: a
 person has the wheel of this computer`, be it an agent, a script, the console or
-another person. Whoever has it says so with the `holder` of each act, a word
-their app made up; from a conversation not even that word passes. It tells one
+another person. Nobody else reads the screen either: `computer::screenshot`,
+`computer::observe` and `computer::find` are refused alike, since what a person
+does there, and what they type, is not for an agent. The live picture stays:
+another person may watch, a conversation gets none, nor may an agent observe
+`computer::on-frame-event` (`NOT_FOR_AGENTS`). An act under way when the
+wheel is taken ends first (or 5 seconds pass), and those behind it are refused.
+Whoever has the wheel says so with the `holder` of each act, a word their app
+made up; from a conversation not even that word passes. It tells one
 device from another and is no password: whoever may observe
 `computer::sessions::hold` can read it. `computer::run` is refused for the holder
 too: nothing acts by itself while a person drives.

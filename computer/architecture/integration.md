@@ -75,8 +75,9 @@ are plumbing of the console and the iii app (flagged internal, denied in
 `journal::picture` and `journal::keep` are for people and denied to agents too.
 
 **While a person has the wheel** (`hold` in `sessions::list`), everybody else's
-`act`, `run` and, from a conversation, `sessions::stop` fail with `busy: a person
-has the wheel of this computer`, on every session of that desktop. Wait until
+`act`, `run`, `screenshot`, `observe` and `find` and, from a conversation,
+`sessions::stop`, `frame` and `look` fail with `busy: a person has the wheel of
+this computer`, on every session of that desktop. Wait until
 `hold` is gone, then read the screen again: they may have changed it. Only an
 `act` with their `holder`, outside a conversation, passes.
 

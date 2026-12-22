@@ -57,8 +57,9 @@ after every action.
 - `computer::screencast::*`, `computer::frame` and `computer::look` are plumbing
   of the console and the iii app, not agent surface.
 - A person can take the wheel of a computer. Until they give it back,
-  `computer::act` and `computer::run` fail with `busy: a person has the wheel
-  of this computer`: don't retry in a loop, and never start another session to
+  `computer::act`, `computer::run`, `computer::screenshot`, `computer::observe`
+  and `computer::find` fail with `busy: a person has the wheel of this
+  computer`: don't retry in a loop, and never start another session to
   get around it (the wheel is of the desktop: every session on it is refused).
   Say that you wait, check `hold` in `computer::sessions::list`,
   and take a new screenshot before you go on: they may have changed the screen.

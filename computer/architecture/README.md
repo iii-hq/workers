@@ -62,7 +62,7 @@ refs in which the optional judge worker classifies each step.
 | driver | One implementation of `Driver` — how this session reaches its desktop |
 | session | A live desktop plus its id, screen size, and screencast state |
 | computer | One started session, for good: a `session_id` can come back for another desktop, this id never does |
-| the wheel | A person's hold on a desktop: everybody else's actions are refused while it lasts, on every session of it |
+| the wheel | A person's hold on a desktop: nobody else acts there or reads the screen while it lasts, on every session of it |
 | screen | Desktop pixel dimensions; the coordinate space `act` and screenshots share |
 | frame | One screencast capture; each session keeps only its newest one, read with `computer::frame` |
 

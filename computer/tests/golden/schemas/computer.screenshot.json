@@ -1,5 +1,5 @@
 {
-  "description": "Take a screenshot of the desktop screen. This is how you see the screen before acting; the coordinate space of computer::act is this image's pixels (top-left origin).",
+  "description": "Take a screenshot of the desktop screen. This is how you see the screen before acting; the coordinate space of computer::act is this image's pixels (top-left origin). Refused with `busy` while a person has the wheel (`hold` in computer::sessions::list).",
   "function_id": "computer::screenshot",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

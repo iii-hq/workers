@@ -1,6 +1,8 @@
 //! `computer::sessions::start` / `list` / `stop` — session lifecycle — and
 //! `hold` / `rename`, what a person does with a session.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -203,9 +205,16 @@ pub struct HoldOutput {
     pub hold: Option<HoldTold>,
 }
 
+/// How long an act under way has to end before the wheel is given all the
+/// same: a desktop that hangs is no reason to keep a person from it.
+const ENDS_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5_000 });
+
 /// Take, keep or give back the wheel. For people: a conversation that could
 /// hold a computer could lock its owner's other conversations out.
-pub fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error> {
+///
+/// Whoever takes it is answered once an act under way ended, so that none
+/// lands under their hands; those that wait their turn are refused.
+pub async fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error> {
     if Conversation::calling().is_some() {
         return Err(invalid(
             "the wheel is for a person: a conversation acts with computer::act",
@@ -219,11 +228,41 @@ pub fn hold(session: &Session, req: HoldInput) -> Result<HoldOutput, Error> {
         session.desktop.renew(req.seconds, &holder);
     } else {
         session.desktop.hold(req.seconds, &holder);
+        let _ = tokio::time::timeout(ENDS_WITHIN, session.desktop.act_lock.lock()).await;
     }
     session.touch();
     Ok(HoldOutput {
         hold: session.held().map(|hold| hold.told(Some(&holder))),
     })
+}
+
+/// Read the screen for somebody, but not while a person has the wheel: what
+/// they do there, and what they type, is not for others. Nor is a reading that
+/// was under way when they took it answered.
+pub async fn reading<T>(
+    session: &Session,
+    read: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let free = || {
+        session
+            .refuse_if_held(None, None)
+            .map_err(SemanticError::into_iii)
+    };
+    free()?;
+    let read = read.await?;
+    free()?;
+    Ok(read)
+}
+
+/// The live picture is for whoever watches, another person too; a conversation
+/// gets none while a person has the wheel.
+pub fn may_watch(session: &Session, who: Option<&Conversation>) -> Result<(), Error> {
+    if who.is_none() {
+        return Ok(());
+    }
+    session
+        .refuse_if_held(who, None)
+        .map_err(SemanticError::into_iii)
 }
 
 /// A conversation closes no computer under the hands of a person, nor with a
@@ -305,9 +344,10 @@ mod tests {
             let s = s.clone();
             async move { act::handle(&s, serde_json::from_value(click).unwrap()).await }
         };
-        let taken = hold(&s1, ask(30, "phone", false)).unwrap().hold.unwrap();
+        let take = async |s: &Session, asked| hold(s, asked).await.map(|out| out.hold);
+        let taken = take(&s1, ask(30, "phone", false)).await.unwrap().unwrap();
         assert!(taken.yours);
-        let kept = hold(&s1, ask(60, "phone", true)).unwrap().hold.unwrap();
+        let kept = take(&s1, ask(60, "phone", true)).await.unwrap().unwrap();
         assert_eq!(kept.since_ms, taken.since_ms);
         assert!(kept.until_ms > taken.until_ms);
 
@@ -353,22 +393,23 @@ mod tests {
             .expect("another screen");
         assert_eq!(inputs(), [1, 1, 1]);
 
-        let refused = as_conversation("s-1", async { hold(&s1, ask(30, "agent", false)) }).await;
+        let refused = as_conversation("s-1", take(&s1, ask(30, "agent", false))).await;
         assert_eq!(code(refused.unwrap_err()), "invalid_input");
-        assert_eq!(
-            code(hold(&s1, ask(30, " ", false)).unwrap_err()),
-            "invalid_input"
-        );
+        let nobody = take(&s1, ask(30, " ", false)).await;
+        assert_eq!(code(nobody.unwrap_err()), "invalid_input");
 
         // The newest person has it; the first can neither renew it nor give it back.
-        hold(&s1, ask(30, "desk", false)).unwrap();
-        let theirs = hold(&s1, ask(30, "phone", true)).unwrap().hold.unwrap();
+        take(&s1, ask(30, "desk", false)).await.unwrap();
+        let theirs = take(&s1, ask(30, "phone", true)).await.unwrap().unwrap();
         assert!(!theirs.yours);
         assert_eq!(code(click(&s1, Some("phone")).await.unwrap_err()), "busy");
-        assert!(hold(&s2, ask(0, "phone", false)).unwrap().hold.is_some());
-        assert!(hold(&s2, ask(0, "desk", false)).unwrap().hold.is_none());
+        let left = take(&s2, ask(0, "phone", false)).await.unwrap();
+        assert!(left.is_some());
+        let left = take(&s2, ask(0, "desk", false)).await.unwrap();
+        assert!(left.is_none());
         // Nobody has it: renewing takes nothing.
-        assert!(hold(&s1, ask(30, "phone", true)).unwrap().hold.is_none());
+        let none = take(&s1, ask(30, "phone", true)).await.unwrap();
+        assert!(none.is_none());
         as_conversation("s-1", click(&s1, None))
             .await
             .expect("given back");
@@ -377,6 +418,102 @@ mod tests {
         })
         .await
         .expect("nobody is at it");
+    }
+
+    #[tokio::test]
+    async fn nobody_reads_the_screen_a_person_drives() {
+        use crate::test_support::{as_conversation, code, session_sharing};
+        let desktop = Arc::new(crate::desktop::Desktop::default());
+        let (s1, d1) = session_sharing("c1", &desktop, None);
+        let (s2, _) = session_sharing("c2", &desktop, None);
+        let looked = || d1.shots.load(std::sync::atomic::Ordering::SeqCst);
+        let look = |s: &Arc<Session>| {
+            let s = s.clone();
+            async move {
+                reading(&s, async { s.shoot().await.map_err(Error::Handler) })
+                    .await
+                    .map(|_| ())
+            }
+        };
+        look(&s1).await.expect("nobody is at it");
+        // Taken on the other session of the same screen, in the middle of it.
+        let under_way = reading(&s1, async {
+            s2.desktop.hold(30, "phone");
+            Ok(())
+        });
+        assert_eq!(code(under_way.await.unwrap_err()), "busy");
+        let before = looked();
+        assert_eq!(code(look(&s1).await.unwrap_err()), "busy");
+        let agent = as_conversation("s-1", look(&s1)).await;
+        assert_eq!(code(agent.unwrap_err()), "busy");
+        assert_eq!(looked(), before, "no picture was taken");
+
+        // The live picture: other people watch, a conversation doesn't.
+        may_watch(&s1, None).expect("another person");
+        let watch = || async { may_watch(&s1, Conversation::calling().as_ref()) };
+        let refused = as_conversation("s-1", watch()).await;
+        assert_eq!(code(refused.unwrap_err()), "busy");
+        s1.desktop.give_back("phone");
+        as_conversation("s-1", watch()).await.expect("given back");
+        look(&s1).await.expect("given back");
+    }
+
+    #[tokio::test]
+    async fn an_act_under_way_ends_before_a_person_gets_the_wheel() {
+        use crate::functions::act;
+        use crate::test_support::code;
+        use std::sync::atomic::Ordering::SeqCst;
+        let (s, d) = session_with(None);
+        let click = || {
+            let s = s.clone();
+            let click = serde_json::json!({
+                "session_id": s.id, "action": "click", "x": 1, "y": 1,
+            });
+            tokio::spawn(
+                async move { act::handle(&s, serde_json::from_value(click).unwrap()).await },
+            )
+        };
+        let take = || {
+            let s = s.clone();
+            let asked = HoldInput {
+                session_id: s.id.clone(),
+                seconds: 30,
+                holder: "phone".into(),
+                renew: false,
+            };
+            tokio::spawn(async move { hold(&s, asked).await })
+        };
+        // One in the driver's hands, and one that waits its turn.
+        d.hold.store(true, SeqCst);
+        let first = click();
+        while d.inputs.load(SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let next = click();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let taking = take();
+        while s.held().is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!taking.is_finished(), "the first click is not over");
+        d.hold.store(false, SeqCst);
+        first.await.unwrap().expect("it was under way");
+        assert!(taking.await.unwrap().unwrap().hold.unwrap().yours);
+        assert_eq!(code(next.await.unwrap().unwrap_err()), "busy");
+        assert_eq!(d.inputs.load(SeqCst), 1);
+
+        // One that never ends keeps nobody from the wheel.
+        s.desktop.give_back("phone");
+        d.hold.store(true, SeqCst);
+        let stuck = click();
+        while d.inputs.load(SeqCst) == 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let taken = tokio::time::timeout(Duration::from_secs(5), take()).await;
+        assert!(taken.unwrap().unwrap().unwrap().hold.unwrap().yours);
+        d.hold.store(false, SeqCst);
+        stuck.await.unwrap().unwrap();
     }
 
     #[tokio::test]
