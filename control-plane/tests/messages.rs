@@ -518,6 +518,55 @@ async fn the_brief_comes_from_a_session_that_can_only_read_and_a_new_message_red
     assert!(failed["messages"].as_array().unwrap().len() == 2);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_is_asked_for_in_the_language_of_who_wrote() {
+    let Some(w) = world().await else { return };
+    let id = w
+        .receive(inbound("T:C1:1", "m1", "o banner no topo do my-app subiu?"))
+        .await;
+    let sends = w.sends(1).await;
+    // The harness finds a language in the first request and holds the session to it, and the
+    // request is in English. Said in the session, it finds none.
+    let language = &sends[0]["session"]["metadata"]["response_language"];
+    let name = language["name"].as_str().unwrap_or_default();
+    assert!(name.contains("last message received"), "{}", sends[0]);
+    assert!(!language["code"].as_str().unwrap().is_empty());
+    let schema = &sends[0]["options"]["output"]["schema"];
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("lang")),
+        "{schema}"
+    );
+    assert_eq!(schema["properties"]["wants"]["minLength"], 4, "{schema}");
+    // What the agent says it is reaches the screens, which have words ready in English only.
+    w.briefing(&id).await;
+    w.turn_done(
+        sends[0]["session_id"].as_str().unwrap(),
+        "turn-1",
+        json!({ "project_id": "p1", "lang": "pt-BR", "wants": "Bob quer saber se o banner subiu.",
+                "reply": "Vou conferir e te aviso." }),
+    )
+    .await;
+    let ready = w.brief_state(&id, "ready").await;
+    assert_eq!(ready["brief"]["lang"], "pt", "{ready}");
+    // A draft is asked for the same way.
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "draft", Value::Null).await;
+    let draft = &w.sends(2).await[1];
+    assert_eq!(draft["session_id"], sends[0]["session_id"]);
+    assert_eq!(
+        &draft["session"]["metadata"]["response_language"], language,
+        "{draft}"
+    );
+    let asked = draft["message"].as_str().unwrap();
+    assert!(
+        asked.ends_with("of what was answered before."),
+        "the language is said last: {asked}"
+    );
+}
+
 /// Now, as iii cloud writes an hour.
 fn utc_now() -> String {
     rusqlite::Connection::open_in_memory()
