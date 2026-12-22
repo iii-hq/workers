@@ -1174,24 +1174,29 @@ async fn a_remote_preview_lists_what_it_reaches_by_id_and_kind_never_by_name() {
     watched.management = iii_activity::Management::Observed;
     watched.capabilities = vec![];
     w.put(watched).await;
-    w.arrived("shell.job", 8).await;
-    // Something outside the tree uses one of them.
-    call(
-        &w.person,
-        "control-plane::relations::add",
-        json!({ "source_id": id("reader"), "target_id": id("lent"), "relation": "uses" }),
-    )
-    .await
-    .unwrap();
+    w.put(job("unshared", "p2", Running)).await;
+    w.arrived("shell.job", 9).await;
+    // Two things outside the tree use one of them.
+    for user in ["reader", "unshared"] {
+        call(
+            &w.person,
+            "control-plane::relations::add",
+            json!({ "source_id": id(user), "target_id": id("lent"), "relation": "uses" }),
+        )
+        .await
+        .unwrap();
+    }
 
     let preview = &w.preview_stop("root").await;
     // The one of a project that isn't shared is counted, and nothing else is said of it.
     assert_eq!(
         preview["counts"],
-        json!({ "will_apply": 3, "kept_shared": 1, "impacted": 0, "skipped": 3 })
+        json!({ "will_apply": 3, "stops_with": 0, "kept_shared": 1, "impacted": 0, "skipped": 3 })
     );
     assert_eq!(ids(&preview["will_apply"]), [id("child"), id("root")]);
     assert_eq!(ids(&preview["kept_shared"]), [id("lent")]);
+    assert_eq!(preview["kept_shared"][0]["used_by"], json!([id("reader")]));
+    assert_eq!(preview["kept_shared"][0]["used_by_more"], 1);
     assert_eq!(preview["impacted"], json!([]));
     let why = |external: &str| {
         (preview["skipped"].as_array().unwrap().iter())
@@ -1208,7 +1213,15 @@ async fn a_remote_preview_lists_what_it_reaches_by_id_and_kind_never_by_name() {
         for item in preview[group].as_array().unwrap() {
             for key in item.as_object().unwrap().keys() {
                 assert!(
-                    ["activity_id", "label", "effect", "why"].contains(&key.as_str()),
+                    [
+                        "activity_id",
+                        "label",
+                        "effect",
+                        "why",
+                        "used_by",
+                        "used_by_more"
+                    ]
+                    .contains(&key.as_str()),
                     "a key outside the list: {key}"
                 );
             }
@@ -1222,7 +1235,7 @@ async fn a_remote_preview_lists_what_it_reaches_by_id_and_kind_never_by_name() {
     }
     let text = preview.to_string();
     assert!(
-        !text.contains(SECRET_TEXT) && !text.contains("elsewhere"),
+        !text.contains(SECRET_TEXT) && !text.contains("elsewhere") && !text.contains("unshared"),
         "{text}"
     );
 

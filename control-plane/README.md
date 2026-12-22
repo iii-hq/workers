@@ -97,12 +97,14 @@ activity carries it out.
 | agent | baggage `iii.session.id` or call metadata `__harness_session` | read its project and infrastructure; preview; execute inside its own tree; outside it the command waits for a person (`awaiting_approval` and an `approval` attention item). Never `attention::respond`, `adopt`, federation or policies |
 | local | none of the above (the Console, the CLI, the person's code) | everything on `managed`/`adopted` activities; `adopt` on `observed` ones |
 
-* **Preview** selects the activity and its tree (`activity_id`, `root_id`, `project_id`, or the
-  selectors `unused` and `background`) and classifies it into `will_apply`, `kept_shared` (used by an
-  active activity outside the set; left alone with its tree unless `include_shared`), `impacted` and
-  `skipped`. Only what can be done from here is in `will_apply`: what lacks the capability, or whose provider
-  is not connected (`provider_unavailable`), is skipped with its `why`. `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until
-  usage is measured.
+* **Preview** selects the activity and its tree (`activity_id`, `root_id`, `project_id`, or the selectors
+  `unused` and `background`) and classifies it into `will_apply`, `kept_shared` (used by an active activity
+  outside the set, `used_by` and `used_by_names`; left alone with its tree unless `include_shared`),
+  `stops_with` (the step of a workflow: it has no action of its own and ends with what is in `with` and
+  `with_name`), `impacted` and `skipped`. Only what can be done from here is in `will_apply`: what lacks the
+  capability, or whose provider is not connected (`provider_unavailable`), is skipped with its `why`.
+  `plan_hash` covers action, arguments and the two lists; `memory_in_use_bytes` is null until usage is
+  measured.
 * **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
   runs nothing. `(origin, idempotency_key)` is unique: a repeat returns the same command. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
@@ -386,9 +388,10 @@ that second, and nobody when there were two (`commit_made`). `federation::set {c
 remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same body. Without that
 worker, or with one that lacks the function, the fields are absent.
 
-**Stopping from iii cloud.** `commands.preview` answers with the counts and four lists (`will_apply`, `kept_shared`,
-`impacted`, `skipped`); an item is `{activity_id, label, effect?, why?}`, where `label` is the kind in words and the
-browser opens the name by the id. What is in a project that isn't shared is counted and not listed. The lists take up
+**Stopping from iii cloud.** `commands.preview` answers with the counts and five lists (`will_apply`, `stops_with`,
+`kept_shared`, `impacted`, `skipped`); an item is `{activity_id, label, effect?, why?, with?, used_by?,
+used_by_more?}`, where `label` is the kind in words and the browser opens the names by the ids. `used_by` lists up to
+20 of a shared project and `used_by_more` counts the others. What is in a project that isn't shared is counted and not listed. The lists take up
 to 15 KiB, what had already ended (`why: terminal`) last. `impacted` stays empty: what other work uses is kept
 (`kept_shared`), and iii cloud can't ask for `include_shared`. `commands.execute` runs only the preview the person
 saw: `failed` with `preview_expired` or `preview_stale` means nothing ran and another preview is due. `completed`

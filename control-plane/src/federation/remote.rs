@@ -383,14 +383,18 @@ fn control_request(payload: &Value) -> Option<(PreviewRequest, String)> {
 
 /// The room of the lists of a preview: iii cloud takes an answer of up to 16 KiB, and refuses a longer one whole.
 const LISTS_BYTES: usize = 15 * 1024;
+/// How many of those that use something kept go by their id; the rest is counted.
+const USERS_MAX: usize = 20;
 
 /// A preview as it leaves (ARCHITECTURE-empresa 5.14.4): the counts, and each activity by its id, its kind in words,
-/// what happens to it and why it is skipped. Never its name: the browser puts it on the id, as it does on the tree.
-/// What is in a project this machine doesn't share is only counted, and so is what doesn't fit.
+/// what happens to it, why it is skipped, what it stops with and who uses it. Never a name: the browser puts it on
+/// the id, as it does on the tree. What is in a project this machine doesn't share is only counted, and so is what
+/// doesn't fit. `in_shared` says whether an activity is in a shared project.
 fn leaving(
     full: &Value,
     shared: &BTreeMap<String, SharedProject>,
     labels: &HashMap<String, String>,
+    in_shared: &dyn Fn(&str) -> bool,
 ) -> Value {
     let mut out = json!({
         "preview_id": full["preview_id"], "expires_at": full["expires_at"],
@@ -398,11 +402,17 @@ fn leaving(
         "requires_approval": full["requires_approval"],
     });
     let mut room = LISTS_BYTES;
-    for group in ["will_apply", "impacted", "kept_shared", "skipped"] {
+    for group in [
+        "will_apply",
+        "stops_with",
+        "impacted",
+        "kept_shared",
+        "skipped",
+    ] {
         let mut items: Vec<&Value> = full[group].as_array().into_iter().flatten().collect();
         // What had already ended is no news to the person: it goes last.
         items.sort_by_key(|i| i["why"] == "terminal");
-        out[group] = json!(listed(items, shared, labels, &mut room));
+        out[group] = json!(listed(items, shared, labels, in_shared, &mut room));
     }
     out
 }
@@ -412,6 +422,7 @@ fn listed(
     items: Vec<&Value>,
     shared: &BTreeMap<String, SharedProject>,
     labels: &HashMap<String, String>,
+    in_shared: &dyn Fn(&str) -> bool,
     room: &mut usize,
 ) -> Vec<Value> {
     let mut list = Vec::new();
@@ -428,6 +439,19 @@ fn listed(
             if let Some(code) = item[key].as_str() {
                 one[key] = json!(code);
             }
+        }
+        if let Some(with) = item["with"].as_str().filter(|id| in_shared(id)) {
+            one["with"] = json!(with);
+        }
+        if let Some(users) = item["used_by"].as_array() {
+            let known: Vec<&str> = (users.iter().filter_map(Value::as_str))
+                .filter(|id| in_shared(id))
+                .take(USERS_MAX)
+                .collect();
+            if users.len() > known.len() {
+                one["used_by_more"] = json!(users.len() - known.len());
+            }
+            one["used_by"] = json!(known);
         }
         let size = one.to_string().len() + 1;
         if size > *room {
@@ -451,7 +475,11 @@ async fn preview(ctx: &Arc<Ctx>, command: &Command, payload: &Value) -> Outcome 
     }
     let by = authority(command, Control::RespondAndControl);
     match crate::commands::preview_as(ctx, &request, &by) {
-        Ok(full) => completed(leaving(&full, &shared(&ctx.store), &view::labels(ctx))),
+        Ok(full) => {
+            let shared = shared(&ctx.store);
+            let in_shared = |id: &str| project_of(ctx, id).is_some_and(|p| shared.contains_key(&p));
+            completed(leaving(&full, &shared, &view::labels(ctx), &in_shared))
+        }
         Err(Error::Remote { code, .. }) => failed(&code),
         Err(_) => failed("failed"),
     }
@@ -498,6 +526,7 @@ fn left(ctx: &Ctx, undone: &[(&str, &str)]) -> Value {
         items.iter().collect(),
         &shared(&ctx.store),
         &view::labels(ctx),
+        &|id| in_shared_project(ctx, id),
         &mut room,
     );
     json!({ "counts": { "left": undone.len() }, "left": list })
@@ -750,12 +779,17 @@ mod tests {
     fn item(id: &str, project: &str, more: Value) -> Value {
         let mut item = json!({
             "activity_id": id, "name": "SENTINEL", "label": "SENTINEL", "kind": "cron.job", "project_id": project,
-            "parent_id": "SENTINEL", "used_by": ["SENTINEL"],
+            "parent_id": "SENTINEL", "used_by_names": ["SENTINEL"], "with_name": "SENTINEL",
         });
         item.as_object_mut()
             .unwrap()
             .extend(more.as_object().cloned().unwrap());
         item
+    }
+
+    /// In the tests, what is in a project that isn't shared is called SENTINEL.
+    fn in_shared(id: &str) -> bool {
+        !id.contains("SENTINEL")
     }
 
     #[test]
@@ -766,17 +800,24 @@ mod tests {
             "plan_hash": "SENTINEL", "target": "SENTINEL", "authority": "SENTINEL",
             "counts": { "will_apply": 2, "kept_shared": 1, "impacted": 1, "skipped": 2 },
             "will_apply": [item("a", "p", json!({ "effect": "deleted" })), item("SENTINEL", "other", json!({}))],
-            "kept_shared": [item("b", "p", json!({ "kind": "new.kind" }))],
+            "stops_with": [
+                item("s", "p", json!({ "with": "a" })), item("t", "p", json!({ "with": "SENTINEL" })),
+            ],
+            "kept_shared": [item("b", "p", json!({ "kind": "new.kind", "used_by": ["c", "SENTINEL", "SENTINEL-2"] }))],
             "impacted": [item("c", "p", json!({ "effect": "loses_target" }))],
             "skipped": [item("d", "p", json!({ "why": "terminal" })), item("e", "p", json!({ "why": "observed" }))],
         });
         assert_eq!(
-            leaving(&full, &shared, &labels),
+            leaving(&full, &shared, &labels, &in_shared),
             json!({
                 "preview_id": "pv", "expires_at": 9, "action": "stop", "requires_approval": false,
                 "counts": { "will_apply": 2, "kept_shared": 1, "impacted": 1, "skipped": 2 },
                 "will_apply": [{ "activity_id": "a", "label": "Schedule", "effect": "deleted" }],
-                "kept_shared": [{ "activity_id": "b", "label": "new.kind" }],
+                "stops_with": [
+                    { "activity_id": "s", "label": "Schedule", "with": "a" },
+                    { "activity_id": "t", "label": "Schedule" },
+                ],
+                "kept_shared": [{ "activity_id": "b", "label": "new.kind", "used_by": ["c"], "used_by_more": 2 }],
                 "impacted": [{ "activity_id": "c", "label": "Schedule", "effect": "loses_target" }],
                 "skipped": [
                     { "activity_id": "e", "label": "Schedule", "why": "observed" },
@@ -801,7 +842,7 @@ mod tests {
             "counts": { "will_apply": 3, "skipped": 601 },
             "will_apply": many(3, json!({})), "skipped": skipped,
         });
-        let sent = leaving(&full, &shared, &labels);
+        let sent = leaving(&full, &shared, &labels, &in_shared);
         assert!(
             sent.to_string().len() <= 16 * 1024,
             "iii cloud refuses more"
@@ -814,7 +855,7 @@ mod tests {
         );
         // Even when what stops alone is more than fits.
         full["will_apply"] = json!(many(900, json!({})));
-        let sent = leaving(&full, &shared, &labels);
+        let sent = leaving(&full, &shared, &labels, &in_shared);
         assert!(sent.to_string().len() <= 16 * 1024);
         assert!(sent["will_apply"].as_array().unwrap().len() > 50);
         // What a stop left running is a list of the same kind, in the same room.
@@ -823,8 +864,20 @@ mod tests {
             went_on.iter().collect(),
             &shared,
             &labels,
+            &in_shared,
             &mut LISTS_BYTES.clone(),
         );
         assert!(list.len() > 50 && json!(list).to_string().len() <= 16 * 1024);
+        // A server that 900 use says some of them, and how many more.
+        let users: Vec<String> = (0..900)
+            .map(|i| format!("default:shell:shell.job:{i:036}"))
+            .collect();
+        let lent = json!({ "kept_shared": [item("server", "p", json!({ "used_by": users }))] });
+        let sent = leaving(&lent, &shared, &labels, &in_shared);
+        assert_eq!(
+            sent["kept_shared"][0]["used_by"].as_array().unwrap().len(),
+            USERS_MAX
+        );
+        assert_eq!(sent["kept_shared"][0]["used_by_more"], 900 - USERS_MAX);
     }
 }

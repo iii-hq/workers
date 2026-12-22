@@ -76,6 +76,14 @@ impl Info {
     fn terminal(&self) -> bool {
         matches!(self.state.as_str(), "stopped" | "completed" | "failed")
     }
+    /// Its name, or what it is when it has none.
+    fn called(&self) -> &str {
+        if self.name.is_empty() {
+            &self.label
+        } else {
+            &self.name
+        }
+    }
     /// What every group of a preview says of an activity.
     fn base(&self) -> Value {
         json!({
@@ -172,6 +180,36 @@ fn out_of_reach(conn: &Connection, item: &Info) -> rusqlite::Result<bool> {
         .is_some_and(|p| p.status != "connected"))
 }
 
+/// What `item` stops with: the nearest thing above it that its own provider is told to stop, when it is
+/// of a kind that has no action of its own, as the step of a workflow. Nobody can stop it from here,
+/// and it does not go on either.
+fn stops_with<'a>(
+    conn: &Connection,
+    item: &Info,
+    all: &'a HashMap<String, Info>,
+    applying: &HashSet<String>,
+) -> rusqlite::Result<Option<&'a Info>> {
+    let kinds = rows::provider_get(conn, &item.namespace, &item.provider)?
+        .and_then(|p| p.manifest)
+        .and_then(|m| m["kinds"].as_array().cloned())
+        .unwrap_or_default();
+    let part = |i: &Info| {
+        (kinds.iter())
+            .find(|k| k["kind"] == i.kind.as_str())
+            .is_some_and(|k| k["capabilities"].as_array().is_none_or(Vec::is_empty))
+    };
+    let mut at = item;
+    for _ in 0..32 {
+        let above = at.parent_id.as_ref().and_then(|id| all.get(id));
+        match above.filter(|a| (&a.provider, &a.namespace) == (&item.provider, &item.namespace)) {
+            Some(above) if part(at) && applying.contains(&above.id) => return Ok(Some(above)),
+            Some(above) if part(at) => at = above,
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
 /// The active activities that `use` or `depend_on` `id`, outside `set`.
 pub fn users_outside(
     conn: &Connection,
@@ -247,6 +285,13 @@ fn select(conn: &Connection, target: &Value) -> rusqlite::Result<Vec<String>> {
     Ok(ids)
 }
 
+/// Who uses something that is kept. `name` is none when the caller may not see it.
+#[derive(Debug, Clone)]
+pub struct User {
+    pub id: String,
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub action: String,
@@ -254,7 +299,10 @@ pub struct Plan {
     pub include_shared: bool,
     pub args: Value,
     pub will_apply: Vec<Info>,
-    pub kept_shared: Vec<(Info, Vec<String>)>,
+    /// What is left alone, with who uses it.
+    pub kept_shared: Vec<(Info, Vec<User>)>,
+    /// What ends because something of `will_apply` does, with the id and the name of that.
+    pub stops_with: Vec<(Info, (String, String))>,
     pub impacted: Vec<(Info, String)>,
     pub skipped: Vec<(Info, &'static str)>,
     pub requires_approval: bool,
@@ -374,7 +422,13 @@ pub fn plan(
                     candidates.push(found);
                 }
             }
-            let mut kept: Vec<(Info, Vec<String>)> = Vec::new();
+            let named = |id: String| -> rusqlite::Result<User> {
+                let name = info(conn, &id)?
+                    .filter(|i| scope.is_none_or(|s| s.allows(i.project_id.as_deref(), &i.kind)))
+                    .map(|i| i.called().to_owned());
+                Ok(User { id, name })
+            };
+            let mut kept = Vec::new();
             let mut dropped: HashSet<String> = HashSet::new();
             if DESTRUCTIVE.contains(&action.as_str()) && !include_shared {
                 for candidate in &candidates {
@@ -383,6 +437,10 @@ pub fn plan(
                         for below in queries::descendants(conn, &candidate.id)? {
                             dropped.insert(below);
                         }
+                        let users = users
+                            .into_iter()
+                            .map(named)
+                            .collect::<Result<Vec<_>, _>>()?;
                         kept.push((candidate.clone(), users));
                     }
                 }
@@ -392,6 +450,21 @@ pub fn plan(
                 .filter(|c| !dropped.contains(&c.id))
                 .collect();
             let applying: HashSet<String> = will_apply.iter().map(|i| i.id.clone()).collect();
+            let mut with = Vec::new();
+            if matches!(action.as_str(), "stop" | "close") {
+                let all: HashMap<String, Info> =
+                    infos.iter().map(|i| (i.id.clone(), i.clone())).collect();
+                let mut alone = Vec::new();
+                for (item, why) in skipped {
+                    match stops_with(conn, &item, &all, &applying)? {
+                        Some(above) if why == "no_capability" => {
+                            with.push((item, (above.id.clone(), above.called().to_owned())));
+                        }
+                        _ => alone.push((item, why)),
+                    }
+                }
+                skipped = alone;
+            }
             let mut impacted: Vec<(Info, String)> = Vec::new();
             if DESTRUCTIVE.contains(&action.as_str()) {
                 let mut seen = HashSet::new();
@@ -406,10 +479,10 @@ pub fn plan(
                     }
                 }
             }
-            Ok(Some((infos, will_apply, kept, impacted, skipped)))
+            Ok(Some((infos, will_apply, kept, with, impacted, skipped)))
         })
         .map_err(PlanError::Store)?;
-    let Some((selected, will_apply, kept_shared, impacted, skipped)) = built else {
+    let Some((selected, will_apply, kept_shared, stops_with, impacted, skipped)) = built else {
         return Err(PlanError::NotFound);
     };
     // An agent acts freely only inside its own tree.
@@ -437,6 +510,7 @@ pub fn plan(
         args,
         will_apply,
         kept_shared,
+        stops_with,
         impacted,
         skipped,
         requires_approval,
@@ -486,6 +560,7 @@ fn plan_start(
         args,
         will_apply: vec![],
         kept_shared: vec![],
+        stops_with: vec![],
         impacted: vec![],
         skipped: vec![],
         requires_approval: false,
@@ -516,11 +591,22 @@ impl Plan {
         json!({
             "preview_id": preview_id, "plan_hash": self.plan_hash, "expires_at": expires_at,
             "action": self.action, "target": self.target, "args": self.args,
-            "counts": { "will_apply": self.will_apply.len(), "kept_shared": self.kept_shared.len(),
+            "counts": { "will_apply": self.will_apply.len(), "stops_with": self.stops_with.len(),
+                        "kept_shared": self.kept_shared.len(),
                         "impacted": self.impacted.len(), "skipped": self.skipped.len() },
             "will_apply": self.applying(),
-            "kept_shared": self.kept_shared.iter().map(|(i, users)| with(i, "used_by", json!(users)))
-                .collect::<Vec<_>>(),
+            "stops_with": self.stops_with.iter().map(|(i, (id, name))| {
+                let mut item = with(i, "with", json!(id));
+                item["with_name"] = json!(name);
+                item
+            }).collect::<Vec<_>>(),
+            "kept_shared": self.kept_shared.iter().map(|(i, users)| {
+                let ids: Vec<&String> = users.iter().map(|u| &u.id).collect();
+                let names: Vec<&String> = users.iter().filter_map(|u| u.name.as_ref()).collect();
+                let mut item = with(i, "used_by", json!(ids));
+                item["used_by_names"] = json!(names);
+                item
+            }).collect::<Vec<_>>(),
             "impacted": self.impacted.iter().map(|(i, effect)| with(i, "effect", json!(effect)))
                 .collect::<Vec<_>>(),
             "skipped": self.skipped.iter().map(|(i, why)| with(i, "why", json!(why)))
@@ -1656,7 +1742,8 @@ mod tests {
         assert_eq!(ids(&plan.will_apply), vec!["a", "root"]);
         assert_eq!(plan.kept_shared.len(), 1);
         assert_eq!(plan.kept_shared[0].0.id, "shared");
-        assert_eq!(plan.kept_shared[0].1, vec!["viewer"]);
+        let shown = plan.to_json("pv", 0, &Authority::local_user());
+        assert_eq!(shown["kept_shared"][0]["used_by"], json!(["viewer"]));
         let why: HashMap<String, &str> = plan
             .skipped
             .iter()
@@ -1699,6 +1786,121 @@ mod tests {
                 .map(|_| ())
             })
             .unwrap();
+    }
+
+    /// D-98: the step of a workflow was "skipped · Can't be stopped from here", and stopped with the
+    /// workflow; what other work uses was kept without a word about who uses it.
+    #[test]
+    fn a_step_stops_with_its_workflow_and_what_is_kept_says_who_uses_it() {
+        let store = Store::open_in_memory().unwrap();
+        put(
+            &store,
+            "build",
+            None,
+            r#"["stop"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        put(
+            &store,
+            "step",
+            Some("build"),
+            "[]",
+            "running",
+            "managed",
+            "p",
+        );
+        put(
+            &store,
+            "inner",
+            Some("step"),
+            "[]",
+            "running",
+            "managed",
+            "p",
+        );
+        put(
+            &store,
+            "mute",
+            Some("build"),
+            "[]",
+            "running",
+            "managed",
+            "p",
+        );
+        put(
+            &store,
+            "server",
+            Some("build"),
+            r#"["stop"]"#,
+            "running",
+            "managed",
+            "p",
+        );
+        put(&store, "tests", None, "[]", "running", "managed", "p");
+        put(&store, "private", None, "[]", "running", "managed", "q");
+        let sql = "UPDATE activities SET kind = 'workflow.node' WHERE id IN ('step', 'inner')";
+        store.with_conn(|c| c.execute(sql, []).map(|_| ())).unwrap();
+        provider(
+            &store,
+            "shell",
+            "connected",
+            json!({ "kinds": [
+                { "kind": "shell.job", "label": "Shell job", "capabilities": ["stop"] },
+                { "kind": "workflow.node", "label": "Workflow step", "capabilities": [] },
+            ] }),
+        );
+        uses(&store, "tests", "server");
+        uses(&store, "private", "server");
+        let preview = |action: &str, target: &str, scope: Option<&Scope>| {
+            let asked = request(action, json!({ "activity_id": target }));
+            plan(&store, &Authority::local_user(), scope, &asked)
+                .unwrap()
+                .to_json("pv", 0, &Authority::local_user())
+        };
+        let ids = |group: &Value| -> Vec<String> {
+            let list = group.as_array().unwrap().iter();
+            list.map(|i| i["activity_id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let stop = preview("stop", "build", None);
+        assert_eq!(ids(&stop["will_apply"]), ["build"]);
+        assert_eq!(ids(&stop["stops_with"]), ["step", "inner"], "{stop}");
+        assert_eq!(stop["counts"]["stops_with"], 2);
+        for item in stop["stops_with"].as_array().unwrap() {
+            assert_eq!(
+                (&item["with"], &item["with_name"]),
+                (&json!("build"), &json!("build"))
+            );
+        }
+        assert_eq!(
+            ids(&stop["skipped"]),
+            ["mute"],
+            "a job that takes no stop goes on"
+        );
+        assert_eq!(
+            stop["kept_shared"][0]["used_by"],
+            json!(["tests", "private"])
+        );
+        assert_eq!(
+            stop["kept_shared"][0]["used_by_names"],
+            json!(["tests", "private"])
+        );
+        // Alone, it can't be stopped from here; and a pause of the workflow doesn't end it.
+        assert_eq!(
+            ids(&preview("stop", "step", None)["skipped"]),
+            ["step", "inner"]
+        );
+        assert_eq!(preview("pause", "build", None)["stops_with"], json!([]));
+        // An agent is not told the name of what it can't see.
+        let scope = Scope::project(Some("p".into()));
+        let seen = preview("stop", "build", Some(&scope));
+        assert_eq!(
+            seen["kept_shared"][0]["used_by_names"],
+            json!(["tests"]),
+            "{seen}"
+        );
     }
 
     /// D-97: what nobody can be asked to stop was in "will stop".
