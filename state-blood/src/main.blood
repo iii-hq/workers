@@ -48,6 +48,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
 priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std.sys.Host, http.HostLookup }
     requires save_ms >= MIN_SAVE_MS
 {
+    // A log that nobody reads must not end the worker.
+    std.sys.Process.ignore_sigpipe()
     let loaded = try { disk.load(dir)? } catch {
         e => {
             note("cannot read $dir: $e")
@@ -70,9 +72,10 @@ priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std
         store: store.Store.from_loaded(move loaded),
     }
     let end = serve(mut w, signals)
-    try { std.sys.Signals.close(move signals)? } catch { _ => {} }
-    // The connection is closed, so no call can change the store after this save.
+    // The connection is closed, so no call can change the store after this save. The signals stay
+    // ours until it ends: a second Ctrl+C must not cut it.
     let failed = w.store.flush(dir)
+    try { std.sys.Signals.close(move signals)? } catch { _ => {} }
     if failed > 0 { note("left with $failed scope(s) not saved to $dir") }
     if failed > 0 || end is .Refused { 1 } else { 0 }
 }
@@ -139,7 +142,7 @@ priv fn talk(
 
 priv fn answer(mut store: store.Store, invocation_id: str, function_id: str, data: std.json.Value) -> str {
     try {
-        wire.result_ok(invocation_id, function_id, handlers.dispatch(mut store, function_id, data)?)
+        wire.result_ok(invocation_id, function_id, handlers.dispatch(mut store, function_id, data, wire.room(invocation_id, function_id))?)
     } catch {
         e => wire.result_err(invocation_id, function_id, e.code, e.message),
     }

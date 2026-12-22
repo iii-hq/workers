@@ -43,7 +43,7 @@ A crash or `kill -9` loses the changes since the last save, as in `state`.
 
 ```bash
 $BLOOD test                                   # unit tests
-cargo build --release --manifest-path ../state/Cargo.toml
+cargo build --release --manifest-path ../state/Cargo.toml   # needs pnpm: it also builds state/ui
 cd parity && npm install && npm test          # against a real engine and the Rust worker
 ```
 
@@ -67,6 +67,13 @@ temporary directories. `STATE_BLOOD_BIN` and `STATE_RUST_BIN` replace the two wo
 
 - Not here: `state::on-changed`, `state::barrier`, `state::claim-namespace`, the console page, the
   `configuration` worker and the Redis adapter. Scopes that `state` keeps private are visible.
+- A reply over 16 MiB fails, because this worker cannot split a message as the Rust SDK does.
+  `set`, `update` and `delete` answer with the old value, so with values that large they fail too,
+  and change nothing. That includes a call that wants no reply, and then nobody sees the error: the
+  engine does not tell the worker which calls those are.
+- One thread does everything, so nobody gets a reply during a save. That is some milliseconds, but we
+  saw 2 to 5 seconds with a scope of many MB on a slow disk. `state` saves in the background.
+- A float with an extreme exponent can differ in its last digit.
 - Bad input fails with the same code, but the message text is different.
 - `state` also accepts the fields by position (`["scope", "key"]`), a side effect of serde. This
   worker accepts only objects.
@@ -99,5 +106,10 @@ What cost time:
 - A contract clause must be total, and the compiler does not accept `contains` or
   `std.bytes.of_str` as such. So "no slash in a file name" is a unit test, not a contract.
 - `blood test` repeats a compile error once per test. Run `blood check` first.
+- `Fs.write` is atomic and waits for the disk twice per file. With one file per scope, a save stopped
+  the replies for seconds. `MemFs` cannot show this; only a test with the real binary did.
+- A write to a closed stderr ends the process, unless it calls `Process.ignore_sigpipe()`.
+- `Signals.close` gives the signals back, so a second Ctrl+C ends the process at once. Close it last.
+- `WsConn` receives a message in parts, but cannot send one in parts.
 - The build entry names a function, so `state_blood.main` is `fn main` in `namespace state_blood`.
 - `namespace` is a reserved word, which this protocol uses often.

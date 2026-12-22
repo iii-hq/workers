@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { client, ready, sleep, startBlood, startEngine, startRelay, tempDir, waitFor } from './lib.mjs'
@@ -106,6 +106,71 @@ test('answers after a large value', () =>
     await assert.rejects(call('list', { scope: 'big' }), { code: 'invocation_failed' })
     assert.deepEqual(await call('list_keys', { scope: 'big' }), { keys: ['a', 'b', 'c', 'd'] })
   }))
+
+test('changes nothing when the reply is too long', () =>
+  withWorker({ saveMs: 60000 }, async () => {
+    const big = 'x'.repeat(9 * 1024 * 1024)
+    const tooLong = { code: 'invocation_failed', message: /over the limit/ }
+    const at = { scope: 's', key: 'k' }
+    await call('set', { ...at, value: { n: 1, big } })
+    await assert.rejects(call('update', { ...at, ops: [{ type: 'increment', path: 'n', by: 1 }] }), tooLong)
+    await assert.rejects(call('set', { ...at, value: { n: 2, big } }), tooLong)
+    assert.equal((await call('get', at)).n, 1)
+    // compare-and-set answers without the value, so it can store one that no reply can carry.
+    await call('compare-and-set', { scope: 's', key: 'huge', value: big + big })
+    await assert.rejects(call('delete', { scope: 's', key: 'huge' }), tooLong)
+    assert.deepEqual(await call('list_keys', { scope: 's' }), { keys: ['k', 'huge'] })
+  }))
+
+test('answers while it saves many scopes', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const saved = () => (existsSync(dataDir) ? readdirSync(dataDir).filter((file) => file.endsWith('.bin')) : [])
+  await withWorker({ dataDir, saveMs: 1000 }, async () => {
+    // A busy disk can slow one round down; waiting for the disk at each file slows down all of them.
+    const rounds = []
+    for (let total = 300; total <= 900; total += 300) {
+      for (let i = total - 300; i < total; i++) await call('set', { scope: 's' + i, key: 'k', value: i })
+      let worst = 0
+      while (saved().length < total) {
+        const from = performance.now()
+        await call('get', { scope: 's1', key: 'k' })
+        worst = Math.max(worst, performance.now() - from)
+      }
+      rounds.push(Math.round(worst))
+    }
+    assert.ok(Math.min(...rounds) < 1000, 'the slowest get of each round took ' + rounds + ' ms')
+    // Another user must be able to read the files, as with the Rust worker.
+    assert.equal(statSync(join(dataDir, 's1.bin')).mode & 0o777, 0o666 & ~process.umask())
+    assert.deepEqual(readdirSync(dataDir).filter((file) => !file.endsWith('.bin')), [])
+  })
+})
+
+test('finishes the last save when the signal repeats', async () => {
+  const dataDir = join(tempDir(), 'data')
+  await withWorker({ dataDir, saveMs: 60000 }, async (worker) => {
+    const value = 'x'.repeat(1024 * 1024)
+    for (let i = 0; i < 40; i++) await call('set', { scope: 's' + i, key: 'k', value })
+    worker.proc.kill('SIGINT')
+    while (!existsSync(join(dataDir, 's0.bin'))) await sleep(1)
+    assert.deepEqual(await worker.stop('SIGINT'), { code: 0, signal: null })
+    assert.equal(readdirSync(dataDir).length, 40)
+  })
+})
+
+test('keeps running when nobody reads the log', async () => {
+  const relay = await startRelay(engine.url)
+  try {
+    await withWorker({ url: relay.url, saveMs: 60000 }, async (worker) => {
+      await call('set', { scope: 's', key: 'k', value: 'kept' })
+      worker.proc.stderr.destroy()
+      relay.cut()
+      await waitFor(async () => (await call('get', { scope: 's', key: 'k' })) === 'kept', 10000)
+      assert.deepEqual(await worker.stop('SIGTERM'), { code: 0, signal: null })
+    })
+  } finally {
+    relay.close()
+  }
+})
 
 test('exits when the name is taken', () =>
   withWorker({}, async () => {

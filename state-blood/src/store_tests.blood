@@ -50,14 +50,14 @@ test "a missed compare and set creates nothing" {
     assert s.scopes().len() == 0 && !s.is_dirty()
 }
 
-test "update inserts even when an op fails" {
+test "updated gives the new value and stores nothing" {
     let s = new_store()
     let ops = update_ops.parse_ops(json(r#"[{"type":"append","path":"__proto__","value":1}]"#)?)?
-    let r = s.update("s", "k", ops)
+    let r = s.updated("s", "k", ops)
     assert r.old is .None
     assert r.new.encode() == "{}"
     assert r.errors.len() == 1
-    assert s.get("s", "k") == .Some(json("{}")?)
+    assert s.get("s", "k") is .None && !s.is_dirty()
 }
 
 test "flush writes changed scopes and deletes empty ones" {

@@ -46,12 +46,10 @@ pub fn Store.remove(mut s: Store, scope: str, key: str) -> Option<std.json.Value
     old
 }
 
-/// A missing key starts from {} and is stored even when every operation fails.
-pub fn Store.update(mut s: Store, scope: str, key: str, ops: [state_blood.update_ops.Op]) -> Updated {
-    let at = s.open(scope)
-    let old = s.scopes[at].items.get_cloned(key)
+/// What the operations make of the stored value; the caller stores it. A missing key starts from {}.
+pub fn Store.updated(s: Store, scope: str, key: str, ops: [state_blood.update_ops.Op]) -> Updated {
+    let old = s.get(scope, key)
     let state_blood.update_ops.Applied { value, errors } = state_blood.update_ops.apply(old.clone(), ops)
-    s.scopes[at].items.insert(key.clone(), value.clone())
     Updated { old: move old, new: move value, errors: move errors }
 }
 

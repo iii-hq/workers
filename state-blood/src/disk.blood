@@ -60,12 +60,20 @@ pub fn load(dir: str) -> Loaded needs { std.sys.Fs } fails { std.sys.IoError } {
     out
 }
 
-/// Replaces the scope's file: a temporary file, then a rename.
+/// Replaces the scope's file: a temporary file, then a rename. Like the Rust worker, it does not wait
+/// for the disk: Fs.write does, twice per file, and the worker answers nobody while it waits.
 pub fn save(dir: str, scope: str, json: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "$dir/${file_name(scope)}"
     if json.len() > state_blood.rkyv.MAX_TEXT { fail std.sys.IoError { kind: .Invalid, path } }
     std.sys.Fs.make_dir_all(dir)?
-    std.sys.Fs.write("$path.tmp", state_blood.rkyv.encode(std.bytes.of_str(json)))?
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$path.tmp"), .Truncate, 0o666)?
+    try { std.sys.Fs.write_all(file, state_blood.rkyv.encode(std.bytes.of_str(json)))? } catch {
+        e => {
+            std.sys.Fs.close_quiet(move file)
+            fail move e
+        },
+    }
+    std.sys.Fs.close(move file)?
     std.sys.Fs.rename("$path.tmp", path)?
 }
 

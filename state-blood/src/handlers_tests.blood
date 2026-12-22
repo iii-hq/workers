@@ -1,7 +1,7 @@
 namespace state_blood
 
 priv fn call(mut s: store.Store, id: str, data: str) -> str fails { canon.BadJson, handlers.HandlerError } {
-    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?)?.encode()
+    handlers.dispatch(mut s, id, canon.parse(std.bytes.of_str(data))?, 1_000)?.encode()
 }
 
 /// The error code of a call that must fail.
@@ -9,7 +9,7 @@ priv fn code_of(id: str, data: str) -> str fails { canon.BadJson } {
     let s = new_store()
     let input = canon.parse(std.bytes.of_str(data))?
     try {
-        let _ = handlers.dispatch(mut s, id, input)?
+        let _ = handlers.dispatch(mut s, id, input, 1_000)?
         "no failure"
     } catch {
         handlers.HandlerError { code, .. } => code,
@@ -32,6 +32,33 @@ test "answers the eight functions like the Rust worker" {
     assert call(mut s, "state::list_groups", "{}")? == r#"{"groups":["s"]}"#
     assert call(mut s, "state::delete", r#"{"scope":"s","key":"k"}"#)? == "9"
     assert call(mut s, "state::delete", r#"{"scope":"s","key":"k"}"#)? == "null"
+}
+
+test "update stores the value even when an op fails" {
+    let s = new_store()
+    let _ = call(mut s, "state::update", r#"{"scope":"s","key":"k","ops":[{"type":"append","path":"__proto__","value":1}]}"#)?
+    assert call(mut s, "state::get", r#"{"scope":"s","key":"k"}"#)? == "{}"
+}
+
+test "changes nothing when the reply does not fit" {
+    let s = new_store()
+    let _ = s.set("s", "k", json("[1]")?)
+    for c in [
+        ("state::set", r#"{"scope":"s","key":"k","value":2}"#, "{\"new_value\":2,\"old_value\":[1]}"),
+        ("state::update", r#"{"scope":"s","key":"k","ops":[{"type":"append","path":"","value":2}]}"#, "{\"new_value\":[1,2],\"old_value\":[1]}"),
+        ("state::delete", r#"{"scope":"s","key":"k"}"#, "[1]"),
+    ] {
+        let input = canon.parse(std.bytes.of_str(c.1))?
+        let refused = try {
+            let _ = handlers.dispatch(mut s, c.0, input, c.2.len() - 1)?
+            false
+        } catch { handlers.HandlerError { code, .. } => code == "invocation_failed" }
+        assert refused
+        assert s.get("s", "k") == .Some(json("[1]")?)
+        let t = new_store()
+        let _ = t.set("s", "k", json("[1]")?)
+        assert handlers.dispatch(mut t, c.0, input, c.2.len())?.encode() == c.2
+    }
 }
 
 test "refuses bad input" {
