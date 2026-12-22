@@ -9,7 +9,13 @@ pub struct BadArchive { pub why: str }
 
 priv const ROOT: u64 = 8
 
-pub fn encode(json: [u8]) -> Vec<u8> {
+/// The root has 30 bits for the length.
+pub const MAX_TEXT: u64 = 0x3FFF_FFFF
+
+pub fn encode(json: [u8]) -> Vec<u8>
+    requires json.len() <= MAX_TEXT
+    ensures { r => r.len() >= ROOT && r.len() % 4 == 0 }
+{
     let n = json.len()
     let out: Vec<u8> = Vec.with_capacity(n + 3 + ROOT)
     out.push_bytes(json)
@@ -25,7 +31,9 @@ pub fn encode(json: [u8]) -> Vec<u8> {
     out
 }
 
-pub fn decode(archive: [u8]) -> Vec<u8> fails { BadArchive } {
+pub fn decode(archive: [u8]) -> Vec<u8> fails { BadArchive }
+    ensures { r => r.len() <= archive.len() }
+{
     if archive.len() < ROOT { fail BadArchive { why: "shorter than the root" } }
     let root = archive.len() - ROOT
     let head = archive[root]

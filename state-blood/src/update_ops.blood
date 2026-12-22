@@ -35,7 +35,9 @@ pub fn parse_ops(v: std.json.Value) -> Vec<Op> fails { BadInput } {
 }
 
 /// Applies the operations in order. One that fails is reported and skipped.
-pub fn apply(move old: Option<std.json.Value>, ops: [Op]) -> Applied {
+pub fn apply(move old: Option<std.json.Value>, ops: [Op]) -> Applied
+    ensures { r => r.errors.len() <= ops.len() }
+{
     // While true, current is a stand-in for a missing value, which the root forms of increment,
     // decrement and append replace instead of reading.
     let missing = old is .None
@@ -325,7 +327,9 @@ priv fn type_name(v: std.json.Value) -> str {
 priv fn empty() -> std.json.Value { std.json.object().finish() }
 
 /// Where key is, or where it belongs.
-priv fn find(keys: buf<str>, key: str) -> (u64, bool) {
+priv fn find(keys: buf<str>, key: str) -> (u64, bool)
+    ensures { r => r.0 <= keys.len() && (!r.1 || r.0 < keys.len()) }
+{
     let low: u64 = 0
     let high = keys.len()
     while low < high {

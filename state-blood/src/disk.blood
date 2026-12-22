@@ -7,7 +7,9 @@ priv const SUFFIX: str = ".bin"
 pub struct Loaded { pub scopes: Vec<(str, std.json.Value)>, pub skipped: Vec<str> }
 
 /// Bytes outside A-Z a-z 0-9 - _ . become %XX, so no name can leave the directory.
-pub fn file_name(scope: str) -> str {
+pub fn file_name(scope: str) -> str
+    ensures { r => r.ends_with(SUFFIX) }
+{
     let out: Vec<u8> = []
     for b in std.bytes.of_str(scope) {
         let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
@@ -60,8 +62,9 @@ pub fn load(dir: str) -> Loaded needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Replaces the scope's file: a temporary file, then a rename.
 pub fn save(dir: str, scope: str, json: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(dir)?
     let path = "$dir/${file_name(scope)}"
+    if json.len() > state_blood.rkyv.MAX_TEXT { fail std.sys.IoError { kind: .Invalid, path } }
+    std.sys.Fs.make_dir_all(dir)?
     std.sys.Fs.write("$path.tmp", state_blood.rkyv.encode(std.bytes.of_str(json)))?
     std.sys.Fs.rename("$path.tmp", path)?
 }

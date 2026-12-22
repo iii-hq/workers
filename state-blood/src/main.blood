@@ -13,6 +13,7 @@ priv struct Args {
     save_interval_ms: u64,
 }
 
+priv const MIN_SAVE_MS: u64 = 100
 priv const TURN_MS: u64 = 250
 priv const RETRY_MS: u64 = 2_000
 
@@ -39,12 +40,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
         work(
             session.Config { url: move url, ns: move ns, name: "state-blood", version: "0.1.0" },
             args.data_dir,
-            std.num.max(args.save_interval_ms, 100),
+            std.num.max(args.save_interval_ms, MIN_SAVE_MS),
         )
     }
 }
 
-priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std.sys.Host, http.HostLookup } {
+priv fn work(move cfg: session.Config, dir: str, save_ms: u64) -> u8 needs { std.sys.Host, http.HostLookup }
+    requires save_ms >= MIN_SAVE_MS
+{
     let loaded = try { disk.load(dir)? } catch {
         e => {
             note("cannot read $dir: $e")

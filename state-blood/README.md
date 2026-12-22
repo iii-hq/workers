@@ -81,6 +81,10 @@ What helped:
 - Most compiler errors name the fix, and `blood map` and `blood guide` work offline.
 - Effects in the signature (`needs { std.sys.Fs }`) let a test swap the real disk for one in memory,
   or for one that always fails, with no mocks in the code.
+- `requires` and `ensures` turn a silent bug into a stop that names the file and the line, also in a
+  release build, at no cost that we could measure. They are here only for what our own code must
+  guarantee: a broken one ends the process and loses the unsaved changes. Writing the one for
+  `rkyv.encode` showed that a scope over 1 GiB would have ended the worker.
 - `pkg/http` has a complete WebSocket client.
 
 What cost time:
@@ -92,6 +96,8 @@ What cost time:
 - `.clone()` of a view is still a view; `.to_owned()` makes the copy.
 - `WsConn.next_event` reports the end of the wait as a `Timeout` failure, and `None` means that the
   connection is closed. Reading that the other way made the worker drop its own idle connection.
+- A contract clause must be total, and the compiler does not accept `contains` or
+  `std.bytes.of_str` as such. So "no slash in a file name" is a unit test, not a contract.
 - `blood test` repeats a compile error once per test. Run `blood check` first.
 - The build entry names a function, so `state_blood.main` is `fn main` in `namespace state_blood`.
 - `namespace` is a reserved word, which this protocol uses often.
