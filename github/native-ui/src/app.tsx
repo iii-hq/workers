@@ -13,6 +13,7 @@ import { defineApp } from '@iii-dev/native-ui'
 import { ArtifactPage } from './pages/artifact'
 import { FilePage } from './pages/file'
 import { ItemPage } from './pages/item'
+import { NextPage } from './pages/next'
 import { PicturePage } from './pages/picture'
 import { RepoPage } from './pages/repo'
 import { ReposPage } from './pages/repos'
@@ -23,6 +24,7 @@ defineApp({
   catalog: 6,
   pages: {
     root: screen(ReposPage),
+    next: screen(NextPage),
     repo: screen(RepoPage),
     item: screen(ItemPage),
     artifact: screen(ArtifactPage),

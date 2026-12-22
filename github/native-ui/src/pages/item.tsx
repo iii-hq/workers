@@ -4,7 +4,7 @@ import { type Accessor, IconButton, type JsonObject, type NodeRef, Page, Show } 
 import { menu, whole } from '../actions'
 import { type Item, num, type Ref, text } from '../model/api'
 import { itemSlot, type Reading, useSlot } from '../store'
-import { isWide, KeptBack, LateLine, Trouble, Waiting } from '../ui'
+import { KeptBack, LateLine, Waiting } from '../ui'
 import { IssueFooter, IssueView, issueMenu } from './issue'
 import { PullFooter, PullView, pullMenu, type Tab } from './pull'
 
@@ -40,7 +40,7 @@ export function ItemPage(props: { params: JsonObject }) {
         <Show when={item.value()}>
           {(i: Accessor<Item>) => (
             <Show when={i().pull} fallback={<IssueFooter item={i()} />}>
-              <PullFooter item={i()} reading={item} />
+              <PullFooter item={i()} />
             </Show>
           )}
         </Show>
@@ -60,4 +60,3 @@ export function ItemPage(props: { params: JsonObject }) {
     </Page>
   )
 }
-export { isWide, Trouble }

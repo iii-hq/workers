@@ -55,16 +55,8 @@ export function IssueView(props: { item: Item; reading: Reading<Item>; bare?: bo
 export function IssueHead(props: { item: Item; bare?: boolean }) {
   const [sheet, setSheet] = createSignal<Which>('')
   const card = () => props.item.card
-  const me = () => props.item.viewer
   const may = () => props.item.can.triage
   const pick = (w: Which) => (may() ? () => setSheet(w) : undefined)
-  const has = () => {
-    const names = card().assignees.map((p) => whoOf(p, me()))
-    if (!names.length) return 'Nobody has it'
-    const own = names.includes('You')
-    const said = listed([...names.filter((n) => n === 'You'), ...names.filter((n) => n !== 'You')])
-    return `${said} ${names.length > 1 || own ? 'have' : 'has'} it`
-  }
   return (
     <Column gap={14}>
       <Row gap={10} align="center">
@@ -89,7 +81,28 @@ export function IssueHead(props: { item: Item; bare?: boolean }) {
           Label
         </Chip>
       </Row>
-      <Column visible={!props.bare}>
+      <Show when={!props.bare}>
+        <IssueFacts item={props.item} pick={pick} />
+      </Show>
+      <IssueSheets item={props.item} which={sheet()} onClose={() => setSheet('')} />
+    </Column>
+  )
+}
+
+/** Who has it, when it goes out and what closes it, each a touch from being changed. */
+function IssueFacts(props: { item: Item; pick: (w: Which) => (() => void) | undefined }) {
+  const card = () => props.item.card
+  const me = () => props.item.viewer
+  const may = () => props.item.can.triage
+  const has = () => {
+    const names = card().assignees.map((p) => whoOf(p, me()))
+    if (!names.length) return 'Nobody has it'
+    const own = names.includes('You')
+    const said = listed([...names.filter((n) => n === 'You'), ...names.filter((n) => n !== 'You')])
+    return `${said} ${names.length > 1 || own ? 'have' : 'has'} it`
+  }
+  return (
+      <Column>
         <Divider />
         <ListRow
           testTag="who"
@@ -101,7 +114,7 @@ export function IssueHead(props: { item: Item; bare?: boolean }) {
               {(p: Accessor<Person>) => <Who who={p()} size={24} />}
             </Show>
           }
-          onPress={pick('who')}
+          onPress={props.pick('who')}
         />
         <Divider />
         <ListRow
@@ -112,11 +125,43 @@ export function IssueHead(props: { item: Item; bare?: boolean }) {
           tone={card().milestone ? 'default' : 'muted'}
           chevron={may()}
           leading={<Icon name="milestone" size={18} tone="muted" />}
-          onPress={pick('when')}
+          onPress={props.pick('when')}
         />
         <Divider />
         <For each={props.item.ties}>{(t) => <Closer tie={t} me={me()} />}</For>
       </Column>
+  )
+}
+
+/** The same on a wide page, beside the text, with the ways to close it. */
+export function IssueSide(props: { item: Item }) {
+  const [sheet, setSheet] = createSignal<Which>('')
+  const card = () => props.item.card
+  const isOpen = () => card().state === 'OPEN'
+  return (
+    <Column gap={16}>
+      <Column gap={8}>
+        <Badge testTag="state" text={stateText(card())} variant={isOpen() ? 'ok' : 'default'} alignSelf="start" />
+        <Row gap={8} visible={isOpen() && props.item.can.close}>
+          <Button testTag="close" weight={1} kind="outline" onPress={() => setSheet('close')}>
+            Close it
+          </Button>
+        </Row>
+        <Button testTag="reopen" width={-1} kind="outline" visible={!isOpen() && props.item.can.reopen} onPress={() => void reopen(card())}>
+          Open again
+        </Button>
+        <Button
+          testTag="to-agent"
+          width={-1}
+          kind="outline"
+          icon="bot"
+          visible={isOpen() && !props.item.ties.length}
+          onPress={() => void giveToAgent(card(), props.item.body)}
+        >
+          Give it to an agent
+        </Button>
+      </Column>
+      <IssueFacts item={props.item} pick={(w) => (props.item.can.triage ? () => setSheet(w) : undefined)} />
       <IssueSheets item={props.item} which={sheet()} onClose={() => setSheet('')} />
     </Column>
   )

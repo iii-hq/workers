@@ -374,8 +374,10 @@ function Out(props: { milestone: Milestone; left: GitHubCard[]; on: boolean; fli
   )
 }
 
-function NewIssue(props: { repo: string; triage: boolean; onDone: () => void }) {
-  const choices = useSlot(() => (props.triage ? choicesSlot(props.repo) : null))
+/** `repos`: the ones to choose from; without them it goes in `repo`. */
+export function NewIssue(props: { repo: string; repos?: string[]; triage: boolean; onDone: () => void }) {
+  const [where, setWhere] = createSignal(props.repo)
+  const choices = useSlot(() => (props.triage ? choicesSlot(where()) : null))
   const [title, setTitle] = createSignal('')
   const [body, setBody] = createSignal('')
   const [labels, setLabels] = createSignal<readonly string[]>([])
@@ -384,7 +386,7 @@ function NewIssue(props: { repo: string; triage: boolean; onDone: () => void }) 
   const flip = (l: string) => setLabels(labels().includes(l) ? labels().filter((x) => x !== l) : [...labels(), l])
   const create = async () => {
     if (busy() || !title().trim()) return
-    const repo = props.repo
+    const repo = where()
     setBusy(true)
     const number = await createIssue(repo, { title: title(), body: body(), labels: [...labels()], mine: mine() })
     setBusy(false)
@@ -395,6 +397,24 @@ function NewIssue(props: { repo: string; triage: boolean; onDone: () => void }) 
   }
   return (
     <Column gap={12} padding={[0, 0, 16, 0]}>
+      <Show when={props.repos}>
+        <Row gap={8} wrap>
+          <For each={props.repos}>
+            {(r) => (
+              <Chip
+                testTag={`in-${r}`}
+                selected={same(r, where())}
+                onPress={() => {
+                  setLabels([])
+                  setWhere(r)
+                }}
+              >
+                {r}
+              </Chip>
+            )}
+          </For>
+        </Row>
+      </Show>
       <TextField testTag="issue-title" placeholder="What is wrong, in one line" value={title()} autofocus onChange={setTitle} />
       <TextField testTag="issue-body" placeholder="What you did, what you saw, what you expected" value={body()} lines={4} onChange={setBody} />
       <Show when={choices.value()?.labels.length}>

@@ -1,0 +1,308 @@
+/** The first page on a wide screen (G18): what waits, the one picked, and what to do about it, side by side. */
+
+import {
+  type Accessor,
+  Avatar,
+  Button,
+  Column,
+  createEffect,
+  createList,
+  createMemo,
+  createSignal,
+  Divider,
+  EmptyState,
+  For,
+  type Hue,
+  IconButton,
+  iii,
+  List,
+  ListDetail,
+  ListRow,
+  type NodeRef,
+  Page,
+  Row,
+  Scroll,
+  Segmented,
+  Sheet,
+  Show,
+  Text,
+  TextField,
+  Timestamp,
+  type Tone,
+} from '@iii-dev/native-ui'
+import { cardMenu, openRepo } from '../actions'
+import { type Card, type Item, keyOf, type Person, type Ref } from '../model/api'
+import { count, nameOf, shortRepo } from '../model/say'
+import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
+import { KeptBack, LabelBadge, LateLine, Section, Waiting, Who } from '../ui'
+import { IssueFooter, IssueSide, IssueView } from './issue'
+import { itemMenu } from './item'
+import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
+import { NewIssue } from './repo'
+import { itemRow, matches } from './repos'
+import { Answer, spoken, Talk } from './shared'
+
+interface DeskRow {
+  key: string
+  kind: 0 | 1
+  title: string
+  detail: string
+  tone: Tone
+  who: string
+  icon: string | null
+  hue: Hue
+  on: boolean
+  at: number | null
+}
+
+/** Everything open costs a reading per repository. */
+const MOST = 12
+
+export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void }) {
+  const pending = usePending()
+  const [every, setEvery] = createSignal(false)
+  const [query, setQuery] = createSignal('')
+  const [picked, setPicked] = createSignal<Ref | null>(null)
+  const [writing, setWriting] = createSignal(false)
+  const me = () => pending.value()?.viewer as Person
+  const repos = () => pending.value()?.repos ?? []
+  const mine = createMemo(() => repos().reduce((n, r) => n + r.items.length, 0))
+  const all = createMemo(() => repos().reduce((n, r) => n + r.prs + r.issues, 0))
+  const groups = createMemo(() =>
+    repos()
+      .map((r, i) => {
+        const o = every() && i < MOST ? overviewSlot(r.repo, {}).value() : null
+        const cards = every() ? [...(o?.prs ?? []), ...(o?.issues ?? [])] : r.items
+        return { repo: r.repo, cards: cards.filter((c) => matches(c, query(), me())) }
+      })
+      .filter((g) => g.cards.length),
+  )
+  const flat = createMemo(() => groups().flatMap((g) => g.cards))
+  // The picked one stays while it is read, even when it leaves the list.
+  const now = createMemo<Ref | null>(() => picked() ?? flat()[0] ?? null)
+  const key = () => (now() ? keyOf(now() as Ref) : '')
+  const rows = createList<DeskRow>({ key: 'key', kind: 'kind' })
+  createEffect(() => {
+    const out: DeskRow[] = []
+    for (const g of groups()) {
+      out.push({ key: g.repo, kind: 0, title: g.repo, detail: String(g.cards.length), tone: 'default', who: shortRepo(g.repo), icon: null, hue: 'none', on: false, at: null })
+      for (const c of g.cards) {
+        const r = itemRow(c, me())
+        out.push({ key: r.key, kind: 1, title: r.title, detail: r.detail, tone: r.tone, who: r.who, icon: r.icon, hue: r.hue, on: r.key === key(), at: r.at })
+      }
+    }
+    rows.set(out)
+  })
+  const card = (k: string): Card | undefined => flat().find((c) => keyOf(c) === k)
+  const step = (by: number) => {
+    const list = flat()
+    const at = list.findIndex((c) => keyOf(c) === key())
+    const next = list[at < 0 ? 0 : at + by]
+    if (next) setPicked(next)
+  }
+  let answers: Answers | null = null
+  let more: NodeRef | undefined
+  const under = () =>
+    pending.value()
+      ? mine()
+        ? `${mine()} ${mine() === 1 ? 'waits' : 'wait'} for you in ${count(repos().filter((r) => r.items.length).length, 'repository', 'repositories')}`
+        : 'Nothing waits for you'
+      : undefined
+  return (
+    <Page
+      title="GitHub"
+      subtitle={under()}
+      actions={
+        <>
+          <Button testTag="go-through" kind="outline" small visible={mine() > 0} onPress={() => void iii.nav.push('next')}>
+            Go through them
+          </Button>
+          <Button testTag="new-issue" kind="outline" small icon="plus" visible={repos().length > 0} onPress={() => setWriting(true)}>
+            New issue
+          </Button>
+          <IconButton testTag="more" ref={more} icon="ellipsis-vertical" label="More" onPress={() => props.onSettings(more ?? null)} />
+        </>
+      }
+      shortcuts={[
+        { id: 'down', keys: 'j', label: 'The next one' },
+        { id: 'up', keys: 'k', label: 'The one before' },
+        { id: 'approve', keys: 'a', label: 'Approve' },
+        { id: 'merge', keys: 'm', label: 'Merge' },
+      ]}
+      onShortcut={(id) => {
+        if (id === 'down') step(1)
+        else if (id === 'up') step(-1)
+        else if (id === 'approve') answers?.yes()
+        else answers?.merge()
+      }}
+    >
+      <Show when={every()}>
+        <For each={repos().slice(0, MOST)}>{(r) => <Follow repo={r.repo} />}</For>
+      </Show>
+      <ListDetail
+        testTag="desk"
+        listTitle="GitHub"
+        showDetail={!!now()}
+        list={
+          <Column weight={1}>
+            <Column gap={10} padding={[12, 16]}>
+              <Segmented testTag="which" options={[`For you ${mine()}`, `All open ${all()}`]} selected={every() ? 1 : 0} onSelect={(i: number) => setEvery(i === 1)} />
+              <TextField testTag="query" leadingIcon="search" placeholder="A title, a number, a person" value={query()} clearable autocorrect={false} onChange={setQuery} />
+            </Column>
+            <LateLine of={pending} />
+            <KeptBack problems={pending.value()?.problems} />
+            <Show when={pending.value()} fallback={<Waiting of={pending} />}>
+              <List
+                testTag="desk-list"
+                weight={1}
+                source={rows}
+                templates={[
+                  (row) => (
+                    <ListRow
+                      title={row.title}
+                      leading={<Avatar name={row.who} shape="rounded" size={28} />}
+                      trailing={<Text role="codeSmall" tone="muted" text={row.detail} />}
+                      onPress={(r: DeskRow) => openRepo(r.key)}
+                    />
+                  ),
+                  (row) => (
+                    <ListRow
+                      title={row.title}
+                      subtitle={row.detail}
+                      subtitleTone={row.tone}
+                      selected={row.on}
+                      leading={<Avatar name={row.who} hue={row.hue} icon={row.icon} size={28} />}
+                      trailing={<Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />}
+                      onPress={(r: DeskRow) => setPicked(card(r.key) ?? null)}
+                      onLongPress={(r: DeskRow) => {
+                        const c = card(r.key)
+                        if (c) void cardMenu(c)
+                      }}
+                    />
+                  ),
+                ]}
+                empty={
+                  <EmptyState
+                    testTag="empty"
+                    icon="inbox"
+                    title={query().trim() ? 'Nothing with that' : 'Nothing waits'}
+                    description={query().trim() ? 'It looks in titles, numbers and people.' : 'You went through all of it.'}
+                  />
+                }
+              />
+            </Show>
+          </Column>
+        }
+        detail={
+          <Show when={key()} keyed>
+            <One at={now() as Ref} bind={(a) => (answers = a)} />
+          </Show>
+        }
+        emptyDetail={<EmptyState icon="git-pull-request" title="Nothing waits for you" description="What does shows here, with what to do about it." />}
+      />
+      <Sheet testTag="writing" open={writing()} title="New issue" onDismiss={() => setWriting(false)}>
+        <Show when={writing()}>
+          <NewIssue repo={now()?.repo ?? repos()[0]?.repo ?? ''} repos={repos().slice(0, MOST).map((r) => r.repo)} triage onDone={() => setWriting(false)} />
+        </Show>
+      </Sheet>
+    </Page>
+  )
+}
+
+/** Keeps a repository's list read while everything open is on screen. */
+function Follow(props: { repo: string }) {
+  useSlot(() => overviewSlot(props.repo, {}))
+  return null
+}
+
+/** The one picked: its text and what was said, and beside them its state and the answers it takes. */
+function One(props: { at: Ref; bind: (a: Answers | null) => void }) {
+  const item = useSlot(() => itemSlot(props.at))
+  const artifacts = useSlot(() => (item.value()?.pull ? artifactsSlot(props.at) : null))
+  // Beside a list: under this the state goes over the text, as on a phone.
+  const tight = () => iii.env.width > 0 && iii.env.width < 1100
+  props.bind(null)
+  let more: NodeRef | undefined
+  return (
+    <Show when={item.value()} fallback={<Waiting of={item} />}>
+      {(i: Accessor<Item>) => (
+        <Show
+          when={!tight()}
+          fallback={
+            <Column weight={1}>
+              <Show when={i().pull} fallback={<IssueView item={i()} reading={item} />}>
+                <PullView item={i()} reading={item} />
+              </Show>
+              <Divider />
+              <Show when={i().pull} fallback={<IssueFooter item={i()} />}>
+                <PullFooter item={i()} bind={props.bind} />
+              </Show>
+            </Column>
+          }
+        >
+          <Row weight={1} align="stretch">
+            <Scroll weight={1} testTag="one">
+              <Column gap={20} padding={[20, 28]}>
+                <LateLine of={item} />
+                <Head item={i()} />
+                <Show when={i().pull}>
+                  <Strip at={props.at} of={artifacts.value()} />
+                </Show>
+                <About item={i()} artifacts={artifacts} bare />
+                <Divider />
+                <Section title="Conversation" aside={count(spoken(i()), 'comment')}>
+                  <Column gap={18} padding={[8, 0]}>
+                    <Talk item={i()} at={props.at} />
+                    <Answer item={i()} />
+                  </Column>
+                </Section>
+              </Column>
+            </Scroll>
+            <Divider vertical />
+            <Scroll width={320} testTag="side">
+              <Column gap={20} padding={16}>
+                <Row justify="end">
+                  <IconButton testTag="item-more" ref={more} icon="ellipsis-vertical" label={`More for #${props.at.number}`} onPress={() => void itemMenu(more ?? null, i(), item)} />
+                </Row>
+                <Show when={i().pull} fallback={<IssueSide item={i()} />}>
+                  <Stands item={i()} reading={item} />
+                  <PullFooter item={i()} stacked bind={props.bind} />
+                  <Section title="Checks">
+                    <Checks item={i()} />
+                  </Section>
+                  <Section title="Files">
+                    <FileList at={props.at} />
+                  </Section>
+                  <Ties item={i()} />
+                </Show>
+              </Column>
+            </Scroll>
+          </Row>
+        </Show>
+      )}
+    </Show>
+  )
+}
+
+function Head(props: { item: Item }) {
+  const card = () => props.item.card
+  return (
+    <Column gap={8}>
+      <Text role="codeSmall" tone="muted">
+        {`${card().repo} #${card().number}`}
+      </Text>
+      <Text testTag="title" role="display" selectable>
+        {card().title}
+      </Text>
+      <Row gap={8} align="center" wrap>
+        <Who who={card().author} size={24} />
+        <Text tone="muted">{nameOf(card().author)}</Text>
+        <Timestamp at={card().created} style="relative" tone="muted" />
+        <For each={card().labels}>{(l) => <LabelBadge label={l} />}</For>
+        <Show when={card().pr}>
+          <Size additions={card().pr?.additions ?? 0} deletions={card().pr?.deletions ?? 0} />
+        </Show>
+      </Row>
+    </Column>
+  )
+}

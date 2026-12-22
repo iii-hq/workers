@@ -9,6 +9,7 @@ import {
   type Accessor,
   Button,
   Card,
+  Checkbox,
   CodeView,
   Column,
   createMemo,
@@ -313,12 +314,12 @@ function Desk(props: { of: Reading }) {
                       subtitle={fileLine(f)}
                       selected={of.file()?.path === f.path}
                       leading={
-                        <IconButton
+                        <Checkbox
                           testTag={`read-${f.path}`}
-                          size={28}
-                          icon={f.viewed ? 'square-check' : 'square'}
-                          label={f.viewed ? `You read ${fileName(f.path)}` : `Mark ${fileName(f.path)} as read`}
-                          onPress={() => of.read(f, !f.viewed)}
+                          text=""
+                          checked={f.viewed}
+                          a11yLabel={`You read ${fileName(f.path)}`}
+                          onChange={(on) => of.read(f, on)}
                         />
                       }
                       trailing={<Size additions={f.additions} deletions={f.deletions} />}
@@ -435,15 +436,15 @@ function Review(props: { of: Reading; note: string; setNote: (s: string) => void
         <Show
           when={!mine()}
           fallback={
-            <Button testTag="review-say" kind="primary" enabled={words()} loading={busy() === 'say'} onPress={() => void send('say')}>
+            <Button testTag="review-say" width={-1} kind="primary" enabled={words()} loading={busy() === 'say'} onPress={() => void send('say')}>
               {all().length ? `Send ${count(all().length, 'comment')}` : 'Send'}
             </Button>
           }
         >
-          <Button testTag="review-yes" kind="primary" loading={busy() === 'yes'} onPress={() => void send('yes')}>
+          <Button testTag="review-yes" width={-1} kind="primary" loading={busy() === 'yes'} onPress={() => void send('yes')}>
             {all().length ? `Approve, send ${all().length}` : 'Approve'}
           </Button>
-          <Button testTag="review-no" kind="outline" enabled={words()} loading={busy() === 'no'} onPress={() => void send('no')}>
+          <Button testTag="review-no" width={-1} kind="outline" enabled={words()} loading={busy() === 'no'} onPress={() => void send('no')}>
             Ask for changes
           </Button>
         </Show>

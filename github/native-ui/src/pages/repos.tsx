@@ -50,7 +50,8 @@ import {
   usePending,
   useSlot,
 } from '../store'
-import { hueFor, iconFor, KeptBack, LateLine, Waiting } from '../ui'
+import { hueFor, iconFor, isWide, KeptBack, LateLine, Waiting } from '../ui'
+import { DeskPage } from './desk'
 import { Peek, quick } from './peek'
 
 interface PlaceRow {
@@ -118,8 +119,8 @@ export function ReposPage() {
     setFinding(!finding())
   }
   let more: import('@iii-dev/native-ui').NodeRef | undefined
-  const openMenu = () =>
-    menu(more ?? null, 'GitHub', '', [
+  const openMenu = (anchor = more ?? null) =>
+    menu(anchor, 'GitHub', '', [
       ['Choose repositories', 'folder-git-2', () => setChoosing(true)],
       [
         settings().quiet ? 'Show quiet ones too' : 'Hide quiet ones',
@@ -167,7 +168,16 @@ export function ReposPage() {
     else open(c)
   }
 
-  return (
+  const choose = () => (
+    <Choose open={choosing()} shown={(pending.value()?.repos ?? []).map((r) => r.repo)} onClose={() => setChoosing(false)} />
+  )
+  const Wide = () => (
+    <>
+      <DeskPage onSettings={(anchor) => void openMenu(anchor)} />
+      {choose()}
+    </>
+  )
+  const Phone = () => (
     <Page
       title="GitHub"
       subtitle={under()}
@@ -276,8 +286,13 @@ export function ReposPage() {
         )}
       </Show>
       <Peek card={peek()} me={pending.value()?.viewer ?? null} onClose={() => setPeeked(null)} />
-      <Choose open={choosing()} shown={(pending.value()?.repos ?? []).map((r) => r.repo)} onClose={() => setChoosing(false)} />
+      {choose()}
     </Page>
+  )
+  return (
+    <Show when={isWide()} fallback={<Phone />}>
+      <Wide />
+    </Show>
   )
 }
 
