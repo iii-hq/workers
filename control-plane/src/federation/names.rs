@@ -1,7 +1,9 @@
 //! The names of the work, sealed for each of the person's browsers (§5.1):
 //! what each shared activity is called, who wrote a message that waits, the
-//! step that failed and the kind of risk of a message. iii cloud stores and
-//! hands over ciphertext; it sees how big a set is and when it changed.
+//! step that failed and the kind of risk of a message; and, of the repositories
+//! of each project (§6.1.5), the branch, what is not live yet and which work made
+//! a commit. iii cloud stores and hands over ciphertext; it sees how big a set is
+//! and when it changed.
 //!
 //! Never in a set: the title of an item, a command, a path, or the text of a
 //! question, an approval or a message. Those stay in the chat's `item`.
@@ -16,7 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{SharedProject, chat, seal};
+use super::{SharedProject, chat, cloud, seal};
 use crate::ctx::Ctx;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -90,6 +92,10 @@ struct Item {
 pub struct Part {
     names: BTreeMap<String, String>,
     items: BTreeMap<String, Item>,
+    /// By project of the machine.
+    places: BTreeMap<String, Vec<cloud::Place>>,
+    /// The activity that made each commit.
+    made: BTreeMap<String, String>,
 }
 
 struct Current {
@@ -119,7 +125,16 @@ fn same(one: &[Part], other: &[Part]) -> bool {
     let items = |parts: &[Part]| -> BTreeMap<String, Item> {
         parts.iter().flat_map(|p| p.items.clone()).collect()
     };
-    names(one) == names(other) && items(one) == items(other)
+    let places = |parts: &[Part]| -> BTreeMap<String, Vec<cloud::Place>> {
+        parts.iter().flat_map(|p| p.places.clone()).collect()
+    };
+    let made = |parts: &[Part]| -> BTreeMap<String, String> {
+        parts.iter().flat_map(|p| p.made.clone()).collect()
+    };
+    names(one) == names(other)
+        && items(one) == items(other)
+        && places(one) == places(other)
+        && made(one) == made(other)
 }
 
 impl State {
@@ -162,7 +177,7 @@ impl State {
     }
 }
 
-fn clip(text: &str) -> Option<String> {
+pub(super) fn clip(text: &str) -> Option<String> {
     let text: String = text
         .chars()
         .filter(|c| !c.is_control())
@@ -218,6 +233,20 @@ impl Packer {
         let bytes = json!([id, item]).to_string().len();
         if let Some(part) = self.part(bytes) {
             part.items.insert(id.to_owned(), item);
+        }
+    }
+
+    fn places(&mut self, project: &str, places: &[cloud::Place]) {
+        let bytes = json!([project, places]).to_string().len();
+        if let Some(part) = self.part(bytes) {
+            part.places.insert(project.to_owned(), places.to_vec());
+        }
+    }
+
+    fn made(&mut self, sha: &str, activity: &str) {
+        let bytes = json!([sha, activity]).to_string().len();
+        if let Some(part) = self.part(bytes) {
+            part.made.insert(sha.to_owned(), activity.to_owned());
         }
     }
 }
@@ -326,15 +355,16 @@ fn item_of(
     Ok(item.filter(|i| *i != Item::default()))
 }
 
-/// Reads the set: the open items, then the work in the view that is active and that finished,
-/// each with its parent and root, then what changed in the last 48 hours, as the synced history:
-/// nothing from before the project was shared. What does not fit in the parts stays with its
-/// kind and state on the screen.
+/// Reads the set: the open items, then the work in the view that is active, each with its parent
+/// and root, then the repositories of the projects and who made their commits, then the work that
+/// finished and what changed in the last 48 hours, as the synced history: nothing from before the
+/// project was shared. What does not fit in the parts stays with its kind and state on the screen.
 pub(super) fn read(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
     activities: &[Value],
     items: &[Value],
+    places: &BTreeMap<String, Vec<cloud::Place>>,
     now: i64,
 ) -> rusqlite::Result<Vec<Part>> {
     let mut packer = Packer::new();
@@ -360,18 +390,41 @@ pub(super) fn read(
         activities.iter().partition(|a| !super::view::is_final(a));
     active.sort_by_key(|a| std::cmp::Reverse(a["started_at"].as_i64()));
     finished.sort_by_key(|a| std::cmp::Reverse(a["finished_at"].as_i64()));
-    order.extend(
-        active
-            .into_iter()
-            .chain(finished)
-            .filter_map(|a| Some((a["id"].as_str()?.to_owned(), None))),
-    );
-    order.extend(
+    let entries = |work: Vec<&Value>| {
+        work.into_iter()
+            .filter_map(|a| Some((a["id"].as_str()?.to_owned(), None)))
+            .collect::<Vec<_>>()
+    };
+    order.extend(entries(active));
+    let mut seen: HashSet<String> = HashSet::new();
+    names_of(conn, projects, order, &mut seen, &mut packer)?;
+    for (project, places) in places {
+        packer.places(project, places);
+    }
+    for (sha, activity) in cloud::made_by(conn, projects, now)? {
+        if packer.full {
+            break;
+        }
+        packer.made(&sha, &activity);
+    }
+    let mut past = entries(finished);
+    past.extend(
         changed(conn, now)?
             .into_iter()
             .map(|(id, seq)| (id, Some(seq))),
     );
-    let mut seen: HashSet<String> = HashSet::new();
+    names_of(conn, projects, past, &mut seen, &mut packer)?;
+    Ok(packer.parts)
+}
+
+/// Puts the names of `order` in the set, each with its parent's and its root's.
+fn names_of(
+    conn: &Connection,
+    projects: &BTreeMap<String, SharedProject>,
+    order: Vec<(String, Option<i64>)>,
+    seen: &mut HashSet<String>,
+    packer: &mut Packer,
+) -> rusqlite::Result<()> {
     for (id, seq) in order {
         if packer.full {
             break;
@@ -396,7 +449,7 @@ pub(super) fn read(
             }
         }
     }
-    Ok(packer.parts)
+    Ok(())
 }
 
 // --- sealing --------------------------------------------------------------------------------
@@ -406,10 +459,16 @@ fn seal_for(ctx: &Ctx, local_id: &str, key: &chat::Key, set: &Current) -> Option
     let of = set.parts.len();
     let mut parts = Vec::with_capacity(of);
     for (index, part) in set.parts.iter().enumerate() {
-        let body = json!({
+        let mut body = json!({
             "v": 1, "local_id": local_id, "key_id": key.id, "rev": set.rev, "part": index, "of": of,
             "at": set.rev, "names": part.names, "items": part.items,
         });
+        if !part.places.is_empty() {
+            body["places"] = json!(part.places);
+        }
+        if !part.made.is_empty() {
+            body["made"] = json!(part.made);
+        }
         let aad = seal::names_aad(local_id, &key.id, set.rev, index, of);
         let (enc, ct) = seal::seal_names(
             &ctx.store,
@@ -502,7 +561,7 @@ mod tests {
                 .iter()
                 .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
                 .collect(),
-            items: BTreeMap::new(),
+            ..Part::default()
         }
     }
 
@@ -681,6 +740,7 @@ mod tests {
                         &shared(since),
                         &[json!({ "id": "leaf" }), json!({ "id": "child" })],
                         &[],
+                        &BTreeMap::new(),
                         NOW,
                     )
                 })
@@ -697,7 +757,7 @@ mod tests {
             "nothing from before the project was shared"
         );
         let nothing = store
-            .with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], NOW))
+            .with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], &BTreeMap::new(), NOW))
             .unwrap();
         assert_eq!(nothing, vec![Part::default()], "an empty set is one part");
     }
@@ -788,6 +848,7 @@ mod tests {
                             item("i-t2", "message", "t2"),
                             item("i-t3", "message", "t3"),
                         ],
+                        &BTreeMap::new(),
                         1_000,
                     )
                 })

@@ -3,7 +3,7 @@
 //! adding one to the registry shares nothing. Only projects the person chose
 //! enter; descriptions, commands, paths, ports, urls and the text of an item
 //! never do, and the names of the work only sealed for the person's browsers
-//! ([`names`]).
+//! ([`names`]). Of what iii cloud runs of a project, only the ids leave here ([`cloud`]).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -12,7 +12,7 @@ use rusqlite::{Connection, params_from_iter, types::Value as Sql};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Grants, SharedProject, grants, history_since, names, shared};
+use super::{Grants, SharedProject, cloud, grants, history_since, names, shared};
 use crate::config;
 use crate::ctx::Ctx;
 use crate::resources::usage;
@@ -248,6 +248,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
         .iter()
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
         .collect();
+    let cloud = cloud::shown(ctx, &chosen);
     let (activities, items, names, usage_by_project, history_seq, active, attention_count, mut summaries) = ctx.store.with_conn(|conn| {
         let rows = trim_finished(activities(conn, &chosen, &labels, now)?);
         let summaries = crate::summary::counts(conn, None, now - DAY_MS, now, day_start)?;
@@ -276,7 +277,7 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             }
         }
         let activities: Vec<Value> = rows.into_iter().map(|r| r.value).collect();
-        let names = names::read(conn, &chosen, &activities, &items, now)?;
+        let names = names::read(conn, &chosen, &activities, &items, &cloud.places, now)?;
         Ok((activities, items, names, usage, history_seq, active, attention_count, summaries))
     })?;
     let projects: Vec<Value> = chosen
@@ -290,6 +291,10 @@ pub fn build(ctx: &Ctx) -> Result<Built, StoreError> {
             });
             if let Some((cost, agents)) = usage_by_project.get(id) {
                 value["usage"] = json!({ "cost_today_usd": cost, "agents_active": agents });
+            }
+            // Only the ids: iii cloud says which of them the person still sees.
+            if let Some(ids) = cloud.ids.get(id) {
+                value["cloud"] = json!(ids);
             }
             value["summary"] = summary(summaries.remove(&Some(id.clone())).unwrap_or_default());
             value

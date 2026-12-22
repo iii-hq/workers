@@ -333,6 +333,17 @@ parts of up to 60 KiB, at most 16; what does not fit shows its kind and state. A
 set. The chat's `names` answers for older work. `tests/fixtures/names-v1.json` is the contract, and iii cloud's
 web opens the same file.
 
+**What iii cloud runs of a project.** The `iii-cloud` worker says which iii cloud projects each folder of a project
+belongs to and how its work compares with what is live (`iii-cloud::project::status`, which only reads). The control
+plane asks it at the end of a turn, when something of iii cloud changes and every minute while the machine shares or
+the page is open, for every project of the machine, and keeps the answer in memory. `federation::view` carries the
+ids only (`projects[].cloud`, up to ten). The repository, the branch, the subjects that are not live (`places`) and
+which work made each commit of the last 14 days (`made`) go in the sealed set, and never a folder; the contract is
+`tests/fixtures/names-v1-places.json`. A commit's author is the one conversation that was at work in that folder at
+that second, and nobody when there were two (`commit_made`). `federation::set {cloud_links: {<project>: {add,
+remove}}}` corrects a link, against what the repository says, and the chat's `link` takes the same body. Without that
+worker, or with one that lacks the function, the fields are absent.
+
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
 with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the

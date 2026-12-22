@@ -482,6 +482,7 @@ pub(super) async fn judge(ctx: &Arc<Ctx>, command: &Command) -> (String, Outcome
         "item" => item_op(&asked).await,
         "respond" => respond(&asked).await,
         "names" => names(&asked),
+        "link" => link(&asked).await,
         _ => refuse("invalid_input"),
     };
     answer(ctx, command, &key, msg_id, &op, done).await
@@ -520,7 +521,15 @@ async fn answer(
     }
     let op = matches!(
         op,
-        "conversations" | "open" | "send" | "read" | "watch" | "item" | "respond" | "names"
+        "conversations"
+            | "open"
+            | "send"
+            | "read"
+            | "watch"
+            | "item"
+            | "respond"
+            | "names"
+            | "link"
     )
     .then_some(op);
     (target, audited(outcome, op))
@@ -1126,6 +1135,37 @@ fn names_frames(names: BTreeMap<String, String>) -> Vec<Value> {
         }
     }
     frames
+}
+
+// --- link --------------------------------------------------------------------------------------------
+
+/// The person corrects which iii cloud projects a shared project belongs to (§6.1.6), with the
+/// body of `federation::set`'s `cloud_links`.
+async fn link(asked: &Asked<'_>) -> Done {
+    let changes: Option<super::cloud::Changes> =
+        serde_json::from_value(asked.request["cloud_links"].clone())
+            .ok()
+            .filter(|changes: &super::cloud::Changes| !changes.is_empty());
+    let Some(changes) = changes else {
+        return Done::refused("", "invalid_input");
+    };
+    let target = changes.keys().next().cloned().unwrap_or_default();
+    let chosen = shared(&asked.ctx.store);
+    if changes.keys().any(|project| !chosen.contains_key(project)) {
+        return Done::refused(target, "project_not_shared");
+    }
+    match super::link_cloud(asked.ctx, changes).await {
+        Ok(()) => Done::new(target, ok()),
+        Err(Error::Remote { code, .. }) => {
+            let code = match code.as_str() {
+                "invalid_request" => "invalid_input",
+                known @ ("not_found" | "signed_out" | "unreachable" | "worker_missing") => known,
+                _ => "failed",
+            };
+            Done::refused(target, code)
+        }
+        Err(_) => Done::new(target, failed("failed")),
+    }
 }
 
 // --- item --------------------------------------------------------------------------------------------

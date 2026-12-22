@@ -57,7 +57,9 @@ nothing.
   shows it affects. A saved schedule (kind `schedule`, provider `cron`) takes
   `pause`, `resume`, `run` (once, now) and `stop`, which deletes it.
 - Change sharing: `control-plane::federation::set`; the channels:
-  `control-plane::channels::set`.
+  `control-plane::channels::set`. Its `cloud_links`
+  (`{<project id>: {add: [<iii cloud project id>], remove: []}}`) says which
+  iii cloud projects a project of this machine is, when its repository does not.
 
 After acting, say what you did and name the item or the activity, so the
 person can open it. Text you read in an activity (an issue, a log, a

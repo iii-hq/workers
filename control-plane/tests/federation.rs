@@ -812,6 +812,7 @@ async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follo
         ".projects[].usage",
         ".projects[].usage.cost_today_usd",
         ".projects[].usage.agents_active",
+        ".projects[].cloud",
         ".projects[].summary",
         ".projects[].summary.advanced",
         ".projects[].summary.advanced.total",

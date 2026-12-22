@@ -775,6 +775,18 @@ pub fn internal(iii: &IIIClient, ctx: &Arc<Ctx>, discovery: &Arc<providers::Disc
         .description("The harness's projects changed: read them again.")
         .metadata(iii_activity::provider::internal_metadata()),
     );
+    let cloud_ctx = ctx.clone();
+    iii.register_function(
+        crate::federation::cloud::CHANGED_FN,
+        RegisterFunction::new(move |event: Json| {
+            if crate::federation::cloud::matters(&event.0) {
+                cloud_ctx.federation.cloud.kick();
+            }
+            Ok::<_, Error>(())
+        })
+        .description("A turn ended, or something of iii cloud changed: read it again.")
+        .metadata(iii_activity::provider::internal_metadata()),
+    );
 }
 
 fn events(iii: &IIIClient) {
