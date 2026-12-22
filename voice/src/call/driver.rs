@@ -1671,7 +1671,11 @@ mod tests {
         call.settle().await;
         let asked = Instant::now();
         let (world, summary) = call.end(EndReason::Stopped).await;
-        assert_eq!(asked.elapsed(), LAST_WORDS_WAIT);
+        assert_eq!(
+            asked.elapsed(),
+            Duration::from_secs(3),
+            "as the contract says"
+        );
         assert_eq!((finals(&world), summary.turns), (vec![], vec![]));
 
         // Nor at all when nothing was being said.
@@ -2110,34 +2114,44 @@ mod tests {
     #[tokio::test]
     async fn an_ended_call_writes_the_sentence_it_was_hearing() {
         use crate::session::tests::{portuguese, spoken};
-        // Silence is not written: this model hears words in everything.
-        for (audio, words) in [
-            (spoken(1.0, 0.0), &["Bom dia."][..]),
-            (vec![0.0; 16_000], &[][..]),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let (sessions, _) = portuguese(dir.path(), "model.bin");
-            let (words_tx, mut heard) = mpsc::unbounded_channel();
-            let ear = sessions
-                .open(Output::Reader(words_tx.clone()), Some("pt-BR".into()))
-                .await
-                .unwrap();
-            sessions.feed(&ear, 1, audio).await.unwrap();
-            let kept = kept("c_1", None);
-            *kept.call.ear.lock().await = Some(Ear {
-                session: ear,
-                words: words_tx,
-            });
-            kept.call.hear_out(&sessions).await;
-            let mut finals = Vec::new();
-            // It ends: nothing that writes is left.
-            while let Some(event) = heard.recv().await {
-                if matches!(event.kind, TranscriptKind::Final) {
-                    finals.push(event.text);
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let open = || async {
+            let (words, heard) = mpsc::unbounded_channel();
+            let output = Output::Reader(words.clone());
+            let session = sessions.open(output, Some("pt-BR".into())).await.unwrap();
+            (Ear { session, words }, heard)
+        };
+        let ended = |ear: Ear, mut heard: mpsc::UnboundedReceiver<TranscriptEvent>| {
+            let (kept, sessions) = (kept("c_1", None), &sessions);
+            async move {
+                *kept.call.ear.lock().await = Some(ear);
+                kept.call.hear_out(sessions).await;
+                let mut written = Vec::new();
+                // It ends: nothing that writes is left.
+                while let Some(event) = heard.recv().await {
+                    written.push((event.kind, event.text));
                 }
+                written
             }
-            assert_eq!(finals, words);
+        };
+        // Still open, and closed by its silence but not written yet.
+        for silence in [0.0, 1.2] {
+            let (ear, heard) = open().await;
+            let audio = spoken(1.0, silence);
+            sessions.feed(&ear.session, 1, audio).await.unwrap();
+            assert!(ear.session.lock().await.owes_words());
+            let written = ended(ear, heard).await;
+            assert_eq!(written[0], (TranscriptKind::Final, "Bom dia.".into()));
+            assert_eq!(written.len(), 2, "{written:?}");
         }
+        // Written already: nobody asks a model about the silence after it.
+        let (ear, mut heard) = open().await;
+        let audio = spoken(1.0, 1.2);
+        sessions.feed(&ear.session, 1, audio).await.unwrap();
+        assert_eq!(heard.recv().await.unwrap().kind, TranscriptKind::Final);
+        let nothing = (TranscriptKind::Closed, String::new());
+        assert_eq!(ended(ear, heard).await, [nothing]);
     }
 
     #[tokio::test(start_paused = true)]
