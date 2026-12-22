@@ -283,13 +283,20 @@ def stub_console_ui(folder: Path) -> list[Path]:
     return made
 
 
-def stub_console_uis(root: Path, targets: list[str]) -> None:
+def stub_console_uis(root: Path, targets: list[str], made: list[Path]) -> None:
     """stub_console_ui for the targets and each worker of the repository: the
     compose file of a check names them all, so the daemon can build any one."""
     repository = (path.parent.name for path in root.glob("*/iii.worker.yaml"))
     for name in sorted({*targets, *repository}):
-        for made in stub_console_ui(root / name):
-            print(f"stub for the Rust build (SKIP_UI_BUILD=1): {made}", file=sys.stderr)
+        for path in stub_console_ui(root / name):
+            made.append(path)
+            print(f"stub for the Rust build (SKIP_UI_BUILD=1): {path}", file=sys.stderr)
+
+
+def remove_stand_ins(made: list[Path]) -> None:
+    """Remove the stand-ins of stub_console_uis: a later build would embed them."""
+    for path in made:
+        path.unlink(missing_ok=True)
 
 
 class Stack:
@@ -461,13 +468,13 @@ def main(argv: list[str] | None = None) -> int:
         compose = str(folder / "worker-compose.yaml")
         Path(compose).write_text(fx_targets.compose(fx_targets.Tree.at("HEAD", root), root))
     title = f"## fx::check (sandbox={args.sandbox or 'auto'})"
-    if any(mode == "full" for _, mode in work):
-        # A target may start a worker of this repository as a dependency (`state`)
-        # or as a dependent (one that needs the target).
-        stub_console_uis(root, [name for name, _ in work])
-
     stack = None
+    made: list[Path] = []
     try:
+        if any(mode == "full" for _, mode in work):
+            # A target may start a worker of this repository as a dependency (`state`)
+            # or as a dependent (one that needs the target).
+            stub_console_uis(root, [name for name, _ in work], made)
         if args.engine:
             engine = args.engine
         else:
@@ -482,6 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if stack:
             stack.stop()
+        remove_stand_ins(made)
 
     sections = [section(row) for row in rows]
     lines = [title, "", "| Worker | Check | Result | Time |", "|---|---|---|---|"]
