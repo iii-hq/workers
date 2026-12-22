@@ -1,0 +1,483 @@
+//! `github::pending`: what waits for the person gh is signed in as, in every
+//! repository at once, read with one GraphQL query. And
+//! `github::repo::recent`: the repositories they could follow.
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::facts::{self, Card, FRAGMENTS, Kind, Person, Reason, Ref, nodes, some};
+use super::gh::{Problem, Rate, Repo, failure, graphql};
+use super::kept::Kept;
+use crate::config::Config;
+
+pub const PENDING_ID: &str = "github::pending";
+pub const PENDING_DESC: &str = "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.";
+
+pub const RECENT_ID: &str = "github::repo::recent";
+pub const RECENT_DESC: &str = "Read-only. The repositories the signed-in person works in, the last pushed to first, with how many pull requests and issues are open in each.";
+
+/// Found by each search.
+const EACH: u64 = 30;
+/// Repositories asked for by name at once.
+const REPOS: usize = 30;
+const LIMIT: usize = 50;
+const MAX_LIMIT: usize = 100;
+const NEW_FOR: Duration = Duration::from_secs(20);
+
+/// The searches, by the name of their field, with what makes each one.
+const SEARCHES: [(&str, &str); 5] = [
+    ("asked", "is:pr review-requested:@me"),
+    ("mine", "is:pr author:@me"),
+    ("given", "is:pr assignee:@me -author:@me"),
+    ("issues", "is:issue assignee:@me"),
+    ("named", "is:issue mentions:@me -assignee:@me"),
+];
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct PendingRequest {
+    /// Only these repositories ("owner/name", 30 at most), listed even when
+    /// nothing waits in them. Empty or omitted: every one where something
+    /// waits, and the ones the person worked in last.
+    pub repos: Option<Vec<String>>,
+    /// How many items at most, the most useful first (50 by default, 100 at
+    /// most). The others count in `left_out`.
+    pub limit: Option<usize>,
+    /// Read GitHub again instead of answering what was read in the last 20
+    /// seconds.
+    pub fresh: Option<bool>,
+}
+
+/// `github::pending` response.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct PendingResponse {
+    /// Who gh is signed in as.
+    pub viewer: Person,
+    /// When GitHub was read (RFC 3339).
+    pub read_at: String,
+    /// Why this is an older answer, when GitHub did not give a new one:
+    /// `offline`, `rate_limited`, `timeout` or `github_error`.
+    pub late: Option<Problem>,
+    /// Ask again after this many milliseconds: a minute, more as the hour's
+    /// points go.
+    pub refresh_ms: u64,
+    /// What is left of the hour's GraphQL points.
+    pub rate: Option<Rate>,
+    /// Open items GitHub's search found that are not here: past the first 30
+    /// of each search (not looked at, so some may not wait), or past `limit`.
+    pub left_out: u64,
+    /// The repositories, the ones with most waiting first.
+    pub repos: Vec<RepoPending>,
+    /// Every item in the order that frees the most: what can be merged, what a
+    /// failed check holds, who waits for an answer, small reviews before large
+    /// ones, then assigned issues.
+    pub order: Vec<Ref>,
+    /// What GitHub kept back, such as an organization the token is not
+    /// authorized for.
+    pub problems: Vec<Problem>,
+}
+
+/// One repository in `github::pending`.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct RepoPending {
+    /// `owner/name`.
+    pub repo: String,
+    /// Open pull requests in it, whoever they wait for.
+    pub open_prs: u64,
+    /// Open issues in it.
+    pub open_issues: u64,
+    /// What waits, in the order of `order`.
+    pub items: Vec<Card>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RecentRequest {
+    /// How many at most (30 by default, 100 at most).
+    pub limit: Option<u32>,
+}
+
+/// `github::repo::recent` response.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RecentResponse {
+    pub repos: Vec<RecentRepo>,
+}
+
+/// A repository of `github::repo::recent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct RecentRepo {
+    /// `owner/name`.
+    pub repo: String,
+    pub description: Option<String>,
+    pub private: bool,
+    pub pushed_at: Option<String>,
+    pub open_prs: u64,
+    pub open_issues: u64,
+}
+
+const COUNTS: &str = "
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}";
+
+/// The query for `named` repositories, or for the ones they worked in last.
+pub(crate) fn query(named: usize) -> String {
+    let mut vars = String::new();
+    let mut fields = String::new();
+    for (name, search) in SEARCHES {
+        let (on, card) = if search.starts_with("is:pr") {
+            ("PullRequest", "PullCard")
+        } else {
+            ("Issue", "IssueCard")
+        };
+        vars.push_str(&format!("${name}: String!, "));
+        fields.push_str(&format!(
+            "  {name}: search(query: ${name}, type: ISSUE, first: {EACH}) {{ issueCount nodes {{ ...{card} ... on {on} {{ repository {{ ...Counts }} }} }} }}\n"
+        ));
+    }
+    for i in 0..named {
+        vars.push_str(&format!("$o{i}: String!, $n{i}: String!, "));
+        fields.push_str(&format!(
+            "  r{i}: repository(owner: $o{i}, name: $n{i}) {{ ...Counts }}\n"
+        ));
+    }
+    let recent = if named == 0 {
+        " repositoriesContributedTo(first: 8, includeUserRepositories: true, contributionTypes: [COMMIT, PULL_REQUEST, PULL_REQUEST_REVIEW], orderBy: { field: PUSHED_AT, direction: DESC }) { nodes { isArchived ...Counts } }"
+    } else {
+        ""
+    };
+    format!(
+        "query({}) {{\n  viewer {{ ...Who{recent} }}\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}\n{COUNTS}\n{FRAGMENTS}",
+        vars.trim_end_matches(", ")
+    )
+}
+
+fn variables(repos: &[Repo]) -> Value {
+    let only: String = repos
+        .iter()
+        .map(|r| format!(" repo:{}/{}", r.owner, r.name))
+        .collect();
+    let mut vars = Map::new();
+    for (name, search) in SEARCHES {
+        vars.insert(
+            name.into(),
+            json!(format!(
+                "is:open archived:false {search} sort:updated-desc{only}"
+            )),
+        );
+    }
+    for (i, repo) in repos.iter().enumerate() {
+        vars.insert(format!("o{i}"), json!(repo.owner));
+        vars.insert(format!("n{i}"), json!(repo.name));
+    }
+    Value::Object(vars)
+}
+
+/// What a read is new for: 20 seconds, or until shortly before it should be
+/// asked for again when the points run low.
+pub(crate) fn new_for(rate: Option<&Rate>) -> Duration {
+    match Rate::refresh_ms(rate, chrono::Utc::now()) {
+        ms if ms <= 60_000 => NEW_FOR,
+        ms => Duration::from_millis(ms - 5_000),
+    }
+}
+
+/// The order that frees the most.
+fn rank(card: &Card) -> (u8, u64, std::cmp::Reverse<String>) {
+    let Some(waits) = &card.waits else {
+        return (9, 0, std::cmp::Reverse(card.updated_at.clone()));
+    };
+    let place = match waits.reason {
+        Reason::Ready => 0,
+        Reason::Checks => 1,
+        Reason::Reply | Reason::Changes if card.kind == Kind::Pr => 2,
+        Reason::Conflicts => 3,
+        Reason::Review => 4,
+        Reason::Reply | Reason::Changes => 5,
+        Reason::Assigned if !card.closers.is_empty() => 6,
+        Reason::Assigned => 7,
+    };
+    let size = card
+        .pr
+        .as_ref()
+        .filter(|_| waits.reason == Reason::Review)
+        .map_or(0, |pr| pr.additions + pr.deletions);
+    (place, size, std::cmp::Reverse(card.updated_at.clone()))
+}
+
+fn counts(node: &Value) -> Option<RepoPending> {
+    Some(RepoPending {
+        repo: some(&node["nameWithOwner"])?,
+        open_prs: node["pullRequests"]["totalCount"].as_u64().unwrap_or(0),
+        open_issues: node["issues"]["totalCount"].as_u64().unwrap_or(0),
+        items: Vec::new(),
+    })
+}
+
+/// Everything but when it was read, from the answer to [`query`].
+pub(crate) fn assess(data: &Value, named: usize, limit: usize) -> PendingResponse {
+    let viewer = Person::read(&data["viewer"]);
+    let mut repos: Vec<RepoPending> = Vec::new();
+    let add = |repos: &mut Vec<RepoPending>, node: &Value| {
+        if let Some(repo) = counts(node)
+            && !repos.iter().any(|r| r.repo == repo.repo)
+        {
+            repos.push(repo);
+        }
+    };
+    for i in 0..named {
+        add(&mut repos, &data[format!("r{i}")]);
+    }
+    let mut found: HashMap<(String, u64), (Card, &Value, bool)> = HashMap::new();
+    let mut left_out = 0;
+    for (name, _) in SEARCHES {
+        let page = &data[name];
+        let mut read = 0;
+        for node in nodes(page) {
+            // A node GitHub kept back is null: it counts as left out.
+            if let Some(card) = facts::card(node) {
+                read += 1;
+                let key = (card.repo.clone(), card.number);
+                let asked = name == "asked";
+                found
+                    .entry(key)
+                    .and_modify(|(_, _, a)| *a |= asked)
+                    .or_insert((card, node, asked));
+            }
+        }
+        left_out += page["issueCount"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_sub(read);
+    }
+    let mut waiting: Vec<(Card, &Value)> = found
+        .into_values()
+        .filter_map(|(mut card, node, asked)| {
+            card.waits = match card.kind {
+                Kind::Pr => facts::pull_waits(node, &card, &viewer.login, asked),
+                Kind::Issue => facts::issue_waits(node, &card, &viewer.login),
+            };
+            card.waits.is_some().then_some((card, node))
+        })
+        .collect();
+    waiting.sort_by_cached_key(|(card, _)| (rank(card), card.repo.clone(), card.number));
+    left_out += waiting.len().saturating_sub(limit) as u64;
+    waiting.truncate(limit);
+    let order = waiting
+        .iter()
+        .map(|(card, _)| Ref {
+            repo: card.repo.clone(),
+            number: card.number,
+        })
+        .collect();
+    for (card, node) in waiting {
+        add(&mut repos, &node["repository"]);
+        if let Some(repo) = repos.iter_mut().find(|r| r.repo == card.repo) {
+            repo.items.push(card);
+        }
+    }
+    for node in nodes(&data["viewer"]["repositoriesContributedTo"]) {
+        if node["isArchived"] != true {
+            add(&mut repos, node);
+        }
+    }
+    repos.sort_by_key(|r| std::cmp::Reverse(r.items.len()));
+    let rate = Rate::read(data);
+    PendingResponse {
+        viewer,
+        read_at: String::new(),
+        late: None,
+        refresh_ms: Rate::refresh_ms(rate.as_ref(), chrono::Utc::now()),
+        rate,
+        left_out,
+        repos,
+        order,
+        problems: Vec::new(),
+    }
+}
+
+pub(crate) static KEPT: LazyLock<Kept<PendingResponse>> = LazyLock::new(Kept::new);
+
+pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingResponse, Error> {
+    let mut repos = r
+        .repos
+        .iter()
+        .flatten()
+        .map(|text| Repo::parse(text))
+        .collect::<Result<Vec<_>, _>>()?;
+    repos.sort_by_key(Repo::full);
+    repos.dedup();
+    if repos.len() > REPOS {
+        return Err(failure(
+            "too_many",
+            format!("{REPOS} repositories at most, got {}", repos.len()),
+        ));
+    }
+    // One host at a time: gh signs in to each on its own.
+    let host = repos.first().and_then(|r| r.host.clone());
+    if repos.iter().any(|r| r.host != host) {
+        return Err(failure(
+            "too_many",
+            "the repositories of one call live on one host",
+        ));
+    }
+    let limit = r.limit.unwrap_or(LIMIT).clamp(1, MAX_LIMIT);
+    let names: Vec<String> = repos.iter().map(Repo::full).collect();
+    let question = super::question(cfg, &json!([names, limit])).await;
+    let got = KEPT
+        .get(&question, r.fresh == Some(true), || async {
+            let answer =
+                graphql(cfg, host.as_deref(), &query(repos.len()), variables(&repos)).await?;
+            let mut found = assess(&answer.data, repos.len(), limit);
+            found.problems = answer.problems;
+            let new_for = new_for(found.rate.as_ref());
+            Ok((found, new_for))
+        })
+        .await?;
+    Ok(PendingResponse {
+        read_at: got.read_at(),
+        late: got.late,
+        ..(*got.value).clone()
+    })
+}
+
+pub(crate) const RECENT_QUERY: &str = "query($first: Int!) {
+  viewer { repositoriesContributedTo(first: $first, includeUserRepositories: true, contributionTypes: [COMMIT, PULL_REQUEST, PULL_REQUEST_REVIEW, ISSUE], orderBy: { field: PUSHED_AT, direction: DESC }) {
+    nodes { isArchived isPrivate description pushedAt nameWithOwner pullRequests(states: OPEN) { totalCount } issues(states: OPEN) { totalCount } }
+  } }
+}";
+
+pub(crate) async fn recent(cfg: &Config, r: &RecentRequest) -> Result<RecentResponse, Error> {
+    let first = r.limit.unwrap_or(30).clamp(1, 100);
+    let answer = graphql(cfg, None, RECENT_QUERY, json!({ "first": first })).await?;
+    Ok(RecentResponse {
+        repos: nodes(&answer.data["viewer"]["repositoriesContributedTo"])
+            .iter()
+            .filter(|n| n["isArchived"] != true)
+            .filter_map(|n| {
+                let counts = counts(n)?;
+                Some(RecentRepo {
+                    repo: counts.repo,
+                    description: some(&n["description"]),
+                    private: n["isPrivate"] == true,
+                    pushed_at: some(&n["pushedAt"]),
+                    open_prs: counts.open_prs,
+                    open_issues: counts.open_issues,
+                })
+            })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::facts::tests::{merge, pull_node, user};
+    use super::*;
+
+    fn repository(name: &str, prs: u64, issues: u64) -> Value {
+        json!({ "nameWithOwner": name, "pullRequests": { "totalCount": prs }, "issues": { "totalCount": issues } })
+    }
+
+    fn found(count: u64, nodes: Vec<Value>) -> Value {
+        json!({ "issueCount": count, "nodes": nodes })
+    }
+
+    fn review(number: u64, repo: &str, additions: u64) -> Value {
+        pull_node(json!({
+            "number": number, "repository": repository(repo, 3, 5), "additions": additions, "deletions": 0,
+            "assignees": { "nodes": [] }, "reviewRequests": { "nodes": [{ "requestedReviewer": { "login": "ana" } }] }
+        }))
+    }
+
+    fn day() -> Value {
+        json!({
+            "viewer": { "__typename": "User", "login": "ana", "name": "Ana", "repositoriesContributedTo": { "nodes": [
+                repository("acme/docs", 1, 3),
+                { "isArchived": true, "nameWithOwner": "acme/old", "pullRequests": { "totalCount": 0 }, "issues": { "totalCount": 0 } },
+                repository("acme/shop", 6, 12)
+            ] } },
+            "rateLimit": { "limit": 5000, "remaining": 4980, "resetAt": "2026-12-18T18:00:00Z" },
+            "asked": found(2, vec![review(477, "acme/shop", 312), review(212, "acme/billing", 2)]),
+            // One of these waits for others: nothing in it is the viewer's to do.
+            "mine": found(41, vec![pull_node(json!({
+                "number": 481, "author": user("ana"), "assignees": { "nodes": [] }, "repository": repository("acme/shop", 6, 12),
+                "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "latestOpinionatedReviews": { "nodes": [] }
+            }))]),
+            "given": found(1, vec![pull_node(json!({ "repository": repository("acme/shop", 6, 12) }))]),
+            "issues": found(0, vec![]),
+            "named": found(1, vec![Value::Null])
+        })
+    }
+
+    #[test]
+    fn by_repository_and_in_the_order_that_frees_the_most() {
+        let r = assess(&day(), 0, 50);
+        assert_eq!(r.viewer.login, "ana");
+        let order: Vec<u64> = r.order.iter().map(|o| o.number).collect();
+        assert_eq!(order, [482, 212, 477]);
+        let repos: Vec<_> = r
+            .repos
+            .iter()
+            .map(|r| (r.repo.as_str(), r.open_prs, r.items.len()))
+            .collect();
+        assert_eq!(
+            repos,
+            [
+                ("acme/shop", 6, 2),
+                ("acme/billing", 3, 1),
+                ("acme/docs", 1, 0)
+            ]
+        );
+        // 40 pull requests of theirs were not looked at, and GitHub kept an
+        // issue back.
+        assert_eq!(r.left_out, 41);
+        assert_eq!(r.refresh_ms, 60_000);
+    }
+
+    #[test]
+    fn past_the_limit_it_says_how_many() {
+        let r = assess(&day(), 0, 1);
+        assert_eq!(r.order.len(), 1);
+        assert_eq!(r.left_out, 43);
+    }
+
+    #[test]
+    fn a_chosen_repository_stays_when_nothing_waits() {
+        let mut data = day();
+        merge(
+            &mut data,
+            json!({ "r0": repository("acme/docs", 1, 3), "r1": null, "asked": found(0, vec![]), "given": found(0, vec![]) }),
+        );
+        data["viewer"]["repositoriesContributedTo"] = Value::Null;
+        let r = assess(&data, 2, 50);
+        assert_eq!(r.repos.len(), 1);
+        assert_eq!(
+            (r.repos[0].repo.as_str(), r.repos[0].open_issues),
+            ("acme/docs", 3)
+        );
+    }
+
+    #[test]
+    fn the_query_names_its_repositories_in_variables() {
+        let repos = [
+            Repo::parse("acme/shop").unwrap(),
+            Repo::parse("acme/docs").unwrap(),
+        ];
+        let q = query(2);
+        assert!(q.contains("r1: repository(owner: $o1, name: $n1)"));
+        assert!(!q.contains("repositoriesContributedTo"));
+        let vars = variables(&repos);
+        assert_eq!(vars["n1"], "docs");
+        assert_eq!(
+            vars["asked"],
+            "is:open archived:false is:pr review-requested:@me sort:updated-desc repo:acme/shop repo:acme/docs"
+        );
+        assert!(query(0).contains("repositoriesContributedTo"));
+    }
+}

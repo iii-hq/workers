@@ -596,6 +596,7 @@ name = "github"
 version = "0.6.4"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "futures",

@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::writes::LineComment;
 use super::{argv, push_bool, push_each, push_opt};
 
 pub const LIST_ID: &str = "github::pr::list";
@@ -23,13 +24,13 @@ pub const EDIT_ID: &str = "github::pr::edit";
 pub const EDIT_DESC: &str = "Edit a pull request's title, body, base branch, or labels.";
 
 pub const MERGE_ID: &str = "github::pr::merge";
-pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass.";
+pub const MERGE_DESC: &str = "Merge a pull request with merge, squash, or rebase. auto enables auto-merge once requirements pass. head_sha refuses the merge when a newer commit arrived.";
 
 pub const COMMENT_ID: &str = "github::pr::comment";
 pub const COMMENT_DESC: &str = "Comment on a pull request. Returns the URL of the new comment.";
 
 pub const REVIEW_ID: &str = "github::pr::review";
-pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews.";
+pub const REVIEW_DESC: &str = "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body.";
 
 pub const DIFF_ID: &str = "github::pr::diff";
 pub const DIFF_DESC: &str = "Read the code changes of a pull request as a unified diff. truncated is true when the diff exceeded the capture cap.";
@@ -94,6 +95,15 @@ impl ReviewEvent {
             ReviewEvent::Approve => "--approve",
             ReviewEvent::RequestChanges => "--request-changes",
             ReviewEvent::Comment => "--comment",
+        }
+    }
+
+    /// The same for REST.
+    pub(crate) fn as_event(self) -> &'static str {
+        match self {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+            ReviewEvent::Comment => "COMMENT",
         }
     }
 }
@@ -228,6 +238,8 @@ pub struct MergeRequest {
     pub delete_branch: Option<bool>,
     /// Enable auto-merge: merge automatically once requirements pass.
     pub auto: Option<bool>,
+    /// The newest commit the caller saw: with a newer one nothing is merged.
+    pub head_sha: Option<String>,
 }
 
 pub fn merge_args(r: &MergeRequest) -> Vec<String> {
@@ -241,6 +253,7 @@ pub fn merge_args(r: &MergeRequest) -> Vec<String> {
     ]);
     push_bool(&mut a, "--delete-branch", r.delete_branch);
     push_bool(&mut a, "--auto", r.auto);
+    push_opt(&mut a, "--match-head-commit", r.head_sha.as_deref());
     a
 }
 
@@ -276,6 +289,10 @@ pub struct ReviewRequest {
     pub event: ReviewEvent,
     /// Review body (gh requires it for request-changes and comment).
     pub body: Option<String>,
+    /// Comments on lines of the diff, sent with the review as one.
+    pub comments: Option<Vec<LineComment>>,
+    /// The commit the comments were written on (default: the newest one).
+    pub commit_sha: Option<String>,
 }
 
 pub fn review_args(r: &ReviewRequest) -> Vec<String> {

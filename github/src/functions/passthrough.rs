@@ -82,9 +82,10 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                 let repo = events::repo_from_args(&req.args);
                 events::run_and_emit(&emitter, EXEC_ID, args_summary, repo, async move {
                     let cfg = cell.read().await.clone();
-                    gh::run(&cfg, &req.args, req.stdin, req.timeout_ms)
-                        .await
-                        .map_err(Error::from)
+                    let out = gh::run(&cfg, &req.args, req.stdin, req.timeout_ms).await;
+                    // It may have written anything.
+                    crate::reads::forget();
+                    out.map_err(Error::from)
                 })
                 .await
             }
@@ -114,6 +115,7 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                     let out = gh::run(&cfg, &args, stdin, req.timeout_ms)
                         .await
                         .map_err(Error::from)?;
+                    crate::reads::forget();
                     let out = expect_ok(API_ID, out, OK)?;
                     if out.stdout_truncated {
                         return Err(Error::Handler(

@@ -155,7 +155,7 @@ pub struct ReplyRequest {
 /// (host, owner, name). owner and name are GitHub names (`[A-Za-z0-9._-]`,
 /// never `.` or `..`): the reply puts them into a REST path, where `?`, `#`
 /// or `..` would reach another endpoint.
-fn split_repo(repo: &str) -> Option<(Option<&str>, &str, &str)> {
+pub(crate) fn split_repo(repo: &str) -> Option<(Option<&str>, &str, &str)> {
     let parts: Vec<&str> = repo.split('/').collect();
     if parts.iter().any(|p| p.is_empty()) {
         return None;
@@ -174,13 +174,13 @@ fn split_repo(repo: &str) -> Option<(Option<&str>, &str, &str)> {
     (named(owner) && named(name)).then_some((host, owner, name))
 }
 
-fn bad_repo(repo: &str) -> String {
+pub(crate) fn bad_repo(repo: &str) -> String {
     format!("repo must be \"owner/name\" or \"host/owner/name\", got {repo:?}")
 }
 
 /// `ReplyRequest::repo`: rejected while deserializing, because
 /// `register_text`'s argv builder cannot fail.
-fn reply_repo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+pub(crate) fn reply_repo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let repo = String::deserialize(d)?;
     match split_repo(&repo) {
         Some(_) => Ok(repo),

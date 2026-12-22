@@ -96,6 +96,7 @@ async fn main() -> Result<()> {
     // function calls a registered function.
     let called = github::events::register_on_called(&iii);
     register_all(&iii, &cell, &called);
+    github::reads::register_all(&iii, &cell);
 
     // Register the webhook interface even when disabled; only activation uses backends.
     github::webhooks::register(&iii, &cell).await;

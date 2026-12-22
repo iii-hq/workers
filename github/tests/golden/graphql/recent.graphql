@@ -1,0 +1,5 @@
+query($first: Int!) {
+  viewer { repositoriesContributedTo(first: $first, includeUserRepositories: true, contributionTypes: [COMMIT, PULL_REQUEST, PULL_REQUEST_REVIEW, ISSUE], orderBy: { field: PUSHED_AT, direction: DESC }) {
+    nodes { isArchived isPrivate description pushedAt nameWithOwner pullRequests(states: OPEN) { totalCount } issues(states: OPEN) { totalCount } }
+  } }
+}

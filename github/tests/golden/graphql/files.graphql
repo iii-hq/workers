@@ -1,0 +1,14 @@
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    headRefOid changedFiles
+    files(first: 100) { nodes { path viewerViewedState } pageInfo { hasNextPage endCursor } }
+    reviewThreads(first: 100) { ...Threads }
+  } }
+}
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Threads on PullRequestReviewThreadConnection { nodes {
+  isResolved isOutdated path line startLine originalLine diffSide
+  comments(first: 30) { totalCount nodes {
+    fullDatabaseId author { ...Who } body createdAt diffHunk pullRequestReview { fullDatabaseId }
+  } }
+} }

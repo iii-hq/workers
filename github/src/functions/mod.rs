@@ -10,6 +10,7 @@ pub mod pr;
 pub mod release;
 pub mod repo;
 pub mod search;
+pub mod writes;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
@@ -162,6 +163,8 @@ fn register_text<Req>(
                     let out = gh::run(&cfg, &args, None, None)
                         .await
                         .map_err(Error::from)?;
+                    // Even a failed one may have written something.
+                    crate::reads::forget();
                     let out = expect_ok(id, out, OK)?;
                     Ok::<_, Error>(TextResponse {
                         output: out.stdout.trim().to_string(),
@@ -240,6 +243,89 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
     );
 }
 
+/// `github::pr::review` is hand-registered: with comments on lines it is a
+/// REST call with a JSON body, without them `gh pr review` as before.
+fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        pr::REVIEW_ID,
+        RegisterFunction::new_async(move |req: pr::ReviewRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let comments = req.comments.as_deref().unwrap_or_default();
+                let args = pr::review_args(&req);
+                let mut args_summary = events::summarize_args(&args);
+                if !comments.is_empty() {
+                    args_summary.push_str(&format!(" ({} on lines)", comments.len()));
+                }
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(&emitter, pr::REVIEW_ID, args_summary, repo, async move {
+                    let cfg = cell.read().await.clone();
+                    let output = if comments.is_empty() {
+                        let out = gh::run(&cfg, &args, None, None)
+                            .await
+                            .map_err(Error::from)?;
+                        expect_ok(pr::REVIEW_ID, out, OK).map(|out| out.stdout.trim().to_string())
+                    } else {
+                        let (args, stdin) = writes::review_with_comments(
+                            &crate::reads::gh::Repo::parse(&req.repo)?,
+                            req.number,
+                            req.event.as_event(),
+                            req.body.as_deref(),
+                            req.commit_sha.as_deref(),
+                            comments,
+                        );
+                        writes::printed(&cfg, &args, stdin).await
+                    };
+                    crate::reads::forget();
+                    Ok::<_, Error>(TextResponse { output: output? })
+                })
+                .await
+            }
+        })
+        .description(pr::REVIEW_DESC),
+    );
+}
+
+/// `github::pr::viewed` is hand-registered: a mutation takes the pull
+/// request's node id, which a read gives first.
+fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        writes::VIEWED_ID,
+        RegisterFunction::new_async(move |req: writes::ViewedRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args_summary = format!(
+                    "#{} {} {}",
+                    req.number,
+                    req.path,
+                    if req.viewed { "viewed" } else { "not viewed" }
+                );
+                let repo = Some(req.repo.clone());
+                events::run_and_emit(
+                    &emitter,
+                    writes::VIEWED_ID,
+                    args_summary,
+                    repo,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        let output = writes::viewed(&cfg, &req).await;
+                        crate::reads::forget();
+                        Ok::<_, Error>(TextResponse { output: output? })
+                    },
+                )
+                .await
+            }
+        })
+        .description(writes::VIEWED_DESC),
+    );
+}
+
 /// Register every `github::*` function. Keep in lockstep with [`catalog`].
 /// `emitter` is threaded into each register helper so every call is followed
 /// by a `github::on-called` call without hand-editing the individual handlers.
@@ -294,14 +380,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::COMMENT_DESC,
         pr::comment_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::REVIEW_ID,
-        pr::REVIEW_DESC,
-        pr::review_args,
-    );
+    register_review(iii, cell, emitter);
     register_diff(iii, cell, emitter);
     register_json(
         iii,
@@ -509,6 +588,40 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
     );
 
     passthrough::register(iii, cell, emitter);
+
+    register_text(
+        iii,
+        cell,
+        emitter,
+        issue::REOPEN_ID,
+        issue::REOPEN_DESC,
+        issue::reopen_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::DISMISS_ID,
+        writes::DISMISS_DESC,
+        writes::dismiss_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::DISABLE_AUTO_ID,
+        writes::DISABLE_AUTO_DESC,
+        writes::disable_auto_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::REVERT_ID,
+        writes::REVERT_DESC,
+        writes::revert_args,
+    );
+    register_viewed(iii, cell, emitter);
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -565,7 +678,7 @@ fn schema_of<T: JsonSchema>() -> schemars::schema::RootSchema {
         .into_root_schema_for::<T>()
 }
 
-fn spec<Req: JsonSchema, Resp: JsonSchema>(
+pub(crate) fn spec<Req: JsonSchema, Resp: JsonSchema>(
     function_id: &'static str,
     description: &'static str,
 ) -> FunctionSpec {
@@ -582,7 +695,7 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
 /// `github::on-config-change` and `github::on-secret-change` are internal and
 /// deliberately not listed.
 pub fn catalog() -> Vec<FunctionSpec> {
-    vec![
+    let mut all = vec![
         spec::<pr::ListRequest, ValueResponse>(pr::LIST_ID, pr::LIST_DESC),
         spec::<pr::ViewRequest, ValueResponse>(pr::VIEW_ID, pr::VIEW_DESC),
         spec::<pr::CreateRequest, TextResponse>(pr::CREATE_ID, pr::CREATE_DESC),
@@ -658,5 +771,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
             "github::pr::recover",
             "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.",
         ),
-    ]
+        spec::<issue::ReopenRequest, TextResponse>(issue::REOPEN_ID, issue::REOPEN_DESC),
+        spec::<writes::DismissRequest, TextResponse>(writes::DISMISS_ID, writes::DISMISS_DESC),
+        spec::<writes::DisableAutoRequest, TextResponse>(
+            writes::DISABLE_AUTO_ID,
+            writes::DISABLE_AUTO_DESC,
+        ),
+        spec::<writes::RevertRequest, TextResponse>(writes::REVERT_ID, writes::REVERT_DESC),
+        spec::<writes::ViewedRequest, TextResponse>(writes::VIEWED_ID, writes::VIEWED_DESC),
+    ];
+    all.extend(crate::reads::catalog());
+    all
 }

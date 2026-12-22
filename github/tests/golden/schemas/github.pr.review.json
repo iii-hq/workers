@@ -1,9 +1,54 @@
 {
-  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews.",
+  "description": "Review a pull request: approve, request changes, or comment. gh requires body for request-changes and comment reviews. comments puts comments on lines of the diff and sends them with the review as one; with them a comment review needs no body.",
   "function_id": "github::pr::review",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "LineComment": {
+        "description": "A comment on lines of a pull request's diff.",
+        "properties": {
+          "body": {
+            "description": "Comment body (markdown).",
+            "type": "string"
+          },
+          "line": {
+            "description": "Its line, in the new file (or in the old one, with `side: LEFT`). It has to be in the diff.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "File the comment is on.",
+            "type": "string"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Side"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`RIGHT` for the new file (default), `LEFT` for the old one."
+          },
+          "start_line": {
+            "description": "First line, for a comment on several.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "body",
+          "line",
+          "path"
+        ],
+        "type": "object"
+      },
       "ReviewEvent": {
         "description": "Review event.",
         "enum": [
@@ -12,11 +57,36 @@
           "comment"
         ],
         "type": "string"
+      },
+      "Side": {
+        "description": "Which file of a diff.",
+        "enum": [
+          "LEFT",
+          "RIGHT"
+        ],
+        "type": "string"
       }
     },
     "properties": {
       "body": {
         "description": "Review body (gh requires it for request-changes and comment).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "comments": {
+        "description": "Comments on lines of the diff, sent with the review as one.",
+        "items": {
+          "$ref": "#/definitions/LineComment"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
+      },
+      "commit_sha": {
+        "description": "The commit the comments were written on (default: the newest one).",
         "type": [
           "string",
           "null"
