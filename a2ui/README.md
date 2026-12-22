@@ -1,5 +1,7 @@
 # a2ui
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it is out of CI and gets no new releases. Published versions remain installable.
+
 The A2UI worker turns compact agent intent into validated A2UI v0.9.1 surfaces, stores them under the originating Harness conversation, renders them inline in chat and on an injectable Console page, and sends user actions back to the same conversation.
 
 ## Install

@@ -1,5 +1,7 @@
 # vscode
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it is out of CI and gets no new releases. Published versions remain installable.
+
 VS Code as an iii worker. The worker runs the VS Code Server through the `code` CLI, one loopback process per workspace directory with its own isolated profile, and ships a **VS Code** page for the Console that embeds the Workbench for the chat's working directory. Nothing is re-implemented: it is the same web Workbench the CLI serves, with your extensions, settings sync, and terminals, beside the conversation.
 
 ![The VS Code Workbench open beside a chat in the iii Console](https://raw.githubusercontent.com/iii-hq/workers/main/vscode/assets/vscode-console.png)

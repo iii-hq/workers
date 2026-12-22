@@ -1,5 +1,7 @@
 # stories
 
+> **Deprecated:** this worker is no longer maintained. Its code stays here, but it is out of CI and gets no new releases. Published versions remain installable.
+
 Component stories for any React project, rendered in the iii console. The
 worker finds CSF story files (`*.stories.tsx` and friends) in one or more
 workspaces, builds them with the **project's own Vite** (its plugins,
