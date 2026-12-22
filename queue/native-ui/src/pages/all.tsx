@@ -27,7 +27,7 @@ import { clearText, lineText, moveText, paceOf, scaleOf, waitOf, waits } from '.
 import { count, grouped, MINUTE, spanText } from '../model/time'
 import { momentText, PaceChart } from '../parts'
 import { clock, deadCount, hueOfQueue, now, overview, pinned, queueOf, queues } from '../store'
-import { Inset, SIDE, Stale, untold, Waiting } from '../ui'
+import { Figure, figureSize, footOf, Inset, SIDE, Stale, untold, Waiting } from '../ui'
 import { NoQueues } from './needs'
 
 /** The queue where one sent now waits longest; the first of them when none does. */
@@ -169,9 +169,17 @@ export function AllPage() {
   )
 }
 
+/** `9` as large as can be, `1,204` with room for what stands beside it. */
+const BIG = [
+  [2, 68],
+  [3, 56],
+  [5, 44],
+] as const
+
 function Top(props: { queue: Queue; longest: boolean; moment: number | null; onMoment: (at: number | null) => void }) {
   const q = () => props.queue
   const wait = () => bigWait(q())
+  const size = () => figureSize(wait().value, BIG)
   const pace = () => paceOf(q())
   const under = () => [lineText(q(), now()).split(',')[0], clearText(q(), clock(), now())].filter(Boolean).join(' · ')
   return (
@@ -185,13 +193,11 @@ function Top(props: { queue: Queue; longest: boolean; moment: number | null; onM
         </Text>
       </Row>
       <Row gap={8} align="end">
-        <Text role="display" testTag="top-wait">
-          {wait().value}
-        </Text>
-        <Text role="heading" visible={!!wait().unit} padding={[0, 0, 6, 0]}>
+        <Figure testTag="top-wait" text={wait().value} fits={BIG} />
+        <Text role="heading" visible={!!wait().unit} padding={[0, 0, footOf(size(), 5), 0]}>
           {wait().unit}
         </Text>
-        <Text role="small" tone="muted" weight={1} align="end" padding={[0, 0, 8, 0]}>
+        <Text role="small" tone="muted" weight={1} align="end" padding={[0, 0, footOf(size(), 4), 0]}>
           {waitOf(q()) === null ? 'and nothing says how long' : 'until one sent now is handled'}
         </Text>
       </Row>
@@ -245,6 +251,7 @@ export function Spark(props: { queue: Queue; width?: number; bars?: number; seri
       height={26}
       max={Math.max(1, top())}
       series={done()}
+      zeros
       hues={[hueOfQueue(props.queue.name)]}
       tones={done().map((n) => (n > top() ? 'attention' : null))}
     />

@@ -228,7 +228,7 @@ export function Inside(props: { draft: Draft; editable?: boolean; title: string 
           value={d().data()}
           base={d().was()}
           editable={props.editable}
-          hints={hintsFor(d().data(), d().reading())}
+          hints={hintsFor(d().data(), d().reading(), d().changed().odd.get(d().letter().id))}
           onEdit={(path, value) => d().set(withValueAt(d().data(), path, value))}
         />
       </Show>

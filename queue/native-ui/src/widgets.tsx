@@ -51,9 +51,20 @@ import {
   trialOf,
   useQueues,
 } from './store'
-import { NoTotals } from './ui'
+import { Figure, figureSize, footOf, NoTotals } from './ui'
 
 /** What the queue parameter is when none was picked: where the wait is longest. */
+/** How large a widget's figure is: about 140 dp for it in a small one, with its unit in some, 320 in a large one. */
+const SMALL = [
+  [5, 44],
+  [6, 36],
+] as const
+const SMALL_UNIT = [
+  [3, 44],
+  [5, 32],
+] as const
+const LARGE = [[9, 44]] as const
+
 const ANY = 'any'
 const params = { queue: param.from('queue::options', { label: 'Queue', default: ANY }) }
 
@@ -270,9 +281,7 @@ function GaveUpView() {
       <Ready>
         <Column weight={1} justify="spaceBetween">
           <Column>
-            <Text role="display" testTag="gave-up-count">
-              {grouped(total())}
-            </Text>
+            <Figure testTag="gave-up-count" text={grouped(total())} fits={SMALL} />
             <Text role="small" tone="muted" maxLines={1} testTag="gave-up-where">
               {total() ? `in ${only() ?? count(dead().length, 'queue')}` : 'nothing needs you'}
             </Text>
@@ -338,10 +347,12 @@ function WaitView() {
             <Column weight={1} justify="spaceBetween">
               <Column>
                 <Row gap={4} align="end">
-                  <Text role="display" testTag="wait-value">
-                    {bigWait(queue()).value}
-                  </Text>
-                  <Text role="heading" padding={[0, 0, 3, 0]} visible={!!bigWait(queue()).unit}>
+                  <Figure testTag="wait-value" text={bigWait(queue()).value} fits={SMALL_UNIT} />
+                  <Text
+                    role="heading"
+                    padding={[0, 0, footOf(figureSize(bigWait(queue()).value, SMALL_UNIT), 5), 0]}
+                    visible={!!bigWait(queue()).unit}
+                  >
                     {bigWait(queue()).unit}
                   </Text>
                 </Row>
@@ -507,6 +518,7 @@ function DayView() {
         : []),
     ]
   }
+  const handled = (queue: Queue) => grouped(since()?.done ?? paceOf(queue)?.done ?? 0)
   return (
     <Widget
       testTag="day"
@@ -521,10 +533,13 @@ function DayView() {
             <Show when={queue().delivered !== null} fallback={<NoTotals queue={queue()} />}>
               <Column weight={1} gap={8}>
                 <Row gap={8} align="end">
-                  <Text role="display" testTag="day-done">
-                    {grouped(since()?.done ?? paceOf(queue())?.done ?? 0)}
-                  </Text>
-                  <Text tone="muted" weight={1} maxLines={1} padding={[0, 0, 6, 0]}>
+                  <Figure testTag="day-done" text={handled(queue())} fits={LARGE} />
+                  <Text
+                    tone="muted"
+                    weight={1}
+                    maxLines={1}
+                    padding={[0, 0, footOf(figureSize(handled(queue()), LARGE), 5), 0]}
+                  >
                     {since()
                       ? 'handled'
                       : `handled since ${clockTime(clock(), (queue().recent?.until ?? now()) - (paceOf(queue())?.span ?? 0))}`}

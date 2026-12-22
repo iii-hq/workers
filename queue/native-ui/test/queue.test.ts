@@ -83,7 +83,7 @@ describe('a queue', () => {
       { topic: 'inventory.sync', data: { warehouse: 'santos', since: '2026-12-18T14:15:00.000Z', full: false } },
     ])
     expect(read(host, 'sent-steps')).toBe(
-      'Sent santos: At 14:26:48, to everyone who listens.\nHandled: One more done since you sent it.\nNothing gave up: Looked at the list again.',
+      'Sent santos: To everyone who listens. | 14:26:48\nHandled: One more done since you sent it.\nNothing gave up: Looked at the list again.',
     )
     // Never the function that queues work of code.
     expect(called(host, 'queue::enqueue')).toEqual([])
@@ -336,6 +336,6 @@ describe('one by hand', () => {
     await host.press('send-go')
     await host.settle()
     expect(w.published).toEqual([{ topic: 'orders.refunded', data: { order: 4790 } }])
-    expect(read(host, 'sent-steps')).toBe('Sent: At 14:26:48, to everyone who listens.')
+    expect(read(host, 'sent-steps')).toBe('Sent: To everyone who listens. | 14:26:48')
   })
 })

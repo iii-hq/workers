@@ -372,11 +372,12 @@ function noteOf(value: JsonValue, seen: Seen | undefined, count: number): string
   return typeof value === 'number' ? 'number' : 'yes or no'
 }
 
-/** What to say at the end of each field, and what can go in the ones with few answers. */
-export function hintsFor(data: JsonValue, r: Reading): ValueHint[] {
+/** What to say at the end of each field, and what can go in the ones with few answers; `odd`: the one in amber. */
+export function hintsFor(data: JsonValue, r: Reading, odd?: Odd): ValueHint[] {
   return Object.entries(fieldsOf(data) ?? {}).map(([name, value]) => {
     const seen = r.fields.get(name)
     const hint: ValueHint = { path: [name], note: noteOf(value, seen, r.count) }
+    if (name === odd?.field) hint.tone = 'attention'
     if (name === r.kind) hint.options = r.kinds.map((k) => ({ value: k.value, label: k.value, hue: k.hue }))
     if (typeof value === 'number' && seen && moneyLike(seen.numbers)) hint.decimals = 2
     return hint

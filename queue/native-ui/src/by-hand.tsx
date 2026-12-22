@@ -95,7 +95,8 @@ export function SendByHand(props: { topic: string }) {
     if (!s) return []
     const first: StepItem = {
       title: s.name === 'it' ? 'Sent' : `Sent ${s.name}`,
-      detail: `At ${clockTime(clock(), s.at, true)}, to everyone who listens.`,
+      detail: 'To everyone who listens.',
+      end: clockTime(clock(), s.at, true),
       state: 'done',
     }
     // Without totals nothing here can tell what became of it.

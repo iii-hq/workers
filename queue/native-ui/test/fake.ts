@@ -192,7 +192,9 @@ export function read(host: TestHost, target?: string): string {
       )
     }
     for (const item of (props.items as Json[] | undefined) ?? []) {
-      if (item && typeof item === 'object') out.push([item.title, item.detail].filter(Boolean).join(': '))
+      if (item && typeof item === 'object') {
+        out.push([[item.title, item.detail].filter(Boolean).join(': '), item.end].filter(Boolean).join(' | '))
+      }
     }
     if (Array.isArray(props.legend)) out.push(...(props.legend as string[]))
     for (const children of Object.values(node.slots ?? {})) for (const child of children) walk(child)

@@ -25,7 +25,7 @@ import { tookText } from '../few'
 import { Apart, Changes, createDraft, type Draft, Inside, letterLine, Why } from '../letter'
 import type { Letter } from '../model/api'
 import { waitOf } from '../model/pace'
-import { aboutText, count, grouped, whenText } from '../model/time'
+import { aboutText, clockTime, count, grouped, MINUTE, whenText } from '../model/time'
 import { clock, deadCount, deadOf, lettersOf, loadDead, now, overview, queueOf, type Trial, trialOf } from '../store'
 import { Headline, Inset, Stale, Waiting } from '../ui'
 
@@ -205,7 +205,7 @@ export function whereabouts(queue: string, trial: Trial | undefined): StepItem {
     case 'done':
       return {
         title: 'Handled',
-        detail: trial.took === null ? undefined : `In ${tookText(trial.took)}.`,
+        end: trial.took === null ? undefined : tookText(trial.took),
         state: 'done',
       }
     case 'failed': {
@@ -219,6 +219,7 @@ export function whereabouts(queue: string, trial: Trial | undefined): StepItem {
       return {
         title: ahead !== null && ahead > 1 ? `Waits with ${grouped(ahead - 1)} others` : 'In line',
         detail: wait !== null && wait > 0 ? `Handled in ${aboutText(wait)}. ${again}` : again,
+        end: wait !== null && wait > MINUTE ? whenText(clock(), now() + wait, now()) : undefined,
         state: 'active',
       }
     }
@@ -235,10 +236,14 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
     const t = trialOf(props.queue)
     return t?.id === props.draft.letter().id ? t : undefined
   }
+  // When it was done: the page is drawn with it.
+  const at = clockTime(clock(), Date.now())
   const tries = () => queueOf(props.queue)?.rules?.tries ?? props.draft.letter().attempts
   const items = (): StepItem[] => {
     if (props.end === 'thrown') {
-      return [{ title: `Taken out of ${props.queue}`, detail: 'It is deleted, and nobody gets it.', state: 'done' }]
+      return [
+        { title: `Taken out of ${props.queue}`, detail: 'It is deleted, and nobody gets it.', state: 'done', end: at },
+      ]
     }
     const own = `its ${count(tries(), 'try', 'tries')} again`
     return [
@@ -247,8 +252,9 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
             title: 'Changed, and put back in one step',
             detail: `The same message with ${own}: there is no old one left.`,
             state: 'done',
+            end: at,
           }
-        : { title: 'Taken from the ones that gave up', detail: `As it was, with ${own}.`, state: 'done' },
+        : { title: 'Taken from the ones that gave up', detail: `As it was, with ${own}.`, state: 'done', end: at },
       whereabouts(props.queue, trial()),
     ]
   }

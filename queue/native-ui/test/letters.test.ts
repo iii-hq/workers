@@ -176,6 +176,18 @@ describe('the fields', () => {
     ])
   })
 
+  it('that is not like the others is in amber, and only there', () => {
+    const r = readTogether(emails)
+    const why = r.odd.get(ODD)
+    expect(hintsFor(odd.data, r, why).flatMap((h) => (h.tone ? [[h.path[0], h.tone]] : []))).toEqual([
+      ['to', 'attention'],
+    ])
+    expect(hintsFor(odd.data, r).some((h) => h.tone)).toBe(false)
+    const columns = columnsOf(emails, r, null, CLOCK, NOW)
+    const amber = emails.flatMap((l) => columns.filter((c) => c.tone?.(l)).map((c) => [l.id, c.id]))
+    expect(amber).toEqual([[ODD, 'to']])
+  })
+
   it('make a table, without the ones that say nothing', () => {
     const r = readTogether(emails)
     const columns = columnsOf(emails, r, 'shipped', CLOCK, NOW)

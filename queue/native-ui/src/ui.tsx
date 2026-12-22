@@ -55,6 +55,29 @@ export function Inset(props: { gap?: number; children?: JSX.Element }) {
   )
 }
 
+/**
+ * A number a page or a widget is about. `fits` says how large it is for how many characters: it never
+ * shrinks by itself, and past the last of them it is as large as a title.
+ */
+export function Figure(props: {
+  text: string
+  fits: readonly (readonly [length: number, size: number])[]
+  testTag?: string
+}) {
+  return (
+    <Text role="display" size={figureSize(props.text, props.fits)} maxLines={1} testTag={props.testTag}>
+      {props.text}
+    </Text>
+  )
+}
+
+export const figureSize = (text: string, fits: readonly (readonly [number, number])[]): number | undefined =>
+  fits.find(([length]) => text.length <= length)?.[1]
+
+/** What lifts a smaller text at the end of a Row onto the line a figure stands on. */
+export const footOf = (size: number | undefined, own: number): number =>
+  Math.max(0, Math.round((size ?? 28) * 0.186) - own)
+
 /** A small heading over a part of a page, with a few words at its end. */
 export function Section(props: {
   title: string

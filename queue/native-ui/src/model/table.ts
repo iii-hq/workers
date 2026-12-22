@@ -42,6 +42,7 @@ export function columnsOf(
       title: name,
       value: (l) => fieldsOf(l.data)?.[name] ?? null,
       empty: '–',
+      tone: (l) => (r.odd.get(l.id)?.field === name ? 'attention' : null),
     }
     if (!seen) return column
     const numbers = seen.numbers

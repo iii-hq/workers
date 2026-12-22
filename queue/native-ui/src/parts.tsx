@@ -95,6 +95,7 @@ export function PaceChart(props: {
         hues={['none', hueOfQueue(props.queue.name)]}
         tones={[amber(up(), ends().up, 'muted'), amber(down(), ends().down, null)]}
         max={ends().up}
+        zeros
         live={r() ? { at: last(), every: r()?.every ?? 0 } : undefined}
         selected={selected()}
         legend={legend()}
@@ -237,6 +238,7 @@ function SentLine(props: { span: Span; sent: readonly number[] }) {
         now
         labelWidth={0}
         height={32}
+        nowLabel="now"
         from={s().from}
         to={s().to}
         tracks={[{ id: 'dead', label: 'Gave up', marks: props.sent.map((at) => ({ at, state: 'failed' as const })) }]}

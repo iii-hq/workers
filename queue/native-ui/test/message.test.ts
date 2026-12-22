@@ -160,7 +160,7 @@ describe('a message', () => {
     w.line.emails = []
     w.queues[0].depth = 0
     await host.tick(1000)
-    expect(read(host, 'ended')).toMatch(/Handled: In under [23] s\./)
+    expect(read(host, 'ended')).toMatch(/Handled \| under [23] s/)
   })
 
   it('that gives up again says why, and is on the list again', async () => {
