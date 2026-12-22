@@ -4,7 +4,8 @@
 //! ([`status`]) for health probes. The internal config-reload handler
 //! (`rbac-proxy::on-config-change`) is registered separately in
 //! [`crate::configuration`] (off this public catalog), mirroring
-//! approval-gate / context-manager.
+//! approval-gate / context-manager. A proxy started with an instance name
+//! registers them under `rbac-proxy::<instance>::` ([`crate::instance`]).
 
 pub mod status;
 
@@ -14,15 +15,17 @@ use std::sync::atomic::Ordering;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 
+use crate::instance::FunctionIds;
 use crate::server::ProxyState;
 use status::{STATUS_DESC, STATUS_ID, StatusInput, StatusOutput};
 
-/// Register every public `rbac-proxy::*` function. Called once from `main`
-/// after the control connection and the proxy state are built.
-pub fn register_all(iii: &Arc<IIIClient>, state: &ProxyState) {
+/// Register every public `rbac-proxy::*` function under this instance's
+/// `ids`. Called once from `main` after the control connection and the proxy
+/// state are built.
+pub fn register_all(iii: &Arc<IIIClient>, state: &ProxyState, ids: &FunctionIds) {
     let state = state.clone();
     iii.register_function(
-        STATUS_ID,
+        ids.status.clone(),
         RegisterFunction::new_async(move |_: StatusInput| {
             let state = state.clone();
             async move {
@@ -38,7 +41,7 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &ProxyState) {
         })
         .description(STATUS_DESC),
     );
-    tracing::info!("registered {STATUS_ID}");
+    tracing::info!("registered {}", ids.status);
 }
 
 // ---------------------------------------------------------------------------
@@ -76,7 +79,9 @@ where
     }
 }
 
-/// The full public wire-surface catalog, in registration order.
+/// The full public wire-surface catalog, in registration order, under the
+/// ids of a proxy started without an instance name (an instance registers
+/// the same descriptions and schemas under its own ids).
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![spec::<StatusInput, StatusOutput>(STATUS_ID, STATUS_DESC)]
 }
