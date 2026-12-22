@@ -18,6 +18,8 @@ export interface World {
   before: Record<string, Json>
   /** A function that fails, and how. */
   broken: Record<string, HostError>
+  /** Functions whose answer is lost on the way: the worker does what it was asked. */
+  lost?: string[]
   /** What an answer waits for, once the worker has it. */
   hold?: (fn: string) => Promise<void> | undefined
   /** How far the worker's clock is ahead of the phone's, ms. */
@@ -387,6 +389,7 @@ export async function app(w: World = world(), { zone = SAO_PAULO, ...options }: 
         if (w.broken[fn]) throw w.broken[fn]
         // What it says is how things were when it was asked, however late it comes.
         const said = JSON.parse(JSON.stringify(answer(payload as Json, { clock: host.clock + (w.ahead ?? 0) })))
+        if (w.lost?.includes(fn)) throw new HostError('timeout', `${fn} did not answer`)
         const wait = w.hold?.(fn)
         return wait ? wait.then(() => said) : said
       },

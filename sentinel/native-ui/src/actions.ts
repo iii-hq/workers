@@ -1,11 +1,24 @@
 /** What a person does to a problem. Each says how it went; the worker's events bring the change to every view. */
 
-import { iii, type JsonObject } from '@iii-dev/native-ui'
+import { iii, type JsonObject, untrack } from '@iii-dev/native-ui'
 import type { Cause, Look, Problem, Rule } from './model/api'
+import { SECOND } from './model/time'
 import { codeOfError, quoted, ruleSaid, seen, why } from './model/words'
-import { FN, forget, load, once, remember, settled, toast, wrote } from './store'
+import { card, FN, forget, load, looks, once, remember, settled, toast, wrote } from './store'
 
-/** Calls a write; a failure is a toast that begins with `Couldn’t` and `what`, unless it is `expected`. */
+/** Where what a write is about stands now, as far as it was read. */
+const standing = (payload: JsonObject): string | undefined =>
+  untrack(() =>
+    payload.investigation_id
+      ? looks().find((l) => l.id === payload.investigation_id)?.status
+      : card(String(payload.group_id))?.problem.status,
+  )
+
+/**
+ * Calls a write; a failure is a toast that begins with `Couldn’t` and `what`,
+ * unless it is `expected`. An answer that did not come in time is no failure:
+ * the thing may be done, and what is read then tells.
+ */
 async function act(
   what: string,
   fn: string,
@@ -16,12 +29,21 @@ async function act(
     toast('The engine is not connected', 'error')
     return null
   }
+  const before = standing(payload)
   try {
     const answer = await iii.call<JsonObject>(fn, payload)
     wrote()
     return answer
   } catch (e) {
     if (expected?.(e)) return null
+    if ((e as { code?: string } | null)?.code === 'timeout') {
+      wrote()
+      await load()
+      const now = standing(payload)
+      if (now !== undefined && now !== before) return { status: now, reason: 'late' }
+      toast('No answer in time: look here in a moment before you try again', 'error')
+      return null
+    }
     toast(`Couldn’t ${what}: ${why(e)}`, 'error')
     // Something else may have happened to it: show what is there.
     void load()
@@ -114,6 +136,18 @@ async function keepQuiet(p: Problem, rule: Rule): Promise<boolean> {
   return true
 }
 
+/** What fails now or came back: it is not solved with another one, whatever an agent said of it once. */
+export const stillFails = (p: Problem): boolean => {
+  const c = untrack(() => card(p.id))
+  return !!c && (c.going || c.back)
+}
+
+const leftOpen = (left: readonly Problem[]): string => {
+  const one = left.length === 1
+  if (left.every((p) => untrack(() => card(p.id)?.going))) return one ? 'is still failing' : 'are still failing'
+  return one ? 'stays open: it came back' : 'stay open: they fail, or came back'
+}
+
 /** Closes a problem and the ones that came with it, and says what became of them. */
 export const close = async (p: Problem, untilVersion: boolean, others: readonly Problem[] = []): Promise<boolean> =>
   (await once(p.id, () => shutAll(p, untilVersion, others))) ?? false
@@ -123,15 +157,18 @@ async function shutAll(p: Problem, untilVersion: boolean, others: readonly Probl
     const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: untilVersion })
     return answer && (wasSo(answer) ? 'was' : 'closed')
   }
+  const left = others.filter(stillFails)
+  const with_ = others.filter((o) => !stillFails(o))
   const first = await shut(p, 'close it')
   if (!first) return false
   const ids = first === 'closed' ? [p.id] : []
   let kin = 0
-  for (const o of others) {
+  for (const o of with_) {
     if ((await shut(o, `close “${o.title}”`)) !== 'closed') continue
     ids.push(o.id)
     kin++
   }
+  if (left.length) toast(`${left.length} related ${leftOpen(left)}`)
   if (!ids.length) {
     toast('It was closed already')
     return true
@@ -190,15 +227,31 @@ export async function openChat(sessionId: string): Promise<void> {
   if (!opened) toast('The Chat did not open it', 'error')
 }
 
-/** From a widget: with no model set, its page is where one is picked. */
-export const findOutFromHome = (p: Problem): Promise<boolean> =>
-  findOut(p, {
+/** Home opens a page within five seconds of a press, and not later. */
+const OPENS = 4 * SECOND
+
+/**
+ * From a widget. With no model set, the page of the problem is where one is
+ * picked. With `go` it opens once the agent began, or before that when it
+ * takes long to: its button says there that it is on its way.
+ */
+export async function findOutFromHome(p: Problem, go: boolean): Promise<void> {
+  let open = false
+  const show = () => {
+    if (!open) openProblem(p.id)
+    open = true
+  }
+  const late = setTimeout(() => go && show(), OPENS)
+  const began = await findOut(p, {
     pick: async () => {
-      openProblem(p.id)
+      show()
       toast('Press Find out why there and pick a model: none is set yet')
       return null
     },
   })
+  clearTimeout(late)
+  if (began && go) show()
+}
 
 export const openProblem = (id: string): void => {
   void iii.nav.push('problem', { id })

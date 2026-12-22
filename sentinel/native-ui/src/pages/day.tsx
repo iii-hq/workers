@@ -15,6 +15,7 @@ import {
   Divider,
   EmptyState,
   For,
+  iii,
   Page,
   Row,
   Scroll,
@@ -64,6 +65,12 @@ import { Actions, useSubject } from './problem'
 import { barsOf, Need, ProblemRow } from './today'
 
 const LABELS = 276
+/** The names of the lanes where the window has no room for more. */
+const LABELS_SHORT = 176
+/** From this width on, the problem picked is beside the lanes; under it, below them: the day keeps its room. */
+const BESIDE = 1040
+const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= BESIDE
+const labels = (): number => (roomy() ? LABELS : LABELS_SHORT)
 
 /** Kept while the app runs: coming back from a page shows the same thing. */
 const [range, setRange] = createSignal<Range>(1)
@@ -186,12 +193,7 @@ function Narrow() {
               <Show when={shown()}>
                 {(c: Accessor<ProblemCard>) => (
                   <Column padding={[0, 16]}>
-                    <Show
-                      when={view().needs.some((n) => n.problem.id === c().problem.id)}
-                      fallback={<Quieter card={c()} />}
-                    >
-                      <Need card={c()} steady={steady()} onSilence={() => setSilencing(c().problem)} />
-                    </Show>
+                    <PickedCard card={c()} steady={steady()} onSilence={setSilencing} />
                   </Column>
                 )}
               </Show>
@@ -208,6 +210,18 @@ function Narrow() {
       </Show>
       <SilenceSheet of={silencing()} onClose={() => setSilencing(null)} />
     </Page>
+  )
+}
+
+/** The lane picked, under the lanes. */
+function PickedCard(props: { card: ProblemCard; steady: boolean; onSilence: (p: Problem) => void }) {
+  return (
+    <Show
+      when={view().needs.some((n) => n.problem.id === props.card.problem.id)}
+      fallback={<Quieter card={props.card} />}
+    >
+      <Need card={props.card} steady={props.steady} onSilence={() => props.onSilence(props.card.problem)} />
+    </Show>
   )
 }
 
@@ -232,6 +246,7 @@ function Quieter(props: { card: ProblemCard }) {
 export function Lanes() {
   const { lanes, shown, steady, said, left } = useLanes(false)
   const [bar, setBar] = createSignal<{ range: Range; at: number } | null>(null)
+  const [silencing, setSilencing] = createSignal<Problem | null>(null)
   /** The bar picked; before that, the tallest. */
   const at = () => {
     const chosen = bar()
@@ -256,13 +271,13 @@ export function Lanes() {
             zone={clock().timezone}
             tracks={lanes().tracks}
             highlights={lanes().highlights}
-            labelWidth={LABELS}
+            labelWidth={labels()}
             selected={shown()?.problem.id}
             onSelect={(id: string) => setPicked(id)}
           />
           <Divider />
           <Row align="center">
-            <Column width={LABELS} gap={2} padding={[10, 20]}>
+            <Column width={labels()} gap={2} padding={[10, roomy() ? 20 : 12, 10, 20]}>
               <Text role="strong" maxLines={1}>{`Errors per ${lanes().window.per}`}</Text>
               <Text role="small" tone="muted" maxLines={1} visible={view().silenced.length > 0}>
                 Without the silenced
@@ -311,8 +326,15 @@ export function Lanes() {
               <Switch testTag="silenced-too" checked={silenced()} onChange={setSilenced} />
             </Row>
           </Row>
+          <Show when={!roomy() && shown()}>
+            <Divider />
+            <Column padding={[12, 20, 16, 20]} testTag="below">
+              <PickedCard card={shown() as ProblemCard} steady={steady()} onSilence={setSilencing} />
+            </Column>
+          </Show>
+          <SilenceSheet of={silencing()} onClose={() => setSilencing(null)} />
         </Column>
-        <Show when={shown()}>
+        <Show when={roomy() && shown()}>
           <Divider vertical />
           <Scroll width={332}>
             <Beside card={shown() as ProblemCard} lanes={lanes().cards} steady={steady()} />

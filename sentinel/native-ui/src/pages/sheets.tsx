@@ -17,7 +17,7 @@ import {
   TextField,
   untrack,
 } from '@iii-dev/native-ui'
-import { close, copy, findOut, fixMessage } from '../actions'
+import { close, copy, findOut, fixMessage, stillFails } from '../actions'
 import type { Cause, Look, Occurrence, Problem } from '../model/api'
 import { clockTime } from '../model/time'
 import { dayName, upper, why } from '../model/words'
@@ -84,7 +84,7 @@ export function SolvedSheet(props: {
   const [all, setAll] = createSignal(true)
   const it = useAsked(
     () => props.open,
-    () => ({ problem: props.problem, others: props.others }),
+    () => ({ problem: props.problem, others: props.others, n: props.others.filter((o) => !stillFails(o)).length }),
   )
   createEffect(() => {
     if (props.open) setLater(untrack(() => !!it().problem.version && (props.coming ?? false)))
@@ -92,7 +92,7 @@ export function SolvedSheet(props: {
   const act = async () => {
     if (await close(it().problem, later(), all() ? it().others : [])) props.onClose()
   }
-  const n = () => it().others.length
+  const n = () => it().n
   return (
     <Sheet testTag="solved-sheet" open={props.open} title="When is it solved?" onDismiss={props.onClose}>
       <Column>

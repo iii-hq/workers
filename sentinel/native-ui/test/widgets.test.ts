@@ -2,7 +2,7 @@
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { describe, expect, it } from 'vitest'
 import { look, NOW } from './data'
-import { called, changed, read, world } from './fake'
+import { called, changed, read, slow, world } from './fake'
 import { cell, home, on, type Size, shown } from './kit'
 
 const frame = (host: TestHost, id: string) => {
@@ -76,6 +76,19 @@ describe('Need you', () => {
     expect(host.menus).toEqual([])
     expect(shown(host, 'problem')).toBe(true)
     expect(host.toasts.at(-1)?.text).toBe('Press Find out why there and pick a model: none is set yet')
+  })
+
+  it('opens the page also when the agent takes long to start', async () => {
+    for (const ms of [500, 4900, 5100, 9000]) {
+      const w = world()
+      const host = await home('need', 'L', {}, w)
+      const { pass } = slow(w, ms)
+      void host.press('need-go:grp_smtp')
+      await pass(host, ms + 1000)
+      expect(shown(host, 'problem'), `${ms}`).toBe(true)
+      expect(called(host, 'sentinel::investigate')).toHaveLength(1)
+      expect(host.requests.filter((r) => r.method === 'navPush')).toHaveLength(1)
+    }
   })
 
   it('has for each what to do, and takes it back', async () => {

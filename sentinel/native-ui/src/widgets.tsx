@@ -318,10 +318,6 @@ function Needs(props: { room: number }) {
 function NeedRow(props: { card: Card; said: string | null; ids: readonly string[] | null }) {
   const p = () => props.card.problem
   const busy = () => isActing(p().id)
-  const find = async () => {
-    const asked = p()
-    if (await findOutFromHome(asked)) openProblem(asked.id)
-  }
   const kin = () =>
     view()
       .with.find((w) => w.head.problem.id === p().id)
@@ -353,7 +349,7 @@ function NeedRow(props: { card: Card; said: string | null; ids: readonly string[
             weight={1}
             loading={busy()}
             enabled={props.card.found || iii.env.online}
-            onPress={() => (props.card.found ? openProblem(p().id) : void find())}
+            onPress={() => (props.card.found ? openProblem(p().id) : void findOutFromHome(p(), true))}
           >
             {props.card.found ? (p().brief?.hasFix ? 'See why and fix it' : 'See why') : 'Find out why'}
           </Button>
@@ -606,7 +602,7 @@ function StepView() {
     if (opens(c)) return openProblem(c.problem.id)
     // It stays on this one while the agent looks.
     setPicked(c.problem.id)
-    void findOutFromHome(c.problem)
+    void findOutFromHome(c.problem, false)
   }
   return (
     <Widget

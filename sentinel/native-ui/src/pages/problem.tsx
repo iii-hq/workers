@@ -763,6 +763,7 @@ export function Actions(props: {
   const errors = () => props.subject.errors() ?? []
   /** The first one ever, when it is among those read. */
   const oldest = () => (errors().length >= ERRORS ? null : (errors()[errors().length - 1] ?? null))
+  /** Those with the same cause, and of them how many would be closed with it: one that still fails is not. */
   const others = () => same.open().map((o) => o.problem)
   const can = () => iii.env.online && !busy() && props.steady !== false
   const one: Record<Act, () => { tag: string; text: string; icon?: string; enabled?: boolean; run: () => void }> = {

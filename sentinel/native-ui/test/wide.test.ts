@@ -124,6 +124,22 @@ describe('the day in lanes', () => {
     await host.toggle('silenced-too')
   })
 
+  it('leaves the day most of a narrower window, and puts the lane picked under it', async () => {
+    for (const [width, beside] of [
+      [720, false],
+      [900, false],
+      [1040, true],
+      [1440, true],
+    ] as const) {
+      const host = await on('day', {}, world(), { env: { windowClass: 'wide', width, height: 900 } })
+      expect(shown(host, 'beside'), `${width}`).toBe(beside)
+      expect(shown(host, 'below'), `${width}`).toBe(!beside)
+      const names = Number(host.prop('lanes', 'labelWidth'))
+      expect((width - names - (beside ? 332 : 0)) / width, `${width}`).toBeGreaterThan(0.4)
+      expect(shown(host, beside ? 'open' : 'need:grp_smtp'), `${width}`).toBe(true)
+    }
+  })
+
   it('shows the lane picked beside, with what came around it', async () => {
     const host = await lanes()
     await host.select('lanes', 'grp_wh')
