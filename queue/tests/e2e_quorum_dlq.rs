@@ -750,6 +750,35 @@ async fn a_user_of_our_names_only_can_look() {
     }
 }
 
+/// Whoever looks at the same time sees each message one time.
+#[tokio::test]
+#[serial]
+async fn looks_at_the_same_time_take_turns() {
+    for version in versions() {
+        let broker = broker(&version, Some(3)).await;
+        let adapter = adapter(&broker).await;
+        let queue = many_dead(&broker, &adapter, 300).await;
+        let mut expected = many_ids(300);
+        for n in 1..=6 {
+            let last = expected.last().unwrap().clone();
+            let (one, other, third, gone) = tokio::join!(
+                adapter.dlq_peek(&queue, 0, 300),
+                adapter.dlq_peek(&queue, 0, 300),
+                adapter.dlq_peek(&queue, 0, 300),
+                adapter.discard_dlq_message(&queue, &last),
+            );
+            assert!(gone.unwrap(), "{version}, {n}");
+            for seen in [one, other, third] {
+                let mut seen = ids(&seen.unwrap());
+                seen.retain(|id| *id != last);
+                expected.retain(|id| *id != last);
+                assert_eq!(seen, expected, "{version}, {n}");
+            }
+        }
+        adapter.shutdown().await;
+    }
+}
+
 /// The line is gone: nothing takes the message, so it stays a dead letter.
 #[tokio::test]
 #[serial]
