@@ -119,7 +119,7 @@ export function manyText(q: Queue): string {
         ? ` The ${gone} ${kind} ${plural(gone, 'one has', 'ones have')} expired.`
         : ` ${gone} ${plural(gone, 'has', 'have')} expired.`
   const part = isPart(q)
-    ? ` These are ${anyOnes(q) ? `${letters.length} of them` : `the first ${letters.length}`}.`
+    ? ` These are ${anyOnes(q) ? `${letters.length} of the ${grouped(deadCount(q))}` : `the first ${letters.length}`}.`
     : ''
   const alone = q.unheard ? ` ${unheardText(q)}` : ''
   return `${sentText(letters, clock(), now())}${expired}${part}${alone}`

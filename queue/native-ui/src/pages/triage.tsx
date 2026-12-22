@@ -36,6 +36,7 @@ import { count, grouped, whenText } from '../model/time'
 import { usePicking } from '../picking'
 import {
   allRead,
+  anyOnes,
   clock,
   deadCount,
   deadOf,
@@ -214,10 +215,12 @@ export function TriagePage(props: { params: JsonObject }) {
                           ? count(total(), 'message')
                           : `${p.shown().length} of ${count(total(), 'message')}`}
                       </Text>
-                      <Text role="small" tone="muted" weight={1} maxLines={1}>
+                      <Text role="small" tone="muted" weight={1} maxLines={1} testTag="footer-part">
                         {allRead(queue() ?? ({ name: name(), dead: 0 } as never))
                           ? '↑ ↓ move · Space picks · Shift ↓ picks as you go'
-                          : `The first ${lettersOf(name()).length} are here`}
+                          : anyOnes(queue())
+                            ? 'The others show as these leave'
+                            : `The first ${lettersOf(name()).length} are here`}
                       </Text>
                       <Show
                         when={queue() && !allRead(queue() as never)}

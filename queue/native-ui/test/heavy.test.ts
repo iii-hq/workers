@@ -241,6 +241,19 @@ describe('the list again', () => {
     expect(called(host, 'queue::find')).toEqual([])
   })
 
+  it('on RabbitMQ says which part it shows on the card and under the table too', async () => {
+    host = await app(rabbit(10_500))
+    await host.mount('home')
+    await host.tick(1500)
+    expect(host.prop('card-emails-text', 'text')).toContain('These are 300 of the 10,500.')
+    host.dispose()
+    host = await app(rabbit(10_500), { env: { windowClass: 'wide', width: 1360, height: 840 } })
+    await host.mount('gave-up', { queue: 'emails' })
+    await host.tick(1500)
+    expect(host.prop('footer-count', 'text')).toBe('300 of 10,500 messages')
+    expect(host.prop('footer-part', 'text')).toBe('The others show as these leave')
+  })
+
   it('on RabbitMQ has one time what is there two times, and is not read again for it', async () => {
     const w = rabbit(50)
     w.dead.emails.splice(20, 0, { ...w.dead.emails[10] })
