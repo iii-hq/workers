@@ -103,6 +103,8 @@ describe('the widgets', () => {
       ['acme/docs', 'quiet', ''],
     ])
     expect(root().badge).toBe('4 that you follow')
+    await host.itemPress(list.id, 'acme/mailer')
+    expect(deck(host).at(-1)).toEqual(['repo', { repo: 'acme/mailer' }])
   })
 
   it('what goes out next, and what holds it', async () => {
