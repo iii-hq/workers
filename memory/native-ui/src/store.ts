@@ -126,7 +126,8 @@ const readHues = (): Promise<void> =>
   ))
 
 const shared = createRoot(() => {
-  const placed = createMemo(() => placesOf(banks()?.banks ?? [], banks()?.main ?? 'main', keptHues()))
+  // The colors kept are read before the banks: what this adds to them changes no place.
+  const placed = createMemo(() => placesOf(banks()?.banks ?? [], banks()?.main ?? 'main', untrack(keptHues)))
   createEffect(() => {
     const { kept } = placed()
     const before = untrack(keptHues)
@@ -192,8 +193,23 @@ export function whereabouts(key: string): string {
   return at
 }
 
-/** Learnt in the days read, not only given other words then, as the week counts it. */
+/** When one was learnt, in the days read, not only given other words then, as the week counts it; 0: not then. */
 export const learntOn = (m: Memory): number => shared.learnt().get(m.key) ?? 0
+
+/** Of ones that were not told any more, those that still are not. */
+export function stillGone(all: readonly Memory[]): readonly Memory[] {
+  const [index, moved] = [shared.index(), went()]
+  return all.filter((m) => !index.has(m.key) && !(moved.has(m.key) && memory(m.key)))
+}
+
+/** The ones `keep` takes, of thousands: what it looks at is read once. */
+export function those(
+  all: readonly Memory[],
+  keep: (m: Memory, at: Moment, learnt: number) => boolean,
+): readonly Memory[] {
+  const [at, learnt] = [moment(), shared.learnt()]
+  return all.filter((m) => keep(m, at, learnt.get(m.key) ?? 0))
+}
 
 /** The memory that has this key now, or null: it is not told any more, or was never here. */
 export const memory = (key: string): Memory | null => shared.index().get(whereabouts(key)) ?? null

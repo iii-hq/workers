@@ -65,11 +65,15 @@ export interface SweepRow {
   told: string
 }
 
+/** Letters of a cell: the pane beside the table has all of them. */
+const CELL = 240
+
 export function rowOf(m: Memory, at: Moment, time: (at: number) => string): SweepRow {
+  const text = m.text.length > CELL ? `${m.text.slice(0, CELL - 1)}…` : m.text
   if (m.gone !== null) {
     return {
       key: m.key,
-      text: m.text,
+      text,
       where: m.bank,
       said: null,
       last: day(at, m.gone),
@@ -79,7 +83,7 @@ export function rowOf(m: Memory, at: Moment, time: (at: number) => string): Swee
   const last = day(at, m.last)
   return {
     key: m.key,
-    text: m.text,
+    text,
     where: m.bank,
     said: m.said,
     last: last === 'today' ? time(m.last) : last,

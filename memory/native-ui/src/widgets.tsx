@@ -137,13 +137,14 @@ export const next = defineWidget({
 function NextView() {
   const w = useWidget<typeof next>()
   useMemory()
-  const m = createMemo(() =>
-    memories().reduce<Memory | null>(
+  const m = createMemo(() => {
+    const { now } = moment()
+    return memories().reduce<Memory | null>(
       (first, m) =>
-        m.until !== null && m.until > moment().now && m.until < (first?.until ?? Number.POSITIVE_INFINITY) ? m : first,
+        m.until !== null && m.until > now && m.until < (first?.until ?? Number.POSITIVE_INFINITY) ? m : first,
       null,
-    ),
-  )
+    )
+  })
   return (
     <Widget
       testTag="next"

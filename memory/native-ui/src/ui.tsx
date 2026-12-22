@@ -94,6 +94,21 @@ export function Waiting() {
   )
 }
 
+/** Rows drawn at first, and with each More; and letters: long ones make a shorter page. */
+export const ROWS = 40
+const LETTERS = 8000
+const LEAST = 8
+/** How many of the first `most` rows are drawn. */
+export function drawn(all: readonly { text: string }[], most: number): number {
+  const some = Math.min(all.length, most)
+  let room = (LETTERS * most) / ROWS
+  for (let i = 0; i < some; i++) {
+    room -= all[i].text.length
+    if (room < 0) return Math.min(some, Math.max(LEAST, i))
+  }
+  return some
+}
+
 /** How many of what it knows is not on this screen, when there is too much of it to read. */
 export function Unread(props: { count: number; visible?: boolean }) {
   return (

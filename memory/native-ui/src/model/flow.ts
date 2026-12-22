@@ -28,9 +28,9 @@ export function flowOf(
   memory: (key: string) => Memory | null,
   places: readonly Place[],
 ): Taught {
-  const learnt = lines.filter((l) => l.kind === 'learnt')
+  const learnt = lines.filter((l) => l.kind === 'learnt').map((l) => ({ bank: l.bank, chat: chat(memory(l.key)) }))
   const by = new Map<string, number>()
-  for (const l of learnt) by.set(chat(memory(l.key)), (by.get(chat(memory(l.key))) ?? 0) + 1)
+  for (const l of learnt) by.set(l.chat, (by.get(l.chat) ?? 0) + 1)
   const own = new Set(
     [...by]
       .filter(([id]) => id !== REST)
@@ -38,10 +38,7 @@ export function flowOf(
       .slice(0, CHATS)
       .map(([id]) => id),
   )
-  const from = (l: Learnt): string => {
-    const id = chat(memory(l.key))
-    return own.has(id) ? id : REST
-  }
+  const from = (l: { chat: string }): string => (own.has(l.chat) ? l.chat : REST)
   const links = new Map<string, FlowLink & { value: number }>()
   const [left, right] = [new Map<string, number>(), new Map<string, number>()]
   for (const l of learnt) {

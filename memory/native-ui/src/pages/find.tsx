@@ -32,16 +32,18 @@ import { finder, hits, inTile, inView, tiles, VIEWS, type View } from '../model/
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import { memories, memory, moment, perBank, place, places, ready, unread, useGone } from '../store'
+import { memories, memory, moment, perBank, place, places, ready, stillGone, those, unread, useGone } from '../store'
 import {
   Body,
   Busy,
+  drawn,
   Heading,
   Measure,
   Notice,
   Open,
   type Opened,
   openPage,
+  ROWS,
   Unread,
   useKept,
   useOpened,
@@ -49,7 +51,6 @@ import {
 } from '../ui'
 import { newMemory } from './book'
 
-const ROWS = 40
 /** Parts of the bar that says where they are told. */
 const PARTS = 16
 
@@ -87,7 +88,10 @@ export function FindPage(props: { params: JsonObject }) {
 
   const words = (m: Memory) => `${m.text} ${m.about.join(' ')}`
   const finds = createMemo(() => finder(q()))
-  const base = createMemo(() => memories().filter((m) => inView(m, view(), moment()) && finds()(words(m))))
+  const base = createMemo(() => {
+    const [look, is] = [view(), finds()]
+    return those(memories(), (m, at) => inView(m, look, at) && is(words(m)))
+  })
   const map = createMemo(() => tiles(base(), places(), inside() ? place(bank()) : null))
   const found = createMemo(() =>
     base()
@@ -97,10 +101,9 @@ export function FindPage(props: { params: JsonObject }) {
   const wantsGone = () => view() === 'gone' || searches()
   const gone = useGone(() => (wantsGone() ? places().map((p) => p.bank) : []))
   const left = createMemo(() =>
-    (wantsGone() ? (gone.all() ?? []) : []).filter(
-      (m) => (!bank() || m.bank === bank()) && !memory(m.key) && finds()(m.text),
-    ),
+    stillGone(wantsGone() ? (gone.all() ?? []) : []).filter((m) => (!bank() || m.bank === bank()) && finds()(m.text)),
   )
+  const some = createMemo(() => drawn(found(), most()))
   const label = () => {
     if (view() === 'gone' && !searches()) return 'Not told any more'
     const n = found().length
@@ -198,14 +201,14 @@ export function FindPage(props: { params: JsonObject }) {
           <Divider />
           <For
             each={found()
-              .slice(0, most())
+              .slice(0, some())
               .map((m) => m.key)}
           >
             {(key) => <Found id={key} query={q()} opened={opened} />}
           </For>
-          <Row justify="center" padding={16} visible={found().length > most()}>
+          <Row justify="center" padding={16} visible={found().length > some()}>
             <Button testTag="more" kind="ghost" small onPress={() => setMost((n) => n + ROWS)}>
-              {count(found().length - most(), 'more memory', 'more memories')}
+              {count(found().length - some(), 'more memory', 'more memories')}
             </Button>
           </Row>
           <For each={left().slice(0, ROWS)}>{(m) => <Gone memory={m} />}</For>

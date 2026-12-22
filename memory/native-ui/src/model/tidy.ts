@@ -96,6 +96,9 @@ const PAIR = 30
  * stops every `STEP`: a bank can hold thousands, and each one 2,000 letters.
  */
 export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): Generator<void, Pair[]> {
+  // What it is asked with is just read, and the page is being drawn.
+  yield
+  spent = 0
   const last = [...memories].sort((a, b) => b.last - a.last)
   const groups = new Map<string, Memory[]>()
   for (const m of last) {
@@ -110,7 +113,6 @@ export function* seek(memories: readonly Memory[], kept: ReadonlySet<string>): G
   const out: Pair[] = []
   const counts = { two: 0, twice: 0 }
   const place = new Map(last.map((m, i) => [m.key, i]))
-  spent = 0
   yield
   for (const a of last.slice(0, RECENT)) {
     const seen = new Set<string>()

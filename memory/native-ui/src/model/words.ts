@@ -2,6 +2,7 @@
 
 import type { Line, Memory, Source } from './api'
 import { WEEK_TAG } from './api'
+import { holds } from './match'
 import { type Clock, clockTime, DAY, dateText, daysAway, parts, WEEKDAYS } from './time'
 
 /** A clock and the present on it. */
@@ -112,37 +113,20 @@ export const keywords = (text: string): string[] => [
 
 export const spoken = (words: readonly string[]): string[] => words.filter((w) => /\p{L}/u.test(w))
 
-const shared = (a: ReadonlySet<string>, b: readonly string[]): number => b.filter((w) => a.has(w)).length
-
 /** Of what is known, the memory closest to `text`: two words of it at least. */
 export function closest(text: string, known: readonly Memory[]): Memory | null {
-  const words = new Set(spoken(keywords(text)))
-  const list = [...words]
+  const words = spoken(keywords(text)).slice(0, TELLING)
   let best: { m: Memory; n: number } | null = null
   for (const m of known) {
-    // Taking a text apart is slow, and there can be thousands of them.
     const low = m.text.toLowerCase()
-    let near = 0
-    for (const word of list) if (low.includes(word) && ++near === 2) break
-    if (near < 2) continue
-    const n = shared(words, keywords(m.text))
+    const n = words.filter((w) => holds(low, w)).length
     if (n < 2) continue
     if (!best || n > best.n || (n === best.n && m.said > best.m.said)) best = { m, n }
   }
   return best?.m ?? null
 }
 
-const PART = /[\p{L}\p{N}]/u
-/** Whether `word` is one of the words of `low`. */
-function whole(low: string, word: string): boolean {
-  for (let i = low.indexOf(word); i >= 0; i = low.indexOf(word, i + 1)) {
-    const [before, after] = [low.charAt(i - 1), low.charAt(i + word.length)]
-    if (!PART.test(before) && !PART.test(after)) return true
-  }
-  return false
-}
-
-/** Words of a memory looked for in what was said, and how much of that is read, the last first. */
+/** Words of a text looked for in others; and how much of a conversation is read for them, the last of it first. */
 const TELLING = 40
 const HEARD = 60_000
 
@@ -157,7 +141,7 @@ export function quote(source: Source, text: string): string | null {
   for (const line of said.slice(from)) {
     // Not taken apart: a line can be 12,000 characters, and a conversation many of them.
     const low = line.text.toLowerCase()
-    const n = words.filter((w) => whole(low, w)).length
+    const n = words.filter((w) => holds(low, w)).length
     if (n >= (best?.n ?? 1)) best = { line, n }
   }
   // With no word in common, only the one thing they said can be where it came from.

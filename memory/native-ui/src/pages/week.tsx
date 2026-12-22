@@ -30,7 +30,7 @@ import { clockTime, count, DAY, parts, SECOND, WEEKDAYS } from '../model/time'
 import { capital, day } from '../model/words'
 import { changesFrom, DAYS, journal, lastDays, memories, memory, moment, place, ready, unread, useGone } from '../store'
 import { useQuestions } from '../tidying'
-import { Body, Busy, Notice, Open, type Opened, openPage, screen, useOpened, Waiting } from '../ui'
+import { Body, Busy, drawn, Notice, Open, type Opened, openPage, ROWS, screen, useOpened, Waiting } from '../ui'
 import { actions } from './book'
 
 /** What came in the place of another within this long is that one's new words, not something learnt (the worker's rule). */
@@ -130,9 +130,6 @@ export function useOneByOne(lines: () => readonly Line[], of: () => unknown) {
 }
 const NONE = {}
 
-/** Rows of a day drawn at first, and with each More. */
-export const ROWS = 40
-
 export function More(props: { left: number; more: () => void }) {
   return (
     <Row justify="center" padding={16} visible={props.left > 0}>
@@ -165,6 +162,7 @@ export function Days() {
     chosen()
     setMost(ROWS)
   })
+  const some = createMemo(() => drawn(lines(), most()))
   const named = () => (chosen() ? day(moment(), chosen()?.start ?? 0) : '')
   const head = () => (['today', 'yesterday'].includes(named()) ? `learnt ${named()}` : `learnt on ${named()}`)
   const tail = () => {
@@ -207,13 +205,13 @@ export function Days() {
       <Divider />
       <For
         each={lines()
-          .slice(0, most())
+          .slice(0, some())
           .map((l) => l.row)}
       >
         {(row) => <DayRow row={row} lines={lines()} opened={opened} right={rights()} />}
       </For>
-      <More left={lines().length - most()} more={() => setMost((n) => n + ROWS)} />
-      <Cut from={chosen()?.start ?? 0} visible={lines().length <= most()} />
+      <More left={lines().length - some()} more={() => setMost((n) => n + ROWS)} />
+      <Cut from={chosen()?.start ?? 0} visible={lines().length <= some()} />
       <Show when={!lines().length && !cutBefore(chosen()?.start ?? 0)}>
         <EmptyState
           testTag="nothing"

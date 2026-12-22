@@ -1,6 +1,7 @@
 /** What a chat would be told (M11 C). */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { spans } from '../src/model/match'
 import { marked } from '../src/model/told'
 import { record, SHOP, SITE, YOU } from './data'
 import { app, called, read, shown, type World, world } from './fake'
@@ -110,7 +111,7 @@ describe('what it would be told', () => {
 })
 
 describe('words in Markdown', () => {
-  const is = (word: string) => ['stock', 'api'].includes(word)
+  const is = (text: string) => ['stock', 'api'].flatMap((word) => spans(text.toLowerCase(), word))
   it('keeps the text as it was written', async () => {
     host = await app(world())
     expect(marked('Stock of *bold* api_key [x](y)', is)).toBe('**Stock** of \\*bold\\* **api**\\_key \\[x\\](y)')

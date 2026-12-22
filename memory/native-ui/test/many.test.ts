@@ -101,7 +101,7 @@ describe('thousands of memories', () => {
 
   it('the table holds what is reached of it', async () => {
     await page('root', true)
-    expect(host.items('table')).toHaveLength(200)
+    expect(host.items('table')).toHaveLength(100)
     await host.select('view', 1)
     await host.select('span', 2)
     expect(read(host, 'span-rows').length).toBeGreaterThan(50)

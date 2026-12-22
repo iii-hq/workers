@@ -45,6 +45,8 @@ import {
   places,
   ready,
   rulesOf,
+  stillGone,
+  those,
   unread,
   useGone,
 } from '../store'
@@ -76,7 +78,7 @@ export function reveal(m: Memory): void {
 }
 
 /** Rows the table gets at once. */
-const ROWS = 200
+const ROWS = 100
 /** Six and more are one bar. */
 const OFTEN = 6
 const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
@@ -86,10 +88,9 @@ export function useSweep() {
   const words = (m: Memory) => `${m.text} ${m.about.join(' ')}`
   const gone = useGone(() => (show() === 'gone' ? places().map((p) => p.bank) : []))
   const base = createMemo(() => {
+    const look = show()
     const all =
-      show() === 'gone'
-        ? (gone.all() ?? []).filter((m) => !memory(m.key))
-        : memories().filter((m) => fits(m, show(), moment(), learntOn(m)))
+      look === 'gone' ? stillGone(gone.all() ?? []) : those(memories(), (m, at, learnt) => fits(m, look, at, learnt))
     const finds = finder(query())
     return all.filter((m) => finds(words(m)))
   })
@@ -196,7 +197,7 @@ const side = () => [
   ...LOOKS.map((l) => ({
     id: l.id as string,
     text: l.text,
-    n: l.id === 'gone' ? null : memories().filter((m) => fits(m, l.id, moment(), learntOn(m))).length,
+    n: l.id === 'gone' ? null : those(memories(), (m, at, learnt) => fits(m, l.id, at, learnt)).length,
     hue: 'none' as const,
     group: 1,
   })),

@@ -26,8 +26,8 @@ import { flowOf, inFlow } from '../model/flow'
 import { DAY, parts, WEEKDAYS } from '../model/time'
 import { day } from '../model/words'
 import { FAR, journal, lastDays, memory, moment, places, reach } from '../store'
-import { Heading } from '../ui'
-import { Cut, cutBefore, DayRow, linesOf, More, ROWS, useOneByOne } from './week'
+import { drawn, Heading, ROWS } from '../ui'
+import { Cut, cutBefore, DayRow, linesOf, More, useOneByOne } from './week'
 
 const SPANS = [
   { days: 1, text: 'Today', said: 'learnt today' },
@@ -156,7 +156,7 @@ export function LearntWide(props: { all: (m: Memory) => void }) {
 }
 
 function Rows(props: {
-  lines: readonly { row: string }[]
+  lines: readonly { row: string; text: string }[]
   /** Where the days on screen begin. */
   from: number
   head: string
@@ -167,15 +167,16 @@ function Rows(props: {
     void props.lines
     setMost(ROWS)
   })
+  const some = createMemo(() => drawn(props.lines, most()))
   return (
     <Scroll weight={1} testTag="span-rows">
       <Column padding={[16, 16, 8, 16]}>
         <Heading testTag="span-head" text={props.head} />
       </Column>
       <Divider />
-      <For each={props.lines.slice(0, most()).map((l) => l.row)}>{props.row}</For>
-      <More left={props.lines.length - most()} more={() => setMost((n) => n + ROWS)} />
-      <Cut from={props.from} visible={props.lines.length <= most()} />
+      <For each={props.lines.slice(0, some()).map((l) => l.row)}>{props.row}</For>
+      <More left={props.lines.length - some()} more={() => setMost((n) => n + ROWS)} />
+      <Cut from={props.from} visible={props.lines.length <= some()} />
       <Show when={!props.lines.length && !cutBefore(props.from)}>
         <EmptyState
           testTag="span-none"

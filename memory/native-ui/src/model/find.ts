@@ -2,6 +2,7 @@
 
 import type { TreemapItem } from '@iii-dev/native-ui'
 import type { Memory } from './api'
+import { holds, type Span, spans } from './match'
 import type { Place } from './places'
 import { count } from './time'
 import { type Moment, subject } from './words'
@@ -22,15 +23,6 @@ export function folded(text: string): string {
 
 const WORD = /[\p{L}\p{N}]+/gu
 
-const PART = /[\p{L}\p{N}]/u
-/** Whether a word of `text` begins with `word`. */
-function begins(text: string, word: string): boolean {
-  for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
-    if (i === 0 || !PART.test(text[i - 1])) return true
-  }
-  return false
-}
-
 /** The texts read before, folded: each key typed looks through all of them again. */
 let read = new Map<string, string>()
 const MANY = 10_000
@@ -47,14 +39,19 @@ export function finder(query: string): (text: string) => boolean {
       t = folded(text)
       read.set(text, t)
     }
-    return t.includes(q) || (words.length > 0 && words.every((w) => begins(t, w)))
+    return t.includes(q) || (words.length > 0 && words.every((w) => holds(t, w, true)))
   }
 }
 
-/** The words of `query`, to show in what was found. */
-export function hits(query: string): (word: string) => boolean {
+/** Where the words of `query` are in a text, to show in what was found. */
+export function hits(query: string): (text: string) => Span[] {
   const words = folded(query).match(WORD) ?? []
-  return (word) => words.some((w) => folded(word).startsWith(w))
+  return (text) => {
+    // Letters of two pieces fold to one, and the places move: then their accents count.
+    const plain = folded(text)
+    const low = plain.length === text.length ? plain : text.toLowerCase()
+    return words.flatMap((w) => spans(low, w, true))
+  }
 }
 
 export type View = 'all' | 'note' | 'once' | 'ending' | 'gone'

@@ -49,14 +49,11 @@ import {
   unread,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { Heading, Notice, Open, openPage, Unread, useKept, useOpened, Waiting } from '../ui'
+import { drawn, Heading, Notice, Open, openPage, ROWS, Unread, useKept, useOpened, Waiting } from '../ui'
 
 /** Said more, set bigger. */
 export const sizeOf = (said: number): TextRole =>
   said > 4 ? 'display' : said === 4 ? 'title' : said === 3 ? 'heading' : said === 2 ? 'strong' : 'body'
-
-/** Rows drawn at first, and with each More: a page of a book, not all of it. */
-const ROWS = 40
 
 const [chosen, setChosen] = createSignal<string | null>(null)
 /** The place whose memories are on screen. */
@@ -180,9 +177,10 @@ function Book() {
   const all = createMemo(() =>
     [...memoriesOf(bank())].sort((a, b) => b.said - a.said || b.last - a.last || (a.key < b.key ? -1 : 1)),
   )
+  const some = createMemo(() => drawn(all(), most()))
   const keys = createMemo(() =>
     all()
-      .slice(0, most())
+      .slice(0, some())
       .map((m) => m.key),
   )
   const pick = (to: string) => {
@@ -218,12 +216,12 @@ function Book() {
       <Text tone="muted" padding={16} visible={!all().length} testTag="none-here">
         {`Nothing about ${bank() === places()[0]?.bank ? 'you' : place(bank()).name} yet.`}
       </Text>
-      <Row justify="center" padding={16} visible={all().length > most()}>
+      <Row justify="center" padding={16} visible={all().length > some()}>
         <Button testTag="more" kind="ghost" small onPress={() => setMost((n) => n + ROWS)}>
-          {`${count(all().length - most(), 'more memory', 'more memories')}`}
+          {`${count(all().length - some(), 'more memory', 'more memories')}`}
         </Button>
       </Row>
-      <Unread count={countOf(bank()) - all().length} visible={all().length <= most()} />
+      <Unread count={countOf(bank()) - all().length} visible={all().length <= some()} />
       <Column gap={8} padding={[22, 16, 20, 16]} testTag="rules">
         <Heading text="Rules, word for word" aside={place(bank()).rules} />
         <Show

@@ -1,8 +1,8 @@
 /** A question tried on this device, and what the worker says a chat would be told. */
 
 import { createEffect, createMemo, createSignal, iii, onCleanup, untrack } from '@iii-dev/native-ui'
-import { type Memory, type Preview, readPreview } from './model/api'
-import { FN, memories, place, places, ready, settings, why } from './store'
+import { type Preview, readPreview } from './model/api'
+import { FN, memories, memoriesOf, place, places, ready, settings, why } from './store'
 
 const LAST = 'questions'
 const MOST = 6
@@ -42,12 +42,13 @@ export const readBy = (bank: string): string[] => (place(bank).kind === 'reposit
 
 /** Most chats start in a repository: the one given, or the one it heard of last. */
 function usual(from: string): string {
-  if (place(from).kind === 'repository' && starts().some((p) => p.bank === from)) return from
-  const last = memories().reduce<Memory | null>(
-    (best, m) => (place(m.bank).kind === 'repository' && m.last > (best?.last ?? 0) ? m : best),
-    null,
-  )
-  return last?.bank ?? settings().main
+  const repositories = places().filter((p) => p.kind === 'repository')
+  if (repositories.some((p) => p.bank === from)) return from
+  let best = { bank: settings().main, last: 0 }
+  for (const { bank } of repositories) {
+    for (const { last } of memoriesOf(bank)) if (last > best.last) best = { bank, last }
+  }
+  return best.bank
 }
 
 export interface Asking {
@@ -68,7 +69,8 @@ export function useAsking(from: string, first: () => string = () => ''): Asking 
   const [typed, setText] = createSignal<string | null>(null)
   const text = createMemo(() => typed() ?? first())
   const [picked, setPicked] = createSignal('')
-  const bank = () => picked() || usual(from)
+  const start = createMemo(() => usual(from))
+  const bank = () => picked() || start()
   const [told, setTold] = createSignal<Preview | null>(null)
   const [error, setError] = createSignal('')
   const [waiting, setWaiting] = createSignal(false)

@@ -1,25 +1,28 @@
 /** What a chat would be told for a question, in words and in size. */
 
 import type { LeftOut, Matched, Preview, Told } from './api'
+import { type Span, spans } from './match'
 
-/** The text as Markdown, with the words that `is` strong and its own signs as they are written. */
-export function marked(text: string, is: (word: string) => boolean): string {
+const escaped = (text: string): string => text.replace(/[\\`*_[\]<>~|&$]/g, '\\$&')
+
+/** The text as Markdown, strong where `of` says and its own signs as they are written. */
+export function marked(text: string, of: (text: string) => readonly Span[]): string {
+  const line = text.replace(/\s+/g, ' ')
   let out = ''
-  let strong = false
-  for (const part of text.replace(/\s+/g, ' ').match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]+/gu) ?? []) {
-    const on = /^[\p{L}\p{N}]/u.test(part) && is(part.toLowerCase())
-    if (on !== strong) out += '**'
-    strong = on
-    out += part.replace(/[\\`*_[\]<>~|&$]/g, '\\$&')
+  let from = 0
+  for (const [a, b] of [...of(line)].sort((x, y) => x[0] - y[0])) {
+    if (a < from) continue
+    out += `${escaped(line.slice(from, a))}**${escaped(line.slice(a, b))}**`
+    from = b
   }
-  if (strong) out += '**'
+  out += escaped(line.slice(from))
   return out.replace(/^([#>+-])/, '\\$1').replace(/^(\d+)([.)])/, '$1\\$2')
 }
 
 /** The text of a memory with the question's words in it strong. */
 export function shown(line: Told): string {
-  const words = new Set(line.by.filter((w) => !w.near).map((w) => w.word.toLowerCase()))
-  return marked(line.memory.text, (word) => words.has(word))
+  const words = [...new Set(line.by.filter((w) => !w.near).map((w) => w.word.toLowerCase()))]
+  return marked(line.memory.text, (text) => words.flatMap((w) => spans(text.toLowerCase(), w)))
 }
 
 const quoted = (words: readonly Matched[]): string =>
