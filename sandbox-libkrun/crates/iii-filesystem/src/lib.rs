@@ -34,7 +34,7 @@ pub enum GrantMode {
     ReadWrite,
 }
 
-pub use backends::exact_file::ExactFileFs;
+pub use backends::exact_file::{EXACT_FILE_OPEN_FLAGS, ExactFileFs};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use backends::tree_view::{TreeViewFs, linux_errno};

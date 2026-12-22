@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! crates/iii-door/
-//!   EPOCH                       one line: the epoch-min, decimal u32 + LF (CODEOWNERS: owner)
-//!   keys/release-<id>.pub       one per release key: 64 lowercase hex + LF (CODEOWNERS: owner)
+//!   EPOCH                       one line: the epoch-min, decimal u32 + LF (CODEOWNERS: the iii team)
+//!   keys/release-<id>.pub       one per release key: 64 lowercase hex + LF (CODEOWNERS: the iii team)
 //!   keys/.gitkeep               the only other file allowed in keys/
 //! build.rs ── checks every file, id == key_id(public) ──> OUT_DIR/release_keys.rs, epoch_min.rs
 //! ```
@@ -66,7 +66,7 @@ pub struct TrustedKey {
 pub const TEST_ONLY_KEY_ID: KeyId = KeyId(*b"30e136a4bc5601f4");
 
 /// The release keys compiled from `keys/release-<id>.pub`, sorted by id.
-/// Empty until the owner commits the production public key.
+/// The production key is `release-5bcac0bd73997a6d` (epoch 1).
 pub const RELEASE_KEYS: &[TrustedKey] = include!(concat!(env!("OUT_DIR"), "/release_keys.rs"));
 
 /// The lowest epoch this door accepts in a signature (from `EPOCH`). Pins
