@@ -247,6 +247,11 @@
       }
     },
     "properties": {
+      "now_ms": {
+        "description": "This worker's clock as it answers: what every moment here is counted by.",
+        "format": "int64",
+        "type": "integer"
+      },
       "sessions": {
         "items": {
           "$ref": "#/definitions/SessionInfo"
@@ -255,6 +260,7 @@
       }
     },
     "required": [
+      "now_ms",
       "sessions"
     ],
     "title": "ListOutput",

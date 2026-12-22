@@ -1064,10 +1064,7 @@ mod tests {
             acts.iter().map(|a| a.changed).collect::<Vec<_>>()
         };
         // The first one had nothing to compare with, and still hasn't.
-        assert_eq!(
-            changed(),
-            [Some(false), Some(false), Some(false), None]
-        );
+        assert_eq!(changed(), [Some(false), Some(false), Some(false), None]);
         // One that led somewhere says nothing of those before it.
         desktop.still.store(false, Ordering::SeqCst);
         act(&s, json!({ "action": "click", "x": 9, "y": 1 })).await;
