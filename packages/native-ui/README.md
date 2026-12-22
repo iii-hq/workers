@@ -112,7 +112,7 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 `Diff`, `Treemap`, `Flow`, and what it added to `Chart`, `Stat`, `ListRow`,
 `Divider` and `Meter`), `catalog: 6` for catalogue 6 (`Video`, `HtmlView`,
 `Image.file`, `region`, `point` and `zoom`, `Scroll.snap`,
-`Markdown.images`, `ListRow.subtitleTone`, `DataGrid.checked`,
+`Markdown.images`, `ListRow.subtitleTone`, `CodeView.numbers`, `DataGrid.checked`,
 `Diff kind="words"`, `Chart.ahead`,
 `Waveform.source`, `onHold`, `Page.shortcuts`, `iii.chat` and `iii.mic`),
 and give the worker's descriptor the same
@@ -302,6 +302,15 @@ sends `true`); `strike` crosses a checked label out (a to-do).
 lines; `lineNumbers` from `startLine`, `highlight` marks lines or ranges
 (`[12, [20, 24]]`), `wrap` or a sideways scroll; `onSelect(line)` gets a tap
 on a line. Past `limits.maxCodeChars` the host draws the start and a note.
+`numbers` (catalogue 6) are the ones to show instead, one per line, null for
+none: the file's own in a pull request's patch. `onSelect` and `highlight`
+still count from `startLine`, so look the line up in your list:
+
+```tsx
+<CodeView language="diff" lineNumbers numbers={own} onSelect={(line) => comment(own[line - 1])}>
+  {patch}
+</CodeView>
+```
 
 **`Stat`** is a dashboard tile: `label`, `value` (formatted by the script)
 with a `unit`, an `icon` in a `hue`, a `delta` in a `deltaTone`, a `detail`
@@ -646,6 +655,7 @@ What catalogue 6 adds to older pieces:
   script; the index `onSelect` gave can go straight back into it.
 - **`ListRow`**: `subtitleTone`, for the reason under a name ("1 check
   failed" in `danger`). The words say it too, never the colour alone.
+- **`CodeView`**: `numbers`, the lines' own instead of counted ones (above).
 - **`DataGrid`**: `checked`, the keys of the rows marked (an array; without
   it there are no boxes), and `onCheck(keys)` with all of them, those of rows
   a filter hides too. Marking shows at once; set `checked` to what you keep.
@@ -661,6 +671,8 @@ What catalogue 6 adds to older pieces:
   cancels), `back`, and at the end `release` or `cancel`. Every `start` has
   its end: when the button leaves the page, or its row the List, the SDK
   itself calls the handler with `cancel`. A short press is still `onPress`.
+  The app's question about the microphone ends the hold with `cancel` too:
+  the first time, the person holds it again to talk.
 - **`Page`**: `shortcuts={[{ id, keys, label }]}` and `onShortcut(id)`; keys
   as `j`, `shift+j`, `mod+enter` (`mod` is Cmd on Apple's, Ctrl elsewhere),
   each the character it writes in the person's layout. Put a ListDetail

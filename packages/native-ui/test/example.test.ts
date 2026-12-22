@@ -546,7 +546,7 @@ describe('examples/catalog6', () => {
     const root = await createTestHost({ bundle: source, ns: 'catalog6', now, calls })
     await root.mount('root')
     const pages = root.findAll({ type: 'Button' }).map((b) => String(b.props?.testTag).replace('open-', ''))
-    expect(pages).toHaveLength(20)
+    expect(pages).toHaveLength(21)
     for (const page of pages) {
       for (const windowClass of ['compact', 'wide'] as const) {
         const h = await open(page, { env: { windowClass } })
@@ -631,7 +631,9 @@ describe('examples/catalog6', () => {
         socket.onopen = done
         socket.onerror = failed
       })
-      expect(outside.came).toEqual(['connection', 'GET /a.js', 'connection', 'GET /socket'])
+      expect(outside.came[0]).toBe('connection')
+      // The second may come over the connection of the first.
+      expect(outside.came.filter((what) => what !== 'connection')).toEqual(['GET /a.js', 'GET /socket'])
       const peer = createSocket('udp4')
       const request = Buffer.alloc(20)
       request.writeUInt16BE(1, 0)
@@ -673,6 +675,20 @@ describe('examples/catalog6', () => {
     await h.press('dg-only-all')
     for (const key of ['m2', 'm3', 'm4']) await h.check('dg-few', key)
     expect(h.prop('dg-few', 'checked')).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('shows the own lines of a file in a patch, and still says the position picked', async () => {
+    const h = await open('patch')
+    const own = [null, 12, 13, 14, 15, 15, 16, 17, 18, 19, null, 1039, 1040, 1040, 1041, 1042, 1043]
+    expect(h.prop('pt-own', 'numbers')).toEqual(own)
+    expect((h.prop('pt-own', 'text') as string).split('\n')).toHaveLength(own.length)
+    await h.select('pt-own', 12)
+    expect(last(h, 'pt')).toBe('12 shows 1039')
+    await h.select('pt-own', 11)
+    expect(last(h, 'pt')).toBe('11 shows nothing')
+    await expect(h.select('pt-own', 1039)).rejects.toThrow(/1039 is not a line of CodeView/)
+    expect(h.prop('pt-short', 'numbers')).toHaveLength(9)
+    expect(h.prop('pt-counted', 'numbers')).toBeUndefined()
   })
 
   it('says why under each name, in its tone, also from an item of a List', async () => {

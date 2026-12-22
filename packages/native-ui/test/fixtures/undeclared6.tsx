@@ -2,6 +2,7 @@
 import {
   Button,
   Chart,
+  CodeView,
   Column,
   createList,
   DataGrid,
@@ -36,6 +37,7 @@ defineApp({
           <Markdown text="![](a.png)" images={{ 'a.png': {} }} />
           <DataGrid source={rows} columns={[{ id: 'id', title: 'id' }]} checked={[]} />
           <ListRow title="Count a coupon once" subtitle="1 check failed" subtitleTone="danger" />
+          <CodeView text="@@ -1 +1 @@" lineNumbers numbers={[null]} />
           <Diff before="npm" after="pnpm" kind="words" />
           <Chart kind="bar" series={[1]} ahead={[2]} />
           <Waveform source="mic" />

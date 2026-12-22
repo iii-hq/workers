@@ -42,6 +42,7 @@ export const NOTES: Record<string, string> = {
   CodeView: `
 - The host colours the code in the app's editor theme for the \`language\` given (unknown or null: plain), and draws \`diff\` itself.
 - \`select\` sends the line tapped, numbered from \`startLine\`.
+- \`numbers\` (catalogue 6, with \`lineNumbers\`) gives each line the number to show, or null for none: a pull request's patch then shows the file's own lines. \`select\` and \`highlight\` still count from \`startLine\`.
 - Past 200,000 characters the host cuts at a line end and says so.
 `,
   Timestamp: `
