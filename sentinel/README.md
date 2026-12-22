@@ -370,8 +370,9 @@ database: primary                       # a `database` worker connection, SQLite
 ```
 
 `retention.evidence_mb_per_day` is not in the stored configuration until you
-set it: a sentinel from before it refuses a setting it does not know, and does
-not start. Take it out before you go back to such a version.
+set it: a sentinel from before it refuses a setting it does not know, and waits
+with no functions until it is gone. Take it out before you go back to such a
+version.
 
 There are deliberately **no turn, token or cost ceilings**: an investigation
 runs beside the group's page where you can watch it and stop it, and a ceiling
