@@ -6,7 +6,7 @@ import { Acting } from './acting'
 import { answersOf, askedBy, askOf, SEE_ALL, SEE_LIST } from './approval'
 import { AskWords, CommandList } from './approval-view'
 import { fetchRecords, respond } from './api'
-import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
+import { actedWords, channelTrail, closedWords, commitsOf, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
 import { afterName, asks, failedStep, failureWords, nameOfWork, needRows, opens, phoneButtons, type RowButton, rowButtons } from './first'
 import { Button } from './held'
 import { KIND_ICON } from './kinds'
@@ -74,7 +74,7 @@ export function rowWords(item: AttentionItem, activity: ActivitySummary | null, 
     case 'conflict':
       return { who, what: item.title ? afterName(item.title, who) : 'wants a port another project already uses' }
     default:
-      return { who, what: item.title ?? item.description ?? 'needs you' }
+      return { who, what: commitsOf(item) ? 'Ready to deploy' : (item.title ?? item.description ?? 'needs you') }
   }
 }
 

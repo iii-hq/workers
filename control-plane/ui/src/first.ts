@@ -7,7 +7,7 @@
  */
 
 import { answersOf } from './approval'
-import { isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
+import { commitsOf, isTerminalAgent, isTerminalWait, money, projectLetter, stuckTotal, terminalAgentWord, waitTotal } from './company'
 import { activityWord, type QueueEntry, queueEntries } from './model'
 import { type MessageRowModel, type PersonRow, perPerson } from './model-messages'
 import { rowKindOf, rowKindWord, rowTitle } from './model-work'
@@ -268,7 +268,10 @@ export function asOf(at: number, now = Date.now()): string {
 // --- a row of Needs you -------------------------------------------------------------------------------
 
 /** The name of what asks: never its kind. What is about the machine or a channel, and no work, says which one. */
-export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity_label' | 'subject'>, activity: ActivitySummary | null): string {
+export function nameOfWork(item: Pick<AttentionItem, 'activity_kind' | 'activity_label' | 'subject'> & { id?: string; title?: string | null }, activity: ActivitySummary | null): string {
+  // The chat that checked them may be of a fix that is live already.
+  const commits = commitsOf(item)
+  if (commits) return commits
   if (!activity && (item.subject?.type === 'machine' || item.subject?.type === 'channel')) return item.subject.value
   if (!activity) return activityWord(item, null) ?? 'This work'
   if (isTerminalAgent(activity.kind)) return terminalAgentWord(activity)

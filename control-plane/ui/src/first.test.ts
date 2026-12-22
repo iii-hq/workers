@@ -176,6 +176,15 @@ describe('a row of Needs you', () => {
     expect(nameOfWork(ask({ activity_kind: null, activity_label: null, subject: { type: 'machine', value: 'Work laptop' } }), null)).toBe('Work laptop')
   })
 
+  // The chat that checked the commits was of a fix that is live already: "Fix #5" is not what goes.
+  it('commits that wait to go live are called by what goes, not by the chat that checked them (D-94)', () => {
+    const chat = activity({ name: 'Fix #5 · production' })
+    const item = (title: string) => ask({ id: 'control-plane:fix:1', kind: 'action_required', title })
+    expect(nameOfWork(item('Ready to deploy · Ignore .venv/ and 2 more'), chat)).toBe('Ignore .venv/ and 2 more')
+    // A fix keeps its chat's name, and so do commits the machine has no name for.
+    for (const title of ['Fix ready · 3 files', 'Ready to deploy · 1 file', 'Ready to deploy']) expect(nameOfWork(item(title), chat)).toBe('Fix #5 · production')
+  })
+
   it('offers the first two choices of a question and the way to write one', () => {
     const question = ask({ kind: 'question', actions: [{ id: 'answer', label: 'Answer', input: { type: 'choice', options: ['A', 'B', 'C'] } }] })
     expect(labels(question)).toEqual(['A', 'B', 'Answer…'])

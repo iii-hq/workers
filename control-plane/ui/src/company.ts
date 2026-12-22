@@ -234,10 +234,16 @@ const ACTED: Record<string, { text: string; chip: string }> = {
   dismiss: { text: 'was dismissed', chip: 'Dismissed' },
   // Accepted, not live yet: the project's line says how it goes from here.
   deploy: { text: 'is on its way', chip: 'Deploying' },
+  check_again: { text: 'is being checked again', chip: 'Asked' },
 }
 
 /** "Fix ready": what an agent left for the person to put live. */
 const isFix = (item: { id?: string }) => item.id?.startsWith('control-plane:fix:') ?? false
+
+/** What goes live when it is the person's own commits, and not a fix, by the name of the newest: "Ignore .venv/ and 2 more". */
+export function commitsOf(item: { id?: string; title?: string | null }): string | null {
+  return (isFix(item) && /^Ready to deploy · (?!\d+ files?$)(.+)$/.exec(item.title ?? '')?.[1]) || null
+}
 
 /** What putting a fix live does, or why the last try was refused: the item says it in a sentence, and it goes to production. */
 export function fixNote(item: Pick<AttentionItem, 'id' | 'description'>): string | null {
@@ -268,6 +274,7 @@ export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> 
   if (isTerminalWait(item) && (!by || terminalWentOn(record))) return { text: 'went on', chip: 'Answered · Terminal' }
   if (by?.reason === 'live_again') return { text: `is live again${by.deployment ? ` since #${by.deployment}` : ''}`, chip: 'Live' }
   if (!by || !type || type === 'system') return null
+  if (by.reason === 'check_again') return { ...ACTED.check_again, chip: doneChip('Asked', by) } as { text: string; chip: string }
   if (isFix(item) && record.state !== 'dismissed') return { text: 'is on its way', chip: doneChip('Deploying', by) }
   return answer(item.kind, record.state, by)
 }

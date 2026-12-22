@@ -160,6 +160,9 @@ describe('a row that closed by itself', () => {
     expect(closedWords(fix, { state: 'resolved', resolved_by: { type: 'system', reason: 'no_longer_waits' } })).toBeNull()
     expect(closedWords(fix, { state: 'open', resolved_by: by('user') })).toBeNull()
     expect(closedWords(fix, { state: 'resolved', resolved_by: { type: 'system', reason: 'live_again', deployment: 45 } })).toEqual({ text: 'is live again since #45', chip: 'Live' })
+    // Asked to check it again: nothing went live.
+    expect(closedWords(fix, { state: 'resolved', resolved_by: by('user', { reason: 'check_again' }) })).toEqual({ text: 'is being checked again', chip: 'Asked' })
+    expect(actedWords('action_required', 'check_again').chip).toBe('Asked')
   })
   it('only a fix has its sentence under the row', () => {
     expect(fixNote({ id: 'control-plane:fix:a', description: 'Checked on this machine.' })).toBe('Checked on this machine.')

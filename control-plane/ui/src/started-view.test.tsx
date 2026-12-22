@@ -90,6 +90,24 @@ describe("an agent's command that waits", () => {
   })
 })
 
+describe('what goes live', () => {
+  // D-94: the chat that checked them is of a fix that is live already, and there is nothing to fix.
+  it('commits of the person are deployed by their name', async () => {
+    const own = {
+      ...approval, id: 'control-plane:fix:1', source: 'control-plane', kind: 'action_required', title: 'Ready to deploy · Ignore .venv/', description: 'Checked on this machine. Deploy it to put your commits live in production.', call: null,
+      actions: [{ id: 'deploy', label: 'Deploy', style: 'primary' }, { id: 'dismiss', label: 'Dismiss' }],
+    } as unknown as AttentionItem
+    const chat = { id: 'a', kind: 'agent.session', name: 'Fix #5 · production', project_id: 'p', observed_state: 'idle' } as never
+    for (const phone of [false, true]) {
+      await act(async () => root.render(<NeedsYouRow entry={{ item: own, activity: chat, tone: 'wait', pin: 1 } as unknown as QueueEntry} handlers={handlers} narrow={phone} now={1_000_000} step={null} onActing={() => undefined} />))
+      expect(box.querySelector('b')?.textContent).toBe('Ignore .venv/')
+      expect(box.querySelector('.cp-wk-what')?.textContent).toBe('Ready to deploy')
+      expect(box.textContent).not.toContain('Fix #5')
+      expect(button('Deploy')).toBeDefined()
+    }
+  })
+})
+
 describe('what just started and waits', () => {
   it('leads to the whole call when its words leave something out, on a phone too', async () => {
     for (const phone of [false, true]) {
