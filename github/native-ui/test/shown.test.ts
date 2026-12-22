@@ -250,6 +250,20 @@ describe('somebody pushed, and', () => {
     expect(host.prop('merge-sheet', 'open')).toBe(true)
   })
 
+  it('nothing in the queue goes in once its checks pass', async () => {
+    const w = only(482, 95)
+    await open('next', {}, w)
+    await press('now-again')
+    await host.tick(600)
+    expect(on('now-merge')).toBe(true)
+    push(w, 482, ['Never wait'])
+    await until('moved')
+    expect(on('now-merge')).toBe(false)
+    await host.emit('now-merge', 'press')
+    await host.settle()
+    expect(!!host.prop('merge-sheet', 'open')).toBe(false)
+  })
+
   it('the page of its artifacts approves by no key and by no tap', async () => {
     const w = await moved('artifact', { repo: SHOP, number: 482, artifact: 1 })
     expect(on('approve')).toBe(true)
