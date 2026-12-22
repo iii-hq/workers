@@ -51,6 +51,7 @@ which = "8"
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(any(target_os = "linux", all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]

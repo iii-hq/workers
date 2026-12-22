@@ -149,7 +149,8 @@ pub fn observe_config_changes(
         .description(
             "Internal: hot-reload the voice worker from the authoritative configuration when \
              it changes, swapping the per-call snapshot.",
-        ),
+        )
+        .metadata(json!({ "title": "Read the voice settings again" })),
     );
 
     iii.observe(

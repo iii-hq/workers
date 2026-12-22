@@ -122,6 +122,7 @@ pub fn register(iii: &IIIClient) {
     register_source::<TranscriptEvent>(
         iii,
         ON_TRANSCRIPT_FN,
+        "A dictation wrote words or ended",
         "A dictation session produced text: a partial replaces the in-progress text, a \
          final commits a segment, closed ends the session. Observe it with a filter on \
          input.session_id to follow one session.",
@@ -129,17 +130,20 @@ pub fn register(iii: &IIIClient) {
     register_source::<SessionStartedEvent>(
         iii,
         ON_SESSION_STARTED_FN,
+        "A dictation started",
         "A dictation session is ready for audio. Filter on input.session_id.",
     );
     register_source::<SessionStoppedEvent>(
         iii,
         ON_SESSION_STOPPED_FN,
+        "A dictation ended",
         "A dictation session ended (stopped, discarded, idle, or worker shutdown). Filter \
          on input.session_id.",
     );
     register_source::<CallEvent>(
         iii,
         ON_CALL_FN,
+        "Something happened in a call",
         "One step of a call, the live side chat of the Chat spoken: who has the floor, the \
          words of the person, a sentence of the agent (its sound goes only to the caller's own \
          function), a tool, something that waits for a tap, and the end with its reason and \
@@ -148,19 +152,21 @@ pub fn register(iii: &IIIClient) {
     register_source::<Progress>(
         iii,
         ON_MODEL_PROGRESS_FN,
+        "A model's download moved on or ended",
         "Bytes received while a speech model downloads, one event per megabyte and a \
          final done event (with error when the download failed). Filter on input.id.",
     );
     register_source::<HotkeyEvent>(
         iii,
         ON_HOTKEY_FN,
+        "The fn key was pressed or let go",
         "The fn (globe) key on macOS, which browsers never see: action down, up, or chord \
          when another key was pressed while it was held. The console dictates while it \
          is held. Needs Input Monitoring for the app running iii; see voice::doctor.",
     );
 }
 
-fn register_source<E>(iii: &IIIClient, id: &str, description: &str)
+fn register_source<E>(iii: &IIIClient, id: &str, title: &str, description: &str)
 where
     E: Serialize + DeserializeOwned + JsonSchema + Send + 'static,
 {
@@ -168,6 +174,7 @@ where
         id,
         RegisterFunction::new(|event: E| Ok::<_, Error>(event))
             .description(description)
+            .metadata(serde_json::json!({ "title": title }))
             .private(),
     );
     tracing::info!(function_id = id, "registered event function");

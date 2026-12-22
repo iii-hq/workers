@@ -118,7 +118,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 macro_rules! register {
-    ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path $(, $metadata:expr)?) => {{
+    ($iii:expr, $state:expr, $id:expr, $desc:expr, $handler:path, $metadata:expr) => {{
         let state = $state.clone();
         $iii.register_function(
             $id,
@@ -131,7 +131,7 @@ macro_rules! register {
             })
             .description($desc)
             .observable(!SEALED.contains(&$id))
-            $(.metadata($metadata))?,
+            .metadata($metadata),
         );
     }};
 }
@@ -148,10 +148,15 @@ const SEALED: [&str; 7] = [
     call::STOP_ID,
 ];
 
+/// Metadata of a function: what a person calls it (`docs/sops/new-worker.md`).
+fn title(title: &str) -> serde_json::Value {
+    serde_json::json!({ "title": title })
+}
+
 /// Metadata of a function called for every chunk of sound: a trace page starts
 /// without its spans (`docs/sops/trace-hidden-functions.md`).
-fn ten_a_second() -> serde_json::Value {
-    serde_json::json!({ "trace_hidden": true })
+fn ten_a_second(title: &str) -> serde_json::Value {
+    serde_json::json!({ "title": title, "trace_hidden": true })
 }
 
 /// Register every public function.
@@ -161,7 +166,8 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         state,
         dictation::START_ID,
         dictation::START_DESC,
-        dictation::start
+        dictation::start,
+        title("Start dictating")
     );
     register!(
         iii,
@@ -169,79 +175,136 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &Arc<AppState>) {
         dictation::PUSH_ID,
         dictation::PUSH_DESC,
         dictation::push,
-        ten_a_second()
+        ten_a_second("Send sound to a dictation")
     );
     register!(
         iii,
         state,
         dictation::STOP_ID,
         dictation::STOP_DESC,
-        dictation::stop
+        dictation::stop,
+        title("End a dictation and get its text")
     );
     register!(
         iii,
         state,
         dictation::LIST_ID,
         dictation::LIST_DESC,
-        dictation::list
+        dictation::list,
+        title("List the dictations still open")
     );
-    register!(iii, state, call::START_ID, call::START_DESC, call::start);
+    register!(
+        iii,
+        state,
+        call::START_ID,
+        call::START_DESC,
+        call::start,
+        title("Talk with an agent in a side chat")
+    );
     register!(
         iii,
         state,
         call::PUSH_ID,
         call::PUSH_DESC,
         call::push,
-        ten_a_second()
+        ten_a_second("Send sound to a call")
     );
-    register!(iii, state, call::CUT_ID, call::CUT_DESC, call::cut);
-    register!(iii, state, call::STOP_ID, call::STOP_DESC, call::stop);
+    register!(
+        iii,
+        state,
+        call::CUT_ID,
+        call::CUT_DESC,
+        call::cut,
+        title("Cut the agent short in a call")
+    );
+    register!(
+        iii,
+        state,
+        call::STOP_ID,
+        call::STOP_DESC,
+        call::stop,
+        title("End a call and get what was said")
+    );
     register!(
         iii,
         state,
         transcribe::ID,
         transcribe::DESC,
-        transcribe::handle
+        transcribe::handle,
+        title("Turn a recording into text")
     );
-    register!(iii, state, setup::ID, setup::DESC, setup::detect_language);
-    register!(iii, state, speak::ID, speak::DESC, speak::handle);
+    register!(
+        iii,
+        state,
+        setup::ID,
+        setup::DESC,
+        setup::detect_language,
+        title("Find out which language you speak")
+    );
+    register!(
+        iii,
+        state,
+        speak::ID,
+        speak::DESC,
+        speak::handle,
+        title("Read a text aloud")
+    );
     register!(
         iii,
         state,
         speech_prepare::ID,
         speech_prepare::DESC,
-        speech_prepare::handle
+        speech_prepare::handle,
+        title("Get a text ready to read aloud")
     );
-    register!(iii, state, speak::STOP_ID, speak::STOP_DESC, speak::stop);
+    register!(
+        iii,
+        state,
+        speak::STOP_ID,
+        speak::STOP_DESC,
+        speak::stop,
+        title("Stop reading aloud (does nothing now)")
+    );
     register!(
         iii,
         state,
         catalog::LIST_ID,
         catalog::LIST_DESC,
-        catalog::list
+        catalog::list,
+        title("List the speech models and voices")
     );
     register!(
         iii,
         state,
         catalog::INSPECT_CUSTOM_ID,
         catalog::INSPECT_CUSTOM_DESC,
-        catalog::inspect_custom
+        catalog::inspect_custom,
+        title("Check a Whisper model file of your own")
     );
     register!(
         iii,
         state,
         catalog::DOWNLOAD_ID,
         catalog::DOWNLOAD_DESC,
-        catalog::download
+        catalog::download,
+        title("Download a speech model or voice")
     );
     register!(
         iii,
         state,
         catalog::REMOVE_ID,
         catalog::REMOVE_DESC,
-        catalog::remove
+        catalog::remove,
+        title("Remove a downloaded model")
     );
-    register!(iii, state, doctor::ID, doctor::DESC, doctor::handle);
+    register!(
+        iii,
+        state,
+        doctor::ID,
+        doctor::DESC,
+        doctor::handle,
+        title("See if it can listen and read aloud")
+    );
 }
 
 #[cfg(test)]
