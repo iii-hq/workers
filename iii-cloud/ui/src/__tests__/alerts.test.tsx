@@ -176,7 +176,8 @@ describe('the alerts overlay', () => {
       context: { at: 'deploy', env: alerts[1].environment_id, deploy: 'dep-22', review: true },
     })
     expect(routeOf(alerts[2])).toEqual({ at: 'env', env: alerts[2].environment_id })
-    // The ×: no page.
+    // The ×: no page. (The card folded when the review opened under it.)
+    await click(el.querySelector('.iii-cloud-alerttab'))
     h.open.mockClear()
     await click(el.querySelectorAll('[aria-label="Dismiss"]')[2])
     expect(h.open).not.toHaveBeenCalled()
@@ -286,6 +287,89 @@ describe('the alerts overlay', () => {
     await flush()
     expect(button('2 more')).toBeUndefined()
     expect(h.calls.length).toBeGreaterThan(0)
+  })
+})
+
+describe('an outage that lasts (D-96)', () => {
+  const card = () => el.querySelector('.iii-cloud-alerts')
+  const tab = () => el.querySelector('.iii-cloud-alerttab')
+  const pass = (ms: number) => act(async () => void vi.advanceTimersByTime(ms))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const kept = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => void kept.set(k, v),
+    })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  // The timers are faked: the read settles in microtasks alone.
+  const settle = () => act(async () => void (await Promise.resolve()))
+
+  it.each([false, true])(
+    'is said once, then folds by itself and leaves the screen to the chat (phone: %s)',
+    async (p) => {
+      phone = p
+      const h = mount([crashloop])
+      await settle()
+      expect(card()?.textContent).toContain('api keeps restarting on dev')
+      await pass(10_000)
+      expect(card()).toBeNull()
+      expect(tab()?.getAttribute('aria-label')).toBe('Show api keeps restarting on dev')
+      // Folded is not dismissed: the outage goes on, and one press brings it back until the person hides it.
+      expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
+      await click(tab())
+      await pass(60_000)
+      expect(card()?.textContent).toContain('api keeps restarting on dev')
+      expect(document.activeElement).toBe(card())
+      await click(button('Hide'))
+      expect(card()).toBeNull()
+      expect(document.activeElement).toBe(tab())
+    },
+  )
+
+  it('stays while the person is on it, and Esc dismisses nothing they cannot see', async () => {
+    const h = mount([crashloop])
+    await settle()
+    await act(async () => void card()?.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })))
+    await pass(60_000)
+    expect(card()).not.toBeNull()
+    await act(async () => void card()?.dispatchEvent(new MouseEvent('pointerout', { bubbles: true })))
+    await pass(10_000)
+    expect(card()).toBeNull()
+    await act(
+      async () => void document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    )
+    expect(h.calls.some((c) => c.id === 'iii-cloud::alerts::dismiss')).toBe(false)
+  })
+
+  it('a reload does not say it again; another alert is news', async () => {
+    mount([crashloop])
+    await settle()
+    act(() => root.render(null))
+    const h = mount([crashloop])
+    await settle()
+    expect(card()).toBeNull()
+    expect(tab()).not.toBeNull()
+    await push(h, [crashloop, alerts[0]])
+    expect(card()?.textContent).toContain('#20 failed at Build')
+    await pass(10_000)
+    expect(tab()?.getAttribute('aria-label')).toBe('Show 2 alerts from iii cloud')
+    await push(h, [])
+    expect(el.innerHTML).toBe('')
+  })
+
+  it('an approval folds once its page is open: the card would sit over the review', async () => {
+    const h = mount([alerts[1]])
+    await settle()
+    await click(button('Review'))
+    await settle()
+    expect(h.open).toHaveBeenCalled()
+    expect(card()).toBeNull()
+    expect(tab()).not.toBeNull()
   })
 })
 

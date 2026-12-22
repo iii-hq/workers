@@ -1,9 +1,10 @@
 /* Alerts (canvas Alert1, Phone-Alert): what iii cloud says over any console screen. The layer lets clicks through, so
    the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right, 5 px under the
-   header, over the tab strip. A phone (data-phone): one white band across the top, 44px targets. */
+   shell's chrome, so a pane's own split and close stay in reach. A phone (data-phone): one white band across the top,
+   44px targets. Folded, it is a tab in the side gutter. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts {
   position: fixed;
-  top: 61px;
+  top: calc(var(--overlay-inset-top, 56px) + 5px);
   right: 16px;
   z-index: 60;
   display: flex;
@@ -13,6 +14,45 @@
   max-width: calc(100vw - 24px);
   pointer-events: auto;
   font-variant-numeric: tabular-nums;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerts:focus {
+  outline: none;
+}
+/* Folded: a tab on the screen's edge, in the gutter the shell keeps beside its panes (16px, 12px on a phone) and above
+   its own `+` handle, so it is over nobody's content. A phone's finger gets 24px of it. */
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab {
+  position: fixed;
+  top: calc(50% - 56px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--color-edge);
+  border-right: 0;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--color-panel-raised);
+  cursor: pointer;
+  pointer-events: auto;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab[data-phone] {
+  width: 12px;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab[data-phone]::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 -12px;
 }
 /* Desktop: one card; its alerts are rows, its foot band says what is left and what Esc does. */
 [data-iii-ui='iii-cloud'] .iii-cloud-alertcard {
@@ -54,6 +94,9 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alerts-more:hover {
   color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-hide {
+  margin-left: auto;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-alerts-esc [data-slot='kbd'] {
   padding-inline: 5.5px;
