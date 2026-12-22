@@ -722,10 +722,13 @@ is asked again a few times while Claude Code stays in that folder.
 
 "Switch now" (harness-hub D393, `claude-code::accounts::switch-now`, which
 the harness calls; internal, denied to agents) moves a conversation at once.
-It checks the target account first, and again once an earlier "Switch now"
-of the conversation is done: tmux lists it (`unknown_target`), it is
+It checks the target account first, again once an earlier "Switch now"
+of the conversation is done, and again right before it stops anything
+(after a launch under way): tmux lists it (`unknown_target`), it is
 signed in (`not_signed_in`), and no switch of the global account or sign-in
-of it is under way (`busy`, retry). Then it stops, in order, the answer
+of it is under way (`busy`, retry). Right before the stop, Claude Code's
+daemon must answer and say whether it runs the session (else `failed`,
+retry, nothing stopped). Then it stops, in order, the answer
 under way (as the person's Stop does), the sub-agents (with Claude Code's
 own stop of background agents, ctrl+x ctrl+k twice: stopped only with
 Claude Code, they start again by themselves at the resume), and Claude Code
@@ -735,17 +738,23 @@ sub_agents, commands}}`; `moved` only when Claude Code runs on the account
 then. Two at once make one move. A start that keeps Claude Code where it
 was (still at work there: its stop did not take) answers `busy` (retry)
 and says the move waits for it. A stop that fails leaves the conversation
-on its account (`failed`, retry). A start that fails answers `failed`,
-saying the next message starts Claude Code there; a worker that restarts
-between the stop and the start finishes the start when it starts. While a
-switch runs, what its stop causes (Claude Code's own output, the end of the
-sub-agents and commands it stops) opens no Chat turn; any other wake (a
-command that ends by itself, a question) opens its turn once the switch is
-done. `claude-code::accounts::stop-holders {account}` (D394, for
-`set_default {now}`) stops only what holds a switch of the global account in
-the conversations on that account's folder (their answer and sub-agents),
-one conversation at a time after any "Switch now" of it; their Claude Code
-goes on and moves with its next message.
+on its account (`failed`, retry), and says what it stopped before. A start
+that fails answers `failed`, saying the next message starts Claude Code
+there; one that fails because the account was signed out meanwhile answers
+`not_signed_in`, and the conversation stays on the account it ran on. A
+worker that restarts between the stop and the start finishes the start when
+it starts. While a switch runs, only what its stop causes opens no Chat
+turn: the end of the sub-agents and commands it stops (also when Claude
+Code tells it after the switch, for up to 30 s), and Claude Code's output
+once the stop typed into it (Escape, its stop of sub-agents). Any other
+wake (a command that ends by itself, a question, output when the stop typed
+nothing) is kept, every reason, and opens one turn once the switch is done.
+`claude-code::accounts::stop-holders {account, conversations}` (D394, for
+`set_default {now}`) stops only what holds a switch of the global account
+(their answer and sub-agents) in the conversations named (the ones the
+person was shown) that run on that account's folder, one conversation at a
+time after any "Switch now" of it; their Claude Code goes on and moves with
+its next message.
 
 A conversation idle on an account's folder whose sign-in moved to
 `~/.claude` (the account became the global one) and that a background

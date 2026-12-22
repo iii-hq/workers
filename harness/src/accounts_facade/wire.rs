@@ -188,10 +188,11 @@ pub struct Ack {
 pub struct SetDefaultRequest {
     pub harness: String,
     pub account: String,
-    /// claude-code: when the switch waits, also stop what holds it (an
-    /// answer under way, sub-agents) in the Chat's conversations it waits
-    /// for. What the Chat doesn't run (a terminal, a window, a `claude --bg`
-    /// started by hand) is never stopped: the switch still waits for it.
+    /// claude-code: when the switch waits for the Chat's conversations
+    /// alone, also stop what holds it (an answer under way, sub-agents) in
+    /// those conversations. When anything else holds it (a terminal, a
+    /// window, a `claude --bg` started by hand, a conversation that went to
+    /// work after that), nothing stops: the answer is `waiting`, with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub now: Option<bool>,
 }

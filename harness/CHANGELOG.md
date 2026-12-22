@@ -9,11 +9,14 @@
   on Claude Code's accounts stop what holds its move (its answer, its sub-agents, then its agent
   with its background commands) and start it again, idle, on its account:
   `{ state: moved | unchanged, account?, stopped: { answer, sub_agents, commands } }`.
-  `set_default` takes `now: true`: once tmux answers `waiting`, each Chat harness stops what
-  holds the switch in its conversations (`<namespace>::accounts::stop-holders`), and tmux is asked
-  again; what the Chat doesn't run is never stopped. Each of the Chat's conversations among
-  `waiting_for_sessions` (the answer, and `switch.pending` in `list`) has `conversation`,
-  `answering`, `sub_agents` and `commands`. Older Chat harnesses and clients go on as before.
+  `set_default` takes `now: true`: once tmux answers `waiting` for the Chat's conversations alone,
+  the Chat harness that runs each stops what holds the switch in them
+  (`<namespace>::accounts::stop-holders { account, conversations }`), and tmux is asked again.
+  While anything else holds it (a terminal, a window, a conversation that went to work after the
+  stop), nothing stops, and the answer is `waiting` with it. Each of the Chat's conversations among
+  `waiting_for_sessions` (the answer, and `switch.pending` in `list`, asked only while a switch is
+  pending and for 1.5 s at most) has `conversation`, `answering`, `sub_agents` and `commands`.
+  Older Chat harnesses and clients go on as before.
 - A side chat's fork and a conversation moved to another harness (`harness::switch`) drop
   `metadata.account_in_use` (P156): neither runs on the account it names.
 

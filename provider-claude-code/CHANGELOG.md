@@ -15,16 +15,24 @@
   a folder's account keeps the last value.
 
 - **"Switch now"** (harness-hub D393, D394): `claude-code::accounts::switch-now
-  {session_id, account?}` and `claude-code::accounts::stop-holders {account}`,
-  internal (denied to agents with the rest of `claude-code::*`), for the
-  harness's account menu and `set_default {now}`. Switch-now checks the target
-  first (`unknown_target`, `not_signed_in`, `busy`), then stops the answer as
+  {session_id, account?}` and `claude-code::accounts::stop-holders {account,
+  conversations}`, internal (denied to agents with the rest of
+  `claude-code::*`), for the harness's account menu and `set_default {now}`.
+  Switch-now checks the target first (`unknown_target`, `not_signed_in`,
+  `busy`), and again right before it stops anything, with whether Claude
+  Code's daemon answers and lists the session; then it stops the answer as
   the Stop does, the sub-agents with Claude Code's own stop of background
   agents, and Claude Code, and starts it on the account, idle. It answers
   `moved` only when Claude Code runs on the account then (`busy`, retry,
   while it is still at work where it was), and checks the account again
-  after an earlier switch of the same conversation. While it runs, what the
-  stop causes opens no Chat turn; any other wake opens once it is done.
+  after an earlier switch of the same conversation. A stop that fails says
+  what it stopped before; an account signed out before the start leaves the
+  conversation on the account it ran on (`not_signed_in`). While it runs,
+  only what the stop causes opens no Chat turn (the end of what it stopped,
+  for up to 30 s, and Claude Code's output once the stop typed into it); the
+  other wakes open one turn, with every reason, once it is done.
+  Stop-holders stops only the conversations it is given (the ones the person
+  was shown).
   Errors are one JSON object `{code, message, retry?}`. Each row of
   `claude-code::sessions::list` counts the `sub_agents` and the background
   `commands` that run in it (D395), for the harness's "Switch now"

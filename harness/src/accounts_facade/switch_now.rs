@@ -6,6 +6,7 @@
 //! `<namespace>::accounts::stop-holders`, provider-claude-code), and tmux
 //! moves the sign-ins.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -37,8 +38,9 @@ pub(crate) fn sessions_list_fn(namespace: &str) -> String {
 }
 
 /// How long a Chat harness's list of its conversations may take: the
-/// answer it goes with waits for it.
-const SESSIONS_MS: u64 = 5_000;
+/// answer it goes with (`list`, `set_default`) waits for it. Past it, the
+/// rows stay as tmux gave them.
+const SESSIONS_MS: u64 = 1_500;
 
 /// `harness::accounts::switch_now` (D393): the Chat harness that runs the
 /// conversation stops what holds a move (its answer, its sub-agents, then
@@ -143,13 +145,16 @@ async fn chat_harnesses(deps: &Deps) -> Vec<String> {
     found
 }
 
-/// `set_default { now }` (D394), once tmux answered `waiting` (`answer`):
-/// each Chat harness stops what holds the switch in its conversations on
-/// the account's folder, then tmux is asked again for the same account, so
-/// the switch goes through as soon as nothing holds it. What the Chat
-/// doesn't run is never stopped: tmux goes on waiting for it, and the last
-/// answer says so. Nothing stops when no conversation of the Chat's is
-/// among what the switch waits for. Bounded by `until`.
+/// `set_default { now }` (D394), once tmux answered `waiting` (`answer`).
+/// Only when everything the switch waits for is the Chat's (no pane in
+/// `waiting_for`, each of `waiting_for_sessions` a Chat conversation), the
+/// Chat harness that runs each of them stops what holds the switch in
+/// those conversations only (`stop-holders { account, conversations }`),
+/// and tmux is asked again for the same account, so the switch goes
+/// through as soon as nothing holds it. Anything else that holds it (a
+/// terminal, a pane, a conversation that went to work after the stop,
+/// which the person was not shown) stops nothing: the answer is `waiting`,
+/// and says what holds it. Bounded by `until`.
 pub(super) async fn stop_and_ask_again(
     deps: &Deps,
     account: &str,
@@ -158,21 +163,27 @@ pub(super) async fn stop_and_ask_again(
 ) -> Value {
     let left = |until: Instant| until.saturating_duration_since(Instant::now());
     let mut rows = waiting_rows(&answer);
-    name_conversations(deps, &mut rows).await;
-    if !rows.iter().any(|row| row.get("conversation").is_some()) {
+    let named = name_conversations(deps, &mut rows).await;
+    if !only_the_chats(&answer, &rows) {
         tracing::info!(
             account,
-            "set_default now: no conversation of the Chat holds the switch; nothing stops"
+            "set_default now: something the Chat doesn't run holds the switch; nothing stops"
         );
         return answer;
     }
-    for harness in chat_harnesses(deps).await {
+    let shown: BTreeSet<String> = named.iter().map(|(_, c)| c.clone()).collect();
+    let mut by_harness: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (harness, conversation) in named {
+        by_harness.entry(harness).or_default().push(conversation);
+    }
+    for (harness, conversations) in by_harness {
         let function_id = stop_holders_fn(&harness);
         let ms = left(until).as_millis() as u64;
         if ms == 0 {
             return answer;
         }
-        match calls::call(&deps.iii, &function_id, json!({ "account": account }), ms).await {
+        let payload = json!({ "account": account, "conversations": conversations });
+        match calls::call(&deps.iii, &function_id, payload, ms).await {
             Ok(stopped) => {
                 tracing::info!(harness, account, stopped = %stopped, "set_default now: what held the switch stopped")
             }
@@ -214,14 +225,28 @@ pub(super) async fn stop_and_ask_again(
         if answer["state"] != "waiting" {
             return answer;
         }
-        // Only what the Chat doesn't run holds it now: it won't stop.
+        // Asked again only while what holds it is what was stopped (it may
+        // take tmux a moment to see it idle); anything new is not stopped.
         let mut rows = waiting_rows(&answer);
-        name_conversations(deps, &mut rows).await;
-        if !rows.iter().any(|row| row.get("conversation").is_some()) {
+        let named = name_conversations(deps, &mut rows).await;
+        if !only_the_chats(&answer, &rows) || named.iter().any(|(_, c)| !shown.contains(c)) {
+            tracing::info!(
+                account,
+                "set_default now: something new holds the switch; it is not stopped"
+            );
             return answer;
         }
     }
     answer
+}
+
+/// Whether all that `answer`'s switch waits for is the Chat's
+/// conversations (`rows`, named): no pane, and no session it doesn't run.
+fn only_the_chats(answer: &Value, rows: &[Value]) -> bool {
+    let panes = answer["waiting_for"]
+        .as_array()
+        .is_some_and(|panes| !panes.is_empty());
+    !panes && !rows.is_empty() && rows.iter().all(|row| row.get("conversation").is_some())
 }
 
 fn waiting_rows(answer: &Value) -> Vec<Value> {
@@ -237,16 +262,23 @@ fn waiting_rows(answer: &Value) -> Vec<Value> {
 /// `sub_agents`, `commands`. A session is the conversation's when its
 /// background id or Claude Code session id is the one its Chat harness
 /// lists. Rows of anything else (a terminal, a `claude --bg` by hand) stay
-/// as tmux gave them, and so do all of them when no Chat harness answers.
-pub(super) async fn name_conversations(deps: &Deps, rows: &mut [Value]) {
+/// as tmux gave them, and so do all of a harness's when it doesn't answer
+/// within [`SESSIONS_MS`]. Answers the harness and conversation of each row
+/// named.
+pub(super) async fn name_conversations(deps: &Deps, rows: &mut [Value]) -> Vec<(String, String)> {
     if rows.is_empty() {
-        return;
+        return Vec::new();
     }
     let harnesses = chat_harnesses(deps).await;
     let lists = futures_util::future::join_all(harnesses.iter().map(|harness| async move {
         let function_id = sessions_list_fn(harness);
         match calls::call(&deps.iii, &function_id, json!({}), SESSIONS_MS).await {
-            Ok(answer) => answer["sessions"].as_array().cloned().unwrap_or_default(),
+            Ok(answer) => answer["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|listed| (harness.clone(), listed.clone()))
+                .collect(),
             Err(error) => {
                 tracing::debug!(
                     harness,
@@ -258,11 +290,12 @@ pub(super) async fn name_conversations(deps: &Deps, rows: &mut [Value]) {
         }
     }))
     .await;
-    let listed: Vec<Value> = lists.into_iter().flatten().collect();
+    let listed: Vec<(String, Value)> = lists.into_iter().flatten().collect();
+    let mut found_in = Vec::new();
     for row in rows.iter_mut() {
         let named = |field: &str| row[field].as_str().filter(|value| !value.is_empty());
         let (id, session) = (named("id"), named("session_id"));
-        let Some(found) = listed.iter().find(|listed| {
+        let Some((harness, found)) = listed.iter().find(|(_, listed)| {
             id.is_some_and(|id| listed["background_id"].as_str() == Some(id))
                 || session.is_some_and(|s| listed["claude_session_id"].as_str() == Some(s))
         }) else {
@@ -271,6 +304,7 @@ pub(super) async fn name_conversations(deps: &Deps, rows: &mut [Value]) {
         let Some(conversation) = found["session_id"].as_str() else {
             continue;
         };
+        found_in.push((harness.clone(), conversation.to_string()));
         row["conversation"] = json!(conversation);
         row["answering"] = json!(found["turn_id"].is_string());
         for field in ["sub_agents", "commands"] {
@@ -279,6 +313,7 @@ pub(super) async fn name_conversations(deps: &Deps, rows: &mut [Value]) {
             }
         }
     }
+    found_in
 }
 
 /// [`name_conversations`] for a switch's `pending` (tmux's

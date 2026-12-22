@@ -409,11 +409,17 @@ pub struct Sess {
     /// wake waits in [`Self::wake_after_switch`].
     pub switching: u32,
     /// The tasks a stop for a switch ends (sub-agents' ids, background
-    /// commands'): what Claude Code says of them then opens no turn.
-    pub stop_tasks: std::collections::HashSet<String>,
-    /// A wake that came during a switch: its turn opens once the switch
-    /// ends.
-    pub wake_after_switch: Option<String>,
+    /// commands'), each until when (ms): what Claude Code says of them opens
+    /// no turn, also after the switch, until their end is told or the time
+    /// is over.
+    pub stop_tasks: std::collections::HashMap<String, u64>,
+    /// The stop of a switch typed into Claude Code (Escape for its answer,
+    /// its stop of sub-agents): its output until the switch ends is what
+    /// the stop caused.
+    pub stop_output: bool,
+    /// The wakes that came during a switch, each reason once: their turn
+    /// opens once the switch ends.
+    pub wake_after_switch: Vec<String>,
     /// One "Switch now" at a time; a second one waits for the first.
     pub switch: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// The account a "Switch now" stopped Claude Code for and has not
@@ -496,7 +502,8 @@ impl Sess {
             in_use: Default::default(),
             switching: 0,
             stop_tasks: Default::default(),
-            wake_after_switch: None,
+            stop_output: false,
+            wake_after_switch: Vec::new(),
             switch: Default::default(),
             switch_to: None,
             last_switch: None,

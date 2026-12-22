@@ -284,10 +284,10 @@ impl Worker {
             .or(entry["uuid"].as_str())
             .unwrap_or_default()
             .to_string();
-        // During a "Switch now", Claude Code's own output is what the stop
-        // caused (the answer it ended, the sub-agents it told of): no turn.
-        if self.needs_wake(id) && !self.switching(id) {
-            self.wake(id, "Claude Code went on by itself in the terminal.")
+        // During a "Switch now", output the stop caused (the answer it
+        // ended, the sub-agents it told of) opens no turn (`wake_on_output`).
+        if self.needs_wake(id) {
+            self.wake_on_output(id, "Claude Code went on by itself in the terminal.")
                 .await;
         }
         let stop = stop_reason(m["stop_reason"].as_str());

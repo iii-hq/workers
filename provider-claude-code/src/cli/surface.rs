@@ -138,8 +138,9 @@ pub const SWITCH_NOW_DESC: &str = "Internal: \"Switch now\" for one claude-code 
 pub const STOP_HOLDERS_ID: &str = "claude-code::accounts::stop-holders";
 pub const STOP_HOLDERS_DESC: &str = "Internal: for a switch of the global account that waits \
      (harness-hub D394), which the harness calls with set_default's now: in this worker's \
-     conversations whose Claude Code runs in the account's folder, stops what holds the switch \
-     (the answer under way, as the person's Stop ends it, and sub-agents); their Claude Code \
+     conversations named in conversations (the ones the person was shown) whose Claude Code \
+     runs in the account's folder, stops what holds the switch (the answer under way, as the \
+     person's Stop ends it, and sub-agents); their Claude Code \
      and its background commands go on, and each moves with its next message. Never anything \
      this worker does not run. Answers { conversations: [{ session_id, stopped: { answer, \
      sub_agents, commands: 0 } }] } for the conversations it stopped something in.";
@@ -181,6 +182,9 @@ pub struct SwitchNowAnswer {
 pub struct StopHoldersRequest {
     /// The account becoming global: its folder's conversations.
     pub account: String,
+    /// The conversations (session ids) the person was shown as holding the
+    /// switch: only these are stopped.
+    pub conversations: Vec<String>,
 }
 
 /// One conversation `stop-holders` stopped something in.

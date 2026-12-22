@@ -2049,16 +2049,22 @@ sessions it waits for (`waiting_for_sessions`, in the answer and in
 harness lists it (`<namespace>::sessions::list`, of the Chat harnesses on
 Claude Code's accounts): what the "Switch now" confirmation names (harness-hub
 D395). A session the Chat doesn't run (Claude Code in a terminal, a `claude
---bg` started by hand) stays as tmux gave it. `now: true` (D394) asks tmux
-first; only when tmux answers `waiting` and one of the Chat's conversations is
-among what it waits for, each Chat harness stops what holds the switch in its
-conversations on that folder (`<namespace>::accounts::stop-holders
-{ account }`: the answer under way, the sub-agents; their agent goes on and
-moves with its next message), and tmux is asked again for the same account, a
-few times, so the switch goes through once nothing holds it. A refusal stops
-nothing, nor does a switch that doesn't wait. What the Chat doesn't run is never
-stopped: the switch still waits for it, and the answer says so. The other
-families' owners never wait, and get no `now`.
+--bg` started by hand) stays as tmux gave it, and so do all the rows of a Chat
+harness that doesn't list within 1.5 s. `list` asks the Chat harnesses only
+while a switch is pending. `now: true` (D394) asks tmux first. Only when tmux
+answers `waiting` and all it waits for is the Chat's conversations (no window
+in `waiting_for`, each row of `waiting_for_sessions` a Chat conversation), the
+Chat harness that runs each stops what holds the switch in those
+conversations only (`<namespace>::accounts::stop-holders { account,
+conversations }`: the answer under way, the sub-agents; their agent goes on
+and moves with its next message), and tmux is asked again for the same
+account, a few times, so the switch goes through once nothing holds it. A
+refusal stops nothing, nor does a switch that doesn't wait, nor one that
+waits for anything else too (a terminal, a window): stopping the Chat's work
+would move nothing, so the answer is `waiting`, and names what holds it. A
+conversation that goes to work after the stop (the person was not shown it)
+is not stopped either: as soon as tmux lists it, the answer is `waiting`,
+with it. The other families' owners never wait, and get no `now`.
 
 **Switch now.** `switch_now { harness: "claude-code", conversation }` (D393)
 moves one conversation to the account it is to run on (its pin, its

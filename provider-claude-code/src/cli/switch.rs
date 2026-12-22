@@ -11,7 +11,9 @@
 //! 1. The target account is checked first (D403): tmux lists it, it is
 //!    signed in, and no switch of the global account or sign-in of it is
 //!    under way. Nothing stops before that.
-//! 2. Under the conversation's launch lock, in this order (measured on
+//! 2. Under the conversation's launch lock, what can be seen to fail is
+//!    checked again before anything stops: the account, and that Claude
+//!    Code's daemon answers and lists the session. Then, in this order (measured on
 //!    Claude Code 2.1.348 and 2.1.353, D404): the answer under way, as the
 //!    person's Stop ends it (Escape; a permission prompt or a dialog it
 //!    waits on goes with it); then the background sub-agents, with Claude
@@ -28,8 +30,10 @@
 //!
 //! A start that fails leaves Claude Code stopped, the conversation on the
 //! target account: the person's next message starts it there, and the
-//! answer says so (`failed`, D405). A worker that restarts between the stop
-//! and the start finishes the start at its own start (`switch_to`).
+//! answer says so (`failed`, D405). One that fails because the account was
+//! signed out meanwhile leaves the conversation on the account it ran on
+//! (`not_signed_in`). A worker that restarts between the stop and the start
+//! finishes the start at its own start (`switch_to`).
 
 use iii_sdk::Error;
 use serde_json::{Value, json};
@@ -59,6 +63,11 @@ const AGENTS_END_MS: u64 = if cfg!(test) { 2_000 } else { 8_000 };
 
 /// How long after a stop what Claude Code writes of it opens no turn.
 const SWITCHING_TAIL_MS: u64 = if cfg!(test) { 500 } else { 3_000 };
+
+/// How long after a stop what Claude Code says of a task it ended (a
+/// sub-agent, a command) is the stop's own, when its end is not told
+/// before (`turns.rs`, `stop_caused`).
+pub const STOP_TASKS_MS: u64 = if cfg!(test) { 5_000 } else { 30_000 };
 
 /// The pause between the two presses of [`STOP_AGENTS_KEYS`].
 const AGENTS_PRESS_GAP_MS: u64 = if cfg!(test) { 100 } else { 700 };
@@ -285,79 +294,24 @@ impl Worker {
             return Ok(answer("unchanged", in_use.or(to), Stopped::default()));
         }
         let config = self.config.on(folder.as_deref());
-        let running = match &bg {
-            Some(bg) => match crate::cli::bg::find(&config, bg).await {
-                Ok(row) => row.is_some(),
-                Err(error) => {
-                    return Err(SwitchError::Failed {
-                        message: format!(
-                            "Claude Code's service could not say whether the conversation runs ({error}); nothing was stopped."
-                        ),
-                        retry: true,
-                    });
-                }
-            },
-            None => false,
-        };
         let Some(launching) = self.with(id, |s| s.launching.clone()) else {
             return Ok(answer("unchanged", to, Stopped::default()));
         };
-        let before = self.with(id, |s| s.account.clone()).flatten();
-        self.with(id, |s| {
-            s.account = Some(target.clone());
-            s.switching += 1;
-            s.switch_to = Some(target.clone());
-        });
-        self.save_state();
-        let mut stopped = Stopped::default();
-        let mut ended = Ended::default();
-        if running && let Some(bg) = &bg {
-            // 2. What holds the move, then Claude Code, under the launch
-            // lock: no turn types into it meanwhile (one that comes waits,
-            // then starts it on the target).
-            let _launching = launching.lock().await;
-            let held = self.stop_holding(id, bg).await;
-            stopped.answer = held.answer;
-            stopped.sub_agents = held.sub_agents;
-            let commands = self
-                .with(id, |s| s.background.live_labels())
-                .unwrap_or_default();
-            stopped.commands = commands.len() as u32;
-            ended = Ended {
-                answer: held.answer,
-                sub_agents: held.sub_agents as usize,
-                commands,
-            };
-            self.set_pane(id, None);
-            let stop = crate::cli::bg::stop(&config, bg).await;
-            if let Err(error) = stop
-                && let Err(still) = self.ended_in(&config, bg).await
-            {
-                // It may still run: nothing moves, and what was not
-                // stopped keeps running.
-                tracing::warn!(session = %id, %error, %still, "Switch now: Claude Code could not be stopped; nothing moves");
-                self.with(id, |s| {
-                    s.account = before.clone();
-                    s.switch_to = None;
-                });
-                self.save_state();
+        self.with(id, |s| s.switching += 1);
+        let stop = self
+            .stop_for_switch(id, target, bg.as_deref(), &config, &launching, label)
+            .await;
+        let (stopped, ended, before) = match stop {
+            Ok(done) => done,
+            Err(error) => {
                 self.end_switching_soon(id);
-                return Err(SwitchError::Failed {
-                    message: format!(
-                        "Claude Code could not be stopped ({error}), so the conversation stays on its account.{}",
-                        crate::cli::in_use::ended_words(&Ended {
-                            commands: Vec::new(),
-                            ..ended
-                        })
-                        .map(|what| format!(" Stopped: {what}."))
-                        .unwrap_or_default()
-                    ),
-                    retry: true,
-                });
+                return Err(error);
             }
-            tracing::info!(session = %id, answer = stopped.answer, sub_agents = stopped.sub_agents, commands = stopped.commands, "Switch now: Claude Code stopped");
-        }
+        };
         // 3. Claude Code on the target, idle.
+        let what = crate::cli::in_use::ended_words(&ended)
+            .map(|what| format!(" Stopped: {what}."))
+            .unwrap_or_default();
         self.with(id, |s| s.switch_ended = Some(ended));
         let started = self.start_idle(id, launch.as_ref()).await;
         self.with(id, |s| {
@@ -390,6 +344,23 @@ impl Worker {
                 Ok(answer("moved", account, stopped))
             }
             Err(reason) => {
+                // Signed out after the checks: it did not move. The
+                // conversation is on the account it ran on, and its next
+                // message starts Claude Code there.
+                if let Err(SwitchError::NotSignedIn(_) | SwitchError::UnknownTarget(_)) =
+                    self.switch_target(target).await
+                {
+                    tracing::warn!(session = %id, %reason, "Switch now: the account was signed out before Claude Code started there");
+                    self.with(id, |s| {
+                        if s.account.as_ref() == Some(target) {
+                            s.account = before;
+                        }
+                    });
+                    self.save_state();
+                    return Err(SwitchError::NotSignedIn(format!(
+                        "{label} was signed out before Claude Code started there, so the conversation did not move: it stays on its account, and your next message starts Claude Code there.{what}"
+                    )));
+                }
                 tracing::warn!(session = %id, %reason, "Switch now: Claude Code did not start on the account");
                 Err(SwitchError::Failed {
                     message: format!(
@@ -399,6 +370,92 @@ impl Worker {
                 })
             }
         }
+    }
+
+    /// Step 2, under the launch lock: no turn types into Claude Code
+    /// meanwhile (one that comes waits, then starts it on the target).
+    /// What can be seen to fail is checked before anything stops (D403):
+    /// the account's sign-in again, and that Claude Code's daemon answers
+    /// and lists the session. Then what holds the move, then Claude Code.
+    /// Answers what it stopped, what ended, and the account the
+    /// conversation named before; on an error the conversation stays on it.
+    async fn stop_for_switch(
+        self: &Arc<Self>,
+        id: &str,
+        target: &SessAccount,
+        bg: Option<&str>,
+        config: &crate::cli::config::Config,
+        launching: &tokio::sync::Mutex<()>,
+        label: &str,
+    ) -> Result<(Stopped, Ended, Option<SessAccount>), SwitchError> {
+        let _launching = launching.lock().await;
+        self.switch_target(target).await?;
+        let running = match bg {
+            Some(bg) => match crate::cli::bg::find_strict(config, bg).await {
+                Ok(row) => row.is_some(),
+                Err(error) => {
+                    return Err(SwitchError::Failed {
+                        message: format!(
+                            "Claude Code's service could not say whether the conversation runs ({error:#}); nothing was stopped."
+                        ),
+                        retry: true,
+                    });
+                }
+            },
+            None => false,
+        };
+        let before = self.with(id, |s| s.account.clone()).flatten();
+        self.with(id, |s| {
+            s.account = Some(target.clone());
+            s.switch_to = Some(target.clone());
+        });
+        self.save_state();
+        let mut stopped = Stopped::default();
+        let Some(bg) = bg.filter(|_| running) else {
+            return Ok((stopped, Ended::default(), before));
+        };
+        let held = self.stop_holding(id, bg).await;
+        stopped.answer = held.answer;
+        stopped.sub_agents = held.sub_agents;
+        let commands = self
+            .with(id, |s| s.background.live_labels())
+            .unwrap_or_default();
+        stopped.commands = commands.len() as u32;
+        let ended = Ended {
+            answer: held.answer,
+            sub_agents: held.sub_agents as usize,
+            commands,
+        };
+        self.set_pane(id, None);
+        let stop = crate::cli::bg::stop(config, bg).await;
+        if let Err(error) = stop
+            && let Err(still) = self.ended_in(config, bg).await
+        {
+            // It may still run: nothing moves, and what was not stopped
+            // keeps running.
+            tracing::warn!(session = %id, %error, %still, "Switch now: Claude Code could not be stopped; nothing moves");
+            self.with(id, |s| {
+                s.account = before.clone();
+                s.switch_to = None;
+            });
+            self.save_state();
+            let what = crate::cli::in_use::ended_words(&Ended {
+                commands: Vec::new(),
+                ..ended
+            });
+            return Err(SwitchError::Failed {
+                message: format!(
+                    "Claude Code could not be stopped ({error}), so the conversation did not move to {label}: it stays on its account. {}",
+                    match what {
+                        Some(what) => format!("Stopped before that: {what}."),
+                        None => "Nothing was stopped.".into(),
+                    }
+                ),
+                retry: true,
+            });
+        }
+        tracing::info!(session = %id, answer = stopped.answer, sub_agents = stopped.sub_agents, commands = stopped.commands, "Switch now: Claude Code stopped");
+        Ok((stopped, ended, before))
     }
 
     /// Starts Claude Code for `id` with no message, as it last ran (model,
@@ -463,11 +520,15 @@ impl Worker {
                 None => Vec::new(),
             }
         };
-        self.with(id, |s| s.stop_tasks.extend(ids));
+        let until = now_ms() + STOP_TASKS_MS;
+        self.with(id, |s| {
+            s.stop_tasks.extend(ids.into_iter().map(|t| (t, until)))
+        });
         // The answer under way (a permission prompt or a dialog with it), as
         // the person's Stop ends it: Escape in its terminal.
         if let Some(turn_id) = self.with(id, |s| s.turn_id()).flatten() {
             held.answer = true;
+            self.with(id, |s| s.stop_output = true);
             if let Err(error) = self.attach(id, bg).await {
                 tracing::warn!(session = %id, %error, "Claude Code's terminal could not be opened to stop its answer");
             }
@@ -487,6 +548,7 @@ impl Worker {
         // start again at the resume).
         held.sub_agents = agents as u32;
         if self.running_subagents(id) > 0 {
+            self.with(id, |s| s.stop_output = true);
             match self.attach(id, bg).await {
                 Ok(pane) => {
                     for press in 0..2 {
@@ -521,8 +583,9 @@ impl Worker {
     /// What Claude Code writes of a stop a moment after it (the end of its
     /// sub-agents, a resume's notes) opens no Chat turn either: `switching`
     /// ends a little later.
-    /// A wake that came meanwhile (not one the stop caused) opens its turn
-    /// then.
+    /// The wakes that came meanwhile (not what the stop caused) open one
+    /// turn then, with every reason. The tasks it stopped stay its own
+    /// until their end is told ([`STOP_TASKS_MS`]).
     fn end_switching_soon(self: &Arc<Self>, id: &str) {
         let (me, id) = (self.clone(), id.to_string());
         tokio::spawn(async move {
@@ -531,14 +594,15 @@ impl Worker {
                 .with(&id, |s| {
                     s.switching = s.switching.saturating_sub(1);
                     if s.switching > 0 {
-                        return None;
+                        return Vec::new();
                     }
-                    s.stop_tasks.clear();
-                    s.wake_after_switch.take()
+                    s.stop_output = false;
+                    std::mem::take(&mut s.wake_after_switch)
                 })
-                .flatten();
-            if let Some(reason) = kept {
-                tracing::info!(session = %id, %reason, "a wake that came during a Switch now opens its turn now");
+                .unwrap_or_default();
+            if !kept.is_empty() {
+                let reason = kept.join(" ");
+                tracing::info!(session = %id, %reason, "the wakes that came during a Switch now open their turn now");
                 me.wake(&id, &reason).await;
             }
         });
@@ -574,11 +638,15 @@ impl Worker {
             })
             .unwrap_or_default());
         };
+        // Only the conversations the person was shown as holding the
+        // switch: one that went to work after that is not stopped.
+        let named: std::collections::HashSet<&str> =
+            req.conversations.iter().map(String::as_str).collect();
         let on_it: Vec<(String, String)> = {
             let w = self.world();
             w.sessions
                 .values()
-                .filter(|s| s.parent.is_none())
+                .filter(|s| s.parent.is_none() && named.contains(s.session_id.as_str()))
                 .filter(|s| {
                     s.config_dir
                         .as_deref()
@@ -694,6 +762,31 @@ mod tests {
     use super::*;
     use crate::accounts::TmuxAccounts;
     use crate::accounts::testing::FakeEngine;
+
+    // Prevents: a task a switch stopped long ago keeping its end from
+    // waking the conversation for good, or one end that Claude Code tells
+    // twice taken as the stop's both times.
+    #[tokio::test]
+    async fn a_stopped_tasks_end_is_the_stops_once_and_only_for_a_while() {
+        let root = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(root.path());
+        w.world()
+            .sessions
+            .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+        let note = |task: &str| {
+            format!(
+                "<task-notification>\n<task-id>{task}</task-id>\n<status>killed</status>\n<summary>Agent \"Look around\" was stopped</summary>\n</task-notification>"
+            )
+        };
+        w.with("c1", |s| {
+            s.stop_tasks.insert("a1".into(), now_ms() + STOP_TASKS_MS);
+            s.stop_tasks.insert("a2".into(), now_ms().saturating_sub(1));
+        });
+        assert!(w.stop_caused("c1", &note("a1")));
+        assert!(!w.stop_caused("c1", &note("a1")), "told once");
+        assert!(!w.stop_caused("c1", &note("a2")), "too late");
+        assert!(w.with("c1", |s| s.stop_tasks.is_empty()).unwrap());
+    }
 
     // Prevents: "Switch now" stopping a conversation while tmux moves
     // sign-ins (a switch of the global account waits, or a sign-in of the

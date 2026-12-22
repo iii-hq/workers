@@ -110,10 +110,11 @@ pub const SET_DEFAULT_DESC: &str = "Internal (the person approves): make an acco
      default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, \
      waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new \
      account's folder; each of the Chat's conversations among waiting_for_sessions has \
-     conversation, answering, sub_agents and commands. now: true (claude-code) also stops what \
-     holds the switch (an answer under way, sub-agents) in those conversations; what the Chat \
-     doesn't run is never stopped, and the switch still waits for it. Errors not_signed_in, \
-     blocked, owner_check_on, signing_in, busy.";
+     conversation, answering, sub_agents and commands. now: true (claude-code), when all the \
+     switch waits for is the Chat's conversations, also stops what holds it (an answer under way, \
+     sub-agents) in those conversations only; anything else that holds it (a terminal, a window, \
+     a conversation that went to work after that) stops nothing, and the answer is waiting with \
+     it. Errors not_signed_in, blocked, owner_check_on, signing_in, busy.";
 pub const SWITCH_NOW_DESC: &str = "Internal (the person approves): move a Chat conversation to \
      the account it is to run on now (claude-code): its agent stops its answer, its sub-agents and \
      then itself with its background commands, and starts again, idle, on the account. { harness, \

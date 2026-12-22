@@ -96,6 +96,8 @@ struct World {
     /// The sessions outside tmux a switch that waits names
     /// (`waiting_for_sessions`).
     waiting_sessions: Value,
+    /// The windows a switch that waits names (`waiting_for`).
+    waiting_panes: Value,
     /// The harness that runs a session, as session-manager stores it.
     harness_of: BTreeMap<String, String>,
     /// How long a function takes before it answers.
@@ -157,6 +159,7 @@ impl Tmux {
             held: 0,
             busy: false,
             waiting_sessions: json!([]),
+            waiting_panes: json!(["%7"]),
             harness_of: BTreeMap::new(),
             slow: BTreeMap::new(),
             late: BTreeMap::new(),
@@ -594,15 +597,15 @@ impl World {
                     return Err(coded("not_signed_in", "Client is not signed in."));
                 }
                 let waiting = self.busy;
-                let sessions = if waiting {
-                    self.waiting_sessions.clone()
+                let (sessions, panes) = if waiting {
+                    (self.waiting_sessions.clone(), self.waiting_panes.clone())
                 } else {
-                    json!([])
+                    (json!([]), json!([]))
                 };
                 if self.deaf {
                 } else if waiting {
                     self.claude["pending_global"] = json!({ "account": account, "by": "person",
-                        "waiting_for": ["%7"], "waiting_for_sessions": sessions, "at_ms": now_ms() });
+                        "waiting_for": panes, "waiting_for_sessions": sessions, "at_ms": now_ms() });
                 } else {
                     self.claude["global"] = json!(account);
                     self.claude["pending_global"] = Value::Null;
@@ -610,8 +613,7 @@ impl World {
                 Ok(json!({ "global": self.claude["global"],
                     "state": if waiting { "waiting" } else { "switched" }, "following": 2,
                     "restarted": [], "after_turn": [],
-                    "waiting_for": if waiting { json!(["%7"]) } else { json!([]) },
-                    "waiting_for_sessions": sessions }))
+                    "waiting_for": panes, "waiting_for_sessions": sessions }))
             }
             "tmux::accounts::rules" => {
                 for (field, value) in payload.as_object().unwrap() {

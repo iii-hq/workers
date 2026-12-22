@@ -2573,20 +2573,26 @@ impl Worker {
         }) == Some(true)
     }
 
-    /// A "Switch now" (or the stop half of `set_default { now }`) runs for
-    /// `id`.
-    pub fn switching(&self, id: &str) -> bool {
-        self.with(id, |s| s.switching > 0) == Some(true)
-    }
-
     /// Whether `text`'s task notifications are all of tasks a stop for a
-    /// switch ends, while it runs: the stop's own notes.
+    /// switch ended, told within [`crate::cli::switch::STOP_TASKS_MS`] of
+    /// the stop: the stop's own notes. Each is the stop's once.
     pub fn stop_caused(&self, id: &str, text: &str) -> bool {
         let found = crate::cli::background::notifications(text);
-        !found.is_empty()
-            && self.with(id, |s| {
-                s.switching > 0 && found.iter().all(|n| s.stop_tasks.contains(&n.task_id))
-            }) == Some(true)
+        if found.is_empty() {
+            return false;
+        }
+        let now = now_ms();
+        self.with(id, |s| {
+            s.stop_tasks.retain(|_, until| *until > now);
+            let all = found.iter().all(|n| s.stop_tasks.contains_key(&n.task_id));
+            if all {
+                // Told: a later word of the same task is not the stop's.
+                for n in &found {
+                    s.stop_tasks.remove(&n.task_id);
+                }
+            }
+            all
+        }) == Some(true)
     }
 
     /// Opens a Chat turn for output Claude Code started by itself: a notice
@@ -2595,22 +2601,46 @@ impl Worker {
     /// turn is not typed into Claude Code; it ends on Claude Code's
     /// turn_duration, as any other.
     pub async fn wake(self: &Arc<Self>, id: &str, reason: &str) {
+        self.wake_for(id, reason, false).await;
+    }
+
+    /// [`Self::wake`] for output Claude Code writes by itself (a reply, a
+    /// message it starts): during a switch whose stop typed into Claude
+    /// Code, the stop caused it (the answer it ended, the sub-agents it
+    /// told of), and no turn opens.
+    pub async fn wake_on_output(self: &Arc<Self>, id: &str, reason: &str) {
+        self.wake_for(id, reason, true).await;
+    }
+
+    async fn wake_for(self: &Arc<Self>, id: &str, reason: &str, output: bool) {
         if !self.needs_wake(id) {
             return;
         }
-        // During a "Switch now" (`switch.rs`): kept, and opened once it ends
-        // (what the stop itself causes never gets here).
+        // During a "Switch now" or a stop for a switch (`switch.rs`): kept,
+        // every reason, and opened once it ends; only what the stop caused
+        // is dropped.
         let kept = self.with(id, |s| {
             if s.switching == 0 {
-                return false;
+                return None;
             }
-            s.wake_after_switch
-                .get_or_insert_with(|| reason.to_string());
-            true
+            if output && s.stop_output {
+                return Some(false);
+            }
+            if !s.wake_after_switch.iter().any(|r| r == reason) {
+                s.wake_after_switch.push(reason.to_string());
+            }
+            Some(true)
         });
-        if kept == Some(true) {
-            tracing::info!(session = %id, %reason, "Claude Code woke during a Switch now: its turn opens once the switch ends");
-            return;
+        match kept.flatten() {
+            Some(true) => {
+                tracing::info!(session = %id, %reason, "Claude Code woke during a Switch now: its turn opens once the switch ends");
+                return;
+            }
+            Some(false) => {
+                tracing::info!(session = %id, %reason, "Claude Code's output during a Switch now is what its stop caused; no turn");
+                return;
+            }
+            None => {}
         }
         // What woke it may quote Claude Code's sign-in words (a background
         // task's end): they reach no one (`accounts.rs`).
