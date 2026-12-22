@@ -257,9 +257,16 @@ What the Chat gets:
   terminal, and neither do the characters nobody sees that Claude Code takes
   out by itself, such as the marks around a phone number copied on a phone:
   it could wait for a second Enter then, and the turn never began. An emoji
-  made of several and letters that join (Persian, Hindi) stay whole. A message
-  that is only `exit`, `quit`, `:q` or `:wq` gets a full stop, so Claude Code
-  answers it instead of closing.
+  made of several and letters that join (Persian, Hindi) stay whole. The
+  Enter always sends it as written: a message that ends in `\`, `:tada` or
+  `@./src` gets a space after it, or Claude Code would go on to a new line or
+  pick from a list, and a `/name` that is no command is answered as unknown,
+  not run as the one most like it (`/ex` closed Claude Code). For a plugin's
+  command that means its whole name, `/plugin:name`. A `!` runs in the shell
+  only as the message's own first character, not once an unseen one before it
+  is gone, and a `/` with no name after it is text. A message that is only
+  `exit`, `quit`, `:q` or `:wq` gets a full stop, so Claude Code answers it
+  instead of closing.
 - **Messages while it works.** A message sent while Claude Code works goes
   into the running turn, as in Claude Code's terminal: it is typed into the
   session at once, Claude Code queues it and its model reads it at its next

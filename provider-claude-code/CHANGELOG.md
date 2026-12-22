@@ -73,9 +73,21 @@
   ("review your prompt"): any of them in 2.1.277 to 2.1.315, the marks around
   a phone number copied on a phone in 2.1.355. The worker takes them out
   before it types. An emoji made of several, a flag, and the joiners of
-  Persian, Hindi and other scripts are typed as they are. A `/` or a `!`
-  behind such a character counts as the start of the text, so an agent's
-  message to its sub-agent is refused there too.
+  Persian, Hindi and other scripts are typed as they are. Each of Unicode's
+  ends of a line is a new line, the one Word puts inside a paragraph too. A
+  `/` behind such a character is the command it shows, and a `!` stays text:
+  what runs in the shell without a permission question is only what was
+  written with a `!` first. An agent's message to its sub-agent is refused
+  with either.
+
+- **The Enter sends the message, whatever it ends in.** After a last `\` it
+  made a new line, and after an unfinished `:tada` or `@./src` it picked an
+  emoji or a file: the turn never began, and the next message was added to
+  this one. A `/name` alone that is no command ran the one most like it
+  (`/ex` closed Claude Code, `/cl` cleared the conversation); Claude Code
+  says now that it doesn't know it. That goes for the short name of a
+  plugin's command too: it takes `/plugin:name`, as the Chat's list writes
+  it. A `/` with no name after it is sent as text.
 
 - **A message that is only `exit`, `quit`, `:q` or `:wq` no longer closes
   Claude Code.** It is typed with a full stop, and the model answers it.

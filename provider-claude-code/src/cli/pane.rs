@@ -190,47 +190,104 @@ fn screen_text(screen: &vt100::Screen) -> String {
 const CLOSING_WORDS: [&str; 6] = ["exit", "quit", ":q", ":q!", ":wq", ":wq!"];
 
 /// `text` as it is typed into Claude Code: without what the terminal reads as
-/// keys, and without the characters nobody sees that Claude Code takes out
-/// itself. The same text again gives the same.
+/// keys, without the characters nobody sees that Claude Code takes out itself,
+/// and with an end where the Enter sends. The same text again gives the same.
 ///
-/// - Every control character but a newline and a tab goes: an Escape begins
-///   the marker that ends the paste, and what follows it is typed as keys.
-///   All go at once, so what is left never makes up another marker.
-/// - What draws nothing goes too, such as the marks around a phone number
-///   copied on a phone. Claude Code drops it at the Enter and then may wait
-///   for a second one ("review your prompt"), which never comes: 2.1.355 for
-///   a mark that sets a direction and in a command, 2.1.277 to 2.1.315 for
-///   any of them. In front of a `/` or a `!` it would also hide a command
-///   from whoever looks for one here.
-/// - It stays where it shapes what is beside it ([`shapes`]): 👩‍🚀 is whole.
-/// - Unicode's own line and paragraph ends become newlines, as Claude Code
-///   makes them.
+/// - What [`seen`] says of its characters.
+/// - A `!` that only comes first once the unseen before it is gone stays text,
+///   behind a space: Claude Code runs what follows a first `!` in the shell,
+///   with no permission question. So does a `/` with no letter after it:
+///   Claude Code would answer how a command is written, and send nothing.
 /// - One of the [`CLOSING_WORDS`] alone gets a full stop: the model reads the
 ///   word, and Claude Code doesn't close.
+/// - An end the Enter would pick from a list, or go on after, gets a space,
+///   and a `/name` alone a new line ([`ends_open`]). Claude Code trims both.
 pub fn typed_text(text: &str) -> String {
-    let mut typed = String::with_capacity(text.len());
-    let mut unseen = Vec::new();
-    let mut before = None;
-    let lines = text.replace(['\u{2028}', '\u{2029}'], "\n");
-    for after in lines.chars().map(Some).chain([None]) {
-        if let Some(c) = after.filter(|c| !draws(*c)) {
-            unseen.push(c);
-            continue;
-        }
-        typed.extend(unseen.drain(..).filter(|c| shapes(*c, before, after)));
-        typed.extend(after);
-        before = after;
+    let mut typed = seen(text);
+    let shell = typed.starts_with('!') && !text.starts_with('!');
+    let nameless = typed
+        .strip_prefix('/')
+        .is_some_and(|name| !name.starts_with(|c: char| c.is_ascii_alphabetic()));
+    if shell || nameless {
+        typed.insert(0, ' ');
     }
     if CLOSING_WORDS.contains(&typed.trim()) {
         typed.truncate(typed.trim_end().len());
         typed.push('.');
     }
+    if let Some(end) = ends_open(&typed) {
+        typed.truncate(typed.trim_end_matches([' ', '\t']).len());
+        typed.push(end);
+    }
     typed
 }
 
-/// Whether `c` shows: neither a control character, but for a newline and a
-/// tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark of a
-/// note between lines (U+FFF9 to U+FFFB).
+/// What has to follow `typed` for the Enter to send it as it is, if anything:
+///
+/// - after a last `\`, the Enter makes a new line;
+/// - after an unfinished `:name` or `@./path`, it picks an emoji or a file;
+/// - after a `/name` alone, it runs the command that is most like it:
+///   `/ex` closes Claude Code, and `/cl` clears the conversation.
+fn ends_open(typed: &str) -> Option<char> {
+    let command = typed.trim_end_matches([' ', '\t']);
+    if command.starts_with('/') && !command.contains(char::is_whitespace) {
+        return Some('\n');
+    }
+    let last = typed.rsplit(char::is_whitespace).next()?;
+    (last.ends_with('\\') || last.contains([':', '@'])).then_some(' ')
+}
+
+/// `text` without what doesn't show:
+///
+/// - Every control character but the ends of lines and a tab: an Escape
+///   begins the marker that ends the paste, and what follows it is typed as
+///   keys. All go at once, so what is left never makes up another marker.
+/// - What draws nothing, such as the marks around a phone number copied on a
+///   phone. Claude Code drops it at the Enter and then may wait for a second
+///   one ("review your prompt"), which never comes: 2.1.355 for a mark that
+///   sets a direction and in a command, 2.1.277 to 2.1.315 for any of them.
+///   In front of a `/` or a `!` it would also hide a command from whoever
+///   looks for one here.
+/// - It stays where it shapes what is beside it ([`shapes`]): 👩‍🚀 is whole.
+///
+/// Each of Unicode's ends of a line becomes a new line, as Claude Code makes
+/// them: U+000B is the one Word puts inside a paragraph.
+pub fn seen(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut unseen = String::new();
+    let mut before = None;
+    let lines = text.replace(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
+    for after in lines.chars().map(Some).chain([None]) {
+        if let Some(c) = after.filter(|c| !draws(*c)) {
+            unseen.push(c);
+            continue;
+        }
+        // A flag's letters, which mean nothing one by one.
+        if before == Some('\u{1f3f4}') && FLAG.is_match(&unseen) {
+            shown.push_str(&unseen);
+        } else {
+            // One, or an emoji's selector and its joiner: the rest repeats it.
+            let mut last = None;
+            for c in unseen.chars().filter(|c| shapes(*c, before, after)) {
+                if last.is_none()
+                    || c == '\u{200d}' && matches!(last, Some('\u{fe0e}' | '\u{fe0f}'))
+                {
+                    shown.push(c);
+                    last = Some(c);
+                }
+            }
+        }
+        unseen.clear();
+        shown.extend(after);
+        before = after;
+    }
+    shown
+}
+
+/// Whether `c` shows: neither a control character, but for the ends of lines
+/// and a tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark
+/// of a note between lines (U+FFF9 to U+FFFB) or of how hieroglyphs are laid
+/// out.
 fn draws(c: char) -> bool {
     match c {
         '\n' | '\t' | '\r' => true,
@@ -248,6 +305,7 @@ fn draws(c: char) -> bool {
         | '\u{feff}'
         | '\u{ffa0}'
         | '\u{fff0}'..='\u{fffb}'
+        | '\u{13430}'..='\u{1343f}'
         | '\u{1bca0}'..='\u{1bca3}'
         | '\u{1d173}'..='\u{1d17a}'
         | '\u{e0000}'..='\u{e0fff}' => false,
@@ -255,42 +313,61 @@ fn draws(c: char) -> bool {
     }
 }
 
-/// Whether `c`, which draws nothing, shapes what is `before` or `after` it,
-/// where Claude Code leaves it too.
+/// The letters of England's, Scotland's or Wales's flag, after its 🏴.
+static FLAG: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^[\x{E0061}-\x{E007A}]{5}\x{E007F}$").unwrap());
+
+/// The letters and marks that U+200C and U+200D join, or keep apart: Arabic
+/// and Persian (but for the stretch U+0640), Syriac, the scripts of India,
+/// Burmese, Khmer.
+static JOINED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"[\p{L}\p{M}&&[\x{600}-\x{63F}\x{641}-\x{77F}\x{8A0}-\x{DFF}\x{1000}-\x{109F}\x{1780}-\x{17FF}]]",
+    )
+    .unwrap()
+});
+
+/// An emoji, but for the digits and a flag's two letters.
+static EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[\p{Emoji}&&[^0-9#*\x{1F1E6}-\x{1F1FF}]]").unwrap()
+});
+
+/// Whether `c`, which draws nothing, shapes what is `before` or `after` it.
+/// Never more than what Claude Code leaves there: it waits for the rest.
 fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
-    let beside = |script: fn(char) -> bool| before.is_some_and(script) || after.is_some_and(script);
+    let is = |side: Option<char>, class: &regex::Regex| {
+        side.is_some_and(|c| class.is_match(c.encode_utf8(&mut [0; 4])))
+    };
+    let within = |side: Option<char>, script: fn(char) -> bool| side.is_some_and(script);
     match c {
-        // Between the emoji of one, and between letters that join: Arabic
-        // and Persian, the scripts of India, Khmer, Mongolian.
-        '\u{200d}' if before.is_some_and(emoji) && after.is_some_and(emoji) => true,
-        '\u{200c}' | '\u{200d}' => beside(|c| {
-            matches!(c, '\u{600}'..='\u{dff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{18af}'
-                | '\u{a800}'..='\u{abff}' | '\u{10a00}'..='\u{1e95f}')
-        }),
+        // Between the emoji of one, or after a letter that joins.
+        '\u{200d}' => is(before, &JOINED) || is(before, &EMOJI) && is(after, &EMOJI),
+        // Also before one, for a Persian ending on a Latin word.
+        '\u{200c}' => {
+            is(before, &JOINED) || is(after, &JOINED) && before.is_some_and(|c| !c.is_whitespace())
+        }
         // An emoji drawn as one, or as text; a keycap.
-        '\u{fe0e}' | '\u{fe0f}' => before.is_some_and(emoji) || after == Some('\u{20e3}'),
-        // A flag's letters.
-        '\u{e0020}'..='\u{e007f}' => before == Some('\u{1f3f4}'),
-        // Which way a text written from right to left goes on.
-        '\u{61c}' | '\u{200e}' | '\u{200f}' => beside(|c| {
-            matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
-                | '\u{10800}'..='\u{10fff}' | '\u{1e800}'..='\u{1efff}')
-        }),
+        '\u{fe0e}' | '\u{fe0f}' => {
+            is(before, &EMOJI)
+                || matches!(before, Some('0'..='9' | '#' | '*')) && after == Some('\u{20e3}')
+        }
+        // Where a text written from right to left begins or ends.
+        '\u{61c}' | '\u{200e}' | '\u{200f}' => {
+            let rtl = |c| {
+                matches!(c, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'
+                    | '\u{1e800}'..='\u{1efff}')
+            };
+            within(before, rtl) != within(after, rtl)
+        }
         // Where a word ends: Thai, Lao, Burmese and Khmer have no space there.
-        '\u{200b}' => beside(
-            |c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'),
-        ),
-        '\u{17b4}' | '\u{17b5}' => beside(|c| matches!(c, '\u{1780}'..='\u{17ff}')),
-        '\u{180b}'..='\u{180f}' => beside(|c| matches!(c, '\u{1800}'..='\u{18af}')),
+        '\u{200b}' => {
+            let spaceless = |c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}');
+            within(before, spaceless) && within(after, spaceless)
+        }
+        '\u{17b4}' | '\u{17b5}' => within(before, |c| matches!(c, '\u{1780}'..='\u{17ff}')),
+        '\u{180b}'..='\u{180f}' => within(before, |c| matches!(c, '\u{1800}'..='\u{18af}')),
         _ => false,
     }
-}
-
-/// Whether `c` can be an emoji.
-fn emoji(c: char) -> bool {
-    matches!(c, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
-        | '\u{2190}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
-        | '\u{1f000}'..='\u{1faff}')
 }
 
 /// The Backspaces that erase a pasted draft: one per character, eight per
@@ -880,7 +957,16 @@ pub(crate) mod tests {
             let typed = typed_text(text);
             assert!(!typed.contains(['\u{1b}', '\u{9b}']), "{typed:?}");
         }
-        assert_eq!(typed_text("a\u{0}b\u{7}\u{7f}\u{85}\tc\r\nd"), "ab\tc\r\nd");
+        assert_eq!(typed_text("a\u{0}b\u{7}\u{7f}\u{84}\tc\r\nd"), "ab\tc\r\nd");
+    }
+
+    // Prevents: words that stick together where a line ended, as in a text
+    // copied from Word, whose line ends inside a paragraph are U+000B.
+    #[test]
+    fn every_end_of_a_line_is_typed_as_one() {
+        for end in ['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'] {
+            assert_eq!(typed_text(&format!("one{end}two")), "one\ntwo", "{end:?}");
+        }
     }
 
     // Prevents: a turn that never begins, because Claude Code took an unseen
@@ -897,18 +983,34 @@ pub(crate) mod tests {
             ("\u{feff}Hello\u{200b} world", "Hello world"),
             ("Do\u{ad}nau 10\u{2060}km", "Donau 10km"),
             ("a\u{200d}b auf\u{200c}lage shop\u{fe0f}", "ab auflage shop"),
-            ("Hi\u{e0061}\u{e0062} there\u{3164}", "Hi there"),
+            ("Hi\u{e0061}\u{e0062} there\u{3164}\u{ffa0}", "Hi there"),
+            ("a\u{61c}b\u{1bca0}c\u{1d173}d", "abcd"),
             // Beside what it doesn't shape.
             ("Shipped 🎉\u{200b} by Mira", "Shipped 🎉 by Mira"),
             ("🎉\u{200d} café\u{200d} да\u{200c}м", "🎉 café дам"),
+            ("a\u{200d}👩 🇧🇷\u{200d}🎉 ـ\u{200d}م", "a👩 🇧🇷🎉 ـم"),
+            (
+                "🎉\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+                "🎉",
+            ),
             ("ok —\u{200f} 日本\u{200b}語 é\u{fe0f}", "ok — 日本語 é"),
-            ("ש\u{34f}ל \u{1100}\u{1160}", "של \u{1100}"),
-            ("Mira\u{fff9}shop\u{fffb}", "Mirashop"),
-            ("one\u{2028}two\u{2029}three", "one\ntwo\nthree"),
+            ("ש\u{34f}ל\u{200f}ש \u{1100}\u{1160}", "שלש \u{1100}"),
+            ("ok ✓\u{fe0f} a →\u{fe0f} b 1\u{fe0f}", "ok ✓ a → b 1"),
+            ("ใช้\u{200b}GitHub ก\u{200b} ข", "ใช้GitHub ก ข"),
+            ("می \u{200c}خواهم a\u{200d}م", "می خواهم aم"),
+            // Twice, where once does.
+            (
+                "م\u{200c}\u{200c}ن ❤\u{fe0f}\u{fe0f}\u{200d}\u{200d}🔥",
+                "م\u{200c}ن ❤\u{fe0f}\u{200d}🔥",
+            ),
+            ("a\u{17b4}b x\u{180b}y 🏴\u{e0067}\u{e007f}", "ab xy 🏴"),
+            (
+                "Mira\u{fff9}shop\u{fffb} \u{13000}\u{13430}\u{13000}",
+                "Mirashop \u{13000}\u{13000}",
+            ),
             // A command shows as one, to Claude Code and to who looks for it.
-            ("\u{200b}/cost", "/cost"),
-            ("\u{200d}\u{fe0f}!ls", "!ls"),
-            ("/co\u{ad}st", "/cost"),
+            ("\u{200b}/cost now", "/cost now"),
+            ("/co\u{ad}st now", "/cost now"),
             ("\u{200b}\u{2060}", ""),
         ] {
             assert_eq!(typed_text(text), typed, "{text:?}");
@@ -919,14 +1021,15 @@ pub(crate) mod tests {
     #[test]
     fn what_shapes_an_emoji_or_a_word_is_typed() {
         for text in [
-            "👩‍🚀 👨‍👩‍👧 ❤️‍🔥 ✍🏽 1️⃣ #️⃣ ©️ 🏴‍☠️",
+            "👩‍🚀 👨‍👩‍👧 ❤️‍🔥 ✍🏽 1️⃣ #️⃣ ©️ 🏴‍☠️ ☎\u{fe0e}",
             "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} won",
-            "می\u{200c}خواهم PDF\u{200c}ها را ببینم",
+            "می\u{200c}خواهم PDF\u{200c}ها را ببینم ه\u{200d} م",
             "क\u{94d}\u{200d}ष क\u{94d}\u{200c}ष",
             "ශ්\u{200d}\u{dbb}ී",
             "abc \u{200f}שלום\u{200f} 5\u{200f}שח",
             "ᠪ\u{180b}ᠠ ᠨ\u{180e}ᠠ",
-            "ก\u{200b}ข",
+            "ก\u{200b}ข ក\u{200b}ខ",
+            "ក\u{17b4} ក\u{17b5}ខ",
             "olá, ação — “ok” … \u{a0}日本",
         ] {
             assert_eq!(typed_text(text), text);
@@ -937,13 +1040,65 @@ pub(crate) mod tests {
     #[test]
     fn a_word_that_closes_claude_code_is_typed_as_a_sentence() {
         for word in CLOSING_WORDS {
-            assert_eq!(typed_text(word), format!("{word}."));
-            assert_eq!(
-                typed_text(&format!(" {word}\u{200b}\n")),
-                format!(" {word}.")
-            );
+            let said = |text: &str| typed_text(text).trim_end().to_string();
+            assert_eq!(said(word), format!("{word}."));
+            assert_eq!(said(&format!(" {word}\u{200b}\n")), format!(" {word}."));
         }
-        for text in ["exit now", "Exit", "please quit", "exit.", "/exit", "q"] {
+        for text in ["exit now", "Exit", "please quit", "exit.", "/exit now", "q"] {
+            assert_eq!(typed_text(text), text);
+        }
+    }
+
+    // Prevents: a message that Claude Code obeys, or answers itself, though
+    // nobody wrote a command: only a `!` that was the first character runs
+    // in the shell.
+    #[test]
+    fn what_only_looks_like_a_command_is_typed_as_text() {
+        for (text, typed) in [
+            ("!ls", "!ls"),
+            ("\u{200b}!ls", " !ls"),
+            ("\u{7}\u{202a}!ls", " !ls"),
+            ("/", " /"),
+            ("/ or \\ here", " / or \\ here"),
+            ("//todo", " //todo"),
+            ("/cost now", "/cost now"),
+        ] {
+            assert_eq!(typed_text(text), typed, "{text:?}");
+        }
+    }
+
+    // Prevents: a message that stays in the field, with a line more or with
+    // an emoji or a file picked in it, and one that runs another command
+    // than the one written (`/ex` closed Claude Code).
+    #[test]
+    fn the_end_of_a_message_lets_the_enter_send_it() {
+        for text in [
+            "see dir\\",
+            "nice :tada",
+            "(nice :tada",
+            "one\n:tada",
+            "in @./sr",
+            "in @/usr/li",
+            "in @\"./sr",
+        ] {
+            assert_eq!(typed_text(text), format!("{text} "));
+            assert_eq!(typed_text(&format!("{text}\u{200b}")), format!("{text} "));
+        }
+        for (text, typed) in [
+            ("/ex", "/ex\n"),
+            ("/hel ", "/hel\n"),
+            ("\u{200b}/cost", "/cost\n"),
+            ("/review @./sr", "/review @./sr "),
+        ] {
+            assert_eq!(typed_text(text), typed);
+        }
+        for text in [
+            "a\\ b",
+            "at 10:30 we",
+            "in @./src and",
+            "nice :tada\n",
+            "ok",
+        ] {
             assert_eq!(typed_text(text), text);
         }
     }
@@ -958,11 +1113,16 @@ pub(crate) mod tests {
             "🏴",
             " ",
             "\n",
+            "\t",
             "/",
             "!",
             "1",
+            ":",
+            "@",
+            "\\",
             "\u{20e3}",
             "\u{200b}",
+            "\u{200c}",
             "\u{200d}",
             "\u{fe0f}",
             "\u{202a}",
@@ -972,6 +1132,7 @@ pub(crate) mod tests {
             "\u{1b}",
             "[201~",
             "\u{ad}",
+            "\u{b}",
             "ก",
             "ک",
             "exit",

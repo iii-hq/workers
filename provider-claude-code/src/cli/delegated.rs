@@ -31,7 +31,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 use crate::cli::config::Config;
-use crate::cli::pane::typed_text;
+use crate::cli::pane::seen;
 use crate::cli::worker::Worker;
 
 /// The flags that run Claude Code without permission questions, or let it
@@ -55,10 +55,10 @@ pub const COMMAND_PREFIXES: [char; 4] = ['!', '/', '&', '#'];
 
 /// Why `text` cannot be typed into a delegated conversation's terminal, if
 /// it cannot: it starts with a command character, once what is not typed is
-/// gone ([`typed_text`]), or holds a control character (an Escape ends the
+/// gone ([`seen`]), or holds a control character (an Escape ends the
 /// paste early; what follows is typed as keys). Newlines and tabs are text.
 pub fn typed_refusal(text: &str) -> Option<String> {
-    if let Some(prefix) = typed_text(text)
+    if let Some(prefix) = seen(text)
         .trim_start()
         .chars()
         .next()
