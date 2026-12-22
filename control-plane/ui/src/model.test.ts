@@ -353,10 +353,15 @@ describe('who closed an attention item', () => {
     const by = { origin: 'local', actor: { type: 'system', id: 'control-plane' } }
     expect(resolverText(by)).toBe('closed on its own')
     expect(resolverText({ origin: 'local', actor: { type: 'user' } })).toBe('by you · here')
-    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud' } })).toBe('by iii cloud · cloud')
+    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud' } })).toBe('by iii cloud')
     expect(resolverText({ type: 'system', reason: 'activity_ended' })).toBe('closed on its own')
     expect(resolverText({ type: 'system', reason: 'provider_no_longer_lists_it' })).toBe('closed on its own')
     expect(resolverText(null)).toBe('resolved')
+  })
+  it('never shows a raw actor or origin', () => {
+    expect(resolverText({ origin: 'cloud', actor: { type: 'cloud_user' } })).toBe('by you · iii cloud')
+    expect(resolverText({ origin: 'channel', actor: { type: 'user', id: 'slack' } })).toBe('by you · Slack')
+    expect(resolverText({ origin: 'local', actor: { type: 'agent' } })).toBe('by an agent · here')
   })
 })
 

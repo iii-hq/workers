@@ -379,7 +379,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
               </div>
             </>
           )}
-          <RecentlyResolved host={host} />
+          <RecentlyResolved host={host} activities={[...(raw?.active ?? []), ...(raw?.completed ?? [])]} />
         </div>
       )
     } else if (view === 'resources') {

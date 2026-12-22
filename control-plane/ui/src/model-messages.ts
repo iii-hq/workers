@@ -6,6 +6,7 @@
  */
 
 import { channelState, channelWord } from './company'
+import { resolverText } from './model'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
@@ -64,6 +65,25 @@ export function waitingMessages(messages: readonly ThreadMessage[]): ThreadMessa
   let from = messages.length
   while (from > 0 && messages[from - 1]?.role === 'contact') from -= 1
   return messages.slice(from)
+}
+
+// --- the result (7) ---------------------------------------------------------------------------
+
+/**
+ * What Recently resolved says beside an item. A message says how it was answered (the guide's results); anything
+ * else, and a message the control plane closed on its own, says who closed it.
+ */
+export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activity_id' | 'resolved_by'>, activities: readonly Pick<ActivitySummary, 'id' | 'started_from'>[]): string {
+  const by = item.resolved_by
+  if (!isMessageItem(item)) return resolverText(by)
+  if (item.state === 'dismissed') return 'Dismissed'
+  const type = by?.actor?.type ?? by?.type
+  if (!by || (by.origin !== 'channel' && type !== 'agent' && type !== 'user' && type !== 'cloud_user')) return resolverText(by)
+  const channel = (by.origin === 'channel' ? by.actor?.id : null) ?? activities.find((a) => a.id === item.activity_id)?.started_from
+  const word = isMessageChannel(channel) ? channelWord(channel) : null
+  if (by.origin === 'channel') return `Answered in ${word ?? 'the channel'}`
+  const answered = type === 'agent' ? 'Answered by the agent, as you' : 'Answered by you'
+  return word ? `${answered} · ${word}` : answered
 }
 
 // --- the row ----------------------------------------------------------------------------------

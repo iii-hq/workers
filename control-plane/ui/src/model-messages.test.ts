@@ -20,6 +20,7 @@ import {
   perPerson,
   refusalCode,
   refusalWords,
+  resultText,
   sendsAsLine,
   splitMessages,
   threadIdOf,
@@ -264,5 +265,34 @@ describe('opening a row of the Work tree', () => {
     expect(messageThreadOf('a2', rows)).toBeNull()
     expect(messageThreadOf('not-loaded', rows)).toBeNull()
     expect(messageThreadOf(null, rows)).toBeNull()
+  })
+})
+
+describe('the result of a resolved message', () => {
+  const message = (resolved_by: AttentionItem['resolved_by'], o: Partial<AttentionItem> = {}) => ({ kind: 'message', state: 'resolved', activity_id: 't1', resolved_by, ...o }) as AttentionItem
+  const threads = [{ id: 't1', started_from: 'slack' }] as ActivitySummary[]
+  const say = (item: AttentionItem) => resultText(item, threads)
+
+  it('says it was answered in the channel itself', () => {
+    expect(say(message({ origin: 'channel', actor: { type: 'user', id: 'slack' } }))).toBe('Answered in Slack')
+    expect(resultText(message({ origin: 'channel', actor: { type: 'user', id: 'telegram' } }), [])).toBe('Answered in Telegram')
+  })
+  it('says the person answered, from the Console or from iii cloud', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }))).toBe('Answered by you · Slack')
+    expect(say(message({ origin: 'cloud', actor: { type: 'cloud_user' } }))).toBe('Answered by you · Slack')
+  })
+  it('says the agent answered', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · Slack')
+    expect(say(message({ origin: 'cloud', actor: { type: 'agent' } }))).toBe('Answered by the agent, as you · Slack')
+  })
+  it('says it was dismissed', () => {
+    expect(say(message({ origin: 'local', actor: { type: 'user', id: 'local' } }, { state: 'dismissed' }))).toBe('Dismissed')
+  })
+  it('leaves the channel out when nothing names it', () => {
+    expect(resultText(message({ origin: 'local', actor: { type: 'user' } }), [])).toBe('Answered by you')
+  })
+  it('keeps the closings of the control plane and of other items as they read', () => {
+    expect(say(message({ type: 'system', reason: 'activity_ended' }))).toBe('closed on its own')
+    expect(say(message({ origin: 'local', actor: { type: 'user' } }, { kind: 'approval' }))).toBe('by you · here')
   })
 })
