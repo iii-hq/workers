@@ -4,10 +4,7 @@
  * Attributes the list does not carry are read as absent.
  */
 
-import type { ExtensionIii } from '@iii-dev/console-ui'
-import { executePreview, isStale, requestPreview } from './api'
-import { failedResults, outcomeOf } from './model'
-import type { ActivitySummary, Command } from './types'
+import type { ActivitySummary } from './types'
 
 export type OutsideKind = 'agent' | 'port' | 'process' | 'container'
 
@@ -148,15 +145,13 @@ export function outsideActions(a: ActivitySummary): OutsideAction[] {
 
 // --- the stop question (5.6) ------------------------------------------------------------------
 
-/** "Stop Program name?" and what it ends and frees. It informs; it never blocks. */
-export function stopQuestion(a: ActivitySummary, pid: number | null): { headline: string; detail: string } {
+/** What the one-line question says about stopping something iii did not start: what it frees, or what stays. */
+export function stopNote(a: ActivitySummary): string {
   const k = outsideKind(a)
-  const { title } = outsideTitle(a)
+  if (k === 'container') return 'Docker keeps it; Restart brings it back'
+  if (k === 'agent') return 'Its conversation stays where it runs'
   const port = a.ports?.[0]
-  if (k === 'container') return { headline: `Stop ${title}?`, detail: 'Docker keeps the container; Restart brings it back.' }
-  if (k === 'agent') return { headline: `Stop ${title}?`, detail: `iii didn't start it. Stopping ends ${title}. Its conversation stays where it runs.` }
-  const ends = pid != null ? `process ${pid}` : 'the process'
-  return { headline: `Stop ${title}?`, detail: `iii didn't start it. Stopping ends ${ends}${port != null ? ` and frees :${port}` : ''}. Whatever it was doing stops too.` }
+  return port != null ? `Frees :${port}` : "iii didn't start it. Whatever it was doing stops too"
 }
 
 /** The failure of a stop: what happened and the next step. */
@@ -166,25 +161,6 @@ export function stopFailure(name: string, reason: string | null | undefined): { 
   if (r.includes('not_running') || r.includes('not running')) return { headline: `${name} had already ended`, detail: 'Nothing was left to stop. It leaves the list on the next look.' }
   if (r.includes('identity')) return { headline: `Couldn't stop ${name}`, detail: 'The process changed since iii looked. Look again, then stop it.' }
   return { headline: `Couldn't stop ${name}`, detail: 'It is still running. Try again, or stop it from a terminal.' }
-}
-
-export type StopOutcome = { ok: true } | { ok: false; headline: string; detail: string }
-
-/**
- * Stop through the control plane's own stop: a preview, then its execution, which ends the process by its
- * identity. A stale answer means the row changed while the person decided; a command that completed or is still
- * working stopped it. Errors of the calls themselves are the caller's.
- */
-export async function stopOutside(iii: ExtensionIii, activity: ActivitySummary, key: string): Promise<StopOutcome> {
-  const name = outsideTitle(activity).title
-  const preview = await requestPreview(iii, 'stop', { activity_id: activity.id }, false)
-  const answer = await executePreview(iii, preview.preview_id, key)
-  if (isStale(answer)) return { ok: false, headline: `Couldn't stop ${name}`, detail: 'It changed while you decided. Look at it again, then stop it.' }
-  const command: Command = answer
-  const outcome = outcomeOf(command)
-  if (outcome === 'completed' || outcome === 'working') return { ok: true }
-  const failed = failedResults(command)[0]
-  return { ok: false, ...stopFailure(name, failed?.reason ?? command.status) }
 }
 
 /** The sentence for an agent outside tmux in Needs you: what to do. */

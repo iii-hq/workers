@@ -58,6 +58,18 @@ fn parse(text: Option<String>) -> Option<Value> {
     text.and_then(|t| serde_json::from_str(&t).ok())
 }
 
+/// The stored brief: `{wants, matters, reply, facts, risk}`. One from before
+/// 5.6 was `{text, facts}`, a paragraph, which stands for what the person
+/// wants; those leave with their text, 30 days after the thread ends.
+fn brief_of(stored: Value) -> Value {
+    match stored.get("text") {
+        Some(text) => json!({
+            "wants": text, "matters": null, "reply": null, "facts": stored["facts"], "risk": null,
+        }),
+        None => stored,
+    }
+}
+
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
     Ok(Thread {
         id: r.get(0)?,
@@ -71,7 +83,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         place: parse(r.get(8)?),
         sender_label: r.get(9)?,
         context: parse(r.get(10)?),
-        brief: parse(r.get(11)?),
+        brief: parse(r.get(11)?).map(brief_of),
         brief_state: r.get(12)?,
         brief_session: r.get(13)?,
         brief_turn: r.get(14)?,
@@ -816,6 +828,18 @@ mod tests {
         assert_ne!(id, external_id("slack", "T1:D3"));
         // The address is not in it.
         assert!(!id.contains("T1"));
+    }
+
+    #[test]
+    fn a_brief_from_before_the_three_sentences_is_what_the_person_wants() {
+        let old = json!({ "text": "Bob asks about the deploy.", "facts": [{ "ref": "KAN-1" }] });
+        assert_eq!(
+            brief_of(old),
+            json!({ "wants": "Bob asks about the deploy.", "matters": null, "reply": null,
+                    "facts": [{ "ref": "KAN-1" }], "risk": null })
+        );
+        let new = json!({ "wants": "w", "matters": "m", "reply": null, "facts": [], "risk": null });
+        assert_eq!(brief_of(new.clone()), new);
     }
 
     fn thread_of(place: Option<Value>, sender: &str) -> Thread {

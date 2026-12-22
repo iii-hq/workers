@@ -38,12 +38,13 @@ export function MemBar({ fraction, warn }: { fraction: number | null; warn?: boo
   )
 }
 
-export function Slots({ count }: { count: number }) {
+/** A dot per agent: filled while it works, hollow while it waits or idles. */
+export function Slots({ count, working }: { count: number; working: number }) {
   const shown = Math.min(count, 8)
   return (
     <span className="cp-ui-slots" aria-hidden="true">
       {Array.from({ length: shown }, (_, i) => (
-        <i key={`slot-${i}`} />
+        <i key={`slot-${i}`} className={i < working ? undefined : 'is-off'} />
       ))}
     </span>
   )

@@ -11,6 +11,7 @@ import {
   filterWork,
   nextRun,
   flagsOf,
+  flatColumns,
   flattenRows,
   groupSiblings,
   menuItems,
@@ -27,7 +28,7 @@ import {
   statusOf,
   workGroups,
 } from './model-work'
-import type { ActivitySummary, AttentionItem } from './types'
+import type { ActivitySummary, AttentionItem, Heavy } from './types'
 
 function act(over: Partial<ActivitySummary>): ActivitySummary {
   return {
@@ -39,7 +40,7 @@ function act(over: Partial<ActivitySummary>): ActivitySummary {
 function item(over: Partial<AttentionItem>): AttentionItem {
   return { id: 'i', activity_id: 'a', project_id: 'p', source: 's', kind: 'approval', severity: 'warning', title: null, description: null, actions: [], state: 'open', created_at: 1, ...over }
 }
-const ctx = { orphan: false, heavy: false, waitsOn: null, terminalWaits: false, noAgent: false, now: 10 * 60000 } as const
+const ctx = { orphan: false, heavy: null, waitsOn: null, terminalWaits: false, noAgent: false, now: 10 * 60000 } as const
 
 describe('kinds', () => {
   it('tells every row of work-B §5.4', () => {
@@ -61,6 +62,8 @@ describe('kinds', () => {
   })
 })
 
+const heavyOf = (id: string): Heavy => ({ activity_id: id, name: id, kind: 'shell.job', project_id: null, why: 'cpu', cpu_percent: 100, rss_bytes: 1, capabilities: ['stop'] })
+
 describe('status', () => {
   it('reads the states of §5.5', () => {
     expect(statusOf(act({ observed_state: 'pending', queue_position: 2 }), 'agent', ctx)).toMatchObject({ word: 'Queued', hollow: true, detail: 'waits for a slot · 2' })
@@ -70,7 +73,8 @@ describe('status', () => {
     expect(statusOf(act({ observed_state: 'unknown' }), 'agent', ctx)).toMatchObject({ word: "Can't see it", hollow: true })
     expect(statusOf(act({ management: 'observed' }), 'agent', ctx)).toMatchObject({ word: 'Running', detail: 'observed', dot: 'accent' })
     expect(statusOf(act({ kind: 'shell.job', ports: [3000], used_by_count: 2 }), 'devserver', ctx)).toMatchObject({ word: 'Listening', detail: 'used by 2' })
-    expect(statusOf(act({ kind: 'shell.job' }), 'shell', { ...ctx, heavy: true }).word).toBe('Using a lot of CPU')
+    expect(statusOf(act({ kind: 'shell.job' }), 'shell', { ...ctx, heavy: heavyOf('j') }).word).toBe('Using a lot of CPU')
+    expect(statusOf(act({ kind: 'shell.job' }), 'shell', { ...ctx, heavy: { ...heavyOf('j'), why: 'memory' } }).word).toBe('Using a lot of memory')
     expect(statusOf(act({}), 'agent', { ...ctx, orphan: true })).toMatchObject({ word: 'Orphan', detail: 'session ended' })
     expect(statusOf(act({ kind: 'schedule.task', next_run_at: 40 * 60000 }), 'schedule', ctx).detail).toBe('next run in 30 min')
   })
@@ -238,6 +242,12 @@ describe('sort, paths and filters', () => {
     expect(sortRows(rows, 'cpu').map((r) => r.id)).toEqual(['c', 'a'])
     expect(sortRows(rows, 'newest').map((r) => r.id)).toEqual(['c', 'a'])
     expect(sortRows(rows, 'name').map((r) => r.id)).toEqual(['c', 'a'])
+    // By CPU, a heavy tree counts as a whole, a worker can be the first, and what has no reading is left out.
+    const worker = act({ id: 'wk', kind: 'worker.instance', name: 'orders', cpu_percent: 30 })
+    const thread = act({ id: 't', kind: 'message.thread', cpu_percent: null })
+    expect(sortRows([...rows, worker, thread], 'cpu', (a) => (a.id === 'a' ? 100 : a.cpu_percent)).map((r) => r.id)).toEqual(['a', 'c', 'wk'])
+    expect(sortRows([...rows, worker], 'newest').map((r) => r.id)).toEqual(['c', 'a'])
+    expect(flatColumns(rows, false)).toEqual(['name', 'where', 'cpu', 'age', 'act'])
     const wf = act({ id: 'w', kind: 'workflow.run', name: 'Release' })
     const step = act({ id: 's', kind: 'workflow.node', name: 'Build', parent_id: 'w' })
     const job = act({ id: 'j', kind: 'shell.job', parent_id: 's' })
@@ -264,7 +274,9 @@ describe('sort, paths and filters', () => {
     const byId = new Map([job].map((a) => [a.id, a]))
     const flags = flagsOf([item({ kind: 'orphan', activity_id: 'j' }), item({ id: 'x', kind: 'resource_warning', activity_id: 'j' })], byId)
     expect(flags.orphans.has('j')).toBe(true)
-    expect(flags.heavy.has('j')).toBe(true)
+    // A budget or idle warning is not heavy: only the control plane's own list is.
+    expect(flags.heavy.size).toBe(0)
+    expect(flagsOf([], byId, [heavyOf('j')]).heavy.get('j')?.why).toBe('cpu')
     expect(bulkCounts([job], flags, byId)).toEqual({ background: 1, unused: 1 })
     const mine = act({ id: 'g', started_from: 'console' })
     expect(bulkCounts([mine], flags, new Map([[mine.id, mine]])).background).toBe(0)

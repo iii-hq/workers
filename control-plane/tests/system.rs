@@ -346,15 +346,19 @@ async fn a_busy_program_outside_iii_shows_and_one_inside_never_does() {
             .await
             .ok()?;
         let heavy = summary["heavy"].as_array()?.clone();
-        let of = |kind: &str| heavy.iter().find(|h| h["kind"] == kind).cloned();
-        Some((of("process.outside")?, of("shell.job")?))
+        // Other programs of the machine may be heavier than the one of this test.
+        let of = |field: &str, value: &str| heavy.iter().find(|h| h[field] == value).cloned();
+        Some((
+            of("activity_id", shown["id"].as_str()?)?,
+            of("name", "busy-job")?,
+        ))
     })
     .await
     .expect("both are heavy");
-    assert_eq!(heavy.0["activity_id"], shown["id"]);
+    assert_eq!(heavy.0["kind"], "process.outside");
     assert_eq!(heavy.0["why"], "cpu");
     assert_eq!(heavy.0["capabilities"], json!(["stop"]));
-    assert_eq!(heavy.1["name"], "busy-job");
+    assert_eq!(heavy.1["kind"], "shell.job");
     assert!(heavy.1["cpu_percent"].as_f64().unwrap() > 50.0);
     // It stays while it is busy: it is not a target, so `top` keeps seeing it.
     stays_running(&caller, "processes", &outside.pid, 8).await;
