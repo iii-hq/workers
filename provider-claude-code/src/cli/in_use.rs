@@ -275,7 +275,7 @@ fn commands_of(kind: Kind, commands: &[(Kind, String)]) -> Option<String> {
 }
 
 /// The notice of a move to the account `to` that waits (D391): "Still on
-/// Black Trench: it moves to Acmed when 1 sub-agent finishes." `from`: the
+/// Personal: it moves to Studio when 1 sub-agent finishes." `from`: the
 /// account in use, when it is known.
 pub fn move_held(from: Option<&str>, to: &str, holds: Holds) -> String {
     let when = match holds {
@@ -300,7 +300,7 @@ pub fn move_dropped(on: &str) -> String {
     format!("Stays on {on}.")
 }
 
-/// The notice of a done move (D391): "Now on Acmed. Ended with the move: 1
+/// The notice of a done move (D391): "Now on Studio. Ended with the move: 1
 /// background command (Wait for the review)."
 pub fn moved(to: &str, ended: &Ended) -> String {
     let mut line = format!("Now on {to}.");
@@ -649,8 +649,8 @@ mod tests {
     #[test]
     fn a_held_move_says_what_holds_it() {
         assert_eq!(
-            move_held(Some("Black Trench"), "Acmed", Holds::SubAgents(1)),
-            "Still on Black Trench: it moves to Acmed when 1 sub-agent finishes."
+            move_held(Some("Personal"), "Studio", Holds::SubAgents(1)),
+            "Still on Personal: it moves to Studio when 1 sub-agent finishes."
         );
         assert_eq!(
             move_held(Some("Studio"), "Personal", Holds::SubAgents(2)),
@@ -677,10 +677,10 @@ mod tests {
             ..Ended::default()
         };
         assert_eq!(
-            moved("Acmed", &ended),
-            "Now on Acmed. Ended with the move: 1 background command (Wait for the review)."
+            moved("Studio", &ended),
+            "Now on Studio. Ended with the move: 1 background command (Wait for the review)."
         );
-        assert_eq!(moved("Acmed", &Ended::default()), "Now on Acmed.");
+        assert_eq!(moved("Studio", &Ended::default()), "Now on Studio.");
         let ended = Ended {
             answer: true,
             sub_agents: 2,
