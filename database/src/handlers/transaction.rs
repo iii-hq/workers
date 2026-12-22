@@ -61,7 +61,7 @@ fn failed_index_of(e: &crate::error::DbError) -> Option<usize> {
     }
 }
 
-pub async fn handle(state: &AppState, req: TxReq) -> Result<TxResp, String> {
+pub async fn handle_transaction(state: &AppState, req: TxReq) -> Result<TxResp, String> {
     let db = state.resolve_db(req.db).await.map_err(err_to_str)?;
     let pool = state.pool(&db).await.map_err(err_to_str)?;
 
@@ -255,7 +255,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn tx_commits_when_all_succeed() {
         let st = state();
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -265,7 +265,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let resp = handle(
+        let resp = handle_transaction(
             &st,
             tx_req(json!({
                 "db": "primary",
@@ -286,7 +286,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn tx_returns_failed_index_on_rollback() {
         let st = state();
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -296,7 +296,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let resp = handle(
+        let resp = handle_transaction(
             &st,
             tx_req(json!({
                 "db": "primary",
@@ -352,7 +352,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn tx_rejects_transaction_control_sql_with_statement_index() {
         let st = state();
-        let err = handle(
+        let err = handle_transaction(
             &st,
             tx_req(json!({
                 "db": "primary",
@@ -372,7 +372,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn tx_rejects_empty_statement() {
         let st = state();
-        let err = handle(
+        let err = handle_transaction(
             &st,
             tx_req(json!({
                 "db": "primary",

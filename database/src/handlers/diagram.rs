@@ -194,7 +194,10 @@ fn node_height(columns: usize) -> f64 {
     HEADER_HEIGHT + (columns.min(MAX_ROWS) as f64) * ROW_HEIGHT + 2.0 * NODE_PAD_Y
 }
 
-pub async fn handle(state: &AppState, req: SchemaDiagramReq) -> Result<SchemaDiagramResp, String> {
+pub async fn handle_diagram(
+    state: &AppState,
+    req: SchemaDiagramReq,
+) -> Result<SchemaDiagramResp, String> {
     let described = schema::describe_schema(
         state,
         DescribeSchemaReq {

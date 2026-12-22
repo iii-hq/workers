@@ -128,7 +128,7 @@ pub async fn run(
     params: Vec<Value>,
     timeout_ms: u64,
 ) -> Result<Vec<serde_json::Map<String, Value>>, String> {
-    let resp = query::handle(
+    let resp = query::run_query(
         state,
         QueryReq {
             db: Some(db.to_string()),

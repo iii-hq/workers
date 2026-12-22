@@ -193,7 +193,7 @@ impl Placeholders {
         }
     }
 
-    fn take(&mut self) -> String {
+    fn next_placeholder(&mut self) -> String {
         let n = self.next;
         self.next += 1;
         match self.driver {
@@ -382,11 +382,11 @@ pub fn compile_where_typed(
         let bind = |params: &mut Vec<Value>, ph: &mut Placeholders, v: &Value| match cast_to {
             Some(ty) => {
                 params.push(as_cast_text(v));
-                format!("{}::text::{ty}", ph.take())
+                format!("{}::text::{ty}", ph.next_placeholder())
             }
             None => {
                 params.push(v.clone());
-                ph.take()
+                ph.next_placeholder()
             }
         };
 
@@ -432,7 +432,7 @@ pub fn compile_where_typed(
                     _ => "LIKE",
                 };
                 params.push(Value::String(pattern));
-                let p = ph.take();
+                let p = ph.next_placeholder();
                 // mysql reads a backslash in a string literal as an escape
                 // itself: `'\'` there is an unterminated literal.
                 let escape = match driver {

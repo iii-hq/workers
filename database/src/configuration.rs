@@ -2,9 +2,11 @@
 //! the `database` configuration entry.
 
 use crate::config::WorkerConfig;
+use crate::fx::{ConfigurationEnsure, ConfigurationGet, ConfigurationRegister};
 use crate::handlers::AppState;
 use crate::pool::{self, Pool};
 use iii_sdk::errors::Error;
+use iii_sdk::fx::{Call, Fx};
 use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -55,10 +57,15 @@ pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Re
 
 /// Initialize atomically when supported, otherwise use the warned legacy path.
 async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Result<(), String> {
+    // `ensure`, or `get` then `register` on an engine without it.
     initialization::ensure_with(payload, |function, payload| {
         call_configuration_with_retry(iii, function, payload)
     })
-    .await
+    .fx::<Call<ConfigurationEnsure>>()
+    .fx::<Call<ConfigurationGet>>()
+    .fx::<Call<ConfigurationRegister>>()
+    .await?;
+    Ok(())
 }
 
 #[path = "../../crates/config-client/src/initialization.rs"]
@@ -630,7 +637,7 @@ mod tests {
             runtime: Default::default(),
         };
         super::apply_config(&st, cfg, None).await.unwrap();
-        let ok = crate::handlers::query::handle(
+        let ok = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(serde_json::json!({ "db": "good", "sql": "SELECT 1 AS one" }))
                 .unwrap(),
@@ -638,7 +645,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ok.rows[0]["one"], 1);
-        let err = crate::handlers::query::handle(
+        let err = crate::handlers::query::handle_query(
             &st,
             serde_json::from_value(serde_json::json!({ "db": "huge", "sql": "SELECT 1" })).unwrap(),
         )
@@ -648,9 +655,10 @@ mod tests {
             err.contains("CONFIG_ERROR") && err.contains("`pool.max`"),
             "{err}"
         );
-        let listed = crate::handlers::list_databases::handle(&st, Default::default())
-            .await
-            .unwrap();
+        let listed =
+            crate::handlers::list_databases::handle_list_databases(&st, Default::default())
+                .await
+                .unwrap();
         let huge = listed.databases.iter().find(|d| d.name == "huge").unwrap();
         assert!(huge.error.as_deref().unwrap().contains("`pool.max`"));
         assert_eq!(listed.count, 2);

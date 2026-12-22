@@ -17,7 +17,7 @@ pub struct RunReq {
     pub params: Vec<Value>,
 }
 
-pub async fn handle(state: &AppState, req: RunReq) -> Result<QueryResp, String> {
+pub async fn handle_run_statement(state: &AppState, req: RunReq) -> Result<QueryResp, String> {
     let params = JsonParam::from_json_slice(&req.params).map_err(err_to_str)?;
     let (sql, mut guard) = state
         .handles
@@ -97,7 +97,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn run_unknown_handle_returns_statement_not_found() {
         let st = state_in_memory();
-        let err = handle(
+        let err = handle_run_statement(
             &st,
             run_req(json!({
                 "handle_id": "00000000-0000-0000-0000-000000000000",
@@ -115,7 +115,7 @@ mod tests {
         // pinned `prepareStatement` conn see the same database.
         let (st, _tmp) = state_on_disk();
         // execute() runs a single statement at a time, so issue them separately.
-        crate::handlers::execute::handle(
+        crate::handlers::execute::handle_execute(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -126,7 +126,7 @@ mod tests {
         .await
         .unwrap();
         for n in [1, 2, 3] {
-            crate::handlers::execute::handle(
+            crate::handlers::execute::handle_execute(
                 &st,
                 serde_json::from_value(json!({
                     "db": "primary",
@@ -139,7 +139,7 @@ mod tests {
             .unwrap();
         }
 
-        let prep = prepare::handle(
+        let prep = prepare::handle_prepare(
             &st,
             serde_json::from_value(json!({
                 "db": "primary",
@@ -151,7 +151,7 @@ mod tests {
         .unwrap();
         let id = prep.handle.id.clone();
 
-        let resp = handle(
+        let resp = handle_run_statement(
             &st,
             run_req(json!({
                 "handle_id": id,

@@ -26,6 +26,8 @@ use super::bus::{KEY_CAP, RowChangeBus, RowChangedEvent, now_ms};
 use super::sql::Op;
 use crate::config::{CaptureMode, WorkerConfig};
 use crate::connector::Connector;
+use crate::fx::{Postgres, SshServer};
+use iii_sdk::fx::{Connect, Fx};
 
 /// The NOTIFY channel the `iii_row_changed_notify()` database trigger
 /// function raises on.
@@ -429,11 +431,18 @@ async fn listen_once(db: &str, connector: &Connector, bus: &RowChangeBus) -> Res
             let (client, conn) = config
                 .connect(tls.clone())
                 .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<SshServer>>()
                 .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
         }
         None => {
-            let (client, conn) = config.connect(NoTls).await.map_err(|e| e.to_string())?;
+            let (client, conn) = config
+                .connect(NoTls)
+                .await
+                .fx::<Connect<Postgres>>()
+                .fx::<Connect<SshServer>>()
+                .map_err(|e| e.to_string())?;
             session(db, client, conn, bus).await
         }
     }

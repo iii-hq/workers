@@ -3,6 +3,8 @@
 use crate::config::{PoolConfig, TlsConfig};
 use crate::connector::Connector;
 use crate::error::DbError;
+use crate::fx::{Mysql, SshServer};
+use iii_sdk::fx::{Connect, Fx};
 use mysql_async::{Pool as MyPool, PoolConstraints, PoolOpts};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -107,9 +109,19 @@ impl MysqlPool {
     async fn get_conn(&self) -> Result<MysqlConn, mysql_async::Error> {
         if let Some(fallback) = &self.fallback {
             if self.use_fallback.load(Ordering::Relaxed) {
-                return fallback.get_conn().await;
+                return fallback
+                    .get_conn()
+                    .await
+                    .fx::<Connect<Mysql>>()
+                    .fx::<Connect<SshServer>>();
             }
-            return match self.inner.get_conn().await {
+            return match self
+                .inner
+                .get_conn()
+                .await
+                .fx::<Connect<Mysql>>()
+                .fx::<Connect<SshServer>>()
+            {
                 Err(mysql_async::Error::Driver(
                     mysql_async::DriverError::NoClientSslFlagFromServer,
                 )) => {
@@ -117,7 +129,11 @@ impl MysqlPool {
                     // case that falls back. A failed certificate check never
                     // lands here.
                     self.use_fallback.store(true, Ordering::Relaxed);
-                    fallback.get_conn().await
+                    fallback
+                        .get_conn()
+                        .await
+                        .fx::<Connect<Mysql>>()
+                        .fx::<Connect<SshServer>>()
                 }
                 other => other,
             };
@@ -128,7 +144,10 @@ impl MysqlPool {
     pub async fn acquire(&self) -> Result<MysqlConn, DbError> {
         let db_name = self.db_name.to_string();
         let waited_ms = self.acquire_timeout.as_millis() as u64;
-        let fut = self.get_conn();
+        let fut = self
+            .get_conn()
+            .fx::<Connect<Mysql>>()
+            .fx::<Connect<SshServer>>();
         match tokio::time::timeout(self.acquire_timeout, fut).await {
             Ok(Ok(conn)) => Ok(conn),
             Ok(Err(e)) => {
