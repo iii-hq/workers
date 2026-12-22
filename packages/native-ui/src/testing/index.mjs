@@ -713,6 +713,10 @@ class TestHost {
     if (this.catalog < 6 && CATALOG_6_METHODS.has(name)) {
       return this._error(reqId, 'unsupported', `unknown request method ${method}`)
     }
+    // Home draws no question: one that waited would come up out of its place, when the app opens.
+    if (OVER_THE_PAGE.has(name) && this._fromWidget()) {
+      return this._error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
+    }
     switch (name) {
       case 'call': {
         if (!this._allowed(args.fn)) return this._error(reqId, 'forbidden', `${ns} may only call ${ns}::… functions`)

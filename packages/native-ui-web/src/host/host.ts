@@ -1065,6 +1065,11 @@ export class WebHost {
   }
 
   private openDialog(reqId: number, dialog: Dialog): void {
+    if (dialog.kind !== 'openUrl' && this.state.widget && !this.state.deck.length) {
+      // As on Home, which draws none.
+      this.error(reqId, 'forbidden', "a widget can't ask: open a page, or ask on the button itself")
+      return
+    }
     this.dialogReq.set(dialog.id, reqId)
     this.dialogs.push(dialog)
     if (!this.state.dialog) this.setState({ dialog: this.dialogs[0] })

@@ -125,7 +125,7 @@ const tabs = createList<Tab>({ key: 'key', kind: 'kind' })
 - \`curve\` (catalogue 4) is how a line or an area joins its points: \`smooth\` (the default) is a monotone curve through every point that never overshoots them, so a flat run stays flat and a peak stays where the data is; \`straight\` is segments. A gap breaks the curve, a lone point is a dot, and bars ignore it.
 - \`ahead\` (catalogue 6, bars) has the points still to come, in the shape of \`series\`: hollow bars after a line at now, on the same scale. \`onSelect\` counts them after those of \`series\`. With \`live\`, a bar turns solid when its time comes, by the host's clock; move it into \`series\` when you next send them.
 - An area's fill fades from its line (about 52 %, 24 % with several series) down to the plot's bottom, the same in light and dark, and every line is drawn over every fill.
-- \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0.
+- \`zeros\` (catalogue 6, bars) draws a point of 0 as a small tick, so that "there was none" doesn't look like "not read" (null). Bars that share a slot have one tick, when all that was read there is 0. A bar that isn't 0 is then at least 3 dp tall, so that one error among sixty still shows.
 `,
   Stat: `
 - The sparkline keeps the last 120 points; with \`onSelect\` it scrubs like a Chart. Its line or area is always smooth.
@@ -200,6 +200,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 \`\`\`
 
 - An invalid \`sizes\` fails the build: it must be a non-empty list of the widget's sizes, in S M L XL order, without repeats. So does a \`when\` that leads back to its own parameter.
+- **A widget asks nothing.** Home draws no dialog: \`iii.ui.confirm\`, \`actionMenu\` and \`prompt\` from a widget are \`forbidden\` at once, in every catalogue. Open a page that asks (\`open\`, or \`iii.nav.push\`), or ask on the button itself: the first press turns its text into the question, the second says yes.
 - The same widget can be on Home several times with other parameters: each one is its own mount.
 - The build writes the declarations next to the bundle (\`native.widgets.json\` beside \`native.js\`) for the worker's descriptor, so Home lists the widgets before the app runs; an invalid declaration fails the build.
 - A widget is catalogue 4 whatever the app's pages declare: a host of catalogue 3 shows the app's pages and no widgets.

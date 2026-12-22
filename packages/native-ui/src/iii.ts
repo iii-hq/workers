@@ -87,7 +87,12 @@ export interface Ui {
    * tapped it, false when the toast went away (an older host: at once).
    */
   toast(text: string, options: ToastOptions): Promise<boolean>
-  /** A list of actions: an action sheet on the phone, a context menu (NSMenu) on the Mac. Resolves with the index, or -1. */
+  /**
+   * A list of actions: an action sheet on the phone, a context menu (NSMenu)
+   * on the Mac. Resolves with the index, or -1. From a widget this,
+   * `confirm` and `prompt` reject with `forbidden`: open a page that asks,
+   * or ask on the button itself.
+   */
   actionMenu(
     anchor: NodeRef | null,
     menu: { title?: string; subtitle?: string; actions: MenuAction[] },

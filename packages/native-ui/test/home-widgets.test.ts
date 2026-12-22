@@ -259,3 +259,19 @@ describe('the build', () => {
     }
   })
 })
+
+describe('a question from a widget', () => {
+  it('is refused at once, whatever the catalogue: Home draws none, and one that waited would come up later', async () => {
+    const ui = { confirm: () => true, actionMenu: () => 0, prompt: () => 'Shopping' }
+    const h = await createTestHost({ bundle: await fixture('home-widgets'), ui })
+    expect(h.ready.catalog).toBe(3)
+    await h.mountWidget('notes', {}, { size: 'L', w: 358, h: 358 })
+    await h.emitObserved('demo::on-ask', null)
+    expect(h.prop('pad', 'subtitle')).toBe('forbidden, forbidden, forbidden')
+    expect([...h.dialogs, ...h.menus]).toEqual([])
+    // With a page on screen there is where to draw it.
+    await h.mount('root')
+    await h.emitObserved('demo::on-ask', null)
+    expect(h.prop('pad', 'subtitle')).toBe('true, 0, Shopping')
+  })
+})
