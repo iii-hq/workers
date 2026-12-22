@@ -9,7 +9,6 @@ import {
   Diff,
   Divider,
   EmptyState,
-  For,
   iii,
   type JsonObject,
   ListRow,
@@ -30,7 +29,7 @@ import { dayName, lookedText } from '../model/words'
 import { clock, now } from '../store'
 import { Many } from '../ui'
 import { useErrors, useKept, wholeOf } from './error'
-import { PieceCard, piecesOf, type Subject, usePast } from './problem'
+import { PIECES, PieceCard, piecesOf, type Subject, usePast } from './problem'
 
 export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) => void; piece: number }) {
   const c = () => props.subject.card() as ProblemCard
@@ -59,8 +58,8 @@ export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) 
         <Scroll weight={1}>
           <Column gap={12} padding={16} testTag={props.tab === 0 ? 'evidence' : 'past-list'}>
             <Show when={props.tab === 0} fallback={<Steps testTag="past" items={past().steps} />}>
-              <For
-                each={pieces()}
+              <Show
+                when={pieces().length}
                 fallback={
                   <EmptyState
                     testTag="no-evidence"
@@ -70,10 +69,18 @@ export function Tabs(props: { subject: Subject; tab: number; onTab: (i: number) 
                   />
                 }
               >
-                {(piece, i) => (
-                  <PieceCard piece={piece} titled selected={i() === props.piece} testTag={`piece:${i()}`} />
-                )}
-              </For>
+                <Many
+                  of={pieces().map((piece, i) => ({ piece, i }))}
+                  id={(p) => String(p.i)}
+                  keep={String(props.piece)}
+                  some={PIECES}
+                  testTag="piece"
+                >
+                  {(p) => (
+                    <PieceCard piece={p().piece} titled selected={p().i === props.piece} testTag={`piece:${p().i}`} />
+                  )}
+                </Many>
+              </Show>
             </Show>
           </Column>
         </Scroll>

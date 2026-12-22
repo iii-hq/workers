@@ -18,6 +18,8 @@ export interface World {
   before: Record<string, Json>
   /** A function that fails, and how. */
   broken: Record<string, HostError>
+  /** What an answer waits for, once the worker has it. */
+  hold?: (fn: string) => Promise<void> | undefined
   /** How far the worker's clock is ahead of the phone's, ms. */
   ahead?: number
   /** What the router offers while the configuration names no model. */
@@ -383,7 +385,10 @@ export async function app(w: World = world(), { zone = SAO_PAULO, ...options }: 
       fn,
       (payload: unknown, host: TestHost) => {
         if (w.broken[fn]) throw w.broken[fn]
-        return JSON.parse(JSON.stringify(answer(payload as Json, { clock: host.clock + (w.ahead ?? 0) })))
+        // What it says is how things were when it was asked, however late it comes.
+        const said = JSON.parse(JSON.stringify(answer(payload as Json, { clock: host.clock + (w.ahead ?? 0) })))
+        const wait = w.hold?.(fn)
+        return wait ? wait.then(() => said) : said
       },
     ]),
   )

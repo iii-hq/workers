@@ -35,7 +35,7 @@ import { dailyOf, isGoing, paceText, waitOf } from '../model/hours'
 import type { Card as ProblemCard } from '../model/problems'
 import { clockTime, DAY, daysAway, HOUR } from '../model/time'
 import { aboutText, dayName, sameRule } from '../model/words'
-import { clock, done, hueOf, now, sameClock } from '../store'
+import { clock, done, hueOf, isActing, now, sameClock } from '../store'
 import { Section } from '../ui'
 import { Missing, useSubject } from './problem'
 
@@ -69,7 +69,7 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
   const [kind, setKind] = createSignal<Rule['kind']>(before?.kind ?? 'occurrences')
   const [n, setN] = createSignal(before?.kind === 'occurrences' ? before.count : (wait() ?? 0) > 6 * HOUR ? 5 : 50)
   const [slot, setSlot] = createSignal<string | null>(kind() === 'occurrences' ? 'count' : 'rule')
-  const [busy, setBusy] = createSignal(false)
+  const busy = () => isActing(p().id)
   const [saved, setSaved] = createSignal(false)
   const rule = (): Rule =>
     kind() === 'occurrences' ? { kind: 'occurrences', count: n() } : { kind: kind() as 'forever' | 'version_change' }
@@ -115,23 +115,12 @@ function Editor(props: { card: ProblemCard; hours: ReturnType<ReturnType<typeof 
     return daily && `${daily} until now`
   }
   const save = async () => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      if (!(await silence(p(), rule()))) return
-      setSaved(true)
-      setSlot(null)
-    } finally {
-      setBusy(false)
-    }
+    if (!(await silence(p(), rule()))) return
+    setSaved(true)
+    setSlot(null)
   }
   const back = async () => {
-    setBusy(true)
-    try {
-      if (await undo(done().find((d) => d.id === p().id)?.ids ?? [p().id])) setSaved(false)
-    } finally {
-      setBusy(false)
-    }
+    if (await undo(done().find((d) => d.id === p().id)?.ids ?? [p().id])) setSaved(false)
   }
   const unchanged = () => !!before && sameRule(before, rule()) && !saved()
   return (

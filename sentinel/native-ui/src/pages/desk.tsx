@@ -4,14 +4,29 @@
  * column where there is room for it.
  */
 
-import { Column, createEffect, createSignal, Divider, iii, ListRow, Row, Scroll, Show, Text } from '@iii-dev/native-ui'
+import {
+  Column,
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  Divider,
+  iii,
+  ListRow,
+  onCleanup,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  useContext,
+} from '@iii-dev/native-ui'
 import type { Problem } from '../model/api'
 import { dailyOf, hoursOf } from '../model/hours'
 import { isLooking, type Card as ProblemCard } from '../model/problems'
 import { count } from '../model/time'
 import { rowLine, silentLine } from '../model/words'
-import { clock, done, hero, hueOf, month, now, reading, view } from '../store'
-import { Many, Section, SilenceSheet, Standing, silentCount } from '../ui'
+import { card, clock, done, hero, hueOf, month, now, OnScreen, reading, view } from '../store'
+import { Many, Section, SilenceSheet, Standing, silentCount, useSteady } from '../ui'
 import { Tabs } from './beside'
 import { Actions, Body, History, hero as heroOfOne, LastErrors, Missing, useSubject } from './problem'
 import { Quiet } from './quiet'
@@ -21,12 +36,21 @@ import { type Asked, FoundMore, idOf } from './today'
 const THREE = 1180
 
 const [picked, setPicked] = createSignal<string | null>(null)
-/** What was picked, else the first that needs a person. */
-export const shownId = (): string => {
-  const v = view()
-  const first = v.needs[0] ?? v.looking[0] ?? null
-  return picked() ?? first?.problem.id ?? ''
-}
+/** On screen now: then nothing but the person changes the one shown. */
+const [open, setOpen] = createSignal(false)
+/**
+ * The first that needs a person, while none was picked. It stays when another
+ * ranks before it, and when it was closed or silenced: its buttons are under
+ * a hand. Only with nothing left that waits does it make room for the quiet.
+ */
+const first = createRoot(() =>
+  createMemo<string>((was) => {
+    const waits = [...view().needs, ...view().looking]
+    return open() && was && waits.length && card(was) ? was : (waits[0]?.problem.id ?? '')
+  }, ''),
+)
+/** What was picked, else the first. */
+export const shownId = (): string => picked() ?? first()
 
 interface Group {
   tag: string
@@ -66,6 +90,7 @@ export function step(found: readonly ProblemCard[] | null, by: 1 | -1): void {
 
 export function Desk(props: { found: readonly ProblemCard[] | null; asked: Asked }) {
   const subject = useSubject(shownId, setPicked)
+  const onScreen = useContext(OnScreen)
   const three = () => iii.env.width === 0 || iii.env.width >= THREE
   const [tab, setTab] = createSignal(0)
   const [piece, setPiece] = createSignal(0)
@@ -75,6 +100,11 @@ export function Desk(props: { found: readonly ProblemCard[] | null; asked: Asked
     setTab(0)
     setPiece(0)
   })
+  createEffect(() => {
+    setOpen(iii.env.visible && onScreen())
+    onCleanup(() => setOpen(false))
+  })
+  const steady = useSteady(shownId, picked)
   const said = () => heroOfOne(subject.card() as ProblemCard, subject.news())
   return (
     <Row weight={1} align="stretch" testTag="desk">
@@ -141,7 +171,12 @@ export function Desk(props: { found: readonly ProblemCard[] | null; asked: Asked
                 <Text tone="secondary" testTag="desk-says" visible={!isLooking(subject.card() as ProblemCard)}>
                   {`${said().title}. ${said().line}`}
                 </Text>
-                <Actions subject={subject} inline onSilence={() => setSilencing(subject.card()?.problem ?? null)} />
+                <Actions
+                  subject={subject}
+                  inline
+                  steady={steady()}
+                  onSilence={() => setSilencing(subject.card()?.problem ?? null)}
+                />
               </Column>
               <Body
                 subject={subject}

@@ -2,8 +2,9 @@
 
 import { iii, type JsonObject } from '@iii-dev/native-ui'
 import type { Cause, Look, Problem, Rule } from './model/api'
+import { clockTime } from './model/time'
 import { codeOfError, ruleSaid, why } from './model/words'
-import { FN, forget, load, remember, toast } from './store'
+import { clock, FN, forget, load, once, remember, settled, toast, wrote } from './store'
 
 /** Calls a write; a failure is a toast that begins with `Couldn’t` and `what`, unless it is `expected`. */
 async function act(
@@ -17,7 +18,9 @@ async function act(
     return null
   }
   try {
-    return await iii.call<JsonObject>(fn, payload)
+    const answer = await iii.call<JsonObject>(fn, payload)
+    wrote()
+    return answer
   } catch (e) {
     if (expected?.(e)) return null
     toast(`Couldn’t ${what}: ${why(e)}`, 'error')
@@ -57,11 +60,17 @@ async function pickModel(): Promise<JsonObject | null> {
   return offer ? { model: offer.model, provider: offer.provider } : null
 }
 
+interface Ask {
+  errorId?: string
+  hint?: string
+  pick?: () => Promise<null>
+}
+
 /** Asks an agent why. It begins at the error given, else at the last one. */
-export async function findOut(
-  p: Problem,
-  more: { errorId?: string; hint?: string; pick?: () => Promise<null> } = {},
-): Promise<boolean> {
+export const findOut = async (p: Problem, more: Ask = {}): Promise<boolean> =>
+  (await once(p.id, () => ask(p, more))) ?? false
+
+async function ask(p: Problem, more: Ask): Promise<boolean> {
   const payload: JsonObject = { group_id: p.id }
   if (more.errorId) payload.occurrence_id = more.errorId
   if (more.hint?.trim()) payload.hypothesis = more.hint.trim()
@@ -76,32 +85,41 @@ export async function findOut(
   // One was looking already: it goes on as it began, and what was asked now is not with it.
   if (answer?.existing === true) {
     toast(`An agent was looking into it already${payload.hypothesis ? ', and did not get what you wrote' : ''}`)
-    void load()
   }
   return !!answer
 }
 
 export async function stopLooking(look: Look): Promise<boolean> {
-  const it = await act('stop it', FN.stop, { investigation_id: look.id })
+  const it = await once(look.problemId, () => act('stop it', FN.stop, { investigation_id: look.id }))
   // The answer is how it ended: it may have been done before this came.
-  if (it && it.status !== 'cancelled') {
-    toast('It had ended already')
-    void load()
-  }
+  if (it && it.status !== 'cancelled') toast('It had ended already')
   return it !== null
+}
+
+/** From a widget, where its name may be cut and one touch is easy: what is stopped is said whole first. */
+export async function stopFromHome(p: Problem, look: Look): Promise<void> {
+  const sure = await iii.ui.confirm({
+    title: 'Stop the agent?',
+    message: `It has been looking into “${p.title}” in ${p.worker} since ${clockTime(clock(), look.startedAt).slice(0, 5)}. What it has not written down yet is lost.`,
+    confirm: 'Stop it',
+    destructive: true,
+  })
+  if (sure) await stopLooking(look)
 }
 
 /** What the worker answers when there was nothing to do: somebody had done the same. */
 const wasSo = (answer: JsonObject): boolean => typeof answer.reason !== 'string'
 
 /** Keeps a problem quiet until `rule` ends it. */
-export async function silence(p: Problem, rule: Rule): Promise<boolean> {
+export const silence = async (p: Problem, rule: Rule): Promise<boolean> =>
+  (await once(p.id, () => keepQuiet(p, rule))) ?? false
+
+async function keepQuiet(p: Problem, rule: Rule): Promise<boolean> {
   const answer = await act('silence it', FN.ignore, { group_id: p.id, rule: rule as JsonObject })
   if (!answer) return false
   if (wasSo(answer)) {
     // Not a decision of this screen: taking it back would undo somebody else's.
     toast('It was silenced like that already')
-    void load()
     return true
   }
   remember({ id: p.id, title: p.title, said: ruleSaid(rule, p.worker), ids: [p.id], status: 'ignored' })
@@ -109,7 +127,10 @@ export async function silence(p: Problem, rule: Rule): Promise<boolean> {
 }
 
 /** Closes a problem and the ones that came with it, and says what became of them. */
-export async function close(p: Problem, untilVersion: boolean, others: readonly Problem[] = []): Promise<boolean> {
+export const close = async (p: Problem, untilVersion: boolean, others: readonly Problem[] = []): Promise<boolean> =>
+  (await once(p.id, () => shutAll(p, untilVersion, others))) ?? false
+
+async function shutAll(p: Problem, untilVersion: boolean, others: readonly Problem[]): Promise<boolean> {
   const shut = async (o: Problem, what: string): Promise<'closed' | 'was' | null> => {
     const answer = await act(what, FN.resolve, { group_id: o.id, until_version_change: untilVersion })
     return answer && (wasSo(answer) ? 'was' : 'closed')
@@ -125,7 +146,6 @@ export async function close(p: Problem, untilVersion: boolean, others: readonly 
   }
   if (!ids.length) {
     toast('It was closed already')
-    void load()
     return true
   }
   const until = untilVersion ? 'Closed until a new version' : 'Closed'
@@ -135,7 +155,10 @@ export async function close(p: Problem, untilVersion: boolean, others: readonly 
 }
 
 /** Takes the last decision on each back. The worker refuses when something else happened since. */
-export async function undo(ids: readonly string[]): Promise<boolean> {
+export const undo = async (ids: readonly string[]): Promise<boolean> =>
+  (await once(ids[0] ?? '', () => takeBack(ids))) ?? false
+
+async function takeBack(ids: readonly string[]): Promise<boolean> {
   let all = true
   for (const id of ids) {
     if (await act('take it back', FN.undo, { group_id: id })) forget(id)
@@ -146,13 +169,17 @@ export async function undo(ids: readonly string[]): Promise<boolean> {
 
 /** Hears one again that was silent, with a way back for as long as the toast stays. */
 export async function hearAgain(p: Problem): Promise<void> {
-  if (!(await act('open it', FN.unignore, { group_id: p.id }))) return
-  if (await iii.ui.toast(`${p.title} is open again`, { action: 'Undo' })) await undo([p.id])
+  if (await once(p.id, () => act('open it', FN.unignore, { group_id: p.id }))) await withUndo(p)
 }
 
 export async function openAgain(p: Problem): Promise<void> {
-  if (!(await act('open it', FN.reopen, { group_id: p.id }))) return
-  if (await iii.ui.toast(`${p.title} is open again`, { action: 'Undo' })) await undo([p.id])
+  if (await once(p.id, () => act('open it', FN.reopen, { group_id: p.id }))) await withUndo(p)
+}
+
+async function withUndo(p: Problem): Promise<void> {
+  if (!(await iii.ui.toast(`${p.title} is open again`, { action: 'Undo' }))) return
+  await settled(p.id)
+  await undo([p.id])
 }
 
 export async function copy(text: string, said = 'Copied'): Promise<void> {

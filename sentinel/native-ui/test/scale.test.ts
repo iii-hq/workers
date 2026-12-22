@@ -5,7 +5,8 @@
  * QuickJS is some five times slower than the app's, for a slow phone).
  */
 import { describe, expect, it } from 'vitest'
-import { big, heavy } from './big'
+import { big, HOSTILE, heavy } from './big'
+import { NOW } from './data'
 import { called, changed, fails, read } from './fake'
 import { cell, home, on, shown, tagged, WIDE } from './kit'
 
@@ -94,5 +95,49 @@ describe('an error of a megabyte', () => {
     expect(called(host, 'sentinel::occurrences::list').every((q) => q.message_max_chars === 300)).toBe(true)
     await host.press('open-error')
     expect(shown(host, 'error-page')).toBe(true)
+  })
+})
+
+describe('a text that a stranger wrote', () => {
+  for (const [kind, text] of Object.entries(HOSTILE)) {
+    it(`of ${kind} costs no more than another`, async () => {
+      const calls = { 'sentinel::evidence::get': () => heavy(NOW, text) }
+      const desk = await on('root', {}, big(300, 20_000, text), { ...WIDE, calls })
+      await desk.press('pick:grp_b0')
+      await desk.select('tabs', 1)
+      await desk.press('open-error')
+      await desk.press('copy-all')
+      const phone = await on('problem', { id: 'grp_b0' }, big(300, 20_000, text), { calls })
+      await phone.press('fix')
+      expect(shown(phone, 'fix-sheet')).toBe(true)
+    })
+  }
+
+  it('is drawn to where it can be read, and goes on when asked', async () => {
+    const w = big(3)
+    const host = await on('problem', { id: 'grp_b0' }, w)
+    const length = () => String(host.prop('because', 'text')).length
+    expect(length()).toBe(3_001)
+    expect(read(host, 'because-more')).toEqual(['Show more: 17,000 letters are left'])
+    await host.press('because-more')
+    await host.press('because-more')
+    expect(length()).toBe(20_000)
+    expect(shown(host, 'because-more')).toBe(false)
+  })
+
+  it('in a hundred pieces is drawn some at a time', async () => {
+    const w = big(3)
+    const cause = w.causes.b0 as { root_cause: { evidence: unknown[] } }
+    cause.root_cause.evidence = Array.from({ length: 100 }, (_, i) => ({
+      kind: 'log',
+      excerpt: `line ${i}`,
+      why: `${i}.`,
+    }))
+    const host = await on('problem', { id: 'grp_b0' }, w)
+    expect(host.prop('proof', 'items')).toHaveLength(20)
+    await host.press('proof-more')
+    expect(host.prop('proof', 'items')).toHaveLength(40)
+    const desk = await on('root', {}, w, WIDE)
+    expect(tagged(desk, 'piece:')).toHaveLength(20)
   })
 })

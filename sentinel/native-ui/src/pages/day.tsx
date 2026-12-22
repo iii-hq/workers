@@ -59,7 +59,7 @@ import {
   sameClock,
   view,
 } from '../store'
-import { Gap, isWide, Notice, Section, SilenceSheet, Standing, Waiting, zoneLine } from '../ui'
+import { Gap, isWide, Notice, Section, SilenceSheet, Standing, useHeld, useSteady, Waiting, zoneLine } from '../ui'
 import { Actions, useSubject } from './problem'
 import { barsOf, Need, ProblemRow } from './today'
 
@@ -90,11 +90,13 @@ function useLanes(narrow: boolean) {
       brief: narrow,
     })
   })
-  const shown = () => lanes().cards.find((c) => c.problem.id === picked()) ?? lanes().cards[0]
+  const held = useHeld(() => lanes().cards.map((c) => c.problem.id), picked)
+  const shown = () => lanes().cards.find((c) => c.problem.id === held())
+  const steady = useSteady(held, picked)
   const said = () => lanesHero(lanes(), hero().title, month(), clock(), now(), range())
   /** Those that had no room for a lane. */
   const left = () => Math.max(0, all().length - LANES)
-  return { lanes, shown, said, left }
+  return { lanes, shown, steady, said, left }
 }
 
 const None = () => (
@@ -137,7 +139,7 @@ export function DayPage() {
 const subtitle = () => (reading() ? `${headerDay(clock(), now())} · ${zoneLine(clock())}` : null)
 
 function Narrow() {
-  const { lanes, shown, said, left } = useLanes(true)
+  const { lanes, shown, steady, said, left } = useLanes(true)
   const [silencing, setSilencing] = createSignal<Problem | null>(null)
   return (
     <Page
@@ -188,7 +190,7 @@ function Narrow() {
                       when={view().needs.some((n) => n.problem.id === c().problem.id)}
                       fallback={<Quieter card={c()} />}
                     >
-                      <Need card={c()} onSilence={() => setSilencing(c().problem)} />
+                      <Need card={c()} steady={steady()} onSilence={() => setSilencing(c().problem)} />
                     </Show>
                   </Column>
                 )}
@@ -228,7 +230,7 @@ function Quieter(props: { card: ProblemCard }) {
 // ── On a wide window ────────────────────────────────────────────────────────
 
 export function Lanes() {
-  const { lanes, shown, said, left } = useLanes(false)
+  const { lanes, shown, steady, said, left } = useLanes(false)
   const [bar, setBar] = createSignal<{ range: Range; at: number } | null>(null)
   /** The bar picked; before that, the tallest. */
   const at = () => {
@@ -313,7 +315,7 @@ export function Lanes() {
         <Show when={shown()}>
           <Divider vertical />
           <Scroll width={332}>
-            <Beside card={shown() as ProblemCard} lanes={lanes().cards} />
+            <Beside card={shown() as ProblemCard} lanes={lanes().cards} steady={steady()} />
           </Scroll>
         </Show>
       </Row>
@@ -322,7 +324,7 @@ export function Lanes() {
 }
 
 /** The problem picked: how it stands, what to do, why, what came around it and what it said last. */
-function Beside(props: { card: ProblemCard; lanes: readonly ProblemCard[] }) {
+function Beside(props: { card: ProblemCard; lanes: readonly ProblemCard[]; steady: boolean }) {
   const id = () => props.card.problem.id
   const subject = useSubject(id, (to) => setPicked(to))
   const [silencing, setSilencing] = createSignal<Problem | null>(null)
@@ -352,6 +354,7 @@ function Beside(props: { card: ProblemCard; lanes: readonly ProblemCard[] }) {
           <Actions
             subject={subject}
             inline
+            steady={props.steady}
             see={{
               text: !brief()
                 ? 'See it'

@@ -5,6 +5,7 @@ import {
   Button,
   Column,
   type Component,
+  createEffect,
   createMemo,
   createSignal,
   EmptyState,
@@ -23,12 +24,15 @@ import {
   StatusPanel,
   Text,
   Timestamp,
+  untrack,
+  useContext,
 } from '@iii-dev/native-ui'
 import { silence } from './actions'
 import type { Problem, Rule } from './model/api'
+import { clip } from './model/error'
 import { waitOf } from './model/hours'
 import { type Card, near, silence as silenceOf } from './model/problems'
-import { type Clock, zoneText } from './model/time'
+import { type Clock, grouped, zoneText } from './model/time'
 import { aboutText, type Label, labelOf, silentLine, upper } from './model/words'
 import {
   card,
@@ -38,6 +42,7 @@ import {
   health,
   here,
   hoursError,
+  isActing,
   load,
   loadError,
   now,
@@ -111,6 +116,63 @@ export function Later(props: { children: JSX.Element }) {
   return <Show when={now()}>{props.children}</Show>
 }
 
+/** How long a button is held after what it is about became another by itself. */
+const HELD = 800
+
+/**
+ * Whether what is shown is what the person has had in front of them: false for
+ * a moment after it became another one without them (`chosen` is what they
+ * asked for), so that a press meant for the one before does nothing.
+ */
+export function useSteady(id: Accessor<string>, chosen?: Accessor<string | null>): Accessor<boolean> {
+  const [steady, setSteady] = createSignal(true)
+  const one = createMemo(id)
+  // What comes with the first reading takes nobody's place.
+  let was: string | null = null
+  createEffect(() => {
+    const is = one()
+    if (!reading()) return
+    if (was === null) was = is
+    if (is === was) return
+    was = is
+    if (is === untrack(() => chosen?.() ?? null)) return setSteady(true)
+    setSteady(false)
+    const timer = setTimeout(() => setSteady(true), HELD)
+    onCleanup(() => clearTimeout(timer))
+  })
+  return steady
+}
+
+/**
+ * The one shown of a few, while the person asks for none: the first, and it
+ * stays when a new reading ranks another before it.
+ */
+export function useHeld(ids: Accessor<readonly string[]>, chosen: Accessor<string | null>): Accessor<string> {
+  return createMemo<string>((was) => {
+    const all = ids()
+    const want = chosen()
+    if (want && all.includes(want)) return want
+    return was && all.includes(was) ? was : (all[0] ?? '')
+  }, '')
+}
+
+/**
+ * The order of what has buttons in it: while it is on screen, the first
+ * `drawn` keep their places, and one that ranks before them comes after.
+ * Once it was out of sight, the order is the one given.
+ */
+export function usePlaces(ids: Accessor<readonly string[]>, drawn: Accessor<number>): Accessor<readonly string[]> {
+  const onScreen = useContext(OnScreen)
+  return createMemo<readonly string[]>((before) => {
+    const all = ids()
+    if (!iii.env.visible || !onScreen()) return all
+    const has = new Set(all)
+    const kept = before.slice(0, untrack(drawn)).filter((id) => has.has(id))
+    const placed = new Set(kept)
+    return [...kept, ...all.filter((id) => !placed.has(id))]
+  }, [])
+}
+
 /**
  * The rows of a list. A row stays while what it is of does: a new reading
  * changes what is in it, not the row, and a button held does not lose the
@@ -124,14 +186,17 @@ export function Many<T>(props: {
   keep?: string | null
   /** How many at a time: fewer of what is more than a row. */
   some?: number
+  /** There are buttons in the rows: those drawn keep their places while they are on screen. */
+  still?: boolean
   testTag: string
   children: (one: Accessor<T>) => JSX.Element
 }) {
-  const some = props.some ?? SOME_ROWS
-  const [asked, setAsked] = createSignal(some)
+  const some = () => props.some ?? SOME_ROWS
+  const [asked, setAsked] = createSignal(0)
   const byId = createMemo(() => new Map(props.of.map((one) => [props.id(one), one])))
-  const ids = createMemo(() => [...byId().keys()])
-  const shown = () => Math.max(asked(), props.keep ? ids().indexOf(props.keep) + 1 : 0)
+  const given = createMemo(() => [...byId().keys()])
+  const ids = props.still ? usePlaces(given, () => Math.max(some(), asked())) : given
+  const shown = (): number => Math.max(some(), asked(), props.keep ? ids().indexOf(props.keep) + 1 : 0)
   const left = () => ids().length - shown()
   return (
     <>
@@ -145,11 +210,31 @@ export function Many<T>(props: {
             kind="outline"
             small
             weight={1}
-            onPress={() => setAsked(shown() + some)}
+            onPress={() => setAsked(shown() + some())}
           >
-            {left() > some ? `Show ${some} more of ${left()}` : `Show ${left()} more`}
+            {left() > some() ? `Show ${some()} more of ${left()}` : `Show ${left()} more`}
           </Button>
         </Row>
+      </Show>
+    </>
+  )
+}
+
+/** Letters of a text drawn at first, and how many more each time it is asked for. */
+const LETTERS = 3_000
+const MORE_LETTERS = 12_000
+
+/** A text somebody else wrote, of any length: its beginning, and more when asked. */
+export function Long(props: { text: string; testTag: string; children: (text: Accessor<string>) => JSX.Element }) {
+  const [asked, setAsked] = createSignal(LETTERS)
+  const left = () => props.text.length - asked()
+  return (
+    <>
+      {props.children(() => clip(props.text, asked()))}
+      <Show when={left() > 0}>
+        <Button testTag={`${props.testTag}-more`} kind="outline" small onPress={() => setAsked(asked() + MORE_LETTERS)}>
+          {`Show more: ${grouped(left())} letters are left`}
+        </Button>
       </Show>
     </>
   )
@@ -311,19 +396,10 @@ export function choices(c: Card): { rule: Rule; label: string; say: string; tag:
 }
 
 /** The sheet with the three ways to keep a problem quiet. */
-export function SilenceSheet(props: { of: Problem | null; onClose: () => void; onDone?: () => void }) {
+export function SilenceSheet(props: { of: Problem | null; onClose: () => void }) {
   const it = () => (props.of ? (card(props.of.id) ?? cardFor(props.of)) : null)
-  const [busy, setBusy] = createSignal(false)
   const pick = async (p: Problem, rule: Rule) => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      if (!(await silence(p, rule))) return
-      props.onClose()
-      props.onDone?.()
-    } finally {
-      setBusy(false)
-    }
+    if (await silence(p, rule)) props.onClose()
   }
   return (
     <Sheet testTag="silence-sheet" open={!!props.of} title="Silence it until" onDismiss={props.onClose}>
@@ -338,7 +414,7 @@ export function SilenceSheet(props: { of: Problem | null; onClose: () => void; o
                 testTag={`silence-${way.tag}`}
                 title={way.label}
                 subtitle={way.say}
-                enabled={!busy()}
+                enabled={!isActing(c().problem.id)}
                 onPress={() => void pick(c().problem, way.rule)}
               />
             ))}

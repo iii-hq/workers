@@ -25,10 +25,29 @@ export const prose = (length: number, seed: number): string => {
   return said.slice(0, length)
 }
 
+/** What a stranger can make an error say: each is hard on something that reads a text. `seed` keeps them apart. */
+const strange =
+  (piece: (i: number) => string) =>
+  (length: number, seed: number): string => {
+    let said = `${seed} `
+    for (let i = seed; said.length < length; i++) said += piece(i)
+    return said.slice(0, length)
+  }
+export const HOSTILE: Record<string, (length: number, seed: number) => string> = {
+  pictures: strange((i) => `![](https://example.com/a/${i}.png)`),
+  lines: strange((i) => (i % 3 ? '\n' : `${i % 10}\n`)),
+  spaces: strange((i) => (i % 997 ? ' ' : `${i}`)),
+  brackets: strange((i) => '[({<"\\`$'[i % 9]),
+  sentences: strange((i) => `${i % 10}. `),
+  oneWord: strange((i) => 'abcdefghijklmnop'[i % 16]),
+  emoji: strange((i) => (i % 2 ? '👩‍👩‍👧‍👦' : 'שלום\u202e')),
+  json: strange((i) => `{"k${i}":[{"a":`),
+}
+
 const STATES = ['new', 'new', 'diagnosed', 'regressed', 'new', 'diagnosed'] as const
 
 /** `many` problems: two of three open, the others silenced or closed. */
-export function big(many = 300, letters = 20_000): World {
+export function big(many = 300, letters = 20_000, text = prose): World {
   const groups: Record<string, Group> = {}
   const causes: Record<string, Json> = {}
   const looks: Json[] = []
@@ -45,7 +64,7 @@ export function big(many = 300, letters = 20_000): World {
       ...(i % 7 ? [] : [NOW - 90_000, NOW - 60_000, NOW - 30_000]),
     ].sort((a, b) => a - b)
     const status = !i ? 'regressed' : i % 3 === 2 ? (i % 2 ? 'ignored' : 'resolved') : STATES[i % STATES.length]
-    const said = prose(letters, i)
+    const said = text(letters, i)
     const found = i % 3 === 0
     groups[id] = {
       times,
@@ -53,7 +72,7 @@ export function big(many = 300, letters = 20_000): World {
       row: {
         id: `grp_${id}`,
         status,
-        title: prose(190, i),
+        title: text(190, i),
         service_name: `worker-${i % 70}`,
         function_id: `worker-${i % 70}::do::${i}`,
         occurrence_count: times.length,
@@ -73,26 +92,26 @@ export function big(many = 300, letters = 20_000): World {
     }
     if (found) {
       causes[id] = {
-        summary: prose(400, i),
+        summary: text(400, i),
         category: i % 2 ? 'unknown' : 'bug',
         confidence: 'medium',
         root_cause: {
-          description: prose(letters, i + 1),
+          description: text(letters, i + 1),
           evidence: Array.from({ length: 12 }, (_, k) => ({
             kind: k % 2 ? 'log' : 'code',
             path: `src/file${k}.rs`,
             line: k + 1,
-            excerpt: prose(letters / 10, i + k),
-            why: prose(300, i + k + 7),
+            excerpt: text(letters / 10, i + k),
+            why: text(300, i + k + 7),
           })),
         },
         proposed_fix: {
-          description: prose(300, i),
+          description: text(300, i),
           files: ['a.rs'],
           risk: 'low',
-          steps: [prose(200, i), prose(200, i + 3)],
+          steps: [text(200, i), text(200, i + 3)],
         },
-        missing_evidence: [prose(120, i)],
+        missing_evidence: [text(120, i)],
         related_groups: [1, 4, 7].map((k) => `grp_b${i + k}`),
       }
     }
@@ -102,7 +121,7 @@ export function big(many = 300, letters = 20_000): World {
 }
 
 /** The most the worker keeps of one error: a megabyte of calls, fields and log. */
-export function heavy(at = NOW): Json {
+export function heavy(at = NOW, text = prose): Json {
   const span = (i: number): Json => ({
     span_id: String(i).padStart(16, '0'),
     ...(i ? { parent_span_id: String(i - 1).padStart(16, '0') } : {}),
@@ -111,16 +130,16 @@ export function heavy(at = NOW): Json {
     start_time_unix_nano: (at - 1000 + i) * 1e6,
     end_time_unix_nano: at * 1e6,
     status: i === 149 ? 'error' : 'ok',
-    status_description: i === 149 ? prose(4_000, i) : undefined,
+    status_description: i === 149 ? text(4_000, i) : undefined,
     attributes: Object.fromEntries(
-      Array.from({ length: i === 149 ? 60 : 3 }, (_, k) => [`field.${k}`, prose(1_000, i + k)]),
+      Array.from({ length: i === 149 ? 60 : 3 }, (_, k) => [`${text(40, k)}.${k}`, text(1_000, i + k)]),
     ),
     events: [],
     depth: i,
   })
   return {
     pruned: false,
-    message: prose(64_000, 7),
+    message: text(64_000, 7),
     evidence: {
       version: 1,
       captured_at_ms: at,
@@ -133,7 +152,7 @@ export function heavy(at = NOW): Json {
       logs: Array.from({ length: 200 }, (_, i) => ({
         timestamp_unix_nano: (at - 1000 + i) * 1e6,
         severity_text: 'ERROR',
-        body: prose(2_000, i),
+        body: text(2_000, i),
         attributes: {},
       })),
       worker: { service_name: 'worker-0', version: '1.0.0' },

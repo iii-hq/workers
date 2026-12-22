@@ -26,14 +26,42 @@ import {
 import { close, findOut, openProblem, undo } from '../actions'
 import type { Problem } from '../model/api'
 import { dailyOf, hoursOf, lastHours, slotText, spread } from '../model/hours'
-import { isOpen, type Card as ProblemCard } from '../model/problems'
+import { isLooking, isOpen, type Card as ProblemCard } from '../model/problems'
 import { count, HOUR } from '../model/time'
 import { errorsText, lineOf, rowLine, upper } from '../model/words'
-import { cards, clock, type Done, day, dayKnown, done, here, hero, hueOf, month, now, reading, view } from '../store'
+import {
+  cards,
+  clock,
+  type Done,
+  day,
+  dayKnown,
+  done,
+  here,
+  hero,
+  hueOf,
+  isActing,
+  month,
+  now,
+  reading,
+  view,
+} from '../store'
 import { Gap, LastOne, Later, Many, Section, SilenceSheet, Standing } from '../ui'
 
 /** Cards at a time: each has a line of its standing and two buttons. */
 const CARDS = 8
+
+/** What is first on the page: those that wait, those an agent is on, and in its place what was just decided. */
+interface Item {
+  id: string
+  card: ProblemCard | null
+  done: Done | null
+}
+
+function items(): Item[] {
+  const all = [...view().needs, ...view().looking].map((c) => ({ id: idOf(c), card: c, done: null }))
+  const there = new Set(all.map((i) => i.id))
+  return [...all, ...done().flatMap((d) => (there.has(d.id) ? [] : [{ id: d.id, card: null, done: d }]))]
+}
 
 export function Today() {
   const [silencing, setSilencing] = createSignal<Problem | null>(null)
@@ -43,14 +71,21 @@ export function Today() {
         <Text role="display">{hero().title}</Text>
         <Text tone="secondary">{hero().line}</Text>
       </Column>
-      <Column gap={10} padding={[0, 16]} visible={view().needs.length + view().looking.length + done().length > 0}>
-        <Many of={view().needs} id={idOf} some={CARDS} testTag="needs">
-          {(c) => <Need card={c()} onSilence={() => setSilencing(c().problem)} />}
+      <Column gap={10} padding={[0, 16]} visible={items().length > 0}>
+        <Many of={items()} id={(i) => i.id} some={CARDS} still testTag="needs">
+          {(i) => (
+            <Show
+              when={i().card}
+              fallback={<Show when={i().done}>{(d: Accessor<Done>) => <DoneRow done={d()} />}</Show>}
+            >
+              {(c: Accessor<ProblemCard>) => (
+                <Show when={isLooking(c())} fallback={<Need card={c()} onSilence={() => setSilencing(c().problem)} />}>
+                  <Looking card={c()} />
+                </Show>
+              )}
+            </Show>
+          )}
         </Many>
-        <Many of={view().looking} id={idOf} some={CARDS} testTag="lookings">
-          {(c) => <Looking card={c()} />}
-        </Many>
-        <For each={done()}>{(d) => <DoneRow done={d} />}</For>
       </Column>
       <Later>
         <LastDay />
@@ -64,27 +99,28 @@ export function Today() {
 export const idOf = (c: ProblemCard): string => c.problem.id
 
 /** One that needs a person: what it is, how it goes, and the two things to do about it. */
-export function Need(props: { card: ProblemCard; onSilence: () => void }) {
+export function Need(props: {
+  card: ProblemCard
+  onSilence: () => void
+  /** False just after it became another problem's: no press is meant for it. */
+  steady?: boolean
+}) {
   const p = () => props.card.problem
-  const id = props.card.problem.id
-  const [busy, setBusy] = createSignal(false)
-  const line = () => lineOf(props.card, hoursOf(month(), id), clock(), now())
-  const with_ = () => view().with.find((w) => w.head.problem.id === id)?.rows ?? []
-  const go = async (act: () => Promise<unknown>) => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      await act()
-    } finally {
-      setBusy(false)
-    }
+  const id = () => p().id
+  const busy = () => isActing(id())
+  const line = () => lineOf(props.card, hoursOf(month(), id()), clock(), now())
+  const with_ = () => view().with.find((w) => w.head.problem.id === id())?.rows ?? []
+  const can = () => iii.env.online && props.steady !== false
+  const find = async () => {
+    const asked = p()
+    if (await findOut(asked)) openProblem(asked.id)
   }
   return (
     <Card
-      testTag={`need:${id}`}
+      testTag={`need:${id()}`}
       tone={props.card.going ? 'danger' : props.card.back ? 'warning' : 'default'}
       gap={10}
-      onPress={() => openProblem(id)}
+      onPress={() => openProblem(id())}
     >
       <Column gap={4}>
         <Standing card={props.card} end={<Text role="codeSmall">{errorsText(props.card)}</Text>} />
@@ -99,36 +135,34 @@ export function Need(props: { card: ProblemCard; onSilence: () => void }) {
           fallback={
             <>
               <Button
-                testTag={`find-out:${id}`}
+                testTag={`find-out:${id()}`}
                 kind="primary"
                 weight={1}
                 loading={busy()}
-                enabled={iii.env.online}
-                onPress={() => void go(async () => (await findOut(p())) && openProblem(id))}
+                enabled={can()}
+                onPress={() => void find()}
               >
                 Find out why
               </Button>
-              <Button testTag={`silence:${id}`} kind="outline" enabled={iii.env.online} onPress={props.onSilence}>
+              <Button testTag={`silence:${id()}`} kind="outline" enabled={can() && !busy()} onPress={props.onSilence}>
                 Silence
               </Button>
             </>
           }
         >
-          <Button testTag={`why:${id}`} kind="outline" weight={1} onPress={() => openProblem(id)}>
+          <Button testTag={`why:${id()}`} kind="outline" weight={1} onPress={() => openProblem(id())}>
             {p().brief?.hasFix ? 'See why and fix it' : 'See why'}
           </Button>
           <Button
-            testTag={`solved:${id}`}
+            testTag={`solved:${id()}`}
             kind="outline"
             loading={busy()}
-            enabled={iii.env.online}
+            enabled={can()}
             onPress={() =>
-              void go(() =>
-                close(
-                  p(),
-                  false,
-                  with_().map((c) => c.problem),
-                ),
+              void close(
+                p(),
+                false,
+                with_().map((c) => c.problem),
               )
             }
           >
@@ -142,9 +176,9 @@ export function Need(props: { card: ProblemCard; onSilence: () => void }) {
 
 /** One an agent is reading now. */
 function Looking(props: { card: ProblemCard }) {
-  const id = props.card.problem.id
+  const id = () => props.card.problem.id
   return (
-    <Card testTag={`looking:${id}`} gap={4} onPress={() => openProblem(id)}>
+    <Card testTag={`looking:${id()}`} gap={4} onPress={() => openProblem(id())}>
       <Row gap={8} align="center">
         <Icon name="search" size={16} />
         <Text role="smallStrong" weight={1} maxLines={1}>
@@ -164,16 +198,6 @@ function Looking(props: { card: ProblemCard }) {
 
 /** A decision that was just taken, and its way back. */
 function DoneRow(props: { done: Done }) {
-  const [busy, setBusy] = createSignal(false)
-  const back = async () => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      await undo(props.done.ids)
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <Row gap={10} align="center" testTag={`done:${props.done.id}`} padding={[4, 0]}>
       <Icon name="circle-check" size={18} tone="muted" />
@@ -187,9 +211,9 @@ function DoneRow(props: { done: Done }) {
         testTag={`undo:${props.done.id}`}
         kind="outline"
         small
-        loading={busy()}
+        loading={isActing(props.done.id)}
         enabled={iii.env.online}
-        onPress={() => void back()}
+        onPress={() => void undo(props.done.ids)}
       >
         Undo
       </Button>

@@ -32,7 +32,7 @@ import {
   useWidget,
   Widget,
 } from '@iii-dev/native-ui'
-import { close, findOutFromHome, openProblem, silence, stopLooking, undo } from './actions'
+import { close, findOutFromHome, openProblem, silence, stopFromHome, undo } from './actions'
 import { type Details, type Problem, readDetails } from './model/api'
 import { heatOf, hoursOf } from './model/hours'
 import { LANES, laneCards, lanesHero, lanesOf, windowOf } from './model/lanes'
@@ -67,6 +67,7 @@ import {
   hero,
   hoursError,
   hueOf,
+  isActing,
   loadError,
   looks,
   month,
@@ -79,7 +80,7 @@ import {
   view,
   watch,
 } from './store'
-import { Many, silentCount } from './ui'
+import { Many, silentCount, useHeld, usePlaces, useSteady } from './ui'
 
 /** What the problem parameter is when none was picked: whichever needs a person first. */
 const ANY = 'any'
@@ -231,18 +232,36 @@ function Count(props: { n: string; parts: { text: string; tone: 'danger' | 'warn
   )
 }
 
+interface NeedOf {
+  c: Card
+  taken: Done | null
+}
+
 function Needs(props: { room: number }) {
   /** Those that wait, and in their place those just decided on, to take back. */
-  const rows = (): { c: Card; taken: Done | null }[] => [
+  const rows = (): NeedOf[] => [
     ...view().needs.map((c) => ({ c, taken: null })),
     ...done().flatMap((x) => {
       const c = card(x.id)
       return c ? [{ c, taken: x }] : []
     }),
   ]
+  const byId = createMemo(() => new Map(rows().map((r) => [r.c.problem.id, r])))
+  const places = usePlaces(
+    () => [...byId().keys()],
+    () => props.room,
+  )
+  const drawn = () =>
+    places()
+      .slice(0, props.room)
+      .map((id) => byId().get(id) as NeedOf)
   const foot = () => {
-    const more = rows().length - props.room
-    if (more > 0) return `${more} more ${more === 1 ? 'needs' : 'need'} you`
+    const rest = places()
+      .slice(props.room)
+      .flatMap((id) => (byId().get(id)?.taken ? [] : (byId().get(id)?.c ?? [])))
+    const [more, going] = [rest.length, rest.filter((c) => c.going).length]
+    if (more === 1) return `1 more needs you${going ? ', still going' : ''}`
+    if (more) return `${more} more need you${going ? `, ${going} still going` : ''}`
     const kin = view().with.reduce((n, g) => n + g.rows.length, 0)
     const none = view().also.filter(gaveNothing).length
     const said = [
@@ -256,7 +275,7 @@ function Needs(props: { room: number }) {
   return (
     <Column weight={1}>
       <Column weight={1}>
-        <Many of={rows().slice(0, props.room)} id={(r) => r.c.problem.id} testTag="need">
+        <Many of={drawn()} id={(r) => r.c.problem.id} testTag="need">
           {(r) => (
             <Column gap={6} padding={[0, 0, 8, 0]}>
               <NeedRow card={r().c} said={r().taken?.said ?? null} ids={r().taken?.ids ?? null} />
@@ -274,15 +293,10 @@ function Needs(props: { room: number }) {
 
 function NeedRow(props: { card: Card; said: string | null; ids: readonly string[] | null }) {
   const p = () => props.card.problem
-  const [busy, setBusy] = createSignal(false)
-  const go = async (act: () => Promise<unknown>) => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      await act()
-    } finally {
-      setBusy(false)
-    }
+  const busy = () => isActing(p().id)
+  const find = async () => {
+    const asked = p()
+    if (await findOutFromHome(asked)) openProblem(asked.id)
   }
   const kin = () =>
     view()
@@ -315,11 +329,7 @@ function NeedRow(props: { card: Card; said: string | null; ids: readonly string[
             weight={1}
             loading={busy()}
             enabled={props.card.found || iii.env.online}
-            onPress={() =>
-              props.card.found
-                ? openProblem(p().id)
-                : void go(async () => (await findOutFromHome(p())) && openProblem(p().id))
-            }
+            onPress={() => (props.card.found ? openProblem(p().id) : void find())}
           >
             {props.card.found ? (p().brief?.hasFix ? 'See why and fix it' : 'See why') : 'Find out why'}
           </Button>
@@ -330,7 +340,7 @@ function NeedRow(props: { card: Card; said: string | null; ids: readonly string[
           small
           weight={props.said ? 1 : undefined}
           enabled={iii.env.online && !busy()}
-          onPress={() => void go(second().run)}
+          onPress={() => void second().run()}
         >
           {second().text}
         </Button>
@@ -552,15 +562,14 @@ export const step = defineWidget({
 
 function StepView() {
   useSentinel()
-  const all = () => [...view().needs, ...view().looking]
+  const all = createMemo(() => [...view().needs, ...view().looking])
   const [picked, setPicked] = createSignal<string | null>(null)
-  const [busy, setBusy] = createSignal(false)
-  const at = () =>
-    Math.max(
-      0,
-      all().findIndex((c) => c.problem.id === picked()),
-    )
+  // The one in front stays in front until the person asks for the next, or it waits no more.
+  const held = useHeld(() => all().map((c) => c.problem.id), picked)
+  const steady = useSteady(held, picked)
+  const at = () => all().findIndex((c) => c.problem.id === held())
   const it = () => all()[at()] as Card | undefined
+  const busy = () => isActing(held())
   const say = (c: Card) => {
     const files = c.problem.brief
     if (isLooking(c)) return 'An agent is reading the code and the last error.'
@@ -568,18 +577,11 @@ function StepView() {
     return `${problemHero(c, clock(), now()).title}. ${lookedText(c)}.`
   }
   const act = async (c: Card) => {
-    if (busy()) return
-    if (c.found) return openProblem(c.problem.id)
-    setBusy(true)
+    if (c.found && !isLooking(c)) return openProblem(c.problem.id)
     // It stays on this one while the agent looks.
     setPicked(c.problem.id)
-    try {
-      if (isLooking(c)) {
-        if (c.look) await stopLooking(c.look)
-      } else await findOutFromHome(c.problem)
-    } finally {
-      setBusy(false)
-    }
+    if (!isLooking(c)) await findOutFromHome(c.problem)
+    else if (c.look) await stopFromHome(c.problem, c.look)
   }
   return (
     <Widget
@@ -605,7 +607,11 @@ function StepView() {
                   kind={isLooking(c()) ? 'outline' : 'primary'}
                   weight={1}
                   loading={busy()}
-                  enabled={c().found || (iii.env.online && (!isLooking(c()) || c().look?.status === 'running'))}
+                  enabled={
+                    steady() &&
+                    ((c().found && !isLooking(c())) ||
+                      (iii.env.online && (!isLooking(c()) || c().look?.status === 'running')))
+                  }
                   onPress={() => void act(c())}
                 >
                   {isLooking(c())

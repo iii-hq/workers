@@ -75,7 +75,10 @@ describe('an agent', () => {
   it('that ended before it was stopped was not stopped', async () => {
     for (const from of ['page', 'widget']) {
       const w = working()
-      const host = from === 'page' ? await on('problem', { id: 'grp_smtp' }, w) : await home('step', 'M', {}, w)
+      const host =
+        from === 'page'
+          ? await on('problem', { id: 'grp_smtp' }, w)
+          : await home('step', 'M', {}, w, { ui: { confirm: () => true } })
       if (from === 'widget' && !read(host, 'step').includes('SMTP 421 too many connections'))
         await host.press('step-next')
       Object.assign(w.looks[0], { status: 'completed', finished_ms: NOW, duration_ms: 38_000 })

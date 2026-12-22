@@ -43,6 +43,7 @@ import {
   readMoves,
   readOccurrences,
 } from '../model/api'
+import { clip } from '../model/error'
 import { dailyOf, daysBack, habitOf, heatOf, hoursOf } from '../model/hours'
 import {
   gaveNothing,
@@ -63,6 +64,7 @@ import {
   done,
   FN,
   hueOf,
+  isActing,
   looks,
   now,
   reading,
@@ -71,7 +73,7 @@ import {
   view,
   watch,
 } from '../store'
-import { Many, Section, Waiting } from '../ui'
+import { Long, Many, Section, Waiting } from '../ui'
 import { Look, SinceItBegan } from './look'
 import { FixSheet, LookAgainSheet, SolvedSheet } from './sheets'
 import { ProblemRow } from './today'
@@ -477,21 +479,32 @@ export function PieceCard(props: { piece: Piece; selected?: boolean; titled?: bo
         {props.piece.from}
       </Text>
       <Show when={e()?.excerpt}>
-        <CodeView
-          testTag="excerpt"
-          text={e()?.excerpt}
-          language={e()?.kind === 'code' ? languageOf(e()?.path ?? null) : null}
-          lineNumbers={e()?.kind === 'code' && e()?.line !== null}
-          startLine={e()?.line ?? 1}
-          selectable
-        />
+        <Long text={e()?.excerpt ?? ''} testTag="excerpt">
+          {(text) => (
+            <CodeView
+              testTag="excerpt"
+              text={text()}
+              language={e()?.kind === 'code' ? languageOf(e()?.path ?? null) : null}
+              lineNumbers={e()?.kind === 'code' && e()?.line !== null}
+              startLine={e()?.line ?? 1}
+              selectable
+            />
+          )}
+        </Long>
       </Show>
-      <Text role="small" tone="secondary" visible={!!words()}>
-        {words()}
-      </Text>
+      <Long text={words()} testTag="words">
+        {(text) => (
+          <Text role="small" tone="secondary" visible={!!words()}>
+            {text()}
+          </Text>
+        )}
+      </Long>
     </Card>
   )
 }
+
+/** Pieces drawn at once: an agent writes a handful, and nothing stops it at that. */
+export const PIECES = 20
 
 /**
  * The cause, and each piece it stands on; what nobody could read stays
@@ -506,6 +519,7 @@ export function Why(props: { cause: Cause; found: boolean; onPick?: (i: number) 
     setPicked(props.found ? 0 : -1)
   })
   const pieces = createMemo(() => piecesOf(props.cause))
+  const [drawn, setDrawn] = createSignal(PIECES)
   const items = () =>
     pieces().map((p): StepItem => ({ title: p.title, detail: p.from, state: p.evidence ? 'done' : 'pending' }))
   return (
@@ -514,18 +528,31 @@ export function Why(props: { cause: Cause; found: boolean; onPick?: (i: number) 
       title={props.found ? 'WHY' : 'WHAT IT CHECKED'}
       end={<Badge testTag="sure" text={SURE[props.cause.confidence]} />}
     >
-      <Text role={props.found ? 'large' : 'body'} selectable testTag="summary">
-        {props.cause.summary}
-      </Text>
-      <Text tone="secondary" selectable visible={!!props.cause.text && props.cause.text !== props.cause.summary}>
-        {props.cause.text}
-      </Text>
+      <Long text={props.cause.summary} testTag="summary">
+        {(text) => (
+          <Text role={props.found ? 'large' : 'body'} selectable testTag="summary">
+            {text()}
+          </Text>
+        )}
+      </Long>
+      <Long text={props.cause.text === props.cause.summary ? '' : props.cause.text} testTag="because">
+        {(text) => (
+          <Text testTag="because" tone="secondary" selectable visible={!!text()}>
+            {text()}
+          </Text>
+        )}
+      </Long>
       <Show when={pieces().length}>
         <Steps
           testTag="proof"
-          items={items()}
+          items={items().slice(0, drawn())}
           onSelect={(i: number) => (props.onPick ? props.onPick(i) : setPicked(i))}
         />
+        <Show when={pieces().length > drawn()}>
+          <Button testTag="proof-more" kind="outline" small onPress={() => setDrawn(drawn() + PIECES)}>
+            {`Show ${Math.min(PIECES, pieces().length - drawn())} more of ${pieces().length - drawn()}`}
+          </Button>
+        </Show>
         <Show when={!props.onPick && pieces()[picked()]}>
           {(piece: Accessor<Piece>) => <PieceCard piece={piece()} />}
         </Show>
@@ -551,23 +578,31 @@ function WhatToDo(props: { cause: Cause; subject: Subject }) {
       <Section testTag="what-to-do" title="WHAT TO DO" aside={aside()}>
         <Card gap={8}>
           <Show when={fix()}>
-            <Text role="strong" selectable>
-              {fix()?.text ?? ''}
-            </Text>
-            <For each={fix()?.steps ?? []}>
-              {(step, i) => (
+            <Long text={fix()?.text ?? ''} testTag="fix-says">
+              {(text) => (
+                <Text testTag="fix-says" role="strong" selectable>
+                  {text()}
+                </Text>
+              )}
+            </Long>
+            <Many
+              of={(fix()?.steps ?? []).map((text, i) => ({ text, n: String(i + 1) }))}
+              id={(s) => s.n}
+              testTag="steps"
+            >
+              {(step) => (
                 <Row gap={8} align="start">
                   <Text role="code" tone="muted" width={20} visible={(fix()?.steps.length ?? 0) > 1}>
-                    {String(i() + 1)}
+                    {step().n}
                   </Text>
                   <Text weight={1} tone="secondary" selectable>
-                    {step}
+                    {clip(step().text, 1000)}
                   </Text>
                 </Row>
               )}
-            </For>
-            <Text role="codeSmall" tone="muted" visible={!!fix()?.files.length}>
-              {fix()?.files.join(', ') ?? ''}
+            </Many>
+            <Text role="codeSmall" tone="muted" visible={!!fix()?.files.length} maxLines={6}>
+              {clip(fix()?.files.join(', ') ?? '', 1000)}
             </Text>
           </Show>
           <Show when={c().problem.link}>
@@ -708,6 +743,8 @@ export function Actions(props: {
   subject: Subject
   onSilence: () => void
   inline?: boolean
+  /** False just after another problem took the place of the one shown. */
+  steady?: boolean
   /** Where to read it whole. With a cause to read, that is the first thing to do. */
   see?: { text: string; first: boolean; run: () => void }
 }) {
@@ -722,21 +759,12 @@ export function Actions(props: {
   const same = useSame(props.subject)
   const [solving, setSolving] = createSignal(false)
   const [asking, setAsking] = createSignal(false)
-  const [busy, setBusy] = createSignal(false)
-  const go = async (act: () => Promise<unknown>) => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      await act()
-    } finally {
-      setBusy(false)
-    }
-  }
+  const busy = () => isActing(p().id)
   const errors = () => props.subject.errors() ?? []
   /** The first one ever, when it is among those read. */
   const oldest = () => (errors().length >= ERRORS ? null : (errors()[errors().length - 1] ?? null))
   const others = () => same.open().map((o) => o.problem)
-  const online = () => iii.env.online
+  const can = () => iii.env.online && !busy() && props.steady !== false
   const one: Record<Act, () => { tag: string; text: string; icon?: string; enabled?: boolean; run: () => void }> = {
     stop: () => ({
       tag: 'stop',
@@ -745,10 +773,10 @@ export function Actions(props: {
       enabled: c().look?.status === 'running',
       run: () => {
         const look = c().look
-        if (look) void go(() => stopLooking(look))
+        if (look) void stopLooking(look)
       },
     }),
-    find: () => ({ tag: 'find-out', text: 'Find out why', run: () => void go(() => findOut(p())) }),
+    find: () => ({ tag: 'find-out', text: 'Find out why', run: () => void findOut(p()) }),
     again: () => ({ tag: 'look-again', text: 'Look again', run: () => setAsking(true) }),
     fix: () => ({
       tag: 'fix',
@@ -761,7 +789,7 @@ export function Actions(props: {
     until: () => ({
       tag: 'until',
       text: 'Close it until the fix runs',
-      run: () => void go(() => close(p(), true, others())),
+      run: () => void close(p(), true, others()),
     }),
     silence: () => ({
       tag: 'silence',
@@ -798,7 +826,7 @@ export function Actions(props: {
             {props.see?.text ?? ''}
           </Button>
         </Show>
-        <Show when={!closed()} fallback={<Closed card={c()} small={props.inline} />}>
+        <Show when={!closed()} fallback={<Closed card={c()} small={props.inline} steady={props.steady} />}>
           <For each={acts()}>
             {(act) => (
               <Button
@@ -808,7 +836,7 @@ export function Actions(props: {
                 weight={props.inline ? undefined : act === first() ? 1.4 : 1}
                 small={props.inline}
                 loading={busy() && (act === 'stop' || act === 'find' || act === 'until')}
-                enabled={online() && one[act]().enabled !== false}
+                enabled={can() && one[act]().enabled !== false}
                 onPress={() => one[act]().run()}
               >
                 {one[act]().text}
@@ -849,10 +877,9 @@ export function Actions(props: {
 }
 
 /** One that is closed or silenced: until when, and the way back. */
-function Closed(props: { card: ProblemCard; small?: boolean }) {
+function Closed(props: { card: ProblemCard; small?: boolean; steady?: boolean }) {
   const p = () => props.card.problem
   const here = () => done().find((d) => d.id === p().id)
-  const [busy, setBusy] = createSignal(false)
   const silent = () => p().status === 'ignored'
   const said = () => {
     const rule = p().rule
@@ -867,16 +894,9 @@ function Closed(props: { card: ProblemCard; small?: boolean }) {
         ? 'It is still counted'
         : 'It opens by itself if it comes back'
   }
-  const back = async () => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      const d = here()
-      if (d) await undo(d.ids)
-      else await (silent() ? hearAgain(p()) : openAgain(p()))
-    } finally {
-      setBusy(false)
-    }
+  const back = () => {
+    const d = here()
+    void (d ? undo(d.ids) : silent() ? hearAgain(p()) : openAgain(p()))
   }
   return (
     <Row gap={12} weight={1} align="center" testTag="closed-bar">
@@ -902,9 +922,9 @@ function Closed(props: { card: ProblemCard; small?: boolean }) {
         testTag="back"
         kind="outline"
         small={props.small}
-        loading={busy()}
-        enabled={iii.env.online}
-        onPress={() => void back()}
+        loading={isActing(p().id)}
+        enabled={iii.env.online && props.steady !== false}
+        onPress={back}
       >
         {here() ? 'Undo' : silent() ? 'Hear it again' : 'Open it again'}
       </Button>

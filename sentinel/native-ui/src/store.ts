@@ -252,6 +252,13 @@ let monthRead: { at: number; zone: string; activity: Activity } | null = null
 
 // Bumped on each read, so an older answer never overwrites a newer one.
 let generation = 0
+/** Those who wait for a reading that began after what they did. */
+let waiting: { from: number; go: () => void }[] = []
+const landed = (which: number) => {
+  const ready = waiting.filter((w) => w.from <= which)
+  waiting = waiting.filter((w) => w.from > which)
+  for (const w of ready) w.go()
+}
 
 export async function load(): Promise<void> {
   const mine = ++generation
@@ -296,8 +303,61 @@ export async function load(): Promise<void> {
       })
       setLoadError('')
     })
+    landed(mine)
   } catch (e) {
-    if (current()) setLoadError(why(e))
+    if (!current()) return
+    setLoadError(why(e))
+    landed(mine)
+  }
+}
+
+/** Problems something is being done to. */
+const [acting, setActing] = createSignal<ReadonlySet<string>>(new Set())
+/** Whether something is being done to it, or was and it was not read since: its buttons wait. */
+export const isActing = (id: string): boolean => acting().has(id)
+
+const ends = new Map<string, Promise<void>>()
+/** Once nothing is being done to it. */
+export const settled = (id: string): Promise<void> => ends.get(id) ?? Promise.resolve()
+
+/** How many writes the worker answered. */
+let writes = 0
+export const wrote = (): void => {
+  writes++
+}
+
+/**
+ * Does one thing at a time to a problem, wherever the button is: a second
+ * press meanwhile does nothing, and gives null. It lasts until the problem was
+ * read again, in a reading that began after the write: one that was on its way
+ * shows it as it was.
+ */
+export async function once<T>(id: string, act: () => Promise<T>): Promise<T | null> {
+  if (untrack(acting).has(id)) return null
+  setActing((all) => new Set(all).add(id))
+  let ended = () => {}
+  ends.set(
+    id,
+    new Promise<void>((go) => {
+      ended = go
+    }),
+  )
+  const free = () => {
+    ends.delete(id)
+    setActing((all) => new Set([...all].filter((one) => one !== id)))
+    ended()
+  }
+  const before = writes
+  try {
+    return await act()
+  } finally {
+    if (writes === before) free()
+    else {
+      // The next reading, or one that begins later.
+      waiting.push({ from: generation + 1, go: free })
+      bump([id])
+      void load()
+    }
   }
 }
 
@@ -320,11 +380,13 @@ async function readDay(): Promise<{ day: Activity | null; error: string }> {
 async function readMonth(day: Activity): Promise<{ activity: Activity | null; error: string }> {
   const zone = iii.env.timeZone
   try {
-    if (!monthRead || monthRead.zone !== zone || present() - monthRead.at > MONTH_KEEPS) {
-      const raw = await call(FN.activity, { from_ms: present() - 30 * DAY, viewer_timezone: zone })
+    const asked = present()
+    if (!monthRead || monthRead.zone !== zone || asked - monthRead.at > MONTH_KEEPS) {
+      const raw = await call(FN.activity, { from_ms: asked - 30 * DAY, viewer_timezone: zone })
       await breathe()
       const activity = readActivity(raw)
-      if (activity) monthRead = { at: present(), zone, activity }
+      // As old as its question, not as its answer.
+      if (activity) monthRead = { at: asked, zone, activity }
       await breathe()
     }
     return { activity: monthRead && withDay(monthRead.activity, day), error: '' }

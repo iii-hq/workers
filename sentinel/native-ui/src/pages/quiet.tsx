@@ -32,7 +32,22 @@ import { habitOf, hoursOf } from '../model/hours'
 import { near, type Card as ProblemCard, quietSince, sawAll } from '../model/problems'
 import { count, DAY, grouped, listText } from '../model/time'
 import { atText, dayName, silentLine, sinceText } from '../model/words'
-import { cards, clock, gap, health, here, hero, hueOf, load, month, now, reading, view, watch } from '../store'
+import {
+  cards,
+  clock,
+  gap,
+  health,
+  here,
+  hero,
+  hueOf,
+  isActing,
+  load,
+  month,
+  now,
+  reading,
+  view,
+  watch,
+} from '../store'
 import { digits, Many, Section, silentCount, Waiting, zoneLine } from '../ui'
 import { idOf, silencedMany } from './today'
 
@@ -281,7 +296,7 @@ export function Silenced(_props: { bare?: boolean }) {
         }
       >
         <Column>
-          <Many of={view().silenced} id={idOf} testTag="silenced">
+          <Many of={view().silenced} id={idOf} still testTag="silenced">
             {(c) => (
               <SilentRow
                 problem={c().problem}
@@ -302,16 +317,6 @@ export function Silenced(_props: { bare?: boolean }) {
 function SilentRow(props: { problem: Problem; open: boolean; onPress: () => void }) {
   const n = () => silentCount(props.problem)
   const id = props.problem.id
-  const [busy, setBusy] = createSignal(false)
-  const hear = async () => {
-    if (busy()) return
-    setBusy(true)
-    try {
-      await hearAgain(props.problem)
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <Column>
       <ListRow
@@ -337,9 +342,9 @@ function SilentRow(props: { problem: Problem; open: boolean; onPress: () => void
             testTag={`hear:${id}`}
             kind="outline"
             small
-            loading={busy()}
+            loading={isActing(id)}
             enabled={iii.env.online}
-            onPress={() => void hear()}
+            onPress={() => void hearAgain(props.problem)}
           >
             Hear it again
           </Button>
