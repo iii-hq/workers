@@ -105,11 +105,12 @@ pub struct NetworkEventsRequest {
 pub struct NetworkEventsResponse {
     /// In the order the adapter saw them.
     pub events: Vec<NetworkEvent>,
-    /// The number of the last event of the sandbox so far; pass it as `after` to read only what
-    /// comes later. Events are numbered from 1.
+    /// The number of the last event the adapter kept so far; pass it as `after` to read only what
+    /// comes later. Kept events are numbered from 1.
     pub next: u64,
-    /// Events after `after` that the adapter did not keep: it keeps a bounded number per sandbox.
-    /// A check that must see every event fails when this is not 0.
+    /// Every event of the sandbox so far that the adapter did not keep, whatever `after` is: it
+    /// keeps a bounded number per sandbox. A check that must see every event fails when this is
+    /// not 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub dropped: u64,
 }
@@ -228,15 +229,23 @@ pub async fn handle_set(
             req.sandbox_id
         )));
     }
-    check_recording(
-        &net_events_path(&state.shell_sock),
-        "the policy did not change",
-    )?;
-    write_policy(&net_policy_path(&state.shell_sock), &req.policy)?;
+    set_while_recording(&net_events_path(&state.shell_sock), || {
+        write_policy(&net_policy_path(&state.shell_sock), &req.policy)
+    })?;
     Ok(NetworkSetResponse {
         sandbox_id: req.sandbox_id,
         policy: req.policy,
     })
+}
+
+/// Runs `write` between two checks: the stack can end its record at any time.
+fn set_while_recording(
+    events: &Path,
+    write: impl FnOnce() -> Result<(), SandboxError>,
+) -> Result<(), SandboxError> {
+    check_recording(events, "the policy did not change")?;
+    write()?;
+    check_recording(events, "the new policy can be in force already")
 }
 
 /// Replaces the policy by rename, so the stack reads the old one or the new one, never a part.
@@ -266,41 +275,34 @@ pub async fn handle_events(
     }
     let path = net_events_path(&state.shell_sock);
     let after = req.after;
-    tokio::task::spawn_blocking(move || while_recording(&path, || read_events(&path, after)))
+    tokio::task::spawn_blocking(move || read_events(&path, after))
         .await
         .map_err(|e| SandboxError::FsIo(e.to_string()))?
 }
 
-/// Runs `read` between two checks: a count that is saved during the read can
-/// be of an event lost before it, and `read` had the old count.
-fn while_recording<T>(
-    events: &Path,
-    read: impl FnOnce() -> Result<T, SandboxError>,
-) -> Result<T, SandboxError> {
-    const EFFECT: &str = "its record can miss events";
-    check_recording(events, EFFECT)?;
-    let result = read();
-    check_recording(events, EFFECT)?;
-    result
+/// Event `n` is line `n` of the file. A lost event has no number: the stack can keep an event
+/// after it lost one, so a lost event in `next` would hide a kept one. A last line without its
+/// newline is still being written and is left for later.
+fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, SandboxError> {
+    let lines = std::fs::read(path)
+        .map_err(|e| SandboxError::FsIo(format!("cannot read {}: {e}", path.display())))?;
+    page_of(path, &lines, after)
 }
 
-/// Event `n` is line `n` of the file; the stack counts the events past its cap in the dropped
-/// file instead. A last line without its newline is still being written and is left for later.
-fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, SandboxError> {
-    // Before the lines: a count above zero means the file was full when it was read, so no
-    // event can land in the file between the two reads and be skipped by `next`.
-    let past_cap = iii_network::observe::read_dropped(path).map_err(|e| {
+/// The reply for `lines`, what the events file had before this call. Then the check, then the
+/// count: under the lock the count is saved, so it has each event lost before the last line.
+fn page_of(path: &Path, lines: &[u8], after: u64) -> Result<NetworkEventsResponse, SandboxError> {
+    check_recording(path, "its record can miss events")?;
+    let dropped = iii_network::observe::read_dropped(path).map_err(|e| {
         SandboxError::FsIo(format!(
             "cannot read the count of dropped events beside {}: {e}",
             path.display()
         ))
     })?;
-    let bytes = std::fs::read(path)
-        .map_err(|e| SandboxError::FsIo(format!("cannot read {}: {e}", path.display())))?;
-    let complete = bytes
+    let complete = lines
         .iter()
         .rposition(|b| *b == b'\n')
-        .map_or(&bytes[..0], |end| &bytes[..=end]);
+        .map_or(&lines[..0], |end| &lines[..=end]);
     let mut kept = 0u64;
     let mut events = Vec::new();
     for line in complete.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
@@ -315,8 +317,8 @@ fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, Sandbox
     }
     Ok(NetworkEventsResponse {
         events,
-        next: kept + past_cap,
-        dropped: past_cap.saturating_sub(after.saturating_sub(kept)),
+        next: kept,
+        dropped,
     })
 }
 
@@ -329,6 +331,7 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     const GATEWAY: Ipv4Addr = Ipv4Addr::new(100, 96, 0, 1);
+    const UDP_LINE: &str = r#"{"kind":"udp","at_ms":1,"address":"8.8.8.8","port":53,"to":"outside","action":"refused","mode":"observe"}"#;
 
     struct Live {
         registry: SandboxRegistry,
@@ -458,7 +461,7 @@ mod tests {
     async fn a_half_written_line_waits_for_the_next_read() {
         let live = Live::new(true).await;
         let path = net_events_path(&live.sock());
-        let line = r#"{"kind":"udp","at_ms":1,"address":"8.8.8.8","port":53,"to":"outside","action":"refused","mode":"observe"}"#;
+        let line = UDP_LINE;
         std::fs::write(&path, format!("{line}\n{}", &line[..20])).unwrap();
         let read = live.events(0).await;
         assert_eq!((read.next, read.events.len()), (1, 1));
@@ -468,7 +471,7 @@ mod tests {
     async fn events_past_the_cap_are_counted_as_dropped() {
         let live = Live::new(true).await;
         let path = net_events_path(&live.sock());
-        let line = r#"{"kind":"udp","at_ms":1,"address":"8.8.8.8","port":53,"to":"outside","action":"refused","mode":"observe"}"#;
+        let line = UDP_LINE;
         std::fs::write(&path, format!("{line}\n{line}\n")).unwrap();
         std::fs::write(
             iii_network::observe::dropped_path(&path),
@@ -477,10 +480,62 @@ mod tests {
         .unwrap();
 
         let all = live.events(0).await;
-        assert_eq!((all.events.len(), all.next, all.dropped), (2, 7, 5));
-        let past_kept = live.events(4).await;
-        assert_eq!((past_kept.events.len(), past_kept.dropped), (0, 3));
-        assert_eq!(live.events(7).await.dropped, 0);
+        assert_eq!((all.events.len(), all.next, all.dropped), (2, 2, 5));
+        let newer = live.events(all.next).await;
+        assert_eq!((newer.events.len(), newer.next, newer.dropped), (0, 2, 5));
+    }
+
+    /// Four steps, each a kept or a lost event, in every order, with a page
+    /// read after any of them.
+    #[tokio::test]
+    async fn pages_give_each_kept_event_once_and_count_each_lost_one() {
+        const STEPS: u16 = 4;
+        for (kept, read) in (0..1u16 << STEPS).flat_map(|k| (0..1u16 << STEPS).map(move |r| (k, r)))
+        {
+            let live = Live::new(true).await;
+            live.set(json!({"mode": "observe"})).await.unwrap();
+            let (mut after, mut lost) = (0, 0);
+            let (mut ports, mut seen) = (Vec::new(), Vec::new());
+            for step in 0..STEPS {
+                if kept & 1 << step != 0 {
+                    live.observer()
+                        .admit_tcp(SocketAddr::new(GATEWAY.into(), step + 1), GATEWAY);
+                    ports.push(step + 1);
+                } else {
+                    live.observer().lose_event();
+                    lost += 1;
+                }
+                if read & 1 << step != 0 || step + 1 == STEPS {
+                    let page = live.events(after).await;
+                    seen.extend(page.events.iter().map(|event| match event {
+                        NetworkEvent::Tcp(flow) => flow.port,
+                        other => panic!("{other:?}"),
+                    }));
+                    assert_eq!(page.dropped, lost, "kept {kept:04b}, read {read:04b}");
+                    after = page.next;
+                }
+            }
+            assert_eq!(seen, ports, "kept {kept:04b}, read {read:04b}");
+        }
+    }
+
+    /// The stack loses an event and cannot save the count, keeps the next
+    /// event, and saves the count while the daemon reads.
+    #[test]
+    fn a_page_tells_each_loss_before_its_last_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("net-events.jsonl");
+        std::fs::write(&path, format!("{UDP_LINE}\n")).unwrap();
+        let count = iii_network::observe::dropped_path(&path);
+        std::fs::write(&count, "0\n").unwrap();
+        let lines = std::fs::read(&path).unwrap();
+        assert!(page_of(&path, &lines, 0).is_err());
+
+        std::fs::write(&count, "1\n").unwrap();
+        let stack = std::fs::File::open(&path).unwrap();
+        stack.lock().unwrap();
+        let page = page_of(&path, &lines, 0).unwrap();
+        assert_eq!((page.events.len(), page.next, page.dropped), (1, 1, 1));
     }
 
     #[tokio::test]
@@ -567,24 +622,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_observer_that_starts_during_a_read_does_not_pass() {
+    async fn an_observer_that_ends_during_a_set_fails_it() {
         let live = Live::unwatched(true).await;
         let events = net_events_path(&live.sock());
-        let start = || Observer::new(&events, &net_policy_path(&live.sock()));
-        drop(start());
-        let mut observer = None;
-        let read = while_recording(&events, || {
-            observer = Some(start());
-            Ok(())
-        });
-        assert!(read.is_err());
-        observer = Some(start());
-        while_recording(&events, || Ok(())).unwrap();
-        let ended = while_recording(&events, || {
+        let mut observer = Some(Observer::new(&events, &net_policy_path(&live.sock())));
+        set_while_recording(&events, || Ok(())).unwrap();
+        let ended = set_while_recording(&events, || {
             observer = None;
             Ok(())
         });
-        assert!(ended.is_err());
+        let error = ended.unwrap_err().to_string();
+        assert!(error.contains("can be in force already"), "{error}");
+        let not_written = set_while_recording(&events, || panic!("written")).unwrap_err();
+        assert!(not_written.to_string().contains("did not change"));
     }
 
     /// The policy in force stays, and the events are not given as whole.

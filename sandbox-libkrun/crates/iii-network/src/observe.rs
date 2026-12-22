@@ -7,13 +7,13 @@
 //! stack reads it before each DNS query, new TCP connection and UDP flow. The
 //! stack makes it at boot with `null`, no policy: it lets everything through and
 //! records nothing. With a policy, the stack appends one JSON line per event to
-//! the events file, up to [`MAX_EVENTS`] lines; past that it only counts them,
-//! in the dropped file.
+//! the events file, up to [`MAX_EVENTS`] lines. An event it does not keep, past
+//! that or for a fault, is only counted, in the dropped file.
 //!
 //! The stack holds a lock on the events file while its record is whole. The
 //! daemon takes no policy and gives no events without that lock
 //! ([`is_recording`]). The policy itself binds with or without a record, and a
-//! policy file that is gone refuses.
+//! policy file that is not there refuses.
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -21,7 +21,7 @@ use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,7 @@ const NO_POLICY: &str = "null";
 /// Width of the count in the dropped file, so a reader never sees half of it.
 const DROPPED_WIDTH: usize = 20;
 
-/// The file beside `events_file` that counts the events past [`MAX_EVENTS`].
+/// The file beside `events_file` that counts the events the stack did not keep.
 pub fn dropped_path(events_file: &Path) -> PathBuf {
     events_file.with_extension("dropped")
 }
@@ -202,6 +202,8 @@ pub struct Observer {
     log: Mutex<Option<EventLog>>,
     events_file: PathBuf,
     policy_file: PathBuf,
+    /// The policy file was there once. It is not made again: it was removed.
+    policy_made: OnceLock<()>,
     names: Mutex<Names>,
 }
 
@@ -209,18 +211,29 @@ impl Observer {
     /// An observer that enforces the policy even when it cannot record yet:
     /// see [`Self::keep_recording`].
     pub fn new(events_file: &Path, policy_file: &Path) -> Self {
-        let log = open_files(events_file, policy_file)
-            .map_err(|e| {
-                tracing::warn!(path = %events_file.display(), error = %e,
-                    "cannot record network events; the sandbox takes no network policy until it can");
-            })
-            .ok();
-        Self {
-            log: Mutex::new(log),
+        let observer = Self {
+            log: Mutex::default(),
             events_file: events_file.to_path_buf(),
             policy_file: policy_file.to_path_buf(),
+            policy_made: OnceLock::new(),
             names: Mutex::default(),
+        };
+        match observer.open_files() {
+            Ok(log) => *observer.log() = Some(log),
+            Err(e) => tracing::warn!(path = %events_file.display(), error = %e,
+                "cannot record network events; the sandbox takes no network policy until it can"),
         }
+        observer
+    }
+
+    /// The policy file first: the daemon takes no policy before the log is
+    /// open, so this never replaces one.
+    fn open_files(&self) -> std::io::Result<EventLog> {
+        if self.policy_made.get().is_none() {
+            make_policy_file(&self.policy_file)?;
+            let _ = self.policy_made.set(());
+        }
+        EventLog::open(&self.events_file)
     }
 
     /// Tries again what failed: to open the files, or to save the count of
@@ -228,9 +241,7 @@ impl Observer {
     pub fn keep_recording(&self) {
         let mut log = self.log();
         let result = match log.as_mut() {
-            None => {
-                open_files(&self.events_file, &self.policy_file).map(|opened| *log = Some(opened))
-            }
+            None => self.open_files().map(|opened| *log = Some(opened)),
             Some(log) if !log.locked => log.save_dropped(),
             Some(_) => Ok(()),
         };
@@ -244,8 +255,6 @@ impl Observer {
     pub fn policy(&self) -> Option<Policy> {
         let bytes = match std::fs::read(&self.policy_file) {
             Ok(bytes) => bytes,
-            // The files are not open, so no policy was set.
-            Err(e) if e.kind() == ErrorKind::NotFound && self.log().is_none() => return None,
             Err(e) => {
                 tracing::warn!(error = %e, "cannot read the network policy; refusing");
                 return Some(Policy::REFUSE);
@@ -468,15 +477,13 @@ impl Observer {
     }
 }
 
-/// The policy file first: the daemon takes no policy before the log is open,
-/// so a policy file that is not there later was removed.
-fn open_files(events_file: &Path, policy_file: &Path) -> std::io::Result<EventLog> {
+fn make_policy_file(policy_file: &Path) -> std::io::Result<()> {
     if !policy_file.try_exists()? {
         let tmp = policy_file.with_extension("json.tmp");
         std::fs::write(&tmp, NO_POLICY)?;
         std::fs::rename(&tmp, policy_file)?;
     }
-    EventLog::open(events_file)
+    Ok(())
 }
 
 impl EventLog {
@@ -952,6 +959,42 @@ mod tests {
         let dst: SocketAddr = "93.184.216.34:443".parse().unwrap();
         std::fs::remove_file(&sandbox.policy).unwrap();
         assert!(!sandbox.observer.admit_tcp(dst, GATEWAY));
+    }
+
+    /// The try that opens the log does not bring "no policy" back.
+    #[test]
+    fn a_policy_file_that_goes_away_refuses_when_the_log_is_not_open() {
+        let dir = tempdir::Dir::new();
+        let events = dir.path.join("net-events.jsonl");
+        let policy = dir.path.join("net-policy.json");
+        let dst: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        std::fs::create_dir(dropped_path(&events)).unwrap();
+        let observer = Observer::new(&events, &policy);
+        assert!(observer.admit_tcp(dst, GATEWAY));
+
+        std::fs::remove_file(&policy).unwrap();
+        assert!(!observer.admit_tcp(dst, GATEWAY));
+        assert!(!observer.admit_udp(dst, GATEWAY));
+        std::fs::remove_dir(dropped_path(&events)).unwrap();
+        observer.keep_recording();
+        assert!(is_recording(&events));
+        assert!(!observer.admit_tcp(dst, GATEWAY));
+    }
+
+    #[test]
+    fn a_policy_file_that_cannot_be_made_refuses_until_it_is() {
+        let dir = tempdir::Dir::new();
+        let policy = dir.path.join("net-policy.json");
+        let fault = policy.with_extension("json.tmp");
+        let dst: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        std::fs::create_dir(&fault).unwrap();
+        let observer = Observer::new(&dir.path.join("net-events.jsonl"), &policy);
+        assert!(!observer.admit_tcp(dst, GATEWAY));
+        assert!(!observer.admit_udp(dst, GATEWAY));
+
+        std::fs::remove_dir(&fault).unwrap();
+        observer.keep_recording();
+        assert!(observer.admit_tcp(dst, GATEWAY));
     }
 
     #[test]
