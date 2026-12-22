@@ -38,7 +38,7 @@ import { ROOM, ROW, threadWeight } from '../model/much'
 import { count, fileName, folderOf, isMe } from '../model/say'
 import { Moved, type Seen, useSame, useSeen } from '../seen'
 import { filesSlot, itemSlot, useSlot, useWords } from '../store'
-import { Act, isWide, Keyed, LateLine, Section, Some, Waiting } from '../ui'
+import { Act, isWide, Keyed, LateLine, Section, Some, under, Waiting } from '../ui'
 import { refOf } from './item'
 import { fileLine, Size } from './pull'
 import { ThreadView, threadName, Write } from './shared'
@@ -337,7 +337,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
 function Desk(props: { of: Reading }) {
   const of = props.of
   const [note, setNote] = useWords(`review ${keyOf(of.at)}`)
-  const tight = () => iii.env.width > 0 && iii.env.width < 1100
+  const tight = () => under(1100)
   const card = () => of.item.value()?.card
   const done = () => of.all().filter((f) => f.viewed).length
   const next = () => of.all()[of.index() + 1]
@@ -380,7 +380,7 @@ function Desk(props: { of: Reading }) {
       onShortcut={press}
     >
       <Row weight={1} align="stretch">
-        <Column width={tight() ? 240 : 288}>
+        <Column width={tight() ? 272 : 288}>
           <Column gap={8} padding={[14, 16]}>
             <Section title="Files" aside={`${done()} of ${of.files.value()?.total ?? 0} read`} />
             <Meter

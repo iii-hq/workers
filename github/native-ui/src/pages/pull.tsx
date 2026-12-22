@@ -73,7 +73,7 @@ import {
 import { Moved, type Seen, useSame } from '../seen'
 import { FilmTile, Tile } from '../shots'
 import { artifactsSlot, filesSlot, logSlot, type Reading, rerunOf, rerunsOf, useSlot, useWords } from '../store'
-import { Act, isWide, Keyed, Section, Some, Waiting, Who } from '../ui'
+import { Act, isWide, Keyed, Section, Some, under, Waiting, Who } from '../ui'
 import { againState, runAgainText } from './repos'
 import { Answer, spoken, Talk } from './shared'
 
@@ -640,6 +640,8 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
       if (merges() && still()) setSheet('merge')
     },
   })
+  // Three answers in a narrow row need all of it.
+  const hint = (key: string) => (props.bind && (props.stacked || !under(840)) ? key : undefined)
   const Ask = () => (
     <Button
       testTag="ask"
@@ -657,7 +659,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
       testTag="approve"
       about={props.seen.sha()}
       kind="outline"
-      keys={props.bind && !said() ? 'a' : undefined}
+      keys={said() ? undefined : hint('a')}
       weight={p.weight ?? 0}
       visible={reviews()}
       icon={said() ? 'check' : undefined}
@@ -674,7 +676,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
         testTag="merge"
         about={props.seen.sha()}
         kind="primary"
-        keys={props.bind ? 'm' : undefined}
+        keys={hint('m')}
         weight={p.weight ?? 0}
         width={p.width}
         visible={merges()}

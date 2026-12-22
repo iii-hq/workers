@@ -37,7 +37,7 @@ import { type Card, type Item, keyOf, type Person, type Ref } from '../model/api
 import { count, nameOf, notRead, shortRepo } from '../model/say'
 import { Gone, headOf, stillIn, useSeen } from '../seen'
 import { artifactsSlot, itemSlot, overviewSlot, usePending, useSlot } from '../store'
-import { KeptBack, LabelBadge, LateLine, nothingWaits, Section, Waiting, Who } from '../ui'
+import { KeptBack, LabelBadge, LateLine, nothingWaits, Section, under, Waiting, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
 import { itemMenu } from './item'
 import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
@@ -330,7 +330,7 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
   )
   const artifacts = useSlot(() => (item.value()?.pull ? artifactsSlot(props.at) : null))
   // Beside a list: under this the state goes over the text, as on a phone.
-  const tight = () => iii.env.width > 0 && iii.env.width < 1100
+  const tight = () => under(1100)
   props.bind(null)
   let more: NodeRef | undefined
   return (

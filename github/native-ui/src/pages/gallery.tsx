@@ -32,7 +32,7 @@ import { type Frame, fileOf, framesOf } from '../model/text'
 import { headOf, useSeen } from '../seen'
 import { FilmTile, Tile, Whole } from '../shots'
 import { artifactsSlot, itemSlot, useSlot } from '../store'
-import { Act, LateLine, Section, Waiting } from '../ui'
+import { Act, LateLine, Section, under, Waiting } from '../ui'
 import { artifactMenu, Missing, Older, Report, sayAbout, useArtifact, type Versions } from './artifact'
 import { freshness, what } from './pull'
 import { Said, Write } from './shared'
@@ -43,7 +43,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
   const all = useSlot(() => artifactsSlot(props.at))
   const [on, setOn] = createSignal(props.first)
   const of = useArtifact(props.at, on)
-  const tight = () => iii.env.width > 0 && iii.env.width < 1100
+  const tight = () => under(1100)
   const mine = () => {
     const r = item.value()?.pull?.myReview
     return !!r?.approved && !r.older
@@ -248,8 +248,15 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
   const room = () => {
     const [w, h] = [iii.env.width || 1280, iii.env.height || 800]
     const sides = w < 1100 ? 240 : 288 + 304
-    return { w: Math.max(200, w - 88 - sides - 82), h: Math.max(200, h - 56 - 210 - LABEL) }
+    return { w: Math.max(200, w - 88 - sides - 82), h: Math.max(200, h - 56 - (close() ? 250 : 210) - LABEL) }
   }
+  // Beside the two choices there is no room left for what it says.
+  const close = () => under(900)
+  const Caption = () => (
+    <Text weight={close() ? 0 : 1} maxLines={2} testTag="caption">
+      {frame()?.alt || (frame()?.video ? 'The recording' : '')}
+    </Text>
+  )
   const place = () => ({ ...props.at, artifact: props.artifact.number, version: props.artifact.version })
   return (
     <Show
@@ -278,10 +285,13 @@ function Stage(props: { at: Ref; of: Versions; artifact: Artifact; url: string }
           <Column weight={1} gap={12} padding={[14, 20]}>
             <Older of={props.of} />
             <Missing of={props.of} />
+            <Show when={close()}>
+              <Caption />
+            </Show>
             <Row gap={12} align="center">
-              <Text weight={1} maxLines={2} testTag="caption">
-                {f().alt || (f().video ? 'The recording' : '')}
-              </Text>
+              <Show when={!close()}>
+                <Caption />
+              </Show>
               <Segmented
                 testTag="how"
                 compact

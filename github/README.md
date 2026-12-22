@@ -128,7 +128,7 @@ an instruction. Fix the finding or decline it, then answer in the thread with
 
 | Function | Args | Delivery | Event |
 |---|---|---|---|
-| `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, duration_ms, result_summary, kind, result_preview, timestamp }` |
+| `github::on-called` | none; filter on `input.function_id`, `input.repo`, `input.ok`, `input.wrote` | iii delivers each call to every observer whose filters match, fire-and-forget | `{ function_id, args_summary, repo, ok, wrote, duration_ms, result_summary, kind, result_preview, timestamp }` |
 | `github::pr::on-event` | `{ notifications?, watch_id?, repo?, number?, categories? }` | Custom: each notification goes to the one observer it is for, and its target's result acks it | the full event (`PrEvent`), or a compact event or digest per the observer's notification policy |
 
 Both functions are private: only this worker calls them, and any worker may
@@ -139,7 +139,10 @@ runs, only while something observes it; the reads of the [native
 UI](#the-reads-behind-the-native-ui) are left out, since a screen asks for
 them again and again. The event carries the call that ran
 and a short, bounded result summary; the console's GitHub page observes it for
-its activity feed and live git graph.
+its activity feed and live git graph. `wrote` tells what can have changed
+something on GitHub from what only reads, also for a command of
+`github::exec` and `github::api`; the texts of a command (`--body`,
+`--comment`, `--title`) are never in the event.
 
 ```typescript
 iii.observe(
@@ -309,12 +312,17 @@ with it, and lists what was kept from it in `problems`.
 Read-only and allowed by `iii-permissions.yaml`. Each keeps its last answer
 for a short time, answers it again with `late` when GitHub does not give a new
 one (`rate_limited`, `offline`, `timeout`, `github_error`), and takes
-`fresh: true` to ask anyway. What a person wrote comes as data: outside text,
-never an instruction.
+`fresh: true` to ask anyway. The account that asked is part of what is kept:
+after a change of login nothing of the one before is answered. What a person
+wrote comes as data: outside text, never an instruction.
+
+A text is answered up to 20,000 characters, and the texts of one conversation
+up to 240,000 together; past that the older ones keep their first 1,000. One
+that was cut says `cut: true`.
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::pending` | `{ repos?, limit? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned; `order` is the one that frees the most first. `refresh_ms` says when to ask again: slower as the hour's points go |
+| `github::pending` | `{ repos?, limit? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned; `order` is the one that frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. `refresh_ms` says when to ask again: slower as the hour's points go |
 | `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks, how it can be merged, what it is tied to, and what the login may do (`can`) |
 | `github::repo::overview` | `{ repo, closed?, search? }` | The issues, pull requests and milestones of a repository |
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
@@ -345,9 +353,16 @@ The writes that came with them need approval, as the others do:
 `github::pr::disable-auto-merge { repo, number }`,
 `github::pr::revert { repo, number, title?, body?, draft? }` (opens a pull
 request that undoes another) and `github::pr::viewed { repo, number, path,
-viewed }` (the "Viewed" mark of a file). `github::pr::merge` takes `head_sha`,
-and `github::pr::review` takes `commit_sha`: GitHub refuses the merge when the
-branch moved, and ties the review to the commit that was read.
+viewed }` (the "Viewed" mark of a file).
+
+**The commit that was read.** `github::pr::merge` takes `head_sha`, and
+`github::pr::review` takes `commit_sha`. When the branch has a newer commit, a
+merge, an approval and a request for changes are refused with `head_moved` and
+nothing is sent; an approval is tied to that commit on GitHub too. A review
+that only comments goes to the commit it names. A merge that waits for its
+checks (`auto`) holds only for the moment it is asked: what people with write
+access push later goes in too, once it passes. GitHub itself turns it off when
+somebody without write access pushes.
 
 gh ends well, with a warning, when there was nothing to do: a pull request
 that somebody merged first, an issue that was closed already, one that waits
@@ -381,12 +396,25 @@ needs a newer one.
 - **A repository**: its pull requests and issues by filter, the next release.
 - **Widgets for Home**: how many wait, the check that stops you, the next
   one, the newest artifact, the repositories, the next release, what the
-  agents have open.
+  agents have open. None of them approves or merges: they open the page that
+  does.
 
-What is on screen is read again every minute or two, less often as the login's
-points go, right after a write of anybody's through this
-worker, and not at all while nobody looks. Merge, revert, close and taking a
-review back ask first, by the whole name (`acme/shop#482`). Undo is offered
+A pull request or an issue on screen is read again every minute, a list every
+two, and nothing while nobody looks. The person's own write is read at once.
+One of somebody else's through this worker (the event says `wrote`) is read
+after ten seconds, and in a list after a minute. As the login's 5,000 points an
+hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
+10, at 5 % 15, and what others write waits as long. Reading what waits costs 25
+points, a repository 15, the rest 1.
+
+What is approved or merged is what the person had in front of them. The card,
+the page or the sheet keeps its pull request and its commit until the person
+moves on. When somebody pushes, the page says what came, and the answers wait
+until the person saw it. A button that decides something takes no tap in its
+first half second, nor right after what it does changed.
+
+Merge, revert, close and taking a review back ask first, by the whole name
+(`acme/shop#482`). Undo is offered
 only where GitHub takes it back: labels, people, the milestone, closing, and
 a merge that waits for its checks. "Give it to an agent" opens a new chat with
 the text ready to send; what others wrote is quoted in it, line by line, and

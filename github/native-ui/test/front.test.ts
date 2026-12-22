@@ -647,5 +647,12 @@ describe('what is fetched and where links go', () => {
     await press('to-agent')
     expect((host.chats[0] as Json).text).toContain('Where it is: https://git.acme.example/acme/shop/pull/482\n')
     expect((host.chats[0] as Json).text).not.toContain('github.com/acme')
+    host.dispose()
+    const one = only(205)
+    const cards = one.day['github::pending {}'].repos.flatMap((r: Json) => r.items)
+    cards[0].url = 'https://git.acme.example/acme/billing/issues/205'
+    await open('next', {}, one)
+    await press('now-agent')
+    expect((host.chats[0] as Json).text).toContain('Where it is: https://git.acme.example/acme/billing/issues/205\n')
   })
 })

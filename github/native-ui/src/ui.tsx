@@ -41,6 +41,8 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 )
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
+/** A wide page with less than this: an open foldable, an upright tablet, a small window. */
+export const under = (dp: number): boolean => iii.env.width > 0 && iii.env.width < dp
 
 /** How long a button that took the place of another is deaf: a quick second tap was for that one. */
 const DEAF = 500
