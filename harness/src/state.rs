@@ -1125,10 +1125,9 @@ pub struct QueuedMessage {
     /// is not `direct` from the person's queued-messages strip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<crate::functions::send::DeliveryChannel>,
-    /// When it was queued, on a person's own message only
-    /// ([`crate::functions::send`]'s `is_person`). Unlike `queued_at`, it does
-    /// not change when the queue is reordered: see
-    /// [`TurnRecord::written_after_stop`].
+    /// When a person's own message was queued, in ms; absent on any other row.
+    /// Unlike `queued_at` it stays when the queue is reordered, and it tells a
+    /// message that came with or after a stop from one that waited before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_at: Option<i64>,
     /// What the send named for the turn this message starts, on a session

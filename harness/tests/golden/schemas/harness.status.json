@@ -886,6 +886,14 @@
               }
             ],
             "description": "What the send named for the turn this message starts, on a session another harness runs; absent on iii's rows, which run on the session's turn options."
+          },
+          "written_at": {
+            "description": "When a person's own message was queued, in ms; absent on any other row. Unlike `queued_at` it stays when the queue is reordered, and it tells a message that came with or after a stop from one that waited before it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
