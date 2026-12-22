@@ -63,7 +63,8 @@ fn register<Req, Resp, F, Fut>(
                 read(cfg, req).await
             }
         })
-        .description(desc),
+        .description(desc)
+        .metadata(crate::titles::metadata(id)),
     );
 }
 

@@ -129,6 +129,7 @@ pub fn register_on_called(iii: &Arc<IIIClient>) -> CalledEmitter {
                  Takes no args; observe it with filters on input.function_id or input.repo. Only the \
                  github worker calls it.",
             )
+            .metadata(crate::titles::metadata(ON_CALLED_FN))
             .private(),
     );
     CalledEmitter::new(iii.clone())

@@ -13,6 +13,7 @@ pub mod gh;
 pub mod native_ui;
 pub mod reads;
 pub mod repo;
+mod titles;
 pub mod token;
 pub mod ui;
 pub mod webhooks;

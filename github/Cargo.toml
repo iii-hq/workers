@@ -55,6 +55,7 @@ clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 # `start_paused` for the token cache's timing tests.
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"

@@ -22,6 +22,7 @@ use serde_json::Value;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
+use crate::titles;
 
 /// Exit codes that mean "the gh operation succeeded" for most commands.
 const OK: &[i32] = &[0];
@@ -175,7 +176,8 @@ fn register_json<Req>(
                 .await
             }
         })
-        .description(desc),
+        .description(desc)
+        .metadata(titles::metadata(id)),
     );
 }
 
@@ -215,7 +217,8 @@ fn register_text<Req>(
                 .await
             }
         })
-        .description(desc),
+        .description(desc)
+        .metadata(titles::metadata(id)),
     );
 }
 
@@ -255,7 +258,8 @@ fn register_diff(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                 .await
             }
         })
-        .description(pr::DIFF_DESC),
+        .description(pr::DIFF_DESC)
+        .metadata(titles::metadata(pr::DIFF_ID)),
     );
 }
 
@@ -289,7 +293,8 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
                 .await
             }
         })
-        .description(attention::ATTENTION_DESC),
+        .description(attention::ATTENTION_DESC)
+        .metadata(titles::metadata(attention::ATTENTION_ID)),
     );
 }
 
@@ -328,7 +333,8 @@ fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                 .await
             }
         })
-        .description(pr::MERGE_DESC),
+        .description(pr::MERGE_DESC)
+        .metadata(titles::metadata(pr::MERGE_ID)),
     );
 }
 
@@ -373,7 +379,8 @@ fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                 .await
             }
         })
-        .description(pr::REVIEW_DESC),
+        .description(pr::REVIEW_DESC)
+        .metadata(titles::metadata(pr::REVIEW_ID)),
     );
 }
 
@@ -411,7 +418,8 @@ fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) 
                 .await
             }
         })
-        .description(writes::VIEWED_DESC),
+        .description(writes::VIEWED_DESC)
+        .metadata(titles::metadata(writes::VIEWED_ID)),
     );
 }
 

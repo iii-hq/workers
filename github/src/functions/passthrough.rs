@@ -12,6 +12,7 @@ use crate::argv::{Part, Takes, of_api, parts};
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh;
+use crate::titles;
 
 pub const EXEC_ID: &str = "github::exec";
 pub const EXEC_DESC: &str = "Run any gh command; `args` is the argv without the leading `gh`. A non-zero exit or a timeout is returned as data, not an error. The escape hatch for everything without a typed github::* function.";
@@ -187,7 +188,8 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                 .await
             }
         })
-        .description(EXEC_DESC),
+        .description(EXEC_DESC)
+        .metadata(titles::metadata(EXEC_ID)),
     );
 
     let c = cell.clone();
@@ -231,7 +233,8 @@ pub(crate) fn register(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitt
                 .await
             }
         })
-        .description(API_DESC),
+        .description(API_DESC)
+        .metadata(titles::metadata(API_ID)),
     );
 }
 
