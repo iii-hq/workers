@@ -210,8 +210,8 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 ## Attention (phase 5)
 
 `attention::list` is the one queue. Each item says in `waits` whether it waits for the person: an approval, a
-question, an `action_required`, a conflict and a message of a project do. An orphan, a failure and a warning do
-not: they are stuck, something to solve. `open_count` counts the open items that wait, the number
+question, an `action_required` and a message of a project do. An orphan, a failure and a warning do
+not: they are stuck, something to solve. Nor does a conflict, which only tells. `open_count` counts the open items that wait, the number
 `waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
 reads the field and never decides by `kind`. Items come from two places:
 

@@ -103,6 +103,7 @@ pub struct WaitingOnYou {
     pub approval: u64,
     pub question: u64,
     pub action_required: u64,
+    /// Always 0: two works in the same place ask nothing (D-78). It stays for who reads it.
     pub conflict: u64,
     /// Messages addressed to the person that wait for an answer.
     pub message: u64,
@@ -110,7 +111,7 @@ pub struct WaitingOnYou {
 
 impl WaitingOnYou {
     pub fn total(&self) -> u64 {
-        self.approval + self.question + self.action_required + self.conflict + self.message
+        self.approval + self.question + self.action_required + self.message
     }
 }
 
@@ -387,8 +388,7 @@ pub fn counts(
                 "approval" => c.waiting_on_you.approval += 1,
                 "question" => c.waiting_on_you.question += 1,
                 "action_required" => c.waiting_on_you.action_required += 1,
-                "message" => c.waiting_on_you.message += 1,
-                _ => c.waiting_on_you.conflict += 1,
+                _ => c.waiting_on_you.message += 1,
             }
         }
     }

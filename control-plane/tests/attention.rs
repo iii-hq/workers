@@ -188,6 +188,12 @@ async fn derived_items_open_and_close_and_provider_items_are_answered_by_their_p
     }
     let conflict = found.unwrap();
     assert_eq!(conflict["source"], "control-plane");
+    // D-78: it tells, and asks nothing: it is not in "Needs you".
+    assert_eq!(conflict["waits"], false, "{conflict}");
+    let summary = call(&caller, "control-plane::summary::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(summary["machine"]["waiting_on_you"], 0, "{summary}");
     // One of them ends: the item closes by itself.
     let mut ended = session("b", "k2", "k1,k0");
     ended.observed_state = ObservedState::Stopped;
