@@ -3618,6 +3618,28 @@ async fn a_message_item_is_read_and_answered_through_the_chat() {
     let (msg, _) = w.chat("item", json!({ "item_id": item })).await;
     let again = w.reply(&a, &msg).await[0]["item"].clone();
     assert_eq!(again["draft_state"], Value::Null);
+    // Whether what they ask about is live comes with the brief (D-68), sealed like the rest of it.
+    let (about, title) = (sentinel("about"), sentinel("title"));
+    let brief = json!({ "wants": "Bob asks if it is live.", "facts": [], "live": {
+        "about": about, "commit": { "sha": "aaa", "title": title } } });
+    rusqlite::Connection::open(w.root.path().join("data/control-plane.db"))
+        .unwrap()
+        .execute(
+            "UPDATE message_threads SET brief = ?2, brief_state = 'ready' WHERE id = ?1",
+            rusqlite::params![thread, brief.to_string()],
+        )
+        .unwrap();
+    let (msg, told) = w.chat("item", json!({ "item_id": item })).await;
+    let live = w.reply(&a, &msg).await[0]["item"]["brief"]["live"].clone();
+    assert_eq!(live["answer"], "unknown", "nobody checked it here: {live}");
+    assert_eq!(
+        (&live["about"], &live["commit"]["title"]),
+        (&json!(about), &json!(title))
+    );
+    let left = format!("{told}{:?}", w.events.lock().unwrap());
+    for words in [&about, &title] {
+        assert!(!left.contains(words.as_str()), "in the clear: {words}");
+    }
     // A refusal of the channel comes back as its code, and the item stays open.
     for code in [
         "window_closed",

@@ -577,6 +577,92 @@ fn utc_now() -> String {
         .unwrap()
 }
 
+/// A stand-in for the `iii-cloud` worker, whose shop runs what the test says.
+struct Link {
+    cloud: Arc<IIIClient>,
+    /// The state of the account, and the production of the shop.
+    said: Arc<Mutex<(&'static str, Value)>>,
+}
+
+impl Link {
+    async fn of(w: &World) -> Self {
+        let cloud = connect(&w._engine.url, "iii-cloud").await;
+        cloud.register_function(
+            "iii-cloud::on-change",
+            RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
+        );
+        cloud.register_function(
+            "iii-cloud::machine::status",
+            RegisterFunction::new(|_: Value| {
+                Ok::<_, Error>(
+                    json!({ "state": "linked", "url": "https://cloud.example", "pending": [] }),
+                )
+            }),
+        );
+        let production = json!({
+            "id": "e1", "name": "production", "production": true, "status": "active",
+            "health": "healthy", "url": "https://shop.example",
+            "current": { "id": "d", "number": 41, "sha": "aaa",
+                "finished_at": "2026-12-22T09:00:00Z",
+                "commits": [{ "sha": "aaa", "message": "Fix login\n\nSENTINEL_BODY" }] },
+            "latest": { "id": "d2", "number": 42, "status": "failed", "stage": "build",
+                "sha": "bbb", "reason": "SENTINEL_LOG error: DATABASE_URL is not set",
+                "log": ["SENTINEL_LOG"] },
+            "not_live": { "served": "aaa", "count": 1, "on_github": 1,
+                "commits": [{ "sha": "bbb", "message": "Add coupons" }] },
+        });
+        let said = Arc::new(Mutex::new(("connected", production)));
+        let now = said.clone();
+        cloud.register_function(
+            "iii-cloud::project::status",
+            RegisterFunction::new(move |request: Value| {
+                let (account, production) = now.lock().unwrap().clone();
+                let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop",
+                    "team_slug": "acme", "slug": "shop", "how": "repository",
+                    "environments": [production] });
+                let folders: Vec<Value> = request["folders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|folder| match (folder == "/work/app", account) {
+                        (true, "connected") => {
+                            json!({ "folder": folder, "root": folder, "projects": [shop] })
+                        }
+                        _ => json!({ "folder": folder, "root": folder, "why": "no_github" }),
+                    })
+                    .collect();
+                let read_at = (account == "connected").then(utc_now);
+                Ok::<_, Error>(json!({ "account": account, "read_at": read_at,
+                    "folders": folders, "fixes": [] }))
+            }),
+        );
+        Self { cloud, said }
+    }
+
+    /// Something changed in iii cloud, until `known` says the machine read it.
+    async fn change<T>(&self, w: &World, known: impl AsyncFn(&World) -> Option<T>) -> T {
+        until(20, || async {
+            let event = json!({ "kind": "environment" });
+            let _ = call(&self.cloud, "iii-cloud::on-change", event).await;
+            known(w).await
+        })
+        .await
+        .expect("the memory of the link was read")
+    }
+
+    /// The memory of the link says `account` for the project.
+    async fn told(&self, w: &World, linked: bool) {
+        self.change(w, async |w: &World| {
+            let briefing = call(&w.person, "control-plane::summary::get", json!({}))
+                .await
+                .unwrap();
+            let cloud = briefing["projects"][0].get("cloud")?;
+            (cloud.is_object() == linked).then_some(())
+        })
+        .await;
+    }
+}
+
 /// 6.5.1 and 6.5.3: "is it live?" is answered by what iii cloud runs, the code writes the facts,
 /// nothing of a failure goes in a request, and what is not known is said as not read.
 #[tokio::test(flavor = "multi_thread")]
@@ -639,70 +725,8 @@ async fn a_message_knows_what_is_live_and_never_guesses_it() {
     }
     assert_eq!(context["changes"].as_array().unwrap().len(), 7);
 
-    let cloud = connect(&w._engine.url, "iii-cloud").await;
-    cloud.register_function(
-        "iii-cloud::on-change",
-        RegisterFunction::new(|event: Value| Ok::<_, Error>(event)),
-    );
-    cloud.register_function(
-        "iii-cloud::machine::status",
-        RegisterFunction::new(|_: Value| {
-            Ok::<_, Error>(
-                json!({ "state": "linked", "url": "https://cloud.example", "pending": [] }),
-            )
-        }),
-    );
-    let account = Arc::new(Mutex::new("connected"));
-    let who = account.clone();
-    cloud.register_function(
-        "iii-cloud::project::status",
-        RegisterFunction::new(move |request: Value| {
-            let account = *who.lock().unwrap();
-            let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop",
-                "team_slug": "acme", "slug": "shop", "how": "repository", "environments": [{
-                    "id": "e1", "name": "production", "production": true, "status": "active",
-                    "health": "healthy", "url": "https://shop.example",
-                    "current": { "id": "d", "number": 41, "sha": "aaa",
-                        "finished_at": "2026-12-22T09:00:00Z",
-                        "commits": [{ "sha": "aaa", "message": "Fix login\n\nSENTINEL_BODY" }] },
-                    "latest": { "id": "d2", "number": 42, "status": "failed", "stage": "build",
-                        "sha": "bbb", "reason": "SENTINEL_LOG error: DATABASE_URL is not set",
-                        "log": ["SENTINEL_LOG"] },
-                    "not_live": { "served": "aaa", "count": 1, "on_github": 1,
-                        "commits": [{ "sha": "bbb", "message": "Add coupons" }] },
-                }] });
-            let folders: Vec<Value> = request["folders"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|folder| match (folder == "/work/app", account) {
-                    (true, "connected") => json!({ "folder": folder, "projects": [shop] }),
-                    _ => json!({ "folder": folder, "root": folder, "why": "no_github" }),
-                })
-                .collect();
-            let read_at = (account == "connected").then(utc_now);
-            Ok::<_, Error>(json!({ "account": account, "read_at": read_at,
-                "folders": folders, "fixes": [] }))
-        }),
-    );
-    // The memory of the link says `account` for the project.
-    let told = |linked: bool| {
-        let (cloud, w) = (&cloud, &w);
-        async move {
-            until(20, || async {
-                let event = json!({ "kind": "environment" });
-                let _ = call(cloud, "iii-cloud::on-change", event).await;
-                let briefing = call(&w.person, "control-plane::summary::get", json!({}))
-                    .await
-                    .unwrap();
-                let cloud = briefing["projects"][0].get("cloud")?;
-                (cloud.is_object() == linked).then_some(())
-            })
-            .await
-            .expect("the memory of the link was read")
-        }
-    };
-    told(true).await;
+    let link = Link::of(&w).await;
+    link.told(&w, true).await;
     let id = w
         .receive(inbound("T:L:1", "m1", "Is my-app live already?"))
         .await;
@@ -783,8 +807,8 @@ async fn a_message_knows_what_is_live_and_never_guesses_it() {
     }
 
     // Signed out: it was not read, and nothing says yes or no.
-    *account.lock().unwrap() = "signed_out";
-    told(false).await;
+    link.said.lock().unwrap().0 = "signed_out";
+    link.told(&w, false).await;
     let id = w
         .receive(inbound("T:L:2", "m1", "Is my-app live already?"))
         .await;
@@ -811,6 +835,109 @@ async fn a_message_knows_what_is_live_and_never_guesses_it() {
     let facts = w.brief_state(&id, "ready").await["brief"]["facts"].clone();
     assert_eq!(facts.as_array().unwrap().len(), 1, "{facts}");
     assert_eq!(facts[0]["kind"], "ticket");
+}
+
+/// D-68: the answer is about the change the message asks about. The agent points at a commit, and
+/// the code checks it against what production runs, each time the message is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
+    let Some(w) = world().await else { return };
+    let link = Link::of(&w).await;
+    link.told(&w, true).await;
+    // A message whose brief says `live` of it: the brief as the screens read it.
+    let mut turn = 0;
+    let mut asked = async |text: &str, live: Value| {
+        turn += 1;
+        let id = w.receive(inbound(&format!("T:Q:{turn}"), "m1", text)).await;
+        let send = w.sends(turn).await[turn - 1].clone();
+        w.briefing(&id).await;
+        let result = json!({ "project_id": "p1", "wants": "Carla asks.", "live": live });
+        let session = send["session_id"].as_str().unwrap();
+        w.turn_done(session, &format!("turn-{turn}"), result).await;
+        let brief = w.brief_state(&id, "ready").await["brief"].clone();
+        (id, send, brief)
+    };
+
+    // Everything is up to date, and the change never existed: nobody says yes.
+    let question = "Is the free shipping notice of my-app live already?";
+    let about = "the free shipping notice";
+    let (_, send, never) = asked(question, json!({ "about": about, "commit": null })).await;
+    assert_eq!(never["live"]["answer"], "unknown", "{never}");
+    assert_eq!(never["live"]["about"], about);
+    assert_eq!(never["live"]["commit"], Value::Null);
+    assert_eq!(never["live"]["deployment"], Value::Null);
+    let request = send["message"].as_str().unwrap();
+    assert!(
+        request.contains(r#"{"commit":"aaa","title":"Fix login"}"#),
+        "{request}"
+    );
+    let schema = &send["options"]["output"]["schema"];
+    assert!(schema["properties"]["live"].is_object(), "{schema}");
+    // One the agent made up is not a commit.
+    let (_, _, invented) = asked(question, json!({ "about": about, "commit": "fff" })).await;
+    assert_eq!(invented["live"]["answer"], "unknown", "{invented}");
+    assert_eq!(invented["live"]["commit"], Value::Null);
+
+    // Up since a deployment of before, with another commit still to send.
+    let login = json!({ "about": "the login fix", "commit": "aaa" });
+    let (_, _, up) = asked("Is the login fix of my-app live?", login).await;
+    let mut live = up["live"].clone();
+    assert!(live["read_at"].is_string(), "{live}");
+    live.as_object_mut().unwrap().remove("read_at");
+    assert_eq!(
+        live,
+        json!({ "about": "the login fix", "answer": "live",
+            "commit": { "sha": "aaa", "title": "Fix login" },
+            "project": "shop", "environment": "production", "deployment": 41,
+            "at": "2026-12-22T09:00:00Z", "url": "https://shop.example", "health": "healthy",
+            "stage": null })
+    );
+
+    // A message that asks something else has no answer to give.
+    let (_, _, other) = asked("Can you call me at 4 about my-app?", Value::Null).await;
+    assert!(other.get("live").is_none(), "{other}");
+
+    // Not up yet; then on its way, and up, with no brief made again.
+    let coupons = json!({ "about": "the coupons", "commit": "bbb" });
+    let (id, _, waiting) = asked("Are the coupons of my-app live?", coupons).await;
+    assert_eq!(waiting["live"]["answer"], "not_live", "{waiting}");
+    assert_eq!(waiting["live"]["commit"]["title"], "Add coupons");
+    let now_says = |answer: &'static str| {
+        let id = id.clone();
+        async move |w: &World| {
+            let live = w.thread(&id).await["brief"]["live"].clone();
+            (live["answer"] == answer).then_some(live)
+        }
+    };
+    link.said.lock().unwrap().1["latest"] = json!({ "id": "d3", "number": 43, "sha": "bbb",
+        "status": "in_progress", "stage": "build" });
+    let moving = link.change(&w, now_says("moving")).await;
+    assert_eq!(
+        (&moving["deployment"], &moving["stage"], &moving["url"]),
+        (&json!(43), &json!("build"), &Value::Null)
+    );
+    // The draft is told what the card says.
+    let item = w.items("open").await;
+    let item = item
+        .iter()
+        .find(|i| i["id"].as_str().unwrap().contains(&id))
+        .expect("the item of the thread")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.respond(&item, "draft", Value::Null).await;
+    let draft = w.sends(6).await[5]["message"].as_str().unwrap().to_owned();
+    assert!(draft.contains(r#""answer":"moving""#), "{draft}");
+    {
+        let production = &mut link.said.lock().unwrap().1;
+        production["current"] = json!({ "id": "d3", "number": 43, "sha": "bbb", "commits": [
+            { "sha": "bbb", "message": "Add coupons" }, { "sha": "aaa", "message": "Fix login" }] });
+        production["latest"] = Value::Null;
+        production["not_live"] = json!({ "served": "bbb", "count": 0, "commits": [] });
+    }
+    let live = link.change(&w, now_says("live")).await;
+    assert_eq!(live["deployment"], 43);
+    assert_eq!(w.sends(6).await.len(), 6, "nobody asked the agent again");
 }
 
 #[tokio::test(flavor = "multi_thread")]

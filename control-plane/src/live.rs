@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::federation::cloud::{Commit, Environment, Project, Status};
+use crate::federation::cloud::{Commit, Environment, Newest, Project, Status};
 
 /// iii cloud projects of one project of the machine.
 const PROJECTS_MAX: usize = 10;
@@ -211,11 +211,6 @@ pub(crate) fn for_message(status: &Status, base: Option<&str>) -> Option<Vec<Val
     (!projects.is_empty()).then(|| {
         all.into_iter()
             .map(|(project, e)| {
-                let newest = |is: &[&str]| {
-                    e.latest
-                        .as_ref()
-                        .filter(|d| is.contains(&d.status.as_str()))
-                };
                 json!({
                     "project": project.name,
                     "environment": e.name,
@@ -225,9 +220,9 @@ pub(crate) fn for_message(status: &Status, base: Option<&str>) -> Option<Vec<Val
                     "live": e.current.as_ref().map(|d| json!({
                         "deployment": d.number, "at": d.finished_at, "changes": subjects(&d.commits),
                     })),
-                    "moving": newest(&["queued", "in_progress", "needs_action"])
+                    "moving": e.latest.as_ref().filter(|d| is_moving(d))
                         .map(|d| json!({ "deployment": d.number, "stage": d.stage })),
-                    "last_failed": newest(&["failed"]).map(|d| json!({ "deployment": d.number })),
+                    "last_failed": e.latest.as_ref().filter(|d| d.status == "failed").map(|d| json!({ "deployment": d.number })),
                     "not_live": e.not_live.as_ref().map(|n| subjects(&n.commits)),
                     "not_live_count": e.not_live.as_ref().map(|n| n.count),
                     "read_at": status.read_at,
@@ -254,58 +249,65 @@ fn subjects(commits: &[Commit]) -> Vec<String> {
         .collect()
 }
 
-/// Where some work's commits, each with when it was made, are live: the deployment that has them,
-/// `false` when they are not up, and `None` when it is not known, which is never said as a yes or
-/// a no. The newest commit decides. An older one that seems not to be up may have gone up in a
-/// squash of before, whose pull request nobody knows any more: then it is not known.
-pub(crate) fn has(status: &Status, commits: &[(String, i64)]) -> Option<Value> {
+/// Whether an environment runs some work's commits, each with when it was made; `None` when it is
+/// not known. The newest commit decides. An older one that seems not to be up may have gone up in
+/// a squash of before, whose pull request nobody knows any more: then it is not known.
+fn runs(environment: &Environment, commits: &[(String, i64)]) -> Option<bool> {
     let newest = commits.iter().map(|(_, at)| *at).max()?;
+    let live = environment.current.as_ref()?;
+    let made = live.made.as_ref();
+    let served: HashSet<&str> = live
+        .commits
+        .iter()
+        .map(|c| c.sha.as_str())
+        .chain(live.sha.as_deref())
+        .chain(live.pull_head.as_deref())
+        .chain(made.into_iter().flat_map(|m| &m.live).map(String::as_str))
+        .collect();
+    let missing: HashSet<&str> = environment
+        .not_live
+        .iter()
+        .flat_map(|n| &n.commits)
+        .map(|c| c.sha.as_str())
+        .chain(
+            made.into_iter()
+                .flat_map(|m| &m.not_live)
+                .map(String::as_str),
+        )
+        .filter(|sha| !served.contains(sha))
+        .collect();
+    let all = |among: &HashSet<&str>, from: i64| {
+        commits
+            .iter()
+            .filter(|(_, at)| *at >= from)
+            .all(|(sha, _)| among.contains(sha.as_str()))
+    };
+    let up = all(&served, newest)
+        && !commits.iter().any(|(sha, _)| missing.contains(sha.as_str()))
+        // What an amend or a rebase left behind is in no list; without the lists of
+        // `made`, neither is a commit of a branch nobody sent.
+        && (made.is_some() || all(&served, i64::MIN));
+    (up || all(&missing, newest)).then_some(up)
+}
+
+/// The production environments of a status that have something live, each with its project.
+fn productions(projects: &[Project]) -> impl Iterator<Item = (&Project, &Environment)> {
+    projects.iter().flat_map(|p| {
+        let live = |e: &&Environment| e.production && e.current.is_some();
+        p.environments.iter().filter(live).map(move |e| (p, e))
+    })
+}
+
+/// Where some work's commits are live: the deployment that has them, `false` when they are not up,
+/// and `None` when it is not known, which is never said as a yes or a no.
+pub(crate) fn has(status: &Status, commits: &[(String, i64)]) -> Option<Value> {
     let mut verdicts: Vec<Value> = vec![];
-    for project in projects(status) {
-        for environment in project.environments.iter().filter(|e| e.production) {
-            let Some(live) = &environment.current else {
-                continue;
-            };
-            let made = live.made.as_ref();
-            let served: HashSet<&str> = live
-                .commits
-                .iter()
-                .map(|c| c.sha.as_str())
-                .chain(live.sha.as_deref())
-                .chain(live.pull_head.as_deref())
-                .chain(made.into_iter().flat_map(|m| &m.live).map(String::as_str))
-                .collect();
-            let missing: HashSet<&str> = environment
-                .not_live
-                .iter()
-                .flat_map(|n| &n.commits)
-                .map(|c| c.sha.as_str())
-                .chain(
-                    made.into_iter()
-                        .flat_map(|m| &m.not_live)
-                        .map(String::as_str),
-                )
-                .filter(|sha| !served.contains(sha))
-                .collect();
-            let all = |among: &HashSet<&str>, from: i64| {
-                commits
-                    .iter()
-                    .filter(|(_, at)| *at >= from)
-                    .all(|(sha, _)| among.contains(sha.as_str()))
-            };
-            let up = all(&served, newest)
-                && !commits.iter().any(|(sha, _)| missing.contains(sha.as_str()))
-                // What an amend or a rebase left behind is in no list; without the lists of
-                // `made`, neither is a commit of a branch nobody sent.
-                && (made.is_some() || all(&served, i64::MIN));
-            if up {
-                verdicts.push(json!({ "project": project.name, "deployment": live.number }));
-            } else if all(&missing, newest) {
-                verdicts.push(json!(false));
-            } else {
-                return None;
-            }
-        }
+    for (project, environment) in productions(&projects(status)) {
+        let number = environment.current.as_ref()?.number;
+        verdicts.push(match runs(environment, commits)? {
+            true => json!({ "project": project.name, "deployment": number }),
+            false => json!(false),
+        });
     }
     // Up in one project of iii cloud and not in another is neither.
     let first = verdicts.first()?.clone();
@@ -313,6 +315,96 @@ pub(crate) fn has(status: &Status, commits: &[(String, i64)]) -> Option<Value> {
         .iter()
         .all(|v| v.is_object() == first.is_object())
         .then_some(first)
+}
+
+// --- "is it live?" (§6.5.1) ------------------------------------------------------------------------
+
+/// The commits a message may be asking about, `(sha, title)`: what production runs and what waits
+/// to go up. It does not say which is which: whoever points at one only says which change it is.
+pub(crate) fn commits(status: &Status) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = vec![];
+    let projects = projects(status);
+    for (_, environment) in productions(&projects) {
+        let live = environment.current.iter().flat_map(|d| &d.commits);
+        let waiting = environment.not_live.iter().flat_map(|n| &n.commits);
+        for commit in live.chain(waiting) {
+            let Some(title) = subjects(std::slice::from_ref(commit)).pop() else {
+                continue;
+            };
+            // A branch that stayed behind still has the commit that went up in a squash.
+            let known = |(sha, up): &(String, String)| {
+                *sha == commit.sha
+                    || up
+                        .strip_prefix(&title)
+                        .is_some_and(|more| more.starts_with(" (#"))
+            };
+            if !all.iter().any(known) {
+                all.push((commit.sha.clone(), title));
+            }
+        }
+    }
+    all
+}
+
+/// The deployment on its way that has a commit: its own, or one of those the folder has to send
+/// when all of them go.
+fn carried<'a>(environment: &'a Environment, sha: &str) -> Option<&'a Newest> {
+    let moving = environment.latest.as_ref().filter(|d| is_moving(d))?;
+    let waiting = environment.not_live.as_ref().map(|n| &n.commits[..]);
+    let waiting = waiting.unwrap_or_default();
+    let all = waiting.first().map(|c| c.sha.as_str()) == moving.sha.as_deref();
+    (moving.sha.as_deref() == Some(sha) || all && waiting.iter().any(|c| c.sha == sha))
+        .then_some(moving)
+}
+
+fn is_moving(newest: &Newest) -> bool {
+    ["queued", "in_progress", "needs_action"].contains(&newest.status.as_str())
+}
+
+/// The answer to a message that asks whether a change is live, from the commit it is about (`asked`:
+/// `{about, commit: {sha, title} | null}`) against what production runs now. Without a commit, or
+/// when git can't tell, it is `unknown`: nobody gets a yes or a no about something nobody checked.
+pub(crate) fn answer(status: Option<&Status>, asked: &Value) -> Value {
+    let sha = asked["commit"]["sha"].as_str();
+    let projects = status.map(projects).unwrap_or_default();
+    let mut verdicts: Vec<Value> = vec![];
+    for (project, environment) in productions(&projects) {
+        let Some(sha) = sha else { break };
+        let up = runs(environment, &[(sha.to_owned(), 0)]);
+        let mut verdict = json!({
+            "answer": "not_live", "project": project.name, "environment": environment.name,
+            "deployment": null, "at": null, "url": null, "health": null, "stage": null,
+        });
+        if let (Some(true), Some(live)) = (up, &environment.current) {
+            verdict["answer"] = json!("live");
+            verdict["deployment"] = json!(live.number);
+            verdict["at"] = json!(live.finished_at);
+            verdict["url"] = json!(environment.url);
+            verdict["health"] = json!(environment.health);
+        } else if let Some(moving) = carried(environment, sha) {
+            verdict["answer"] = json!("moving");
+            verdict["deployment"] = json!(moving.number);
+            verdict["stage"] = json!(moving.stage);
+        } else if up.is_none() {
+            // Another repository's, or nobody knows.
+            continue;
+        }
+        verdicts.push(verdict);
+    }
+    let mut said = verdicts
+        .first()
+        .filter(|first| verdicts.iter().all(|v| v["answer"] == first["answer"]))
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "answer": "unknown", "project": null, "environment": null,
+                "deployment": null, "at": null, "url": null, "health": null, "stage": null,
+            })
+        });
+    said["about"] = asked["about"].clone();
+    said["commit"] = asked["commit"].clone();
+    said["read_at"] = json!(status.and_then(|s| s.read_at.as_ref()));
+    said
 }
 
 /// The facts "What iii cloud knows" of a brief, from the `cloud` of its context: live, on its way,
@@ -551,6 +643,101 @@ mod tests {
         two.folders[0].projects.push(other);
         assert_eq!(has(&two, &["older"]), unknown);
         assert_eq!(has(&two, &["head"]), live);
+    }
+
+    #[test]
+    fn the_answer_is_about_one_commit_and_never_a_guess() {
+        let answer = |status: &Status, sha: Option<&str>| {
+            let commit = sha.map(|sha| json!({ "sha": sha, "title": "T" }));
+            let said = super::answer(Some(status), &json!({ "about": "a", "commit": commit }));
+            assert_eq!(said["about"], "a");
+            assert_eq!(said["commit"], json!(commit));
+            (
+                said["answer"].as_str().unwrap().to_owned(),
+                said["deployment"].as_u64(),
+            )
+        };
+        let unknown = ("unknown".to_owned(), None);
+        let no = ("not_live".to_owned(), None);
+        let live = ("live".to_owned(), Some(41));
+        let mut shop = shop();
+        assert_eq!(answer(&shop, None), unknown, "everything else is live");
+        assert_eq!(answer(&shop, Some("elsewhere")), unknown);
+        assert_eq!(answer(&shop, Some("older")), live);
+        assert_eq!(answer(&shop, Some("new")), no, "the newest one failed");
+        assert_eq!(super::answer(None, &json!({}))["answer"], "unknown");
+
+        // On its way: the commit of the deployment, and the ones before it when all go.
+        let moving = |shop: &mut Status, sha: &str| {
+            let latest = shop.folders[0].projects[0].environments[1].latest.as_mut();
+            let latest = latest.unwrap();
+            (latest.status, latest.sha) = ("in_progress".into(), Some(sha.into()));
+        };
+        let production = &mut shop.folders[0].projects[0].environments[1];
+        let waiting = production.not_live.as_mut().unwrap();
+        waiting.commits.push(Commit {
+            sha: "before".into(),
+            message: "Start coupons".into(),
+        });
+        let way = ("moving".to_owned(), Some(42));
+        moving(&mut shop, "new");
+        assert_eq!(answer(&shop, Some("new")), way);
+        assert_eq!(answer(&shop, Some("before")), way);
+        assert_eq!(answer(&shop, Some("older")), live, "already up");
+        moving(&mut shop, "before");
+        assert_eq!(answer(&shop, Some("before")), way);
+        assert_eq!(answer(&shop, Some("new")), no, "it stays here");
+
+        // Another project of iii cloud, of another repository, says nothing of it; one that
+        // has it and does not run it makes it neither.
+        let mut other = shop.folders[0].projects[0].clone();
+        other.id = "docs".into();
+        let docs = &mut other.environments[1];
+        (docs.latest, docs.not_live) = (None, None);
+        let current = docs.current.as_mut().unwrap();
+        (current.sha, current.pull_head, current.commits) = (None, None, vec![]);
+        shop.folders[0].projects.push(other);
+        assert_eq!(answer(&shop, Some("older")), live);
+        shop.folders[0].projects[1].environments[1].not_live =
+            Some(crate::federation::cloud::NotLive {
+                commits: vec![Commit {
+                    sha: "older".into(),
+                    ..Commit::default()
+                }],
+                ..crate::federation::cloud::NotLive::default()
+            });
+        assert_eq!(answer(&shop, Some("older")), unknown);
+    }
+
+    #[test]
+    fn the_commits_to_point_at_are_each_there_once_and_do_not_say_which_is_live() {
+        let mut shop = shop();
+        let waiting = shop.folders[0].projects[0].environments[1]
+            .not_live
+            .as_mut()
+            .unwrap();
+        // The branch of the pull request that went up squashed is still in the folder.
+        for (sha, message) in [
+            ("head", "Fix login"),
+            ("fix", "Fix login on phones"),
+            ("silent", ""),
+        ] {
+            waiting.commits.push(Commit {
+                sha: sha.into(),
+                message: message.into(),
+            });
+        }
+        let said: Vec<(String, String)> = commits(&shop);
+        let said: Vec<_> = said.iter().map(|(s, t)| (s.as_str(), t.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("squash", "Fix login (#7)"),
+                ("older", "Add cart"),
+                ("new", "Add coupons"),
+                ("fix", "Fix login on phones"),
+            ]
+        );
     }
 
     #[test]

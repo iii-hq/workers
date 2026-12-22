@@ -438,6 +438,14 @@ project is linked to nothing there, `cloud` is in `unread` and the agent is told
 facts of kind `deploy` (`state`: `live`, `moving` or `not_live`; `ref` is the page in iii cloud) are written by the
 code from that context, and one the model writes is dropped. Without that worker the requests are the ones of before.
 
+When the message asks whether a change is live, the brief has `live`, and only then: `{about, answer, commit, project,
+environment, deployment, at, url, health, stage, read_at}`. The model says which change it is in a few words (`about`) and
+points at one `commit` (`{sha, title}`) of those it was given: the last ones production runs, the ones that wait, and the
+recent work. It never says whether that is live. The code does, each time the brief is read, against what production runs
+then, so the same brief goes from `not_live` to `moving` to `live`; `deployment` is the one that runs the commit, or
+carries it. Without a commit, with one that was not in the list, or when git can't tell, `answer` is `unknown`. A draft is
+told the same answer.
+
 **Answering** goes through `attention::respond` on the item: `reply {text}`, `draft`, `agent_reply` (the
 agent writes and the control plane sends it, with a last line "— sent by your agent", `SIGN_AGENT_REPLIES`),
 `dismiss` and `move {project_id}`. A refusal of the channel (`window_closed`, `no_user_token`, `not_allowed`,
