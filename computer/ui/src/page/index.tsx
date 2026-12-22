@@ -517,6 +517,9 @@ export function ComputerPage({
                     </div>
                   ) : (
                     <Viewport
+                      // One per desktop: a gesture still held when the page
+                      // switches must not land on the next one.
+                      key={selected.session_id}
                       ref={viewportRef}
                       host={host}
                       sessionId={selected.session_id}

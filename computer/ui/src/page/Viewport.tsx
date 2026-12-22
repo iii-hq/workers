@@ -319,11 +319,6 @@ function ViewportSurface(
   }, [])
   const zoomRef = useRef(zoom)
   zoomRef.current = zoom
-  // Another desktop starts at fit, its pointer in the middle.
-  useEffect(() => {
-    setZoom(FIT)
-    pointerRef.current = null
-  }, [sessionId])
   // The other mode lays the picture out elsewhere (centred, or at the top):
   // its zoom starts over at fit.
   const laidOutForRef = useRef(trackpad)
@@ -368,9 +363,12 @@ function ViewportSurface(
       cursor.hidden = true
       return
     }
-    // A new desktop's pointer starts in the middle, drawn before any slide.
+    // The pointer starts in the middle, drawn before any slide, and stays on
+    // the desktop when its resolution shrinks.
     pointerRef.current ??= { x: current.width / 2, y: current.height / 2 }
     const at = pointerRef.current
+    at.x = Math.min(current.width - 1, at.x)
+    at.y = Math.min(current.height - 1, at.y)
     const picture = img.getBoundingClientRect()
     const box = surface.getBoundingClientRect()
     const x =
