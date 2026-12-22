@@ -196,15 +196,17 @@ const CLOSING_WORDS: [&str; 6] = ["exit", "quit", ":q", ":q!", ":wq", ":wq!"];
 /// - What [`seen`] says of its characters.
 /// - A `!` that only comes first once the unseen before it is gone stays text,
 ///   behind a space: Claude Code runs what follows a first `!` in the shell,
-///   with no permission question. So does a `/` with no letter after it:
-///   Claude Code would answer how a command is written, and send nothing.
+///   with no permission question. So does one with nothing after it: the
+///   Enter sends nothing, and the next message would run in the shell. And a
+///   `/` with no letter after it: Claude Code would answer how a command is
+///   written, and send nothing.
 /// - One of the [`CLOSING_WORDS`] alone gets a full stop: the model reads the
 ///   word, and Claude Code doesn't close.
 /// - An end the Enter would pick from a list, or go on after, gets a space,
 ///   and a `/name` alone a new line ([`ends_open`]). Claude Code trims both.
 pub fn typed_text(text: &str) -> String {
     let mut typed = seen(text);
-    let shell = typed.starts_with('!') && !text.starts_with('!');
+    let shell = typed.starts_with('!') && (!text.starts_with('!') || typed.trim() == "!");
     let nameless = typed
         .strip_prefix('/')
         .is_some_and(|name| !name.starts_with(|c: char| c.is_ascii_alphabetic()));
@@ -288,7 +290,7 @@ pub fn seen(text: &str) -> String {
 /// and a tab, nor one of Unicode's `Default_Ignorable_Code_Point`, nor a mark
 /// of a note between lines (U+FFF9 to U+FFFB) or of how hieroglyphs are laid
 /// out.
-fn draws(c: char) -> bool {
+pub(crate) fn draws(c: char) -> bool {
     match c {
         '\n' | '\t' | '\r' => true,
         '\u{ad}'
@@ -1062,13 +1064,17 @@ pub(crate) mod tests {
 
     // Prevents: a message that Claude Code obeys, or answers itself, though
     // nobody wrote a command: only a `!` that was the first character runs
-    // in the shell.
+    // in the shell. And a `!` alone, which is never sent: its turn doesn't
+    // end, and the next message runs in the shell.
     #[test]
     fn what_only_looks_like_a_command_is_typed_as_text() {
         for (text, typed) in [
             ("!ls", "!ls"),
             ("\u{200b}!ls", " !ls"),
             ("\u{7}\u{202a}!ls", " !ls"),
+            ("!", " !"),
+            ("! \n\u{200b}", " ! \n"),
+            ("!!", "!!"),
             ("/", " /"),
             ("/ or \\ here", " / or \\ here"),
             ("//todo", " //todo"),
