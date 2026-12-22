@@ -6,10 +6,11 @@
 
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use iii_sdk::errors::Error;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 
 use crate::calls::CallFwd;
@@ -32,9 +33,15 @@ const COMPOSE_FILE: &str = "worker-compose.yaml";
 const REFUSED_FORMAT: &str = "INVALID_COMPOSE_FILE";
 
 /// The validator answers in well under a second. A write call that is done
-/// is not held longer than this, however many compose files it wrote, for a
-/// validator that does not answer.
-const VALIDATOR_WAIT: Duration = Duration::from_secs(5);
+/// is not held longer than this by the check, however many compose files it
+/// wrote: not by a validator that does not answer, nor by a read that hangs.
+const CHECK_WAIT: Duration = Duration::from_secs(5);
+
+/// File systems stamp a change with a clock that moves in steps. Linux at
+/// its coarsest steps every 10 ms.
+// shortcut: a change undone inside one step goes unseen where the steps are
+// longer (file systems that stamp to the second); MOT-6280 ends the need.
+const CLOCK_STEP: Duration = Duration::from_millis(20);
 
 /// `coder::create-file` as registered: the write, then the check of each
 /// compose file it wrote.
@@ -45,9 +52,9 @@ pub async fn create_file(
     journal: ChangeJournal,
     req: CreateFileInput,
 ) -> Result<CreateFileOutput, String> {
-    let scope = req.fs_scope.clone();
+    let (scope, limit) = (req.fs_scope.clone(), cfg.max_read_bytes);
     let mut out = created::handle_with_journal(resolver.clone(), cfg, journal, req).await?;
-    let check = Check::new(fwd, &resolver, scope.as_ref());
+    let check = Check::new(fwd, &resolver, scope.as_ref(), limit);
     for result in out.results.iter_mut().filter(|result| result.success) {
         result.notice = check.notice(&result.path).await;
     }
@@ -64,9 +71,9 @@ pub async fn update_file(
     journal: ChangeJournal,
     req: UpdateFileInput,
 ) -> Result<UpdateFileOutput, String> {
-    let scope = req.fs_scope.clone();
+    let (scope, limit) = (req.fs_scope.clone(), cfg.max_read_bytes);
     let mut out = updated::handle_with_journal(resolver.clone(), cfg, journal, req).await?;
-    let check = Check::new(fwd, &resolver, scope.as_ref());
+    let check = Check::new(fwd, &resolver, scope.as_ref(), limit);
     for result in out.results.iter_mut().filter(|result| result.success) {
         let refusal = check.notice(&result.path).await;
         result.notice = [result.notice.take(), refusal]
@@ -78,44 +85,52 @@ pub async fn update_file(
 }
 
 /// The check of one write call: who validates, what the caller may read, and
-/// until when the call waits for the validator.
+/// until when the call waits for the check.
 struct Check<'a> {
     fwd: &'a dyn CallFwd,
     resolver: &'a PathResolver,
     scope: Option<&'a FsScope>,
+    /// `max_read_bytes`: a longer file is not read, as in `coder::read-file`.
+    limit: u64,
     until: Instant,
 }
 
 impl<'a> Check<'a> {
-    fn new(fwd: &'a dyn CallFwd, resolver: &'a PathResolver, scope: Option<&'a FsScope>) -> Self {
+    fn new(
+        fwd: &'a dyn CallFwd,
+        resolver: &'a PathResolver,
+        scope: Option<&'a FsScope>,
+        limit: u64,
+    ) -> Self {
         Self {
             fwd,
             resolver,
             scope,
-            until: Instant::now() + VALIDATOR_WAIT,
+            limit,
+            until: Instant::now() + CHECK_WAIT,
         }
     }
 
-    /// What `compose::validate` refuses in the format of the file at `path`,
-    /// when it is a `worker-compose.yaml`. `None` for any other file, a file
-    /// whose format it accepts, a file with a `$` or a `\` in it, and a
-    /// validator that is not there or does not answer in time.
-    ///
+    /// What `compose::validate` refuses in the format of the file at `path`.
+    /// `None` whenever the file is not checked, the validator says anything
+    /// else, or what it read cannot be told to be the file's text.
+    async fn notice(&self, path: &str) -> Option<String> {
+        // shortcut: no check off Unix, where a folder moved away and put back
+        // keeps every time `std` reads; MOT-6280 ends the need.
+        if cfg!(not(unix)) || Path::new(path).file_name()? != COMPOSE_FILE {
+            return None;
+        }
+        let refusal = self.refusal(path);
+        tokio::time::timeout_at(self.until, refusal).await.ok()?
+    }
+
     /// The validator's words go to whoever wrote the file, and they quote what
     /// it read. So it reads only what the writer can read anyway.
-    async fn notice(&self, path: &str) -> Option<String> {
-        if Path::new(path).file_name()? != COMPOSE_FILE {
-            return None;
-        }
-        // Through the jail again, and a regular file only, as
-        // `coder::read-file` would: the path may lead somewhere else since
-        // the write.
+    async fn refusal(&self, path: &str) -> Option<String> {
+        // Through the jail again, as `coder::read-file` would: the path may
+        // lead somewhere else since the write.
         let readable = self.resolver.require_writable_scope(self.scope, path);
-        let readable = readable.ok()?;
-        if !tokio::fs::metadata(&readable).await.ok()?.is_file() {
-            return None;
-        }
-        let text = tokio::fs::read_to_string(readable).await.ok()?;
+        let text = regular_text(&readable.ok()?, self.limit).await?;
         // The validator fills `${VAR}` in from the Compose daemon's
         // environment. A text with no `$`, and no `\` (which YAML reads as an
         // escape that may stand for one), names no variable.
@@ -125,11 +140,15 @@ impl<'a> Check<'a> {
         // A copy, so that another write to the file cannot put a variable in
         // while the validator reads.
         let copy = PrivateCopy::of(&text).await?;
+        // The temp folder may be one the caller can write in too. A copy
+        // that was changed and put back while the validator had it shows in
+        // its stamp, once the clock has left the step the copy was made in.
+        let made = copy.stamp().await?;
+        tokio::time::sleep(CLOCK_STEP).await;
         let file = copy.file.to_str()?;
         let call = self.fwd.call("compose::validate", json!({ "file": file }));
-        let answer = tokio::time::timeout_at(self.until, call).await.ok()?;
-        // The temp folder may be one the caller can write in too.
-        if tokio::fs::read_to_string(&copy.file).await.ok()? != text {
+        let answer = call.await;
+        if !copy.unchanged(&made, &text, self.limit).await {
             return None;
         }
         match answer {
@@ -147,6 +166,51 @@ impl<'a> Check<'a> {
     }
 }
 
+/// The text of the regular file at `path`, when it is no longer than `limit`
+/// bytes. On Unix it is opened without waiting for the other end of a pipe
+/// and without following a link, and judged by what was opened: the path may
+/// name something else since it was resolved.
+async fn regular_text(path: &Path, limit: u64) -> Option<String> {
+    let mut open = tokio::fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    open.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let file = open.open(path).await.ok()?;
+    if !file.metadata().await.ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    let mut bounded = file.take(limit.saturating_add(1));
+    bounded.read_to_string(&mut text).await.ok()?;
+    (text.len() as u64 <= limit).then_some(text)
+}
+
+/// What a write to a file or a folder, its replacement or its rename
+/// changes. On Unix that includes the change time, which no writer sets
+/// back, and the file's number, which another file does not have.
+#[derive(PartialEq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    changed: (u64, i64, i64),
+}
+
+impl Stamp {
+    async fn of(path: &Path) -> Option<Self> {
+        let meta = tokio::fs::symlink_metadata(path).await.ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            changed: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.ino(), meta.ctime(), meta.ctime_nsec())
+            },
+        })
+    }
+}
+
 /// A compose file's text in a folder of its own under the temp folder, closed
 /// to other users. Removed when dropped.
 struct PrivateCopy {
@@ -156,20 +220,51 @@ struct PrivateCopy {
 }
 
 impl PrivateCopy {
+    /// Made in one step that a deadline does not cut in two: a copy nobody
+    /// waits for any more is still dropped, and so removed.
     async fn of(text: &str) -> Option<Self> {
+        let text = text.to_owned();
+        let made = move || Self::under(&std::env::temp_dir(), &text);
+        tokio::task::spawn_blocking(made).await.ok()?
+    }
+
+    fn under(temp: &Path, text: &str) -> Option<Self> {
         let name = format!("ide-compose-check-{}", uuid::Uuid::new_v4());
-        let dir = std::env::temp_dir().join(&name);
-        let mut private = tokio::fs::DirBuilder::new();
+        // The temp folder by its real path: no link leads to the copy.
+        let dir = temp.canonicalize().ok()?.join(&name);
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut private = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        private.mode(0o700);
-        private.create(&dir).await.ok()?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(&dir).ok()?;
         let copy = Self {
             name,
             file: dir.join(COMPOSE_FILE),
             dir,
         };
-        tokio::fs::write(&copy.file, text).await.ok()?;
+        std::fs::write(&copy.file, text).ok()?;
         Some(copy)
+    }
+
+    /// The stamps of the copy, of its folder and of every folder above the
+    /// temp folder. A file swapped for another moves the stamp of the folder
+    /// it is in, and so does a folder swapped for another; the copy's folder
+    /// moved away and put back moves its own. The temp folder is left out:
+    /// it changes with every file anyone makes in it.
+    async fn stamp(&self) -> Option<Vec<Stamp>> {
+        let above = self.dir.ancestors().skip(2);
+        let mut stamps = Vec::new();
+        for path in [self.file.as_path(), &self.dir].into_iter().chain(above) {
+            stamps.push(Stamp::of(path).await?);
+        }
+        Some(stamps)
+    }
+
+    /// Whether a validator asked after `made` was taken read `text`. A copy
+    /// replaced before that shows in its text, not in its stamp.
+    async fn unchanged(&self, made: &[Stamp], text: &str, limit: u64) -> bool {
+        self.stamp().await.as_deref() == Some(made)
+            && regular_text(&self.file, limit).await.as_deref() == Some(text)
     }
 }
 
@@ -180,7 +275,7 @@ impl Drop for PrivateCopy {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::sync::Mutex;
 
@@ -199,7 +294,13 @@ mod tests {
         text: String,
         /// The file's folder is closed to other users.
         private: bool,
+        at: Instant,
     }
+
+    /// What another writer does to the copy while the validator has it.
+    type Meanwhile = fn(&Path);
+
+    const VARIABLE: &str = "containers: ${ANTHROPIC_API_KEY}\n";
 
     /// Stands in for `compose::validate`: keeps what it was asked about, then
     /// answers with `answer`.
@@ -207,8 +308,7 @@ mod tests {
         answer: Answer,
         asked: Mutex<Vec<Asked>>,
         wait: Duration,
-        /// A text another writer puts in the file while the validator has it.
-        swap: Option<&'static str>,
+        meanwhile: Meanwhile,
     }
 
     impl Validator {
@@ -217,7 +317,7 @@ mod tests {
                 answer,
                 asked: Mutex::new(Vec::new()),
                 wait: Duration::ZERO,
-                swap: None,
+                meanwhile: |_| {},
             }
         }
 
@@ -242,22 +342,18 @@ mod tests {
             assert_eq!(function_id, "compose::validate");
             let file = payload["file"].as_str().expect("file").to_string();
             let text = std::fs::read_to_string(&file).expect("the validator can read the file");
-            #[cfg(unix)]
             let private = {
                 use std::os::unix::fs::PermissionsExt;
                 let folder = Path::new(&file).parent().unwrap();
                 std::fs::metadata(folder).unwrap().permissions().mode() & 0o077 == 0
             };
-            #[cfg(not(unix))]
-            let private = true;
             self.asked.lock().unwrap().push(Asked {
                 file: file.clone(),
                 text,
                 private,
+                at: Instant::now(),
             });
-            if let Some(text) = self.swap {
-                std::fs::write(&file, text).unwrap();
-            }
+            (self.meanwhile)(Path::new(&file));
             tokio::time::sleep(self.wait).await;
             (self.answer)(&file)
         }
@@ -281,9 +377,14 @@ mod tests {
 
     impl Project {
         fn new() -> Self {
+            Self::reading_at_most(CoderConfig::default().max_read_bytes)
+        }
+
+        fn reading_at_most(max_read_bytes: u64) -> Self {
             let tmp = tempfile::tempdir().unwrap();
             let cfg = Arc::new(CoderConfig {
                 base_paths: vec![tmp.path().to_path_buf()],
+                max_read_bytes,
                 ..CoderConfig::default()
             });
             Self {
@@ -303,7 +404,7 @@ mod tests {
         }
 
         async fn notice(&self, validator: &Validator, path: &str) -> Option<String> {
-            Check::new(validator, &self.resolver, None)
+            Check::new(validator, &self.resolver, None, self.cfg.max_read_bytes)
                 .notice(path)
                 .await
         }
@@ -340,6 +441,16 @@ mod tests {
     }
 
     const WRONG: &str = "workers:\n  chess:\n    container_name: chess\n";
+
+    fn modified(path: &Path) -> SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// Sets back the one time a writer can set.
+    fn set_modified(path: &Path, to: SystemTime) {
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(to).unwrap();
+    }
 
     #[tokio::test]
     async fn a_refused_compose_file_carries_the_validators_words_about_the_written_file() {
@@ -394,12 +505,147 @@ mod tests {
         let project = Project::new();
         let path = project.file(COMPOSE_FILE, WRONG);
         let validator = Validator {
-            swap: Some("containers: ${ANTHROPIC_API_KEY}\n"),
+            meanwhile: |copy| std::fs::write(copy, VARIABLE).unwrap(),
             ..Validator::refusing()
         };
 
         assert_eq!(project.notice(&validator, &path).await, None);
         assert_eq!(validator.asked().len(), 1);
+    }
+
+    /// The bytes and the times a writer can set are back as they were; the
+    /// change time is not, and no writer sets that one.
+    #[tokio::test]
+    async fn a_copy_changed_and_put_back_while_the_validator_had_it_carries_nothing() {
+        let put_back: [(&str, Meanwhile); 3] = [
+            ("written in place", |copy| {
+                let (text, was) = (std::fs::read(copy).unwrap(), modified(copy));
+                std::fs::write(copy, VARIABLE).unwrap();
+                std::fs::write(copy, text).unwrap();
+                set_modified(copy, was);
+            }),
+            ("swapped for another file", |copy| {
+                let folder = copy.parent().unwrap();
+                let (aside, was) = (folder.join("aside"), modified(folder));
+                std::fs::rename(copy, &aside).unwrap();
+                std::fs::write(copy, VARIABLE).unwrap();
+                std::fs::rename(&aside, copy).unwrap();
+                set_modified(folder, was);
+            }),
+            ("its folder swapped for another", |copy| {
+                let folder = copy.parent().unwrap();
+                let aside = folder.with_extension("aside");
+                std::fs::rename(folder, &aside).unwrap();
+                std::fs::create_dir(folder).unwrap();
+                std::fs::write(copy, VARIABLE).unwrap();
+                std::fs::remove_file(copy).unwrap();
+                std::fs::remove_dir(folder).unwrap();
+                std::fs::rename(&aside, folder).unwrap();
+            }),
+        ];
+        let project = Project::new();
+        let path = project.file(COMPOSE_FILE, WRONG);
+
+        let mut noticed = Vec::new();
+        for (how, meanwhile) in put_back {
+            let validator = Validator {
+                meanwhile,
+                ..Validator::refusing()
+            };
+            if project.notice(&validator, &path).await.is_some() {
+                noticed.push(how);
+            }
+            let asked = validator.asked();
+            assert_eq!(asked.len(), 1, "{how}");
+            assert_eq!(asked[0].text, WRONG, "{how}");
+            let copy = Path::new(&asked[0].file);
+            assert!(
+                !copy.parent().unwrap().exists(),
+                "{how}: the copy is removed"
+            );
+        }
+        assert_eq!(noticed, [""; 0], "a notice about a copy that was");
+    }
+
+    /// A swap of the temp folder shows only in the folder it is in, and the
+    /// temp folder is given here through a link, as `/tmp` is on a Mac.
+    #[tokio::test]
+    async fn a_folder_above_the_copy_swapped_and_put_back_is_seen() {
+        // Not under the temp folder: tests in parallel change that one all the time.
+        let beside = std::env::current_exe().unwrap();
+        let above = tempfile::tempdir_in(beside.parent().unwrap()).unwrap();
+        let (real, link) = (above.path().join("real"), above.path().join("link"));
+        std::fs::create_dir_all(real.join("tmp")).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let copy = PrivateCopy::under(&link.join("tmp"), WRONG).unwrap();
+        let made = copy.stamp().await.unwrap();
+        assert!(copy.unchanged(&made, WRONG, 1024).await, "as it was made");
+        tokio::time::sleep(CLOCK_STEP).await;
+
+        let (temp, aside, was) = (real.join("tmp"), real.join("aside"), modified(&real));
+        std::fs::rename(&temp, &aside).unwrap();
+        let other = temp.join(copy.dir.file_name().unwrap());
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(COMPOSE_FILE), VARIABLE).unwrap();
+        std::fs::remove_dir_all(&temp).unwrap();
+        std::fs::rename(&aside, &temp).unwrap();
+        set_modified(&real, was);
+
+        let text = std::fs::read_to_string(&copy.file).unwrap();
+        assert_eq!(text, WRONG, "the copy is back");
+        assert!(!copy.unchanged(&made, WRONG, 1024).await);
+    }
+
+    #[tokio::test]
+    async fn a_copy_replaced_before_it_was_stamped_is_seen() {
+        let copy = PrivateCopy::of(WRONG).await.unwrap();
+        let made = copy.stamp().await.unwrap();
+        assert!(copy.unchanged(&made, WRONG, 1024).await, "as it was made");
+
+        std::fs::write(&copy.file, VARIABLE).unwrap();
+        let made = copy.stamp().await.unwrap();
+
+        assert!(!copy.unchanged(&made, WRONG, 1024).await);
+    }
+
+    /// A change made and undone in the clock step the copy was made in
+    /// would leave its stamp as it was.
+    #[tokio::test(start_paused = true)]
+    async fn the_validator_is_asked_one_clock_step_after_the_copy_is_made() {
+        let project = Project::new();
+        let path = project.file(COMPOSE_FILE, WRONG);
+        let validator = Validator::refusing();
+        let called = Instant::now();
+
+        project.notice(&validator, &path).await;
+
+        assert_eq!(validator.asked()[0].at - called, CLOCK_STEP);
+    }
+
+    #[tokio::test]
+    async fn a_file_over_the_read_limit_is_not_sent_to_the_validator() {
+        let limit = WRONG.len() as u64;
+        let files = json!([{ "path": "worker-compose.yaml", "content": WRONG }]);
+        let edit =
+            json!({ "op": "update_lines", "from_line": 2, "to_line": 2, "content": "  go:" });
+        let edits = json!([{ "path": "worker-compose.yaml", "ops": [edit] }]);
+
+        let validator = Validator::refusing();
+        let project = Project::reading_at_most(limit);
+        let created = project.create(&validator, files.clone()).await;
+        assert!(created["results"][0]["notice"].is_string());
+        let updated = project.update(&validator, edits.clone()).await;
+        assert!(updated["results"][0]["notice"].is_string());
+
+        let validator = Validator::refusing();
+        let project = Project::reading_at_most(limit - 4);
+        let created = project.create(&validator, files).await;
+        assert_eq!(created["results"][0]["success"], true);
+        assert_eq!(created["results"][0].get("notice"), None);
+        let updated = project.update(&validator, edits).await;
+        assert_eq!(updated["results"][0]["success"], true);
+        assert_eq!(updated["results"][0].get("notice"), None);
+        assert!(validator.asked().is_empty());
     }
 
     #[tokio::test]
@@ -421,14 +667,16 @@ mod tests {
         assert!(validator.asked().is_empty());
     }
 
-    #[cfg(unix)]
+    /// The file is a regular one and the link is a folder above it, so only
+    /// the jail refuses the read.
     #[tokio::test]
     async fn a_path_that_now_leads_out_of_the_jail_is_not_read() {
         let project = Project::new();
         let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("secret"), "token").unwrap();
-        let path = project.root.join(COMPOSE_FILE);
-        std::os::unix::fs::symlink(outside.path().join("secret"), &path).unwrap();
+        std::fs::write(outside.path().join(COMPOSE_FILE), WRONG).unwrap();
+        let folder = project.root.join("app");
+        std::os::unix::fs::symlink(outside.path(), &folder).unwrap();
+        let path = folder.join(COMPOSE_FILE);
         let validator = Validator::refusing();
 
         let notice = project.notice(&validator, path.to_str().unwrap()).await;
@@ -437,28 +685,48 @@ mod tests {
         assert!(validator.asked().is_empty());
     }
 
-    #[cfg(unix)]
+    /// Opening a pipe waits for its other end, and reading one waits for
+    /// what the other end writes.
     #[tokio::test]
     async fn a_path_that_is_now_a_pipe_is_not_read() {
+        for other_end in [false, true] {
+            let project = Project::new();
+            let path = project.root.join(COMPOSE_FILE);
+            let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            // SAFETY: `name` is a NUL-terminated path that outlives the call.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            let mut pipe = std::fs::OpenOptions::new();
+            let pipe = other_end.then(|| pipe.read(true).write(true).open(&path).unwrap());
+            let validator = Validator::refusing();
+
+            let check = project.notice(&validator, path.to_str().unwrap());
+            let notice = tokio::time::timeout(Duration::from_secs(2), check).await;
+            drop(pipe);
+            // Lets go of a reader that waits for the other end.
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut writer = std::fs::OpenOptions::new();
+            let _ = writer
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path);
+
+            assert_eq!(notice.ok(), Some(None), "other end: {other_end}");
+            assert!(validator.asked().is_empty(), "other end: {other_end}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_put_where_the_file_was_is_not_followed() {
         let project = Project::new();
-        let path = project.root.join(COMPOSE_FILE);
-        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-        // SAFETY: `name` is a NUL-terminated path that outlives the call.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        // Held open, so a read of the pipe waits until this is dropped.
-        let pipe = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        let validator = Validator::refusing();
+        let file = project.file("real.yaml", WRONG);
+        let link = project.root.join("link.yaml");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
 
-        let check = project.notice(&validator, path.to_str().unwrap());
-        let notice = tokio::time::timeout(Duration::from_secs(2), check).await;
-        drop(pipe);
-
-        assert_eq!(notice.ok(), Some(None), "the pipe is not read");
-        assert!(validator.asked().is_empty());
+        assert_eq!(
+            regular_text(Path::new(&file), 1024).await.as_deref(),
+            Some(WRONG)
+        );
+        assert_eq!(regular_text(&link, 1024).await, None);
     }
 
     #[tokio::test]

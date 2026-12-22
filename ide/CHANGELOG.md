@@ -12,13 +12,15 @@
   `workers:` key and the keys it expects in its place. The write stands. An
   agent on the Default profile wrote that file by guess and did not validate
   it, even when its profile told it to. Any other answer says nothing: a
-  file that is accepted, an engine with no Compose daemon, a validator that
-  does not answer in 5 s, and the validator's other errors, some of which a
+  file that is accepted, an engine with no Compose daemon, a check that is
+  not over in 5 s, and the validator's other errors, some of which a
   correct file gets too (an `engine:` section this daemon does not own). A
   file with a `$` or a `\` in it is not checked: the validator fills
   `${VAR}` in from the Compose daemon's environment and quotes values in its
   refusal. For the same reason it reads a private copy of the text, not the
-  file.
+  file, and a copy that was touched while the validator had it carries no
+  notice. A file over `max_read_bytes` is not checked, and on Windows no
+  file is.
 - **No polling in the IDE page.** Two new observable functions replace
   every timer and focus re-read: `shell::on-git-changed` (observe with args
   `{ path }`; one call per ~200 ms batch naming what moved in the
