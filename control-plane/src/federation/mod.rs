@@ -195,10 +195,15 @@ pub fn machine_name(store: &Store) -> String {
 /// fails (the harness is not up yet, as at boot) is not kept: the next one
 /// asks again, so a project does not stay shown by its id.
 pub async fn project_list(ctx: &Ctx) -> Vec<Value> {
-    if let Some(list) = ctx.projects_cache() {
-        return list;
+    match ctx.projects_cache() {
+        Some(list) => list,
+        None => read_projects(ctx).await.unwrap_or_default(),
     }
-    let fetched = ctx
+}
+
+/// Asks the harness, whatever the cache holds, and keeps the answer.
+async fn read_projects(ctx: &Ctx) -> Option<Vec<Value>> {
+    let list = ctx
         .iii
         .call(CallRequest {
             function_id: "harness::projects::list".into(),
@@ -208,31 +213,42 @@ pub async fn project_list(ctx: &Ctx) -> Vec<Value> {
         })
         .await
         .ok()
-        .and_then(|answer| answer["projects"].as_array().cloned());
-    match fetched {
-        Some(list) => {
-            ctx.set_projects_cache(list.clone());
-            list
-        }
-        None => Vec::new(),
-    }
+        .and_then(|answer| answer["projects"].as_array().cloned())?;
+    ctx.set_projects_cache(list.clone());
+    Some(list)
 }
 
 /// The projects the harness knows (`id`, `name`).
 pub async fn known_projects(ctx: &Ctx) -> Vec<(String, String)> {
-    project_list(ctx)
-        .await
+    named(&project_list(ctx).await)
+}
+
+/// The same, read again: the harness says that its projects changed after it answers who
+/// created one, so a person's next step may name a project the cache does not have yet.
+pub(crate) async fn known_projects_now(ctx: &Ctx) -> Vec<(String, String)> {
+    match read_projects(ctx).await {
+        Some(list) => named(&list),
+        None => known_projects(ctx).await,
+    }
+}
+
+fn named(projects: &[Value]) -> Vec<(String, String)> {
+    projects
         .iter()
         .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["name"].as_str()?.to_owned())))
         .collect()
 }
 
-/// The folders of a project on this machine; they never leave it.
+/// The folders of a project on this machine; they never leave it. The list is
+/// read again for a project it does not have, which may have just been made
+/// ([`known_projects_now`]): work there would start outside its folder.
 pub async fn folders_of(ctx: &Ctx, project: &str) -> Vec<String> {
-    project_list(ctx)
-        .await
-        .iter()
-        .find(|p| p["id"].as_str() == Some(project))
+    let find = |list: Vec<Value>| list.into_iter().find(|p| p["id"].as_str() == Some(project));
+    let mut found = find(project_list(ctx).await);
+    if found.is_none() {
+        found = read_projects(ctx).await.and_then(find);
+    }
+    found
         .and_then(|p| p["folders"].as_array().cloned())
         .unwrap_or_default()
         .iter()
@@ -550,7 +566,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
     let choice = match req.projects {
         Some(choice) => Some(choice),
         None if first_on => Some(
-            known_projects(ctx)
+            known_projects_now(ctx)
                 .await
                 .into_iter()
                 .map(|(id, _)| (id, true))
@@ -559,8 +575,14 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         None => None,
     };
     if let Some(choice) = choice {
-        let known = known_projects(ctx).await;
         let mut chosen = shared(&ctx.store);
+        let mut known = known_projects(ctx).await;
+        if choice
+            .iter()
+            .any(|(id, on)| *on && !chosen.contains_key(id) && !known.iter().any(|(k, _)| k == id))
+        {
+            known = known_projects_now(ctx).await;
+        }
         for (id, on) in choice {
             if !on {
                 chosen.remove(&id);

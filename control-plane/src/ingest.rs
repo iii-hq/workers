@@ -844,6 +844,33 @@ mod tests {
         ActivityRecord::new("default", "shell", "shell.job", id, id)
     }
 
+    /// 5.2.4: since when an agent is idle is what "idle for a day" is measured by.
+    #[test]
+    fn an_agent_that_is_still_idle_keeps_the_hour_it_stopped() {
+        let store = store_with_provider();
+        let seen = |seq: u64, now: i64, reason: Option<&str>| {
+            let mut agent = job("a");
+            agent.observed_state = ObservedState::Running;
+            agent.reason = reason.map(str::to_owned);
+            store
+                .with_tx(|c| upsert(c, &agent, 1, now, Some(seq), &mut Applied::default()))
+                .unwrap();
+            store
+                .with_conn(|c| {
+                    c.query_row("SELECT updated_at FROM activities", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                })
+                .unwrap()
+        };
+        assert_eq!(seen(1, 10, None), 10);
+        assert_eq!(seen(2, 20, Some("idle")), 20, "it stopped");
+        assert_eq!(seen(3, 30, Some("idle")), 20, "the snapshot says it again");
+        assert_eq!(seen(4, 40, None), 40);
+        assert_eq!(seen(5, 50, None), 50, "a row that works is as before");
+        assert_eq!(seen(6, 60, Some("idle")), 60);
+    }
+
     fn state_of(store: &Store, id: &str) -> String {
         store
             .with_conn(|c| {

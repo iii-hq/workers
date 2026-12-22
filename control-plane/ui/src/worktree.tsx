@@ -11,13 +11,13 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Hash, Link, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
-import { type ReactNode, useMemo, useRef, useState } from 'react'
+import { Bot, Calendar, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleStop, Clock, Cloud, Container, Cpu, Ellipsis, ExternalLink, Eye, Folder, Hash, Link, ListOrdered, Mail, MessageCircle, MessageSquare, Pause, Play, RotateCcw, Send, Server, Square, SquareTerminal, Terminal, Ticket, Unplug, User, X } from '@iii-workers/icons'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { respond } from './api'
 import { outsideParts, outsideTitle, type OutsideParts, OUTSIDE_SUB, OUTSIDE_WORD } from './model-outside'
 import { projectLetter, ticketHasNoAgent } from './company'
 import { CoreRuler } from './coreruler'
-import { coresOf, coresWord } from './cores'
+import { coresOf, coresText, coresWord } from './cores'
 import type { Mark } from './confirm'
 import { failedStep } from './first'
 import { KIND_ICON } from './kinds'
@@ -27,6 +27,7 @@ import {
   columnsFor,
   columnsTemplate,
   type DotTone,
+  flatColumns,
   type FlatItem,
   flattenRows,
   FIRST_CHILDREN,
@@ -35,10 +36,12 @@ import {
   menuItems,
   minutesWord,
   offersAssign,
+  isWorker,
   pathText,
   type ProjectGroup,
   quickActions,
   type QuickId,
+  type SortKey,
   type RowKind,
   rowKindOf,
   rowKindWord,
@@ -64,8 +67,6 @@ export interface WorkHandlers extends NeedsHandlers {
   onOpen: (activityId: string) => void
   onOpenTicket: (ticket: ActivitySummary) => void
   onOpenPort?: (port: number) => void
-  /** Stop something outside iii: asks once, then stops it. */
-  onStopOutside?: (activity: ActivitySummary, anchor: HTMLElement | null) => void
   /** `open` on an agent outside tmux that can be opened. */
   onOpenTerminal?: (activity: ActivitySummary) => void
   /** Adopt an observed activity; without it the preview of `adopt` opens. */
@@ -116,13 +117,13 @@ const QUICK_ICON: Record<QuickId, typeof Bot> = {
 }
 
 /** CPU of a row, a fold or a project: a column per core and the number of cores. */
-export function CpuValue({ percent, cpuCount, warn }: { percent: number | null; cpuCount: number | null; warn?: boolean }) {
+export function CpuValue({ percent, cpuCount, warn, size }: { percent: number | null; cpuCount: number | null; warn?: boolean; size?: 'sm' | 'lg' }) {
   const cores = coresOf(percent)
   if (cores == null) return null
   return (
     <span className="cp-wk-res">
-      <CoreRuler cores={cores} cpuCount={cpuCount} warn={warn} />
-      <span className="cp-ui-mono" aria-label={`CPU ${coresWord(cores)}${Math.round(cores) === cores ? '' : ' cores'}`}>
+      <CoreRuler cores={cores} cpuCount={cpuCount} warn={warn} size={size} />
+      <span className="cp-ui-mono" aria-label={`CPU ${coresText(cores)}`}>
         {coresWord(cores)}
       </span>
     </span>
@@ -160,7 +161,7 @@ const MARK_ICON = { stop: CircleStop, keep: Link, aff: Unplug } as const
 function rowStatus(a: ActivitySummary, rk: RowKind, ctx: TreeCtx) {
   return statusOf(a, rk, {
     orphan: ctx.flags.orphans.has(a.id),
-    heavy: ctx.flags.heavy.has(a.id),
+    heavy: ctx.flags.heavy.get(a.id) ?? null,
     waitsOn: ctx.flags.waits.get(a.id) ?? null,
     terminalWaits: ctx.flags.terminalWaits.has(a.id),
     noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all),
@@ -217,6 +218,18 @@ export function StatusDetail({ status, rk, a, onAssign }: { status: { detail: st
   )
 }
 
+/** Where a row of the flat list runs. What an open question would do to it comes first. */
+function WhereCell({ a, where, mark, rk, ctx }: { a: ActivitySummary; where: string | null; mark: Mark | undefined; rk: RowKind; ctx: TreeCtx }) {
+  if (mark) return <StatusCell a={a} rk={rk} ctx={ctx} />
+  const Icon = isOutside(a) ? CircleDashed : isWorker(a) ? Server : Folder
+  return (
+    <span className="cp-wk-where" title={where ?? undefined}>
+      <Icon size={16} aria-hidden="true" />
+      <span className="cp-ui-trunc">{where ?? 'No project'}</span>
+    </span>
+  )
+}
+
 function StartedCell({ by }: { by: StartedBy | null }) {
   if (!by) return null
   const Icon = by.glyph === 'ticket-key' ? null : START_ICON[by.glyph]
@@ -232,9 +245,8 @@ function previewFor(a: ActivitySummary, action: string): PreviewRequest {
   return { action, target: { activity_id: a.id }, title: a.name, from: 'row' }
 }
 
-function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLElement | null = null) {
+function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx) {
   const h = ctx.handlers
-  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a, anchor)
   switch (id) {
     case 'open_terminal':
       return h.onOpenTerminal?.(a)
@@ -262,9 +274,8 @@ function runQuick(id: QuickId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLEle
   }
 }
 
-function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLElement | null = null) {
+function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx) {
   const h = ctx.handlers
-  if (id === 'stop' && isOutside(a) && h.onStopOutside) return h.onStopOutside(a, anchor)
   switch (id) {
     case 'open_terminal':
       return h.onOpenTerminal?.(a)
@@ -310,11 +321,10 @@ function runMenu(id: MenuId, a: ActivitySummary, ctx: TreeCtx, anchor: HTMLEleme
 
 function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx }) {
   const items = menuItems(a, rk, { orphan: ctx.flags.orphans.has(a.id), fromCloud: fromCloud(a), noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all) })
-  const trigger = useRef<HTMLButtonElement>(null)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <IconButton ref={trigger} label={`More actions for ${rowTitle(a, rk).name}`} size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
+        <IconButton label={`More actions for ${rowTitle(a, rk).name}`} size={ctx.narrow ? 'lg' : 'sm'} variant="ghost">
           <Ellipsis size={16} />
         </IconButton>
       </DropdownMenuTrigger>
@@ -322,7 +332,7 @@ function RowMenu({ a, rk, ctx }: { a: ActivitySummary; rk: RowKind; ctx: TreeCtx
         {items.map((m, i) => (
           <span key={`${m.id}-${i}`}>
             {m.separatorBefore && <DropdownMenuSeparator />}
-            <DropdownMenuItem disabled={m.disabled} onSelect={() => !m.note && runMenu(m.id, a, ctx, trigger.current)}>
+            <DropdownMenuItem disabled={m.disabled} onSelect={() => !m.note && runMenu(m.id, a, ctx)}>
               {m.note ? (
                 <span className="cp-ui-faint cp-wk-note-line">
                   <Eye size={16} /> {m.label}
@@ -370,18 +380,20 @@ export interface RowProps {
   onToggle?: () => void
   /** "+n" chip when collapsed. */
   collapsed?: { count: number; waits: boolean } | null
-  /** The path after the name, in the flat view. */
-  path?: string | null
+  /** In the flat list: where it runs, in place of its status and who started it. */
+  where?: string | null
   dim?: boolean
   /** Same-kind siblings grouped into this one row: "Step name × n". */
   times?: { nodes: ActivitySummary[]; running: number; waiting: number }
 }
 
-export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last = true, leaf = true, open, onToggle, collapsed, path, dim, times }: RowProps) {
+export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last = true, leaf = true, open, onToggle, collapsed, where, dim, times }: RowProps) {
   const rk = rowKindOf(a, parent)
   const Icon = KIND_ICON[rk]
   const orphan = ctx.flags.orphans.has(a.id)
-  const heavy = ctx.flags.heavy.has(a.id)
+  // A tree counts as a whole: the row says the number the strip says.
+  const heavy = times ? undefined : ctx.flags.heavy.get(a.id)
+  const flat = where !== undefined
   const by = startedByCell(a, parent, rk)
   const quick = quickActions(a, rk, { noAgent: rk === 'ticket' && ticketHasNoAgent(a, ctx.all), orphan }).slice(0, 2)
   const selected = ctx.selectedId === a.id
@@ -412,6 +424,7 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
     mark ? `is-mark-${mark.effect}` : '',
     faded ? 'is-faded' : '',
     dim ? 'is-dim' : '',
+    flat && heavy && !mark ? 'is-hot' : '',
     a.observed_state === 'unknown' ? 'is-unknown' : '',
   ]
     .filter(Boolean)
@@ -434,29 +447,34 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
       </button>
       {!times && !ctx.narrow && <PortWord a={a} />}
       {chip}
-      {path && !ctx.narrow && !ctx.tight && <span className="cp-wk-path cp-ui-faint">{path}</span>}
     </span>
   )
+  const stopNow = flat && heavy && (ctx.narrow || !ctx.tight) && heavy.capabilities.includes('stop') && (
+    <Button size={ctx.narrow ? 'lg' : 'sm'} variant="destructive" onClick={() => ctx.handlers.onPreview(previewFor(a, 'stop'))}>
+      Stop
+    </Button>
+  )
   const actions = (
-    <span className="cp-wk-acts">
-      {!ctx.narrow && !ctx.tight &&
+    <span className={`cp-wk-acts ${stopNow ? 'is-shown' : ''}`}>
+      {stopNow}
+      {!stopNow && !ctx.narrow && !ctx.tight &&
         quick.map((q) => {
           const QI = QUICK_ICON[q.id]
           return (
-            <IconButton key={q.id} label={q.label} size="sm" variant="ghost" onClick={(e) => runQuick(q.id, a, ctx, e.currentTarget)}>
+            <IconButton key={q.id} label={q.label} size="sm" variant="ghost" onClick={() => runQuick(q.id, a, ctx)}>
               <QI size={16} />
             </IconButton>
           )
         })}
-      <RowMenu a={a} rk={rk} ctx={ctx} />
+      {!(stopNow && ctx.narrow) && <RowMenu a={a} rk={rk} ctx={ctx} />}
     </span>
   )
   const sum = (pick: (x: ActivitySummary) => number | null) => {
     const vals = (times?.nodes ?? [a]).map(pick).filter((v): v is number => v != null)
     return vals.length ? vals.reduce((n, v) => n + v, 0) : null
   }
-  const cpuEl = <CpuValue percent={sum((x) => x.cpu_percent)} cpuCount={ctx.cpuCount} warn={heavy} />
-  const memSum = sum((x) => x.rss_bytes)
+  const cpuEl = <CpuValue percent={heavy?.cpu_percent ?? sum((x) => x.cpu_percent)} cpuCount={ctx.cpuCount} warn={heavy?.why === 'cpu'} size={flat && !ctx.narrow && !ctx.tight ? 'lg' : 'sm'} />
+  const memSum = heavy?.rss_bytes ?? sum((x) => x.rss_bytes)
   if (ctx.line?.id === a.id && !times)
     return (
       <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} className="cp-wk-line">
@@ -464,7 +482,9 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
       </div>
     )
   if (ctx.narrow) {
-    const status = rowStatus(a, rk, ctx)
+    const own = rowStatus(a, rk, ctx)
+    // In the flat list the heavy one says how much, in place of what it is doing.
+    const status = flat && heavy ? { ...own, dot: 'warn', pulse: false, word: heavy.why === 'memory' ? formatBytes(heavy.rss_bytes) : coresText(heavy.cpu_percent / 100) } : own
     const marked = mark?.text ?? null
     return (
       <div role="row" data-row="" data-key={`row:${a.id}`} tabIndex={-1} aria-level={depth + 1} aria-expanded={leaf ? undefined : open} className={cls}>
@@ -476,9 +496,10 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
         <div className="cp-wk-l2" role="gridcell">
           <StatusDot tone={mark?.effect === 'stop' ? 'alert' : mark?.effect === 'aff' ? 'warn' : (status.dot as DotTone)} pulse={!mark && status.pulse} />
           <span className="cp-wk-word">{marked ?? status.word}</span>
-          {!marked && <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />}
-          {!marked && by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
-          {(a.ports?.[0] != null || a.uses_ports?.[0] != null) && (
+          {!marked && !flat && <StatusDetail status={status} rk={rk} a={a} onAssign={ctx.handlers.onAssign} />}
+          {!marked && flat && where && <span className="cp-ui-faint">· {where}</span>}
+          {!marked && !flat && by && <span className={`cp-ui-faint ${by.ended ? 'cp-wk-struck' : ''}`}>· {by.narrow}</span>}
+          {!flat && (a.ports?.[0] != null || a.uses_ports?.[0] != null) && (
             <span className="cp-ui-faint">
               · <PortWord a={a} />
             </span>
@@ -503,6 +524,8 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
             ) : (
               <StatusCell a={a} rk={rk} ctx={ctx} />
             )
+          ) : c === 'where' ? (
+            <WhereCell a={a} where={where ?? null} mark={mark} ctx={ctx} rk={rk} />
           ) : c === 'by' ? (
             <StartedCell by={by} />
           ) : c === 'cpu' ? (
@@ -520,12 +543,13 @@ export function WorkRow({ a, parent, ctx, columns, depth = 0, guides = [], last 
   )
 }
 
-function ColumnHeader({ columns }: { columns: readonly ColumnId[] }) {
+function ColumnHeader({ columns, tight }: { columns: readonly ColumnId[]; tight: boolean }) {
+  const flat = columns.includes('where')
   return (
     <div className="cp-wk-colh" role="row">
       {columns.map((c) => (
         <span key={c} role="columnheader">
-          {COLUMN[c].label}
+          {flat && c === 'cpu' && !tight ? 'CPU, a column per core' : COLUMN[c].label}
         </span>
       ))}
     </div>
@@ -536,7 +560,7 @@ function ColumnHeader({ columns }: { columns: readonly ColumnId[] }) {
 function Grid({ columns, tight, narrow, label, role = 'grid', carets, children }: { columns: readonly ColumnId[]; tight: boolean; narrow: boolean; label: string; role?: 'grid' | 'treegrid'; /** Some row opens: every row keeps room for the arrow. */ carets?: boolean; children: React.ReactNode }) {
   return (
     <div role={role} aria-label={label} className={`cp-wk-grid ${carets ? '' : 'is-flat'}`} style={{ ['--wk-cols' as string]: columnsTemplate(columns, tight) }}>
-      {!narrow && <ColumnHeader columns={columns} />}
+      {!narrow && <ColumnHeader columns={columns} tight={tight} />}
       {children}
     </div>
   )
@@ -706,29 +730,44 @@ function pruneTree(roots: TreeNode[], keep: ReadonlySet<string>): TreeNode[] {
   return roots.map(walk).filter((n): n is TreeNode => n != null)
 }
 
-/** The flat sorted view: one Panel, no lines or carets, each row with its path. */
-export function FlatPanel({ rows, ctx, chip, onClear, projectNames }: { rows: ActivitySummary[]; ctx: TreeCtx; chip: string; onClear: () => void; projectNames: (id: string | null) => string | null }) {
-  const columns = columnsFor(rows, ctx.tight)
+/** The flat list: everything there is, in one order, with where each thing runs. */
+export function FlatPanel({ rows, title, sort, cores, perCore, ctx }: { rows: ActivitySummary[]; title: string; sort: SortKey; /** Cores in use on the whole machine. */ cores: number | null; perCore: readonly number[] | null; ctx: TreeCtx }) {
+  const columns = flatColumns(rows, ctx.tight)
+  const Icon = sort === 'cpu' ? Cpu : ListOrdered
+  const hot = [...ctx.flags.heavy.values()].some((h) => h.why === 'cpu')
+  // Asked for in the strip or in the bar, both above it: what was asked for comes into sight.
+  const box = useRef<HTMLElement | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new order is a new question
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: 'nearest' })
+  }, [sort])
   return (
-    <section className={`cp-wk-panel ${ctx.narrow ? 'is-narrow' : ''}`} aria-label="All work">
-      <div className="cp-wk-ph">
-        <span className="cp-wk-pname">All work</span>
-        <span className="cp-wk-sortchip">
-          {chip}
-          <IconButton label="Back to the tree" size="xs" variant="ghost" onClick={onClear}>
-            <X size={16} />
-          </IconButton>
-        </span>
-        <span className="cp-ui-sp cp-ui-faint cp-wk-sum">{rows.length} items · what finished and the workers stay folded</span>
+    <section ref={box} className={`cp-wk-panel cp-wk-flat ${ctx.narrow ? 'is-narrow' : ''}`} aria-label={title}>
+      <div className="cp-wk-ph is-plain">
+        <Icon size={16} aria-hidden="true" />
+        <span className="cp-wk-pname">{title}</span>
+        {sort === 'cpu' && cores != null && ctx.cpuCount && (
+          <span className="cp-ui-sp cp-wk-res">
+            <CoreRuler cores={cores} cpuCount={ctx.cpuCount} perCore={perCore} size={ctx.narrow ? 'sm' : 'lg'} warn={hot ? 'hot' : false} />
+            <span className="cp-ui-mono cp-ui-faint">{ctx.narrow ? cores.toFixed(1) : `${cores.toFixed(1)} of ${ctx.cpuCount} cores`}</span>
+          </span>
+        )}
       </div>
-      <Grid label="All work" columns={columns} tight={ctx.tight} narrow={ctx.narrow}>
-        {rows.map((a) => (
-          <WorkRow key={a.id} a={a} parent={a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null} ctx={ctx} columns={columns} path={pathText(a, ctx.byId, projectNames(a.project_id))} />
-        ))}
-      </Grid>
+      {rows.length === 0 ? (
+        <p className="cp-ui-meta cp-wk-nothing">Nothing here has a reading yet. The next one comes in a few seconds.</p>
+      ) : (
+        <Grid label={title} columns={columns} tight={ctx.tight} narrow={ctx.narrow}>
+          {rows.map((a) => (
+            <WorkRow key={a.id} a={a} parent={a.parent_id ? (ctx.byId.get(a.parent_id) ?? null) : null} ctx={ctx} columns={columns} where={whereText(a, ctx)} />
+          ))}
+        </Grid>
+      )}
     </section>
   )
 }
+
+const whereText = (a: ActivitySummary, ctx: TreeCtx): string | null =>
+  isOutside(a) && !a.project_id ? OUTSIDE_WORD : isWorker(a) ? 'Worker' : pathText(a, ctx.byId, ctx.projectName(a.project_id)) || null
 
 /** Workers: one Panel at the end, collapsed by default. */
 export function WorkersPanel({ rows, ctx }: { rows: ActivitySummary[]; ctx: TreeCtx }) {
@@ -812,7 +851,7 @@ export function OutsidePanel({ parts, ctx, problem, dockerDown }: { parts: Outsi
                 icon={<Cpu size={16} />}
                 label="Heavy processes outside iii"
                 count={parts.heavy.length}
-                summary={heaviest ? `${outsideTitle(heaviest).title}${heaviest.cpu_percent != null ? ` ${coresWord(coresOf(heaviest.cpu_percent) ?? 0)}` : ''}${heaviest.rss_bytes != null ? ` · ${formatBytes(heaviest.rss_bytes)}` : ''}` : null}
+                summary={heaviest ? `${outsideTitle(heaviest).title}${heaviest.cpu_percent != null ? ` ${coresText(coresOf(heaviest.cpu_percent) ?? 0)}` : ''}${heaviest.rss_bytes != null ? ` · ${formatBytes(heaviest.rss_bytes)}` : ''}` : null}
                 open={heavyOpen}
                 onToggle={() => setHeavyOpen(!heavyOpen)}
               />

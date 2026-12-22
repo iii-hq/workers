@@ -18,7 +18,7 @@ use crate::authority::{self, Scope};
 use crate::commands::{self, Info};
 use crate::ctx::Ctx;
 use crate::functions::{db, remote};
-use crate::messages::cut;
+use crate::messages::{cut, cut_words};
 use crate::store::Store;
 
 /// The most rows `work::started` answers.
@@ -396,11 +396,7 @@ fn short(text: &str) -> String {
     if text.chars().count() <= LINE_MAX {
         return text.to_owned();
     }
-    let kept: String = text.chars().take(LINE_MAX - 1).collect();
-    let kept = kept
-        .rsplit_once(' ')
-        .map_or(kept.as_str(), |(whole, _)| whole);
-    format!("{}…", kept.trim_end())
+    format!("{}…", cut_words(text, LINE_MAX - 1))
 }
 
 fn first_line(text: &str) -> Option<String> {

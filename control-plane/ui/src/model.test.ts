@@ -14,7 +14,6 @@ import {
   previewReducer,
   type PreviewState,
   previewView,
-  pushSample,
   queueEntries,
   refusalText,
   rowActions,
@@ -237,14 +236,14 @@ describe('the machine strip', () => {
       [activity('s', { kind: 'agent.session' }), activity('sub', { kind: 'agent.session', parent_id: 's' })],
     )
     expect(view.agents).toBe(1)
+    expect(view.agentsWorking).toBe(1)
     expect(view.cost).toBe('$1.50')
     expect(view.memoryFraction).toBe(0.5)
   })
-  it('keeps the last 30 CPU readings and ignores a missing one', () => {
-    let series: number[] = []
-    for (let i = 0; i < 40; i++) series = pushSample(series, i)
-    expect(series).toHaveLength(30)
-    expect(pushSample(series, null)).toBe(series)
+  it('says CPU in cores of the machine', () => {
+    const view = stripView({ machine: { ...machine, cpu_count: 8 }, cost_today: null, system_worker: 'present' }, [])
+    expect(view.cores).toBeCloseTo(3.2)
+    expect(view.cpuCount).toBe(8)
   })
 })
 

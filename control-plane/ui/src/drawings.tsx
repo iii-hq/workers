@@ -9,6 +9,7 @@ import { Bot, Check, Cloud, Minus, RotateCw, User, X, Zap } from '@iii-workers/i
 import type { ReactNode } from 'react'
 import { type Cell, fillOf, gaugePath, type Marker, nestedTreemap, type PortNode, portGroups, TREE_H, TREE_HEADER, tickLine, trackPath, type TreeInput, TREE_W } from './charts'
 import type { Fill } from './charts'
+import { coresText } from './cores'
 import { glyphIcon, TILE_GLYPH } from './glyphs'
 import { glyphOf, type GlyphName } from './model'
 import type { ActivitySummary, Lease } from './types'
@@ -145,7 +146,7 @@ export function Treemap({
                   <b className="cp-ui-trunc">
                     <Icon size={TILE_GLYPH} aria-hidden="true" /> {a.name}
                   </b>
-                  <span className="cp-ui-mono cp-ui-trunc">{measure === 'cpu' ? `${Math.round(a.cpu_percent ?? 0)}%` : formatBytes(a.rss_bytes ?? 0)}</span>
+                  <span className="cp-ui-mono cp-ui-trunc">{measure === 'cpu' ? coresText((a.cpu_percent ?? 0) / 100) : formatBytes(a.rss_bytes ?? 0)}</span>
                 </>
               )}
             </button>
@@ -157,7 +158,7 @@ export function Treemap({
 }
 
 function fmtShare(value: number, total: number, measure: 'cpu' | 'memory'): string {
-  const own = measure === 'cpu' ? `${Math.round(value)}%` : formatBytes(value)
+  const own = measure === 'cpu' ? coresText(value / 100) : formatBytes(value)
   return total > 0 && measure === 'memory' ? `${own} · ${Math.round((value / total) * 100)}%` : own
 }
 

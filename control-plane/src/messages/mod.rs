@@ -86,6 +86,14 @@ pub fn agent_signature(person: Option<&str>) -> String {
     }
 }
 
+/// `text` without the line that signs an agent's reply.
+pub fn unsigned(text: &str) -> &str {
+    match text.rsplit_once("\n\n") {
+        Some((said, line)) if line.starts_with("— sent by ") => said,
+        _ => text,
+    }
+}
+
 /// Cuts `text` to at most `max` bytes at a character boundary.
 pub fn cut(text: &str, max: usize) -> &str {
     if text.len() <= max {
@@ -96,6 +104,22 @@ pub fn cut(text: &str, max: usize) -> &str {
         .find(|i| text.is_char_boundary(*i))
         .unwrap_or(0);
     &text[..end]
+}
+
+/// `text` in at most `max` characters, cut after its last whole word.
+pub fn cut_words(text: &str, max: usize) -> &str {
+    let text = text.trim();
+    let Some((end, next)) = text.char_indices().nth(max) else {
+        return text;
+    };
+    let kept = &text[..end];
+    let whole = if next.is_whitespace() {
+        kept
+    } else {
+        kept.rsplit_once(char::is_whitespace)
+            .map_or(kept, |(whole, _)| whole)
+    };
+    whole.trim_end()
 }
 
 /// The first line of a text, short enough for an item's description.
