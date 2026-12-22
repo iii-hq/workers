@@ -158,8 +158,9 @@ struct BankInner {
     receipts: HashSet<String>,
     /// A line of the sidecar holds words no live memory has any more.
     outdated: bool,
-    /// A rewrite of the sidecar is on its way ([`Bank::sweep_vectors`]).
-    sweeping: bool,
+    /// Set while a rewrite of the sidecar is on its way
+    /// ([`Bank::sweep_vectors`]): tells it of a change made meanwhile.
+    sweeping: Option<Arc<tokio::sync::Notify>>,
     /// The folder is this bank's no more: it was deleted.
     trashed: bool,
 }
@@ -286,6 +287,13 @@ const SWEEP_AFTER: std::time::Duration = if cfg!(test) {
 };
 /// The longest it waits to try a rewrite that failed again.
 const SWEEP_AGAIN: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long it waits for another process to end with a sidecar: a rewrite is
+/// a second or two, and a process that hangs would have it for good.
+const SIDECAR_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(10)
+};
 
 /// The sidecar of one bank, for one writer: of this process, and of another
 /// with the same store (two engines given one `data_dir`).
@@ -294,22 +302,60 @@ struct Sidecar {
     _everywhere: Option<std::fs::File>,
 }
 
-/// Waits for the sidecar in `dir`, which can take as long as a rewrite.
-fn sidecar_lock(dir: &Path) -> Sidecar {
-    // One a folder, so that no bank waits for the rewrite of another.
-    // ponytail: never dropped; a few bytes for each bank this process opened.
-    let own: &'static std::sync::Mutex<()> = SIDECARS
+/// Waits for the sidecar in `dir`: as long as a rewrite of this process
+/// takes, and [`SIDECAR_WAIT`] for another one, which can hang.
+fn sidecar_lock(dir: &Path) -> std::io::Result<Sidecar> {
+    let here = sidecar_of(dir).lock().unwrap_or_else(|e| e.into_inner());
+    sidecar_with(dir, here, SIDECAR_WAIT)
+}
+
+/// The sidecar in `dir` when nobody has it now.
+fn sidecar_free(dir: &Path) -> Option<Sidecar> {
+    let here = match sidecar_of(dir).try_lock() {
+        Ok(here) => here,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    sidecar_with(dir, here, std::time::Duration::ZERO).ok()
+}
+
+/// One a folder, so that no bank waits for the rewrite of another.
+// ponytail: never dropped; a few bytes for each bank this process opened.
+fn sidecar_of(dir: &Path) -> &'static std::sync::Mutex<()> {
+    SIDECARS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .entry(dir.to_path_buf())
-        .or_insert_with(|| Box::leak(Box::default()));
-    let here = own.lock().unwrap_or_else(|e| e.into_inner());
-    // Best effort: a file system without locks has the one above alone.
-    let file = std::fs::File::create(dir.join(VECTORS_LOCK)).ok();
-    Sidecar {
-        _here: here,
-        _everywhere: file.filter(|file| file.lock().is_ok()),
+        .or_insert_with(|| Box::leak(Box::default()))
+}
+
+fn sidecar_with(
+    dir: &Path,
+    here: std::sync::MutexGuard<'static, ()>,
+    wait: std::time::Duration,
+) -> std::io::Result<Sidecar> {
+    let until = std::time::Instant::now() + wait;
+    // Best effort: a file system without locks has the one in memory alone.
+    let mut everywhere = std::fs::File::create(dir.join(VECTORS_LOCK)).ok();
+    while let Some(file) = &everywhere {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::Error(_)) => everywhere = None,
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("another process holds {VECTORS_LOCK}"),
+                ));
+            }
+        }
     }
+    Ok(Sidecar {
+        _here: here,
+        _everywhere: everywhere,
+    })
 }
 
 /// Hands `keep` each line of the sidecar that embeds the text a live memory
@@ -1414,7 +1460,8 @@ impl Store {
     /// Open the root, verify it is writable (a probe file — an unwritable
     /// data dir is boot-fatal; memory must never silently run in RAM), and
     /// load every bank.
-    pub fn open(root: PathBuf) -> Result<Self, MemoryError> {
+    /// Reads every bank. What one could not rewrite is still to be done.
+    fn read(root: PathBuf) -> Result<Self, MemoryError> {
         std::fs::create_dir_all(&root)?;
         let probe = root.join(".write-probe");
         std::fs::write(&probe, b"ok")
@@ -1445,6 +1492,19 @@ impl Store {
             root,
             banks: RwLock::new(banks),
         })
+    }
+
+    pub fn open(root: PathBuf) -> Result<Self, MemoryError> {
+        let mut store = Self::read(root)?;
+        // Outside of a runtime, a command that reads and ends.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            for bank in store.banks.get_mut().values() {
+                if let Ok(mut inner) = bank.inner.try_write() {
+                    bank.sweep_vectors(&mut inner);
+                }
+            }
+        }
+        Ok(store)
     }
 
     pub async fn bank_names(&self) -> Vec<String> {
@@ -1604,7 +1664,7 @@ impl Store {
             held.push((bank, bank.inner.write().await));
         }
         let root = self.root.clone();
-        let mut loaded = run_blocking(move || Store::open(root))
+        let mut loaded = run_blocking(move || Store::read(root))
             .await?
             .banks
             .into_inner();
@@ -1613,11 +1673,18 @@ impl Store {
             if let Some(fresh) = loaded.get_mut(&bank.name).and_then(Arc::get_mut)
                 && let Some(replayed) = Arc::get_mut(&mut fresh.inner)
             {
-                std::mem::swap(&mut *inner, replayed.get_mut());
+                // A rewrite that was on its way goes on.
+                let replayed = replayed.get_mut();
+                replayed.sweeping = inner.sweeping.take();
+                replayed.outdated |= inner.outdated;
+                std::mem::swap(&mut *inner, replayed);
                 fresh.inner = bank.inner.clone();
             } else if bank.dir.is_dir() {
                 loaded.insert(bank.name.clone(), bank.clone());
             }
+        }
+        for bank in loaded.values() {
+            bank.sweep_vectors(&mut *bank.inner.write().await);
         }
         *banks = loaded;
         Ok(count)
@@ -1681,6 +1748,10 @@ impl Bank {
             })
             .unwrap_or_default();
 
+        // Nobody waits here for who has the sidecar, another process that
+        // hangs included: it is read as it is, and rewritten when it is free.
+        let vectors_path = dir.join(VECTORS_FILE);
+        let alone = vectors_path.exists().then(|| sidecar_free(&dir)).flatten();
         let (memories, receipts) = replay(&dir, Some(name))?;
 
         let (mut index, mut retired) = (Bm25Index::default(), Bm25Index::default());
@@ -1695,9 +1766,8 @@ impl Bank {
         // Vector sidecar: last-wins by id; a memory whose line is skipped is
         // backfill work again.
         let mut vectors: HashMap<String, (String, Vec<f32>)> = HashMap::new();
-        let vectors_path = dir.join(VECTORS_FILE);
+        let mut left = false;
         if vectors_path.exists() {
-            let _alone = sidecar_lock(&dir);
             let (lines, outdated) = read_sidecar(&vectors_path, &memories, |rec, _| {
                 vectors.insert(rec.id, (rec.model, rec.v));
             })?;
@@ -1708,12 +1778,18 @@ impl Bank {
             // rest.
             // ponytail: re-embeds compact at open only; a long uptime grows
             // until the next boot, memory::reload or forgotten memory.
-            if (outdated || lines > 2 * vectors.len())
-                && let Err(e) = rewrite_sidecar(&dir, &memories)
-            {
-                tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
+            if outdated || lines > 2 * vectors.len() {
+                let swept = match &alone {
+                    Some(_) => rewrite_sidecar(&dir, &memories),
+                    None => Err(std::io::Error::other(format!("{VECTORS_LOCK} is held"))),
+                };
+                if let Err(e) = swept {
+                    tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed; it is tried again");
+                    left = true;
+                }
             }
         }
+        drop(alone);
 
         Ok(Self {
             name: name.to_string(),
@@ -1725,8 +1801,8 @@ impl Bank {
                 retired,
                 vectors,
                 receipts,
-                outdated: false,
-                sweeping: false,
+                outdated: left,
+                sweeping: None,
                 trashed: false,
             })),
         })
@@ -1735,37 +1811,46 @@ impl Bank {
     /// Has the sidecar rewritten in a moment, off the caller's path, when a
     /// change left words in it that no live memory has: a person who forgets
     /// a memory finds it in no other file than the bank's own log. A run of
-    /// changes is one rewrite, and one that failed is tried again; the next
-    /// open does what this misses. Nobody waits for it: it goes by the two
+    /// changes is one rewrite. One that failed is tried again, later each
+    /// time, or with the next change. Nobody waits for it: it goes by the two
     /// files, not by what is in RAM.
     fn sweep_vectors(&self, inner: &mut BankInner) {
-        if !inner.outdated || inner.sweeping {
+        if !inner.outdated {
             return;
         }
-        inner.sweeping = true;
+        if let Some(sweeping) = &inner.sweeping {
+            return sweeping.notify_one();
+        }
+        let changed = Arc::new(tokio::sync::Notify::new());
+        inner.sweeping = Some(changed.clone());
         let (shared, name, dir) = (self.inner.clone(), self.name.clone(), self.dir.clone());
         tokio::spawn(async move {
             let mut wait = SWEEP_AFTER;
             loop {
-                tokio::time::sleep(wait).await;
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = changed.notified(), if wait > SWEEP_AFTER => {
+                        tokio::time::sleep(SWEEP_AFTER).await;
+                    }
+                }
                 {
                     let mut inner = shared.write().await;
                     if inner.trashed || !inner.outdated {
-                        inner.sweeping = false;
+                        inner.sweeping = None;
                         return;
                     }
                     inner.outdated = false;
                 }
                 let dir = dir.clone();
                 let swept = aside(move || {
-                    let _alone = sidecar_lock(&dir);
+                    let _alone = sidecar_lock(&dir)?;
                     let (memories, _) = replay(&dir, None)?;
                     Ok(rewrite_sidecar(&dir, &memories)?)
                 });
                 wait = match swept.await {
                     Ok(()) => SWEEP_AFTER,
                     Err(e) => {
-                        tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed");
+                        tracing::warn!(bank = name, error = %e, "vector sidecar compaction failed; it is tried again");
                         shared.write().await.outdated = true;
                         SWEEP_AGAIN.min(wait * 2)
                     }
@@ -1809,7 +1894,7 @@ impl Bank {
         // reads would wait for both.
         let dir = self.dir.clone();
         aside(move || {
-            let _alone = sidecar_lock(&dir);
+            let _alone = sidecar_lock(&dir)?;
             let mut file = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -3229,6 +3314,183 @@ mod tests {
         forget(&bank, &all[0]).await;
         assert!(left(&bank, "alpha").await, "with no other change after it");
         assert!(std::fs::symlink_metadata(&tmp).is_err(), "it did fail once");
+    }
+
+    /// Not a test by itself: another process, that has the sidecar of the
+    /// folder it is told until its input ends ([`Elsewhere`]).
+    #[test]
+    fn holds_a_sidecar() {
+        let Some(dir) = std::env::var_os("MEMORY_TEST_HOLDS") else {
+            return;
+        };
+        let _alone = sidecar_lock(Path::new(&dir));
+        println!("\nheld");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    struct Elsewhere(std::process::Child);
+
+    impl Elsewhere {
+        fn holds(dir: &Path) -> Self {
+            let module = module_path!().split_once("::").unwrap().1;
+            let name = format!("{module}::holds_a_sidecar");
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env("MEMORY_TEST_HOLDS", dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let says = std::io::BufReader::new(child.stdout.take().unwrap());
+            let held = says
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line == "held");
+            let it = Self(child);
+            assert!(held, "the other process has it");
+            it
+        }
+    }
+
+    impl Drop for Elsewhere {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn says(bank: &Bank, words: &str) -> bool {
+        std::fs::read_to_string(bank.dir().join(VECTORS_FILE))
+            .unwrap()
+            .contains(words)
+    }
+
+    /// A line of words that no memory of the bank has.
+    fn a_dead_line(bank: &Bank, words: &str) {
+        let mut line = serde_json::to_vec(&VectorLine {
+            id: "nobody",
+            model: "m",
+            text: words,
+            v: &[0.5, 1.0],
+        })
+        .unwrap();
+        line.push(b'\n');
+        append_log(&bank.dir().join(VECTORS_FILE), &line).unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_processes_take_turns_at_a_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, bank, all) = embedded(dir.path()).await;
+        let other = Elsewhere::holds(bank.dir());
+        forget(&bank, &all[0]).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(says(&bank, "alpha"), "rewritten under the other's hand");
+        drop(other);
+        assert!(left(&bank, "alpha").await, "and it is tried again");
+    }
+
+    /// The other process gets out of the way by itself after five seconds,
+    /// so that who does wait for it fails, and does not hang.
+    #[tokio::test]
+    async fn a_process_that_hangs_with_a_sidecar_stops_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, bank, all) = embedded(dir.path()).await;
+        a_dead_line(&bank, "echo");
+        let other = Elsewhere::holds(bank.dir());
+        let (done, end) = std::sync::mpsc::channel::<()>();
+        let ends = std::thread::spawn(move || {
+            let _ = end.recv_timeout(std::time::Duration::from_secs(5));
+            drop(other);
+        });
+        let start = std::time::Instant::now();
+        let started = Store::open(dir.path().to_path_buf()).unwrap();
+        let again = started.bank("main").await.unwrap();
+        assert_eq!(again.vector_count().await, 3);
+        assert_eq!(store.reload().await.unwrap(), 1);
+        let bank = store.bank("main").await.unwrap();
+        assert_eq!(bank.vector_count().await, 3);
+        let written = bank.set_vector(&all[1].id, "m2", "bravo", vec![1.0]).await;
+        assert!(written.is_err(), "it says it could not");
+        assert!(bank.get(&all[1].id).await.is_some());
+        assert!(start.elapsed().as_secs() < 4, "it waited for the other");
+        assert!(says(&bank, "echo"));
+        drop(done);
+        ends.join().unwrap();
+        assert!(left(&bank, "echo").await, "what it could not do is done");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_rewrite_that_failed_at_the_start_is_tried_again_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, bank, _) = embedded(dir.path()).await;
+        for reloads in [false, true] {
+            a_dead_line(&bank, "echo");
+            let tmp = bank.dir().join(VECTORS_FILE).with_extension("jsonl.tmp");
+            std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+            let opened = if reloads {
+                store.reload().await.unwrap();
+                None
+            } else {
+                Some(Store::open(dir.path().to_path_buf()).unwrap())
+            };
+            assert!(says(&bank, "echo"), "it did fail once");
+            assert!(left(&bank, "echo").await, "reload: {reloads}");
+            drop(opened);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forget_does_not_wait_for_the_retry_of_an_earlier_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, bank, all) = embedded(dir.path()).await;
+        // No rewrite can be: they fail at 10 ms, 30, 70... 2.5 s and 5.1 s.
+        let tmp = bank.dir().join(VECTORS_FILE).with_extension("jsonl.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        forget(&bank, &all[0]).await;
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(says(&bank, "alpha"));
+        std::fs::remove_dir(&tmp).unwrap();
+        let start = std::time::Instant::now();
+        forget(&bank, &all[1]).await;
+        assert!(left(&bank, "alpha").await && left(&bank, "bravo").await);
+        let took = start.elapsed();
+        assert!(took.as_millis() < 1500, "it waited for the retry: {took:?}");
+    }
+
+    #[tokio::test]
+    async fn words_forgotten_while_they_were_embedded_leave_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_path_buf()).unwrap();
+        let (bank, _) = store.ensure_bank("main", None).await.unwrap();
+        let m = memory("alpha");
+        bank.commit(m.clone()).await.unwrap();
+        let (held, wait) = std::sync::mpsc::channel();
+        let (release, until) = std::sync::mpsc::channel::<()>();
+        let slow = std::thread::spawn({
+            let dir = bank.dir().to_path_buf();
+            move || {
+                let _alone = sidecar_lock(&dir);
+                held.send(()).unwrap();
+                let _ = until.recv();
+            }
+        });
+        wait.recv().unwrap();
+        let vector = tokio::spawn({
+            let (bank, m) = (bank.clone(), m.clone());
+            async move { bank.set_vector(&m.id, "m", &m.text, vec![1.0]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // It has no vector yet, so nothing says there are words to take out.
+        forget(&bank, &m).await;
+        drop(release);
+        slow.join().unwrap();
+        assert!(
+            !vector.await.unwrap().unwrap(),
+            "of a memory nobody is told"
+        );
+        assert!(left(&bank, "alpha").await);
     }
 
     /// Two workers over one folder: a `data_dir` that changes hands, or two

@@ -1211,6 +1211,16 @@ fn joined(a: &Memory, b: &Memory) -> Memory {
     one.pinned |= other.pinned;
     one.corroboration = one.corroboration.max(other.corroboration);
     one.stated_at = Some(last.last_stated().max(other.last_stated()));
+    // The person's, when one of the two is: an agent's note of it, changed
+    // later, does not make it a note again.
+    let whose = match (a.is_agent_note(), b.is_agent_note()) {
+        (true, false) => b,
+        (false, true) => a,
+        _ if b.last_stated() > a.last_stated() => b,
+        _ => a,
+    };
+    one.confidence = whose.confidence;
+    one.source = whose.source.clone();
     if !other.tags.iter().any(|t| t == TRANSIENT_TAG) {
         one.tags.retain(|t| t != TRANSIENT_TAG);
     }
@@ -1317,14 +1327,6 @@ pub async fn move_to(deps: &Deps, req: MoveRequest) -> Result<MoveResponse, Memo
         let change = vec![(undone.clone(), Some(memory.clone()))];
         if to.commit_all(change).await.unwrap_or(false) {
             let cause = Cause::by(By::You);
-            // The journal takes an undone line and the one before it as
-            // nothing: one that was told there has to have both.
-            if there {
-                let moved = cause.kind(Kind::Moved);
-                deps.emitter
-                    .item(ItemEvent::Updated, &to, &memory, moved)
-                    .await;
-            }
             let event = if there {
                 ItemEvent::Updated
             } else {
@@ -1664,6 +1666,39 @@ mod tests {
         assert!(back.restored, "{:?}", back.skipped);
         assert!(back.memories.iter().all(Memory::is_live));
         assert_eq!(back.memories[0].tags, there.tags);
+    }
+
+    #[test]
+    fn two_records_of_one_memory_are_the_persons_when_one_of_them_is() {
+        let of = |turn_id: Option<&str>, confidence, changed, said| Memory {
+            confidence,
+            source: turn_id.map(|t| Provenance {
+                turn_id: Some(t.into()),
+                ..Provenance::default()
+            }),
+            updated_at: changed,
+            stated_at: Some(said),
+            ..record("fp1", 0, true, false)
+        };
+        let note = of(Some("t_2"), Confidence::Stated, 90, 90);
+        let theirs = of(Some("t_1"), Confidence::Extracted, 20, 20);
+        let typed = of(None, Confidence::Stated, 30, 10);
+        for (a, b, whose) in [
+            (&note, &theirs, &theirs),
+            (&theirs, &note, &theirs),
+            (&typed, &note, &typed),
+            // Two the person confirmed: the one said last, not changed last.
+            (&typed, &theirs, &theirs),
+            (&theirs, &typed, &theirs),
+        ] {
+            let one = joined(a, b);
+            assert!(!one.is_agent_note());
+            assert_eq!(
+                (one.confidence, &one.source),
+                (whose.confidence, &whose.source)
+            );
+        }
+        assert!(joined(&note, &note).is_agent_note());
     }
 
     #[tokio::test]

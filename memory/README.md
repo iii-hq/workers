@@ -121,7 +121,7 @@ The extraction consumer observes under a stable id: the worker name (`memory`, o
 | `memory::rule::list / set` | The always-injected markdown rules; empty content removes. `list` returns content redacted, as it is injected. `set` takes an optional `expected`, the content as last read: the write is refused with `rule_changed` when the rule holds anything else by then; `""` means the rule must not exist yet |
 | `memory::supersede` | Retire one memory in favor of another (tombstone + pointer) — the consolidation seam; `reinforce` makes it a merge (a non-pinned survivor absorbs the retired record's observations), `reason` rides the events |
 | `memory::correct` / `memory::transcript` | One memory's words replaced in a single append, and the messages it came from (with the session's `title`). `correct` takes `keep_count: true` when only the wording changes: the new words keep how often it was said. For memory-consolidate and the [native app](#native-app); never from a turn |
-| `memory::journal` | What every bank (or `bank`) learnt and dropped since `since`, by day of `zone` (an IANA name; UTC when absent): `{ clock, days, entries, total }`. Each entry says what happened (`learnt`, `said`, `changed`, `replaced`, `forgotten`, `back`, `moved`) and who did it, and what a person took back is not in it (`you`, `agent`, `nightly`). Read-only; internal, for the native app, never from a turn |
+| `memory::journal` | What every bank (or `bank`) learnt and dropped since `since`, by day of `zone` (an IANA name; UTC when absent): `{ clock, days, entries, total }`. Each entry says what happened (`learnt`, `said`, `changed`, `replaced`, `forgotten`, `back`, `moved`) and who did it (`you`, `agent`, `nightly`); what a person took back is not in it. With `ids` (up to 500) only the entries of those memories are listed, and the days still count every one. Read-only; internal, for the native app, never from a turn |
 | `memory::move` | Takes a memory from one bank to another with its count, dates and source; refused when it changed since it was read, or when the other bank holds that text or was deleted. Told there too since an earlier move, the two become one: it goes on from the last of them, stays pinned when one was, keeps the labels of both, and runs out only when both do. One that failed half way is told where it was, with what the other bank had as it was, and trying again finishes it. Internal, never from a turn |
 | `memory::restore` | Takes back one change of up to 16 memories, all or none, each by the revision that change left; skipped when any of them changed since, so it never lowers a count someone else raised. Internal, never from a turn |
 | `memory::doctor` | End-to-end self-test (roundtrip, sibling reachability, embeddings, each bank's vector coverage, recent extraction failures, the extraction model, dead-lettered extraction jobs, extraction cost) |
@@ -298,11 +298,13 @@ reason that came with the change, secrets redacted (consolidation writes a
 sentence there, which may name the subject), and entries older than 90 days
 leave it. Its vector, which carries the text it was made of, goes at once from
 memory and within seconds from `vectors.jsonl`, which is written again without
-it; a write that fails (a full disk) is tried again until it works, and when
-the worker stops before that, at its next start. New words for a memory do the
-same to the vector of the old ones. That file is written from what the disk
-has then, so a second worker on the same `data_dir` loses nothing by it and
-gets back nothing it forgot; `vectors.lock` is how the two take turns.
+it. A write that fails (a full disk) is tried again until it works, also after
+a new start: with the next change, or else later each time, five minutes apart
+at most. New words for a memory do the same to the vector of the old ones. That
+file is written from what the disk has then, so a second worker on the same
+`data_dir` loses nothing by it and gets back nothing it forgot; `vectors.lock`
+is how the two take turns. One that hangs with it stops nobody: the other gives
+up after ten seconds, says so in its log, and tries again.
 
 **Traces.** The iii SDK keeps the input and the output of every call in the
 engine's traces, for 30 days by default. This worker turns that off for itself

@@ -42,6 +42,11 @@ pub struct JournalRequest {
     /// count every one.
     #[serde(default)]
     pub limit: Option<usize>,
+    /// Entries of these memories alone, at most 500: what a reader that has
+    /// the others reads again after a change. The days still count every one,
+    /// and `total` is of these.
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -92,6 +97,11 @@ pub struct JournalResponse {
 
 pub async fn journal(deps: &Deps, req: JournalRequest) -> Result<JournalResponse, MemoryError> {
     crate::scope::human_only(JOURNAL_ID)?;
+    if req.ids.as_ref().is_some_and(|ids| ids.len() > 500) {
+        return Err(MemoryError::InvalidInput(
+            "`ids` takes 500 memories at most".into(),
+        ));
+    }
     let store = deps.store().await;
     let banks: Vec<Arc<Bank>> = match &req.bank {
         Some(name) => vec![store.bank(name).await?],
@@ -151,6 +161,10 @@ pub async fn journal(deps: &Deps, req: JournalRequest) -> Result<JournalResponse
             Kind::Replaced | Kind::Forgotten => day.dropped += 1,
             _ => {}
         }
+    }
+    if let Some(ids) = req.ids {
+        let ids: HashSet<String> = ids.into_iter().collect();
+        entries.retain(|entry| ids.contains(&entry.id));
     }
     entries.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
     let total = entries.len();
@@ -295,6 +309,7 @@ mod tests {
                 since: now_ms() - 13 * DAY,
                 zone: Some("America/Sao_Paulo".into()),
                 limit: None,
+                ids: None,
             },
         )
         .await
@@ -345,7 +360,8 @@ mod tests {
                         bank: Some("nowhere".into()),
                         since: 0,
                         zone: None,
-                        limit: None
+                        limit: None,
+                        ids: None,
                     }
                 )
                 .await,
@@ -353,6 +369,29 @@ mod tests {
             ),
             "an unknown bank is an error, not an empty journal"
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_memories_asked_for_are_listed_and_the_days_count_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = deps(dir.path());
+        let kept = save(&deps, "shop", "Releases leave on Fridays.").await;
+        let gone = save(&deps, "shop", "The freeze starts at 17:00.").await;
+        forget(&deps, "shop", &gone.id).await;
+        let ask = |ids: serde_json::Value| {
+            let since = now_ms() - DAY;
+            serde_json::from_value(json!({ "bank": "shop", "since": since, "ids": ids })).unwrap()
+        };
+        let one = journal(&deps, ask(json!([gone.id, "nobody"]))).await;
+        let one = one.unwrap();
+        assert_eq!(today(&one), (2, 1));
+        assert_eq!((one.total, one.entries.len()), (2, 2));
+        assert_eq!(kinds(&one, &kept.id), []);
+        let many = json!(vec!["x"; 501]);
+        assert!(matches!(
+            journal(&deps, ask(many)).await,
+            Err(MemoryError::InvalidInput(_))
+        ));
     }
 
     #[tokio::test]
