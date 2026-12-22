@@ -42,6 +42,13 @@ pub async fn test_db() -> TestDb {
     }
 }
 
+/// A write takes longer to land than a read to answer.
+async fn write_on_its_way() {
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Each call lets the other tasks run first, as a call to the database worker
 /// does: what races there races here.
 #[async_trait]
@@ -55,7 +62,7 @@ impl Db for TestDb {
     }
 
     async fn execute(&self, sql: &str, params: Vec<Value>) -> Result<u64, SentinelError> {
-        tokio::task::yield_now().await;
+        write_on_its_way().await;
         match self {
             Self::Sqlite(db) => db.execute(sql, params).await,
             Self::Postgres(db) => db.execute(sql, params).await,
@@ -66,7 +73,7 @@ impl Db for TestDb {
         &self,
         statements: &[Statement],
     ) -> Result<Vec<StepResult>, SentinelError> {
-        tokio::task::yield_now().await;
+        write_on_its_way().await;
         match self {
             Self::Sqlite(db) => db.transaction(statements).await,
             Self::Postgres(db) => db.transaction(statements).await,
