@@ -842,6 +842,16 @@ pub struct SharedBrowser {
     live_host: tokio::sync::Mutex<Option<Arc<crate::live::LiveHost>>>,
 }
 
+/// How long Chromium gets to write its profile and exit once told to close.
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The same while the worker stops: a supervisor gives all of it about ten
+/// seconds. Before it the open pages get theirs, all together, and around it
+/// is what waiting for a launch or a call in flight may add.
+const STOP_PAGES_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+const STOP_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const STOP_BROWSER_GRACE: std::time::Duration = std::time::Duration::from_secs(6);
+
 impl SharedBrowser {
     fn new(
         browser: Browser,
@@ -941,7 +951,7 @@ impl SharedBrowser {
         open_page(self, params).await.map_err(|e| e.to_string())
     }
 
-    async fn close(&self) {
+    async fn close(&self, grace: std::time::Duration) {
         let mut browser = self.browser.lock().await;
         if let Some(mut child) = self.child.lock().await.take() {
             // A spawned `serve` child is ours to end: SIGTERM is its
@@ -950,9 +960,14 @@ impl SharedBrowser {
             // caller for chromiumoxide's whole request timeout.
             terminate_child(&mut child).await;
         } else {
-            if browser.close().await.is_err()
-                && let Some(Err(e)) = browser.kill().await
-            {
+            // Bounded: in a process group of its own, a Chromium that hangs on
+            // its way out is ended by nobody else.
+            let closed = tokio::time::timeout(grace, async {
+                browser.close().await.is_ok() && browser.wait().await.is_ok()
+            })
+            .await
+            .unwrap_or(false);
+            if !closed && let Some(Err(e)) = browser.kill().await {
                 tracing::warn!(error = %e, "browser kill failed");
             }
             self.wait_for_exit(&mut browser).await;
@@ -1954,6 +1969,10 @@ impl Session {
         {
             task.abort();
         }
+        self.remove_upload_dirs();
+    }
+
+    fn remove_upload_dirs(&self) {
         for dir in self
             .upload_dirs
             .lock()
@@ -2056,6 +2075,11 @@ pub struct Sessions {
     /// fires the sender; the parked `browser::handoff` handler then returns.
     pending_handoffs: Mutex<HashMap<String, PendingHandoff>>,
     handoff_counter: AtomicU64,
+    /// Held while `tabs.json` is written.
+    saving: Mutex<()>,
+    /// The worker is on its way out: no browser is launched any more. One
+    /// would find the profile still held by the Chromium that is closing.
+    stopping: AtomicBool,
     /// Resolved `config.data_dir`, fixed at startup: the profile, the
     /// downloads, and `tabs.json` live under it.
     pub data_dir: PathBuf,
@@ -2081,11 +2105,47 @@ impl Sessions {
             adopted_targets: Mutex::new(std::collections::HashSet::new()),
             pending_handoffs: Mutex::new(HashMap::new()),
             handoff_counter: AtomicU64::new(0),
+            saving: Mutex::new(()),
+            stopping: AtomicBool::new(false),
             data_dir,
             config,
             emitter,
             iii,
         });
+        // Before anything reads or adds to it: whoever can read this folder is
+        // signed in wherever its tabs are.
+        let exposed = crate::profile::make_private(
+            &sessions.data_dir,
+            &[
+                sessions.profile_dir(),
+                sessions.lightpanda_dir(),
+                sessions.obscura_dir(),
+            ],
+            &[sessions.downloads_dir(), sessions.store_path()],
+        );
+        if let Some(reason) = &exposed.kept_open {
+            tracing::warn!(
+                data_dir = %sessions.data_dir.display(),
+                reason,
+                "the browser's data_dir is not a folder of its own; only what the worker keeps in \
+                 it was made private"
+            );
+        }
+        if let Some((path, error)) = &exposed.first {
+            tracing::warn!(
+                data_dir = %sessions.data_dir.display(),
+                paths = exposed.count,
+                first = %path.display(),
+                error,
+                "other users of this machine may read the browser's logins: access could not be \
+                 taken away"
+            );
+        }
+        // One a killed worker left behind holds memory and open pages until
+        // the next launch would trip over it.
+        if reap_orphan_chromium(&sessions.profile_dir(), true) {
+            tracing::warn!("ended a Chromium that an earlier worker left running");
+        }
         sessions.restore();
         for tab in sessions.list_tabs() {
             sessions.arm_expiry(&tab);
@@ -2222,6 +2282,8 @@ impl Sessions {
 
     /// Write the regular tabs to `tabs.json` (atomically: temp file + rename).
     pub fn persist(&self) {
+        // One at a time, the list included: the last save is the newest list.
+        let _saving = self.saving.lock().unwrap_or_else(|p| p.into_inner());
         let store = TabStore {
             next_slot: self.counter.load(Ordering::Relaxed),
             tabs: self
@@ -2233,9 +2295,12 @@ impl Sessions {
         };
         let path = self.store_path();
         let tmp = path.with_extension("json.tmp");
-        let result = std::fs::create_dir_all(&self.data_dir)
+        let result = crate::profile::create_private_dir(&self.data_dir)
             .and_then(|_| {
-                std::fs::write(&tmp, serde_json::to_vec_pretty(&store).unwrap_or_default())
+                crate::profile::write_private(
+                    &tmp,
+                    &serde_json::to_vec_pretty(&store).unwrap_or_default(),
+                )
             })
             .and_then(|_| std::fs::rename(&tmp, &path));
         if let Err(e) = result {
@@ -2309,7 +2374,7 @@ impl Sessions {
             None
         } else {
             let dir = self.downloads_dir();
-            let _ = std::fs::create_dir_all(&dir);
+            let _ = crate::profile::create_private_dir(&dir);
             Some(dir)
         };
         let id = self.next_id();
@@ -2625,6 +2690,9 @@ impl Sessions {
         headful: Option<bool>,
     ) -> Result<Arc<SharedBrowser>, String> {
         // A running browser is reused whatever the config says now.
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("the browser worker is stopping".to_string());
+        }
         if let Some(shared) = self.browser.lock().await.as_ref() {
             return Ok(shared.clone());
         }
@@ -2641,6 +2709,10 @@ impl Sessions {
                 .map_err(|e| format!("installing Obscura failed: {e}"))?;
         }
         let mut slot = self.browser.lock().await;
+        // Again: the wait for the slot may have been for the last close.
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("the browser worker is stopping".to_string());
+        }
         if let Some(shared) = slot.as_ref() {
             return Ok(shared.clone());
         }
@@ -2818,7 +2890,7 @@ impl Sessions {
                 .unwrap_or_else(|p| p.into_inner())
                 .can_close(deadline)
         }) {
-            shared.close().await;
+            shared.close(CLOSE_GRACE).await;
             tracing::info!("browser closed (no live tabs)");
         }
     }
@@ -4238,7 +4310,7 @@ impl Sessions {
         }
         let taken = self.browser.lock().await.take();
         if let Some(shared) = taken {
-            shared.close().await;
+            shared.close(CLOSE_GRACE).await;
         }
         for dir in [
             self.profile_dir(),
@@ -4264,12 +4336,38 @@ impl Sessions {
     /// Worker shutdown: close every page and the browser. Regular tabs stay
     /// in `tabs.json` and come back asleep on the next boot.
     pub async fn stop_all(self: &Arc<Self>) {
-        for session in self.live_sessions() {
-            self.sleep_inner(&session.id, "stopped", false).await;
+        self.stopping.store(true, Ordering::SeqCst);
+        // Bounded: a page that does not answer must not use up the time
+        // Chromium needs to write its profile. Listed before: a tab that is
+        // stuck while closing has already left the lists.
+        let (tabs, live) = (self.list_tabs(), self.live_sessions());
+        let pages = async {
+            for session in &live {
+                self.sleep_inner(&session.id, "stopped", false).await;
+            }
+        };
+        if tokio::time::timeout(STOP_PAGES_GRACE, pages).await.is_err() {
+            tracing::warn!("a page did not close in time; closing the browser with it open");
+            for tab in tabs.iter().filter(|tab| !tab.persists()) {
+                tab.remove_download_files();
+            }
+            for session in &live {
+                session.remove_upload_dirs();
+            }
         }
-        let taken = self.browser.lock().await.take();
-        if let Some(shared) = taken {
-            shared.close().await;
+        // The slot stays locked until the process is gone, as when the last
+        // tab sleeps.
+        let browser = async {
+            let mut slot = self.browser.lock().await;
+            if let Some(shared) = slot.take() {
+                shared.close(STOP_CLOSE_GRACE).await;
+            }
+        };
+        if tokio::time::timeout(STOP_BROWSER_GRACE, browser)
+            .await
+            .is_err()
+        {
+            tracing::warn!("the browser was still busy when the worker had to stop");
         }
     }
 }
@@ -4317,32 +4415,25 @@ async fn launch_chromium(
         );
     }
     tracing::debug!(path = %resolved.path.display(), source = resolved.source.as_str(), "launching chromium");
-    std::fs::create_dir_all(profile)
+    crate::profile::create_private_dir(profile)
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile.display()))?;
-    let browser_config = build_browser_config(
-        cfg,
-        &resolved.path,
-        no_sandbox,
-        headless,
-        profile,
-        live_extension,
-    )?;
-    match Browser::launch(browser_config).await {
+    let start = |no_sandbox| {
+        start_chromium(
+            cfg,
+            &resolved.path,
+            no_sandbox,
+            headless,
+            profile,
+            live_extension,
+        )
+    };
+    match start(no_sandbox).await {
         Ok(launched) => Ok(launched),
-        Err(first) if reap_orphan_chromium(profile) => {
+        Err(first) if reap_orphan_chromium(profile, false) => {
             tracing::warn!(error = %first, "launch failed against an orphaned Chromium; reaped it, retrying");
             let retry_no_sandbox =
                 no_sandbox || sandbox_abort_on_cache_copy(&resolved, &first.to_string());
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                retry_no_sandbox,
-                headless,
-                profile,
-                live_extension,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            start(retry_no_sandbox).await
         }
         Err(e) if !no_sandbox && sandbox_abort_on_cache_copy(&resolved, &e.to_string()) => {
             // The probe and sysctls said the sandbox would work, yet Chromium
@@ -4353,19 +4444,35 @@ async fn launch_chromium(
                 error = %e,
                 "chromium aborted with \"No usable sandbox\"; relaunching once with --no-sandbox"
             );
-            Browser::launch(build_browser_config(
-                cfg,
-                &resolved.path,
-                true,
-                headless,
-                profile,
-                live_extension,
-            )?)
-            .await
-            .map_err(|e| format!("failed to launch Chromium: {e}"))
+            start(true).await
         }
-        Err(e) => Err(format!("failed to launch Chromium: {e}")),
+        Err(e) => Err(e),
     }
+}
+
+/// One start of Chromium on `profile`. Each start forgets the pages the last
+/// one had open: an orphan reaped in between leaves its own list behind.
+async fn start_chromium(
+    cfg: &WorkerConfig,
+    executable: &std::path::Path,
+    no_sandbox: bool,
+    headless: bool,
+    profile: &std::path::Path,
+    live_extension: Option<&std::path::Path>,
+) -> Result<(Browser, chromiumoxide::Handler), String> {
+    let keep_logins = crate::profile::forget_open_pages(profile);
+    let config = build_browser_config(
+        cfg,
+        executable,
+        no_sandbox,
+        headless,
+        profile,
+        keep_logins,
+        live_extension,
+    )?;
+    crate::own_group::on_lasting_thread(Browser::launch(config))
+        .await?
+        .map_err(|e| format!("failed to launch Chromium: {e}"))
 }
 
 /// Chromium aborted for want of a sandbox and it is a copy the worker may
@@ -4430,7 +4537,7 @@ async fn launch_server(
         let issue = doctor::missing_executable_issue(cfg);
         format!("{}; {}", issue.what, issue.enable_how)
     })?;
-    std::fs::create_dir_all(profile_dir)
+    crate::profile::create_private_dir(profile_dir)
         .map_err(|e| format!("cannot create profile dir {}: {e}", profile_dir.display()))?;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|l| l.local_addr())
@@ -4557,6 +4664,7 @@ fn build_browser_config(
     no_sandbox: bool,
     headless: bool,
     profile_dir: &std::path::Path,
+    keep_logins: bool,
     live_extension: Option<&std::path::Path>,
 ) -> Result<BrowserConfig, String> {
     // Every page opens with an explicit device scale factor of 1, so
@@ -4603,6 +4711,19 @@ fn build_browser_config(
     if no_sandbox {
         builder = builder.no_sandbox();
     }
+    if keep_logins {
+        // Without it Chromium starts by deleting every cookie that has no
+        // expiry, which is how many sites keep a login, and it starts often:
+        // it quits whenever the last tab sleeps.
+        // With a visible window Chromium offers to restore the old pages: the
+        // last exit is noted as a crash (`profile::forget_open_pages`). The
+        // switch that hides the offer also undoes that note.
+        builder = builder.arg("restore-last-session");
+    }
+    let (executable, env) = crate::own_group::command(executable);
+    if let Some((name, value)) = env {
+        builder = builder.env(name, value);
+    }
     builder.chrome_executable(executable).build()
 }
 
@@ -4610,13 +4731,16 @@ fn build_browser_config(
 /// profile's singleton lock; the next launch hands off to that orphan and
 /// times out. When the lock names a process that is running on THIS profile,
 /// kill it so the caller can launch again. Nothing else is ever touched.
+///
+/// `parentless` is for a caller that has not tried to launch: it also leaves
+/// one alone whose own worker still runs and may be closing it.
 #[cfg(not(unix))]
-fn reap_orphan_chromium(_profile: &std::path::Path) -> bool {
+fn reap_orphan_chromium(_profile: &std::path::Path, _parentless: bool) -> bool {
     false
 }
 
 #[cfg(unix)]
-fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
+fn reap_orphan_chromium(profile: &std::path::Path, parentless: bool) -> bool {
     let Ok(lock) = std::fs::read_link(profile.join("SingletonLock")) else {
         return false;
     };
@@ -4630,12 +4754,16 @@ fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
         return false;
     };
     let Ok(ps) = std::process::Command::new("ps")
-        .args(["-o", "command=", "-p", &pid.to_string()])
+        .args(["-ww", "-o", "ppid=,command=", "-p", &pid.to_string()])
         .output()
     else {
         return false;
     };
     let command = String::from_utf8_lossy(&ps.stdout);
+    let parent = command.split_whitespace().next().unwrap_or_default();
+    if parentless && runs_this_program(parent) {
+        return false;
+    }
     if !command.contains(&*profile.to_string_lossy()) {
         return false;
     }
@@ -4647,6 +4775,26 @@ fn reap_orphan_chromium(profile: &std::path::Path) -> bool {
         let _ = std::fs::remove_file(profile.join("SingletonLock"));
     }
     killed
+}
+
+/// Whether `pid` runs the same program as this process: a worker. Whatever
+/// took over a dead worker's child (init, systemd, a container's first
+/// process) does not. Yes when `ps` cannot say.
+#[cfg(unix)]
+fn runs_this_program(pid: &str) -> bool {
+    let name = |pid: &str| {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "comm=", "-p", pid])
+            .output()
+            .ok()?;
+        // The name alone: macOS says the path it was started by.
+        let started = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        Some(std::path::Path::new(&started).file_name()?.to_owned())
+    };
+    match (name(pid), name(&std::process::id().to_string())) {
+        (other, Some(mine)) => other.is_some_and(|other| other == mine),
+        (_, None) => true,
+    }
 }
 
 /// The `http://` twin of an `https://` url on a local host whose TLS
@@ -5914,7 +6062,7 @@ mod tests {
             if lost {
                 shared.kill_after_loss().await;
             } else {
-                shared.close().await;
+                shared.close(CLOSE_GRACE).await;
             }
             pump.abort();
             std::fs::remove_dir_all(profile).unwrap();

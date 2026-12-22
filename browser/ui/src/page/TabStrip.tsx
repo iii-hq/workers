@@ -6,7 +6,8 @@
  * page has none), as much of the page title as fits (fading out, never
  * ellipsized), and a close ✕ that appears on hover and on the active tab. A
  * sleeping tab (page closed, tab kept) dims and keeps its icon, a moon when
- * it has none; an incognito tab is dark with the hat-and-glasses glyph.
+ * it has none; an incognito tab is dark with the hat-and-glasses glyph and
+ * says so, since nothing done in it is kept.
  * Middle-click closes, arrows step the selection, `+` opens a tab.
  */
 
@@ -163,6 +164,7 @@ export function TabStrip({
                 )}
               </span>
               <span className="br-ui-tab-title">{label}</span>
+              {tab.incognito ? <span className="br-ui-tab-private">Incognito</span> : null}
               <IconButton
                 label={`close ${label}`}
                 tooltip={false}

@@ -3446,3 +3446,224 @@ async fn render_pdf_context_rejects_requests_without_page_interception() {
     driver.await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+/// A site with a login: `/login` sets a cookie with an expiry and one
+/// without, `/check` titles itself with what the browser sent back. Every
+/// page asked for is recorded.
+fn serve_login_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            // Chromium also opens connections it sends nothing on.
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = request.split(' ').nth(1).unwrap_or("").to_string();
+            let cookies = match path.as_str() {
+                "/login" => {
+                    "Set-Cookie: dated=1; Max-Age=86400; Path=/; HttpOnly\r\n\
+                     Set-Cookie: undated=1; Path=/; HttpOnly\r\n"
+                }
+                _ => "",
+            };
+            let title = format!(
+                "dated={} undated={}",
+                request.contains(" dated=1"),
+                request.contains("undated=1")
+            );
+            let body = format!("<!doctype html><title>{title}</title>");
+            if !path.is_empty() && path != "/favicon.ico" {
+                log.lock().unwrap().push(path);
+            }
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\n\
+                     {cookies}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (format!("http://{addr}"), asked)
+}
+
+/// A login in a regular tab is there after the last tab slept and after the
+/// worker's whole process group was told to stop, as a supervisor does, with
+/// the page still open; and Chromium brings none of its old pages back.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_outlives_sleep_and_a_stop_of_the_whole_group() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    let Some(mut h) = boot_seeded("browser:\n  inactive_after_ms: 5000\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            // Refused while a worker is between two runs: asked again.
+            timeout(Duration::from_secs(60), async {
+                loop {
+                    let answer = client
+                        .call(CallRequest {
+                            function_id: function_id.clone(),
+                            payload: payload.clone(),
+                            action: None,
+                            timeout_ms: Some(30_000),
+                        })
+                        .await;
+                    match answer {
+                        Ok(answer) => return answer,
+                        Err(_) => sleep(Duration::from_millis(200)).await,
+                    }
+                }
+            })
+            .await
+            .expect("no answer in time")
+        }
+    };
+    let spawn = |h: &Harness| {
+        Command::new(env!("CARGO_BIN_EXE_browser"))
+            .args(["--url", &h.engine_ws])
+            .arg("--config")
+            .arg(h.data_dir.join("browser-seed.yaml"))
+            .env("III_COMPOSE_DIR", &h.data_dir)
+            .env("HOME", &h.data_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // A group of its own, as a supervisor gives each worker.
+            .process_group(0)
+            .spawn()
+            .expect("start the worker")
+    };
+    let (site, asked) = serve_login_site();
+    let open = |path: &str| {
+        let url = format!("{site}{path}");
+        call("browser::sessions::start", json!({ "url": url }))
+    };
+    let checked = || async {
+        let tab = open("/check").await;
+        let title = call(
+            "browser::evaluate",
+            json!({ "session_id": tab["session_id"], "expression": "document.title" }),
+        )
+        .await;
+        call(
+            "browser::sessions::stop",
+            json!({ "session_id": tab["session_id"] }),
+        )
+        .await;
+        title["value"].as_str().unwrap_or_default().to_string()
+    };
+    let asleep = || async {
+        timeout(Duration::from_secs(30), async {
+            while call("browser::doctor", json!({})).await["browser_running"] != false {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the browser never slept")
+    };
+    let stop = |worker: &mut Child, signal| {
+        let asked = std::time::Instant::now();
+        // SAFETY: plain libc call on the process group of a child we spawned.
+        assert_eq!(unsafe { libc::killpg(worker.id() as i32, signal) }, 0);
+        worker.wait().expect("the worker's exit");
+        // Compose kills what has not stopped after ten.
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            asked.elapsed()
+        );
+    };
+    // Every process of the browser names its profile.
+    let profile = h.data_dir.join("data/browser/profile");
+    let chromium_runs = || {
+        let ps = Command::new("ps")
+            .args(["-axww", "-o", "command="])
+            .output();
+        String::from_utf8_lossy(&ps.expect("ps").stdout)
+            .lines()
+            // Helpers end on their own, a moment after the browser itself.
+            .any(|line| {
+                line.contains("--user-data-dir")
+                    && line.contains(&*profile.to_string_lossy())
+                    && !line.contains("--type=")
+            })
+    };
+    let chromium_gone = || async {
+        timeout(Duration::from_secs(10), async {
+            while chromium_runs() {
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("a Chromium was left behind");
+    };
+
+    // The first worker shares the test's group; trade it for one that does not.
+    // SAFETY: plain libc call on a child we spawned.
+    unsafe { libc::kill(h.worker.id() as i32, libc::SIGTERM) };
+    h.worker.wait().expect("the first worker's exit");
+    // A folder from before it was private.
+    let data_dir = h.data_dir.join("data/browser");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.worker = spawn(&h);
+
+    open("/login").await;
+    open("/other").await;
+    let mode = std::fs::metadata(&data_dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "the browser's folder is private");
+
+    // At once: Chromium has not written the cookies on its own yet. One of
+    // the pages is stuck, which must not cost Chromium its time to write.
+    let stuck = open("/other").await;
+    let _ = timeout(
+        Duration::from_secs(1),
+        client.call(CallRequest {
+            function_id: "browser::evaluate".to_string(),
+            payload: json!({ "session_id": stuck["session_id"], "expression": "for (;;) {}" }),
+            action: None,
+            timeout_ms: Some(1_000),
+        }),
+    )
+    .await;
+    assert!(chromium_runs());
+    stop(&mut h.worker, libc::SIGTERM);
+    assert!(!chromium_runs(), "the worker left before its Chromium did");
+    asked.lock().unwrap().clear();
+    h.worker = spawn(&h);
+    assert_eq!(checked().await, "dated=true undated=true", "after a stop");
+    assert_eq!(*asked.lock().unwrap(), ["/check"], "old pages came back");
+
+    // Left alone, so it sleeps by itself.
+    open("/other").await;
+    asleep().await;
+    asked.lock().unwrap().clear();
+    assert_eq!(checked().await, "dated=true undated=true", "after sleep");
+    assert_eq!(*asked.lock().unwrap(), ["/check"], "old pages came back");
+
+    // The worker is killed with a page open. Linux takes its Chromium along;
+    // elsewhere the next worker ends it, before any tab is opened.
+    open("/other").await;
+    stop(&mut h.worker, libc::SIGKILL);
+    if cfg!(target_os = "linux") {
+        chromium_gone().await;
+    }
+    asked.lock().unwrap().clear();
+    h.worker = spawn(&h);
+    call("browser::doctor", json!({})).await;
+    chromium_gone().await;
+    assert_eq!(checked().await, "dated=true undated=true", "after a kill");
+    assert_eq!(*asked.lock().unwrap(), ["/check"], "old pages came back");
+}

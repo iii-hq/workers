@@ -168,6 +168,15 @@
   white-space: nowrap;
   mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
 }
+/* the word that tells a private tab from the signed-in ones beside it */
+[data-iii-ui="browser"] .br-ui-tab.is-incognito {
+  min-width: 132px;
+}
+[data-iii-ui="browser"] .br-ui-tab-private {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
 /* the close ✕ shows on hover and on the active tab */
 [data-iii-ui="browser"] .br-ui-tab-close {
   width: 22px;
