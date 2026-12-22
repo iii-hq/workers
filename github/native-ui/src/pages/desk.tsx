@@ -43,7 +43,7 @@ import { itemMenu } from './item'
 import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
 import { NewIssue } from './repo'
 import { itemRow, matches } from './repos'
-import { Answer, spoken, Talk } from './shared'
+import { Answer, comments, Talk } from './shared'
 
 interface DeskRow {
   key: string
@@ -376,7 +376,7 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
                   </Show>
                   <About item={i()} artifacts={artifacts} bare />
                   <Divider />
-                  <Section title="Conversation" aside={count(spoken(i()), 'comment')}>
+                  <Section title="Conversation" aside={i().earlier ? undefined : comments(i())}>
                     <Column gap={18} padding={[8, 0]}>
                       <Talk item={i()} at={props.at} />
                       <Answer item={i()} />

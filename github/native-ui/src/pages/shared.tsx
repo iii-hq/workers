@@ -402,6 +402,11 @@ export const Answer = (props: { item: Item; idle?: import('@iii-dev/native-ui').
     idle={props.idle}
   />
 )
-export const spoken = (item: Item): number =>
-  item.talk.filter((e) => e.kind === 'comment' || e.kind === 'review').length
+/** How many comments it has; null when only the last part was read. */
+export const spoken = (item: Item): number | null =>
+  item.earlier ? null : item.talk.filter((e) => e.kind === 'comment' || e.kind === 'review').length
+export const comments = (item: Item): string => {
+  const n = spoken(item)
+  return n === null ? 'Comments' : count(n, 'comment')
+}
 export { fileName, type Reading, useSlot }

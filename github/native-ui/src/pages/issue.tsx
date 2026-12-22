@@ -37,10 +37,10 @@ import {
 } from '../actions'
 import { Body } from '../body'
 import { type Card, type Choices, type Item, keyOf, type Milestone, type Person, type Tie } from '../model/api'
-import { count, hueOf, isMe, kindIcon, listed, nameOf, same, whoOf, why } from '../model/say'
+import { hueOf, isMe, kindIcon, listed, nameOf, same, whoOf, why } from '../model/say'
 import { choicesSlot, pendingSlot, type Reading, useSlot, useWords } from '../store'
 import { Act, Section, useHere, Waiting, Who } from '../ui'
-import { Answer, spoken, Talk } from './shared'
+import { Answer, comments, Talk } from './shared'
 
 type Which = '' | 'labels' | 'who' | 'when' | 'close'
 
@@ -65,7 +65,7 @@ export function IssueView(props: { item: Item; reading: Reading<Item>; bare?: bo
           cut={props.item.cut}
           empty="It has no description."
         />
-        <Section title={count(spoken(props.item), 'comment')} aside="oldest first" testTag="comments">
+        <Section title={comments(props.item)} aside="oldest first" testTag="comments">
           <Column padding={[8, 0]}>
             <Talk item={props.item} at={props.item.card} />
           </Column>

@@ -719,6 +719,25 @@ describe('what is too much for one answer', () => {
     expect(host.opened).toEqual([`${itemOf(w, 482).card.url}#discussion_r${thread.comment_id}`])
   })
 
+  it('gives no number of comments while it has read only the last ones', async () => {
+    const w = world()
+    const issue = itemOf(w, 478)
+    const said = issue.talk.filter((e: Json) => e.kind === 'comment').length
+    expect(said).toBeGreaterThan(1)
+    await open('item', { repo: SHOP, number: 478 }, w)
+    expect(all()).toContain(`${said} comments`)
+    issue.earlier = 'c3'
+    await later()
+    expect(all()).not.toMatch(/\d comment/)
+    expect(all()).toContain('Comments')
+    const pull = itemOf(w, 482)
+    await open('item', { repo: SHOP, number: 482 }, w)
+    expect(read(host, 'tab-talk')[0]).toMatch(/^Conversation \d+$/)
+    pull.earlier = 'c3'
+    await later()
+    expect(read(host, 'tab-talk')).toEqual(['Conversation'])
+  })
+
   it('loses nothing of a conversation whose start moves on while it is read', async () => {
     const w = world()
     const item = itemOf(w, 478)
