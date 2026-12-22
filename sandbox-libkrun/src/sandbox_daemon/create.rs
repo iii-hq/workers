@@ -268,6 +268,7 @@ pub async fn handle_create<L: VmLauncher, F: FnMut(SandboxCreateEvent) + Send + 
             .unwrap_or(cfg.default_idle_timeout_secs),
         stopped: false,
         boundary,
+        network: req.network.unwrap_or(false),
     };
     registry.insert(state).await;
     dirs.keep = true;

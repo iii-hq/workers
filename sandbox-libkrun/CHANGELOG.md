@@ -317,6 +317,17 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   ignored), else the checked copy in `~/.iii/lib`, else one in `/usr/lib` or
   `/usr/local/lib` (and `/opt/homebrew/opt/libkrun/lib` on macOS). With none,
   the boot fails with the reason and no host path.
+- **`network::set` fails when the network is not watched.** When the network
+  stack of a sandbox could not make its event record (a full disk, no free
+  descriptor), `network::set` still answered with the policy, but the stack
+  refused nothing and recorded nothing. The stack now enforces the policy
+  with or without a record, and holds a lock on the events file while the
+  record is whole. Without that lock `network::set` fails with S216 and the
+  policy does not change, and `network::events` fails with S216, where it
+  could give an incomplete record with `dropped` at 0. That covers a VM or
+  jail process that ended, and a count of dropped events that cannot be
+  saved. The stack tries again each second, so a later call works. A policy
+  file that goes away now refuses, where it opened the network.
 
 ### Fixed
 

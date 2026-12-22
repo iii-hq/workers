@@ -1,8 +1,9 @@
 //! `sandbox::network::set` and `sandbox::network::events` (sandbox contract 1.5).
 //!
-//! The VM process of a sandbox with `network: true` creates its events file at boot; the daemon
-//! writes the policy beside it and reads the events back (see `iii_network::observe`). A sandbox
-//! without the file has no network to set.
+//! The VM or jail process of a sandbox with `network: true` creates its events file at boot; the
+//! daemon writes the policy beside it and reads the events back (see `iii_network::observe`). Both
+//! functions fail while that process does not record: the caller must not take an open network, or
+//! a record with a hole, for a watched one.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -13,7 +14,7 @@ use uuid::Uuid;
 
 use crate::sandbox_daemon::{
     errors::SandboxError,
-    registry::{SandboxRegistry, net_events_path, net_policy_path},
+    registry::{SandboxRegistry, SandboxState, net_events_path, net_policy_path},
 };
 
 // The types are copies of `iii-sandbox-contract`'s `network.rs`; `tests/wire_examples.rs`
@@ -180,11 +181,10 @@ pub enum FlowAction {
     Forwarded,
 }
 
-/// The events file of a live sandbox with a network.
-async fn events_file(
+async fn live_sandbox(
     registry: &SandboxRegistry,
     sandbox_id: &str,
-) -> Result<std::path::PathBuf, SandboxError> {
+) -> Result<SandboxState, SandboxError> {
     let id = Uuid::parse_str(sandbox_id).map_err(|_| {
         SandboxError::InvalidRequest(format!("sandbox_id is not a valid UUID: {sandbox_id}"))
     })?;
@@ -192,14 +192,25 @@ async fn events_file(
     if state.stopped {
         return Err(SandboxError::AlreadyStopped(id.to_string()));
     }
-    Ok(net_events_path(&state.shell_sock))
+    Ok(state)
+}
+
+/// Fails with `effect` unless the sandbox's network stack records now.
+fn check_recording(events: &Path, effect: &str) -> Result<(), SandboxError> {
+    if iii_network::observe::is_recording(events) {
+        return Ok(());
+    }
+    Err(SandboxError::FsIo(format!(
+        "the network observer of the sandbox is not recording to {}; {effect}",
+        events.display()
+    )))
 }
 
 pub async fn handle_set(
     req: NetworkSetRequest,
     registry: &SandboxRegistry,
 ) -> Result<NetworkSetResponse, SandboxError> {
-    let events = events_file(registry, &req.sandbox_id).await?;
+    let state = live_sandbox(registry, &req.sandbox_id).await?;
     for forward in &req.policy.forwards {
         if forward.name.trim_end_matches('.').is_empty()
             || forward.port == 0
@@ -210,13 +221,17 @@ pub async fn handle_set(
             )));
         }
     }
-    if !events.exists() {
+    if !state.network {
         return Err(SandboxError::InvalidRequest(format!(
             "sandbox {} has no network to set: create it with network: true",
             req.sandbox_id
         )));
     }
-    write_policy(&net_policy_path(&events), &req.policy)?;
+    check_recording(
+        &net_events_path(&state.shell_sock),
+        "the policy did not change",
+    )?;
+    write_policy(&net_policy_path(&state.shell_sock), &req.policy)?;
     Ok(NetworkSetResponse {
         sandbox_id: req.sandbox_id,
         policy: req.policy,
@@ -240,11 +255,24 @@ pub async fn handle_events(
     req: NetworkEventsRequest,
     registry: &SandboxRegistry,
 ) -> Result<NetworkEventsResponse, SandboxError> {
-    let path = events_file(registry, &req.sandbox_id).await?;
+    let state = live_sandbox(registry, &req.sandbox_id).await?;
+    if !state.network {
+        return Ok(NetworkEventsResponse {
+            events: Vec::new(),
+            next: 0,
+            dropped: 0,
+        });
+    }
+    let path = net_events_path(&state.shell_sock);
     let after = req.after;
-    tokio::task::spawn_blocking(move || read_events(&path, after))
-        .await
-        .map_err(|e| SandboxError::FsIo(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let read = read_events(&path, after);
+        // After the read: the record was whole up to here.
+        check_recording(&path, "its record can miss events")?;
+        read
+    })
+    .await
+    .map_err(|e| SandboxError::FsIo(e.to_string()))?
 }
 
 /// Event `n` is line `n` of the file; the stack counts the events past its cap in the dropped
@@ -253,16 +281,8 @@ fn read_events(path: &Path, after: u64) -> Result<NetworkEventsResponse, Sandbox
     // Before the lines: a count above zero means the file was full when it was read, so no
     // event can land in the file between the two reads and be skipped by `next`.
     let past_cap = iii_network::observe::read_dropped(path);
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            return Err(SandboxError::FsIo(format!(
-                "cannot read {}: {e}",
-                path.display()
-            )));
-        }
-    };
+    let bytes = std::fs::read(path)
+        .map_err(|e| SandboxError::FsIo(format!("cannot read {}: {e}", path.display())))?;
     let complete = bytes
         .iter()
         .rposition(|b| *b == b'\n')
@@ -300,34 +320,50 @@ mod tests {
         registry: SandboxRegistry,
         id: Uuid,
         dir: tempfile::TempDir,
+        /// The observer in the stack of the VM.
+        observer: Option<Observer>,
     }
 
     impl Live {
-        /// A sandbox whose VM booted with a network: its events file exists.
         async fn new(network: bool) -> Self {
+            let mut live = Self::unwatched(network).await;
+            live.observer = network.then(|| {
+                Observer::new(
+                    &net_events_path(&live.sock()),
+                    &net_policy_path(&live.sock()),
+                )
+            });
+            live
+        }
+
+        /// A sandbox whose observer did not start.
+        async fn unwatched(network: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let id = Uuid::new_v4();
             let mut state = sandbox_state_for_test(id);
             state.shell_sock = dir.path().join("shell.sock");
-            if network {
-                std::fs::write(net_events_path(&state.shell_sock), "").unwrap();
-            }
+            state.network = network;
             let registry = SandboxRegistry::new();
             registry.insert(state).await;
-            Self { registry, id, dir }
+            Self {
+                registry,
+                id,
+                dir,
+                observer: None,
+            }
         }
 
         fn sock(&self) -> std::path::PathBuf {
             self.dir.path().join("shell.sock")
         }
 
-        /// The stack of the VM, on the same files.
-        fn observer(&self) -> Observer {
-            Observer::create(
-                &net_events_path(&self.sock()),
-                &net_policy_path(&net_events_path(&self.sock())),
-            )
-            .unwrap()
+        fn observer(&self) -> &Observer {
+            self.observer.as_ref().unwrap()
+        }
+
+        fn policy(&self) -> Option<NetworkPolicy> {
+            let text = std::fs::read(net_policy_path(&self.sock())).ok()?;
+            Some(serde_json::from_slice(&text).unwrap())
         }
 
         async fn set(&self, policy: serde_json::Value) -> Result<NetworkSetResponse, SandboxError> {
@@ -337,11 +373,15 @@ mod tests {
         }
 
         async fn events(&self, after: u64) -> NetworkEventsResponse {
+            self.try_events(after).await.unwrap()
+        }
+
+        async fn try_events(&self, after: u64) -> Result<NetworkEventsResponse, SandboxError> {
             let req = NetworkEventsRequest {
                 sandbox_id: self.id.to_string(),
                 after,
             };
-            handle_events(req, &self.registry).await.unwrap()
+            handle_events(req, &self.registry).await
         }
     }
 
@@ -464,6 +504,55 @@ mod tests {
         let err = live.set(json!({"mode": "observe"})).await.unwrap_err();
         assert!(matches!(err, SandboxError::InvalidRequest(ref m) if m.contains("network: true")));
         assert!(live.events(0).await.events.is_empty());
+    }
+
+    /// The observer fails after it made its events file: here the count of
+    /// dropped events cannot be made. The stack tries again, so a later call
+    /// works.
+    #[tokio::test]
+    async fn set_fails_until_the_observer_records() {
+        let live = Live::unwatched(true).await;
+        let events = net_events_path(&live.sock());
+        let fault = iii_network::observe::dropped_path(&events);
+        std::fs::create_dir(&fault).unwrap();
+        let config = iii_network::NetworkConfig {
+            events_file: Some(events.clone()),
+            policy_file: Some(net_policy_path(&live.sock())),
+            ..Default::default()
+        };
+        let mut network = iii_network::SmoltcpNetwork::new(config, 0);
+        network.start(tokio::runtime::Handle::current());
+        assert!(events.exists());
+
+        let error = live.set(json!({"mode": "observe"})).await.unwrap_err();
+        assert!(error.to_string().contains("not recording"), "{error}");
+        assert!(live.try_events(0).await.is_err());
+        // Nothing is left but what the observer made.
+        assert_eq!(std::fs::read_dir(live.dir.path()).unwrap().count(), 2);
+
+        std::fs::remove_dir(&fault).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while let Err(error) = live.set(json!({"mode": "observe"})).await {
+            assert!(std::time::Instant::now() < deadline, "{error}");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(live.policy().unwrap().mode, NetworkMode::Observe);
+        assert!(live.events(0).await.events.is_empty());
+    }
+
+    /// The policy in force stays, and the events are not given as whole.
+    #[tokio::test]
+    async fn an_observer_that_ended_fails_both_functions() {
+        let mut live = Live::new(true).await;
+        live.set(json!({"mode": "observe"})).await.unwrap();
+        let outside: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        assert!(!live.observer().admit_tcp(outside, GATEWAY));
+        assert_eq!(live.events(0).await.events.len(), 1);
+
+        live.observer = None;
+        assert!(live.set(json!({"mode": "allow"})).await.is_err());
+        assert_eq!(live.policy().unwrap().mode, NetworkMode::Observe);
+        assert!(live.try_events(0).await.is_err());
     }
 
     #[tokio::test]

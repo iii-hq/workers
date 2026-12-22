@@ -232,6 +232,9 @@ pub fn poll_iteration(
         state.conn_tracker.cleanup_closed(&mut state.sockets);
         state.conn_tracker.debug_snapshot(&mut state.sockets);
         state.udp_relay.cleanup_expired();
+        if let Some(observer) = shared.observer() {
+            observer.keep_recording();
+        }
         state.last_cleanup = std::time::Instant::now();
     }
 
