@@ -1,5 +1,5 @@
 /** What stays of what was done, where, and how to change it. */
-import { Button, Column, createSignal, iii, Row, Show, Switch, Text } from '@iii-dev/native-ui'
+import { Button, Column, createSignal, iii, Show, Switch, Text } from '@iii-dev/native-ui'
 import { keep, keeps, sessions } from '../store'
 import { useBusy } from '../ui'
 
@@ -60,16 +60,13 @@ export function KeepNote() {
         <Text role="small" tone="muted" testTag="keep-said">
           {said()}
         </Text>
-        <Row gap={12} align="center">
-          <Text weight={1}>{`Keep the pictures for ${onDisk() ? keeps().pictureDays : DAYS} days`}</Text>
-          <Switch
-            testTag="keep-pictures"
-            label={`Keep the pictures for ${DAYS} days`}
-            checked={wanted() ?? onDisk()}
-            enabled={!busy()}
-            onChange={(on) => void change(on)}
-          />
-        </Row>
+        <Switch
+          testTag="keep-pictures"
+          label={`Keep the pictures for ${onDisk() ? keeps().pictureDays : DAYS} days`}
+          checked={wanted() ?? onDisk()}
+          enabled={!busy()}
+          onChange={(on) => void change(on)}
+        />
         <Button testTag="forget" kind="ghost" small onPress={() => void forget()}>
           Don’t remember what they do
         </Button>

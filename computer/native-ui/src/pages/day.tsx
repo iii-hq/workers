@@ -309,11 +309,13 @@ function Work(props: {
           {title()}
         </Text>
         <Row gap={4}>
-          <Text tone="muted" maxLines={1}>{`${nameOf(props.of)}, `}</Text>
+          <Text
+            tone="muted"
+            maxLines={1}
+          >{`${actions(props.of.acts.length, props.more)} on ${nameOf(props.of)},`}</Text>
           <Timestamp at={props.of.from} style="time" tone="muted" />
           <Text tone="muted">to</Text>
           <Timestamp at={props.of.to} style="time" tone="muted" />
-          <Text tone="muted" maxLines={1}>{`, ${actions(props.of.acts.length, props.more)}`}</Text>
         </Row>
       </Column>
       <Asked act={props.of.acts[0]} padding={[0, 8]} />
