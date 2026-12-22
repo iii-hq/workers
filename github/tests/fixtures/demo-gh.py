@@ -839,7 +839,7 @@ def carry_out(graph, query, variables):
         return {'data': {name: {'clientMutationId': None}}}
     reset = graph.now.replace(minute=0, second=0) + dt.timedelta(hours=1)
     top = {
-        '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
+        '__call__': True, 'viewer': {**PEOPLE[graph.s['login']], 'url': f"https://github.com/{graph.s['login']}", 'repositoriesContributedTo': lambda: sorted((graph.repo(r) for r in graph.s['repos']), key=lambda r: r['pushedAt'], reverse=True)},
         'rateLimit': {**graph.s['rate'], 'resetAt': iso(reset)}, 'repository': repository, 'search': lambda query, type, first: graph.search(query),
     }
     data = select(top, root, {})
@@ -1126,6 +1126,10 @@ def main():
     argv = sys.argv[1:]
     path = os.environ.get('GH_TOKEN', '')
     active = os.path.expanduser('~/active-login')
+    after = os.path.expanduser('~/switch-login')
+    if not path and 'graphql' in argv and os.path.exists(after):
+        # A `gh auth switch` between the look at the token and the read.
+        os.replace(after, active)
     if not path and os.path.exists(active):
         # What `gh auth switch` changes.
         with open(active, encoding='utf-8') as file:

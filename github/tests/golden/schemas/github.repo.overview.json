@@ -658,6 +658,10 @@
         "description": "False where the repository has its issues turned off.",
         "type": "boolean"
       },
+      "host": {
+        "description": "The GitHub host that answered, where `viewer` is signed in.",
+        "type": "string"
+      },
       "issues": {
         "items": {
           "$ref": "#/definitions/Card"
@@ -749,6 +753,7 @@
       "archived",
       "can_triage",
       "has_issues",
+      "host",
       "issues",
       "issues_total",
       "milestones",

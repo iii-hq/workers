@@ -525,3 +525,24 @@ async fn an_answer_belongs_to_the_account_it_was_read_with() {
     let leo = day.call("github::pending", json!({})).await;
     assert_eq!(leo["viewer"]["login"], "leo");
 }
+
+/// The switch comes between the look at whose token it is and the read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_read_during_a_switch_is_not_kept_for_the_one_before() {
+    let day = Day::new(json!({ "token": "" })).await;
+    let (ana, leo) = (day.state(), day.folder.path().join("leo.json"));
+    let active = day.folder.path().join("active-login");
+    std::fs::write(&active, ana.to_str().unwrap()).unwrap();
+    day.call("github::pending", json!({})).await;
+    let mut state = read(&ana);
+    state["login"] = json!("leo");
+    std::fs::write(&leo, state.to_string()).unwrap();
+    let switch = day.folder.path().join("switch-login");
+    std::fs::write(&switch, leo.to_str().unwrap()).unwrap();
+    assert_eq!(day.item(482).await["viewer"]["login"], "leo");
+    assert!(!switch.exists(), "gh was asked as ana, and read as leo");
+    // Ana is back before what was read grows old.
+    std::fs::write(&active, ana.to_str().unwrap()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert_eq!(day.item(482).await["viewer"]["login"], "ana");
+}

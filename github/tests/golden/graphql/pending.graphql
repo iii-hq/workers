@@ -1,5 +1,5 @@
 query($asked: String!, $mine: String!, $given: String!, $issues: String!, $named: String!, $o0: String!, $n0: String!, $o1: String!, $n1: String!) {
-  viewer { ...Who }
+  viewer { ...Who url }
   rateLimit { limit remaining resetAt }
   asked: search(query: $asked, type: ISSUE, first: 30) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }
   mine: search(query: $mine, type: ISSUE, first: 30) { issueCount nodes { ...PullCard ... on PullRequest { repository { ...Counts } } } }

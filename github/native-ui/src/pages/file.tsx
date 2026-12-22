@@ -38,7 +38,7 @@ import { type Draft, finder, type Row as Line, partsOf, placeOf, rowsFor, rowsOf
 import { ROOM, ROW, threadWeight } from '../model/much'
 import { count, fileName, folderOf, isMe } from '../model/say'
 import { Moved, type Seen, useSeen } from '../seen'
-import { filesSlot, itemSlot, useSlot, useWords, viewer, type Words } from '../store'
+import { filesSlot, itemSlot, useSlot, useWords, type Words, whoOn } from '../store'
 import { Act, isWide, Keyed, LateLine, Section, Some, under, Waiting } from '../ui'
 import { refOf } from './item'
 import { fileLine, Size } from './pull'
@@ -48,7 +48,7 @@ import { ThreadView, threadName, Write } from './shared'
 
 /** By who writes it and the pull request, for as long as the app is open: another page and back finds it. */
 const [drafts, setDrafts] = createSignal<Record<string, Draft[]>>({})
-const draftKey = (r: Ref) => `${viewer()} ${keyOf(r)}`
+const draftKey = (r: Ref) => `${whoOn(r.repo)} ${keyOf(r)}`
 const draftOf = (r: Ref): Draft[] => drafts()[draftKey(r)] ?? []
 const putDraft = (key: string, all: Draft[]) => setDrafts((d) => ({ ...d, [key]: all }))
 
@@ -327,6 +327,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
                     <Show when={on() === end()}>
                       <Write
                         testTag="line"
+                        repo={of.at.repo}
                         about={`line ${keyOf(of.at)} ${props.path} ${rows()[end()]?.text}`}
                         autofocus
                         placeholder={`Comment on line ${placeOf(rows()[end()])?.line}`}
@@ -356,7 +357,7 @@ function Changes(props: { of: Reading; path: string; collect?: boolean }) {
 
 function Desk(props: { of: Reading }) {
   const of = props.of
-  const note = useWords(`review ${keyOf(of.at)}`)
+  const note = useWords(of.at.repo, `review ${keyOf(of.at)}`)
   const tight = () => under(1100)
   const card = () => of.item.value()?.card
   const done = () => of.all().filter((f) => f.viewed).length

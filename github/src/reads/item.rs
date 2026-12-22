@@ -81,6 +81,8 @@ pub struct ItemRequest {
 pub struct ItemResponse {
     /// Who gh is signed in as.
     pub viewer: Person,
+    /// The GitHub host that answered, where `viewer` is signed in.
+    pub host: String,
     /// When GitHub was read (RFC 3339).
     pub read_at: String,
     /// Why this is an older answer, when GitHub did not give a new one.
@@ -331,7 +333,7 @@ pub(crate) fn query(ask: Ask) -> String {
     let threads = threads_of(comments);
     format!(
         "query($owner: String!, $name: String!, $number: Int!, $before: String) {{
-  viewer {{ ...Who }}
+  viewer {{ ...Who url }}
   rateLimit {{ limit remaining resetAt }}
   repository(owner: $owner, name: $name) {{
     viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge
@@ -735,6 +737,7 @@ pub(crate) fn assess(data: &Value) -> Option<ItemResponse> {
     let rate = Rate::read(data);
     Some(ItemResponse {
         viewer,
+        host: facts::host_of(&data["viewer"]),
         read_at: String::new(),
         late: None,
         refresh_ms: Rate::refresh_ms(rate.as_ref(), chrono::Utc::now()),

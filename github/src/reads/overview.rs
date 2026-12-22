@@ -47,6 +47,8 @@ pub struct OverviewRequest {
 pub struct OverviewResponse {
     /// Who gh is signed in as.
     pub viewer: Person,
+    /// The GitHub host that answered, where `viewer` is signed in.
+    pub host: String,
     /// When GitHub was read (RFC 3339).
     pub read_at: String,
     /// Why this is an older answer, when GitHub did not give a new one.
@@ -124,7 +126,7 @@ pub(crate) fn query(search: bool) -> String {
     };
     format!(
         "query($owner: String!, $name: String!, {vars}) {{
-  viewer {{ ...Who }}
+  viewer {{ ...Who url }}
   rateLimit {{ limit remaining resetAt }}
   repository(owner: $owner, name: $name) {{
     nameWithOwner description url isPrivate isArchived hasIssuesEnabled viewerPermission
@@ -218,6 +220,7 @@ pub(crate) fn assess(data: &Value) -> Option<OverviewResponse> {
         issues_total: total("issues"),
         problems: Vec::new(),
         viewer,
+        host: facts::host_of(&data["viewer"]),
     })
 }
 

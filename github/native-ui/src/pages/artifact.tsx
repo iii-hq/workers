@@ -248,6 +248,7 @@ function OneArtifact(props: { at: Ref; number: number }) {
                 <Body text={a().body} at={place()} on={a().url} cut={a().cut} empty="There is nothing in it." />
                 <Write
                   testTag="about"
+                  repo={props.at.repo}
                   about={`artifact ${a().url}`}
                   placeholder="Say something about it"
                   send={(words) => sayAbout(props.at, a(), words)}

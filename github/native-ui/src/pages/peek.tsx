@@ -55,7 +55,7 @@ function Inside(props: Peeked & { card: Card }) {
     undefined,
     () => busy(),
   )
-  const [typed, setTyped, send] = useWords(questionOf(props.card))
+  const [typed, setTyped, send] = useWords(props.card.repo, questionOf(props.card))
   const here = useHere()
   const [busy, setBusy] = createSignal(false)
   const me = () => props.me as Person

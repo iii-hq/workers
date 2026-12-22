@@ -476,7 +476,7 @@ const REASONS = [
 
 function CloseIt(props: { item: Item; onDone: () => void }) {
   const [reason, setReason] = createSignal<'completed' | 'not-planned'>('completed')
-  const [said, setSaid, send] = useWords(`close ${keyOf(props.item.card)}`)
+  const [said, setSaid, send] = useWords(props.item.card.repo, `close ${keyOf(props.item.card)}`)
   const [busy, setBusy] = createSignal(false)
   const closer = () => props.item.ties.find((t) => t.kind === 'pr' && t.state === 'OPEN')
   const here = useHere()

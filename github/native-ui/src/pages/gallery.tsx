@@ -444,6 +444,7 @@ export function About(props: { at: Ref; item: Item | null; artifact: Artifact | 
       {(a: Accessor<Artifact>) => (
         <Write
           testTag="about"
+          repo={props.at.repo}
           about={`artifact ${a().url}`}
           placeholder="Say something about it"
           send={(words) => sayAbout(props.at, a(), words)}

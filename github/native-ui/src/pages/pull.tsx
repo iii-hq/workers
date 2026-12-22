@@ -775,7 +775,7 @@ export function AskFor(props: {
   onSent?: () => void
 }) {
   const card = () => props.item.card
-  const [typed, setTyped, send] = useWords(`ask ${whole(card())}`)
+  const [typed, setTyped, send] = useWords(card().repo, `ask ${whole(card())}`)
   const [busy, setBusy] = createSignal(false)
   const here = useHere()
   const go = async () => {

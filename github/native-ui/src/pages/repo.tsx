@@ -39,7 +39,7 @@ import {
 import { cardMenu, createIssue, type MenuItem, menu, open } from '../actions'
 import { type Card as GitHubCard, keyOf, type Milestone, type Overview, type Person } from '../model/api'
 import { count, dueText, hueOf, isMe, kindIcon, listed, nameOf, same, why } from '../model/say'
-import { choicesSlot, overviewSlot, type Reading, usePending, useSlot } from '../store'
+import { choicesSlot, overviewSlot, type Reading, usePending, useSlot, useWords, whoOn } from '../store'
 import { Act, KeptBack, LateLine, Trouble, useHere, Waiting } from '../ui'
 import { Peek, quick } from './peek'
 import { matches } from './repos'
@@ -455,18 +455,34 @@ function Out(props: {
 export function NewIssue(props: { repo: string; repos?: string[]; triage: boolean; onDone: () => void }) {
   const [where, setWhere] = createSignal(props.repo)
   const choices = useSlot(() => (props.triage ? choicesSlot(where()) : null))
-  const [title, setTitle] = createSignal('')
-  const [body, setBody] = createSignal('')
+  const [title, setTitle, sendTitle] = useWords(where, `title ${props.repo}`)
+  const [body, setBody, sendBody] = useWords(where, `issue ${props.repo}`)
   const [labels, setLabels] = createSignal<readonly string[]>([])
   const [mine, setMine] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const flip = (l: string) => setLabels(labels().includes(l) ? labels().filter((x) => x !== l) : [...labels(), l])
+  // What one picked is not what the next one wants.
+  createEffect((was?: string) => {
+    const who = whoOn(where())
+    if (was && was !== who) {
+      setLabels([])
+      setMine(false)
+    }
+    return who
+  })
   const here = useHere()
   const create = async () => {
     if (busy() || !title().trim()) return
     const repo = where()
+    const [picked, own] = [[...labels()], mine()]
+    let number: number | null = null
     setBusy(true)
-    const number = await createIssue(repo, { title: title(), body: body(), labels: [...labels()], mine: mine() })
+    await sendTitle((title) =>
+      sendBody(async (body) => {
+        number = await createIssue(repo, { title, body, labels: picked, mine: own })
+        return number !== null
+      }),
+    )
     setBusy(false)
     if (number === null) return
     if (here()) props.onDone()

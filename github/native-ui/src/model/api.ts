@@ -202,6 +202,8 @@ const problem = (o: Json | null): Problem | null =>
 
 /** What every read says besides its answer. */
 export interface Told {
+  /** The host that answered. */
+  host: string
   /** When GitHub was read. */
   readAt: number | null
   /** Why this is an older answer. */
@@ -212,6 +214,7 @@ export interface Told {
   problems: Problem[]
 }
 const told = (o: Json): Told => ({
+  host: text(o.host),
   readAt: moment(o.read_at),
   late: problem(obj(o.late)),
   refresh: num(o.refresh_ms) || 60_000,

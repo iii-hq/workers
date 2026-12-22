@@ -674,6 +674,10 @@
     },
     "description": "`github::pending` response.",
     "properties": {
+      "host": {
+        "description": "The GitHub host that answered, where `viewer` is signed in.",
+        "type": "string"
+      },
       "late": {
         "anyOf": [
           {
@@ -743,6 +747,7 @@
       }
     },
     "required": [
+      "host",
       "left_out",
       "order",
       "problems",

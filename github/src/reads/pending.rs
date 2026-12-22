@@ -62,6 +62,8 @@ pub struct PendingRequest {
 pub struct PendingResponse {
     /// Who gh is signed in as.
     pub viewer: Person,
+    /// The GitHub host that answered, where `viewer` is signed in.
+    pub host: String,
     /// When GitHub was read (RFC 3339).
     pub read_at: String,
     /// Why this is an older answer, when GitHub did not give a new one:
@@ -180,7 +182,7 @@ pub(crate) fn query(named: usize) -> String {
         ""
     };
     format!(
-        "query({}) {{\n  viewer {{ ...Who{recent} }}\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}\n{COUNTS}\n{FRAGMENTS}",
+        "query({}) {{\n  viewer {{ ...Who url{recent} }}\n  rateLimit {{ limit remaining resetAt }}\n{fields}}}\n{COUNTS}\n{FRAGMENTS}",
         vars.trim_end_matches(", ")
     )
 }
@@ -339,6 +341,7 @@ pub(crate) fn assess(answer: &Answer, named: &[String], limit: usize) -> Pending
     let rate = Rate::read(data);
     PendingResponse {
         viewer,
+        host: facts::host_of(&data["viewer"]),
         read_at: String::new(),
         late: None,
         refresh_ms: Rate::list_refresh_ms(rate.as_ref(), chrono::Utc::now()),

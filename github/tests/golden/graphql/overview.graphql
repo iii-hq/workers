@@ -1,5 +1,5 @@
 query($owner: String!, $name: String!, $prStates: [PullRequestState!], $issueStates: [IssueState!]) {
-  viewer { ...Who }
+  viewer { ...Who url }
   rateLimit { limit remaining resetAt }
   repository(owner: $owner, name: $name) {
     nameWithOwner description url isPrivate isArchived hasIssuesEnabled viewerPermission

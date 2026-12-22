@@ -461,10 +461,12 @@ into until the person moves on, also when an earlier answer ends meanwhile.
 When somebody pushes or changes that branch, the page says what came, and the
 answers wait until the person saw it. They also wait until everything the page
 shows of the commit (its files and checks, or its artifacts on their own page)
-was read and is of that commit, and the page says what is missing. What the person writes is kept
-by who is signed in: it goes out under nobody else, and is there when they are
-back. A button that decides something takes no tap in its
-first half second, nor right after what it does changed.
+was read and is of that commit, and the page says what is missing. An approval
+names the commit alone, so a change of branch since the last reading goes by.
+What the person writes is kept by who is signed in on that host: it goes out
+under nobody else, and is there when they are back. A button that decides
+something takes no tap in its first half second, nor right after what it does
+changed.
 
 Merge, revert, close and taking a review back ask first, by the whole name
 (`acme/shop#482`). Undo is offered

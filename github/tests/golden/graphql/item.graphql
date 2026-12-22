@@ -1,5 +1,5 @@
 query($owner: String!, $name: String!, $number: Int!, $before: String) {
-  viewer { ...Who }
+  viewer { ...Who url }
   rateLimit { limit remaining resetAt }
   repository(owner: $owner, name: $name) {
     viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge

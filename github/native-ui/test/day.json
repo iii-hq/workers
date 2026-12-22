@@ -59,6 +59,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": null,
     "problems": [],
@@ -166,6 +167,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": null,
     "problems": [],
@@ -321,6 +323,7 @@
     "closed_at": "2026-12-17T17:26:00Z",
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": {
       "closed": 11,
@@ -508,6 +511,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": null,
     "problems": [],
@@ -688,6 +692,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": null,
     "problems": [],
@@ -855,6 +860,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": {
       "closed": 11,
@@ -1151,6 +1157,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": null,
     "problems": [],
@@ -1279,6 +1286,7 @@
     "closed_at": null,
     "cut": false,
     "earlier": null,
+    "host": "github.com",
     "late": null,
     "milestone": null,
     "problems": [],
@@ -1401,6 +1409,7 @@
     }
   },
   "github::pending {}": {
+    "host": "github.com",
     "late": null,
     "left_out": 0,
     "order": [
@@ -2715,6 +2724,7 @@
     "can_triage": true,
     "description": "The shop of Acme: catalogue, cart and checkout",
     "has_issues": true,
+    "host": "github.com",
     "issues": [
       {
         "assignees": [],
@@ -2913,6 +2923,7 @@
     "can_triage": true,
     "description": "Invoices, refunds and cards",
     "has_issues": true,
+    "host": "github.com",
     "issues": [
       {
         "assignees": [],
@@ -3274,6 +3285,7 @@
     "can_triage": true,
     "description": "How we work",
     "has_issues": true,
+    "host": "github.com",
     "issues": [
       {
         "assignees": [],
@@ -3434,6 +3446,7 @@
     "can_triage": true,
     "description": "Every e-mail Acme sends",
     "has_issues": true,
+    "host": "github.com",
     "issues": [
       {
         "assignees": [],
@@ -3731,6 +3744,7 @@
     "can_triage": true,
     "description": "The shop of Acme: catalogue, cart and checkout",
     "has_issues": true,
+    "host": "github.com",
     "issues": [
       {
         "assignees": [
@@ -4116,6 +4130,7 @@
     "can_triage": true,
     "description": "The shop of Acme: catalogue, cart and checkout",
     "has_issues": true,
+    "host": "github.com",
     "issues": [
       {
         "assignees": [],

@@ -171,6 +171,7 @@ export function ThreadView(props: { thread: Thread; item: Item; at: Place; bare?
         >
           <Write
             testTag="thread-answer"
+            repo={props.item.card.repo}
             about={`thread ${keyOf(props.item.card)} ${props.thread.comment}`}
             placeholder={`Answer ${nameOf(props.thread.comments[0].who)}`}
             autofocus
@@ -192,14 +193,15 @@ export function Write(props: {
   send: (body: string) => Promise<boolean>
   autofocus?: boolean
   testTag: string
-  /** What it is written about, by its name: the words are kept by it. */
+  /** Where it goes, and what it is written about, by its name: the words are kept by both. */
+  repo: string
   about: string
   /** What its button says. */
   label?: string
   /** Beside the field while nothing is written. */
   idle?: import('@iii-dev/native-ui').JSX.Element
 }) {
-  const [typed, setTyped, send] = useWords(props.about)
+  const [typed, setTyped, send] = useWords(props.repo, props.about)
   const [busy, setBusy] = createSignal(false)
   const go = async () => {
     if (busy() || !typed().trim()) return
@@ -396,6 +398,7 @@ function Happened(props: { entry: Entry; item: Item }) {
 export const Answer = (props: { item: Item; idle?: import('@iii-dev/native-ui').JSX.Element }) => (
   <Write
     testTag="comment"
+    repo={props.item.card.repo}
     about={`comment ${keyOf(props.item.card)}`}
     placeholder="Comment"
     send={(body) => comment(props.item.card, props.item.card.kind, body)}

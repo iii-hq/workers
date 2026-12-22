@@ -102,6 +102,12 @@ impl Person {
     }
 }
 
+/// The host that answered: the page of whoever asked is on it.
+pub(crate) fn host_of(viewer: &Value) -> String {
+    let url = viewer["url"].as_str().unwrap_or_default();
+    url.split('/').nth(2).unwrap_or_default().to_string()
+}
+
 /// A label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Label {

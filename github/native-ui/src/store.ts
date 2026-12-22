@@ -96,6 +96,8 @@ export interface Slot<T> {
 }
 interface Kept extends Slot<unknown> {
   repo: string | null
+  /** The host it is asked of, '' for gh's own. */
+  host: string
   /**
    * Hears of writes, by their place in the order of things: `own`, the last of
    * the person, who looks for what they did, and `others`; `sure`: they were
@@ -172,9 +174,8 @@ function slot<T>(ask: Ask<T>): Slot<T> {
       if (answer === null) throw new Error('The github worker answered something else')
       failures = 0
       setError(null)
-      const who = (answer as { viewer?: api.Person }).viewer?.login
-      // On another host the person has another name.
-      if (who && who !== api.GHOST.login && (ask.repo ?? '').split('/').length < 3) isOf(who, mine)
+      const { viewer, host } = answer as Partial<api.Pending>
+      if (viewer && viewer.login !== api.GHOST.login) isOf(`${host}/${viewer.login}`, mine)
       // Read again and the same is still read again.
       batch(() => {
         setPlace(mark)
@@ -194,8 +195,10 @@ function slot<T>(ask: Ask<T>): Slot<T> {
     setBusy(false)
     wait()
   }
+  const { repo, repos } = ask.payload as { repo?: string; repos?: string[] }
   const mine: Kept = {
     repo: ask.repo,
+    host: hostOf(repo ?? repos?.[0] ?? ''),
     users: 0,
     used: ++order,
     value,
@@ -258,23 +261,28 @@ function slot<T>(ask: Ask<T>): Slot<T> {
 const SIGNED_OUT: ReadonlySet<string> = new Set(['not_signed_in', 'bad_token'])
 const PASSING: ReadonlySet<string> = new Set(['offline', 'rate_limited', 'github_error', 'account_changed'])
 const HIDDEN: ReadonlySet<string> = new Set(['not_found', 'forbidden', 'saml', 'missing_scope'])
-const [viewer, setViewer] = createSignal('')
+const hostOf = (repo: string): string => (repo.split('/').length > 2 ? repo.split('/')[0].toLowerCase() : '')
+/** By the host that repositories name ('' for gh's own), who is signed in there: on each the person has another name. */
+const [logins, setLogins] = createSignal<Record<string, string>>({})
+/** Who the person is where `repo` lives, as `host/login`; '' while nobody is known. */
+export const whoOn = (repo: string): string => logins()[hostOf(repo)] ?? ''
 /** Goes up when somebody else is signed in: what was kept from before then is not theirs. */
 const [switches, setSwitches] = createSignal(0)
 
-export { switches, viewer }
+export { switches }
 
 const leavers: (() => void)[] = []
 /** Runs `go` when somebody else is signed in: what it empties was the one before's. */
 export const onSwitch = (go: () => void): void => void leavers.push(go)
-/** `teller` was answered as `login` ('' for nobody): what others were answered before was somebody else's. */
-function isOf(login: string, teller: Kept): void {
-  const was = untrack(viewer)
-  if (same(login, was)) return
-  setViewer(login.toLowerCase())
+/** `teller` was answered as `who` ('' for nobody): what its host answered others before was for somebody else. */
+function isOf(who: string, teller: Kept): void {
+  const { host } = teller
+  const was = untrack(logins)[host] ?? ''
+  if (same(who, was)) return
+  setLogins((all) => ({ ...all, [host]: who.toLowerCase() }))
   if (!was) return
-  for (const s of slots.values()) if (s !== teller) s.empty()
-  setReruns([])
+  for (const s of slots.values()) if (s !== teller && s.host === host) s.empty()
+  setReruns((all) => all.filter((a) => hostOf(a.repo) !== host))
   setSwitches((n) => n + 1)
   for (const go of leavers) go()
 }
@@ -485,10 +493,10 @@ export type Words = [
   write: (text: string) => void,
   send: (go: (text: string) => Promise<boolean>) => Promise<boolean>,
 ]
-/** What the person writes, by who they are and what it is about: it is there when its page comes back, until it is sent. */
-export function useWords(about: string): Words {
+/** What the person writes, by who they are where `repo` lives and what it is about: it is there when its page comes back, until it is sent. */
+export function useWords(repo: string | Accessor<string>, about: string): Words {
   const mine = createMemo(() => {
-    const key = `${viewer()} ${about}`
+    const key = `${whoOn(typeof repo === 'string' ? repo : repo())} ${about}`
     const known = words.get(key) ?? createSignal('')
     words.set(key, known)
     return known
