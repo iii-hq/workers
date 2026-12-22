@@ -780,6 +780,8 @@ export interface ThreadAnswer {
   item_id?: string | null
   messages: ThreadMessage[]
   cursor?: string | null
+  /** What to ask `before` for the messages just above these; null where the conversation begins. An older control plane doesn't say. */
+  earlier?: string | null
 }
 
 /** One refusal of the channel, as `respond` and `messages::send` return it. */

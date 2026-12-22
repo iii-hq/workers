@@ -258,6 +258,45 @@ export interface Bubble {
   elsewhere: boolean
 }
 
+// --- a long conversation, read from its end -------------------------------------------------------------------------
+
+/** The part of a conversation on screen, oldest first, and where to go on reading up. */
+export type Shown = Pick<ThreadAnswer, 'messages' | 'earlier'>
+
+/** What was read above stays there when the newest are read again. With a hole between the two, only the newest stay: a hole is never shown. */
+export function withNewest(shown: Shown | null, { messages, earlier }: Shown): Shown {
+  const at = shown && messages[0] ? shown.messages.findIndex((m) => m.id === messages[0]?.id) : -1
+  return shown && at > 0 ? { messages: [...shown.messages.slice(0, at), ...messages], earlier: shown.earlier } : { messages, earlier }
+}
+
+/** A page of earlier messages above what is on screen. */
+export function withEarlier(shown: Shown, { messages, earlier }: Shown): Shown {
+  const have = new Set(shown.messages.map((m) => m.id))
+  return { messages: [...messages.filter((m) => !have.has(m.id)), ...shown.messages], earlier }
+}
+
+/** "Today", "Yesterday", "Dec 12". */
+function dayWord(at: number, now: number): string {
+  const day = (ms: number) => new Date(ms).setHours(0, 0, 0, 0)
+  const days = Math.round((day(now) - day(at)) / 86_400_000)
+  if (days <= 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  const far = new Date(at).getFullYear() !== new Date(now).getFullYear()
+  return new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(far ? { year: 'numeric' } : {}) })
+}
+
+/** The day, by the id of the first message of each. A message without a moment is of the day above it. */
+export function dayHeads(list: readonly { id: string; at: number | null }[], now: number): ReadonlyMap<string, string> {
+  const heads = new Map<string, string>()
+  let above: string | null = null
+  for (const { id, at } of list) {
+    const day: string | null = at == null ? above : dayWord(at, now)
+    if (day && day !== above) heads.set(id, day)
+    above = day
+  }
+  return heads
+}
+
 export function bubbles(messages: readonly ThreadMessage[], openItem: boolean): Bubble[] {
   const waits = openItem ? new Set(waitingMessages(messages).map((m) => m.id)) : new Set<string>()
   const firstWaiting = messages.findIndex((m) => waits.has(m.id))

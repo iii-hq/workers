@@ -884,7 +884,10 @@
 [data-iii-ui='control-plane'] .cp-ms-thread { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--radius-md); background: var(--color-panel-raised); box-shadow: 0 0 0 1px var(--color-edge); overflow: clip; }
 [data-iii-ui='control-plane'] .cp-ms-th { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 0 8px 0 14px; background: var(--color-surface); flex: none; }
 [data-iii-ui='control-plane'] .cp-ms-th-t { display: flex; flex-direction: column; min-width: 0; line-height: 18px; font-size: 14px; }
-[data-iii-ui='control-plane'] .cp-ms-msgs { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; overflow: auto; padding: 14px; justify-content: flex-end; }
+[data-iii-ui='control-plane'] .cp-ms-msgs { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 14px; }
+/* A short conversation stays by the box. Not justify-content: what goes over the top would be out of reach. */
+[data-iii-ui='control-plane'] .cp-ms-msgs > :first-child { margin-top: auto; }
+[data-iii-ui='control-plane'] .cp-ms-up { display: flex; align-items: center; align-self: center; gap: 10px; }
 [data-iii-ui='control-plane'] .cp-ms-day { align-self: center; font-family: var(--font-mono); font-size: 11px; color: var(--color-ink-faint); }
 [data-iii-ui='control-plane'] .cp-ms-b { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; max-width: 86%; }
 [data-iii-ui='control-plane'] .cp-ms-b.is-mine { align-self: flex-end; align-items: flex-end; }

@@ -22,8 +22,8 @@ import {
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { StepMarker, Steps } from '@iii-dev/native-ui-web/parts'
-import { Activity, ArrowLeft, Ban, Bot, Check, ChevronDown, ExternalLink, GitBranch, GitPullRequest, History, LoaderCircle, RefreshCw, Reply, Send, ShieldAlert, Sparkles, Square, Ticket, Unplug } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, ArrowLeft, ArrowUp, Ban, Bot, Check, ChevronDown, ExternalLink, GitBranch, GitPullRequest, History, LoaderCircle, RefreshCw, Reply, Send, ShieldAlert, Sparkles, Square, Ticket, Unplug } from '@iii-workers/icons'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type AnswerText, EMPTY, follow, give, isOwn, keepWritten, openDraft, type, writtenIn } from './answer-box'
 import { fetchThread, respond, sendToThread } from './api'
 import { fetchChannels } from './api-company'
@@ -48,6 +48,7 @@ import {
   canSend,
   channelDown,
   contextState,
+  dayHeads,
   initialOf,
   isMessageChannel,
   lineText,
@@ -62,7 +63,10 @@ import {
   refusalWords,
   sendsAsLine,
   sentFoot,
+  type Shown,
   whereWords,
+  withEarlier,
+  withNewest,
 } from './model-messages'
 import { LIVE_EVENTS } from './api'
 import { KIND_ICON } from './kinds'
@@ -125,37 +129,108 @@ function ThreadHeader({ t, onBack, onOpenChannel, menu }: { t: ThreadAnswer; onB
   )
 }
 
-function Thread({ t, now, pendingAgent }: { t: ThreadAnswer; now: number; pendingAgent: boolean }) {
+/** The newest message says whether something came: a page of earlier ones changes how many there are, and one read never has more than a hundred. */
+const lastId = (t: Pick<ThreadAnswer, 'messages'>): string | null => t.messages.at(-1)?.id ?? null
+
+/** The conversation, live, from its newest message up. `readUp` says `comes` right before a page of earlier ones is drawn. */
+function useThread(host: Host, threadId: string) {
+  const shown = useRef<Shown | null>(null)
+  const [round, setRound] = useState(0)
+  const read = useCallback(async () => {
+    const t = await fetchThread(host.iii, threadId)
+    shown.current = withNewest(shown.current, t)
+    return t
+  }, [host, threadId])
+  const live = useRead(host, `thread:${threadId}`, read, LIVE_EVENTS)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the round says that a page came in above
+  const data = useMemo(() => live.data && { ...live.data, ...shown.current }, [live.data, round])
+  const readUp = useCallback(async (comes: () => void) => {
+    const before = shown.current?.earlier
+    if (!before) return
+    const page = await fetchThread(host.iii, threadId, before)
+    // Read again meanwhile, and it begins elsewhere now: this page has no place.
+    if (shown.current?.earlier !== before) return
+    shown.current = withEarlier(shown.current, page)
+    comes()
+    setRound((n) => n + 1)
+  }, [host, threadId])
+  return { ...live, data, readUp }
+}
+
+/** The way up, at the top of what is on screen. */
+function EarlierButton({ onRead }: { onRead: () => Promise<void> }) {
+  const [phase, setPhase] = useState<'rest' | 'busy' | 'failed'>('rest')
+  const read = () => {
+    setPhase('busy')
+    onRead().then(
+      () => setPhase('rest'),
+      () => setPhase('failed'),
+    )
+  }
+  return (
+    <span className="cp-ms-up" role={phase === 'failed' ? 'alert' : undefined}>
+      {phase === 'failed' && <span className="cp-ui-meta">They didn't load.</span>}
+      <Button size="sm" variant="secondary" disabled={phase === 'busy'} onClick={read}>
+        {phase === 'busy' ? <LoaderCircle size={16} className="iii-ui-spin" /> : <ArrowUp size={16} />}
+        {phase === 'failed' ? 'Try again' : 'Load earlier'}
+      </Button>
+    </span>
+  )
+}
+
+function Thread({ t, now, pendingAgent, onReadUp }: { t: ThreadAnswer; now: number; pendingAgent: boolean; onReadUp: (comes: () => void) => Promise<void> }) {
   const quotes = briefState(t) === 'ready' ? (t.brief?.risk?.quotes ?? []) : []
   const channel = isMessageChannel(t.channel) ? t.channel : null
   const list = bubbles(t.messages, t.item_id != null)
   const event = answerEvent(t.messages, channel, t.item_id != null)
+  const days = dayHeads(list, now)
   const end = useRef<HTMLDivElement>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: to the end when something is new there, not when earlier ones load
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
-  }, [t.messages.length, pendingAgent])
+  }, [lastId(t), pendingAgent])
+  // Earlier messages come in above: what the person was reading stays where it was.
+  const box = useRef<HTMLDivElement>(null)
+  const stay = useRef<{ row: Element; top: number } | null>(null)
+  const readUp = () =>
+    onReadUp(() => {
+      const row = box.current?.querySelector('.cp-ms-b')
+      stay.current = row ? { row, top: row.getBoundingClientRect().top } : null
+    })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when another message is the first
+  useLayoutEffect(() => {
+    const { row, top } = stay.current ?? {}
+    stay.current = null
+    if (!row || top == null || !box.current) return
+    const own = getComputedStyle(box.current).overflowY !== 'visible'
+    const scroller = own ? box.current : box.current.closest('.cp-ui-pane')
+    if (scroller) scroller.scrollTop += row.getBoundingClientRect().top - top
+  }, [t.messages[0]?.id])
   const waitsFrom = list.find((b) => b.waiting)
   return (
-    <div className="cp-ms-msgs" role="log" aria-label="The conversation">
-      <span className="cp-ms-day">Today</span>
+    <div ref={box} className="cp-ms-msgs" role="log" aria-label="The conversation">
+      {t.earlier && <EarlierButton onRead={readUp} />}
       {list.map((b) => (
-        <div key={b.id} className={`cp-ms-b ${b.mine ? 'is-mine' : ''} ${b.earlier ? 'is-earlier' : ''}`}>
-          {b === waitsFrom && <span className="iii-ui-eyebrow cp-ms-waits">Waits for your answer · <Age at={b.at} /></span>}
-          <span className="cp-ms-b-h cp-ui-meta">
-            {!b.mine && <PersonAvatar name={b.who} channel={null} size={22} />}
-            <b className="cp-ui-weight">{b.who}</b>
-            <Age at={b.at} />
-          </span>
-          <span className={`cp-ms-bub ${b.mine ? 'is-mine' : ''} ${b.agent ? 'is-agent' : ''} ${b.waiting ? 'is-waiting' : ''}`}>
-            {b.mine || quotes.length === 0 ? b.text : marked(b.text, quotes).map((part, i) => (part.hit ? <mark key={i}>{part.text}</mark> : part.text))}
-          </span>
-          {b.mine && (
-            <span className="cp-ms-foot cp-ui-meta">
-              <Check size={16} aria-hidden="true" />
-              {sentFoot(b, channel)}
+        <Fragment key={b.id}>
+          {days.has(b.id) && <span className="cp-ms-day">{days.get(b.id)}</span>}
+          <div className={`cp-ms-b ${b.mine ? 'is-mine' : ''} ${b.earlier ? 'is-earlier' : ''}`}>
+            {b === waitsFrom && <span className="iii-ui-eyebrow cp-ms-waits">Waits for your answer · <Age at={b.at} /></span>}
+            <span className="cp-ms-b-h cp-ui-meta">
+              {!b.mine && <PersonAvatar name={b.who} channel={null} size={22} />}
+              <b className="cp-ui-weight">{b.who}</b>
+              <Age at={b.at} />
             </span>
-          )}
-        </div>
+            <span className={`cp-ms-bub ${b.mine ? 'is-mine' : ''} ${b.agent ? 'is-agent' : ''} ${b.waiting ? 'is-waiting' : ''}`}>
+              {b.mine || quotes.length === 0 ? b.text : marked(b.text, quotes).map((part, i) => (part.hit ? <mark key={i}>{part.text}</mark> : part.text))}
+            </span>
+            {b.mine && (
+              <span className="cp-ms-foot cp-ui-meta">
+                <Check size={16} aria-hidden="true" />
+                {sentFoot(b, channel)}
+              </span>
+            )}
+          </div>
+        </Fragment>
       ))}
       {pendingAgent && (
         <div className="cp-ms-b is-mine" role="status" aria-label="The agent is writing">
@@ -591,8 +666,7 @@ export function MessageScreen(props: MessageScreenProps) {
   const { host, threadId, projects, now, onBack, onChanged } = props
   const { ref, width } = useWidth()
   const wide = width >= 900
-  const read = useCallback(() => fetchThread(host.iii, threadId), [host, threadId])
-  const live = useRead(host, `thread:${threadId}`, read, LIVE_EVENTS)
+  const live = useThread(host, threadId)
   const t = live.data
   const channels = useRead(host, 'message-channels', useCallback(() => fetchChannels(host.iii), [host]), ['control-plane::on-federation-changed'])
 
@@ -604,7 +678,7 @@ export function MessageScreen(props: MessageScreenProps) {
   const [stopped, setStopped] = useState(false)
   const [asked, setAsked] = useState<{ baseline: string | null; saw: boolean } | null>(null)
   const [agent, setAgent] = useState<'idle' | 'answering' | 'answered'>('idle')
-  const agentBase = useRef(0)
+  const agentBase = useRef<string | null>(null)
   const [sending, setSending] = useState(false)
   const [refusal, setRefusal] = useState<{ code: RefusalCode | null; text: string } | null>(null)
   const [moving, setMoving] = useState(false)
@@ -666,7 +740,7 @@ export function MessageScreen(props: MessageScreenProps) {
   useEffect(() => {
     if (agent !== 'answering' || !t) return
     const last = t.messages[t.messages.length - 1]
-    if (t.messages.length > agentBase.current && last?.role === 'agent') {
+    if (last?.role === 'agent' && last.id !== agentBase.current) {
       setAgent('answered')
       setAsked(null)
       setBox(EMPTY)
@@ -711,7 +785,7 @@ export function MessageScreen(props: MessageScreenProps) {
   const askAgent = async () => {
     if (!itemId || !t || !(await mayReplace())) return
     setRefusal(null)
-    agentBase.current = t.messages.length
+    agentBase.current = lastId(t)
     setStopped(false)
     setAsked({ baseline: t.draft ?? null, saw: false })
     setAgent('answering')
@@ -823,7 +897,7 @@ export function MessageScreen(props: MessageScreenProps) {
         {band}
         {!wide && brief}
         {!wide && known}
-        <Thread t={t} now={now} pendingAgent={agent === 'answering'} />
+        <Thread t={t} now={now} pendingAgent={agent === 'answering'} onReadUp={live.readUp} />
         <AnswerBox
           t={t}
           state={state}

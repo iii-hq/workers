@@ -277,9 +277,9 @@ interface CloudProjectRow {
 
 // --- messages (A24, A26, A30) ------------------------------------------------------
 
-/** The thread of a message: the messages, and what the panel needs to answer it. */
-export function fetchThread(iii: ExtensionIii, threadId: string): Promise<ThreadAnswer> {
-  return iii.call<ThreadAnswer>('control-plane::messages::thread', { thread_id: threadId, limit: 100 })
+/** The thread of a message: its newest messages, or those just before `before`, and what the panel needs to answer it. */
+export function fetchThread(iii: ExtensionIii, threadId: string, before?: string): Promise<ThreadAnswer> {
+  return iii.call<ThreadAnswer>('control-plane::messages::thread', { thread_id: threadId, limit: 100, newest: true, ...(before ? { before } : {}) })
 }
 
 /** After the item is closed, the box sends through the thread. A refusal comes back in the answer. */

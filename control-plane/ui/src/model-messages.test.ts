@@ -8,6 +8,7 @@ import {
   canSend,
   channelDown,
   contextState,
+  dayHeads,
   groupMessages,
   howWords,
   marked,
@@ -352,6 +353,15 @@ describe('the initial of an avatar', () => {
   it('takes a digit when there is no letter, and ? when there is neither', () => {
     expect(initialOf('+55 11 99999')).toBe('5')
     expect(initialOf('  ')).toBe('?')
+  })
+})
+
+describe('the days of a conversation', () => {
+  it('says each day once, over its first message', () => {
+    const at = (day: number, hour = 12, year = 2026) => new Date(year, 11, day, hour).getTime()
+    const list = [at(3, 12, 2025), at(12), at(12, 20), at(21, 23), null, at(22, 1), at(22, 9)].map((ms, i) => ({ id: `${i}`, at: ms }))
+    expect([...dayHeads(list, at(22, 10))]).toEqual([['0', 'Dec 3, 2025'], ['1', 'Dec 12'], ['3', 'Yesterday'], ['5', 'Today']])
+    expect(dayHeads([{ id: 'a', at: null }], at(22)).size).toBe(0)
   })
 })
 
