@@ -453,7 +453,7 @@ async fn join(
         return Ok(Joined::None);
     }
     // It waits for the person's answer: this would read as one.
-    if h.agent.owed() {
+    if h.agent.owed() || at_risk(&h) {
         return answer(&h.id, true);
     }
     if same && (busy || ready) {
@@ -908,6 +908,12 @@ fn found(result: &Value, evidence: &[String]) -> Option<Option<Risk>> {
     }))
 }
 
+/// The first turn found a risk: from then on it waits for the person, whatever its chat is on.
+fn at_risk(h: &Handoff) -> bool {
+    let study = h.fix.as_ref().and_then(|f| f.study.as_ref());
+    studying(h) && study.is_some_and(|s| !s.failed && s.risk.is_some())
+}
+
 fn question_of(risk: &Risk) -> String {
     let quotes: Vec<String> = risk.quotes.iter().map(|q| format!("“{q}”")).collect();
     match quotes.is_empty() {
@@ -1310,7 +1316,7 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
             Some(_) => (FixState::Stopped, Some("live_again")),
         },
         _ if study.is_some_and(|s| s.failed) => (FixState::Failed, Some("no_answer")),
-        _ if study.is_some_and(|s| s.risk.is_some()) => (FixState::Asking, None),
+        _ if at_risk(h) => (FixState::Asking, None),
         AgentPhase::Starting => (FixState::Starting, None),
         AgentPhase::Working | AgentPhase::Waiting => (FixState::Working, None),
         AgentPhase::WaitingForYou if agent.owed() => (FixState::Asking, None),

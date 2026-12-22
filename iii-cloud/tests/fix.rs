@@ -1028,6 +1028,10 @@ async fn one_agent_works_on_an_environment_and_the_next_fix_waits_for_it() {
     w.ends(hostile());
     w.until("asking", |f| f.state == FixState::Asking).await;
     assert!(w.ask(w.deploy_fix(FAILED)).await.asks);
+    // Nor while its chat has yet to put the question.
+    let on_it = |s: &mut iii_cloud::store::State| s.handoffs[0].agent.state = AgentPhase::Working;
+    w.h.ctx.store.update(on_it);
+    assert!(w.ask(w.deploy_fix(FAILED)).await.asks);
 }
 
 #[tokio::test]
