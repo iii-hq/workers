@@ -57,10 +57,6 @@ fn the_allow_list_is_reads_and_the_diagnosis() {
             || id == "sentinel::evidence::get"
             || id == "sentinel::trace::get"
             || id == "sentinel::logs::list"
-            || (id.starts_with("github::")
-                && ["view", "list", "diff", "checks"]
-                    .iter()
-                    .any(|read| id.ends_with(&format!("::{read}"))))
             || id.starts_with("github::search::");
         assert!(!id.contains('*'), "{id} is a pattern");
         assert!(
@@ -102,14 +98,35 @@ fn an_investigation_cannot_open_or_steer_another_one() {
     }
 }
 
-/// Whatever the evidence says, what the agent read has no way out: a GET
-/// carries a file in its address as well as a POST does in its body.
+/// Whatever the evidence says, the agent can't pick the server its words go
+/// to: a GET carries a file in its address as well as a POST does in its body,
+/// and `gh` takes the host from the name of the repository.
 #[test]
-fn nothing_it_can_call_carries_what_it_read_out_of_the_machine() {
+fn nothing_it_can_call_takes_the_address_of_a_server() {
+    let github: Vec<&str> = INVESTIGATION_ALLOW
+        .into_iter()
+        .filter(|id| id.starts_with("github::"))
+        .collect();
+    assert_eq!(
+        github,
+        [
+            "github::search::code",
+            "github::search::issues",
+            "github::search::prs",
+            "github::search::repos",
+        ],
+        "a search takes words, every other read a `repo` or an `owner`"
+    );
     for id in [
         "web::fetch",
         "web::search",
         "web::anything-new",
+        "github::repo::view",
+        "github::repo::list",
+        "github::pr::view",
+        "github::issue::view",
+        "github::run::view",
+        "github::workflow::list",
         "github::exec",
         "github::api",
         "github::issue::create",

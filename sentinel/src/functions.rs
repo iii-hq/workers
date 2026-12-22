@@ -856,12 +856,17 @@ pub const JOINT_ALLOW: [&str; 2] = [DIAGNOSIS_RECORD_ID, SOURCE_READ_ID];
 ///
 /// The agent reads error text that a stranger may have written, so what it
 /// may do is what that text could talk it into. It reads the code of one
-/// checkout ([`investigation_allow`]), and nothing here can carry what it
-/// read out of the machine: no `web::*`, where a plain GET can hold a file in
-/// its address, and GitHub as its reads one by one, never `github::*`, which
-/// also holds `github::exec`, `github::api`, the comments and the merge. A
-/// new read there has to be added here.
-pub const INVESTIGATION_ALLOW: [&str; 28] = [
+/// checkout ([`investigation_allow`]). Of GitHub it has the searches alone:
+/// their words go to GitHub, under the login of `gh` on this machine, and
+/// nowhere else.
+///
+/// Nothing here may take an address, or a name that can hold one. There is no
+/// `web::*`, where a plain GET carries a file, and no GitHub read that takes a
+/// `repo` or an `owner`: `gh` reads `HOST/OWNER/REPO`, and asks that host. They
+/// come back when the github worker says that it checks the name. Never
+/// `github::*`, which also holds `github::exec`, `github::api`, the comments
+/// and the merge.
+pub const INVESTIGATION_ALLOW: [&str; 15] = [
     "coder::info",
     "coder::read-file",
     "coder::search",
@@ -873,23 +878,10 @@ pub const INVESTIGATION_ALLOW: [&str; 28] = [
     TRACE_GET_ID,
     LOGS_LIST_ID,
     DIAGNOSIS_RECORD_ID,
-    "github::pr::view",
-    "github::pr::list",
-    "github::pr::diff",
-    "github::pr::checks",
-    "github::issue::view",
-    "github::issue::list",
     "github::search::code",
     "github::search::issues",
     "github::search::prs",
     "github::search::repos",
-    "github::run::view",
-    "github::run::list",
-    "github::release::view",
-    "github::release::list",
-    "github::repo::view",
-    "github::repo::list",
-    "github::workflow::list",
 ];
 
 /// What one investigation is allowed. `coder::*` only when it `reads_code`:

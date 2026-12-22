@@ -90,10 +90,10 @@ pub trait Harness: Send + Sync {
             "installed profile catalog unavailable",
         ))
     }
-    /// Whether the harness can hold a session to its own folder, whatever its
-    /// configuration is and with or without approval-gate. Without that an
-    /// investigation gets no code to read: `coder::*` would reach every
-    /// folder the machine has open to it.
+    /// Whether the harness can hold a session to its own folder and to the
+    /// functions it was opened with, whatever its configuration is and with
+    /// or without approval-gate. Without that an investigation gets no code to
+    /// read: `coder::*` would reach every folder the machine has open to it.
     async fn holds_to_a_folder(&self) -> bool;
     /// Open the filesystem jail on one checkout. Best effort: a refused grant
     /// costs the agent its source, not the investigation.
@@ -218,11 +218,9 @@ impl<D: Db> Investigations<D> {
         let session_id = ids::investigation_session_id(&investigation_id);
         let service_name = text(&group, "service_name").unwrap_or_default();
         let repository = config.repository_for_worker(&service_name).cloned();
-        let reads_code = match (mode, &repository) {
-            (InvestigationModeV1::Assisted, Some(_)) => self.harness.holds_to_a_folder().await,
-            // A conversation runs under the policy of the person who has it.
-            _ => repository.is_some(),
-        };
+        // A conversation runs under the policy of the person who has it.
+        let held = mode == InvestigationModeV1::Assisted && self.harness.holds_to_a_folder().await;
+        let reads_code = repository.is_some() && (held || mode == InvestigationModeV1::Chat);
         // The checkout it read: the page says "evidence only" without one.
         let checkout_ref = match reads_code {
             true => self.checkouts.version_for(&service_name).await,
@@ -339,6 +337,7 @@ impl<D: Db> Investigations<D> {
                     &format!("{investigation_id}:analysis"),
                     &title,
                     metadata,
+                    held,
                     root,
                 );
                 match self.harness.send(payload).await {
@@ -640,12 +639,10 @@ impl<D: Db> Investigations<D> {
         investigation: &InvestigationSummaryV1,
     ) -> Result<Vec<Announcement>, SentinelError> {
         let config = self.config.read().await.clone();
-        let root = match config.repository_for_worker_id(investigation.repository_id.as_deref()) {
-            Some(repository) if self.harness.holds_to_a_folder().await => {
-                Some(repository.path.as_str())
-            }
-            _ => None,
-        };
+        let held = self.harness.holds_to_a_folder().await;
+        let root = config
+            .repository_for_worker_id(investigation.repository_id.as_deref())
+            .map(|repository| repository.path.as_str());
         let payload = send_request(
             &investigation.session_id,
             &format!(
@@ -659,6 +656,7 @@ impl<D: Db> Investigations<D> {
             &format!("{}:nudge", investigation.id),
             "Sentinel",
             json!({ "sentinel": true, "sentinel_investigation_id": investigation.id }),
+            held,
             root,
         );
         match self.harness.send(payload).await {
@@ -1036,9 +1034,15 @@ async fn investigation_was_nudged<D: Db>(
 /// *every* assistant message JSON, so the person watching would get JSON back
 /// when they typed. The structure lives in the function the agent calls.
 ///
-/// `checkout` is the one folder the agent may read. The session is held to it
-/// (`fs_scope.boundary`): on its own, `root` is only where relative paths
-/// start. Without one there are no `coder::*` functions at all.
+/// `checkout` is the one folder the agent may read. The session is `held` to
+/// it, and to these functions, by `fs_scope.boundary`: on its own, `root` is
+/// only where relative paths start, and a message typed in the session would
+/// bring back every function. That holds with no checkout too. Without either
+/// there are no `coder::*` functions at all.
+///
+/// `held_to_reads` is how the ADE knows to say, beside the composer, that the
+/// chat only reads. It names the session: a fork copies the metadata, and is
+/// a new chat that nothing holds.
 #[allow(clippy::too_many_arguments)]
 fn send_request(
     session_id: &str,
@@ -1047,9 +1051,19 @@ fn send_request(
     provider: Option<&str>,
     idempotency_key: &str,
     title: &str,
-    metadata: Value,
+    mut metadata: Value,
+    held: bool,
     checkout: Option<&str>,
 ) -> Value {
+    let checkout = checkout.filter(|_| held);
+    let mut options = json!({});
+    if held {
+        metadata["held_to_reads"] = json!(session_id);
+        options["fs_scope"] = json!({ "boundary": "workspace" });
+    }
+    if let Some(root) = checkout {
+        options["fs_scope"]["root"] = json!(root);
+    }
     json!({
         "session_id": session_id,
         "message": message,
@@ -1069,10 +1083,7 @@ fn send_request(
                 "deny": crate::functions::INVESTIGATION_DENY,
                 "expose": "agent_call",
             },
-            "metadata": match checkout {
-                Some(root) => json!({ "fs_scope": { "root": root, "boundary": "workspace" } }),
-                None => json!({}),
-            },
+            "metadata": options,
         },
     })
 }
@@ -1098,6 +1109,7 @@ mod tests {
             "inv:analysis",
             "Sentinel: boom",
             json!({}),
+            true,
             Some("/repo"),
         );
         assert!(
@@ -1116,23 +1128,35 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_without_a_checkout_grants_no_filesystem_scope() {
-        let payload = send_request(
-            "sentinel-inv-x",
-            "body",
-            "m",
-            None,
-            "inv:analysis",
-            "Sentinel",
-            json!({}),
-            None,
-        );
-        assert_eq!(payload["options"]["metadata"], json!({}));
-        assert!(
-            allowed(&payload)
-                .iter()
-                .all(|id| !id.starts_with("coder::"))
-        );
+    fn a_turn_without_a_checkout_or_a_hold_reads_no_code() {
+        let turn = |held, checkout| {
+            send_request(
+                "sentinel-inv-x",
+                "body",
+                "m",
+                None,
+                "inv:analysis",
+                "Sentinel",
+                json!({}),
+                held,
+                checkout,
+            )
+        };
+        for (payload, scope) in [
+            (
+                turn(true, None),
+                json!({ "fs_scope": { "boundary": "workspace" } }),
+            ),
+            (turn(false, Some("/repo")), json!({})),
+            (turn(false, None), json!({})),
+        ] {
+            assert_eq!(payload["options"]["metadata"], scope);
+            assert!(
+                allowed(&payload)
+                    .iter()
+                    .all(|id| !id.starts_with("coder::"))
+            );
+        }
     }
 
     fn allowed(payload: &Value) -> Vec<&str> {

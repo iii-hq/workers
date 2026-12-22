@@ -131,12 +131,24 @@ and the logs of that trace.
 read the checkout mapped to the failing worker, and you can write to it at any
 time; a message lands in the turn that is already running. When it has a
 cause it records one by calling `sentinel::diagnosis::record`, which is the
-only write its policy allows. Besides that it reads: the evidence, the code of
-that one checkout, and GitHub (issues, PRs, runs and releases, never a comment
-or a merge). It has no web, since an address can carry a file out, and the
-engine's raw telemetry is not on the list at all. Each recording is a version;
-the most recent one stands and the earlier ones stay, so the same failure
-diagnosed twice can be compared.
+only write its policy allows. Besides that it reads the evidence and the code
+of that one checkout, and searches GitHub; the engine's raw telemetry is not on
+the list at all. Each recording is a version; the most recent one stands and
+the earlier ones stay, so the same failure diagnosed twice can be compared.
+
+The chat keeps those functions for as long as it lives: a message can take some
+away and never bring one back, whatever is typed in it, and the ADE says so
+beside the composer. To change something, open a new chat.
+
+What the agent reads can still leave the machine. The provider of its model
+gets the whole conversation, GitHub gets the words of a search, under the login
+of `gh` on this machine, and the diagnosis goes into this worker's store. The
+agent can't pick another server: it has no web, and none of the GitHub functions
+that take the name of a repository, because an address can carry a file out. A
+picture in a reply is an address too, and a browser that draws the reply asks
+for it. With a harness from before a session could be held, an investigation
+gets no code to read, and the first message you type in it brings back every
+function the chat would have.
 
 **Open in chat** does the same thing without running anything: the session is
 created with the evidence already in the transcript and waits for you to
@@ -268,17 +280,24 @@ Every captured value — messages, stack traces, log bodies, attributes — pass
 a redactor before the first insert, and the agent reaches live telemetry only
 through proxies that apply the same redactor. It takes what has the shape of a
 secret (keys with a known prefix, JWTs, PEM blocks, credentials in an address,
-webhooks) and what is assigned to the name of one (`DB_PASSWORD=`,
-`"accessToken":`, `Cookie:`, `x-api-key:`). A secret in a shape nobody knows,
-under a name that says nothing, passes: add its pattern to
-`redaction.patterns`. `status.ingest.redactions` shows it working. When an
-update teaches the redactor a new shape, what is already stored goes through
-it once, in the background, after the worker starts.
+webhooks, the signature of an S3, Azure, Google or CloudFront address) and what
+is assigned to the name of one (`DB_PASSWORD=`, `"accessToken":`, `Cookie:`,
+`x-api-key:`). After a colon and a space a sentence can follow as well as a
+value, so there most names lose only what is quoted or looks made up:
+`clientSecret: x7Rk29…` goes, `TokenExpiredError: jwt expired` stays, and so
+does a password that is one plain word. It is a list, and what is not on it
+passes: a secret after a command's flag (`--password x`), in a sentence, in a
+shape nobody knows, or under a name that says nothing. Add its pattern to
+`redaction.patterns`. `status.ingest.redactions` shows it working. An update
+that teaches it a shape does not touch what is already stored; retention
+removes that.
 
 What a failure says is somebody else's text, and an investigation reads it.
 The message it opens with begins with a sentence of Sentinel's and quotes the
-rest line by line, with no control character in it. What that text could talk
-the agent into is bounded by what the agent can call: it is held to the
+title, the messages, the spans and the logs line by line, with no control
+character in them; the names of the worker and the function and its version
+stand in Sentinel's own lines. What that text could talk the agent into is
+bounded by what the agent can call: it is held to its functions and to the
 checkout of the worker that failed (`projects`), whatever the harness's own
 filesystem boundary is, and gets no code at all when no checkout is mapped.
 
