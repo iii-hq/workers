@@ -2776,6 +2776,32 @@ fn apply_default_filesystem_root(
     }
 }
 
+/// The turn a fork's first one is held by: the last of the conversation
+/// `session::fork` copied it from, when that one is held to its folder. The
+/// copy has the words of it and no turn of its own yet, and would otherwise
+/// start with whatever its message brings.
+async fn turn_a_fork_is_held_by(
+    deps: &Deps,
+    cfg: &WorkerConfig,
+    session_id: &str,
+) -> Result<Option<TurnRecord>, HarnessError> {
+    /// A copy of a copy of a copy, none of which was written in.
+    const COPIES: usize = 8;
+    let session = deps.session().await;
+    let mut at = session_id.to_string();
+    for _ in 0..COPIES {
+        let Some(source) = session.forked_from(&at).await? else {
+            return Ok(None);
+        };
+        let turn = crate::state::get_turn(&deps.iii, &source, cfg.session_timeout_ms).await?;
+        if let Some(turn) = turn {
+            return Ok(Some(turn).filter(|turn| turn.options.keeps_to_folder()));
+        }
+        at = source;
+    }
+    Ok(None)
+}
+
 /// The turn CAS + merge double-check (harness.md § Concurrency & steering).
 async fn seed_or_merge(
     deps: &Deps,
@@ -2787,6 +2813,11 @@ async fn seed_or_merge(
     let skills_explicit = d.skills_explicit;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
     let existing = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
+    if existing.is_none()
+        && let Some(source) = turn_a_fork_is_held_by(deps, cfg, session_id).await?
+    {
+        options.stay_held_as(&source.options);
+    }
     apply_default_filesystem_root(
         &mut options,
         existing.is_none(),

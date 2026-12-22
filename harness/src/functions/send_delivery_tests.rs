@@ -33,6 +33,8 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The conversation each fork was copied from.
+    forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
     metadata: Value,
     /// The stored `harness` `session::get` and `session::ensure` answer;
@@ -143,7 +145,7 @@ impl Data {
             }
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => Ok(
-                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness}}),
+                json!({"meta":{"session_id":session,"metadata":self.metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)}}),
             ),
             "session::ensure" => Ok(
                 json!({"created":false,"meta":{"session_id":session,"metadata":{},"harness":self.harness}}),

@@ -43,6 +43,8 @@
   and its side chats keep the folder and the functions they were opened with: a later
   message may narrow them, never widen them, and a sub-agent in another harness is refused
   (`session_held`). `harness::filesystem::info` answers `session_boundary: true`.
+- A copy of a held session (`session::fork`) is held as well: its first
+  turn keeps the folder and the functions of the conversation it was copied from.
 
 ### Added
 

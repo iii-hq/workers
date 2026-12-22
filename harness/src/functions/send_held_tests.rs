@@ -331,3 +331,53 @@ async fn a_released_call_of_a_held_session_runs_in_the_folder() {
     .unwrap();
     assert_eq!(scope_of(&stack, READ), to_repo());
 }
+
+/// A copy a person makes: `session::fork` copies the words of a conversation,
+/// and no turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_a_held_session_is_held_as_well() {
+    let stack = stack().await;
+    let cfg = stack.deps.cfg().await;
+    *stack.deps.config.write().await = Arc::new(WorkerConfig {
+        default_filesystem_root: Some("/launched-in".into()),
+        ..(*cfg).clone()
+    });
+    held(&stack, "s", TurnStatus::Completed, reads()).await;
+    stack.reset("free", TurnStatus::Completed).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        for (copy, of) in [
+            ("side", "s"),
+            ("again", "unwritten"),
+            ("unwritten", "s"),
+            ("own", "free"),
+        ] {
+            data.forked_from.insert(copy.into(), of.into());
+        }
+    }
+    // The person picks a model for the copy; a client brings every function.
+    let say = async |copy: &str| {
+        let mut req = request(copy, "Thanks! Why, in one line?", None, None);
+        req.model = Some("m".into());
+        req.options.as_mut().unwrap().functions = Some(policy(&["*"], &[]));
+        handle(&stack.deps, req).await.unwrap();
+        stored(&stack, copy).await
+    };
+    for copy in ["side", "again"] {
+        for _ in 0..2 {
+            let turn = say(copy).await;
+            assert!(may(&turn, READ) && !may(&turn, "shell::exec"), "{copy}");
+            assert_eq!(
+                turn.options.metadata.unwrap()["fs_scope"],
+                json!({ "root": "/repo", "boundary": "workspace" }),
+                "{copy}"
+            );
+            finish(&stack, copy).await;
+        }
+    }
+    for other in ["own", "new"] {
+        let turn = say(other).await;
+        assert!(may(&turn, "shell::exec"), "{other}");
+        assert!(!turn.options.keeps_to_folder(), "{other}");
+    }
+}

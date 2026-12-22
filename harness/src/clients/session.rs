@@ -527,6 +527,14 @@ impl SessionClient {
             .map(|meta| meta.forked_from.is_some().then_some(meta.created_at)))
     }
 
+    /// The session `session::fork` copied this one from, when it did.
+    pub async fn forked_from(&self, session_id: &str) -> Result<Option<String>, HarnessError> {
+        Ok(self
+            .meta(session_id)
+            .await?
+            .and_then(|meta| meta.forked_from))
+    }
+
     /// When `session::fork` created this session — `Ok(None)` for a session
     /// it did not create, or one that does not exist.
     pub async fn forked_at(&self, session_id: &str) -> Result<Option<i64>, HarnessError> {
