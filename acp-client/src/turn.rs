@@ -375,13 +375,25 @@ impl Turn {
                 .is_some_and(|variable| self.entry.env.contains_key(variable));
             let account = crate::account::in_use(&live.placed, family, own_folder);
             let due = live.in_use_due.clone();
-            crate::account::write_in_use(host, &self.req.session_id, account.as_deref(), due);
+            crate::account::write_in_use(
+                host,
+                &self.manager.in_use,
+                &self.req.session_id,
+                account.as_deref(),
+                due,
+            );
         } else if crate::builtin::replaces_family(builtins, &self.entry) {
             // A person's own entry runs on what its `env` says: nobody knows
             // its account, so the built-in's is no longer said to be in use.
             let host = self.manager.host().clone();
             let due = live.in_use_due.clone();
-            crate::account::write_in_use(host, &self.req.session_id, None, due);
+            crate::account::write_in_use(
+                host,
+                &self.manager.in_use,
+                &self.req.session_id,
+                None,
+                due,
+            );
         }
         if let Err(failure) = self.apply(live, started).await {
             if live.process.rpc.is_closed() {

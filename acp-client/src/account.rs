@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
@@ -232,33 +232,44 @@ struct Order {
     writing: tokio::sync::Mutex<()>,
 }
 
-static ORDERS: LazyLock<Mutex<HashMap<String, Arc<Order>>>> = LazyLock::new(Default::default);
-static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
-
-/// The conversation's order, with this write's place in it.
-fn ordered(session_id: &str) -> (Arc<Order>, u64) {
-    let mut all = ORDERS.lock().unwrap_or_else(|p| p.into_inner());
-    let order = all.entry(session_id.to_string()).or_insert_with(|| {
-        Arc::new(Order {
-            latest: AtomicU64::new(0),
-            writing: tokio::sync::Mutex::new(()),
-        })
-    });
-    let place = NEXT_WRITE.fetch_add(1, Ordering::SeqCst);
-    order.latest.store(place, Ordering::SeqCst);
-    (order.clone(), place)
+/// The [`Order`] of each conversation a worker runs.
+#[derive(Default, Clone)]
+pub struct InUseOrders {
+    all: Arc<Mutex<HashMap<String, Arc<Order>>>>,
+    next: Arc<AtomicU64>,
 }
 
-/// Forgets the conversation's order once its latest write is done.
-fn done(session_id: &str, order: &Arc<Order>, place: u64) {
-    let mut all = ORDERS.lock().unwrap_or_else(|p| p.into_inner());
-    let latest = order.latest.load(Ordering::SeqCst) == place;
-    if latest
-        && all
+impl InUseOrders {
+    /// The conversation's order, with this write's place in it.
+    fn ordered(&self, session_id: &str) -> (Arc<Order>, u64) {
+        let mut all = self.all.lock().unwrap_or_else(|p| p.into_inner());
+        let order = all.entry(session_id.to_string()).or_insert_with(|| {
+            Arc::new(Order {
+                latest: AtomicU64::new(0),
+                writing: tokio::sync::Mutex::new(()),
+            })
+        });
+        let place = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        order.latest.store(place, Ordering::SeqCst);
+        (order.clone(), place)
+    }
+
+    /// Forgets the conversation's order once its latest write is done.
+    fn done(&self, session_id: &str, order: &Arc<Order>, place: u64) {
+        let mut all = self.all.lock().unwrap_or_else(|p| p.into_inner());
+        let latest = order.latest.load(Ordering::SeqCst) == place;
+        let known = all
             .get(session_id)
-            .is_some_and(|known| Arc::ptr_eq(known, order))
-    {
-        all.remove(session_id);
+            .is_some_and(|known| Arc::ptr_eq(known, order));
+        if latest && known {
+            all.remove(session_id);
+        }
+    }
+
+    #[cfg(test)]
+    fn knows(&self, session_id: &str) -> bool {
+        let all = self.all.lock().unwrap_or_else(|p| p.into_inner());
+        all.contains_key(session_id)
     }
 }
 
@@ -270,6 +281,7 @@ fn done(session_id: &str, order: &Arc<Order>, place: u64) {
 /// `session::patch-meta` is let be.
 pub fn write_in_use(
     host: Arc<dyn Host>,
+    orders: &InUseOrders,
     session_id: &str,
     account: Option<&str>,
     due: Arc<AtomicBool>,
@@ -277,7 +289,8 @@ pub fn write_in_use(
     if !due.load(Ordering::SeqCst) {
         return;
     }
-    let (order, place) = ordered(session_id);
+    let (order, place) = orders.ordered(session_id);
+    let orders = orders.clone();
     let payload = match account {
         Some(account) => json!({
             "session_id": session_id,
@@ -303,7 +316,7 @@ pub fn write_in_use(
             }
         }
         drop(writing);
-        done(&session_id, &order, place);
+        orders.done(&session_id, &order, place);
     });
 }
 
@@ -348,14 +361,21 @@ mod tests {
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicBool::new(true)),
         );
-        write_in_use(host.clone(), "s-order", Some("studio"), studio.clone());
+        let orders = InUseOrders::default();
+        write_in_use(host.clone(), &orders, "s1", Some("studio"), studio.clone());
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        write_in_use(host.clone(), "s-order", Some("default"), default.clone());
+        write_in_use(
+            host.clone(),
+            &orders,
+            "s1",
+            Some("default"),
+            default.clone(),
+        );
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         let written = late.written.lock().unwrap().clone();
         assert_eq!(written.last(), Some(&json!("default")), "{written:?}");
         assert!(!default.load(Ordering::SeqCst));
-        assert!(ORDERS.lock().unwrap().get("s-order").is_none(), "forgotten");
+        assert!(!orders.knows("s1"), "forgotten");
     }
 
     #[test]
