@@ -395,7 +395,7 @@ struct Names {
 impl Names {
     /// The plugin that has the command or skill `name` (`demo:greet`), its
     /// folder, and the name inside it.
-    fn from_plugin<'a>(&self, name: &'a str) -> Option<(&'a str, &Path, &'a str)> {
+    fn plugin_of<'a>(&self, name: &'a str) -> Option<(&'a str, &Path, &'a str)> {
         let (plugin, own) = name.split_once(':')?;
         let (_, dir) = self.plugins.iter().find(|(name, _)| name == plugin)?;
         Some((plugin, dir, own))
@@ -662,7 +662,7 @@ async fn command_list_within(
     let key = (config_dir.to_path_buf(), claude_bin.to_path_buf());
     if let Some(names) = names_for(claude_bin, key, env, limit).await {
         for name in &names.skills {
-            let (dir, own) = match names.from_plugin(name) {
+            let (dir, own) = match names.plugin_of(name) {
                 Some((_, dir, own)) => (dir, own),
                 None => (config_dir, name.as_str()),
             };
@@ -673,7 +673,7 @@ async fn command_list_within(
         // The commands of the person's plugins, and the person's own (the
         // built-in ones not above stay out).
         for name in &names.commands {
-            if let Some((plugin, dir, own)) = names.from_plugin(name) {
+            if let Some((plugin, dir, own)) = names.plugin_of(name) {
                 let meta = command_meta(dir, own);
                 let from = format!("From the {plugin} plugin");
                 let description = meta.description.filter(|d| !d.is_empty()).unwrap_or(from);
