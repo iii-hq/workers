@@ -14,7 +14,7 @@
     "[[2,3,27,[3,false]]]",
     "[[2,5,14,[\"https://acme.test/482?a=1&b=2\"]]]",
     "[[2,6,13,[]]]",
-    "[[2,6,11,[\"failed: the page stopped answering\"]]]"
+    "[[2,6,11,[\"stopped: the page stopped answering\"]]]"
   ],
   "fromVm": [
     "[[23,{\"sdk\":\"0.1.0\",\"catalog\":6,\"features\":[\"ops.json.v0\",\"list.splice.v1\",\"text.handshake.v1\",\"remote-screen.v1\",\"widget.v1\"],\"pages\":[{\"name\":\"root\",\"modal\":false,\"fullScreen\":false}]}]]",
@@ -26,7 +26,7 @@
     "[[2,7,16,\"3 false\"]]",
     "[[2,7,16,\"link https://acme.test/482?a=1&b=2\"]]",
     "[[2,7,16,\"report ready\"]]",
-    "[[2,7,16,\"report failed: the page stopped answering\"]]"
+    "[[2,7,16,\"report stopped: the page stopped answering\"]]"
   ],
   "order": [
     "fromVm",
@@ -137,7 +137,7 @@
                   "id": 7,
                   "props": {
                     "testTag": "said",
-                    "text": "report failed: the page stopped answering"
+                    "text": "report stopped: the page stopped answering"
                   }
                 }
               ]

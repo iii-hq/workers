@@ -87,7 +87,13 @@ export interface Ui {
    * tapped it, false when the toast went away (an older host: at once).
    */
   toast(text: string, options: ToastOptions): Promise<boolean>
-  /** A list of actions: an action sheet on the phone, a context menu (NSMenu) on the Mac. Resolves with the index, or -1. */
+  /**
+   * A list of actions: an action sheet on the phone, a context menu (NSMenu)
+   * on the Mac. Resolves with the index, or -1. From a widget this,
+   * `confirm` and `prompt` reject with `forbidden`, as `iii.openUrl`,
+   * `share` and `saveFile`: open a page that asks, or ask on the button
+   * itself.
+   */
   actionMenu(
     anchor: NodeRef | null,
     menu: { title?: string; subtitle?: string; actions: MenuAction[] },
@@ -110,7 +116,8 @@ export interface Nav {
   /**
    * Pushes a page declared in defineApp; resolves with the result of its
    * pop, or null (Back). From a widget (catalogue 6) it opens the app with
-   * the page on top.
+   * the page on top; in an app of an older one it doesn't, and a widget goes
+   * to a page with its own `open`.
    */
   push<R extends JsonValue = JsonValue>(page: string, params?: JsonObject): Promise<R | null>
   /** Pops `page`'s card (only when it is the top one) with a result for whoever pushed it. */
@@ -135,8 +142,11 @@ export interface ShareFile {
 export interface Chat {
   /**
    * Opens a new conversation with `text` in its field, for the person to
-   * read, change and send: nothing is sent by itself. The text is words and
-   * nothing else: no `#file(…)`, mention or command in it attaches or runs.
+   * read, change and send: nothing is sent by itself. It may be a stranger's:
+   * the app keeps as words a `#file(…)`, a mention, a command at its start
+   * and an `@` path that leaves the folder or is hidden (a backslash before
+   * the sign, or a character nobody sees after it). A path inside the
+   * folder, `@src/a.ts`, may be attached.
    * Resolves false when this environment has no Chat. From a widget it needs
    * a touch on a widget of the app in the last 5 s, else `forbidden`.
    */

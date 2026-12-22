@@ -337,8 +337,9 @@ test('lists the notes and adds one', async () => {
     ns: 'demo-notes',
     calls: {
       'demo-notes::list': () => ({ notes }),
-      'demo-notes::add': (p: { text: string }) => {
-        notes.unshift({ id: '2', text: p.text, when: '2026-01-01 10:05' })
+      'demo-notes::add': (payload) => {
+        const { text } = payload as { text: string }
+        notes.unshift({ id: '2', text, when: '2026-01-01 10:05' })
         return notes[0]
       },
     },
@@ -392,6 +393,8 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
   file's). `payload` comes from a device: check that the path it names stays in its folder. With a `key` (a hash) the
   app keeps the bytes for days, told by `fn`, `payload` and `key`: leave it out for a picture that shows private
   things. `iii.mic` sends sound to a function of the worker the same way, without the script seeing it.
+- An `HtmlView` shows a page in a sealed box: it opens no connection, so what it needs is in it. Never count on the person
+  typing there (on Android it takes no text): taps are fine, and what the person writes goes in a `TextField`.
 - `region` (a picture) and `at` (a Video) set to the value they had go out again only when the app listens to
   `onRegion` (`onTime`) and a signal of its own holds it: `createSignal(null, { equals: false })`.
 - No DOM, network, `fetch`, `URL`, `TextEncoder`, `Intl` or `eval`. Anything outside the screen goes through `iii`,
@@ -403,6 +406,12 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
 - Long lists are `List` with `createList` (keys unique: pass repeated data through `lastPerKey`), never a `For` of
   a thousand rows.
 - Every call can fail or hang: pass `timeoutMs`, catch, and leave the screen usable (a toast, the button back).
+- A button that takes another's place under the finger ("Delete" turned into "Sure?", the next item's "Approve") must
+  not take the tap meant for the one before: ignore presses in its first 400 ms, and act on what was shown when the
+  finger came down (keep that item's id with the button), never on what is current when the handler runs.
+- A Home widget can't ask the person anything: `iii.ui.confirm`, `actionMenu` and `prompt`, `iii.openUrl`, `iii.share`
+  and `iii.saveFile` from one are `forbidden` (Home draws no dialog). Open a page that asks (the `Widget`'s `open`, or
+  `iii.nav.push` in an app of catalogue 6), or ask on the button itself, with a second press.
 - Never build a regex from user text in the script (a slow one stops the app for good): filter with a substring,
   or let the worker do it.
 - The script decides **what** appears and the iii app decides **how** (phone, tablet, Mac): no layout per device.

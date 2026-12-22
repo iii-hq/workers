@@ -110,15 +110,6 @@ export function SnapPage() {
           ))}
         </Scroll>
       </Section>
-      <Section title="DOWN THE PAGE">
-        <Scroll testTag="sp-vertical" snap="start" height={150} gap={10} onSelect={pick('vertical')}>
-          {Array.from({ length: 8 }, (_, i) => (
-            <Card height={70}>
-              <Text>{`Row ${i}`}</Text>
-            </Card>
-          ))}
-        </Scroll>
-      </Section>
       <Section title="NOTHING TO SCROLL; ONE CHILD; NO SNAP">
         <Scroll testTag="sp-short" axis="horizontal" snap="center" gap={8} onSelect={pick('short')}>
           <Card width={80}>
@@ -137,6 +128,35 @@ export function SnapPage() {
         </Scroll>
       </Section>
     </Sheet>
+  )
+}
+
+/** Down the page: a Scroll that is the page's own, as one inside another of the same axis doesn't scroll. */
+export function SnapDownPage() {
+  const [last, setLast] = createSignal('none')
+  return (
+    <Page title="Scroll with snap, down">
+      <Column padding={16}>
+        <Text testTag="sd-last" role="code" tone="secondary">
+          {last()}
+        </Text>
+      </Column>
+      <Scroll
+        testTag="sd-rows"
+        weight={1}
+        snap="start"
+        gap={12}
+        padding={[0, 16]}
+        onSelect={(i) => setLast(`row ${i}`)}
+      >
+        {[180, 240, 140, 300, 160, 220, 260, 180].map((height, i) => (
+          <Card testTag={`sd-row-${i}`} height={height}>
+            <Text role="strong">{`Row ${i}`}</Text>
+            <Text tone="muted">{`${height} tall`}</Text>
+          </Card>
+        ))}
+      </Scroll>
+    </Page>
   )
 }
 
@@ -398,13 +418,14 @@ export function BarsPage() {
       </Section>
       <Section title="READ, AND THERE WAS NONE; NOT READ">
         <Chart testTag="br-zeros" kind="bar" series={[4, 0, 0, 2, null, null, 0, 5]} zeros height={90} />
+        <Chart testTag="br-zeros-small" kind="bar" series={[0, 420, 1, 380, 0, 2, null, 510]} zeros height={90} />
         <Chart
           testTag="br-zeros-opposed"
           kind="bar"
           stack="opposed"
           series={[
-            [4, 0, 0, 2, null, 0],
-            [1, 3, 0, 0, null, null],
+            [400, 0, 0, 2, null, 0, 1],
+            [1, 300, 0, 0, null, null, 280],
           ]}
           zeros
           height={120}
