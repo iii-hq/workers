@@ -49,7 +49,7 @@ pub struct FunctionSpec {
 
 /// Build a schema the same way iii-sdk does at registration, so the snapshot
 /// equals what actually ships.
-fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
+pub(crate) fn schema_of<T: schemars::JsonSchema>() -> schemars::schema::RootSchema {
     schemars::r#gen::SchemaSettings::draft07()
         .into_generator()
         .into_root_schema_for::<T>()

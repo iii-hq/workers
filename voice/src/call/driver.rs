@@ -10,6 +10,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use iii_sdk::errors::Error;
 use iii_sdk::{Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -18,8 +20,8 @@ use tokio::time::Instant;
 use super::machine::{Effect, Machine, Message, Sound, idempotency_key};
 use super::{Approval, CallEvent, CallState, CallTurn, EndReason, Playing};
 use crate::events::{EventKind, TranscriptEvent, TranscriptKind};
-use crate::functions::AppState;
 use crate::functions::speak;
+use crate::functions::{AppState, schema_of};
 use crate::line::Line;
 use crate::session::{self, Output, Session, Sessions, now_ms};
 use crate::speech_text::TextFormat;
@@ -1071,6 +1073,22 @@ fn read_message(item: &Value, fresh: bool) -> Option<Note> {
     }
 }
 
+/// What an observer of a call delivers.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct Delivery {
+    /// The function that was observed.
+    function_id: String,
+    /// What it answered: the event.
+    output: Value,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Delivered {
+    /// Whether a call took it.
+    ok: bool,
+}
+
 /// Register the function the observers of the calls call. It trusts the
 /// activation, which only iii stamps, never the payload: anybody may call a
 /// function, nobody else may put words in the agent's mouth.
@@ -1087,13 +1105,14 @@ pub fn register(iii: &IIIClient, calls: Arc<Calls>) {
                     let function_id = event["function_id"].as_str().unwrap_or_default();
                     calls.deliver(&observer_id, function_id, event["output"].clone())
                 });
-                Ok::<Value, Error>(json!({ "ok": ok }))
+                Ok::<Delivered, Error>(Delivered { ok })
             }
         })
         .description(
             "Internal: the events of a side chat, delivered to the call that follows it. \
              Answers only the activations of the call's own observers.",
         )
+        .request_format(json!(schema_of::<Delivery>()))
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
 }
