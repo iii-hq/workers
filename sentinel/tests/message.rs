@@ -310,5 +310,23 @@ fn a_message_of_many_lines_stays_inside_the_budget() {
                 "the message leaves room for the rest: {rendered}"
             );
         }
+        // A service, a function and a version are called what a span says.
+        let long = "é".repeat(4_096);
+        let context = MessageContext {
+            title: "é".repeat(120),
+            service_name: long.clone(),
+            function_id: Some(long.clone()),
+            worker_version: Some(long.clone()),
+            checkout_ref: Some(long),
+            ..context
+        };
+        for rendered in [
+            message::first_pass(&context, budget),
+            message::chat_evidence(&context, budget),
+        ] {
+            assert!(rendered.len() <= budget, "{} bytes", rendered.len());
+            assert!(rendered.contains("occ_0199f1a2b3c44d5e8f9a0b1c2d3e4f51"));
+            assert!(rendered.contains("Message as captured:\n\n> "));
+        }
     }
 }
