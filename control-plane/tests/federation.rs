@@ -49,6 +49,7 @@ struct World {
     seen: Arc<Mutex<Seen>>,
     link: Arc<Mutex<Value>>,
     events: Arc<Mutex<Vec<Value>>>,
+    projects: Arc<Mutex<Vec<Value>>>,
     _provider: Arc<IIIClient>,
 }
 
@@ -78,13 +79,15 @@ async fn world() -> Option<World> {
     let engine = Engine::start_configured()?;
     // The harness: the projects and their folders.
     let harness = connect(&engine.url, "harness-fake").await;
+    let projects = Arc::new(Mutex::new(vec![
+        json!({ "id": "p1", "name": "My-App", "folders": ["/work/app"] }),
+        json!({ "id": "p2", "name": "Other", "folders": ["/work/other"] }),
+    ]));
+    let list = projects.clone();
     harness.register_function(
         "harness::projects::list",
-        RegisterFunction::new(|_: Value| {
-            Ok::<_, Error>(json!({ "projects": [
-                { "id": "p1", "name": "My-App", "folders": ["/work/app"] },
-                { "id": "p2", "name": "Other", "folders": ["/work/other"] },
-            ]}))
+        RegisterFunction::new(move |_: Value| {
+            Ok::<_, Error>(json!({ "projects": *list.lock().unwrap() }))
         }),
     );
     // The provider, shaped like the ide: jobs, `start`, `command`, `respond`.
@@ -193,6 +196,7 @@ async fn world() -> Option<World> {
         seen,
         link,
         events,
+        projects,
         _provider: provider,
     })
 }
@@ -594,6 +598,66 @@ async fn only_a_person_shares_every_grant_needs_sharing_and_a_kind_needs_a_provi
         intruder.to_string().to_lowercase().contains("forbidden"),
         "{intruder}"
     );
+}
+
+/// The harness tells of a new project after it answers who created it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_created_a_moment_ago_is_shared_at_once() {
+    let Some(w) = world().await else { return };
+    // The list is read, and kept, before the project exists. No event says it changed.
+    let before = call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(before["projects"].as_array().unwrap().len(), 2, "{before}");
+    w.projects
+        .lock()
+        .unwrap()
+        .push(json!({ "id": "p3", "name": "Just-Made", "folders": ["/work/new"] }));
+    let on = w.share(json!({ "projects": { "p3": true } })).await;
+    let made = on["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "p3")
+        .unwrap_or_else(|| panic!("{on}"));
+    assert_eq!(
+        (&made["name"], &made["shared"]),
+        (&json!("Just-Made"), &json!(true))
+    );
+    let err = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "projects": { "p9": true } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("has no project p9"), "{err}");
+}
+
+/// Turning sharing on without a list shares every project, one made a moment ago included.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_turn_on_shares_a_project_created_a_moment_ago() {
+    let Some(w) = world().await else { return };
+    call(&w.person, "control-plane::federation::get", json!({}))
+        .await
+        .unwrap();
+    w.projects
+        .lock()
+        .unwrap()
+        .push(json!({ "id": "p3", "name": "Just-Made", "folders": [] }));
+    let on = call(
+        &w.person,
+        "control-plane::federation::set",
+        json!({ "sharing": true }),
+    )
+    .await
+    .unwrap();
+    let shared = on["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["shared"] == true);
+    assert_eq!(shared.count(), 3, "{on}");
 }
 
 #[tokio::test]
