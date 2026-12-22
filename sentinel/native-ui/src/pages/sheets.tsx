@@ -98,7 +98,7 @@ export function SolvedSheet(props: {
               testTag="solved-later"
               on={later()}
               label={`When the next version of ${props.problem.worker} runs`}
-              say={`What ${version()} still does stays quiet. An error on another one opens it.`}
+              say={`What ${version()} still does stays quiet until then.`}
               onPress={() => setLater(true)}
             />
           )}
