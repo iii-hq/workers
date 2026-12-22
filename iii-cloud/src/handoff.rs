@@ -3497,9 +3497,8 @@ pub fn looks_like_test(path: &str) -> bool {
 /// real ones first, then test files; each by depth, then name.
 pub fn compose_files(worktree: &std::path::Path) -> Vec<String> {
     // `-z`: names as they are, not quoted (a non-ASCII name would be).
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = crate::tool::git_command(worktree)
         .args(["ls-files", "-z", "--", "*compose*.yaml", "*compose*.yml"])
-        .current_dir(worktree)
         .output()
     else {
         return vec![];
@@ -3535,13 +3534,7 @@ fn earlier_try_note(worktree: &std::path::Path, branch: &str) -> Option<String> 
     if !branch.starts_with(FIX_PREFIX) {
         return None;
     }
-    let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(worktree)
-            .output()
-            .ok()
-    };
+    let git = |args: &[&str]| crate::tool::git_command(worktree).args(args).output().ok();
     let remote = format!("origin/{branch}");
     let exists = git(&[
         "rev-parse",

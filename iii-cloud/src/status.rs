@@ -670,7 +670,7 @@ async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<Comm
         .is_ok()
     };
     if !have().await {
-        let _ = crate::tool::git(checkout, &["fetch", "origin", served]).await;
+        let _ = crate::tool::fetch_commit(checkout, served).await;
         if !have().await {
             return None;
         }

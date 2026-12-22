@@ -66,6 +66,21 @@ fn codes(c: &Check) -> Vec<&str> {
     c.problems.iter().map(|p| p.code.as_str()).collect()
 }
 
+/// A check reads a folder an agent, or the person, may be committing in.
+#[tokio::test]
+async fn a_check_takes_no_lock_of_the_folders_git() {
+    let server = MockServer::start().await;
+    let (h, _repo, ws) = ready(&server, 200).await;
+    let index = git(&ws, &["rev-parse", "--absolute-git-dir"]) + "/index";
+    let index = std::path::Path::new(&index);
+    out_of_date(&ws.join("worker-compose.yaml"));
+    let before = lock_mark(index);
+    check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(lock_mark(index) == before, "a check wrote the index");
+    git(&ws, &["status", "--porcelain"]);
+    assert!(lock_mark(index) != before);
+}
+
 #[tokio::test]
 async fn uncommitted_changes_and_a_base_that_moved_block_ready() {
     let server = MockServer::start().await;
