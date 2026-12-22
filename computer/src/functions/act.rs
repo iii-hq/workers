@@ -353,7 +353,16 @@ fn wheel(session: &Session, req: &mut ActInput) -> Result<Option<()>, Error> {
     Ok(((x, y) != (0, 0)).then_some(()))
 }
 
-pub(crate) async fn handle(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
+pub(crate) async fn handle(session: &Arc<Session>, req: ActInput) -> Result<ActOutput, Error> {
+    let on_picture = req.seen_frame.is_some();
+    let done = input(session, req).await;
+    if on_picture && done.is_err() {
+        session.said_no();
+    }
+    done
+}
+
+async fn input(session: &Arc<Session>, mut req: ActInput) -> Result<ActOutput, Error> {
     // Read here, in the handler's own context.
     let (who, came) = (Conversation::calling(), now_ms());
     if let Some(verb) = Verb::parse(&req.action) {
@@ -658,6 +667,7 @@ mod tests {
         let first = phone.next(0).await;
         // Somebody just looked, and it was still the button.
         phone.s.shoot().await.unwrap();
+        phone.s.look_took(1);
         phone.show(&[BUTTON, DIALOG]);
         assert_eq!(phone.tap(400, first).await, Err(CHANGED.into()));
         assert_eq!(phone.clicks(), 0);
@@ -681,30 +691,66 @@ mod tests {
         assert_eq!(phone.clicks(), 1);
     }
 
+    /// `work`, while what is under the finger never rests: two bars, like the
+    /// hands of a clock. No picture comes back for some seconds, however slow the
+    /// machine.
+    async fn with_a_film<T>(phone: &Phone, work: impl Future<Output = T>) -> T {
+        let film = async {
+            for n in 0u32.. {
+                let (fast, slow) = (5 * (n % 8), 5 * (n / 8 % 8));
+                phone.show(&[(380 + fast, 280, 5, 40), (380, 280 + slow, 40, 5)]);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            unreachable!()
+        };
+        tokio::select! {
+            () = film => unreachable!(),
+            done = work => done,
+        }
+    }
+
     #[tokio::test]
     async fn in_a_place_that_never_rests_the_next_tap_lands_once() {
         let phone = Phone::new(&[BUTTON]).await;
-        let film = async {
-            for n in 0u32.. {
-                phone.show(&[(360 + 10 * (n % 7), 270, 30, 60)]);
-                tokio::time::sleep(Duration::from_millis(60)).await;
-            }
-        };
-        let taps = async {
+        with_a_film(&phone, async {
             tokio::time::sleep(Duration::from_millis(4_500)).await;
             assert_eq!(phone.tap(400, phone.newest()).await, Err(MOVES.into()));
             assert_eq!(phone.clicks(), 0);
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            assert_eq!(phone.tap(400, phone.newest()).await, Ok(()));
+            let seen = phone.next(phone.newest()).await;
+            assert_eq!(phone.tap(400, seen).await, Ok(()));
             // It passed once: the one after is held to the picture again.
             tokio::time::sleep(Duration::from_millis(700)).await;
             assert!(phone.tap(400, phone.newest()).await.is_err());
             assert_eq!(phone.clicks(), 1);
-        };
-        tokio::select! {
-            () = film => {}
-            () = taps => {}
-        }
+        })
+        .await;
+    }
+
+    /// The app shows one refusal in 5 s. The yes to the next tap waits until it
+    /// is one that is read.
+    #[tokio::test]
+    async fn no_tap_is_promised_to_land_where_nobody_reads_it() {
+        let phone = Phone::new(&[BUTTON]).await;
+        with_a_film(&phone, async {
+            tokio::time::sleep(Duration::from_millis(4_500)).await;
+            let told = std::time::Instant::now();
+            assert!(phone.tap(400, 9_999).await.is_err());
+            let mut said = String::new();
+            for _ in 0..40 {
+                let seen = phone.next(phone.newest()).await;
+                let tapped = told.elapsed();
+                said = phone.tap(400, seen).await.unwrap_err();
+                if said != CHANGED {
+                    assert!(tapped + Duration::from_millis(400) >= Duration::from_secs(5));
+                    break;
+                }
+            }
+            assert_eq!(said, MOVES);
+            let seen = phone.next(phone.newest()).await;
+            assert_eq!(phone.tap(400, seen).await, Ok(()));
+            assert_eq!(phone.clicks(), 1);
+        })
+        .await;
     }
 
     #[tokio::test]

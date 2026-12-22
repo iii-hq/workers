@@ -101,8 +101,8 @@ pub enum FrameChangeKind {
 pub struct FrameChange {
     pub session_id: String,
     /// Identifies this incarnation of the session in this worker process
-    /// (ms when it was created or restored). `frame_seq` restarts at 1 when
-    /// `epoch` changes; compare `(epoch, frame_seq)` to order frames.
+    /// (ms when it was created or restored). `frame_seq` counts up from it, so
+    /// no number comes back; compare `(epoch, frame_seq)` to order frames.
     pub epoch: i64,
     /// Sequence of the newest stored frame (monotonic within an epoch). For
     /// `cleared`, the sequence of the last frame that was stored.
@@ -123,8 +123,7 @@ pub struct FrameChange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FrameEvent {
     pub session_id: String,
-    /// As in `computer::on-frame-changed`: `frame_seq` restarts when it
-    /// changes.
+    /// As in `computer::on-frame-changed`.
     pub epoch: i64,
     pub frame_seq: u64,
     /// The picture, in base64.

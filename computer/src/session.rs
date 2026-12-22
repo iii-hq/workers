@@ -198,6 +198,13 @@ const OTHER_SIZE: &str = "The screen has another size, nothing was done";
 /// Where it takes longer, a picture this young is the screen as it is.
 const OWN_LOOK_MS: u64 = 50;
 const FRESH_MS: i64 = 100;
+
+/// The oldest picture (its time, ms) a tap held to the screen at `from` may be
+/// judged by, where the last look took `look_ms`.
+fn own_look(from: i64, look_ms: u64) -> i64 {
+    from - if look_ms > OWN_LOOK_MS { FRESH_MS } else { 0 }
+}
+
 /// A picture older than this is not the screen before an act (ms).
 const BEFORE_MS: i64 = 1_000;
 /// Where a look takes longer, nobody waits for one before they act (ms).
@@ -594,8 +601,7 @@ impl Session {
             return Err(refused("That picture was old, nothing was clicked"));
         };
         // The screen as it is now, not as it was when the finger went for it.
-        let slow = self.look_ms.load(Ordering::Relaxed) > OWN_LOOK_MS;
-        let oldest = tap.came + wait - if slow { FRESH_MS } else { 0 };
+        let oldest = own_look(tap.came + wait, self.look_ms.load(Ordering::Relaxed));
         let fresh = self.seen_since_act().filter(|seen| seen.at >= oldest);
         let now = match fresh {
             Some(seen) => seen.shot,
@@ -630,6 +636,11 @@ impl Session {
         lock(&self.aim).clicked(tap, now_ms());
     }
 
+    /// An input made on a picture was refused: the app says why.
+    pub fn said_no(&self) {
+        lock(&self.aim).said_no(now_ms());
+    }
+
     /// Why a place on the picture numbered `seen` is no place on the screen as
     /// it is now, when it isn't.
     pub fn misplaced(&self, seen: u64) -> Option<&'static str> {
@@ -651,6 +662,12 @@ impl Session {
         lock(&self.told_size)
             .is_some_and(|told| told != self.screen())
             .then_some(OTHER_SIZE)
+    }
+
+    /// As if the last look had taken this long.
+    #[cfg(test)]
+    pub fn look_took(&self, ms: u64) {
+        self.look_ms.store(ms, Ordering::Relaxed);
     }
 
     pub fn act_begins(&self) {
@@ -1504,6 +1521,12 @@ mod tests {
     use async_trait::async_trait;
     use std::sync::Weak;
 
+    #[test]
+    fn a_picture_from_before_a_tap_counts_only_where_a_look_is_slow() {
+        assert_eq!(own_look(10_000, OWN_LOOK_MS), 10_000);
+        assert_eq!(own_look(10_000, OWN_LOOK_MS + 1), 10_000 - FRESH_MS);
+    }
+
     /// Records every notification its observers receive, per observer id.
     #[derive(Default)]
     struct Viewers(StdMutex<Vec<(String, Value)>>);
@@ -1581,6 +1604,30 @@ mod tests {
             digest: seq,
             timestamp: seq as i64,
         })
+    }
+
+    /// The app tells the worker the picture by its number alone.
+    #[tokio::test]
+    async fn no_number_of_a_picture_comes_back_after_a_restart() {
+        let notifier = FrameNotifier::detached();
+        let (mut last, mut epochs) = (0, Vec::new());
+        for _ in 0..2 {
+            let (s, _) = session("c1", &notifier);
+            s.acquire_screencast(None).await;
+            for _ in 0..1_000 {
+                if s.latest_frame().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let first = s.latest_frame().expect("a picture").frame_seq;
+            assert!(first > last && first > s.epoch as u64, "{first}, {last}");
+            last = first;
+            epochs.push(s.epoch);
+            s.stop_screencast().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(epochs[1] > epochs[0]);
     }
 
     #[tokio::test]

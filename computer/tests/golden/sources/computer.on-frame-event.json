@@ -21,7 +21,7 @@
     "description": "What `computer::on-frame-event` returns: one frame.",
     "properties": {
       "epoch": {
-        "description": "As in `computer::on-frame-changed`: `frame_seq` restarts when it changes.",
+        "description": "As in `computer::on-frame-changed`.",
         "format": "int64",
         "type": "integer"
       },

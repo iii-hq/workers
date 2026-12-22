@@ -26,6 +26,9 @@ const GESTURE_MS: i64 = 600;
 /// No finger taps twice in less (ms): these were made earlier, and the network
 /// held them up.
 const TOGETHER_MS: i64 = 60;
+/// The app shows why an input was refused once in this long (ms): what is said
+/// sooner nobody reads.
+const HUSHED_MS: i64 = 5_000;
 /// How long a refused tap is remembered (ms).
 const REFUSED_MS: i64 = 10_000;
 /// How long the pictures a person may still have in front of them are kept
@@ -84,6 +87,8 @@ pub struct Aim {
     shown: VecDeque<Shown>,
     clicked: Option<Clicked>,
     refused: Option<Refused>,
+    /// When the app last showed why an input was refused.
+    said: Option<i64>,
 }
 
 /// Half the side of the place under a finger, in pixels of the screen.
@@ -185,16 +190,28 @@ impl Aim {
         });
     }
 
+    /// An input was refused at `at`, for whatever reason.
+    pub fn said_no(&mut self, at: i64) {
+        if !self.hushed(at) {
+            self.said = Some(at);
+        }
+    }
+
+    /// What is said at `at` stays unread.
+    fn hushed(&self, at: i64) -> bool {
+        self.said.is_some_and(|said| at - said < HUSHED_MS)
+    }
+
     /// What tells whether `tap` may land on `now`, the screen as it is, to be
     /// answered away from the lock.
     pub fn question(&self, aimed: &Aimed, now: Arc<Shot>, tap: Tap, screen: Screen) -> Question {
-        // Refused here a moment ago, and they saw a newer picture since.
-        let again = self.refused.as_ref().filter(|r| {
-            tap.came - r.at <= REFUSED_MS
-                && near(r.point, tap.point, screen)
-                && tap.seen > r.seq
-                && tap.came >= r.at + REACTION_MS
-        });
+        let refused = self
+            .refused
+            .as_ref()
+            .filter(|r| tap.came - r.at <= REFUSED_MS && near(r.point, tap.point, screen));
+        let promised = refused.is_some_and(|r| r.moving);
+        // They saw a newer picture since.
+        let again = refused.filter(|r| tap.seen > r.seq && tap.came >= r.at + REACTION_MS);
         let last = self.clicked;
         // One a second is enough to see that something keeps moving.
         let from = (tap.came - MOVES_MS).max(last.map_or(0, |last| last.at));
@@ -211,7 +228,8 @@ impl Aim {
                 tap.came - last.came <= GESTURE_MS && near(last.point, tap.point, screen)
             }),
             again: again.is_some(),
-            anyway: again.is_some_and(|r| r.moving),
+            anyway: again.is_some() && promised,
+            unread: !promised && self.hushed(tap.came),
             past: past.into_iter().map(|p| p.shot.clone()).collect(),
             point: tap.point,
             screen,
@@ -228,6 +246,8 @@ pub struct Question {
     again: bool,
     /// They were told that this place keeps moving.
     anyway: bool,
+    /// They would not read it now.
+    unread: bool,
     past: Vec<Arc<Shot>>,
     point: Point,
     screen: Screen,
@@ -257,7 +277,7 @@ impl Question {
             last = Some(picture);
         }
         changes += usize::from(last.is_some_and(|last| differs(&last, &now)));
-        Ok(if self.again || changes >= MOVES {
+        Ok(if !self.unread && (self.again || changes >= MOVES) {
             Verdict::Moving
         } else {
             Verdict::Changed
@@ -455,6 +475,7 @@ mod tests {
         }
         assert_eq!(tried(&aim, 5, 5_500, &film(6, 5_500)), Verdict::Moving);
         aim.refused(AT, 5_500, true);
+        aim.said_no(5_500);
         // The same tap again, before they could read it, or on that picture.
         aim.show(film(6, 5_600), true);
         assert_eq!(tried(&aim, 6, 5_700, &film(8, 5_700)), Verdict::Moving);
@@ -474,6 +495,12 @@ mod tests {
         aim.refused(AT, 20_000, false);
         aim.show(film(3, 20_000), true);
         assert_eq!(tried(&aim, 3, 21_000, &film(4, 21_000)), Verdict::Moving);
+        // The app shows one refusal in 5 s. What would not be read is no yes to
+        // the next tap.
+        aim.said_no(20_000);
+        aim.said_no(21_000);
+        assert_eq!(tried(&aim, 3, 24_999, &film(4, 24_999)), Verdict::Changed);
+        assert_eq!(tried(&aim, 3, 25_000, &film(4, 25_000)), Verdict::Moving);
         // It rested: what they see is what is there.
         assert_eq!(tried(&aim, 3, 21_000, &film(3, 21_000)), Verdict::Lands);
         // Not for ever: that was another moment.
