@@ -50,6 +50,9 @@ pub(crate) struct Data {
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `provider::openai-codex::accounts::list` answers: unset, it is
+    /// not registered; `"down"`, it fails.
+    pub(crate) codex_owner: Value,
     /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
     /// `"error"`, an error; `"hang"`, no answer at all.
     pub(crate) steer: Value,
@@ -271,6 +274,14 @@ impl Data {
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
+            "provider::openai-codex::accounts::describe" if self.codex_owner.is_null() => {
+                Err("function_not_found".into())
+            }
+            "provider::openai-codex::accounts::describe" => Ok(codex_owner_describe()),
+            "provider::openai-codex::accounts::list" if self.codex_owner == "down" => {
+                Err("the owner timed out".into())
+            }
+            "provider::openai-codex::accounts::list" => Ok(self.codex_owner.clone()),
             f if f.ends_with("::harness::steer") && self.steer == "hang" => Err(NO_REPLY.into()),
             f if f.ends_with("::harness::steer") && self.steer == "error" => {
                 Err("steer crashed".into())
@@ -808,6 +819,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         name: "Fake".into(),
         worker: "fake".into(),
         accounts: false,
+        account_family: None,
         retry: false,
         compact: false,
         steer: false,
@@ -873,6 +885,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         reason: None,
         result_error: None,
         accounts: false,
+        account_family: None,
         retry: false,
         steer: false,
         account: None,
@@ -1006,6 +1019,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         reason: None,
         result_error: None,
         accounts: false,
+        account_family: None,
         retry: false,
         steer: false,
         account: None,
@@ -1830,6 +1844,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         reason: None,
         result_error: None,
         accounts: false,
+        account_family: None,
         retry: false,
         steer: false,
         account: None,
@@ -2949,6 +2964,366 @@ async fn a_conversation_that_names_no_account_follows_the_global_one() {
     }
 }
 
+// ── Codex accounts in a foreign harness (harness-hub W8) ──
+
+/// A harness that declares `account_family: "codex"`, as acp-client's
+/// built-in Codex does, running session `s1`; the Codex owner answers
+/// `owner` (see [`Data::codex_owner`]).
+async fn codex_harness(metadata: Value, owner: Value) -> (Stack, tempfile::TempDir) {
+    let mut registry = vec!["acp-codex::harness::describe", "acp-codex::harness::turn"];
+    if !owner.is_null() {
+        registry.push("provider::openai-codex::accounts::describe");
+        registry.push("provider::openai-codex::accounts::list");
+    }
+    let stack = Stack::new().await.with_registry(&registry).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert(
+            "acp-codex".into(),
+            json!({"id":"acp-codex","name":"Codex","worker":"acp-client","state":"ready",
+                "account_family":"codex","capabilities":{"stop":true}}),
+        );
+        data.harness = json!("acp-codex");
+        data.metadata = metadata;
+        data.codex_owner = owner;
+        data.tmux = tmux_accounts();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    cfg.projects_file_path = dir.path().join("projects.json").to_string_lossy().into();
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    (stack, dir)
+}
+
+fn codex_owner_describe() -> Value {
+    json!({"contract":1,"owner":true,"can_own":true,"families":[{"id":"codex","name":"Codex",
+        "multi":true,"sign_in":["device_code"],
+        "can":{"add":true,"set_default":true,"update":true,"remove":true,"sign_out":false,
+            "rules":false,"usage":true,"pin":["conversation","project","window"]},
+        "runs":["openai-codex","acp-codex"]}]})
+}
+
+/// The Codex owner's list: Personal (built in) and Studio, `default` the
+/// default account.
+fn codex_accounts(default: Value) -> Value {
+    let account = |id: &str, name: &str| {
+        json!({"id":id,"name":name,"color":"blue","builtin":id == "default","state":"ok",
+            "usage":null,"used_by":{"conversations":0,"windows":0}})
+    };
+    json!({"contract":1,"harnesses":[{"id":"codex","name":"Codex","owner":"provider-openai-codex",
+        "state":"ready","runs":["openai-codex","acp-codex"],"multi":true,"sign_in":["device_code"],
+        "can":{"add":true,"set_default":true,"update":true,"remove":true,"sign_out":false,
+            "rules":false,"usage":true,"pin":["conversation","project","window"]},
+        "default":default,"revision":3,
+        "accounts":[account("default","Personal"),account("studio","Studio")],"sign_ins":[]}]})
+}
+
+/// A project pinned to Codex's `account`; its id.
+async fn codex_project(stack: &Stack, account: &str) -> String {
+    let path = stack.deps.cfg().await.projects_file_path.clone();
+    let projects = &stack.deps.projects;
+    let new = crate::projects::NewProject {
+        name: "acme-web".into(),
+        color: "teal".into(),
+        folders: vec!["/home/dev/acme-web".into()],
+        account: None,
+        autocompact: None,
+        skip_permissions: None,
+    };
+    let id = projects.create(&path, new, None).await.unwrap().project.id;
+    let pin = json!({"mode":"pinned","account_id":account});
+    let patch = crate::projects::ProjectPatch {
+        accounts: Some(BTreeMap::from([("codex".to_string(), pin)])),
+        ..Default::default()
+    };
+    projects.update(&path, &id, patch, None).await.unwrap();
+    id
+}
+
+async fn codex_turn(stack: &Stack) -> Vec<Value> {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    stack.calls("acp-codex::harness::turn")
+}
+
+// Prevents: a Codex conversation that runs on the default account while it,
+// or its project, names another one (harness-hub W8), or one that asks tmux
+// (Claude Code's accounts) for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_runs_on_its_conversation_s_project_s_or_the_default_account() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    let project = codex_project(&stack, "studio").await;
+    let cases = [
+        (
+            json!({"accounts":{"codex":"studio"}}),
+            "studio",
+            "session",
+            "Studio",
+        ),
+        (
+            json!({"project_id": project}),
+            "studio",
+            "project",
+            "Studio",
+        ),
+        (
+            json!({"project_id": project, "accounts":{"codex":"global"}}),
+            "default",
+            "global",
+            "Personal",
+        ),
+        // Claude Code's choice is another family's.
+        (
+            json!({"claude_account":"studio"}),
+            "default",
+            "global",
+            "Personal",
+        ),
+        (json!({}), "default", "global", "Personal"),
+    ];
+    for (metadata, id, source, name) in cases {
+        stack.data.lock().unwrap().metadata = metadata.clone();
+        stack.data.lock().unwrap().calls.clear();
+        let turns = codex_turn(&stack).await;
+        assert_eq!(turns.len(), 1, "{metadata}");
+        let expected = json!({"id":id,"source":source,"family":"codex","name":name});
+        assert_eq!(turns[0]["account"], expected, "{metadata}");
+        let record = stack.record("s1").await;
+        assert_eq!(record.account_family.as_deref(), Some("codex"));
+        assert_eq!(record.account.as_ref().map(|a| a.id.as_str()), Some(id));
+        assert_eq!(verbose_status(&stack).await["account"], expected);
+        assert!(stack.calls("tmux::accounts::list").is_empty());
+        // The turn ends, so the next one starts.
+        let turn_id = record.turn_id.clone();
+        report(
+            &stack.deps,
+            report_req(json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" })),
+        )
+        .await
+        .unwrap();
+    }
+}
+
+// Prevents: a Codex turn pinned to an account that is gone (or that can't be
+// read) running on another account (D308), or the old Claude Code words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_pinned_to_an_account_that_is_gone_fails_in_words() {
+    let (stack, _dir) = codex_harness(
+        json!({"accounts":{"codex":"client"}}),
+        codex_accounts(json!("default")),
+    )
+    .await;
+    assert!(codex_turn(&stack).await.is_empty());
+    let record = stack.record("s1").await;
+    assert_eq!(record.status, TurnStatus::Failed);
+    let failure = record.failure.as_ref().unwrap();
+    assert_eq!(failure.code, "harness.unknown_account");
+    assert!(!failure.retryable);
+    let row = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .expect("the failure row");
+    assert_eq!(
+        row["custom"]["data"]["summary"],
+        "The Codex account client no longer exists."
+    );
+
+    let (stack, _dir) = codex_harness(json!({"accounts":{"codex":"studio"}}), json!("down")).await;
+    assert!(codex_turn(&stack).await.is_empty());
+    let record = stack.record("s1").await;
+    let failure = record.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+    assert!(failure.retryable);
+    assert_eq!(
+        stack.calls("provider::openai-codex::accounts::list").len(),
+        2,
+        "asked once more"
+    );
+    let row = stack
+        .appended("s1")
+        .into_iter()
+        .find(|e| e["entry_id"] == format!("e_{}_error", record.turn_id))
+        .expect("the failure row");
+    assert_eq!(
+        row["custom"]["data"]["summary"],
+        "The Codex account for this turn could not be decided."
+    );
+}
+
+// Prevents: a Codex turn failed where no worker holds the Codex accounts
+// (today's behaviour: the agent's own sign-in), or a pinned one that runs
+// there anyway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_the_codex_owner_only_a_pinned_codex_turn_fails() {
+    let (stack, _dir) = codex_harness(json!({}), Value::Null).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+    assert!(stack.record("s1").await.account.is_none());
+
+    let (stack, _dir) = codex_harness(json!({"accounts":{"codex":"studio"}}), Value::Null).await;
+    assert!(codex_turn(&stack).await.is_empty());
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+
+    // A default the owner can't name yet: no account, as before.
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(Value::Null)).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+}
+
+// Prevents: a Codex turn that runs on Codex's own sign-in while the
+// conversation reads the default account's name (harness-hub W8, D479): the
+// owner left after it listed Studio as the default. One whose last default
+// was the built-in account, or that was never heard, runs as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_turn_whose_owner_left_runs_on_the_built_in_account_and_says_so() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+
+    // The owner goes (a restart, say): no worker holds the family now.
+    let stack = stack
+        .with_registry(&["acp-codex::harness::describe", "acp-codex::harness::turn"])
+        .await;
+    stack.data.lock().unwrap().calls.clear();
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns.len(), 1);
+    let why = "Codex's accounts didn't answer; this ran on the built-in sign-in.";
+    let expected =
+        json!({"id":"default","source":"fallback","family":"codex","name":"Personal","why":why});
+    assert_eq!(turns[0]["account"], expected);
+    assert_eq!(verbose_status(&stack).await["account"], expected);
+    let record = stack.record("s1").await;
+    assert_eq!(
+        record.account.as_ref().map(|a| a.id.as_str()),
+        Some("default")
+    );
+    assert!(record.failure.is_none());
+
+    // A pin is never kept on the built-in account instead.
+    let turn_id = record.turn_id.clone();
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    stack.data.lock().unwrap().metadata = json!({"accounts":{"codex":"studio"}});
+    stack.data.lock().unwrap().calls.clear();
+    assert!(codex_turn(&stack).await.is_empty());
+    let failure = stack.record("s1").await.failure.unwrap();
+    assert_eq!(failure.code, "harness.accounts_unavailable");
+
+    // Its last default was the built-in account: as before, no account.
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    codex_turn(&stack).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let stack = stack
+        .with_registry(&["acp-codex::harness::describe", "acp-codex::harness::turn"])
+        .await;
+    stack.data.lock().unwrap().calls.clear();
+    let turns = codex_turn(&stack).await;
+    assert!(turns[0].get("account").is_none(), "{}", turns[0]);
+}
+
+// Prevents: a turn its worker ran on Codex's own sign-in (an owner too old
+// to name Studio's folder) kept as Studio's in the record and the status
+// (CodeRabbit on #2495, D479).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_its_worker_ran_on_the_built_in_account_is_recorded_so() {
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("studio"))).await;
+    let turns = codex_turn(&stack).await;
+    assert_eq!(turns[0]["account"]["id"], "studio");
+    let turn_id = stack.record("s1").await.turn_id;
+    let why = "The worker that holds the Codex accounts doesn't name their folders (update provider-openai-codex); this ran on the built-in sign-in.";
+    let ran = json!({"id": "default", "why": why});
+    let progress =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "progress", "account": ran });
+    report(&stack.deps, report_req(progress)).await.unwrap();
+    let expected =
+        json!({"id":"default","source":"fallback","family":"codex","name":"Personal","why":why});
+    assert_eq!(verbose_status(&stack).await["account"], expected);
+    let done =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed", "account": ran });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let record = stack.record("s1").await;
+    assert_eq!(
+        serde_json::to_value(record.account.unwrap().public()).unwrap(),
+        expected
+    );
+
+    // A worker that ran it on the turn's own account changes nothing.
+    stack.data.lock().unwrap().calls.clear();
+    codex_turn(&stack).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let same = json!({"id": "studio"});
+    let done =
+        json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed", "account": same });
+    report(&stack.deps, report_req(done)).await.unwrap();
+    let account = stack.record("s1").await.account.unwrap();
+    assert_eq!(
+        (account.id.as_str(), account.source),
+        ("studio", crate::accounts::AccountSource::Global)
+    );
+}
+
+// Prevents: a Codex turn decided from a listing its owner couldn't read
+// (`unavailable`, no default, no accounts): an unpinned one ran on Codex's
+// own sign-in, a pinned one failed for good as unknown (CodeRabbit on #2495).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_owner_that_can_t_read_its_accounts_fails_the_turn_for_now() {
+    let mut unreadable = codex_accounts(Value::Null);
+    let family = &mut unreadable["harnesses"][0];
+    family["state"] = json!("unavailable");
+    family["detail"] = json!("The accounts file can't be read.");
+    family["error"] = json!({"code":"failed","message":"The accounts file can't be read."});
+    family["accounts"] = json!([]);
+    for metadata in [json!({}), json!({"accounts":{"codex":"studio"}})] {
+        let (stack, _dir) = codex_harness(metadata.clone(), unreadable.clone()).await;
+        assert!(codex_turn(&stack).await.is_empty(), "{metadata}");
+        let record = stack.record("s1").await;
+        let failure = record.failure.unwrap();
+        assert_eq!(failure.code, "harness.accounts_unavailable", "{metadata}");
+        assert!(failure.retryable, "{metadata}");
+        // Nothing remembered from it: no fallback reads its missing default.
+        assert!(stack.deps.accounts_facade.last_listed("codex").is_none());
+    }
+}
+
+// Prevents: a harness that declares neither `accounts` nor a family handed
+// one, or the Codex owner asked for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_of_no_family_never_asks_the_codex_owner() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.codex_owner = codex_accounts(json!("default"));
+        data.metadata = json!({"accounts":{"codex":"studio"}});
+    }
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": "hello" })),
+    )
+    .await
+    .unwrap();
+    assert!(
+        stack
+            .calls("provider::openai-codex::accounts::list")
+            .is_empty()
+    );
+    let turn = &stack.calls("acp-fake::harness::turn")[0];
+    assert!(turn.get("account").is_none(), "{turn}");
+}
+
 // Prevents: a turn failed, or handed a made-up account, where no tmux runs
 // accounts: the worker keeps its own sign-in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3252,7 +3627,8 @@ async fn a_metadata_read_that_fails_refuses_the_turn_as_retryable() {
     let stack = claude_harness(json!({}), tmux_accounts()).await;
     stack.data.lock().unwrap().fail_session_get = true;
 
-    let resolved = crate::accounts::resolve_foreign(&stack.deps, "s1").await;
+    let resolved =
+        crate::accounts::resolve_foreign(&stack.deps, "s1", crate::accounts::PROVIDER).await;
 
     let crate::accounts::Resolved::Unavailable(detail) = resolved else {
         panic!("{resolved:?}");

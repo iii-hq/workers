@@ -201,6 +201,9 @@ describe('BrowserConfigEditor schema parity', () => {
       'live_view',
       'allowed_schemes',
       'max_snapshot_nodes',
+      'render_pdf_max_bytes',
+      'render_pdf_max_concurrent',
+      'render_pdf_timeout_ms',
       'default_origin_policy',
       'origin_policies',
       'allow_history_access',
@@ -211,6 +214,23 @@ describe('BrowserConfigEditor schema parity', () => {
     ]) {
       expect(html).toContain(`data-field="${field}`)
     }
+  })
+
+  it('limits concurrent PDF renders to two by default', () => {
+    const input = renderSection('limits').match(/<input[^>]*data-field="render_pdf_max_concurrent"[^>]*>/)?.[0]
+    expect(input).toContain('placeholder="2"')
+    expect(input).toContain('min="1"')
+  })
+
+  it('shows the overall PDF render deadline in milliseconds', () => {
+    const input = renderSection('limits').match(/<input[^>]*data-field="render_pdf_timeout_ms"[^>]*>/)?.[0]
+    expect(input).toContain('placeholder="90000"')
+    expect(input).toContain('min="1"')
+  })
+
+  it('shows the transport-safe PDF limit when no size is configured', () => {
+    const input = renderSection('limits').match(/<input[^>]*data-field="render_pdf_max_bytes"[^>]*>/)?.[0]
+    expect(input).toContain('placeholder="49283072"')
   })
 
   it('edits the proxies a private tab may use as a list, empty by default', () => {

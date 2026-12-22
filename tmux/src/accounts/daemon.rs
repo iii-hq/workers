@@ -288,7 +288,7 @@ pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
             continue;
         };
         let outcome = match plan {
-            Ok(plan) => super::moves::apply(&tmux, accounts, pane, &plan).await,
+            Ok(plan) => super::moves::apply(&tmux, accounts, pane, &plan, None).await,
             Err(error) => Err(error),
         };
         match outcome {
@@ -307,8 +307,15 @@ pub async fn pending_tick(collector: &Arc<Collector>, monitor: &Arc<Monitor>) {
                     .account
                     .clone()
                     .unwrap_or_else(|| super::GLOBAL.into());
-                match super::moves::set_marks(&tmux, id, &mark, pane.info.skip_permissions, None)
-                    .await
+                match super::moves::set_marks(
+                    &tmux,
+                    id,
+                    &mark,
+                    None,
+                    pane.info.skip_permissions,
+                    None,
+                )
+                .await
                 {
                     Ok(()) => accounts.forget_waiting(id),
                     // The mark is still there: the pane keeps waiting, and
