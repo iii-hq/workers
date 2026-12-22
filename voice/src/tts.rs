@@ -262,7 +262,7 @@ pub fn clip_text(text: &str, max_chars: usize) -> Result<String, String> {
 }
 
 /// What a speak call produced.
-#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, serde::Serialize, schemars::JsonSchema)]
 pub struct Spoken {
     /// `host`, `piper`, `openai`, or `router`.
     pub backend: String,
@@ -276,6 +276,14 @@ pub struct Spoken {
     /// MIME type of `audio_base64`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
+    /// Voice that read the text, when the worker knows it: on Piper, the id
+    /// of the voice in `voice::models::list`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// Length of the audio in seconds, on every backend whose audio is WAV
+    /// or MP3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
 }
 
 pub struct Speaker;
@@ -309,11 +317,13 @@ impl Speaker {
                 let rate = rate_wpm.unwrap_or(cfg.tts.rate_wpm);
                 let audio = local_speech(&command, &text, voice, rate).await?;
                 Ok(Spoken {
+                    duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "host".into(),
                     speech_id,
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Piper => {
@@ -334,21 +344,26 @@ impl Speaker {
                 })
                 .await?;
                 Ok(Spoken {
+                    voice: Some(cfg.tts.piper.model.clone()),
+                    duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "piper".into(),
                     speech_id,
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Openai => {
                 let (audio, mime) = remote_speech(cfg, &text, voice).await?;
                 Ok(Spoken {
+                    duration_secs: crate::audio::encoded_secs(&audio),
                     backend: "openai".into(),
                     speech_id,
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some(mime),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Router => {
