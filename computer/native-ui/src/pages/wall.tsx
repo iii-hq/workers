@@ -20,7 +20,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { mayTake } from '../actions'
-import { triedText } from '../model/acts'
+import { type Group, triedText } from '../model/acts'
 import type { Session } from '../model/api'
 import { asks, MINUTE } from '../model/words'
 import {
@@ -39,6 +39,7 @@ import {
 } from '../store'
 import {
   ActRow,
+  AskedRow,
   LiveScreen,
   More,
   Notice,
@@ -73,6 +74,20 @@ export const go = {
   task: (s: Session) => void iii.nav.push('task', { session: s.session }),
   did: (params: { computer?: string; act?: string } = {}) => void iii.nav.push('did', params),
 }
+
+type Line = { at: number; group: Group; asks?: undefined } | { at: number; asks: Session; group?: undefined }
+/** What was done, and the tasks that stopped to ask, the newest first. */
+const lines = (): Line[] =>
+  [
+    ...wall()
+      .filter(asks)
+      .map((s): Line => ({ at: s.run?.endedAt ?? 0, asks: s })),
+    ...grouped()
+      .slice(0, ROWS)
+      .map((group): Line => ({ at: group.act.at, group })),
+  ]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, ROWS)
 
 export function WallPage() {
   const waiting = createMemo(() => wall().filter(needsYou))
@@ -119,14 +134,18 @@ export function WallPage() {
                       fallback={<Quiet>Nothing yet. What is clicked and typed on them shows up here.</Quiet>}
                     >
                       <Column>
-                        <For each={grouped().slice(0, ROWS)}>
-                          {(g) => (
-                            <ActRow
-                              group={g}
-                              named
-                              onPress={() => go.did({ computer: g.act.computer, act: g.act.id })}
-                            />
-                          )}
+                        <For each={lines()}>
+                          {(line) =>
+                            line.asks ? (
+                              <AskedRow of={line.asks} onPress={() => go.task(line.asks)} />
+                            ) : (
+                              <ActRow
+                                group={line.group}
+                                named
+                                onPress={() => go.did({ computer: line.group.act.computer, act: line.group.act.id })}
+                              />
+                            )
+                          }
                         </For>
                       </Column>
                     </Show>
@@ -207,7 +226,7 @@ function Other(props: { of: Session }) {
       testTag={`other-${props.of.session}`}
       title={nameOf(props.of)}
       subtitle={stuck(props.of) ? 'Stuck' : stateOf(props.of).text}
-      tone={needsYou(props.of) ? 'attention' : undefined}
+      subtitleTone={needsYou(props.of) ? 'attention' : undefined}
       onPress={() => setChosen(props.of.session)}
       leading={
         <Column padding={[8, 0]}>

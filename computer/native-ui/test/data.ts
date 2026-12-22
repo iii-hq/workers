@@ -88,7 +88,13 @@ export const ACTS: Json[] = [
   act(SANDBOX, at(14, 26, 0), CONFIRM),
 ].reverse()
 
-export const ASKING = { run: 'run-1', app: 'Tally', stage: 'asking', started_ms: at(14, 25, 5) }
+export const ASKING = {
+  run: 'run-1',
+  app: 'Tally',
+  stage: 'asking',
+  started_ms: at(14, 25, 5),
+  ended_ms: at(14, 25, 40),
+}
 export const TASK: Json = {
   ...ASKING,
   status: 'needs_text',

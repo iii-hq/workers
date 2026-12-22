@@ -50,6 +50,7 @@ import {
   stuck,
   useComputers,
   usePlace,
+  useTask,
 } from './store'
 
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
@@ -390,6 +391,21 @@ export const ActRow = (props: {
       onPress={() => props.onPress?.()}
       leading={props.pictured ? <Touched act={act()} width={72} height={46} /> : undefined}
       trailing={props.pictured ? <Timestamp at={act().at} style="time" role="codeSmall" tone="muted" /> : undefined}
+    />
+  )
+}
+
+/** A task that stopped at a field: when, and what it needs. */
+export const AskedRow = (props: { of: Session; onPress: () => void }) => {
+  const task = useTask(() => props.of)
+  return (
+    <ListRow
+      testTag={`asked-${props.of.session}`}
+      time={props.of.run?.endedAt ?? null}
+      hue="amber"
+      title={props.of.run?.conversation ? 'A task stopped to ask' : 'Your task stopped to ask'}
+      subtitle={`${nameOf(props.of)}.${task()?.asks ? ` It needs “${task()?.asks}”` : ' It needs a text'}`}
+      onPress={() => props.onPress()}
     />
   )
 }

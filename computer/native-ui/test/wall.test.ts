@@ -62,15 +62,16 @@ describe('the wall at 14:26:08', () => {
 
   it('tells what they did, the same thing three times as one', async () => {
     await wall()
-    const rows = host.findAll({ type: 'ListRow' }).filter((n) => String(n.props?.testTag).startsWith('act-'))
+    const rows = host.findAll({ type: 'ListRow' }).filter((n) => /^(act|asked)-/.test(String(n.props?.testTag)))
     expect(rows.map((n) => [n.props?.title, n.props?.subtitle])).toEqual([
       ['Clicked the same place 3 times', 'Sandbox. Nothing changed'],
+      ['Your task stopped to ask', 'This Mac. It needs “Shelf”'],
       ['Typed into “Count”', 'This Mac. The text isn’t shown'],
       ['Typed into “Delivery”', 'This Mac. The text isn’t shown'],
       ['Pressed “Add a line”', 'This Mac. The screen changed'],
       ['Clicked at the bottom right', 'Sandbox. The screen changed'],
-      ['Clicked on the right', 'Sandbox. The screen changed'],
     ])
+    expect(rows[1]?.props?.time).toBe(at(14, 25, 40))
     expect(rows[0]?.props?.time).toBe(at(14, 26))
     await host.press(String(rows[0]?.props?.testTag))
     expect(deck().at(-1)).toEqual(['did', { computer: 'c2-1', act: ACTS[0].id }])
