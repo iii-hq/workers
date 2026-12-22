@@ -60,7 +60,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
       title={item.value()?.card.title ?? 'Artifacts'}
       subtitle={`${props.at.repo} #${props.at.number}, artifacts`}
       actions={
-        <>
+        <Row gap={12} align="center">
           <Text role="small" tone={says()?.tone === 'default' ? 'muted' : (says()?.tone ?? 'muted')} maxLines={1}>
             {says()?.text ?? ''}
           </Text>
@@ -84,7 +84,7 @@ export function Gallery(props: { at: Ref; first: number; url: string }) {
                 )
             }}
           />
-        </>
+        </Row>
       }
       shortcuts={[{ id: 'approve', keys: 'a', label: 'Approve' }]}
       onShortcut={() => yes(approveAsking)}
@@ -140,7 +140,9 @@ function Made(props: { at: Ref; artifact: ArtifactCard; on: boolean; pick: () =>
     <ListRow
       testTag={`pick-${a().number}`}
       title={a().name}
-      subtitle={[what(a()), a().behind ? freshness(a().behind).text : ''].filter(Boolean).join(', ')}
+      subtitle={[a().kind === 'html' ? 'A report' : what(a()), a().behind ? freshness(a().behind).text : '']
+        .filter(Boolean)
+        .join(', ')}
       selected={props.on}
       leading={
         <Show

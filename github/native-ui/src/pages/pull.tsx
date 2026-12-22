@@ -256,7 +256,7 @@ export function Strip(props: { at: Ref; of: Artifacts | null; all?: boolean }) {
                 padding={14}
                 onPress={() => openArtifact(props.at, a.number)}
               >
-                <Column weight={1} gap={6}>
+                <Column height={THUMB - 30} gap={6}>
                   <Icon name={a.kind === 'html' ? 'sliders-horizontal' : 'file'} tone="muted" />
                   <Column weight={1} />
                   <Text role="strong" maxLines={3}>
@@ -294,7 +294,7 @@ function Thumbs(props: { at: Ref; artifact: ArtifactCard; most: number }) {
           when={m.kind === 'picture'}
           fallback={
             <Card a11yLabel="The recording" padding={0} width={THUMB / 2} height={THUMB} onPress={() => show(m.url)}>
-              <Column width={-1} height={-1} align="center" justify="center" gap={6}>
+              <Column width={-1} height={THUMB - 2} align="center" justify="center" gap={6}>
                 <Icon name="play" size={22} />
                 <Text role="small" tone="muted">
                   Video

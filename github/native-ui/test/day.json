@@ -1000,7 +1000,7 @@
       },
       {
         "at": "2026-12-18T16:20:00Z",
-        "body": "The button must stay on while we wait. People think that the page is stuck.",
+        "body": "About [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 2:\n\nThe button must stay on while we wait. People think that the page is stuck.",
         "id": 9002,
         "kind": "review",
         "state": "CHANGES_REQUESTED",
@@ -1028,7 +1028,7 @@
       },
       {
         "at": "2026-12-18T16:46:00Z",
-        "body": "Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in the artifacts, version 3.",
+        "body": "Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 3.",
         "id": 9006,
         "kind": "comment",
         "url": "https://github.com/acme/shop/pull/482#issuecomment-9006",

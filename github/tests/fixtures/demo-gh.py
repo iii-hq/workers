@@ -356,7 +356,7 @@ class Day:
 
     def items(self):
         at, ago, say = self.at, self.ago, self.say
-        asked_change = self.review('mira', at('13:20'), 'CHANGES_REQUESTED', 'The button must stay on while we wait. People think that the page is stuck.', 'a7733e1')
+        asked_change = self.review('mira', at('13:20'), 'CHANGES_REQUESTED', 'About [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 2:\n\nThe button must stay on while we wait. People think that the page is stuck.', 'a7733e1')
         yes = self.review('mira', at('14:02'), 'APPROVED', 'Much better. I tried it with the warehouse off and on, on my phone.', '9f2c1ab')
         too_long = self.review('mira', at('12:31'), 'COMMENTED', '', '41d0e7c')
         leo_asks = self.review('leo', at('14:05'), 'CHANGES_REQUESTED')
@@ -370,7 +370,7 @@ class Day:
                           self.commit('a7733e1', at('12:58'), 'Say what is going on, in a sentence'),
                           asked_change,
                           self.commit('9f2c1ab', at('13:44'), 'Keep the button on while we wait'),
-                          say(AGENT, at('13:46'), 'Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in the artifacts, version 3.'),
+                          say(AGENT, at('13:46'), 'Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 3.'),
                           yes,
                           say('leo', at('14:10'), '2.4 waits for this, #481 and #470. The freeze starts at 16:00.')],
                       threads=[self.thread('inventory/src/sync.ts', 46, review=too_long['fullDatabaseId'], hunk=FILES_482[3][2].split('\n   }')[0], said=[
