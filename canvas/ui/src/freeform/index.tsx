@@ -39,6 +39,7 @@ import { EXPORT_BG, loadFreeform, type FreeformBundle } from '../lib/loaders'
 import type { CanvasRecord } from '../lib/types'
 import { downloadBlob, downloadSvg } from '../page/export'
 import { ExportMenu, type ExportOptions } from '../page/ExportMenu'
+import { opensInATab, webHost } from './held'
 import { exportFilename, parseSceneSource } from './scene'
 
 /** How long the whiteboard must stay quiet before a change is saved. */
@@ -455,6 +456,26 @@ function FreeformEditor({
     }
   }, [])
 
+  // Embeds the person asked for, this mount only. The link is in the key: an
+  // element whose address changes afterwards is held again.
+  const [shownEmbeds, setShownEmbeds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+  const renderEmbeddable = useCallback(
+    ({ id, link }: { id: string; link: string | null }) => {
+      const key = `${id} ${link}`
+      // null: excalidraw draws its own frame.
+      if (shownEmbeds.has(key)) return null
+      return (
+        <HeldEmbed
+          link={link ?? ''}
+          onShow={() => setShownEmbeds((shown) => new Set(shown).add(key))}
+        />
+      )
+    },
+    [shownEmbeds],
+  )
+
   const Excalidraw = bundle.Excalidraw
   // ParsedScene is structurally a subset of ExcalidrawInitialDataState;
   // excalidraw runs every initialData through its own restore(), which is
@@ -494,8 +515,41 @@ function FreeformEditor({
           initialData={excalidrawInitialData}
           theme={theme}
           onChange={handleChange}
+          renderEmbeddable={renderEmbeddable}
         />
       </div>
+    </div>
+  )
+}
+
+/** Stands in for an embed (a video, a design) until the person asks for it:
+    drawing it loads the other site. */
+function HeldEmbed({ link, onShow }: { link: string; onShow: () => void }) {
+  const host = webHost(link)
+  if (host === null) return <div className="cv-held">Nothing to show here</div>
+  return (
+    // A key pressed on the button is not one of the board's shortcuts.
+    <div className="cv-held" onKeyDown={(e) => e.stopPropagation()}>
+      <span className="cv-held__host">{host}</span>
+      {opensInATab(host) ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          title={`open ${host} in a new tab`}
+          onClick={() => window.open(link, '_blank', 'noopener,noreferrer')}
+        >
+          Open
+        </Button>
+      ) : (
+        <Button
+          variant="secondary"
+          size="sm"
+          title={`show what is on ${host}`}
+          onClick={onShow}
+        >
+          Show
+        </Button>
+      )}
     </div>
   )
 }

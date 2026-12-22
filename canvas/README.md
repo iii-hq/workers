@@ -124,6 +124,15 @@ background-or-transparent and light-or-dark choice independent of the
 console theme. In chat, a `canvas::*` call renders as the diagram it
 touched, not as JSON.
 
+A whiteboard loads nothing from another site by itself, wherever its
+elements came from (an agent, a paste, a dropped file, a library). A picture
+is drawn when its bytes are in the scene (`files[].dataURL` as a `data:`
+address); one that points at another server shows as a box with the host. An
+embed, such as a video, is a box with its host and a button that shows that
+one, or opens it in a new tab when the embed would bring a script along. An
+`iframe` element with HTML of its own never runs. The scene keeps all of
+them as they were written. The editor's own fonts come from unpkg.com.
+
 ## Configuration
 
 Configuration lives in the `configuration` worker under the id `canvas` and
