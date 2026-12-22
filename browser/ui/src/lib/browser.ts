@@ -64,7 +64,7 @@ export const sessionInfoSchema = z.object({
   session_id: z.string(),
   url: z.string(),
   title: z.string().optional(),
-  /** The page's icon: a `data:` URL, or the icon's own http(s) URL. */
+  /** The page's icon as a `data:` URL. Older workers may send its address. */
   favicon: z.string().optional(),
   headless: z.boolean(),
   created_ms: z.number(),

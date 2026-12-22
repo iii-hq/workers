@@ -45,8 +45,12 @@ export function tabLabel(tab: Pick<BrowserSessionInfo, 'title' | 'url'>): string
   return hostOf(tab.url) || tab.url
 }
 
+const READ_ICON = /^data:(image\/|application\/octet-stream)/i
+
 /** The page's favicon, falling back to `fallback` when it has none or the
- * image fails to load (an icon URL this browser can't reach). */
+ * image fails to load. Only an icon the worker read itself (a `data:` URL) is
+ * shown: an address, which older workers send, would be loaded from the
+ * viewer's own machine and tell that site who is watching. */
 export function Favicon({
   src,
   fallback,
@@ -55,7 +59,7 @@ export function Favicon({
   fallback: ReactNode
 }) {
   const [failed, setFailed] = useState<string | null>(null)
-  if (!src || failed === src) return <>{fallback}</>
+  if (!src || !READ_ICON.test(src) || failed === src) return <>{fallback}</>
   return (
     <img
       src={src}
