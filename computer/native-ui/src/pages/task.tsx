@@ -32,7 +32,7 @@ import {
 import { FN, type Session, type Task, why } from '../model/api'
 import { actTitle, SECOND, span } from '../model/words'
 import { acts, call, loadSessions, nameOf, session, sessions, usePicture, useTask } from '../store'
-import { More, Section, Thumb, tall, useBusy, Waiting } from '../ui'
+import { Middle, More, Section, Thumb, tall, useBusy, Waiting } from '../ui'
 import { Gone } from './gone'
 import { go } from './wall'
 
@@ -160,9 +160,9 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
     return [...all, ending(t)]
   })
   const end = () => once(() => endRun(props.of))
-  const width = () => Math.min(560, iii.env.width - 32)
+  const width = () => Math.min(568, iii.env.width - 32)
   return (
-    <Column weight={1}>
+    <Middle>
       <Scroll weight={1}>
         <Column gap={16} padding={16}>
           <Sentence
@@ -211,7 +211,7 @@ function Told(props: { of: Session; task: Task; onAnother: () => void }) {
           </Show>
         </Row>
       </Show>
-    </Column>
+    </Middle>
   )
 }
 
@@ -422,7 +422,7 @@ function Form(props: { of: Session; from: Task | null }) {
       }
     })
   return (
-    <Column weight={1}>
+    <Middle>
       <Scroll weight={1}>
         <Column gap={16} padding={16}>
           <Sentence
@@ -538,6 +538,6 @@ function Form(props: { of: Session; from: Task | null }) {
           {`Start on ${nameOf(props.of)}`}
         </Button>
       </Column>
-    </Column>
+    </Middle>
   )
 }

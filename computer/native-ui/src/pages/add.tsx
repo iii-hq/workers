@@ -25,6 +25,7 @@ import {
 import { FN, type Session, why } from '../model/api'
 import { isNative, nativeName } from '../model/words'
 import { call, load, nameOf, session, sessions, setChosen } from '../store'
+import { Middle } from '../ui'
 
 type Kind = 'native' | 'sandbox' | 'remote'
 
@@ -165,7 +166,7 @@ function Form(props: { onOpen: (session: string) => void }) {
   }
 
   return (
-    <Column weight={1}>
+    <Middle>
       <Scroll weight={1}>
         <Column gap={16} padding={[8, 0, 24, 0]}>
           <Column>
@@ -247,7 +248,7 @@ function Form(props: { onOpen: (session: string) => void }) {
           {label()}
         </Button>
       </Column>
-    </Column>
+    </Middle>
   )
 }
 

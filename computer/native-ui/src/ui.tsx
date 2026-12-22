@@ -66,6 +66,15 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
 export const isWide = (): boolean => iii.env.windowClass === 'wide'
 /** Room for a third column beside the screen. */
 export const isRoomy = (): boolean => isWide() && iii.env.width >= 1080
+/** A page to fill in: on a wide window a column in the middle, not lines from side to side. */
+const MIDDLE = 600
+export const Middle = (props: { children: JSX.Element }) => (
+  <Column weight={1} align="center">
+    <Column weight={1} width={isWide() ? Math.min(MIDDLE, iii.env.width) : -1}>
+      {props.children}
+    </Column>
+  </Column>
+)
 
 /** How far from the edge a page's own pieces start; a row brings it along. */
 export const SIDE = 16
