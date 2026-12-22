@@ -95,6 +95,13 @@ export function fetchResources(iii: ExtensionIii): Promise<ResourcesSummary> {
   return iii.call<ResourcesSummary>('control-plane::resources::summary', {})
 }
 
+/** Each core's own load, from the system worker. A core with no second reading yet makes the ruler wait. */
+export async function fetchCores(iii: ExtensionIii): Promise<number[] | null> {
+  const { cpu } = await iii.call<{ cpu: { cores?: (number | null)[] } }>('system::snapshot', {})
+  const cores = cpu.cores ?? []
+  return cores.length > 0 && cores.every((c): c is number => c != null) ? (cores as number[]) : null
+}
+
 export function fetchGraph(iii: ExtensionIii, activityId: string): Promise<GraphResponse> {
   return iii.call<GraphResponse>('control-plane::activities::graph', { activity_id: activityId, depth: 2 })
 }

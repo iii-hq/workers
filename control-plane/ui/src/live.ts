@@ -6,13 +6,13 @@ import {
   type DetailSnapshot,
   fetchDetail,
   fetchGraph,
+  fetchCores,
   fetchResources,
   fetchWork,
   LIVE_EVENTS,
   SAMPLE_EVENTS,
   type WorkSnapshot,
 } from './api'
-import { pushSample } from './model'
 import type { GraphResponse, ResourcesSummary } from './types'
 
 export interface Live<T> {
@@ -60,11 +60,11 @@ export function useWork(host: Host): Live<WorkSnapshot> {
 
 export interface MachineLive {
   summary: ResourcesSummary | null
-  /** The CPU readings seen since the page opened. */
-  cpu: number[]
+  /** Each core's load in percent, read with every sample; null without the system worker. */
+  perCore: readonly number[] | null
 }
 
-/** The machine's numbers, sampled by the control plane only while the page watches. */
+/** The machine's numbers, live: re-read on each sample of the control plane. */
 export function useMachine(host: Host): MachineLive {
   const fetch = useCallback(() => guarded(() => fetchResources(host.iii)), [host])
   const live = useWorkerLive<ResourcesSummary>({
@@ -73,16 +73,21 @@ export function useMachine(host: Host): MachineLive {
     fetch,
     handlerId: 'iii::control-plane-ui::resources',
   })
-  const [cpu, setCpu] = useState<number[]>([])
-  const seen = useRef<number | null>(null)
+  const [perCore, setPerCore] = useState<readonly number[] | null>(null)
   const sampled = live.data?.machine?.sampled_at ?? null
-  const reading = live.data?.machine?.cpu_percent ?? null
+  const measured = live.data?.machine?.cpu_percent != null
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one read per sample, so the columns and the total agree
   useEffect(() => {
-    if (reading == null || sampled === seen.current) return
-    seen.current = sampled
-    setCpu((series) => pushSample(series, reading))
-  }, [reading, sampled])
-  return { summary: live.data, cpu }
+    if (!measured) return
+    let stale = false
+    fetchCores(host.iii)
+      .then((cores) => !stale && setPerCore(cores))
+      .catch(() => !stale && setPerCore(null))
+    return () => {
+      stale = true
+    }
+  }, [host, measured, sampled])
+  return { summary: live.data, perCore }
 }
 
 /** One activity's record, refetched when that activity changes. */

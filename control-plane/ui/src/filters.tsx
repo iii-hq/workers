@@ -173,6 +173,13 @@ export function FilterBar({ filters, onFilters, projects, messages, schedules, p
             <Search size={16} />
           </IconButton>
           {filterMenu}
+          {filters.sort !== 'tree' && (
+            <Button size="lg" variant="secondary" className="is-set cp-fs-sorted" aria-label={`Sorted: ${sort?.label}. Back to the tree`} onClick={() => set({ sort: 'tree' })}>
+              <ArrowDown size={16} />
+              {sort?.chip}
+              <X size={16} />
+            </Button>
+          )}
         </div>
         {field}
       </>

@@ -35,12 +35,13 @@ import { useBriefingScope, useMarkSeen, useSummary } from './live-company'
 import { useIsPhone, useWidth } from './media'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
+import { heavyChip, stillHeavy } from './heavy'
 import { isCatchingUp, isUnresponsive, queueEntries, stripView, workViewState } from './model'
 import { ownActivityId } from './model-detail'
 import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
 import { bulkCounts, flagsOf, isScheduled } from './model-work'
 import { NewWorkDialog, StartedPanel, type StartedInfo } from './newwork'
-import { openInTerminal, StopOutsidePopover } from './outside'
+import { openInTerminal } from './outside'
 import { PreviewHost } from './preview'
 import { QueueCard, type QueueHandlers } from './queue'
 import { SharingView } from './sharing'
@@ -82,8 +83,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const [started, setStarted] = useState<StartedInfo | null>(null)
   const [message, setMessage] = useState<{ threadId: string; draft: boolean; key: number } | null>(null)
   const [groupBy, setGroupBy] = useState<GroupBy>('person')
-  const [stopping, setStopping] = useState<{ activity: ActivitySummary; anchor: HTMLElement | null } | null>(null)
-  const askStop = useCallback((activity: ActivitySummary, anchor: HTMLElement | null) => setStopping({ activity, anchor }), [])
   const [outsideNote, setOutsideNote] = useState<{ headline: string; detail: string } | null>(null)
   const segRow = useRef<HTMLDivElement>(null)
   const { ref: paneRef, width } = useWidth()
@@ -140,7 +139,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
   const wide = width >= 1000
   const narrow = width > 0 && width < 720
   const side = wide && view === 'work'
-  const flags = useMemo(() => flagsOf(snapshot?.attention ?? [], known), [snapshot, known])
+  const heavy = useMemo(() => (unresponsive ? [] : stillHeavy(machine.summary?.heavy, new Set(snapshot?.completed.map((a) => a.id)))), [machine.summary, snapshot, unresponsive])
+  const flags = useMemo(() => flagsOf(snapshot?.attention ?? [], known, heavy), [snapshot, known, heavy])
   const question = useQuestion({
     host,
     active,
@@ -152,7 +152,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenAttention: () => setView('attention'),
   })
   const { ask } = question
-  const lineAt = (from: 'row' | 'detail') => (question.request?.from === from ? question.line : null)
+  const lineAt = (from: 'row' | 'detail' | 'strip') => (question.request?.from === from ? question.line : null)
   const sideOpen = side && (selectedId != null || question.panel)
   const drillOpen = view === 'work' && !wide && selectedId != null
 
@@ -268,7 +268,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     onOpenTicket: (t) => openPane({ activity: t }),
     onOpenPane: openPane,
     viaCloud: () => false,
-    onStopOutside: askStop,
     onOpenTerminal: (a) => {
       setOutsideNote(null)
       void openInTerminal(host, a).then((r) => {
@@ -314,6 +313,13 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
     // biome-ignore lint/correctness/useExhaustiveDependencies: the handlers read the selection
   }, [pane.commands, selectedActivity, chat.open])
 
+  // Everything in one order: what the strip talks about can be in any project, or in none.
+  const showBy = (sort: 'cpu' | 'memory') => {
+    setMessage(null)
+    setView('work')
+    setFilters({ ...NO_FILTERS, scheduleSort: filters.scheduleSort, sort })
+  }
+
   const attentionCount = snapshot?.openAttention || snapshot?.attention.length || 0
   const closeSide = () => {
     setSelectedId(null)
@@ -342,6 +348,7 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           setView(next)
         }}
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
+        heavy={heavy.find((h) => h.activity_id === inline) ?? null}
         onOpenChat={openChatOf}
         onOpenLink={openLink}
         nameOf={nameOf}
@@ -461,10 +468,10 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         line={lineAt('detail')}
         onMaximize={() => openActivity(host, selectedId)}
         cpuCount={machine.summary?.machine?.cpu_count ?? null}
+        heavy={heavy.find((h) => h.activity_id === selectedId) ?? null}
         onOpenChat={openChatOf}
         onOpenLink={openLink}
         nameOf={nameOf}
-        onStopOutside={askStop}
         onOpenTerminal={handlers.onOpenTerminal}
       />
     ) : null
@@ -503,6 +510,8 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
         <WorkView
           snapshot={snapshot}
           machine={machine.summary}
+          heavy={heavy}
+          perCore={machine.perCore}
           handlers={handlers}
           filters={filters}
           onFilters={setFilters}
@@ -682,7 +691,21 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
           </>
         }
       />
-      <MachineStrip view={strip} cpu={machine.cpu} loading={machine.summary == null && !unresponsive && work.loading} />
+      <MachineStrip
+        view={strip}
+        perCore={unresponsive ? null : machine.perCore}
+        heavy={heavyChip(heavy)}
+        line={question.stopping ? null : lineAt('strip')}
+        stopping={question.stopping}
+        stopped={question.stopped}
+        sorted={view === 'work' && filters.show === 'all' && filters.sort === 'cpu'}
+        loading={machine.summary == null && !unresponsive && work.loading}
+        phone={narrow || phone}
+        onSort={() => (view === 'work' && filters.show === 'all' && filters.sort === 'cpu' ? setFilters({ ...filters, sort: 'tree' }) : showBy('cpu'))}
+        onShow={showBy}
+        onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
+        onOpenHistory={() => setView('history')}
+      />
       <PageBody side={pane.panelSide}>
         <PageMain>
           <div className={`cp-ui-pane ${narrow || phone ? 'is-narrow' : ''}`} ref={paneRef}>
@@ -731,7 +754,6 @@ export function ActivityPage({ host, ...pane }: { host: Host } & PageRenderProps
       </PageBody>
       {!(view === 'work' && wide) && question.panel && previewIn('dialog')}
       {!drillIn && newWorkView}
-      {stopping && <StopOutsidePopover host={host} activity={stopping.activity} anchor={stopping.anchor} onClose={() => setStopping(null)} onStopped={work.refresh} />}
     </PageShell>
   )
 }

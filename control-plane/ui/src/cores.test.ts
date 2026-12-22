@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { coreFills, coresOf, coresWord, machineCores, rulerWidth } from './cores'
+import { coreFills, coresOf, coresText, coresWord, machineCores, rulerWidth } from './cores'
 
 describe('CPU in cores', () => {
   it('turns both readings into cores', () => {
@@ -9,6 +9,7 @@ describe('CPU in cores', () => {
     expect(machineCores(41, null)).toBeNull()
   })
   it('says a whole core as a word, anything else as a number', () => {
+    expect([1.4, 1, 3, 0.4].map(coresText)).toEqual(['1.4 cores', '1 core', '3 cores', '0.4 cores'])
     expect([0.02, 0.4, 0.98, 1, 1.04, 1.4, 3, 0].map(coresWord)).toEqual(['0.0', '0.4', '1 core', '1 core', '1 core', '1.4', '3 cores', '0.0'])
   })
   it('one full column is one core, from the left when only the total is known', () => {

@@ -26,6 +26,7 @@ import {
 } from './board-data'
 import { buildTimeline, type LaneBy } from './charts'
 import { ArcGauge, GuaranteeMarks, type Mark, NestedGauge, PortGraph, QueueTokens, queueLanes, Treemap, Trend } from './drawings'
+import { coresText, machineCores } from './cores'
 import { useRead } from './live'
 import { useIsPhone } from './media'
 import { actionWord, attentionKindWord, glyphOf, kindWord } from './model'
@@ -144,6 +145,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
   const { view, projectSeries, config } = live.data
   const { summary, cpu, leases } = view
   const m = summary.machine
+  const cores = machineCores(m?.cpu_percent, m?.cpu_count)
   const projectName = (id: string | null) => (id ? (names.get(id) ?? id) : 'Machine')
   const groupLabel = (key: string) => groupName(key, projectName)
   const owners = new Map(summary.top.map((a) => [a.id, a]))
@@ -174,7 +176,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
             ) : (
               <div className="cp-ui-gs">
                 <div className="cp-ui-gcol">
-                  <ArcGauge value={m.cpu_percent} limit={100} text={m.cpu_percent != null ? `${Math.round(m.cpu_percent)}%` : '—'} label="CPU" mark={false} />
+                  <ArcGauge value={m.cpu_percent} limit={100} text={cores != null ? cores.toFixed(1) : '—'} label="CPU" sub={m.cpu_count ? `of ${m.cpu_count} cores` : undefined} mark={false} />
                   <Trend values={cpu.map((p) => p.cpu_percent ?? 0)} max={100} label="CPU over the last half hour" />
                 </div>
                 <div className="cp-ui-gcol">
@@ -228,7 +230,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
               }}
               measure={measure}
               onOpen={onOpen}
-              describe={(a) => `${a.name}: ${a.cpu_percent != null ? `${Math.round(a.cpu_percent)}% CPU` : 'no CPU reading'}, ${a.rss_bytes != null ? formatBytes(a.rss_bytes) : 'no memory reading'}. Open.`}
+              describe={(a) => `${a.name}: ${a.cpu_percent != null ? `${coresText(a.cpu_percent / 100)} of CPU` : 'no CPU reading'}, ${a.rss_bytes != null ? formatBytes(a.rss_bytes) : 'no memory reading'}. Open.`}
             />
           )}
           {rows.map((a) => (
@@ -241,7 +243,7 @@ export function ResourcesView({ host, active, projects, onOpen, onStop }: { host
                 <i style={{ width: `${used(a) > 0 ? Math.max(2, Math.round((used(a) / maxUsed) * 100)) : 0}%` }} />
               </span>
               <span className="cp-ui-meta">
-                {a.cpu_percent != null ? `${Math.round(a.cpu_percent)}% · ` : ''}
+                {a.cpu_percent != null ? `${coresText(a.cpu_percent / 100)} · ` : ''}
                 {a.rss_bytes != null ? formatBytes(a.rss_bytes) : '—'}
               </span>
               {a.capabilities.includes('stop') && (

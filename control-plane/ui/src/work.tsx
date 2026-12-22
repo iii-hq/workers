@@ -7,11 +7,12 @@
  * beside a preview.
  */
 
-import { Button, EmptyState, Skeleton, StatusDot, StatusPanel } from '@iii-dev/console-ui'
+import { EmptyState, Skeleton, StatusDot } from '@iii-dev/console-ui'
 import { Activity, LoaderCircle, SearchX } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { WorkSnapshot } from './api'
 import { FilterBar } from './filters'
+import { machineCores } from './cores'
 import { countLine, countsOf } from './first'
 import { Counts, StripSkeleton } from './first-view'
 import { type MessageHandlers, MessagesView, OtherMessages } from './messages'
@@ -24,10 +25,7 @@ import {
   filterWork,
   type Filters,
   flagsOf,
-  heavyPanel,
   isFiltered,
-  isScheduled,
-  isWorker,
   NO_FILTERS,
   noMatch,
   SORTS,
@@ -36,7 +34,7 @@ import {
 } from './model-work'
 import { NeedsYouPanel } from './needsyou'
 import { type scheduleCounts as countSchedules, scheduleWords } from './schedules-model'
-import type { ActivitySummary, ResourcesSummary, SummaryResponse } from './types'
+import type { ActivitySummary, Heavy, ResourcesSummary, SummaryResponse } from './types'
 import { FlatPanel, OutsidePanel, ProjectPanel, type TreeCtx, type WorkHandlers, WorkersPanel } from './worktree'
 
 export type { Filters }
@@ -61,6 +59,9 @@ export interface WorkViewProps {
   /** The projects in the strip's order. */
   order: readonly string[]
   machine: ResourcesSummary | null
+  /** What is heavy now, and each core's own load. */
+  heavy: readonly Heavy[]
+  perCore: readonly number[] | null
   handlers: WorkPageHandlers
   filters: Filters
   onFilters: (next: Filters) => void
@@ -216,7 +217,7 @@ export function WorkError({ message, onRetry }: { message: string; onRetry: () =
 
 // --- the view -----------------------------------------------------------------------------------------
 
-export function WorkView({ snapshot, summary, order, machine, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
+export function WorkView({ snapshot, summary, order, machine, heavy, perCore, handlers, filters, onFilters, selectedId, onSelect, onOpenAttention, beside = null, phone, briefing, result, marks = null, line = null, dim, catchingUp, messageHandlers, messageRows, schedules, scheduleCounts, groupBy, onGroupBy, outsideProblem = null, dockerDown = false }: WorkViewProps) {
   const { ref: widthRef, width } = useWidth()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const setRoot = useCallback(
@@ -232,7 +233,7 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
   const now = snapshot.at
   const { active, completed, attention, projects } = snapshot
   const byId = useMemo(() => new Map(active.map((a) => [a.id, a])), [active])
-  const flags = useMemo(() => flagsOf(attention, byId), [attention, byId])
+  const flags = useMemo(() => flagsOf(attention, byId, heavy), [attention, byId, heavy])
   const orphanItems = useMemo(() => new Map(attention.filter((i) => i.kind === 'orphan' && i.activity_id).map((i) => [i.activity_id as string, i])), [attention])
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.name || p.id])), [projects])
   const projectName = useCallback((id: string | null) => (id ? (names.get(id) ?? id) : null), [names])
@@ -247,7 +248,6 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
   const matched = useMemo(() => filterWork(active, completed, filters, { byId, flags, projectName }), [active, completed, filters, byId, flags, projectName])
   const filtered = matched.active
   const visibleIds = useMemo(() => (filtering ? new Set([...filtered, ...matched.finished].map((a) => a.id)) : null), [filtering, filtered, matched.finished])
-  const heavyRows = useMemo(() => active.filter((a) => flags.heavy.has(a.id)), [active, flags.heavy])
   const all = useMemo(() => [...active, ...completed], [active, completed])
 
   const scrollTo = useCallback(
@@ -298,10 +298,10 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
     () => ({ ...messageHandlers, host: handlers.host, projects, onChanged: handlers.onChanged }),
     [messageHandlers, handlers.host, handlers.onChanged, projects],
   )
-  const heavy = heavyPanel(heavyRows, projectName, machine?.machine?.cpu_percent ?? null)
+  const heavyCount = project ? heavy.filter((h) => h.project_id === project).length : heavy.length
   const idle = active.length === 0
   const sorted = filters.sort !== 'tree'
-  const flatRows = useMemo(() => (sorted ? sortRows(filtered.filter((a) => !isWorker(a) && !isScheduled(a)), filters.sort) : []), [sorted, filtered, filters.sort])
+  const flatRows = useMemo(() => (sorted ? sortRows(filtered, filters.sort, (a) => flags.heavy.get(a.id)?.cpu_percent ?? a.cpu_percent) : []), [sorted, filtered, filters.sort, flags.heavy])
   const shownGroups = useMemo(() => {
     const keep = (id: string | null) => !filtering || [...filtered, ...matched.finished].some((a) => (a.project_id ?? null) === id)
     return groups.projects.filter((g) => keep(g.projectId))
@@ -309,7 +309,7 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
   const showOther = groups.other && (!filtering || [...filtered, ...matched.finished].some((a) => a.project_id == null))
   const nothingMatches = filtering && filtered.length === 0 && matched.finished.length === 0
   const none = nothingMatches ? noMatch(filters, filters.project !== 'all' ? projectName(filters.project) : null) : null
-  const sortChip = SORTS.find((s) => s.value === filters.sort)?.chip ?? ''
+  const sortedBy = SORTS.find((s) => s.value === filters.sort)?.title ?? ''
   const messagesOnly = filters.show === 'messages'
   const schedulesOnly = filters.show === 'schedules'
   const lens = filters.show !== 'all'
@@ -336,7 +336,7 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
       {beside == null && !lens && briefing}
       {beside == null && (
         <div className="cp-fs-row">
-          {!(lens && (phone || narrow)) && <Counts words={schedulesOnly ? (scheduleCounts ? scheduleWords(scheduleCounts) : []) : countLine(counts, { heavy: heavyRows.length, outside: project || phone || narrow ? 0 : outsideCount(active) })} />}
+          {!(lens && (phone || narrow)) && <Counts words={schedulesOnly ? (scheduleCounts ? scheduleWords(scheduleCounts) : []) : countLine(counts, { heavy: heavyCount, outside: project || phone || narrow ? 0 : outsideCount(active) })} />}
           {catchingUp && (
             <span className="cp-wk-chip">
               <LoaderCircle size={16} className="iii-ui-spin" /> Catching up
@@ -357,29 +357,6 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
         />
       )}
       {schedulesOnly && schedules}
-      {!lens && heavy && (
-        <StatusPanel
-          variant="warn"
-          headline={heavy.headline}
-          detail={heavy.detail}
-          action={
-            heavy.single ? (
-              <>
-                <Button size="sm" variant="secondary" onClick={() => scrollTo((heavy.single as ActivitySummary).id)}>
-                  Show
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => handlers.onPreview({ action: 'pause', target: { activity_id: (heavy.single as ActivitySummary).id }, title: (heavy.single as ActivitySummary).name })}>
-                  Pause…
-                </Button>
-              </>
-            ) : (
-              <Button size="sm" variant="secondary" onClick={() => onFilters({ ...filters, sort: 'cpu' })}>
-                Sort by CPU
-              </Button>
-            )
-          }
-        />
-      )}
       {lens ? null : idle && !filtering ? (
         <>
           <section className="cp-wk-panel">
@@ -405,7 +382,7 @@ export function WorkView({ snapshot, summary, order, machine, handlers, filters,
           />
         </section>
       ) : sorted ? (
-        <FlatPanel rows={flatRows} ctx={ctx} chip={sortChip} onClear={() => onFilters({ ...filters, sort: 'tree' })} projectNames={projectName} />
+        <FlatPanel rows={flatRows} ctx={ctx} title={`${project ? projectName(project) : 'Everything'}, ${sortedBy}`} sort={filters.sort} cores={machineCores(machine?.machine?.cpu_percent, machine?.machine?.cpu_count)} perCore={perCore} />
       ) : (
         <>
           {shownGroups.map((g, i) => (

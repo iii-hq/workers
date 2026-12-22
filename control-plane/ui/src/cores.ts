@@ -22,6 +22,12 @@ export function coresWord(cores: number): string {
   return whole === 1 ? '1 core' : `${whole} cores`
 }
 
+/** The same with its unit, where nothing beside it says it: "1.4 cores", "1 core". */
+export function coresText(cores: number): string {
+  const word = coresWord(cores)
+  return word.includes('core') ? word : `${word} cores`
+}
+
 /** The ruler never draws more columns than this: past it a column stands for several cores. */
 const MAX_COLUMNS = 32
 
