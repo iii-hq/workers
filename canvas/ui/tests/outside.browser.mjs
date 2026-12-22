@@ -418,6 +418,21 @@ test('exporting asks nobody', async () => {
   assert.deepEqual(asked, [])
 })
 
+/** A line on the board in one of the editor's fonts. */
+const line = (id, y, fontFamily, words) => {
+  const more = { y, fontFamily, containerId: null, text: words, originalText: words, height: 25 }
+  return { ...wordy.at(-1), id, x: 300, ...more }
+}
+
+/** The board's SVG and the families whose fonts are inside it. */
+const exportSvg = async (page) => {
+  const exported = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'svg', exact: true }).click()
+  const svg = await readFile(await (await exported).path(), 'utf8')
+  const inside = svg.matchAll(/font-family: ([^;]+);\s*src: url\(data:font\/woff2/g)
+  return { svg, fonts: new Set([...inside].map(([, family]) => family.replaceAll('"', ''))) }
+}
+
 test('a board draws and exports in fonts the worker serves', async () => {
   const families = {
     1: 'Virgil',
@@ -427,14 +442,10 @@ test('a board draws and exports in fonts the worker serves', async () => {
     7: 'Lilita One',
     8: 'Comic Shanns',
   }
-  const text = (id, y, fontFamily, words) => {
-    const more = { y, fontFamily, containerId: null, text: words, originalText: words, height: 25 }
-    return { ...wordy.at(-1), id, x: 300, ...more }
-  }
   const { page, asked } = await openBoard(
     scene([
-      ...Object.keys(families).map((id) => text(`font-${id}`, id * 40, Number(id), 'ships')),
-      text('chinese', 380, 5, '\u8ba2\u5355'),
+      ...Object.keys(families).map((id) => line(`font-${id}`, id * 40, Number(id), 'ships')),
+      line('chinese', 380, 5, '\u8ba2\u5355'),
     ]),
   )
   const faces = await page.evaluate(() =>
@@ -445,17 +456,20 @@ test('a board draws and exports in fonts the worker serves', async () => {
   }
   assert.ok(!faces.some((face) => /error|Xiaolai/.test(face)))
 
-  const exported = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'svg', exact: true }).click()
-  const svg = await readFile(await (await exported).path(), 'utf8')
-  const inside = svg.matchAll(/font-family: ([^;]+);\s*src: url\(data:font\/woff2/g)
-  assert.deepEqual(
-    new Set([...inside].map(([, family]) => family.replaceAll('"', ''))),
-    new Set(Object.values(families)),
-  )
+  const { svg, fonts } = await exportSvg(page)
+  assert.deepEqual(fonts, new Set(Object.values(families)))
   assert.ok(!svg.includes('url(http'))
   assert.deepEqual(asked, [])
   assert.deepEqual(browser.missing, [])
+})
+
+test('an exported board names no address for a font that did not come', async () => {
+  const { page } = await openBoard(scene([line('code', 0, 3, 'ships'), line('hand', 40, 5, 'sails')]))
+  await page.route('**/fonts/Cascadia/**', (route) => route.abort())
+  const { svg, fonts } = await exportSvg(page)
+  assert.deepEqual(fonts, new Set(['Excalifont']))
+  assert.equal(svg.match(/url\((?!data:)[^)]*/g), null)
+  assert.match(svg, />ships</)
 })
 
 test('saving keeps what the board holds back', async () => {

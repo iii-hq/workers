@@ -58,6 +58,12 @@ const GUARDS = [
   },
   // Excalidraw's servers draw with this one; the editor doesn't offer it.
   { name: 'liberation font', find: /("Liberation Sans"),\.\.\.[\w$]+/g, put: '$1' },
+  // An SVG carries its fonts; it names no address for one that didn't come.
+  {
+    name: 'font in an svg',
+    find: /(\.then\(([\w$]+)=>)(`@font-face )/g,
+    put: '$1$2.startsWith("data:")&&$3',
+  },
 ]
 
 const guardExcalidraw = {
