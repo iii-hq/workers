@@ -59,6 +59,7 @@ async function open(markdown) {
     }
     if (url.pathname === '/openwiki') return route.fulfill({ contentType: 'text/html', body: INDEX_HTML });
     if (url.pathname === '/openwiki/own.png') return route.fulfill({ contentType: 'image/png', body: PNG });
+    if (url.pathname === '/openwiki/never.png') return; // No answer.
     const json = api[url.pathname.replace('/openwiki/api/wikis', '')];
     return json ? route.fulfill({ json }) : route.fulfill({ status: 404, json: {} });
   });
@@ -73,6 +74,11 @@ async function open(markdown) {
 
 /** Longer than a page takes to ask for its pictures. */
 const settle = (page) => page.waitForTimeout(500);
+/** Runs in the page: a click in the middle of the element reaches it. */
+const isOnTop = (node) => {
+  const { x, y, width, height } = node.getBoundingClientRect();
+  return document.elementFromPoint(x + width / 2, y + height / 2) === node;
+};
 const fence = (text) => `\`\`\`mermaid\n${text}\n\`\`\``;
 
 const FORMS = {
@@ -177,6 +183,66 @@ for (const [part, source] of Object.entries(DIAGRAMS)) {
     await close();
   });
 }
+
+test("a form in a diagram sends nothing, to another site or to the wiki's API", async () => {
+  const form = (action) =>
+    fence(`flowchart TD\n A["<form method='post' action='${action}'><input name='q'><button>Next</button></form>"]`);
+  const { page, asked, close } = await open(`${form(`${STRANGER}/sent`)}\n\n${form('/openwiki/api/wikis')}`);
+  const posts = [];
+  page.on('request', (request) => request.method() === 'POST' && posts.push(request.url()));
+  await page.waitForFunction(() => document.querySelectorAll('.mmout button').length === 2);
+  await page.locator('.mmout button').evaluateAll((all) => all.map((button) => button.click()));
+  await settle(page);
+  assert.deepEqual([asked, posts], [[], []]);
+  assert.equal(page.url(), `${WIKI}/openwiki#/wiki/demo/page/overview`);
+  await close();
+});
+
+test("a diagram's link doesn't tell the wiki's address", async () => {
+  const { page, close } = await open(fence(`flowchart TD\n A["<a href='${STRANGER}/docs'>docs</a>"]`));
+  const [request] = await Promise.all([page.waitForRequest(`${STRANGER}/docs`), page.locator('.mmout a').click()]);
+  assert.equal(await request.headerValue('referer'), null);
+  await close();
+});
+
+// Chromium and Firefox hold a label in by themselves, WebKit doesn't: here the
+// rule is what fails, there the point under the pointer too.
+const WIDE = `<a href='${STRANGER}/' style='position:absolute;left:-3000px;top:-3000px;width:9000px;height:9000px'>x</a>`;
+const COVERS = {
+  drawn: [`A["${WIDE}"]`, '.mmout:has(svg a)'],
+  'being drawn': [`A["${WIDE}<img src='/openwiki/never.png'>"]`, 'body > div:has(> svg a)'],
+};
+for (const [when, [node, frame]] of Object.entries(COVERS)) {
+  test(`a diagram's link stays in its frame: ${when}`, async () => {
+    const { page, close } = await open(fence(`flowchart TD\n ${node}`));
+    const box = page.locator(frame);
+    await box.waitFor();
+    assert.equal(await box.evaluate((node) => getComputedStyle(node).contain), 'layout paint');
+    assert.equal(await page.locator('#search').evaluate(isOnTop), true);
+    await close();
+  });
+}
+
+test('a diagram that fails leaves nothing on the page', async () => {
+  const { page, close } = await open(
+    [
+      fence(`flowchart TD\n A["${WIDE}"] --> B@{ img: "${STRANGER}/a.png", label: "x", w: 60, h: 60 }`),
+      fence('%%{init: {"suppressErrorRendering": false}}%%\nflowchart TD\n A[[[ -->'),
+      fence('flowchart LR\n A --> B'),
+    ].join('\n\n'),
+  );
+  await page.locator('.mmout').last().locator('svg').waitFor();
+  assert.equal(await page.locator('.mmout pre').count(), 2);
+  assert.deepEqual(await page.locator('body > :not(#app, script)').evaluateAll((all) => all.map((e) => e.id)), []);
+  assert.equal(await page.locator('#search').evaluate(isOnTop), true);
+  await close();
+});
+
+test('an address with code in it is no picture', async () => {
+  const { page, close } = await open('before ![x](https://`@stranger.example/a`) after');
+  assert.equal(await page.locator('#main .md img').count(), 0);
+  await close();
+});
 
 test('the page itself loads under its policy: the font, the diagrams, the API', async () => {
   const { page, asked, refused, close } = await open(

@@ -11,7 +11,8 @@ export const INDEX_HTML = String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/mermaid@11/dist/; style-src 'unsafe-inline' https://fonts.googleapis.com/css2; font-src https://fonts.gstatic.com" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'unsafe-inline' https://cdn.jsdelivr.net/npm/mermaid@11/dist/; style-src 'unsafe-inline' https://fonts.googleapis.com/css2; font-src https://fonts.gstatic.com; form-action 'none'; base-uri 'none'" />
+<meta name="referrer" content="same-origin" />
 <meta http-equiv="x-dns-prefetch-control" content="off" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>openwiki</title>
@@ -112,6 +113,9 @@ export const INDEX_HTML = String.raw`<!doctype html>
   .mermaid-render{margin:1.2em 0}
   .mermaid-render .mmout{background:var(--panel-2);border:1px solid var(--border);
     padding:16px;overflow-x:auto;text-align:center}
+  /* A diagram stays in its frame, and in the div Mermaid drafts it in: WebKit
+     lets a label's link out over the page. */
+  .mermaid-render .mmout,body>[id^="dmm"]{contain:layout paint}
   .mermaid-render .mmout svg{max-width:100%;height:auto}
   .mermaid-render .mmout pre{text-align:left;white-space:pre-wrap;margin:0;font-size:12px}
 
@@ -393,7 +397,8 @@ export const INDEX_HTML = String.raw`<!doctype html>
     const mod = await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs');
     _mermaid = mod.default;
     const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-    _mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict' });
+    _mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'default', securityLevel: 'strict',
+      suppressErrorRendering: true }); // or a diagram that fails leaves its draft on the page
     return _mermaid;
   }
   function mermaidSourceFallback(box) {
@@ -489,7 +494,8 @@ export const INDEX_HTML = String.raw`<!doctype html>
       // Images: ![alt](src). Taken out before the escaping, so the address is read as written.
       const pictures = [];
       t = t.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, src) => {
-        if (!/^(https?:|data:|\/)/i.test(src)) return '';
+        // \u0001 is a code span: with it back in place, the address would be another.
+        if (/\u0001/.test(src) || !/^(https?:|data:|\/)/i.test(src)) return '';
         const url = elsewhere(src);
         if (url) {
           const name = escapeHtml(alt) || 'picture', href = escapeHtml(url.href);
