@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import tomllib
 
+import pytest
 import yaml
 
 import deployment_targets
@@ -13,6 +17,15 @@ GITHUB = Path(__file__).parents[2]
 REPOSITORY = GITHUB.parent
 WORKFLOWS = GITHUB / "workflows"
 RUST_CACHE_ACTION = "Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6"
+# Every fixed port CI listens on, and where it is set.
+FIXED_PORTS = {
+    49134: "harness/tests/e2e/run-ci.sh",
+    49200: "rbac-proxy/src/config.rs",
+    49234: "browser/tests/e2e/run-tests.sh",
+    49271: "rbac-proxy/tests/e2e/run-tests.sh",
+    49771: "sandbox-libkrun/scripts/sandbox-isolation-e2e.sh",
+}
+RESERVED = f"net.ipv4.ip_local_reserved_ports={','.join(map(str, FIXED_PORTS))}"
 
 
 def workflow(name: str) -> dict:
@@ -272,17 +285,23 @@ def test_interface_smoke_builds_voice_in_the_release_glibc_image() -> None:
     # Voice's smoke builds its release archive, whose glibc check refuses a
     # binary built on a runner image newer than the release's build image.
     job = workflow("ci.yml")["jobs"]["interface-smoke"]
-    assert job["container"] == (
-        f"${{{{ matrix.worker == 'voice' && '{deployment_targets.GLIBC_BUILD_IMAGE}' || '' }}}}"
+    container = re.fullmatch(
+        r"\$\{\{ matrix\.worker == 'voice' && fromJSON\('(.+)'\) \|\| '' \}\}", job["container"]
     )
+    assert container
+    assert json.loads(container[1]) == {
+        "image": deployment_targets.GLIBC_BUILD_IMAGE,
+        # /proc/sys is read-only inside: its ports are reserved on creation.
+        "options": f"--sysctl {RESERVED}",
+    }
     # The container's default shell is sh; the steps are written for bash.
     assert job["defaults"]["run"]["shell"] == "bash"
     steps = job["steps"]
     # The bare image gets git before the checkout, or the checkout is no repository.
-    prepare, checkout = steps[:2]
+    prepare, checkout = steps[1:3]
     assert prepare["name"] == "Prepare the Voice build container"
     assert prepare["if"] == "matrix.worker == 'voice'"
-    for tool in ("sudo", "git", "python3", "jq", "build-essential", "safe.directory"):
+    for tool in ("sudo", "iproute2", "git", "python3", "jq", "build-essential", "safe.directory"):
         assert tool in prepare["run"]
     assert checkout["uses"].startswith("actions/checkout@")
     # The runner's tool-cache Python does not run in the container: use the image's.
@@ -342,6 +361,75 @@ def test_interface_smoke_bounds_each_engine_readiness_probe() -> None:
         "timeout --signal=KILL 5s iii call 'engine::workers::list' "
         "--json '{}' >/dev/null 2>&1"
     ) in run
+
+
+def test_fixed_ports_are_reserved_before_any_connection() -> None:
+    # A reservation doesn't free a port that a connection already has.
+    for port, source in FIXED_PORTS.items():
+        assert str(port) in (REPOSITORY / source).read_text(), source
+    reserving, booting = set(), set()
+    for path in WORKFLOWS.glob("*.yml"):
+        for name, job in workflow(path.name)["jobs"].items():
+            steps = job.get("steps", [])
+            if any(step.get("uses") == "./.github/actions/interface-smoke" for step in steps):
+                booting.add((path.name, name))
+            names = [step.get("name") for step in steps]
+            if "Reserve the fixed ports" not in names:
+                continue
+            reserving.add((path.name, name))
+            index = names.index("Reserve the fixed ports")
+            assert steps[index]["run"].splitlines() == [
+                f"sudo sysctl -w {RESERVED}",
+                # Whoever has the engine's port at this point keeps it: the log names them.
+                "sudo ss -Htanp 'sport = :49134'",
+            ], (path.name, name)
+            # The quickstart refuses a foreign actor before anything else.
+            first = ["Validate Release Control dispatch"] if path.name == "harness-quickstart.yml" else []
+            assert names[:index] == first, (path.name, name)
+            # The job's own default folder doesn't exist before the checkout.
+            if "working-directory" in job.get("defaults", {}).get("run", {}):
+                assert steps[index]["working-directory"] == "${{ github.workspace }}", (path.name, name)
+    assert booting == {("ci.yml", "rust"), ("ci.yml", "interface-smoke")}
+    assert reserving == booting | {
+        ("ci.yml", "sandbox-libkrun-vm-linux"),
+        ("_worker-e2e.yml", "e2e"),
+        ("browser-scrapling-e2e.yml", "e2e"),
+        ("database-e2e.yml", "e2e"),
+        ("harness-quickstart.yml", "quickstart"),
+        ("ide-e2e.yml", "e2e"),
+        ("rbac-proxy-e2e.yml", "e2e"),
+        ("storage-e2e.yml", "e2e"),
+        ("storage-e2e.yml", "script-tests"),
+    }
+
+
+@pytest.mark.parametrize(("engine_log", "error"), [
+    ("address 0.0.0.0:49134 is already in use", "Port 49134 is already in use, held by: "),
+    # Worded some other way, the wait runs out and the holder is named there.
+    ("cannot listen", "iii engine did not become ready. Port 49134 was held by: "),
+])
+def test_interface_smoke_names_who_holds_the_engine_port(
+    tmp_path: Path, engine_log: str, error: str
+) -> None:
+    holder = 'ESTAB 0 0 10.1.0.4:49134 140.82.112.3:443 users:(("cargo",pid=71,fd=9))'
+    for name, body in {
+        "sudo": 'exec "$@"',
+        "ss": f"echo '{holder}'",
+        # The engine as it behaves without its port: it logs and stays up.
+        "iii": f'[[ "$1" == call ]] && exit 1; echo "{engine_log}"; exec sleep 20',
+    }.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+        stub.chmod(0o755)
+    steps = composite_action("interface-smoke")["runs"]["steps"]
+    start = named_step(steps, "Start III engine")["run"]
+    result = subprocess.run(
+        ["bash", "-c", start.replace("SECONDS + 60", "SECONDS + 3")],
+        cwd=tmp_path, env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        stdout=subprocess.PIPE, text=True, timeout=15,
+    )
+    assert result.returncode == 1
+    assert result.stdout.startswith(f"::error::{error}{holder}\n")
 
 
 def test_interface_smoke_reads_and_asserts_the_workers_observers() -> None:

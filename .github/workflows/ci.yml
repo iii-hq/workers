@@ -191,6 +191,14 @@ jobs:
       run:
         working-directory: ${{ matrix.worker }}
     steps:
+      # First in every job that starts an engine on a fixed port: an outgoing
+      # connection may get the same one (docs/architecture/testing-and-ci.md).
+      - name: Reserve the fixed ports
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -703,6 +711,12 @@ jobs:
       run:
         working-directory: sandbox-libkrun
     steps:
+      - name: Reserve the fixed ports
+        working-directory: ${{ github.workspace }}
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -1610,7 +1624,9 @@ jobs:
     # (deployment_targets.py, GLIBC_BUILD_IMAGE), so its archive passes the
     # release's glibc ceiling whatever image ubuntu-latest moves to (Ubuntu
     # 26.04 ships glibc 2.43). Every other worker runs on the runner itself.
-    container: ${{ matrix.worker == 'voice' && 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' || '' }}
+    # A container has a network of its own and can't change its sysctls: its
+    # fixed ports are reserved when it is created.
+    container: ${{ matrix.worker == 'voice' && fromJSON('{"image":"ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3","options":"--sysctl net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771"}') || '' }}
     # Voice compiles without the rust job's target/ cache (see below).
     timeout-minutes: ${{ matrix.worker == 'voice' && 45 || 30 }}
     defaults:
@@ -1623,6 +1639,12 @@ jobs:
       matrix:
         worker: ${{ fromJSON(needs.discover.outputs.smoke) }}
     steps:
+      - name: Reserve the fixed ports
+        if: matrix.worker != 'voice'
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=49134,49200,49234,49271,49771
+          sudo ss -Htanp 'sport = :49134'
+
       # A job container starts bare. Give it what the steps below expect of a
       # runner (git before the checkout, so the checkout is a repository), as
       # the release's "Prepare the build container" step does. Its Python is
@@ -1636,7 +1658,7 @@ jobs:
           set -euo pipefail
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip
+            sudo git ca-certificates curl jq python3 python3-yaml build-essential pkg-config lsb-release xz-utils zstd unzip iproute2
           # The container runs as root over a workspace the runner's user owns.
           # actions/checkout trusts it only in a temporary HOME it drops again,
           # so every later git call (the SSH rewrite, the build's rev-parse)
