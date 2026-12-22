@@ -379,10 +379,11 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
   drag and drop, `listFill`. 3: `Stat`, `Chart`, `Gauge`, `Meter`, `Timestamp`, `Checkbox`, `CodeView`, `Avatar`,
   `Steps`, `Waveform`. 4: `Stat.chart` and `Chart.curve` on a page (Home widgets carry their own). 5, time and data:
   `Countdown`, `Timeline`, `Dial`, `HeatGrid`, `Slider`, `TimePicker`, `Sentence`, `DataGrid`, `ValueView`, `Diff`,
-  `Treemap`, `Flow`. 6, media and gestures: `Video`, `HtmlView`, `Image`'s `file`, `region`, `point` and `zoom`,
-  `Markdown.images`, `Scroll.snap`, `ListRow.subtitleTone`, `CodeView.numbers`, `Timestamp.size`, `muted`
-  on a `Timeline`'s track, `DataGrid.checked`, `Diff kind="words"`, `Chart.ahead`, `onHold` on a button,
-  `Page.shortcuts`, `iii.chat`, `iii.mic`. An older iii app shows "Needs a newer iii app" instead of the app.
+  `Treemap`, `Flow`. 6, media and gestures: `Video`, `HtmlView`, `Image`'s `file`, `region`, `point`, `zoom`
+  and `anchor`, `Markdown.images`, `Scroll.snap`, `Text.size`, `TextField.role`, `ListRow`'s `subtitleTone` and
+  `titleLines`, `CodeView.numbers`, `Timestamp.size`, `muted` on a `Timeline`'s track and its `nowLabel`,
+  `DataGrid.checked`, `Diff kind="words"`, `Chart`'s `ahead` and `zeros`, `Meter.tones`, `onHold` and `keys` on a
+  button, `Page.shortcuts`, `iii.chat`, `iii.mic`. An older iii app shows "Needs a newer iii app" instead of the app.
   The SDK copied in step 2 has the catalogues up to `catalogVersion` in `vendor/native-ui/catalog.json`: for a piece
   of a later one, put a newer commit of iii-hq/workers that has it in `REF` and run that block again.
 - A screenshot, a recording or a published page the worker has goes as a **file** (`Image.file`, `Video.src`,
@@ -391,6 +392,8 @@ What the sandbox and the iii app hold every app to (the README's Pitfalls has mo
   file's). `payload` comes from a device: check that the path it names stays in its folder. With a `key` (a hash) the
   app keeps the bytes for days, told by `fn`, `payload` and `key`: leave it out for a picture that shows private
   things. `iii.mic` sends sound to a function of the worker the same way, without the script seeing it.
+- An `HtmlView` shows a page in a sealed box: it opens no connection, so what it needs is in it. Never count on the person
+  typing there (on Android it takes no text): taps are fine, and what the person writes goes in a `TextField`.
 - `region` (a picture) and `at` (a Video) set to the value they had go out again only when the app listens to
   `onRegion` (`onTime`) and a signal of its own holds it: `createSignal(null, { equals: false })`.
 - No DOM, network, `fetch`, `URL`, `TextEncoder`, `Intl` or `eval`. Anything outside the screen goes through `iii`,

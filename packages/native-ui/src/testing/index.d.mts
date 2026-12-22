@@ -39,7 +39,7 @@ export interface NodeView {
   id: number
   props?: Record<string, unknown>
   slots?: Record<string, NodeView[]>
-  /** A List's items, or a DataGrid's rows (`{key, cells}`), as the host holds them. */
+  /** A List's items, or a DataGrid's rows (`{key, cells, tones?}`), as the host holds them. */
   items?: Json[]
 }
 
@@ -338,7 +338,7 @@ export interface TestHost {
    * index, source id]` on the target. Both Lists need the same `dragGroup`, and the target `onDrop`.
    */
   drop(target: Target, key: string | number, index: number, source?: Target): Promise<void>
-  /** A List's items, or a DataGrid's rows (`{key, cells}`), as the host holds them. */
+  /** A List's items, or a DataGrid's rows (`{key, cells, tones?}`), as the host holds them. */
   items(target: Target): Json[]
   /** The keys of a List's items, or of a DataGrid's rows, in order. */
   keys(target: Target): (string | number)[]

@@ -185,12 +185,19 @@ export class HostTree {
     return (n.type === LIST && n.props.get(16)) || 'key'
   }
 
-  /** A DataGrid's rows are `{key, cells}`, a cell a scalar or null. */
+  /** A DataGrid's rows are `{key, cells}`, a cell a scalar or null, and `tones` when a cell has one. */
   checkRows(n, rows) {
     for (const row of rows) {
       const scalars = Array.isArray(row.cells) && row.cells.every((c) => c === null || typeof c !== 'object')
-      if ((typeof row.key === 'string' || typeof row.key === 'number') && scalars) continue
-      this.violation(`listSplice: a row of DataGrid ${n.id} is not {key, cells: [scalar, …]}: ${JSON.stringify(row)}`)
+      const tones =
+        row.tones === undefined ||
+        (Array.isArray(row.tones) &&
+          row.tones.length === row.cells?.length &&
+          row.tones.some((t) => t !== null) &&
+          row.tones.every((t) => t === null || typeof t === 'string'))
+      if ((typeof row.key === 'string' || typeof row.key === 'number') && scalars && tones) continue
+      const shape = '{key, cells: [scalar, …], tones?: [tone or null, …]}'
+      this.violation(`listSplice: a row of DataGrid ${n.id} is not ${shape}: ${JSON.stringify(row)}`)
     }
   }
 

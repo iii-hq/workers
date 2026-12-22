@@ -50,6 +50,7 @@ import type {
   GaugeKind,
   HoldPhase,
   Hue,
+  ImageAnchor,
   ImageFit,
   ImeAction,
   KeyboardType,
@@ -154,6 +155,8 @@ export interface TextProps extends CommonProps {
   align?: Prop<TextAlign>
   selectable?: Prop<boolean>
   overflow?: Prop<Overflow>
+  /** Catalogue 6: the size of the letters, for a figure larger than the largest role: 16 to 120 (clamped), in the unit a role's size has, so it grows with the person's text size; null = the role's. The role gives the face and the weight. From 32 up a line is 1.1 times as tall and letters 0.02 em closer; under 32 the role's own line to size and its letters. It wraps, cuts and takes maxLines as any Text, and never shrinks to fit. */
+  size?: Prop<number>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   /** Text children become the `text` prop (in a List template, one bound field may be the text). */
@@ -228,6 +231,8 @@ export interface ImageProps extends CommonProps {
   point?: Prop<PicturePoint>
   /** Catalogue 6: the person can enlarge the picture and move it (media.zoom). Ignored in a widget and in a List template. */
   zoom?: Prop<boolean>
+  /** Catalogue 6: which part of the picture stays with fit cover: center, or top: its top edge stays and the bottom is cut (a phone's screen in a small frame). The sides are cut evenly in both. Ignored with contain, and with region or zoom. */
+  anchor?: Prop<ImageAnchor>
   onPress?: (x: number, y: number) => void
   onRegion?: (x: number, y: number, w: number, h: number) => void
   onError?: (message: string) => void
@@ -268,6 +273,8 @@ export interface ButtonProps extends CommonProps {
   small?: Prop<boolean>
   enabled?: Prop<boolean>
   loading?: Prop<boolean>
+  /** Catalogue 6: the key that does the same, as in a Page's shortcuts (a, mod+enter: media.shortcuts), drawn small at the button's end as the system writes it, by the desktop only: a phone and a tablet draw nothing. Only a hint, never the way it works: the Page's shortcuts do that. What is no key is not drawn. A screen reader doesn't read it. */
+  keys?: Prop<string>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   onHold?: (phase: HoldPhase) => void
@@ -308,6 +315,8 @@ export interface TextFieldProps extends CommonProps {
   enabled?: Prop<boolean>
   /** Forced off for url, email and password keyboards. */
   autocorrect?: Prop<boolean>
+  /** Catalogue 6: the text in this role (its size, weight and face; mono is then ignored), with no box: a plain 1 dp line under it, 2 dp in the ink with the focus, in the danger tone with an error. The placeholder in the same role, muted; label, hint and error as before. null = the field as it is. */
+  role?: Prop<TextRole>
   onChange?: (text: string) => void
   onSubmit?: (text: string) => void
   onFocus?: (focused: boolean) => void
@@ -396,7 +405,7 @@ export interface TimePickerProps extends CommonProps {
   onChange?: (value: string) => void
 }
 
-/** Sentence (29). Catalogue 5: a sentence with gaps the person fills, in place of a form: the words muted, each slot in the ink with a 2 dp line under it, muted, or the ink for the active one. It wraps as one text does, at spaces; a slot longer than the line wraps too, its line under every row of it. Each slot is a button with a target 44 pt / 48 dp tall (the rows are far enough apart). The editor of a slot is the script's: it shows one under the sentence when select says which. A screen reader reads the sentence as a whole, then each slot as a button: its text, its label, active or not. Without select the slots are ink words with no line and no button. */
+/** Sentence (29). Catalogue 5: a sentence with gaps the person fills, in place of a form: the words muted, each slot in the ink with a 2 dp line under it, muted, or the ink for the active one. It wraps as one text does, at spaces, and never runs past its end (a slot that is to stay whole is written with no-break spaces, U+00A0); a slot longer than the line wraps too, its line under every row of it. Each slot is a button with a target 44 pt / 48 dp tall (the rows are far enough apart). The editor of a slot is the script's: it shows one under the sentence when select says which. A screen reader reads the sentence as a whole, then each slot as a button: its text, its label, active or not. Without select the slots are ink words with no line and no button. */
 export interface SentenceProps extends CommonProps {
   /** In order, at most limits.maxSentenceParts: a string (words), or a slot {id, text, label?}: label says what the slot is for, to a screen reader (days, time). One space goes between two parts, none before a part that starts with one of . , ; : ! ? ) and none after one that ends with (. A slot with an empty text shows …. [] draws nothing and takes no space. */
   parts?: Prop<readonly SentencePart[]>
@@ -457,6 +466,8 @@ export interface ListRowProps extends CommonProps {
   timeTone?: Prop<Tone>
   /** Catalogue 6: the subtitle's colour, for the reason under a name (Mira approved, 1 check failed); default = its usual faint ink. Never the colour alone: the words say it too. */
   subtitleTone?: Prop<Tone>
+  /** Catalogue 6: how many lines the title may take, 1 to 3 (clamped): it wraps to them, then it is cut at its end. The stroke of hue is as tall as the text; the time and the chevron stay where they are for one line. */
+  titleLines?: Prop<number>
   onPress?: (item?: any) => void
   onLongPress?: (item?: any) => void
   leading?: JSX.Element
@@ -490,7 +501,7 @@ export interface LanesProps extends CommonProps {
   children?: JSX.Element
 }
 
-/** DataGrid (34). Catalogue 5: a table of many rows. Its rows come as a List's do, by listSplice, and are drawn only while in view; each is {key, cells}: key a string or a number, unique (as List's keys), cells one scalar (string, number, true, false) or null per column, in the order of columns (the SDK projects the app's rows into this: a list comes as how many items it has, an object as its keys in one line, a text past limits.maxGridCellChars cut there with a …). Missing cells are null, extra ones are ignored. It takes the size its parent gives (weight, height) and scrolls inside itself, both ways. In a wide window (env.windowClass): a header that stays on top, rows 44 dp tall with a hairline between, and the first column that stays at the start while the others scroll sideways (then it takes 60 % of the width at most). In a compact window: no header, no sort and no summaries; each row is a card: the first column as its title, the second and third columns under it as title and value (the script puts a Meter or a menu over the grid for what the header did). A cell is one line, cut at its end. No rows: the header, then the empty slot. A screen reader gets a table with named columns (each row in a compact window: the title, then column and value). Not for a List template. */
+/** DataGrid (34). Catalogue 5: a table of many rows. Its rows come as a List's do, by listSplice, and are drawn only while in view; each is {key, cells, tones?}: key a string or a number, unique (as List's keys), cells one scalar (string, number, true, false) or null per column, in the order of columns (the SDK projects the app's rows into this: a list comes as how many items it has, an object as its keys in one line, a text past limits.maxGridCellChars cut there with a …). Missing cells are null, extra ones are ignored. tones (catalogue 6): a tone name or null per column, in the same order, only in a row that has one: that cell's colour, over the muted of empty's words too (a choice keeps its chip's); null, default, a missing or an unknown name = its usual ink. Never the colour alone. It takes the size its parent gives (weight, height) and scrolls inside itself, both ways. In a wide window (env.windowClass): a header that stays on top, rows 44 dp tall with a hairline between, and the first column that stays at the start while the others scroll sideways (then it takes 60 % of the width at most). In a compact window: no header, no sort and no summaries; each row is a card: the first column as its title, the second and third columns under it as title and value (the script puts a Meter or a menu over the grid for what the header did). A cell is one line, cut at its end. No rows: the header, then the empty slot. A screen reader gets a table with named columns (each row in a compact window: the title, then column and value). Not for a List template. */
 export interface DataGridBaseProps extends CommonProps {
   /** {id, dir}: the column the rows are in order of, dir a sortDir name (missing = asc): an arrow after its title, up for asc, down for desc. The host never sorts: rows are drawn as they came. null or no such column = no arrow. */
   sort?: Prop<GridSort>
@@ -623,6 +634,8 @@ export interface ChartProps extends CommonProps {
   live?: Prop<ChartLive>
   /** Catalogue 6, bars only: the points still to come, as series (number[] with one series, number[][] with one array per series, all the same length), at most limits.maxChartPoints with series' (past it the oldest points of series go first); [] = none, and no line of now. Their slots follow the last point's, on the same scale: the bars hollow, a 1.5 dp outline in the series' hue (a bar under 4 dp wide: the hue at 35 %), and between the last point and the first of them a line down the whole plot, 1.5 dp, in the ink: now. With live, time takes them too: with n points, m ahead and k as in live, the bars are points k to k + n + m - 1 of series followed by ahead, the ones up to n - 1 + k solid and the others hollow (empty past the end), so one turns solid by itself when its stretch begins, and the line stays where it is; with axes too, now is written under the slot now is in, and the last slot's time at the end. select gives their index after series' (n, n + 1, …); labels go on through them; tones do not reach them. */
   ahead?: Prop<ChartSeries>
+  /** Catalogue 6, bars only: a point of 0 is drawn, as a tick 2 dp tall in the faint tone, as wide as its bar: it was read, and there was none. null still draws nothing: it was not read. Where several series share a slot (stack opposed) one tick, only when every series read there is 0. Not for ahead. */
+  zeros?: Prop<boolean>
   onSelect?: (index: number) => void
 }
 
@@ -658,12 +671,14 @@ export interface MeterProps extends CommonProps {
   thickness?: Prop<number>
   /** Catalogue 5: the segment picked: it keeps its colour and the others go to 35 % of theirs, in the bar (the empty track stays) and in the legend (the whole entry: dot, label and value). null or not a segment = none, all at full colour. Nothing is optimistic. With select subscribed a tap on a segment, or on its legend entry, sends its index, also when it is the one selected (the script decides whether that clears it); a tap goes to the nearest segment, over a height of 44 pt / 48 dp whatever the thickness, and never to the empty track; on a legend entry it goes to that entry's segment, and in the gap between the bar and the legend to the bar's. Each segment is then a button for a screen reader: its label, its value, its share of the total, selected or not. */
   selected?: Prop<number>
+  /** Catalogue 6: tone names (enums.tone) per segment: a tone wins over the segment's hue, in the bar and in its dot of the legend; null, default, a missing or an unknown name = the hue. */
+  tones?: Prop<readonly (Tone | null)[]>
   onSelect?: (index: number) => void
 }
 
 /** Steps (77). */
 export interface StepsProps extends CommonProps {
-  /** [{title, detail?, state?, progress?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step. */
+  /** [{title, detail?, state?, progress?, end?}], at most limits.maxStepsItems: state a stepState name (default pending); progress 0..1, a thin bar under an active step; end (catalogue 6) a few words at the end of the title's line, in codeSmall and muted (14:22), vertical and not compact only: the title wraps before it. */
   items?: Prop<readonly StepItem[]>
   /** vertical: a rail of markers with the title and detail beside each. horizontal: markers joined by a line, the titles under them, at least 88 dp a step where any step has a detail, 64 otherwise (scrolls sideways when they do not fit). */
   axis?: Prop<Axis>
@@ -716,7 +731,7 @@ export interface TimelineProps extends CommonProps {
   now?: Prop<boolean>
   /** The zone of the ticks and the times (timeAndData.zone). */
   zone?: Prop<string>
-  /** [{id, label, detail?, hue?, marks, band?, note?, muted?}], at most limits.maxTimelineTracks, and limits.maxTimelineMarks marks in all, counted in order. hue: the track's dot before the label and its marks; missing = the ink. marks: [{at, for?, id?, state?}]: at, epoch ms; for, how long, ms (missing = 0); state a markState name (timeAndData.marks; missing = ok). A mark is a box with 2 dp corners from at to at + for, 4 dp wide at least (3 when dense), 70 % of the lane's height; one partly outside from..to is cut at the edge, one that ends before from or starts at or after to is not drawn. Where marks overlap the later in the array is on top. band: {every, from?, to?}: the schedule starts every that many ms, too often to draw each: a stripe of 2 dp ticks 4 dp apart, at a fixed rhythm that says often and not how often, as tall as a mark up to now and 2 dp tall after it, from..to the timeline's own when missing; marks are drawn over it (the runs that failed). note: a few muted words at the lane's end, over the surface's background where they cross a highlight, drawn only when the track has no band and none of its marks is inside from..to (Next Mon 08:00). It never lies under the line of now: it moves to the side of it with room, else it isn't drawn. muted (catalogue 6): true = the track's dot, label, marks and band in the muted ink, whatever its hue, for something the person silenced or switched off; a failed mark keeps its height and loses its red. A screen reader hears what the label and the detail say, not that it is muted: say it there. [] draws the axis alone. */
+  /** [{id, label, detail?, detailTone?, hue?, marks, band?, note?, muted?}], at most limits.maxTimelineTracks, and limits.maxTimelineMarks marks in all, counted in order. detailTone (catalogue 6): a tone name, the detail's colour, for the lane that asks for attention; missing = as before. hue: the track's dot before the label and its marks; missing = the ink. marks: [{at, for?, id?, state?}]: at, epoch ms; for, how long, ms (missing = 0); state a markState name (timeAndData.marks; missing = ok). A mark is a box with 2 dp corners from at to at + for, 4 dp wide at least (3 when dense), 70 % of the lane's height; one partly outside from..to is cut at the edge, one that ends before from or starts at or after to is not drawn. Where marks overlap the later in the array is on top. band: {every, from?, to?}: the schedule starts every that many ms, too often to draw each: a stripe of 2 dp ticks 4 dp apart, at a fixed rhythm that says often and not how often, as tall as a mark up to now and 2 dp tall after it, from..to the timeline's own when missing; marks are drawn over it (the runs that failed). note: a few muted words at the lane's end, over the surface's background where they cross a highlight, drawn only when the track has no band and none of its marks is inside from..to (Next Mon 08:00). It never lies under the line of now: it moves to the side of it with room, else it isn't drawn. muted (catalogue 6): true = the track's dot, label, marks and band in the muted ink, whatever its hue, for something the person silenced or switched off; a failed mark keeps its height and loses its red. A screen reader hears what the label and the detail say, not that it is muted: say it there. [] draws the axis alone. */
   tracks?: Prop<readonly TimelineTrack[]>
   /** [{at, for, tone?, label?}], at most limits.maxTimelineHighlights: a stretch of time marked down every lane, under the marks, a 12 % fill of tone (missing = muted), 12 dp wide at least around its middle. label: what it means, for a screen reader (two start together), read before the lanes. */
   highlights?: Prop<readonly TimelineHighlight[]>
@@ -726,6 +741,8 @@ export interface TimelineProps extends CommonProps {
   dense?: Prop<boolean>
   /** The width of the column of labels, when there is one: the lanes then go from exactly there to the node's end, so a Chart under them in a Row lines up. null = 220 (84 when dense), and never over 40 % of the width. 0 = no names: neither a lane's dot nor its label is drawn, and a screen reader still says them. */
   labelWidth?: Prop<number>
+  /** Catalogue 6, with now: the words in the chip on the axis (now, Today), in place of the time; null = the time. A screen reader says them too. */
+  nowLabel?: Prop<string>
   onSelect?: (track: string, mark: string | null) => void
 }
 
@@ -771,7 +788,7 @@ export interface ValueViewProps extends CommonProps {
   base?: ValueProp
   /** The scalars are controls: toggle a switch, choice its options as chips (a menu past 6), number and text a field (several lines for a text with a line break or over 80 characters), time the platform's picker with seconds. edit [path, value] comes at once from a switch, a choice or a picker; from a field 300 ms after the last key and not in the middle of a composition, and always before any other event of the app (so a press on Save finds it). The value keeps the JSON type that was there: a number field sends only what reads as a finite number (a comma is taken as the point where env.locale writes it so) and else shows its text as wrong and sends nothing; a choice sends the option's value as given; a time that was a number is sent as epoch ms, one that was a string as RFC 3339 in UTC, to the second, or the millisecond when the old one had them. A null is edited only when a hint gives its kind, and starts empty. A field that has the focus keeps what the person types whatever value says; the script takes the edit into value, or the row goes back when the focus leaves. No keys or items are added or removed here. A field whose path has limits.maxValueDepth steps is never editable. Ignored in a List template. */
   editable?: Prop<boolean>
-  /** [{path, kind?, options?, decimals?, note?}]: what the JSON alone does not say about the value at path (timeAndData.path; null as a step = every item of a list). kind: a valueKind name; one that does not fit the value there (toggle on a string, number on true) is ignored. options: the choices (timeAndData.valueKinds), and kind is choice without saying it. decimals: for a number, when it is not being edited (editable: while its field does not have the focus). note: instead of the kind in words at the row's end (one of 4, from the other 213 keys). Two for one path: the later wins, field by field. */
+  /** [{path, kind?, options?, decimals?, note?, tone?}]: what the JSON alone does not say about the value at path (timeAndData.path; null as a step = every item of a list). kind: a valueKind name; one that does not fit the value there (toggle on a string, number on true) is ignored. options: the choices (timeAndData.valueKinds), and kind is choice without saying it. decimals: for a number, when it is not being edited (editable: while its field does not have the focus). note: instead of the kind in words at the row's end (one of 4, from the other 213 keys). tone (catalogue 6): a tone name, the value's colour while it is read; while it is edited, its usual ink. Never the colour alone: the note, or the words around it, say what is wrong. Two for one path: the later wins, field by field. */
   hints?: Prop<readonly ValueHint[]>
   /** [path, …]: the objects and lists that are open, applied when the node appears and each time this prop changes; in between the person opens and closes, and a new value keeps what is open by path. null = none but the top. */
   expanded?: Prop<readonly ValuePath[]>
@@ -871,7 +888,7 @@ export interface WidgetProps extends CommonProps {
   children?: JSX.Element
 }
 
-/** Sheet (50). */
+/** Sheet (50). A bottom sheet over the page; on the desktop, a dialog. The host brings the inset at the sides, 20 dp each, under the title too: content adds none of its own there, or it sits further in than the title. */
 export interface SheetProps extends CommonProps {
   open?: Prop<boolean>
   title?: Prop<string>
@@ -929,7 +946,7 @@ export interface VideoProps extends CommonProps {
   onReady?: (item?: any) => void
 }
 
-/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed). It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. */
+/** HtmlView (66). Catalogue 6: a page of HTML somebody published (a report an agent wrote), with its own script and style, drawn by the system's web view in a sealed box (media.sealed), where on some devices the person can tap and not type. It takes the size its parent gives (weight, height; 400 dp with neither) and scrolls inside itself; its colour before it draws is white, and it is told the app's light or dark (prefers-color-scheme). While it loads: a thin bar at the top. In a widget and in a List template: its label, nothing else. A computer without a web view: the error, in the box. */
 export interface HtmlViewProps extends CommonProps {
   /** The page, whole, at most limits.maxHtmlChars, counted as JavaScript's length; more is too_big. A new value loads it again. */
   html?: Prop<string>

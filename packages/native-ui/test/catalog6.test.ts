@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ICONS } from '../src/generated/catalog'
+import { ICONS, OP } from '../src/generated/catalog'
 import { regionAround } from '../src/region'
 import { createTestHost, HostError, type TestHost, type TestHostOptions, VmFailure } from '../src/testing/index.mjs'
 import { fixture, mounted, opsSince, pkg } from './helpers'
@@ -45,16 +45,24 @@ describe('the version an app declares', () => {
         'Video',
         'HtmlView',
         'Image.region',
+        'Image.anchor',
         'Scroll.snap',
+        'Text.size',
+        'TextField.role',
         'Markdown.images',
         'ListRow.subtitleTone',
+        'ListRow.titleLines',
         'CodeView.numbers',
         'Timestamp.size',
         'DataGrid.checked',
         'Diff kind="words"',
         'Chart.ahead',
+        'Chart.zeros',
+        'Meter.tones',
+        'Timeline.nowLabel',
         'Waveform.source',
         'Button.onHold',
+        'Button.keys',
         'iii.chat',
         'iii.mic',
       ]
@@ -440,6 +448,50 @@ describe('the boxes of a DataGrid', () => {
     await h.check('stubborn', 'c')
     expect(log(h)).toBe('checked a,b,c')
     expect(h.prop('stubborn', 'checked')).toEqual(['a', 'b'])
+  })
+})
+
+describe('the tones of a DataGrid', () => {
+  const splices = (h: TestHost, from: number) =>
+    opsSince(h, from)
+      .filter((o) => o[0] === OP.listSplice)
+      .map((o) => o.slice(2))
+
+  it('go beside the cells, only in a row that has one, and the columns without the function', async () => {
+    const h = await mounted('tones')
+    expect(h.items('grid')).toEqual([
+      { key: 'a', cells: ['Mira', 1] },
+      { key: 'b', cells: ['Leo', 5], tones: [null, 'danger'] },
+      { key: 'c', cells: ['Ana', 3] },
+    ])
+    expect(h.prop('grid', 'columns')).toEqual([
+      { id: 'to', title: 'to' },
+      { id: 'tries', title: 'tries' },
+    ])
+  })
+
+  it('come and go with the row', async () => {
+    const h = await mounted('tones')
+    const from = h.messages.length
+    await step(h, 'try')
+    await step(h, 'fixed')
+    expect(splices(h, from)).toEqual([
+      [2, 1, [{ key: 'c', cells: ['Ana', 6], tones: [null, 'danger'] }]],
+      [1, 1, [{ key: 'b', cells: ['Leo', 0] }]],
+    ])
+  })
+
+  it('are asked again of every row by a new array of columns, and only the rows that changed go out', async () => {
+    const h = await mounted('tones')
+    const from = h.messages.length
+    await step(h, 'limit')
+    expect(splices(h, from)).toEqual([[2, 1, [{ key: 'c', cells: ['Ana', 3], tones: [null, 'danger'] }]]])
+    await step(h, 'plain')
+    expect(h.items('grid')).toEqual([
+      { key: 'a', cells: ['Mira', 1] },
+      { key: 'b', cells: ['Leo', 5] },
+      { key: 'c', cells: ['Ana', 3] },
+    ])
   })
 })
 
