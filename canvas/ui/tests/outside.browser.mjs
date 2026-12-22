@@ -304,7 +304,7 @@ test("a copied page's text is pasted, and its picture is not", async () => {
   )
   await page.mouse.click(600, 400)
   await page.keyboard.press('Control+v')
-  await page.getByText('A picture from another site is not pasted').waitFor()
+  await page.getByText('Pictures were left out').waitFor()
   await page.waitForFunction(() => window.saved.length > 0)
   const { elements } = JSON.parse(await page.evaluate(() => window.saved.at(-1)))
   assert.deepEqual(

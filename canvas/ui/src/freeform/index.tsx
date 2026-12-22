@@ -547,7 +547,7 @@ function openInATab(link: string): void {
   window.open(link, '_blank', 'noopener,noreferrer')
 }
 
-const LEFT_OUT = 'A picture from another site is not pasted. Copy the picture itself to add it.'
+const LEFT_OUT = 'Pictures were left out. Copy one by itself to add it.'
 
 /** True when copied HTML shows a picture by its web address. */
 function hasWebPicture(html: string): boolean {
