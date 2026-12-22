@@ -27,6 +27,9 @@ export interface World {
   broken: Record<string, HostError>
   /** While it is set, what the queues are now is only told once it resolves. */
   slow: Promise<void> | null
+  /** So long after it was asked, in the test's time, the app gets what gave up then. */
+  late: number
+  coming: { at: number; come: () => void }[]
   /** How far the worker's clock is ahead of the device's, ms. */
   ahead: number
   /** What the app sent and defined. */
@@ -44,6 +47,8 @@ export function world(more: Partial<World> = {}): World {
     fate: 'done',
     broken: {},
     slow: null,
+    late: 0,
+    coming: [],
     ahead: 0,
     published: [],
     defined: [],
@@ -67,6 +72,26 @@ const bare = ({ payload, ...letter }: Json): Json => {
   const envelope = payload as Json | null
   const calls = envelope && 'backoff_ms' in envelope && 'data' in envelope ? { function_id: envelope.function_id } : {}
   return { ...letter, ...calls }
+}
+
+/** A dead letter as its start, as `src/cut.rs` cuts it: the first 200 of a long list, the start of a long text. */
+const short = (letter: Json): Json => {
+  if (JSON.stringify(letter.payload).length <= 65_536) return letter
+  const cut: Json[] = []
+  const walk = (value: unknown, path: (string | number)[]): unknown => {
+    if (typeof value === 'string' && value.length > 60_000) {
+      cut.push({ path, kept: 60_000, of: value.length })
+      return value.slice(0, 60_000)
+    }
+    if (Array.isArray(value) && value.length > 200) {
+      cut.push({ path, kept: 200, of: value.length })
+      return value.slice(0, 200)
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.entries(value).map(([name, v]) => [name, walk(v, [...path, name])]))
+  }
+  const payload = walk(letter.payload, [])
+  return cut.length ? { ...letter, payload, cut } : letter
 }
 
 /** Only these queues, and what gave up in them. */
@@ -135,6 +160,21 @@ export async function app(
     }
     return [...new Set(ids)]
   }
+  const deadOf = (p: Json): Json[] => {
+    const kept = w.dead[named(p)] ?? []
+    const all = p.payloads === false ? kept.map(bare) : p.shorten ? kept.map(short) : kept
+    if (p.message_ids) {
+      const ids = some(p)
+      return all.filter((l) => ids.includes(String(l.id)))
+    }
+    const from = Number(p.offset ?? 0)
+    const page = all.slice(from, from + Number(p.limit ?? 50))
+    let left = Number(p.max_bytes ?? Number.POSITIVE_INFINITY)
+    return page.filter((l, i) => {
+      left -= l.cut ? JSON.stringify(l).length : Number(l.size_bytes ?? 0)
+      return i === 0 || left >= 0
+    })
+  }
   const calls: Record<string, (payload: Json, host: TestHost) => unknown> = {
     'queue::overview': (_p: unknown, h: TestHost) => {
       check('queue::overview')
@@ -143,21 +183,13 @@ export async function app(
       const told = structuredClone(now)
       return w.slow.then(() => told)
     },
-    'queue::dead': (p: Json) => {
+    'queue::dead': (p: Json, h: TestHost) => {
       check('queue::dead', p.topic)
-      const kept = w.dead[named(p)] ?? []
-      const all = p.payloads === false ? kept.map(bare) : kept
-      if (p.message_ids) {
-        const ids = some(p)
-        return all.filter((l) => ids.includes(String(l.id)))
+      if (w.late) {
+        const told = structuredClone(deadOf(p))
+        return new Promise((resolve) => w.coming.push({ at: h.clock + w.late, come: () => resolve(told) }))
       }
-      const from = Number(p.offset ?? 0)
-      const page = all.slice(from, from + Number(p.limit ?? 50))
-      let left = Number(p.max_bytes ?? Number.POSITIVE_INFINITY)
-      return page.filter((l, i) => {
-        left -= Number(l.size_bytes ?? 0)
-        return i === 0 || left >= 0
-      })
+      return deadOf(p)
     },
     'queue::waiting': (p: Json) => {
       check('queue::waiting')
@@ -227,6 +259,7 @@ export async function app(
       ...options.storage,
     },
     ui: options.ui,
+    memoryLimit: options.memoryLimit,
     calls: calls as TestHostOptions['calls'],
     log: () => undefined,
   })
@@ -235,6 +268,18 @@ export async function app(
     await host.settle()
   }
   return host
+}
+
+/** Time goes by, with the late answers in it. */
+export async function pass(host: TestHost, w: World, ms: number): Promise<void> {
+  for (const end = host.clock + ms; host.clock < end; ) {
+    await host.tick(50)
+    for (const one of w.coming.filter((c) => c.at <= host.clock)) {
+      w.coming.splice(w.coming.indexOf(one), 1)
+      one.come()
+      await host.settle()
+    }
+  }
 }
 
 /** Someone else took these: put back, or thrown away. */

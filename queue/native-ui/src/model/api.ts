@@ -53,6 +53,8 @@ export interface Queue {
   running: number | null
   /** All that gave up, also what is left. */
   dead: number | null
+  /** When that was counted, where it can't be told now; null: just now. */
+  deadAt: number | null
   /** Totals that only grow. */
   delivered: number | null
   failed: number | null
@@ -134,6 +136,7 @@ export function readOverview(raw: unknown): Overview {
           waiting: depth === null ? null : Math.max(0, depth - left.waiting),
           running: num(q.running),
           dead: num(q.dlq_depth),
+          deadAt: num(q.dlq_counted_at),
           delivered: num(q.delivered),
           failed: num(q.failed),
           rules: readRules(q.config),
@@ -153,11 +156,22 @@ export interface Try {
   error: string
 }
 
+/** Something of a message that is here only from its start: the worker keeps what is long to itself. */
+export interface Cut {
+  /** Where, from the data. */
+  path: readonly (string | number)[]
+  /** So many are here, the first ones, of so many: items, fields or characters. */
+  kept: number
+  of: number
+}
+
 /** A message that gave up. */
 export interface Letter {
   id: string
   /** What the function gets. */
   data: JsonValue
+  /** What of it is only the start; empty when all of it is here. */
+  cut: readonly Cut[]
   /** The function a named queue's message calls. */
   calls: string | null
   traceId: string | null
@@ -171,7 +185,7 @@ export interface Letter {
   tries: Try[]
   /** Why the last one failed; null when it was not kept. */
   error: string | null
-  /** How long it is, as the worker counts it. */
+  /** How long it is, as the worker counts it: all of it, also what was cut. */
   bytes: number
 }
 
@@ -206,6 +220,18 @@ function envelopeOf(payload: unknown, from: From): Record<string, unknown> | nul
   return from?.unheard && only ? payload : null
 }
 
+const WHOLE: readonly Cut[] = []
+
+/** What was cut in a payload, from the data on: an envelope's are the ones in its `data`. */
+function readCuts(raw: unknown, enveloped: boolean): readonly Cut[] {
+  const cuts = list(raw).flatMap((c): Cut[] => {
+    const [path, kept, of] = isObject(c) ? [list(c.path) as Cut['path'], num(c.kept), num(c.of)] : [[], null, null]
+    if (kept === null || of === null || (enveloped && path[0] !== 'data')) return []
+    return [{ path: enveloped ? path.slice(1) : path, kept, of }]
+  })
+  return cuts.length ? cuts : WHOLE
+}
+
 export function readLetters(raw: unknown, from: From): Letter[] {
   return list(raw).flatMap((m): Letter[] => {
     const id = isObject(m) && str(m.id)
@@ -224,6 +250,7 @@ export function readLetters(raw: unknown, from: From): Letter[] {
       {
         id,
         data: (inside ? inside.data : (m.payload ?? null)) as JsonValue,
+        cut: readCuts(m.cut, !!inside),
         calls: inside ? str(inside.function_id) : called,
         traceId: inside ? traceOf(inside.traceparent) : null,
         waitMs: inside ? num(inside.backoff_ms) : null,
@@ -247,6 +274,7 @@ export interface Waiter {
   tries: number
   nextAt: number
   data: JsonValue | undefined
+  cut: readonly Cut[]
 }
 
 export interface Line {
@@ -274,6 +302,7 @@ export function readLine(raw: unknown, from: From): Line {
           tries: num(m.tries) ?? 0,
           nextAt: num(m.next_at) ?? 0,
           data: (inside ? inside.data : m.payload) as JsonValue | undefined,
+          cut: readCuts(m.cut, !!inside),
         },
       ]
     }),

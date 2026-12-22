@@ -9,6 +9,7 @@ import {
   createMemo,
   createSignal,
   Diff,
+  For,
   iii,
   type JsonValue,
   Row,
@@ -23,7 +24,20 @@ import {
 } from '@iii-dev/native-ui'
 import type { Change } from './actions'
 import type { Letter } from './model/api'
-import { arranged, expiryOf, hintsFor, isExpired, type Reading, titleText, tooLong, withData } from './model/letters'
+import {
+  arranged,
+  expiryOf,
+  firstOf,
+  hintsFor,
+  isExpired,
+  type Part,
+  partsOf,
+  type Reading,
+  startText,
+  titleText,
+  tooLong,
+  withData,
+} from './model/letters'
 import { count, listText, onText, plural, spanText, whenText } from './model/time'
 import { changesIn, errorsOf, stepsOf } from './model/tries'
 import { clock, lettersOf, now, readFor, readingOf } from './store'
@@ -59,7 +73,12 @@ export function createDraft(queue: string, letter: Accessor<Letter>): Draft {
     return letters.some((l) => l.id === letter().id) ? letters : [...letters, letter()]
   })
   const reading = createMemo(() => (group() === lettersOf(queue) ? readingOf(queue) : readFor(queue, group())))
-  const was = createMemo(() => arranged(letter().data, reading()))
+  const inside = createMemo(() => letter().data)
+  /** The fields that come first: while they are the same, so is the message, whatever became of the others. */
+  const order = createMemo(() => firstOf(reading()), [], {
+    equals: (a, b) => a.length === b.length && a.every((name, i) => name === b[i]),
+  })
+  const was = createMemo(() => arranged(inside(), order()))
   const changes = createMemo((): readonly Change[] => {
     const e = edited()
     return e && e.id === letter().id ? e.changes : NONE
@@ -238,36 +257,51 @@ const unshown = (names: readonly string[], editable: boolean): string | null =>
     : null
 
 /** The data, field by field or as it is, and with `editable` a field each to change. */
-export function Inside(props: { draft: Draft; editable?: boolean; title: string }) {
+export function Inside(props: {
+  draft: Draft
+  editable?: boolean
+  title: string
+  /** False while what is typed may be meant for the message that was here before. */
+  ready?: () => boolean
+}) {
   const d = () => props.draft
   const [raw, setRaw] = createSignal(0)
   const digits = () => {
     const typed = typedTooLong(d())
     return typed.length ? unsendable(typed) : unshown(tooLong(d().data()), !!props.editable)
   }
+  const now = createMemo(() => partsOf({ data: d().data(), cut: d().letter().cut }))
+  const before = createMemo(() => (d().changes().length ? partsOf({ data: d().was(), cut: d().letter().cut }) : now()))
+  const asText = () => raw() === 1 && now().whole !== undefined
   return (
     <Column gap={8} testTag="inside">
       <Row gap={12} align="center">
         <Text role="micro" tone="muted" weight={1} maxLines={1}>
           {props.title}
         </Text>
-        <Segmented testTag="inside-as" compact options={['Fields', 'JSON']} selected={raw()} onSelect={setRaw} />
+        <Show when={now().whole !== undefined}>
+          <Segmented testTag="inside-as" compact options={['Fields', 'JSON']} selected={raw()} onSelect={setRaw} />
+        </Show>
       </Row>
-      <Show
-        when={raw() === 0}
-        fallback={
-          <CodeView testTag="inside-json" text={JSON.stringify(d().data(), null, 2)} language="json" selectable />
-        }
-      >
+      <Show when={now().whole !== undefined && !asText()}>
         <ValueView
           testTag="inside-fields"
-          value={d().data()}
-          base={d().was()}
+          value={now().whole ?? null}
+          base={before().whole ?? null}
           editable={props.editable}
-          hints={hintsFor(d().data(), d().reading(), d().changed().odd.get(d().letter().id))}
-          onEdit={(path, value) => d().edit(path, value)}
+          hints={hintsFor(now().whole ?? null, d().reading(), d().changed().odd.get(d().letter().id))}
+          onEdit={(path, value) => props.ready?.() !== false && d().edit(path, value)}
         />
       </Show>
+      <Show when={asText()}>
+        <CodeView
+          testTag="inside-json"
+          text={JSON.stringify(now().whole ?? null, null, 2)}
+          language="json"
+          selectable
+        />
+      </Show>
+      <For each={now().parts}>{(part) => <Start part={part} />}</For>
       <Text role="small" tone="muted" visible={!!digits()} testTag="digits">
         {digits() ?? ''}
       </Text>
@@ -275,10 +309,40 @@ export function Inside(props: { draft: Draft; editable?: boolean; title: string 
   )
 }
 
+/** Something too long to show whole: how much there is of it, and its start. */
+function Start(props: { part: Part }) {
+  const tag = () => (props.part.field === null ? 'cut' : `cut-${props.part.field}`)
+  return (
+    <Column gap={4} testTag={tag()}>
+      <Row gap={12} align="center">
+        <Text role="codeSmall" maxLines={1} visible={props.part.field !== null}>
+          {props.part.field ?? ''}
+        </Text>
+        <Text role="small" tone="muted" weight={1} align={props.part.field === null ? 'start' : 'end'}>
+          {props.part.said}
+        </Text>
+      </Row>
+      <Show when={props.part.value !== null}>
+        <CodeView
+          testTag={`${tag()}-text`}
+          text={startText(props.part.value)}
+          language={typeof props.part.value === 'string' ? undefined : 'json'}
+          wrap={typeof props.part.value === 'string'}
+          selectable
+        />
+      </Show>
+    </Column>
+  )
+}
+
+/** Whether any of it shows as fields: what is only its start can't be changed here. */
+export const hasFields = (letter: Letter): boolean => partsOf(letter).whole !== undefined
+
 export function Changes(props: { draft: Draft; done?: boolean }) {
+  const whole = (data: JsonValue) => partsOf({ data, cut: props.draft.letter().cut }).whole ?? null
   return (
     <Section title={props.done ? 'WHAT CHANGED' : 'WHAT CHANGES'} testTag="changes">
-      <Diff testTag="diff" kind="block" before={props.draft.was()} after={props.draft.data()} />
+      <Diff testTag="diff" kind="block" before={whole(props.draft.was())} after={whole(props.draft.data())} />
     </Section>
   )
 }

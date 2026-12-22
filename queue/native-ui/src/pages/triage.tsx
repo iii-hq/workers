@@ -2,6 +2,7 @@
 
 import {
   Button,
+  Chip,
   Column,
   createEffect,
   createList,
@@ -25,7 +26,7 @@ import {
 } from '@iii-dev/native-ui'
 import { type Outcome, putBack, putBackAll, replace, throwAway, tryOne } from '../actions'
 import { useAim } from '../aim'
-import { Apart, Changes, createDraft, Inside, letterLine, typedTooLong, Why } from '../letter'
+import { Apart, Changes, createDraft, hasFields, Inside, letterLine, typedTooLong, Why } from '../letter'
 import { troubled } from '../many'
 import type { Letter } from '../model/api'
 import { isExpired, titleText } from '../model/letters'
@@ -47,7 +48,7 @@ import {
   useLetters,
 } from '../store'
 import { Inset, NoQueue, panelWidth, Stale, Waiting } from '../ui'
-import { Empty } from './gave-up'
+import { Empty, NoneShown, NotCompared } from './gave-up'
 import { callsOf } from './queue'
 
 const PANEL = 388
@@ -110,8 +111,8 @@ export function TriagePage(props: { params: JsonObject }) {
   }
   const good = () => p.shown().filter((l) => !isExpired(l, p.reading(), now()))
   const chosen = () => p.chosen()
-  const aim = useAim(p.chosen, p.by)
-  const free = () => iii.env.online && !isActing(name())
+  const aim = useAim({ letters: p.chosen, by: p.by })
+  const free = () => iii.env.online && !isActing(name()) && !p.looking() && aim().ready
   const behind = () => {
     const q = queue()
     if (!q || q.waiting === null) return ''
@@ -171,6 +172,16 @@ export function TriagePage(props: { params: JsonObject }) {
             <Column weight={1}>
               <Column padding={[8, 16, 0, 16]}>
                 <Stale />
+                {/* The table's own mark of the filter is on the kinds that are left. */}
+                <Row visible={p.kind() !== null && !p.reading().kinds.some((k) => k.value === p.kind())}>
+                  <Chip testTag="kind-left" selected onPress={() => p.setKind(null)}>
+                    {`${p.kind()} ${p.shown().length}`}
+                  </Chip>
+                </Row>
+                <NotCompared picking={p} />
+                <Text role="small" tone="muted" visible={!!p.partly() && p.shown().length > 0} testTag="searched-part">
+                  {p.partly() ?? ''}
+                </Text>
               </Column>
               <DataGrid
                 testTag="letters"
@@ -187,17 +198,7 @@ export function TriagePage(props: { params: JsonObject }) {
                   if (id === p.reading().kind) p.setKind(p.kind() === value ? null : String(value))
                 }}
                 empty={
-                  <Show
-                    when={lettersOf(name()).length === 0}
-                    fallback={
-                      <EmptyState
-                        testTag="nothing-found"
-                        icon="search"
-                        title="Nothing matches"
-                        description="The search looks at everything inside each message."
-                      />
-                    }
-                  >
+                  <Show when={lettersOf(name()).length === 0} fallback={<NoneShown queue={name()} picking={p} />}>
                     <Empty queue={name()} />
                   </Show>
                 }
@@ -205,7 +206,7 @@ export function TriagePage(props: { params: JsonObject }) {
               <Divider />
               <Row gap={8} align="center" padding={[10, 16]} testTag="triage-footer">
                 <Show
-                  when={chosen().length}
+                  when={p.onPicks()}
                   fallback={
                     <>
                       <Text role="strong" testTag="footer-count">
@@ -248,8 +249,10 @@ export function TriagePage(props: { params: JsonObject }) {
                   }
                 >
                   <Column weight={1}>
-                    <Text role="strong" testTag="footer-count">{`${chosen().length} picked`}</Text>
-                    <Text role="small" tone="muted" maxLines={1} testTag="footer-behind">
+                    <Text role="strong" testTag="footer-count">
+                      {chosen().length ? `${chosen().length} picked` : 'The ones you picked left'}
+                    </Text>
+                    <Text role="small" tone="muted" maxLines={1} visible={chosen().length > 0} testTag="footer-behind">
                       {behind()}
                     </Text>
                   </Column>
@@ -260,22 +263,25 @@ export function TriagePage(props: { params: JsonObject }) {
                     testTag="throw"
                     kind="outline"
                     small
+                    visible={aim().letters.length > 0}
                     enabled={free()}
                     onPress={() => {
                       const { letters } = aim()
+                      if (!free()) return
                       void throwAway(name(), letters, { name: letters[0] && titleText(letters[0], p.reading()) })
                     }}
                   >
-                    {`Throw away ${chosen().length}`}
+                    {`Throw away ${aim().letters.length}`}
                   </Button>
                   <Button
                     testTag="put-back"
                     kind="primary"
                     small
+                    visible={aim().letters.length > 0}
                     enabled={free()}
-                    onPress={() => void putBack(name(), aim().letters)}
+                    onPress={() => free() && void putBack(name(), aim().letters)}
                   >
-                    {`Put back ${chosen().length}`}
+                    {`Put back ${aim().letters.length}`}
                   </Button>
                 </Show>
               </Row>
@@ -307,20 +313,17 @@ export function TriagePage(props: { params: JsonObject }) {
 function Beside(props: { queue: string; letter: Letter; moves: number }) {
   const draft = createDraft(props.queue, () => props.letter)
   const [busy, setBusy] = createSignal(false)
-  const canFix = () => overview()?.can.replace === true && !(props.letter.calls && !queueOf(props.queue)?.rules)
-  const free = () => iii.env.online && !busy() && !isActing(props.queue)
-  const aim = useAim(
-    () => [props.letter],
-    () => [props.queue, props.moves],
-  )
+  const canFix = () =>
+    overview()?.can.replace === true && !(props.letter.calls && !queueOf(props.queue)?.rules) && hasFields(props.letter)
+  // The next one takes its place when it leaves, and the finger was on its way to the one before.
+  const aim = useAim({
+    letters: () => [props.letter],
+    what: () => props.letter.id,
+    by: () => [props.queue, props.moves],
+  })
+  const free = () => iii.env.online && !busy() && !isActing(props.queue) && aim().ready
   const go = async (act: () => Promise<Outcome>, said?: string) => {
-    if (busy()) return
-    const [meant] = aim().letters
-    // It left as the finger was on its way, and this is another one.
-    if (meant && meant.id !== props.letter.id) {
-      iii.ui.toast(`${titleText(meant, readingOf(props.queue))} was not there any more`)
-      return
-    }
+    if (!free()) return
     setBusy(true)
     if ((await act()) === 'done' && said) iii.ui.toast(said, 'success')
     setBusy(false)
@@ -379,6 +382,7 @@ function Beside(props: { queue: string; letter: Letter; moves: number }) {
         <Inside
           draft={draft}
           editable={canFix()}
+          ready={() => aim().ready}
           title={canFix() && panelWidth(PANEL) === PANEL ? 'WHAT IS INSIDE, TYPE TO FIX IT' : 'WHAT IS INSIDE'}
         />
         <Divider />

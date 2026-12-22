@@ -3,6 +3,7 @@
 import {
   Button,
   Column,
+  createEffect,
   createSignal,
   Divider,
   For,
@@ -18,7 +19,7 @@ import {
   Show,
   Text,
 } from '@iii-dev/native-ui'
-import { putBack, tryOne } from '../actions'
+import { notFound, putBack, tryOne } from '../actions'
 import { useAim } from '../aim'
 import { SendByHand } from '../by-hand'
 import { FEW, isFew, isTrying, settled, trialText, worked, worksText } from '../few'
@@ -182,20 +183,28 @@ export function FewList(props: { queue: Queue }) {
   const name = () => props.queue.name
   const letters = () => lettersOf(name())
   const trial = () => trialOf(name())
-  const aim = useAim(letters, () => [name()])
+  // The one being tried is the first row: the others move as it comes and goes.
+  const atTop = () => !!trial() && trial()?.state !== 'failed'
+  const aim = useAim({ letters, what: () => `${name()} ${atTop()}` })
   const [busy, setBusy] = createSignal<string | null>(null)
-  const free = () => iii.env.online && !isActing(name())
+  const free = () => iii.env.online && !isActing(name()) && aim().ready
+  const names = new Map<string, string>()
+  createEffect(() => {
+    for (const l of letters()) names.set(l.id, titleText(l, readingOf(name())))
+  })
   /** The one that was in this row: they move up as one leaves. */
   const one = async (row: number) => {
-    const letter = aim().letters[row]
-    if (!letter || busy() !== null) return
+    const id = aim().seen[row]
+    if (!id || busy() !== null || !free()) return
+    const letter = letters().find((l) => l.id === id)
+    if (!letter) return void iii.ui.toast(notFound(names.get(id)))
     setBusy(letter.id)
     await tryOne(name(), letter)
     setBusy(null)
   }
   const rest = () => {
+    if (!free()) return
     const [queue, { letters: left, came }] = [name(), aim()]
-    if (isActing(queue)) return
     setTrial(queue, undefined)
     void putBack(queue, left, came)
   }
@@ -213,7 +222,7 @@ export function FewList(props: { queue: Queue }) {
   return (
     <Section title={title()} aside={letters().length ? `${letters().length} left` : null} testTag="few" rows>
       <Column>
-        <Show when={trial() && trial()?.state !== 'failed' && trial()}>
+        <Show when={atTop() && trial()}>
           {(t) => (
             <>
               <ListRow
@@ -271,10 +280,10 @@ export function FewList(props: { queue: Queue }) {
             testTag="put-back-rest"
             kind={worked(trial()) ? 'primary' : 'outline'}
             visible={letters().length > 1}
-            enabled={iii.env.online && !isTrying(trial())}
+            enabled={free() && !isTrying(trial())}
             onPress={rest}
           >
-            {settled(trial()) ? `Put back the other ${letters().length}` : `Put back ${letters().length}`}
+            {settled(trial()) ? `Put back the other ${aim().letters.length}` : `Put back ${aim().letters.length}`}
           </Button>
         </Row>
       </Show>

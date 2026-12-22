@@ -25,7 +25,7 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { type From, type Letter, type Overview, type Queue, readLetters, readLine, readOverview } from './model/api'
-import { type Reading, readTogether, titleText } from './model/letters'
+import { type Reading, readTogether, sameLetter, titleText, weightOf } from './model/letters'
 import { queueHues, readTotals, sinceBase, type Totals, totalsOf } from './model/pace'
 import { type Clock, MINUTE, SECOND, UTC } from './model/time'
 
@@ -85,11 +85,15 @@ export const hueOfQueue = (name: string): Hue => hues().get(name) ?? 'blue'
 
 // ── What gave up ────────────────────────────────────────────────────────────
 
-/** A page of dead letters, and the most this app reads of one queue: so many, and about so many bytes. */
+/**
+ * A page of dead letters, and the most this app has of one queue; and about how many bytes it has of all of them,
+ * which the ones on the screen share: a script has 64 MiB in all, and small values take ten times their bytes.
+ * What one message holds has its own limit, the worker's (`shorten`): this app shows what it gets.
+ */
 const PAGE = 100
 const MOST = 300
-const PAGE_BYTES = 1_000_000
-const BYTES = 3_000_000
+const PAGE_BYTES = 500_000
+const BYTES = 2_500_000
 /** One that failed to answer is asked again after this. */
 const AGAIN = 30 * SECOND
 const turnNow = (): number => Math.floor(Date.now() / AGAIN)
@@ -141,7 +145,7 @@ export function lettersOf(queue: string): readonly Letter[] {
   if (known?.gone === out) return known.letters
   const left = dead.letters.filter((l) => !out.has(key(queue, l.id)))
   // The same array while nothing of it left: what is computed from it holds.
-  const letters = left.length === known?.letters.length ? known.letters : left
+  const letters = [dead.letters, known?.letters].find((all) => all?.length === left.length) ?? left
   lettersMemo.set(dead, { gone: out, letters })
   return letters
 }
@@ -191,11 +195,16 @@ export const fromOf = (queue: string): From => untrack(() => queueOf(queue))
 
 /** One reading of a queue at a time. */
 const reading = new Map<string, Promise<void>>()
-/** Grows when something is taken out: a reading that began before is of no use. */
+/** Grows when something is taken out, and when each one was: a reading that began before has it still. */
 const takes = new Map<string, number>()
+const taken = new Map<string, Map<string, number>>()
+const takeOf = (queue: string): number => takes.get(queue) ?? 0
 
 /** How many views on the screen show the messages of a queue: with what is in them, and without. */
 const views = new Map<string, { whole: number; bare: number }>()
+/** About how many bytes of one queue's messages there is room for now. */
+const room = (): number => BYTES / Math.max(1, [...views.values()].filter((v) => v.whole).length)
+
 const wantsWhole = (queue: string): boolean => {
   const all = views.get(queue)
   return !all || all.whole > 0
@@ -277,71 +286,138 @@ async function readOn(
   whole: boolean,
 ): Promise<{ more: boolean } | null> {
   const known = new Set(letters.map((l) => l.id))
-  let bytes = letters.reduce((n, l) => n + l.bytes, 0)
-  while (letters.length < MOST && bytes < BYTES) {
+  let bytes = whole ? weigh(letters) : 0
+  while (letters.length < MOST && bytes < room()) {
     if (count !== null && letters.length >= count && letters.length > 0) return { more: false }
-    const [offset, limit] = [letters.length, Math.min(PAGE, MOST - letters.length)]
-    const raw = await iii.call(
-      FN.dead,
-      {
-        topic: queue,
-        offset,
-        limit,
-        ...(whole ? { max_bytes: Math.min(PAGE_BYTES, BYTES - bytes) } : { payloads: false }),
-      },
-      { timeoutMs: 15_000 },
-    )
-    const page = readLetters(raw, fromOf(queue))
+    // Without what they hold a page is short, however many are in it.
+    const [offset, limit] = [letters.length, Math.min(whole ? PAGE : MOST, MOST - letters.length)]
+    const page = await askDead(queue, whole ? bytes : null, { offset, limit })
     if (!page.length) return { more: false }
     for (const letter of page) {
       if (known.has(letter.id)) return null
       known.add(letter.id)
       letters.push(letter)
-      if (whole) bytes += letter.bytes
     }
+    if (whole) bytes += weigh(page)
   }
   return { more: count === null || count > letters.length }
 }
 
+const weigh = (letters: readonly Letter[]): number => letters.reduce((n, l) => n + weightOf(l), 0)
+
+/** A page of dead letters with what they hold, where there are `held` bytes of them already; null: without it. */
+async function askDead(queue: string, held: number | null, which: JsonObject): Promise<Letter[]> {
+  let how: JsonObject = { payloads: false }
+  if (held !== null) {
+    const bytes = Math.round(Math.min(PAGE_BYTES, room() - held))
+    // Before it is asked for: both what goes and what comes would be here at once.
+    setDeads((all) => withRoom(all, queue, held + bytes))
+    how = { max_bytes: bytes, shorten: true }
+  }
+  const raw = await iii.call(FN.dead, { topic: queue, ...which, ...how }, { timeoutMs: 15_000 })
+  return readLetters(raw, fromOf(queue))
+}
+
+interface Read {
+  letters: Letter[]
+  more: boolean
+  /** The list moved under the reading. */
+  moved: boolean
+}
+
+/**
+ * The list again when most of it is here: which ones are there, and then what the new ones hold. The messages
+ * that are known are neither sent, nor kept in the engine's traces, nor read again.
+ */
+async function readAgain(queue: string, known: readonly Letter[], count: number | null): Promise<Read> {
+  const list: Letter[] = []
+  const read = await readOn(queue, list, count, false)
+  const here = new Map(known.map((l) => [l.id, l]))
+  const found = new Map<string, Letter>()
+  for (const l of list) {
+    const before = here.get(l.id)
+    if (before && sameLetter(before, l)) found.set(l.id, before)
+  }
+  let bytes = weigh([...found.values()])
+  let unread = list.filter((l) => !found.has(l.id)).map((l) => l.id)
+  while (unread.length && bytes < room()) {
+    const page = await askDead(queue, bytes, { message_ids: unread })
+    // They left meanwhile.
+    if (!page.length) break
+    for (const letter of page) found.set(letter.id, letter)
+    bytes += weigh(page)
+    unread = unread.filter((id) => !found.has(id))
+  }
+  // Without room for one of them, the list ends before it: these are always the first ones.
+  const end = bytes < room() ? list.length : list.findIndex((l) => !found.has(l.id))
+  const first = end < 0 ? list : list.slice(0, end)
+  return {
+    letters: first.flatMap((l) => found.get(l.id) ?? []),
+    more: (read?.more ?? true) || first.length < list.length,
+    moved: !read,
+  }
+}
+
 async function readAll(queue: string): Promise<void> {
   for (let round = 0; ; round++) {
-    const take = takes.get(queue)
+    const take = takeOf(queue)
     const q = untrack(() => queueOf(queue))
     const whole = wantsWhole(queue)
-    const letters: Letter[] = []
-    const read = await readOn(queue, letters, q?.dead ?? null, whole)
+    const before = untrack(deads).get(queue)
+    let read: Read
+    if (whole && before?.whole && before.letters.length) {
+      read = await readAgain(queue, before.letters, q?.dead ?? null)
+    } else {
+      const letters: Letter[] = []
+      const end = await readOn(queue, letters, q?.dead ?? null, whole)
+      read = { letters, more: end?.more ?? true, moved: !end }
+    }
     // It moved under the reading: once more, and then what was read is what there is.
-    if ((takes.get(queue) !== take || !read) && round < 2) continue
-    return keep(queue, letters, read?.more ?? true, whole, q)
+    if ((takeOf(queue) !== take || read.moved) && round < 2) continue
+    return keep(queue, read.letters, read.more, whole, q, take)
   }
 }
 
 /** Only the ones that came since `d`, at the end of the list. All again when that doesn't add up. */
 async function readNew(queue: string, d: Dead): Promise<void> {
-  const take = takes.get(queue)
+  const take = takeOf(queue)
   const q = untrack(() => queueOf(queue))
   const letters = [...d.letters]
   const read = await readOn(queue, letters, q?.dead ?? null, d.whole)
-  if (!read || takes.get(queue) !== take || (!read.more && letters.length < (q?.dead ?? 0))) return readAll(queue)
-  keep(queue, letters, read.more, d.whole, q)
+  if (!read || takeOf(queue) !== take || (!read.more && letters.length < (q?.dead ?? 0))) return readAll(queue)
+  keep(queue, letters, read.more, d.whole, q, take)
 }
 
-function keep(queue: string, letters: Letter[], more: boolean, whole: boolean, q: Queue | undefined): void {
-  letters.sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))
-  const total = more ? Math.max(q?.dead ?? 0, letters.length) : letters.length
+/** What was read is what there is, less what was taken out since `take`: the reading may be from before. */
+function keep(
+  queue: string,
+  read: readonly Letter[],
+  more: boolean,
+  whole: boolean,
+  q: Queue | undefined,
+  take: number,
+): void {
+  const since = taken.get(queue)
+  const all = read.filter((l) => (since?.get(l.id) ?? 0) <= take).sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0))
+  const before = untrack(deads).get(queue)?.letters
+  // The same ones: what was computed from them holds.
+  const letters = before?.length === all.length && before.every((l, i) => l === all[i]) ? before : all
+  const total = more ? Math.max((q?.dead ?? 0) - (read.length - all.length), letters.length) : letters.length
   const there = new Set(letters.map((l) => key(queue, l.id)))
   batch(() => {
     setDeads((all) =>
-      put(all, queue, {
-        letters,
-        total,
-        more,
-        whole,
-        error: '',
-        dead: q?.dead === null ? null : total,
-        failed: q?.failed ?? null,
-        turn: turnNow(),
-      }),
+      withRoom(
+        put(all, queue, {
+          letters,
+          total,
+          more,
+          whole,
+          error: '',
+          dead: q?.dead === null ? null : total,
+          failed: q?.failed ?? null,
+          turn: turnNow(),
+        }),
+      ),
     )
     // One that left is not hidden any more: it can give up again.
     setGone((all) => {
@@ -351,10 +427,44 @@ function keep(queue: string, letters: Letter[], more: boolean, whole: boolean, q
   })
 }
 
+/**
+ * The same with no more of all queues than there is room for: first the ones that are not on the screen go, to be
+ * read again there, and then each of the others keeps its first ones. While one is read, the `coming` bytes of it
+ * count in place of what is here.
+ */
+function withRoom(all: ReadonlyMap<string, Dead>, reading?: string, coming = 0): ReadonlyMap<string, Dead> {
+  const others = [...all].filter(([name, d]) => d.whole && name !== reading)
+  let bytes = others.reduce((n, [, d]) => n + weigh(d.letters), coming)
+  if (bytes <= BYTES) return all
+  const next = new Map(all)
+  for (const [name, d] of others) {
+    if (bytes <= BYTES || views.has(name)) continue
+    bytes -= weigh(d.letters)
+    next.delete(name)
+  }
+  if (bytes <= BYTES) return next
+  const most = room()
+  for (const [name, d] of others) {
+    if (!next.has(name) || weigh(d.letters) <= most) continue
+    let left = most
+    const letters = d.letters.filter((l, i) => {
+      left -= weightOf(l)
+      return left >= 0 || i === 0
+    })
+    next.set(name, { ...d, letters, more: true })
+  }
+  return next
+}
+
 /** These left the list, as the worker said: there is no need to read it all again to know. */
 export function settle(queue: string, ids: readonly string[]): void {
   const out = new Set(ids)
-  takes.set(queue, (takes.get(queue) ?? 0) + 1)
+  const take = takeOf(queue) + 1
+  takes.set(queue, take)
+  // Only a reading that runs now can bring them back.
+  const all = (reading.has(queue) && taken.get(queue)) || new Map<string, number>()
+  for (const id of ids) all.set(id, take)
+  taken.set(queue, all)
   batch(() => {
     setDeads((all) => {
       const d = all.get(queue)
@@ -392,8 +502,7 @@ function followDead(o: Overview): void {
     } else if (d.more && roomIn(d)) void once(q.name, () => readNew(q.name, d))
   }
 }
-const roomIn = (d: Dead): boolean =>
-  d.letters.length < MOST && (!d.whole || d.letters.reduce((n, l) => n + l.bytes, 0) < BYTES)
+const roomIn = (d: Dead): boolean => d.letters.length < MOST && (!d.whole || weigh(d.letters) < room())
 
 // ── Since the last visit ────────────────────────────────────────────────────
 

@@ -74,8 +74,8 @@ function Letters(props: { params: JsonObject }) {
   const p = usePicking(() => name, typeof props.params.kind === 'string' ? props.params.kind : null)
   const [finding, setFinding] = createSignal(false)
   const [ask, setAsk] = createSignal<Ask | null>(null)
-  const aim = useAim(p.target, p.by)
-  const free = () => iii.env.online && !isActing(name)
+  const aim = useAim({ letters: p.target, by: p.by, what: () => String(everything()) })
+  const free = () => iii.env.online && !isActing(name) && !p.looking() && aim().ready
   const total = () => {
     const q = queue()
     return q ? deadCount(q) : 0
@@ -95,16 +95,22 @@ function Letters(props: { params: JsonObject }) {
   })
   const open = (id: string) => void iii.nav.push('message', { queue: name, id })
   const odd = () => [...p.reading().odd]
-  const all = () => p.shown().length === lettersOf(name).length && !p.chosen().length
   const partly = () => {
     const q = queue()
     return !!q && !allRead(q)
   }
+  /** No filter and no pick, and more than this app reads: all of them go, also what isn't here. */
+  const everything = () => partly() && !p.onPicks() && !p.filtered()
   const goBack = () => {
-    if (all() && partly()) void putBackAll(name, total())
-    else setAsk({ queue: name, ...aim() })
+    const { letters, came } = aim()
+    if (!free()) return
+    if (everything()) void putBackAll(name, total())
+    else setAsk({ queue: name, letters, came })
   }
-  const backText = () => `Put back ${grouped(all() && partly() ? total() : p.target().length)}`
+  const discard = () => {
+    const { letters, came } = aim()
+    if (free()) void throwAway(name, letters, { name: letters[0] && titleText(letters[0], p.reading()), came })
+  }
   const expiredKind = () => {
     const letters = p.shown()
     return p.kind() !== null && letters.length > 0 && letters.every((l) => isExpired(l, p.reading(), now()))
@@ -127,20 +133,12 @@ function Letters(props: { params: JsonObject }) {
         />
       }
       bottom={
-        <Row gap={8} padding={[8, 16]} visible={p.target().length > 0}>
-          <Button
-            testTag="throw"
-            kind="outline"
-            enabled={free()}
-            onPress={() => {
-              const { letters, came } = aim()
-              void throwAway(name, letters, { name: letters[0] && titleText(letters[0], p.reading()), came })
-            }}
-          >
-            {`Throw away ${grouped(p.target().length)}`}
+        <Row gap={8} padding={[8, 16]} visible={aim().letters.length > 0}>
+          <Button testTag="throw" kind="outline" enabled={free()} onPress={discard}>
+            {`Throw away ${grouped(aim().letters.length)}`}
           </Button>
           <Button testTag="put-back" kind="primary" weight={1} enabled={free()} onPress={goBack}>
-            {backText()}
+            {`Put back ${grouped(everything() ? total() : aim().letters.length)}`}
           </Button>
         </Row>
       }
@@ -189,10 +187,12 @@ function Letters(props: { params: JsonObject }) {
                 <Stale inset />
                 <Kinds picking={p} />
                 <Reasons queue={name} picking={p} />
-                <Show when={p.kind() === null && p.reason() === null && !p.text() && odd().length > 0}>
-                  <Inset>
-                    <OddCard queue={name} odd={odd()} count={p.reading().count} open={open} />
-                  </Inset>
+                <Show when={p.kind() === null && p.reason() === null && !p.text()}>
+                  <Show when={odd().length > 0} fallback={<NotCompared picking={p} inset />}>
+                    <Inset>
+                      <OddCard queue={name} odd={odd()} count={p.reading().count} open={open} />
+                    </Inset>
+                  </Show>
                 </Show>
                 <Show when={expiredKind()}>
                   <Inset>
@@ -204,38 +204,43 @@ function Letters(props: { params: JsonObject }) {
                 </Show>
                 <Row gap={12} align="center" padding={[0, 4, 0, SIDE]} visible={p.shown().length > 0}>
                   <Text role="micro" tone="muted" weight={1} testTag="order">
-                    {p.chosen().length ? `${p.chosen().length} PICKED` : 'SENT, OLDEST FIRST'}
+                    {!p.onPicks()
+                      ? 'SENT, OLDEST FIRST'
+                      : p.chosen().length
+                        ? `${p.chosen().length} PICKED`
+                        : 'THE ONES YOU PICKED LEFT'}
                   </Text>
                   <Button
                     testTag="pick-all"
                     small
                     kind="ghost"
-                    onPress={() => p.setPicked(new Set<string>(p.chosen().length ? [] : p.shown().map((l) => l.id)))}
+                    onPress={() => p.setPicked(new Set<string>(p.onPicks() ? [] : p.shown().map((l) => l.id)))}
                   >
-                    {p.chosen().length ? 'Pick none' : 'Pick all'}
+                    {p.onPicks() ? 'Pick none' : 'Pick all'}
                   </Button>
                 </Row>
               </Column>
             }
             empty={
-              <Show
-                when={lettersOf(name).length === 0}
-                fallback={
-                  <EmptyState
-                    testTag="nothing-found"
-                    icon="search"
-                    title="Nothing matches"
-                    description="The search looks at everything inside each message."
-                  />
-                }
-              >
+              <Show when={lettersOf(name).length === 0} fallback={<NoneShown queue={name} picking={p} />}>
                 <Empty queue={name} />
               </Show>
             }
             footer={
-              <Text role="small" tone="muted" padding={[12, 16]} visible={partly()} testTag="partly">
-                {`These are the first ${lettersOf(name).length} of ${grouped(total())}. The others show as these leave.`}
-              </Text>
+              <Column>
+                <Text role="small" tone="muted" padding={[12, 16]} visible={partly()} testTag="partly">
+                  {`These are the first ${lettersOf(name).length} of ${grouped(total())}. The others show as these leave.`}
+                </Text>
+                <Text
+                  role="small"
+                  tone="muted"
+                  padding={[12, 16]}
+                  visible={!!p.partly() && p.shown().length > 0}
+                  testTag="searched-part"
+                >
+                  {p.partly() ?? ''}
+                </Text>
+              </Column>
             }
           />
         </Show>
@@ -254,9 +259,15 @@ function Letters(props: { params: JsonObject }) {
 /** A chip for each kind of message, the ones past their time among them. */
 function Kinds(props: { picking: Picking }) {
   const p = () => props.picking
-  const kinds = () => p().reading().kinds
+  const kinds = () => p().kinds()
   return (
-    <Scroll axis="horizontal" gap={8} padding={[0, SIDE]} visible={kinds().length > 1} testTag="kinds">
+    <Scroll
+      axis="horizontal"
+      gap={8}
+      padding={[0, SIDE]}
+      visible={kinds().length > 1 || p().kind() !== null}
+      testTag="kinds"
+    >
       <Chip testTag="kind-all" selected={p().kind() === null} onPress={() => p().setKind(null)}>
         {`All ${p().reading().count}`}
       </Chip>
@@ -292,8 +303,14 @@ export function Reasons(props: { queue: string; picking: Picking }) {
       .reading()
       .reasons.filter((r) => r.count > 1 || !alone.has(r.key))
   }
+  /** The first ones, and the one that is asked for wherever it is, also when none of it is left. */
+  const rows = () => {
+    const [first, asked] = [reasons().slice(0, SHOWN), p().why()]
+    if (!asked || first.some((r) => r.key === asked.key)) return first
+    return [...first, reasons().find((r) => r.key === asked.key) ?? { ...asked, count: 0 }]
+  }
   return (
-    <Show when={reasons().length > 1} fallback={<MostSaid queue={props.queue} inset />}>
+    <Show when={reasons().length > 1 || p().reason() !== null} fallback={<MostSaid queue={props.queue} inset />}>
       <Column testTag="reasons">
         <Row gap={12} padding={[0, SIDE, 4, SIDE]}>
           <Text role="micro" tone="muted" weight={1}>
@@ -309,7 +326,7 @@ export function Reasons(props: { queue: string; picking: Picking }) {
             Show all
           </Text>
         </Row>
-        <For each={reasons().slice(0, SHOWN)}>
+        <For each={rows()}>
           {(r, i) => (
             <>
               <ListRow
@@ -327,8 +344,8 @@ export function Reasons(props: { queue: string; picking: Picking }) {
             </>
           )}
         </For>
-        <Text role="small" tone="muted" padding={[8, SIDE, 0, SIDE]} visible={reasons().length > SHOWN}>
-          {`and ${count(reasons().length - SHOWN, 'other answer')}`}
+        <Text role="small" tone="muted" padding={[8, SIDE, 0, SIDE]} visible={reasons().length > rows().length}>
+          {`and ${count(Math.max(0, reasons().length - rows().length), 'other answer')}`}
         </Text>
       </Column>
     </Show>
@@ -365,6 +382,50 @@ export function OddCard(props: {
         <Icon name="chevron-right" size={16} tone="muted" />
       </Row>
     </Card>
+  )
+}
+
+/** Where the odd one would be said, when there is too much in them to tell. */
+export const NotCompared = (props: { picking: Picking; inset?: boolean }) => (
+  <Text
+    role="small"
+    tone="muted"
+    padding={props.inset ? [0, SIDE] : 0}
+    visible={props.picking.reading().uncompared}
+    testTag="not-compared"
+  >
+    Too much to compare here
+  </Text>
+)
+
+/** Where nothing is under a filter or a search, and there is more in the queue. */
+export function NoneShown(props: { queue: string; picking: Picking }) {
+  const p = () => props.picking
+  const all = () => lettersOf(props.queue).length
+  return (
+    <Show
+      when={!p().text().trim() && (p().kind() !== null || p().reason() !== null)}
+      fallback={
+        <EmptyState
+          testTag="nothing-found"
+          icon="search"
+          title="Nothing matches"
+          description={p().partly() ?? 'The search looks at everything inside each message.'}
+        />
+      }
+    >
+      <EmptyState
+        testTag="none-of-these"
+        icon="inbox"
+        title="None of these is left"
+        description={`${count(all(), 'other message')} gave up in ${props.queue}.`}
+        actions={
+          <Button testTag="show-all" small kind="outline" onPress={() => p().showAll()}>
+            {`Show all ${grouped(all())}`}
+          </Button>
+        }
+      />
+    </Show>
   )
 }
 

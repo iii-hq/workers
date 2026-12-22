@@ -33,6 +33,23 @@ describe('a queue', () => {
     expect(host.deck.at(-1)).toMatchObject({ name: 'gave-up', params: { queue: 'emails' } })
   })
 
+  it('says when what gave up was counted, where the queue can’t tell now', async () => {
+    const w = world({ adapter: 'rabbitmq', can: { dead: true, totals: false, waiting: false, replace: true } })
+    for (const row of w.queues) Object.assign(row, { failed: null, delivered: null })
+    await open('queue', { queue: 'emails' }, w)
+    expect(read(host, 'untold')).not.toContain('counted')
+    Object.assign(w.queues[0], { dlq_counted_at: at(14, 20) })
+    await host.tick(6000)
+    expect(read(host, 'untold')).toMatch(
+      /^What gave up was counted at 14:20:00: it is being gone through now\. RabbitMQ/,
+    )
+    // None was ever counted: not a number, and not none.
+    Object.assign(w.queues[0], { dlq_counted_at: undefined, dlq_depth: null })
+    w.dead.emails = []
+    await host.tick(6000)
+    expect(read(host)).not.toContain('Nothing gave up')
+  })
+
   it('a moment of the chart is said over it', async () => {
     await open('queue', { queue: 'emails' })
     expect(host.prop('last-minutes-aside', 'text')).toBe('14:21 to now')
@@ -56,7 +73,9 @@ describe('a queue', () => {
     await host.tick(12_000)
     const asked = called(host, 'queue::waiting')
     expect(asked.length).toBeGreaterThan(3)
-    expect(asked.filter((p) => p.payloads)).toEqual([{ queue: 'emails', message_ids: ['a'], payloads: true }])
+    expect(asked.filter((p) => p.payloads)).toEqual([
+      { queue: 'emails', message_ids: ['a'], payloads: true, shorten: true },
+    ])
   })
 
   it('with few that gave up, tries one of them and then the rest', async () => {

@@ -3,7 +3,7 @@
 import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
 import { type Letter, type Moved, type Rules, readMoved } from './model/api'
 import { configOf, type Form } from './model/rules'
-import { count, grouped, plural } from './model/time'
+import { count, grouped } from './model/time'
 import {
   away,
   begin,
@@ -15,6 +15,7 @@ import {
   hide,
   lettersOf,
   load,
+  overview,
   queueOf,
   reread,
   sentTrial,
@@ -59,13 +60,30 @@ async function move(fn: string, queue: string, ids: readonly string[]): Promise<
   return readMoved(await iii.call(fn, { queue, message_ids }, { timeoutMs: 120_000 }))
 }
 
+/** On RabbitMQ one that is not found may be in the hands of another worker that looks at the same messages. */
+export const mayBeHeld = (): boolean => overview()?.adapter === 'rabbitmq'
+
+/** What is said of one that was not found. */
+export const notFound = (name = 'It'): string =>
+  mayBeHeld() ? `${name} isn’t in the line now. Another worker may be holding it.` : `${name} was not there any more`
+
 /** `33 went back, 2 were already gone`; null when all did what was asked. */
 function shortBy(asked: number, { moved, gone }: Moved, did: string): string | null {
   if (!gone.length) return null
-  if (moved.length)
-    return `${grouped(moved.length)} ${did}, ${grouped(gone.length)} ${plural(gone.length, 'was', 'were')} already gone`
-  return asked === 1 ? 'It was not there any more' : `None of the ${grouped(asked)} was there any more`
+  const [n, one] = [grouped(gone.length), gone.length === 1]
+  if (moved.length) {
+    return mayBeHeld()
+      ? `${grouped(moved.length)} ${did}. ${n} ${one ? 'isn’t' : 'aren’t'} in the line now: another worker may be holding ${one ? 'it' : 'them'}`
+      : `${grouped(moved.length)} ${did}, ${n} ${one ? 'was' : 'were'} already gone`
+  }
+  if (asked === 1) return notFound()
+  return mayBeHeld()
+    ? `None of the ${grouped(asked)} is in the line now. Another worker may be holding them.`
+    : `None of the ${grouped(asked)} was there any more`
 }
+
+/** The broker took what goes back and did not say so in time: it is neither done nor undone. */
+const UNCONFIRMED = /may still go back/
 
 /** No answer: the call may have done its work all the same. What is on the list now tells. */
 async function afterError(queue: string, ids: readonly string[], didnt: [one: string, many: string], error: string) {
@@ -73,6 +91,14 @@ async function afterError(queue: string, ids: readonly string[], didnt: [one: st
   await reread(queue)
   const there = new Set(lettersOf(queue).map((l) => l.id))
   const left = ids.filter((id) => there.has(id)).length
+  if (UNCONFIRMED.test(error)) {
+    const said =
+      ids.length === 1
+        ? 'it may still go back'
+        : `some may still go back. ${grouped(left)} of ${grouped(ids.length)} are still here`
+    iii.ui.toast(`The broker didn’t confirm; ${said}`, 'error')
+    return
+  }
   const said =
     left === ids.length
       ? didnt[ids.length === 1 ? 0 : 1]
@@ -134,7 +160,8 @@ export async function putBackAll(queue: string, total: number): Promise<void> {
     went(queue, redriven, 0)
     iii.ui.toast(`${count(redriven, 'message')} went back in line`, 'success')
   } catch (e) {
-    iii.ui.toast(`Couldn’t put them back: ${why(e)}`, 'error')
+    const unconfirmed = 'The broker didn’t confirm; it may still go back'
+    iii.ui.toast(UNCONFIRMED.test(why(e)) ? unconfirmed : `Couldn’t put them back: ${why(e)}`, 'error')
   }
   await reread(queue)
   await finish(queue)
@@ -200,7 +227,7 @@ async function follow(
       sentTrial(queue, { ...trial, delivered })
     } else {
       setTrial(queue, undefined)
-      iii.ui.toast(`${trial.name} was not there any more`)
+      iii.ui.toast(notFound(trial.name))
     }
     return there ? 'done' : 'gone'
   } catch (e) {

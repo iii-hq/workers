@@ -21,6 +21,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { putBack } from './actions'
+import { createOpening, Opening } from './aim'
 import type { Letter, Queue } from './model/api'
 import { isExpired } from './model/letters'
 import { paceOf, putBackAt, unheardText } from './model/pace'
@@ -47,7 +48,9 @@ export const screen = (View: Component<{ params: JsonObject }>) => (props: { par
   useQueues()
   return (
     <OnScreen.Provider value={usePlace()}>
-      <View params={props.params} />
+      <Opening.Provider value={createOpening()}>
+        <View params={props.params} />
+      </Opening.Provider>
     </OnScreen.Provider>
   )
 }
@@ -228,6 +231,13 @@ export const transportName = (): string => TRANSPORTS[overview()?.adapter ?? 'bu
 
 /** What this transport doesn't tell of a queue, in a sentence; null when it tells all this app shows. */
 export function untold(q: Queue): string | null {
+  const told = notTold(q)
+  if (q.deadAt === null) return told
+  const at = whenText(clock(), q.deadAt, now(), true)
+  return [`What gave up was counted at ${at}: it is being gone through now.`, told].filter(Boolean).join(' ')
+}
+
+function notTold(q: Queue): string | null {
   if (q.unheard) return unheardText(q)
   if (q.left) {
     const { waiting, dead } = q.left

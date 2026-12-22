@@ -1,8 +1,8 @@
 /** A queue where few gave up: try one, and if it works now, put back the rest. The card, the page and the widget say it alike. */
 
-import { Button, createSignal, For, Icon, iii, Row, Show, Spinner, Text } from '@iii-dev/native-ui'
+import { type Accessor, Button, createSignal, For, Icon, iii, Row, Show, Spinner, Text } from '@iii-dev/native-ui'
 import { putBack, tryOne } from './actions'
-import { useAim } from './aim'
+import type { Aim } from './aim'
 import type { Letter, Queue } from './model/api'
 import { titleText } from './model/letters'
 import { unheardText, waits, worksAgain } from './model/pace'
@@ -102,33 +102,38 @@ export function Names(props: { queue: Queue }) {
   )
 }
 
+/** One goes ahead of the others only where it is handled soon. */
+const canTry = (q: Queue): boolean =>
+  lettersOf(q.name).length > 1 && !q.unheard && !waits(q, now()) && !settled(trialOf(q.name))
+
+/** Which buttons a queue where few gave up has now. */
+export const fewShape = (q: Queue): string =>
+  canTry(q) || isTrying(trialOf(q.name)) ? 'try' : lettersOf(q.name).length === 1 ? 'one' : 'rest'
+
 /** The buttons of a queue where few gave up. */
-export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => void }) {
+export function FewButtons(props: { queue: Queue; aim: Accessor<Aim>; small?: boolean; look?: () => void }) {
   const name = () => props.queue.name
-  const letters = () => lettersOf(name())
+  const letters = () => props.aim().letters
   const trial = () => trialOf(name())
-  const aim = useAim(letters, () => [name()])
   const [busy, setBusy] = createSignal(false)
-  const free = () => iii.env.online && !isActing(name())
-  /** One goes ahead of the others only where it is handled soon. */
-  const canTry = () => letters().length > 1 && !props.queue.unheard && !waits(props.queue, now()) && !settled(trial())
+  const free = () => iii.env.online && !isActing(name()) && props.aim().ready
   const trying = () => busy() || isTrying(trial())
   const first = async () => {
-    const [letter] = aim().letters
-    if (!letter || busy()) return
+    const [letter] = letters()
+    if (!letter || busy() || !free()) return
     setBusy(true)
     await tryOne(name(), letter)
     setBusy(false)
   }
   const rest = () => {
-    const [queue, { letters: left, came }] = [name(), aim()]
-    if (isActing(queue)) return
+    if (!free()) return
+    const [queue, { letters: left, came }] = [name(), props.aim()]
     setTrial(queue, undefined)
     void putBack(queue, left, came)
   }
   return (
     <Row gap={8} visible={letters().length > 0}>
-      <Show when={canTry() || trying()}>
+      <Show when={canTry(props.queue) || trying()}>
         <Button
           testTag={`try-${name()}`}
           kind="primary"
@@ -143,9 +148,9 @@ export function FewButtons(props: { queue: Queue; small?: boolean; look?: () => 
       </Show>
       <Button
         testTag={`back-${name()}`}
-        kind={canTry() || trying() ? 'outline' : 'primary'}
+        kind={canTry(props.queue) || trying() ? 'outline' : 'primary'}
         small={props.small}
-        weight={canTry() || trying() ? 0 : 1}
+        weight={canTry(props.queue) || trying() ? 0 : 1}
         enabled={free()}
         onPress={rest}
       >

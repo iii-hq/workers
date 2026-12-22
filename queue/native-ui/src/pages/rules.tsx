@@ -278,7 +278,7 @@ function OrderChoice(props: { queue: string; form: Form; set: (part: Partial<For
     for (const [name, field] of readingOf(props.queue).fields) {
       if (field.types.has('string') || field.types.has('number')) seen.add(name)
     }
-    for (const [name, v] of Object.entries(fieldsOf(like()) ?? {})) {
+    for (const [name, v] of Object.entries(fieldsOf(like()?.data) ?? {})) {
       if (typeof v === 'string' || typeof v === 'number') seen.add(name)
     }
     return [...seen].slice(0, 12)

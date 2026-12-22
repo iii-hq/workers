@@ -20,9 +20,9 @@ import {
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
-import { type Outcome, replace, throwAway, tryOne } from '../actions'
+import { mayBeHeld, type Outcome, replace, throwAway, tryOne } from '../actions'
 import { tookText } from '../few'
-import { Apart, Changes, createDraft, type Draft, Inside, letterLine, typedTooLong, Why } from '../letter'
+import { Apart, Changes, createDraft, type Draft, hasFields, Inside, letterLine, typedTooLong, Why } from '../letter'
 import type { Letter } from '../model/api'
 import { unheardText, waitOf } from '../model/pace'
 import { aboutText, clockTime, count, grouped, MINUTE, whenText } from '../model/time'
@@ -70,8 +70,12 @@ function NotThere(props: { queue: string }) {
           <EmptyState
             testTag="message-gone"
             icon="inbox"
-            title="It is not here any more"
-            description="It went back in line, or someone threw it away."
+            title={mayBeHeld() ? 'It isn’t in the line now' : 'It is not here any more'}
+            description={
+              mayBeHeld()
+                ? 'It went back, someone threw it away, or another worker is holding it.'
+                : 'It went back in line, or someone threw it away.'
+            }
           />
         </NoneRead>
       </Show>
@@ -82,7 +86,10 @@ function NotThere(props: { queue: string }) {
 function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean }) {
   const draft = createDraft(props.queue, props.letter)
   // One of a named queue that is not set up now is refused by the worker: nothing says what its envelope means.
-  const canFix = () => overview()?.can.replace === true && !(props.letter().calls && !queueOf(props.queue)?.rules)
+  const canFix = () =>
+    overview()?.can.replace === true &&
+    !(props.letter().calls && !queueOf(props.queue)?.rules) &&
+    hasFields(props.letter())
   const [fixing, setFixing] = createSignal(props.fix && untrack(canFix))
   const [diff, setDiff] = createSignal(true)
   const [busy, setBusy] = createSignal(false)
@@ -90,7 +97,7 @@ function Message(props: { queue: string; letter: Accessor<Letter>; fix: boolean 
   const free = () => iii.env.online && !busy() && !isActing(props.queue)
   const copy = async () => {
     await iii.clipboard.writeText(JSON.stringify(draft.data(), null, 2))
-    iii.ui.toast('Copied what is inside')
+    iii.ui.toast(props.letter().cut.length ? 'Copied the part that shows here' : 'Copied what is inside')
   }
   const act = async (what: End, go: () => Promise<Outcome>) => {
     if (busy()) return
@@ -266,8 +273,10 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
     if (props.end === 'gone') {
       return [
         {
-          title: 'It had left the list',
-          detail: 'It went back in line before, or someone threw it away. Nothing was done to it now.',
+          title: mayBeHeld() ? 'It was not found' : 'It had left the list',
+          detail: mayBeHeld()
+            ? 'Another worker may be holding it. Or it went back before, or someone threw it away. Nothing was done to it now.'
+            : 'It went back in line before, or someone threw it away. Nothing was done to it now.',
           state: 'pending',
           end: at,
         },
@@ -290,7 +299,7 @@ function Ended(props: { queue: string; draft: Draft; end: End }) {
     back: 'Back in line',
     fixed: 'Fixed, and back in line',
     thrown: 'Thrown away',
-    gone: 'It was not there any more',
+    gone: mayBeHeld() ? 'It isn’t in the line now' : 'It was not there any more',
   }
   return (
     <Scroll testTag="ended" gap={20} padding={[16, 0, 32, 0]}>

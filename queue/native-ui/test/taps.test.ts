@@ -125,10 +125,13 @@ describe('the message beside the table', () => {
     takeAway(w, 'emails', [ODD])
     await reread()
     expect(host.prop('letters', 'selected')).not.toBe(ODD)
-    await host.press('beside-back')
-    await host.settle()
+    await tap('beside-back')
+    await tap('beside-throw')
+    // Nor is what was being typed.
+    await host.edit('inside-fields', ['to'], 'compras@casa-lume.example')
     expect(idsOf(host, REDRIVE)).toEqual([])
-    expect(host.toasts.at(-1)?.text).toBe('compras@casa-lume was not there any more')
+    expect(idsOf(host, DISCARD)).toEqual([])
+    expect(host.prop('beside-back', 'text')).toBe('Put back')
     await host.tick(1500)
     await host.press('beside-back')
     await host.settle()
@@ -196,5 +199,225 @@ describe('two quick taps', () => {
     await open('send', { topic: 'inventory.sync' }, w)
     await twice('send-go')
     expect(w.published).toHaveLength(1)
+  })
+})
+
+/** A tap that was on its way when the screen changed: it comes even if the button waits by now. */
+const tap = async (tag: string) => {
+  // Also in a widget, which is on no page.
+  for (const { id } of host.findAll(tag)) await host.emit(id, 'press', []).catch(() => undefined)
+  await host.settle()
+}
+
+describe('a view that changed by itself', () => {
+  const sent = () => [...idsOf(host, REDRIVE), ...idsOf(host, DISCARD)]
+  const M = { size: 'M' as const, w: 358, h: 148 }
+  const widget = async (w: World) => {
+    host = await app(w, { stay: true })
+    await host.mountWidget('needs', {}, M)
+    await host.tick(3000)
+  }
+
+  it('is not acted on in the widget that goes to another queue', async () => {
+    const w = only(['inventory.sync', 'thumbnails'])
+    w.dead.thumbnails = []
+    const other = w.queues.find((q) => q.name === 'thumbnails')
+    await widget(w)
+    expect(host.prop('needs', 'title')).toBe('inventory.sync')
+    w.dead.thumbnails = STOCK.slice(0, 2).map((l, i) => ({ ...l, id: `t-${i}` }))
+    Object.assign(other as object, { dlq_depth: 2, failed: Number(other?.failed) + 2 })
+    await reread()
+    expect(host.prop('needs', 'title')).toBe('thumbnails')
+    await tap('try-thumbnails')
+    await tap('back-thumbnails')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+    expect(host.prop('back-thumbnails', 'enabled')).not.toBe(false)
+    await host.press('back-thumbnails')
+    await host.tick(8000)
+    expect(sent()).toEqual(['t-0', 't-1'])
+  })
+
+  it('is not acted on in the widget that goes from few to many, nor back', async () => {
+    const w = only(['inventory.sync'])
+    w.dead['inventory.sync'] = Array.from({ length: 5 }, (_, i) => ({ ...STOCK[0], id: `s${i}` }))
+    w.queues[0].dlq_depth = 5
+    await widget(w)
+    arrives(w, 'inventory.sync')
+    await reread()
+    expect(host.findAll('try-inventory.sync')).toEqual([])
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+    takeAway(w, 'inventory.sync', ['s0'])
+    await reread()
+    await tap('try-inventory.sync')
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+  })
+
+  it('is not acted on beside the queues, where the panel follows the one with most', async () => {
+    const w = only(['inventory.sync', 'thumbnails'])
+    const other = w.queues.find((q) => q.name === 'thumbnails')
+    host = await app(w, wide)
+    await host.tick(3000)
+    expect(host.prop('panel-name', 'text')).toBe('inventory.sync')
+    w.dead.thumbnails = Array.from({ length: 4 }, (_, i) => ({ ...STOCK[0], id: `t-${i}` }))
+    Object.assign(other as object, { dlq_depth: 4, failed: Number(other?.failed) + 4 })
+    await reread()
+    expect(host.prop('panel-name', 'text')).toBe('thumbnails')
+    await tap('try-thumbnails')
+    await tap('back-thumbnails')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+    // The one the person goes to is theirs at once.
+    await host.press('desk-inventory.sync')
+    await host.press('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual(ids(STOCK))
+  })
+
+  it('is not acted on when a card comes above, or the one above goes', async () => {
+    const w = only(['inventory.sync', 'thumbnails'])
+    const other = w.queues.find((q) => q.name === 'thumbnails')
+    host = await app(w)
+    await host.tick(3000)
+    w.dead.thumbnails = [{ ...STOCK[0], id: 't-0' }]
+    Object.assign(other as object, { dlq_depth: 1, failed: Number(other?.failed) + 1 })
+    await reread()
+    await tap('back-thumbnails')
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+    takeAway(w, 'thumbnails', ['t-0'])
+    await reread()
+    expect(has(host, 'card-thumbnails')).toBe(false)
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+    await host.press('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual(ids(STOCK))
+  })
+
+  it('counts at once in a page that was just opened', async () => {
+    host = await app(only(['inventory.sync']))
+    await host.press('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual(ids(STOCK))
+  })
+
+  it('is waited for where the first one gives up long after the page was opened', async () => {
+    const w = only(['inventory.sync'])
+    w.dead['inventory.sync'] = []
+    w.queues[0].dlq_depth = 0
+    host = await app(w)
+    await host.tick(20_000)
+    arrives(w, 'inventory.sync')
+    await reread()
+    await tap('back-inventory.sync')
+    await host.tick(8000)
+    expect(sent()).toEqual([])
+  })
+})
+
+describe('what a button says is what it does', () => {
+  const OLD = LETTERS.filter((l) => (l.payload as { data: { template: string } }).data.template === 'password-reset')
+  const asked: string[] = []
+  const reset = async (w: World, options = {}) => {
+    asked.length = 0
+    await open('gave-up', { queue: 'emails' }, w, {
+      ui: { confirm: (q: { title: string }) => asked.push(q.title) > 0 },
+      ...options,
+    })
+  }
+
+  it('when all of a kind leave, the filter stays and its buttons go', async () => {
+    const w = only(['emails'])
+    await reset(w)
+    await host.press('kind-password-reset')
+    expect(host.prop('throw', 'text')).toBe('Throw away 6')
+    await host.tick(3000)
+    takeAway(w, 'emails', ids(OLD))
+    await reread()
+    await host.tick(5000)
+    expect(has(host, 'throw')).toBe(false)
+    expect(has(host, 'put-back')).toBe(false)
+    expect(host.prop('kind-password-reset', 'selected')).toBe(true)
+    expect(read(host, 'none-of-these')).toBe('None of these is left\n35 other messages gave up in emails.\nShow all 35')
+    expect(asked).toEqual([])
+    await host.press('show-all')
+    expect(host.prop('throw', 'text')).toBe('Throw away 35')
+  })
+
+  it('when the ones that were picked leave, it is not about all the others', async () => {
+    const w = only(['emails'])
+    await reset(w)
+    await host.itemEmit('letters', LETTERS[0].id as string, { type: 'Checkbox' }, 'change', [true])
+    expect(host.prop('throw', 'text')).toBe('Throw away 1')
+    await host.tick(3000)
+    takeAway(w, 'emails', [LETTERS[0].id])
+    await reread()
+    await host.tick(5000)
+    expect(has(host, 'throw')).toBe(false)
+    expect(host.prop('order', 'text')).toBe('THE ONES YOU PICKED LEFT')
+    await host.press('pick-all')
+    expect(host.prop('throw', 'text')).toBe('Throw away 40')
+  })
+
+  it('on a wide window too', async () => {
+    const w = only(['emails'])
+    await reset(w, wide)
+    for (const i of [0, 1]) await host.check('letters', LETTERS[i].id as string)
+    await host.tick(3000)
+    expect(host.prop('throw', 'text')).toBe('Throw away 2')
+    takeAway(w, 'emails', [LETTERS[0].id, LETTERS[1].id])
+    await reread()
+    expect(read(host, 'triage-footer')).toContain('The ones you picked left')
+    expect(has(host, 'throw')).toBe(false)
+    await host.press('pick-none')
+    await host.filter('letters', 'template', 'password-reset')
+    await host.tick(3000)
+    takeAway(w, 'emails', ids(OLD))
+    await reread()
+    expect(read(host, 'none-of-these')).toContain('None of these is left')
+    expect(host.prop('kind-left', 'text')).toBe('password-reset 0')
+    await host.press('kind-left')
+    expect(has(host, 'none-of-these')).toBe(false)
+  })
+
+  it('it says the number it acts on until one that came has been seen', async () => {
+    const w = only(['inventory.sync'])
+    host = await app(w)
+    await host.tick(1500)
+    arrives(w, 'inventory.sync')
+    await reread()
+    expect(host.prop('back-inventory.sync', 'text')).toBe('Put back 3')
+    await host.tick(1000)
+    expect(host.prop('back-inventory.sync', 'text')).toBe('Put back 4')
+    // Fewer is said at once.
+    takeAway(w, 'inventory.sync', ['new', STOCK[0].id])
+    await reread()
+    expect(host.prop('back-inventory.sync', 'text')).toBe('Put back 2')
+  })
+})
+
+describe('a widget', () => {
+  it('asks nothing: a tap that comes late neither', async () => {
+    const w = only(['emails'])
+    host = await app(w, { stay: true })
+    await host.mountWidget('needs', {}, { size: 'L', w: 358, h: 380 })
+    await host.tick(3000)
+    // Now more gave up than this app reads, and then all that are read are past their time.
+    w.dead.emails = Array.from({ length: 420 }, (_, i) => ({ ...LETTERS[i % 41], id: `x${i}` }))
+    Object.assign(w.queues[0], { dlq_depth: 420, failed: Number(w.queues[0].failed) + 379 })
+    await reread()
+    for (const tag of ['back-emails', 'throw-emails']) await tap(tag)
+    await host.tick(8000)
+    expect(host.findAll('look-emails')).toHaveLength(1)
+    expect(host.dialogs).toEqual([])
+    expect(host.menus).toEqual([])
+    expect(called(host, 'queue::redrive')).toEqual([])
   })
 })

@@ -27,8 +27,9 @@ import {
   Widget,
 } from '@iii-dev/native-ui'
 import { putBack } from './actions'
+import { type Aim, createOpening, useAim } from './aim'
 import { FewButtons, isFew, Names, trialText, worksText } from './few'
-import { calmText, Kinds, ManyButtons, manyText, stuckText, troubled, usable } from './many'
+import { BackButton, calmText, Kinds, manyText, shapeOf, stuckText, troubled, usable } from './many'
 import type { Queue } from './model/api'
 import { isExpired, kindText } from './model/letters'
 import { clearText, isHeld, lineText, paceOf, scaleOf, sentText, sinceBase, waitOf } from './model/pace'
@@ -36,7 +37,6 @@ import { clockTime, count, grouped, spanText, whenText } from './model/time'
 import { bigWait, longest, Spark } from './pages/all'
 import { PaceChart, WhenSent } from './parts'
 import {
-  allRead,
   base,
   clock,
   deadCount,
@@ -123,6 +123,12 @@ function NeedsView() {
     return w.size() === 'M' ? all[0] : all[all.length - 1]
   }
   useLetters(() => (q() ? [(q() as Queue).name] : []))
+  // One for the widget: by itself it goes to another queue, and from a few to many.
+  const aim = useAim({
+    letters: () => lettersOf(q()?.name ?? ''),
+    what: () => `${w.size()}\n${q()?.name}\n${q() ? shapeOf(q() as Queue) : ''}`,
+    opening: createOpening(),
+  })
   const others = () => troubled().length - 1
   return (
     <Widget
@@ -136,8 +142,8 @@ function NeedsView() {
       <Ready>
         <Show when={q()} fallback={<Calm />}>
           {(queue) => (
-            <Show when={w.size() === 'L'} fallback={<NeedsShort queue={queue()} />}>
-              <NeedsLong queue={queue()} height={w.box().h} />
+            <Show when={w.size() === 'L'} fallback={<NeedsShort queue={queue()} aim={aim} />}>
+              <NeedsLong queue={queue()} aim={aim} height={w.box().h} />
             </Show>
           )}
         </Show>
@@ -165,7 +171,7 @@ function Calm() {
   )
 }
 
-function NeedsShort(props: { queue: Queue }) {
+function NeedsShort(props: { queue: Queue; aim: Accessor<Aim> }) {
   const name = () => props.queue.name
   const text = () => {
     const trial = trialOf(name())
@@ -186,14 +192,14 @@ function NeedsShort(props: { queue: Queue }) {
       <Text role="small" tone="muted" maxLines={1} testTag="needs-text">
         {text()}
       </Text>
-      <Show when={isFew(props.queue)} fallback={<BackButtons queue={props.queue} />}>
-        <FewButtons queue={props.queue} small />
+      <Show when={isFew(props.queue)} fallback={<BackButtons queue={props.queue} aim={props.aim} />}>
+        <FewButtons queue={props.queue} aim={props.aim} small />
       </Show>
     </Column>
   )
 }
 
-function NeedsLong(props: { queue: Queue; height: number }) {
+function NeedsLong(props: { queue: Queue; aim: Accessor<Aim>; height: number }) {
   const name = () => props.queue.name
   const few = () => isFew(props.queue)
   const reading = () => readingOf(name())
@@ -237,38 +243,35 @@ function NeedsLong(props: { queue: Queue; height: number }) {
       <Show when={few()}>
         <Column weight={1} />
       </Show>
-      <Show when={few()} fallback={<BackButtons queue={props.queue} />}>
-        <FewButtons queue={props.queue} small />
+      <Show when={few()} fallback={<BackButtons queue={props.queue} aim={props.aim} />}>
+        <FewButtons queue={props.queue} aim={props.aim} small />
       </Show>
     </Column>
   )
 }
 
-/** Without the sheet a page would show: the ones that make sense go back, and the toast has the way out. */
-function BackButtons(props: { queue: Queue }) {
-  const back = ({ queue, letters, came }: Ask) => {
-    const reading = readingOf(queue)
-    void putBack(
-      queue,
-      letters.filter((l) => !isExpired(l, reading, now())),
-      came,
-    )
-  }
+/**
+ * A widget can't ask: the ones that make sense go back, and the toast has the way out. What a page asks about,
+ * throwing away or putting back more than is read here, is for the page.
+ */
+function BackButtons(props: { queue: Queue; aim: Accessor<Aim> }) {
+  const some = () => shapeOf(props.queue) === 'some'
+  const back = ({ queue, letters, came }: Ask) => void putBack(queue, usable(queue, letters), came)
   return (
-    <Show
-      when={allRead(props.queue) && usable(props.queue).length > 0}
-      fallback={
-        <Button
-          testTag={`look-${props.queue.name}`}
-          small
-          onPress={() => void iii.nav.push('gave-up', { queue: props.queue.name })}
-        >
-          Look at them
-        </Button>
-      }
-    >
-      <ManyButtons queue={props.queue} small ask={back} />
-    </Show>
+    <Row gap={8}>
+      <Show when={some()}>
+        <BackButton queue={props.queue} aim={props.aim} small ask={back} />
+      </Show>
+      <Button
+        testTag={`look-${props.queue.name}`}
+        kind={some() ? 'outline' : 'primary'}
+        weight={some() ? 0 : 1}
+        small
+        onPress={() => void iii.nav.push('gave-up', { queue: props.queue.name })}
+      >
+        {some() ? 'Look first' : 'Look at them'}
+      </Button>
+    </Row>
   )
 }
 

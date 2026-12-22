@@ -20,8 +20,9 @@ import {
   Show,
   Text,
 } from '@iii-dev/native-ui'
+import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
-import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, troubled } from '../many'
+import { headline, Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { clearText, lineText, moveOf, moveText, namesText, sentText, unheardText, waits } from '../model/pace'
 import { count, grouped, plural, whenText } from '../model/time'
@@ -43,8 +44,14 @@ import {
 import { type Ask, Headline, Inset, isWide, PutBackSheet, Section, Stale, transportName, Waiting } from '../ui'
 import { DeskPage } from './desk'
 
-function QueueCard(props: { queue: Queue; ask: (ask: Ask) => void }) {
+function QueueCard(props: {
+  queue: Queue
+  ask: (ask: Ask) => void
+  /** The cards above it: as one comes or goes, this one is under another finger. */
+  above: string
+}) {
   const name = () => props.queue.name
+  const aim = useAim({ letters: () => lettersOf(name()), what: () => `${props.above}\n${shapeOf(props.queue)}` })
   const open = () => void iii.nav.push('queue', { queue: name() })
   const dead = () => deadOf(name())
   const few = () => isFew(props.queue)
@@ -98,9 +105,10 @@ function QueueCard(props: { queue: Queue; ask: (ask: Ask) => void }) {
           {text()}
         </Text>
         <MostSaid queue={name()} />
-        <Show when={few()} fallback={<ManyButtons queue={props.queue} ask={props.ask} />}>
+        <Show when={few()} fallback={<ManyButtons queue={props.queue} aim={aim} ask={props.ask} />}>
           <FewButtons
             queue={props.queue}
+            aim={aim}
             look={() => void iii.nav.push('message', { queue: name(), id: lettersOf(name())[0]?.id ?? '' })}
           />
         </Show>
@@ -235,6 +243,7 @@ function NeedsPage() {
       .map((q) => q.name),
   )
   const [ask, setAsk] = createSignal<Ask | null>(null)
+  const names = () => troubled().map((q) => q.name)
   return (
     <Page
       title="Queue"
@@ -258,9 +267,13 @@ function NeedsPage() {
             <Inset>
               <Stale />
               <Headline testTag="headline" text={headline()} />
-              <For each={troubled().map((q) => q.name)}>
-                {(name) => (
-                  <Show when={queueOf(name)}>{(q: Accessor<Queue>) => <QueueCard queue={q()} ask={setAsk} />}</Show>
+              <For each={names()}>
+                {(name, i) => (
+                  <Show when={queueOf(name)}>
+                    {(q: Accessor<Queue>) => (
+                      <QueueCard queue={q()} ask={setAsk} above={names().slice(0, i()).join('\n')} />
+                    )}
+                  </Show>
                 )}
               </For>
             </Inset>

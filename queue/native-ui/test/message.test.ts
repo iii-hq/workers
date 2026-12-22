@@ -457,3 +457,69 @@ it('a queue that is not there is said so', async () => {
   await open('gave-up', { queue: 'nope' })
   expect(read(host, 'no-queue')).toContain('nope is not here')
 })
+
+describe('on RabbitMQ', () => {
+  const rabbit = (): World => {
+    const w = world({ adapter: 'rabbitmq', can: { dead: true, totals: false, waiting: false, replace: true } })
+    for (const row of w.queues) Object.assign(row, { failed: null, delivered: null, depth: row.depth })
+    return w
+  }
+  const HELD = 'isn’t in the line now. Another worker may be holding it.'
+  /** It is taken as the finger is on its way: nothing here knows yet. */
+  const goneOnTheWay = (w: World) => {
+    w.dead.emails = w.dead.emails.filter((l) => l.id !== ODD)
+  }
+
+  it('one that is not there may be in another worker’s hands: that is said, and nothing more', async () => {
+    const w = rabbit()
+    await open('message', { queue: 'emails', id: ODD }, w, { ui: { confirm: () => true } })
+    goneOnTheWay(w)
+    await host.press('put-back')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe(`compras@casa-lume ${HELD}`)
+    expect(read(host, 'ended-title')).toBe('It isn’t in the line now')
+    expect(read(host, 'ended')).toContain('Another worker may be holding it.')
+    expect(read(host)).not.toContain('any more')
+    host.dispose()
+    await open('message', { queue: 'emails', id: 'nope' }, w)
+    expect(read(host, 'message-gone')).toBe(
+      'It isn’t in the line now\nIt went back, someone threw it away, or another worker is holding it.',
+    )
+  })
+
+  it('and so of several', async () => {
+    const w = rabbit()
+    await open('gave-up', { queue: 'emails' }, w, { ui: { confirm: () => true } })
+    goneOnTheWay(w)
+    await host.press('throw')
+    await host.tick(100)
+    expect(host.toasts.at(-1)?.text).toBe('40 thrown away. 1 isn’t in the line now: another worker may be holding it')
+  })
+
+  it('elsewhere it is gone, and that is what it says', async () => {
+    const w = world()
+    await open('message', { queue: 'emails', id: ODD }, w)
+    goneOnTheWay(w)
+    await host.press('put-back')
+    await host.settle()
+    expect(host.toasts.at(-1)?.text).toBe('compras@casa-lume was not there any more')
+    expect(read(host, 'ended-title')).toBe('It was not there any more')
+  })
+
+  it.each([
+    ['put-back', 'message', 'queue::redrive-messages'],
+    ['back-all', 'gave-up', 'queue::redrive'],
+  ])('when the broker does not confirm, never says that it didn’t go back (%s)', async (button, page, fn) => {
+    const w = rabbit()
+    if (page === 'gave-up') {
+      w.dead.emails = Array.from({ length: 420 }, (_, i) => ({ ...LETTERS[i % 41], id: `x${i}` }))
+      w.queues[0].dlq_depth = 420
+    }
+    w.broken[fn] = new HostError('queue_error', "the broker didn't confirm; it may still go back")
+    const env = page === 'gave-up' ? { windowClass: 'wide' as const, width: 1360, height: 840 } : {}
+    await open(page, { queue: 'emails', id: LETTERS[0].id }, w, { ui: { confirm: () => true }, env })
+    await host.press(button)
+    await host.tick(9000)
+    expect(host.toasts.at(-1)?.text).toBe('The broker didn’t confirm; it may still go back')
+  })
+})

@@ -50,7 +50,7 @@ export function columnsOf(
       column.summary = {
         kind: 'split',
         parts: r.kinds.map((k) => ({ value: k.count, label: k.value, hue: k.hue, filter: k.value })),
-        selected: kind === null ? null : r.kinds.findIndex((k) => k.value === kind),
+        selected: r.kinds.some((k) => k.value === kind) ? r.kinds.findIndex((k) => k.value === kind) : null,
       }
     } else if (name === r.expires) {
       const times = letters.flatMap((l) => instantOf(fieldsOf(l.data)?.[name]) ?? [])

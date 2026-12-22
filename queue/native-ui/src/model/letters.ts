@@ -6,8 +6,8 @@
  */
 
 import type { Hue, JsonValue, ValueHint } from '@iii-dev/native-ui'
-import type { Letter } from './api'
-import { type Clock, whenText } from './time'
+import type { Cut, Letter } from './api'
+import { type Clock, grouped, whenText } from './time'
 
 type Fields = Record<string, JsonValue>
 export const fieldsOf = (data: JsonValue | undefined): Fields | null =>
@@ -106,6 +106,8 @@ export interface Reading {
   /** The most common first; empty when no error was kept. */
   reasons: Reason[]
   odd: Map<string, Odd>
+  /** There is too much in them to say whether one is odd. */
+  uncompared: boolean
   fields: Map<string, Seen>
   count: number
 }
@@ -222,8 +224,8 @@ function alone(seen: Seen, rule: Rule, budget: { left: number }): string | null 
   return broken
 }
 
-/** The one that breaks what all the others keep, field by field; none when there is too much to look at. */
-function oddOf(letters: readonly Letter[], fields: Map<string, Seen>): Map<string, Odd> {
+/** The one that breaks what all the others keep, field by field; null when there is too much to look at. */
+function oddOf(letters: readonly Letter[], fields: Map<string, Seen>): Map<string, Odd> | null {
   const odd = new Map<string, Odd>()
   const count = letters.length
   if (count - 1 < ENOUGH) return odd
@@ -237,7 +239,8 @@ function oddOf(letters: readonly Letter[], fields: Map<string, Seen>): Map<strin
     if (it && !odd.has(it.id)) odd.set(it.id, { field, ...why })
   }
   for (const [name, seen] of fields) {
-    if (seen.count === count - 1) {
+    // One that has only its first fields here may have it all the same.
+    if (seen.count === count - 1 && !letters.some((l) => l.cut.some((c) => !c.path.length))) {
       add(name, (v) => v === undefined, { says: 'is not there', others: 'All the others have it.', right: 'is there' })
     }
     if (seen.count !== count) continue
@@ -257,7 +260,7 @@ function oddOf(letters: readonly Letter[], fields: Map<string, Seen>): Map<strin
     if (seen.types.get('string') !== count) continue
     for (const rule of RULES) {
       const text = alone(seen, rule, budget)
-      if (text === undefined) return new Map()
+      if (text === undefined) return null
       if (text === null) continue
       add(name, (v) => v === text, { says: rule.says, others: rule.others, right: rule.right })
       break
@@ -311,14 +314,16 @@ function reasonsOf(letters: readonly Letter[]): Reason[] {
   return [...all.values()].sort((a, b) => b.count - a.count)
 }
 
+/** The fields a person reads first in a group. */
+export const firstOf = (r: Reading): (string | null)[] => [r.title, r.kind, r.second]
+
 /**
  * The data with its fields in the order a person reads them: what tells it from the others, its kind, the plain
  * ones, then lists and objects. The worker stores them by name.
  */
-export function arranged(data: JsonValue, reading: Reading): JsonValue {
+export function arranged(data: JsonValue, first: readonly (string | null)[]): JsonValue {
   const fields = fieldsOf(data)
   if (!fields) return data
-  const first = [reading.title, reading.kind, reading.second]
   const rank = (name: string) => {
     const i = first.indexOf(name)
     if (i >= 0) return i
@@ -343,6 +348,7 @@ export function readTogether(letters: readonly Letter[], known: readonly string[
   const expires = [...fields.keys()].find((name) => EXPIRES.test(name)) ?? null
   const left = (name: string) => fields.has(name) && name !== title && name !== kind && name !== expires
   const second = SECONDS.find(left) ?? null
+  const odd = oddOf(letters, fields)
   const order = [...known]
   const hue = (value: string): Hue => {
     if (!order.includes(value)) order.push(value)
@@ -360,7 +366,8 @@ export function readTogether(letters: readonly Letter[], known: readonly string[
     expires,
     kinds,
     reasons: reasonsOf(letters),
-    odd: oddOf(letters, fields),
+    odd: odd ?? new Map(),
+    uncompared: odd === null,
     fields,
     count,
   }
@@ -440,6 +447,91 @@ export function underText(letter: Letter, r: Reading, clock: Clock, now: number)
     .join(' · ')
 }
 
+/** Something of a message that is too long to show whole: its start, and how much of it that is. */
+export interface Part {
+  /** The field it is in; null: the message itself. */
+  field: string | null
+  value: JsonValue
+  /** `The first 200 of 10,000 rows` */
+  said: string
+}
+
+const weights = new WeakMap<Letter, number>()
+
+/** How many bytes of a message are here. */
+export function weightOf(letter: Letter): number {
+  if (!letter.cut.length) return letter.bytes
+  let bytes = weights.get(letter)
+  if (bytes === undefined) {
+    bytes = JSON.stringify(letter.data).length
+    weights.set(letter, bytes)
+  }
+  return bytes
+}
+
+/** Whether `now`, read without what it holds, is the message `was`: it may have gone back and given up again. */
+export const sameLetter = (was: Letter, now: Letter): boolean =>
+  was.bytes === now.bytes &&
+  was.attempts === now.attempts &&
+  was.sentAt === now.sentAt &&
+  was.failedAt === now.failedAt &&
+  was.error === now.error &&
+  was.tries.length === now.tries.length
+
+const unitOf = (value: JsonValue | undefined): string =>
+  typeof value === 'string'
+    ? 'characters'
+    : !Array.isArray(value)
+      ? 'fields'
+      : value.every((item) => fieldsOf(item))
+        ? 'rows'
+        : 'items'
+
+/** How much of `data` shows where this was cut. `inside`: say in what, when that is not the field itself. */
+function cutText(data: JsonValue, { path, kept, of }: Cut, inside: number): string {
+  const at = (path as (string | number)[]).reduce<JsonValue | undefined>(
+    (v, step) => (v as Record<string | number, JsonValue> | undefined)?.[step],
+    data,
+  )
+  const where = path.length > inside ? ` in ${path.slice(inside).join('.')}` : ''
+  return `The first ${grouped(kept)} of ${grouped(of)} ${unitOf(at)}${where}`
+}
+
+/** What a message holds: the part that is all here, to show and change field by field, and what is only its start. */
+export function partsOf(letter: Pick<Letter, 'data' | 'cut'>): { whole: JsonValue | undefined; parts: Part[] } {
+  const { data, cut } = letter
+  if (!cut.length) return { whole: data, parts: [] }
+  const fields = fieldsOf(data)
+  const all = cut.filter((c) => !c.path.length).map((c) => cutText(data, c, 0))
+  if (!fields)
+    return { whole: undefined, parts: [{ field: null, value: data, said: all[0] ?? cutText(data, cut[0], 0) }] }
+  const long = new Map<string, Cut[]>()
+  for (const c of cut) {
+    const name = c.path[0]
+    if (typeof name === 'string') long.set(name, [...(long.get(name) ?? []), c])
+  }
+  const left = Object.entries(fields).filter(([name]) => !long.has(name))
+  return {
+    whole: left.length ? Object.fromEntries(left) : undefined,
+    parts: [
+      ...[...long].map(([field, cuts]) => ({
+        field,
+        value: fields[field],
+        said: cuts.length === 1 ? cutText(data, cuts[0], 1) : 'Only the start of it',
+      })),
+      // Its own fields are cut too: they are as many as show above.
+      ...all.map((said) => ({ field: null, value: null, said })),
+    ],
+  }
+}
+
+/** The start of something as text: a row to a line, and no end, as it has more. */
+export function startText(value: JsonValue): string {
+  if (typeof value === 'string') return `${value}…`
+  if (!Array.isArray(value)) return `${JSON.stringify(value, null, 2).replace(/\n\}$/, '')}\n  …`
+  return ['[', ...value.map((item) => `  ${JSON.stringify(item)},`), '  …'].join('\n')
+}
+
 const searchTexts = new WeakMap<Letter, string>()
 
 /** Everything a search looks at, written once: it is asked again at each letter typed. */
@@ -450,6 +542,21 @@ export function searchText(letter: Letter): string {
     searchTexts.set(letter, text)
   }
   return text
+}
+
+/** So many bytes of messages are written for a search in one go: a list that is full takes several. */
+const SEARCHED = 300_000
+
+/** Writes what a search looks at, for some of them. False: not of all of them yet. */
+export function readySearch(letters: readonly Letter[]): boolean {
+  let left = SEARCHED
+  for (const letter of letters) {
+    if (searchTexts.has(letter)) continue
+    if (left <= 0) return false
+    left -= weightOf(letter)
+    searchText(letter)
+  }
+  return true
 }
 
 /** So many values at most are looked at in one message. */

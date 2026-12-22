@@ -321,7 +321,7 @@ export function useLine(queue: Accessor<Queue | undefined>): Accessor<Line | nul
     const now = await ask({ limit: 2 * NAMED })
     const again = now.messages.filter((m) => m.tries > 0).slice(0, NAMED)
     const unread = again.filter((m) => !held.has(m.id)).map((m) => m.id)
-    const more = unread.length ? (await ask({ message_ids: unread, payloads: true })).messages : []
+    const more = unread.length ? (await ask({ message_ids: unread, payloads: true, shorten: true })).messages : []
     held = new Map([
       ...again.flatMap((m) => (held.has(m.id) ? [[m.id, held.get(m.id)] as const] : [])),
       ...more.map((m) => [m.id, m.data] as const),
@@ -346,34 +346,44 @@ export function useLine(queue: Accessor<Queue | undefined>): Accessor<Line | nul
   return line
 }
 
-/** What a message of a topic looks like: the last one that gave up, else the first that waits. Asked for once. */
+/** A message as an example of the others. */
+export type Example = Pick<Letter, 'data' | 'cut'>
+
+/**
+ * What a message of a topic looks like: the last one that gave up, else the first that waits. Asked for once. One
+ * that is all here goes before one that is too long.
+ */
 export function useExample(
   queue: Accessor<Queue | undefined>,
   wanted: Accessor<boolean>,
-): Accessor<JsonValue | undefined> {
-  const [found, setFound] = createSignal<JsonValue | undefined>(undefined)
+): Accessor<Example | undefined> {
+  const [found, setFound] = createSignal<Example | undefined>(undefined)
   const onScreen = useOnScreen()
   let asking = false
-  const ask = async (q: Queue): Promise<JsonValue | undefined> => {
+  const ask = async (q: Queue): Promise<Example | undefined> => {
     if (q.dead) {
-      const answer = await iii.call(FN.dead, { topic: q.name, offset: q.dead - 1, limit: 1 }, { timeoutMs: 10_000 })
-      const [last] = readLetters(answer, q)
-      if (last) return last.data
+      const its = { topic: q.name, offset: q.dead - 1, limit: 1, shorten: true }
+      const [last] = readLetters(await iii.call(FN.dead, its, { timeoutMs: 10_000 }), q)
+      if (last) return last
     }
     if (!q.waiting || !overview()?.can.waiting) return undefined
-    const answer = await iii.call(FN.waiting, { queue: q.name, limit: 1, payloads: true }, { timeoutMs: 10_000 })
-    return readLine(answer, q).messages[0]?.data
+    const its = { queue: q.name, limit: 1, payloads: true, shorten: true }
+    const [first] = readLine(await iii.call(FN.waiting, its, { timeoutMs: 10_000 }), q).messages
+    return first?.data === undefined ? undefined : { data: first.data, cut: first.cut }
   }
   createEffect(() => {
     const q = queue()
     if (!q || !wanted() || !onScreen() || found() !== undefined) return
     const dead = deadOf(q.name)
     const letters = lettersOf(q.name)
-    if (dead?.whole && letters.length) return void setFound(() => letters[letters.length - 1].data)
+    if (dead?.whole && letters.length) {
+      const all = [...letters].reverse()
+      return void setFound(() => all.find((l) => !l.cut.length) ?? all[0])
+    }
     if (asking || (!q.dead && !q.waiting) || (q.dead && onTheirWay(q.name))) return
     asking = true
     ask(q)
-      .then((data) => data !== undefined && setFound(() => data))
+      .then((one) => one && setFound(() => one))
       .catch(() => undefined)
       .finally(() => {
         asking = false
@@ -391,6 +401,7 @@ export function Retrying(props: { queue: Queue; line: Line | null }) {
       (m): Letter => ({
         id: m.id,
         data: m.data ?? null,
+        cut: m.cut,
         calls: null,
         traceId: null,
         waitMs: null,

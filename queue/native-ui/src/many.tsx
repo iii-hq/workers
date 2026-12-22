@@ -1,9 +1,10 @@
 /** A queue where many gave up: how they are spread, and what settles most of them. And what is said of all queues. */
 
-import { Button, Column, iii, Meter, Row, Show, Text } from '@iii-dev/native-ui'
+import { type Accessor, Button, Column, iii, Meter, Row, Show, Text } from '@iii-dev/native-ui'
 import { putBackAll, throwAway, wentOf } from './actions'
-import { useAim } from './aim'
-import type { Queue } from './model/api'
+import type { Aim } from './aim'
+import { fewShape, isFew } from './few'
+import type { Letter, Queue } from './model/api'
 import { expiredKind, isExpired } from './model/letters'
 import { lineText, type Move, moveOf, sentText, unheardText } from './model/pace'
 import { count, grouped, listText, plural } from './model/time'
@@ -156,62 +157,73 @@ export function MostSaid(props: { queue: string; lines?: number; inset?: boolean
 }
 
 /** The ones it makes sense to put back: not past their own deadline. */
-export const usable = (q: Queue) => {
-  const reading = readingOf(q.name)
-  return lettersOf(q.name).filter((l) => !isExpired(l, reading, now()))
+export const usable = (queue: string, letters: readonly Letter[]): Letter[] => {
+  const reading = readingOf(queue)
+  return letters.filter((l) => !isExpired(l, reading, now()))
+}
+
+/**
+ * Which buttons a queue has now, for the ones who aim at them: few, or many that go back (`some`), that all
+ * expired (`none`), or that are more than this app reads (`all`).
+ */
+export function shapeOf(q: Queue): string {
+  if (isFew(q)) return `few ${fewShape(q)}`
+  return !allRead(q) ? 'all' : usable(q.name, lettersOf(q.name)).length ? 'some' : 'none'
+}
+
+/** Puts back the ones of many that make sense. */
+export function BackButton(props: { queue: Queue; aim: Accessor<Aim>; ask: (ask: Ask) => void; small?: boolean }) {
+  const name = () => props.queue.name
+  return (
+    <Button
+      testTag={`back-${name()}`}
+      kind="primary"
+      small={props.small}
+      weight={1}
+      enabled={iii.env.online && !isActing(name()) && props.aim().ready}
+      onPress={() => {
+        const { letters, came, ready } = props.aim()
+        if (ready) props.ask({ queue: name(), letters, came })
+      }}
+    >
+      {`Put back ${grouped(usable(name(), props.aim().letters).length)}`}
+    </Button>
+  )
 }
 
 /** What to do about a queue with many: the button that settles most of it, and a look. */
-export function ManyButtons(props: { queue: Queue; ask: (ask: Ask) => void; small?: boolean; look?: string }) {
+export function ManyButtons(props: { queue: Queue; aim: Accessor<Aim>; ask: (ask: Ask) => void; look?: string }) {
   const name = () => props.queue.name
-  const good = () => usable(props.queue)
-  const aim = useAim(
-    () => lettersOf(name()),
-    () => [name()],
-  )
-  const free = () => iii.env.online && !isActing(name())
+  const free = () => iii.env.online && !isActing(name()) && props.aim().ready
   const throwAll = () => {
-    const { letters, came } = aim()
-    void throwAway(name(), letters, { came })
+    const { letters, came } = props.aim()
+    if (free()) void throwAway(name(), letters, { came })
+  }
+  const backAll = () => {
+    if (free()) void putBackAll(name(), deadCount(props.queue))
   }
   return (
     <Row gap={8}>
-      <Show
-        when={good().length > 0}
-        fallback={
-          <Button
-            testTag={`throw-${name()}`}
-            kind="destructive"
-            small={props.small}
-            weight={1}
-            enabled={free() && lettersOf(name()).length > 0}
-            onPress={throwAll}
-          >
-            {`Throw away ${lettersOf(name()).length}`}
-          </Button>
-        }
-      >
+      <Show when={shapeOf(props.queue) === 'none'}>
         <Button
-          testTag={`back-${name()}`}
-          kind="primary"
-          small={props.small}
+          testTag={`throw-${name()}`}
+          kind="destructive"
           weight={1}
-          enabled={free()}
-          onPress={() =>
-            allRead(props.queue)
-              ? props.ask({ queue: name(), ...aim() })
-              : void putBackAll(name(), deadCount(props.queue))
-          }
+          enabled={free() && props.aim().letters.length > 0}
+          onPress={throwAll}
         >
-          {`Put back ${grouped(allRead(props.queue) ? good().length : deadCount(props.queue))}`}
+          {`Throw away ${props.aim().letters.length}`}
         </Button>
       </Show>
-      <Button
-        testTag={`look-${name()}`}
-        kind="outline"
-        small={props.small}
-        onPress={() => void iii.nav.push('gave-up', { queue: name() })}
-      >
+      <Show when={shapeOf(props.queue) === 'all'}>
+        <Button testTag={`back-${name()}`} kind="primary" weight={1} enabled={free()} onPress={backAll}>
+          {`Put back ${grouped(deadCount(props.queue))}`}
+        </Button>
+      </Show>
+      <Show when={shapeOf(props.queue) === 'some'}>
+        <BackButton queue={props.queue} aim={props.aim} ask={props.ask} />
+      </Show>
+      <Button testTag={`look-${name()}`} kind="outline" onPress={() => void iii.nav.push('gave-up', { queue: name() })}>
         {props.look ?? 'Look first'}
       </Button>
     </Row>

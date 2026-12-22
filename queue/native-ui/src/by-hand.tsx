@@ -20,7 +20,7 @@ import {
 } from '@iii-dev/native-ui'
 import { publish } from './actions'
 import { unsendable } from './letter'
-import { arranged, hintsFor, titleText, tooLong } from './model/letters'
+import { arranged, firstOf, hintsFor, titleText, tooLong } from './model/letters'
 import { clockTime, grouped, SECOND } from './model/time'
 import { useExample } from './parts'
 import { clock, clockNow, load, now, queueOf, readingOf } from './store'
@@ -45,11 +45,12 @@ export function SendByHand(props: { topic: string }) {
   // The first one found stays: what the person types must not be swept away by the next reading.
   createEffect(() => {
     const like = example()
-    if (like !== undefined && untrack(data) === null && untrack(json) === null)
+    // The start of a long one is not what to send.
+    if (like && !like.cut.length && untrack(data) === null && untrack(json) === null)
       setData(() =>
         arranged(
-          like,
-          untrack(() => readingOf(props.topic)),
+          like.data,
+          untrack(() => firstOf(readingOf(props.topic))),
         ),
       )
   })

@@ -20,8 +20,9 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
+import { useAim } from '../aim'
 import { FewButtons, isFew, Names, trialText, worksText } from '../few'
-import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, troubled } from '../many'
+import { Kinds, ManyButtons, MostSaid, manyText, queuesLine, shapeOf, troubled } from '../many'
 import type { Queue } from '../model/api'
 import { kindText, titleText, underText } from '../model/letters'
 import { cutText, paceOf, type Scale, scaleOf, sentText, waitOf, waits } from '../model/pace'
@@ -234,7 +235,7 @@ export function DeskPage() {
               </Scroll>
               <Divider vertical />
               <Scroll width={panelWidth(PANEL)} gap={20} padding={[16, 0, 32, 0]} testTag="desk-panel">
-                <Panel queue={q()} ask={setAsk} />
+                <Panel queue={q()} picked={picked()} ask={setAsk} />
               </Scroll>
             </Row>
           )}
@@ -346,10 +347,16 @@ function DeskRow(props: {
 }
 
 /** The picked queue: what its page and its card say, in one column. */
-function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
+function Panel(props: { queue: Queue; picked: string | null; ask: (ask: Ask) => void }) {
   const q = () => props.queue
   const name = () => q().name
   const letters = () => lettersOf(name())
+  const aim = useAim({
+    letters,
+    // Until the person picks one, it goes to where most gave up.
+    what: () => `${name()}\n${shapeOf(q())}`,
+    by: () => [props.picked],
+  })
   const dead = () => deadCount(q())
   const FIRST = 6
   return (
@@ -385,7 +392,7 @@ function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
                   {manyText(q())}
                 </Text>
                 <MostSaid queue={name()} />
-                <ManyButtons queue={q()} ask={props.ask} look="Go through them" />
+                <ManyButtons queue={q()} aim={aim} ask={props.ask} look="Go through them" />
               </Inset>
               <Section title="FIRST TO GIVE UP" aside={`all ${grouped(dead())}`} testTag="panel-first" rows>
                 <Column>
@@ -431,7 +438,7 @@ function Panel(props: { queue: Queue; ask: (ask: Ask) => void }) {
               )}
             </Text>
             <MostSaid queue={name()} />
-            <FewButtons queue={q()} look={() => void iii.nav.push('gave-up', { queue: name() })} />
+            <FewButtons queue={q()} aim={aim} look={() => void iii.nav.push('gave-up', { queue: name() })} />
           </Inset>
         </Show>
       </Show>
