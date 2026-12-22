@@ -122,26 +122,37 @@ fn ignore_expired(state: &GroupState, worker_version: Option<&str>) -> bool {
     }
 }
 
-/// A human resolved the group.
-pub fn resolve(state: &GroupState) -> Result<Transition, SentinelError> {
+/// A human resolved the group: now, or until another version runs.
+pub fn resolve(
+    state: &GroupState,
+    until_version_change: bool,
+) -> Result<Transition, SentinelError> {
     match state.status {
         Status::New | Status::Diagnosed | Status::Regressed => {
             Ok(Transition::to(Status::Resolved, Reason::Resolved).clearing())
         }
-        // Idempotent: a second click re-states the rule rather than failing.
-        Status::Resolved => Ok(Transition::stay(Status::Resolved)),
+        // Idempotent: a second click is not an error, and does nothing.
+        Status::Resolved if state.resolve_until_version_change == until_version_change => {
+            Ok(Transition::stay(Status::Resolved))
+        }
+        // The same decision with another scope is a decision.
+        Status::Resolved => Ok(Transition::to(Status::Resolved, Reason::Resolved)),
         from => Err(invalid(from, Status::Resolved)),
     }
 }
 
 /// A human ignored the group, with a scope.
-pub fn ignore(state: &GroupState) -> Result<Transition, SentinelError> {
+pub fn ignore(state: &GroupState, rule: &IgnoreRuleV1) -> Result<Transition, SentinelError> {
     match state.status {
         Status::New | Status::Diagnosed | Status::Regressed => {
             Ok(Transition::to(Status::Ignored, Reason::Ignored))
         }
-        // Changing the rule on an already-ignored group.
-        Status::Ignored => Ok(Transition::stay(Status::Ignored)),
+        // The rule it has: a second click does not start its count over.
+        Status::Ignored if state.ignore_rule.as_ref() == Some(rule) => {
+            Ok(Transition::stay(Status::Ignored))
+        }
+        // Another rule on an ignored group, which counts from now.
+        Status::Ignored => Ok(Transition::to(Status::Ignored, Reason::Ignored)),
         from => Err(invalid(from, Status::Ignored)),
     }
 }
@@ -333,23 +344,56 @@ mod tests {
     #[test]
     fn human_decisions_are_allowed_from_the_open_states_and_refused_elsewhere() {
         for status in [Status::New, Status::Diagnosed, Status::Regressed] {
-            assert_eq!(resolve(&state(status)).unwrap().status, Status::Resolved);
-            assert_eq!(ignore(&state(status)).unwrap().status, Status::Ignored);
+            assert_eq!(
+                resolve(&state(status), false).unwrap().status,
+                Status::Resolved
+            );
+            assert_eq!(
+                ignore(&state(status), &IgnoreRuleV1::Forever)
+                    .unwrap()
+                    .status,
+                Status::Ignored
+            );
         }
         // An investigation is running: stop it first, so a first pass cannot
         // keep working on a group somebody already closed.
-        let error = resolve(&state(Status::Investigating)).expect_err("refused");
+        let error = resolve(&state(Status::Investigating), false).expect_err("refused");
         assert!(error.to_string().contains("investigating"));
         assert_eq!(error.code(), "invalid_transition");
 
-        assert!(resolve(&state(Status::Ignored)).is_err());
+        assert!(resolve(&state(Status::Ignored), false).is_err());
         assert!(unignore(&state(Status::New)).is_err());
     }
 
     #[test]
-    fn repeating_a_decision_is_not_an_error() {
-        assert_eq!(resolve(&state(Status::Resolved)).unwrap().reason, None);
-        assert_eq!(ignore(&state(Status::Ignored)).unwrap().reason, None);
+    fn repeating_a_decision_does_nothing_and_changing_it_is_a_decision() {
+        let resolved = state(Status::Resolved);
+        assert_eq!(resolve(&resolved, false).unwrap().reason, None);
+        assert_eq!(
+            resolve(&resolved, true).unwrap().reason,
+            Some(Reason::Resolved)
+        );
+
+        let ignored = GroupState {
+            ignore_rule: Some(IgnoreRuleV1::Occurrences { count: 50 }),
+            ..state(Status::Ignored)
+        };
+        assert_eq!(
+            ignore(&ignored, &IgnoreRuleV1::Occurrences { count: 50 })
+                .unwrap()
+                .reason,
+            None
+        );
+        for rule in [
+            IgnoreRuleV1::Occurrences { count: 5 },
+            IgnoreRuleV1::VersionChange,
+            IgnoreRuleV1::Forever,
+        ] {
+            assert_eq!(
+                ignore(&ignored, &rule).unwrap().reason,
+                Some(Reason::Ignored)
+            );
+        }
     }
 
     #[test]

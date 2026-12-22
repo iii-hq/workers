@@ -10,9 +10,9 @@ use db::TestDb;
 use sentinel::service::TraceAvailability;
 use sentinel::store::Db;
 use sentinel::{
-    ErrorSourceV1, GroupActionRequestV1, GroupGetRequestV1, GroupStatusV1, GroupsListRequestV1,
-    IgnoreRequestV1, IgnoreRuleV1, OccurrenceWrite, OccurrencesListRequestV1, RecordOutcome,
-    ResolveRequestV1, Service, Store,
+    ErrorSourceV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1, GroupStatusV1,
+    GroupsListRequestV1, IgnoreRequestV1, IgnoreRuleV1, OccurrenceWrite, OccurrencesListRequestV1,
+    RecordOutcome, ResolveRequestV1, Service, Store,
 };
 use serde_json::{Value, json};
 
@@ -335,6 +335,130 @@ async fn ignoring_captures_its_baseline_from_the_moment_somebody_said_so() {
         baseline["occurrence_count"],
         json!(2),
         "50 more counts from now, not from the group's first occurrence"
+    );
+}
+
+/// The columns a decision writes, as the store has them.
+async fn decision(store: &Store<TestDb>, group_id: &str) -> Value {
+    let rows = store
+        .db()
+        .query(
+            "SELECT status, previous_status, ignore_rule, ignore_baseline, resolved_version, \
+             resolve_until_version_change FROM sentinel_groups WHERE id = ?",
+            vec![json!(group_id)],
+        )
+        .await
+        .expect("query");
+    let row = &rows[0];
+    let parsed = |column: &str| {
+        row[column]
+            .as_str()
+            .map(|text| serde_json::from_str::<Value>(text).expect("json"))
+    };
+    json!({
+        "status": row["status"],
+        "previous": row["previous_status"],
+        "rule": parsed("ignore_rule"),
+        "since": parsed("ignore_baseline").map(|baseline| baseline["occurrence_count"].clone()),
+        "resolved_version": row["resolved_version"],
+        "until_version_change": db::plain(row["resolve_until_version_change"].clone()),
+    })
+}
+
+fn ignore(group_id: &str, rule: IgnoreRuleV1) -> IgnoreRequestV1 {
+    IgnoreRequestV1 {
+        group_id: group_id.into(),
+        rule,
+        _caller_worker_id: None,
+    }
+}
+
+#[tokio::test]
+async fn a_new_rule_on_an_ignored_group_is_saved_and_counts_from_now() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    set_status(&store, &group, "status = 'regressed'").await;
+    service
+        .ignore(ignore(&group, IgnoreRuleV1::Forever))
+        .await
+        .expect("ignore");
+    store
+        .record_occurrence(&write("fp", "b", "queue", NOW + 1))
+        .await
+        .expect("record");
+
+    let changed = service
+        .ignore(ignore(&group, IgnoreRuleV1::Occurrences { count: 5 }))
+        .await
+        .expect("the rule changes");
+    assert_eq!(changed.status, GroupStatusV1::Ignored);
+    assert_eq!(
+        changed.reason,
+        Some(GroupChangeReasonV1::Ignored),
+        "a change nobody announces is one no open page shows"
+    );
+
+    let saved = decision(&store, &group).await;
+    assert_eq!(saved["rule"], json!({"kind": "occurrences", "count": 5}));
+    assert_eq!(saved["since"], json!(2), "five more, counted from now");
+    assert_eq!(
+        saved["previous"],
+        json!("regressed"),
+        "what it was before it was ignored, not `ignored`"
+    );
+}
+
+#[tokio::test]
+async fn the_same_rule_again_changes_nothing() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    let rule = || ignore(&group, IgnoreRuleV1::Occurrences { count: 50 });
+    service.ignore(rule()).await.expect("ignore");
+    store
+        .record_occurrence(&write("fp", "b", "queue", NOW + 1))
+        .await
+        .expect("record");
+    let before = decision(&store, &group).await;
+
+    let again = service.ignore(rule()).await.expect("a second click");
+    assert_eq!(again.status, GroupStatusV1::Ignored);
+    assert_eq!(again.reason, None);
+    assert_eq!(
+        decision(&store, &group).await,
+        before,
+        "the count does not start over"
+    );
+}
+
+#[tokio::test]
+async fn resolving_again_with_another_scope_is_saved() {
+    let (store, service) = fixture(Arc::new(AlwaysGone)).await;
+    let group = create(&store, &write("fp", "a", "queue", NOW)).await;
+    let resolve = |until_version_change| ResolveRequestV1 {
+        group_id: group.clone(),
+        until_version_change,
+        ..Default::default()
+    };
+    service.resolve(resolve(false)).await.expect("resolve");
+
+    let changed = service.resolve(resolve(true)).await.expect("the scope");
+    assert_eq!(changed.status, GroupStatusV1::Resolved);
+    assert_eq!(changed.reason, Some(GroupChangeReasonV1::Resolved));
+    let saved = decision(&store, &group).await;
+    assert_eq!(saved["until_version_change"], json!(1));
+    assert_eq!(saved["resolved_version"], json!("0.23.0"));
+    assert_eq!(saved["previous"], json!("new"));
+
+    let again = service
+        .resolve(resolve(true))
+        .await
+        .expect("a second click");
+    assert_eq!(again.reason, None);
+    let back = service.resolve(resolve(false)).await.expect("and back");
+    assert_eq!(back.reason, Some(GroupChangeReasonV1::Resolved));
+    assert_eq!(
+        decision(&store, &group).await["until_version_change"],
+        json!(0)
     );
 }
 

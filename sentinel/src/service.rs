@@ -16,17 +16,21 @@ use crate::triage;
 use crate::{
     DiagnosesListRequestV1, DiagnosesListResponseV1, ErrorSourceV1, EvidenceGetRequestV1,
     EvidenceGetResponseV1, GroupActionRequestV1, GroupChangeReasonV1, GroupGetRequestV1,
-    GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupStateResponseV1,
-    GroupStatusV1, GroupSummaryV1, GroupTriageV1, GroupsListRequestV1, GroupsListResponseV1,
-    IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1, NamedRow, OccurrenceSummaryV1,
-    OccurrencesListRequestV1, OccurrencesListResponseV1, RelevanceV1, ResolveRequestV1,
-    SentinelError, Transition, evidence::EvidenceBundleV1, ids, lifecycle,
+    GroupGetResponseV1, GroupHistoryRequestV1, GroupHistoryResponseV1, GroupState,
+    GroupStateResponseV1, GroupStatusV1, GroupSummaryV1, GroupTriageV1, GroupsListRequestV1,
+    GroupsListResponseV1, IgnoreBaselineV1, IgnoreRequestV1, IgnoreRuleV1, NamedRow,
+    OccurrenceSummaryV1, OccurrencesListRequestV1, OccurrencesListResponseV1, RelevanceV1,
+    ResolveRequestV1, SentinelError, Transition, evidence::EvidenceBundleV1, ids, lifecycle,
 };
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 const SPARKLINE_HOURS: i64 = 24;
 const HOUR_MS: i64 = 3_600_000;
+/// A decision taken again with another scope keeps where the group was before
+/// the first one. Its one parameter is the status being written.
+const PREVIOUS_STATUS: &str =
+    "previous_status = CASE WHEN status = ? THEN previous_status ELSE status END";
 
 /// Whether the trace behind an occurrence is still readable in the engine.
 #[async_trait::async_trait]
@@ -333,14 +337,18 @@ impl<D: Db> Service<D> {
         &self,
         request: ResolveRequestV1,
     ) -> Result<GroupStateResponseV1, SentinelError> {
-        self.mutate(&request.group_id, lifecycle::resolve, |row, transition| {
+        let until = request.until_version_change;
+        let decide = |state: &GroupState| lifecycle::resolve(state, until);
+        self.mutate(&request.group_id, decide, |row, transition| {
             let version = text(row, "last_version");
             (
-                "status = ?, previous_status = status, resolved_at_ms = ?, resolved_version = ?, \
-                 resolve_until_version_change = ?, regressed_at_ms = NULL, ignore_rule = NULL, \
-                 ignore_baseline = NULL, updated_ms = ?"
-                    .to_string(),
+                format!(
+                    "status = ?, {PREVIOUS_STATUS}, resolved_at_ms = ?, resolved_version = ?, \
+                     resolve_until_version_change = ?, regressed_at_ms = NULL, \
+                     ignore_rule = NULL, ignore_baseline = NULL, updated_ms = ?"
+                ),
                 vec![
+                    json!(transition.status.as_str()),
                     json!(transition.status.as_str()),
                     json!(ids::now_ms()),
                     json!(version),
@@ -356,7 +364,8 @@ impl<D: Db> Service<D> {
         &self,
         request: IgnoreRequestV1,
     ) -> Result<GroupStateResponseV1, SentinelError> {
-        self.mutate(&request.group_id, lifecycle::ignore, |row, transition| {
+        let decide = |state: &GroupState| lifecycle::ignore(state, &request.rule);
+        self.mutate(&request.group_id, decide, |row, transition| {
             // The baseline is captured now: "50 more occurrences" counts from
             // the moment somebody said it, not from the group's first one.
             let baseline = IgnoreBaselineV1 {
@@ -364,10 +373,12 @@ impl<D: Db> Service<D> {
                 worker_version: text(row, "last_version"),
             };
             (
-                "status = ?, previous_status = status, ignore_rule = ?, ignore_baseline = ?, \
-                 updated_ms = ?"
-                    .to_string(),
+                format!(
+                    "status = ?, {PREVIOUS_STATUS}, ignore_rule = ?, ignore_baseline = ?, \
+                     updated_ms = ?"
+                ),
                 vec![
+                    json!(transition.status.as_str()),
                     json!(transition.status.as_str()),
                     json!(serde_json::to_string(&request.rule).unwrap_or_default()),
                     json!(serde_json::to_string(&baseline).unwrap_or_default()),
