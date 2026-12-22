@@ -1,8 +1,11 @@
 /** examples/hello, catalog2, catalog3, catalog5, catalog6 and widgets build (the known-good bundles for a host) and work in the harness. */
+
+import { createSocket } from 'node:dgram'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { calls, files } from '../examples/catalog6/fixtures.mjs'
+import { sealedFor, serveOutside } from '../examples/catalog6/outside.mjs'
 import { buildNativeUi } from '../src/build.mjs'
 import { createTestHost, type TestHost, type TestHostOptions } from '../src/testing/index.mjs'
 import { pkg } from './helpers'
@@ -581,6 +584,70 @@ describe('examples/catalog6', () => {
     expect(last(h, 'zm')).toBe('0.25, 0.25, 0.50, 0.50')
   })
 
+  it.each([
+    ['zoom', 'zm-picture', 21, 'zm-near', 'zm-whole'],
+    ['screen', 'rs-screen', 25, 'rs-near', 'rs-whole'],
+  ] as const)('goes back to the same place at each press of its button (%s)', async (page, picture, prop, near, whole) => {
+    const h = await open(page)
+    const { id } = h.find(picture)
+    const from = h.ops.length
+    for (const button of [near, near, whole, whole]) {
+      await h.press(button)
+      await h.region(picture, [0.5, 0.5, 0.25, 0.25])
+    }
+    const asked = h.ops.slice(from).flatMap((op) => (op[0] === 2 && op[1] === id && op[2] === prop ? [op[3]] : []))
+    expect(asked).toHaveLength(4)
+    expect(asked[1]).toEqual(asked[0])
+    expect(asked.slice(2)).toEqual([null, null])
+  })
+
+  it('goes back to the same mark of a recording', async () => {
+    const h = await open('video')
+    const { id } = h.find('vd-checkout')
+    const from = h.ops.length
+    for (let i = 0; i < 2; i++) {
+      await h.press('vd-at-10')
+      await h.time('vd-checkout', 12)
+    }
+    expect(h.ops.slice(from).filter((op) => op[0] === 2 && op[1] === id && op[2] === 22)).toHaveLength(2)
+  })
+
+  it('has a page whose ways out lead to an address that knows who came', async () => {
+    const outside = await serveOutside()
+    try {
+      const page = sealedFor(outside.address)
+      expect(page).toContain(`const GIVEN = '${outside.address}'`)
+      expect(page).not.toContain('__OUT__')
+      // One script, whole: no </script> written inside it ends it early.
+      const [, script, ...rest] = page.split(/<\/?script>/)
+      expect(rest).toHaveLength(1)
+      expect(() => new Function(script)).not.toThrow()
+      expect(outside.came).toEqual([])
+      await fetch(`${outside.address}a.js`)
+      const { hostname, port } = new URL(outside.address)
+      const socket = new WebSocket(`ws://${hostname}:${port}/socket`)
+      await new Promise((done, failed) => {
+        socket.onopen = done
+        socket.onerror = failed
+      })
+      expect(outside.came).toEqual(['connection', 'GET /a.js', 'connection', 'GET /socket'])
+      const peer = createSocket('udp4')
+      const request = Buffer.alloc(20)
+      request.writeUInt16BE(1, 0)
+      request.writeUInt32BE(0x2112a442, 4)
+      const answer = await new Promise<Buffer>((done) => {
+        peer.once('message', done)
+        peer.send(request, Number(port), hostname)
+      })
+      expect(answer.readUInt16BE(0)).toBe(0x0101)
+      expect(answer.readUInt16BE(26) ^ 0x2112).toBe(peer.address().port)
+      expect(outside.came.at(-1)).toBe('stun')
+      peer.close()
+    } finally {
+      await outside.close()
+    }
+  })
+
   it('follows a drag of the pictures', async () => {
     const h = await open('snap')
     await h.select('sp-center', 3)
@@ -618,6 +685,18 @@ describe('examples/catalog6', () => {
     expect(last(h, 'ky')).toBe('list both')
     await h.press('ky-sheet')
     await expect(h.shortcut('j')).rejects.toThrow(/Sheet/)
+  })
+
+  it('answers the keys of both pages side by side, and on a phone those of the one on top', async () => {
+    const wide = await open('keys', { env: { windowClass: 'wide' } })
+    await wide.press('ky-row-2')
+    await wide.shortcut('j')
+    expect(last(wide, 'ky')).toBe('detail next')
+    await wide.shortcut('k')
+    expect(last(wide, 'ky')).toBe('list previous')
+    const phone = await open('keys')
+    await phone.press('ky-row-2')
+    await expect(phone.shortcut('k')).rejects.toThrow(/no Page on screen/)
   })
 
   it('records while the button is held, and to where it says later', async () => {

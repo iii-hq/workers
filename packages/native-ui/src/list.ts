@@ -8,8 +8,9 @@
 
 import { createRenderEffect, createSignal, type JSX, onCleanup, untrack } from 'solid-js'
 import { applyProps, applySlots } from './components'
-import { ENUMS, type EnumName, LIMITS, OP, type ValueKind } from './generated/catalog'
+import { ENUMS, type EnumName, OP, type ValueKind } from './generated/catalog'
 import { EVENTS } from './generated/events'
+import * as LIMITS from './generated/limits'
 import type { DataGridBaseProps, ListBaseProps } from './generated/props'
 import { insert } from './renderer'
 import { diffItems, sameJson } from './runtime/diff'

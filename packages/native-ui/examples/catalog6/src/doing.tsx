@@ -399,25 +399,26 @@ export function KeysPage() {
     if (id === 'open') setOpen(true)
   }
   return (
-    <ListDetail
-      listTitle="Keys"
-      showDetail={open()}
-      onDismiss={() => setOpen(false)}
-      list={
-        <Page
-          title="Keys"
-          shortcuts={[
-            { id: 'next', keys: 'j', label: 'Next one' },
-            { id: 'previous', keys: 'k', label: 'The one before' },
-            { id: 'open', keys: 'enter', label: 'Open it' },
-            { id: 'done', keys: 'mod+enter', label: 'Mark as done' },
-            { id: 'all', keys: 'shift+a', label: 'Pick all' },
-            { id: 'both', keys: 'shift+mod+arrowdown', label: 'To the last' },
-            { id: 'help', keys: '/', label: 'Find' },
-            { id: 'wrong', keys: 'ctrl+meta+z', label: 'Never: not keys of the catalogue' },
-          ]}
-          onShortcut={list}
-        >
+    <Page
+      title="Keys"
+      shortcuts={[
+        { id: 'next', keys: 'j', label: 'Next one' },
+        { id: 'previous', keys: 'k', label: 'The one before' },
+        { id: 'open', keys: 'enter', label: 'Open it' },
+        { id: 'done', keys: 'mod+enter', label: 'Mark as done' },
+        { id: 'all', keys: 'shift+a', label: 'Pick all' },
+        { id: 'both', keys: 'shift+mod+arrowdown', label: 'To the last' },
+        { id: 'help', keys: '/', label: 'Find' },
+        { id: 'wrong', keys: 'ctrl+meta+z', label: 'Never: not keys of the catalogue' },
+      ]}
+      onShortcut={list}
+    >
+      <ListDetail
+        weight={1}
+        listTitle="Keys"
+        showDetail={open()}
+        onDismiss={() => setOpen(false)}
+        list={
           <Scroll weight={1}>
             <Column>
               <Column padding={16} gap={12}>
@@ -442,32 +443,32 @@ export function KeysPage() {
               ))}
             </Column>
           </Scroll>
-          <SheetOver open={sheet()} title="Over the page" onDismiss={() => setSheet(false)}>
+        }
+        detail={
+          <Page
+            title={`#${482 - at()}`}
+            shortcuts={[
+              { id: 'approve', keys: 'a', label: 'Approve' },
+              { id: 'next', keys: 'j', label: 'Next change' },
+              { id: 'back', keys: 'mod+arrowleft', label: 'Back to the list' },
+            ]}
+            onShortcut={(id) => {
+              setLast(`detail ${id}`)
+              if (id === 'back') setOpen(false)
+            }}
+          >
             <Column padding={16}>
-              <Text>The keys of the page wait.</Text>
+              <Text testTag="ky-detail">{`The detail has a, j and mod+arrowleft. Last: ${last()}`}</Text>
             </Column>
-          </SheetOver>
-        </Page>
-      }
-      detail={
-        <Page
-          title={`#${482 - at()}`}
-          shortcuts={[
-            { id: 'approve', keys: 'a', label: 'Approve' },
-            { id: 'next', keys: 'j', label: 'Next change' },
-            { id: 'back', keys: 'mod+arrowleft', label: 'Back to the list' },
-          ]}
-          onShortcut={(id) => {
-            setLast(`detail ${id}`)
-            if (id === 'back') setOpen(false)
-          }}
-        >
-          <Column padding={16}>
-            <Text testTag="ky-detail">{`The detail has a, j and mod+arrowleft. Last: ${last()}`}</Text>
-          </Column>
-        </Page>
-      }
-    />
+          </Page>
+        }
+      />
+      <SheetOver open={sheet()} title="Over the page" onDismiss={() => setSheet(false)}>
+        <Column padding={16}>
+          <Text>The keys of the page wait.</Text>
+        </Column>
+      </SheetOver>
+    </Page>
   )
 }
 

@@ -515,16 +515,16 @@ export const FLOWS = [
     name: 'catalog6-voice',
     app: 'catalog6-voice',
     description:
-      "Catalogue 6, the app's functions. micStart (36, {seconds, chunkMs}) answers {id, rate}; the script asks for the end at once (micDone 39), then says where the sound goes (micSend 37: {id, to: {fn, args}}, $seq, $pcm and $last still in them: the host fills them, and the script never gets the sound). After 1.2 s micStop (38): it and micDone answer when the last chunk was answered. A second one is refused: denied. chatStart (34, {text}) and chatOpen (35, {session}) answer {opened}. Waveform source mic (20) has nothing else to say.",
+      "Catalogue 6, the app's functions. micStart (36, {seconds, chunkMs}) answers {id, rate}; the script asks for the end at once (micDone 39), then says where the sound goes (micSend 37: {id, to: {fn, args}}, $seq, $pcm and $last still in them: the host fills them, and the script never gets the sound). After 1.2 s micStop (38): it and micDone answer when the last chunk was answered. The person says no the first time, which is denied, and yes the second. chatStart (34, {text}) and chatOpen (35, {session}) answer {opened}. Waveform source mic (20) has nothing else to say.",
     host: { ns: 'demo', ...HOST },
     calls: { 'demo::sound': null },
-    ui: { mic: (_, host) => host.recordings.length === 0, chat: (asked) => 'text' in asked },
+    ui: { mic: (_, host) => host.requests.length > 1, chat: (asked) => 'text' in asked },
     async run(h) {
       await h.mount('root')
       await h.press('record')
+      await h.press('record')
       await h.speak(1200)
       await h.press('stop')
-      await h.press('record')
       await h.press('ask')
       await h.press('open')
     },
