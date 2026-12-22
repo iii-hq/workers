@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::RunLayout;
 
 /// Start order matters: the harness retries `queue::define` only briefly at
-/// boot, so queue precedes harness. The harness itself is spawned after Arm.
+/// boot, so queue precedes harness. The harness itself is spawned after Observe.
 pub const WORKER_START_ORDER: [&str; 7] = [
     "queue",
     "iii-directory",
@@ -16,11 +16,11 @@ pub const WORKER_START_ORDER: [&str; 7] = [
     "cron",
     // The standalone state worker (NOT the engine builtin): it hosts
     // `state::on-changed` in production, and its delivery is the fire-time
-    // metadata-sidecar seam MOT-4209 broke on. INT-006 drives a wake
-    // through it; the builtin would mask exactly that path.
+    // metadata-sidecar seam MOT-4209 broke on. INT-006 drives an
+    // observer's notification through it; the builtin would mask exactly that path.
     "state",
     // The database worker hosts `database::on-row-changed` — the second real
-    // medium INT-014 proves the generic wake path over.
+    // medium INT-014 proves the generic notify path over.
     "database",
 ];
 

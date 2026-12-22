@@ -51,9 +51,9 @@ pub(crate) fn result_contract(output: &Value) -> String {
         "Result of your task: deliver it by calling workflow-result::submit once with \
          {{\"result\": <your result as a JSON value>}}. An error names what to fix: call it \
          again. Once it is accepted, end the turn with one short line, not the JSON: the node \
-         is then finished; if a wake is still armed, this session and its background jobs are \
+         is then finished; if this session is still observing, it and its background jobs are \
          stopped, so submit last. A turn that ends before the result is submitted, waiting on \
-         a wake you armed with harness::observe, may end with a status line instead.{schema}"
+         an observer you created with harness::observe, may end with a status line instead.{schema}"
     )
 }
 

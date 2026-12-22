@@ -17,7 +17,7 @@ observed function were a function family.
 
 ## How it works today
 
-Every tool invocation becomes a `FunctionCallMessage` (`src/types/chat.ts`). `FunctionCallCard.tsx` renders:
+Every function call becomes a `FunctionCallMessage` (`src/types/chat.ts`). `FunctionCallCard.tsx` renders:
 
 1. **Header** — status dot, the agent's short activity description (or a legacy function-id fallback), and duration. Expanding it reveals the concrete function id.
 2. **Body** — depends on lifecycle and whether a custom renderer returned a node.
@@ -162,7 +162,7 @@ src/components/chat/myfeature/
   parsers.ts          # Zod schemas + unwrapEnvelope + safeParseRequest/Response + error parsing
   format.ts           # display helpers (bytes, paths, durations) — optional
   ErrorView.tsx       # domain errors — optional if you reuse a shared error module
-  SomeToolView.tsx    # one component per function_id (or grouped by shape)
+  SomeFunctionView.tsx    # one component per function_id (or grouped by shape)
   shared.tsx          # Chip, MetaRow, StatusPill — or import from sandbox/shared.tsx
   __tests__/
     parsers.test.ts   # envelope unwrap + every schema + error cases
@@ -170,7 +170,7 @@ src/components/chat/myfeature/
 
 ### Dispatcher API (`index.tsx`)
 
-Export a single object (same shape as `SandboxToolView`):
+Export a single object (same shape as `SandboxFunctionView`):
 
 | Method | When called | Contract |
 |--------|-------------|----------|
@@ -187,7 +187,7 @@ Inside `tryRender`:
 4. `const output = message.output != null ? unwrapEnvelope(message.output) : undefined`.
 5. `safeParseResponse(schema, rawOutput)` when the schema applies to wrapped output (sandbox pattern).
 
-Per-tool views should accept `{ input, output?, running? }` and return `null` internally if parse fails (dispatcher already returned null for unknown ids).
+Per-function views should accept `{ input, output?, running? }` and return `null` internally if parse fails (dispatcher already returned null for unknown ids).
 
 ### Parsers (`parsers.ts`)
 
@@ -199,7 +199,7 @@ Per-tool views should accept `{ input, output?, running? }` and return `null` in
 ### Views
 
 - Reuse design tokens: `border-rule`, `bg-paper-2`, `text-ink`, `text-warn`, `font-mono` for technical chrome, `font-code` for source code, `Badge`, `Cell`, `EmptyState`.
-- Shared terminal chrome: copy `sandbox/terminal/Terminal.tsx` + `AnsiOutput.tsx` for command-like tools.
+- Shared terminal chrome: copy `sandbox/terminal/Terminal.tsx` + `AnsiOutput.tsx` for command-like functions.
 - Code blocks: `CodeHighlight` from `src/lib/syntax.tsx` (or `sandbox/CodeHighlight.tsx`).
 - Running state: same shell as done, body shows muted `executing…` (see `ExecView`).
 
@@ -221,7 +221,7 @@ Align with handler JSON in the worker/engine repo. Add tests with:
 
 ### 3. Implement views
 
-One renderer per tool (or per response shape). Include:
+One renderer per function (or per response shape). Include:
 
 - Success path
 - `running` prop
@@ -290,7 +290,7 @@ story:
 
 See [`PLAYGROUND.md`](../PLAYGROUND.md) for the `StreamEvent` contract.
 
-#### 5a. Fixtures — one card per tool (required)
+#### 5a. Fixtures — one card per function (required)
 
 Create `src/stories/fixtures/myfeature-fixtures.ts` with a `base()` factory (copy `sandbox-fixtures.ts`). Export:
 
@@ -369,7 +369,7 @@ import { myfeatureHero } from './myfeature-hero'
 
 When you add a **new** `function_id` to an existing family, add a fixture (and a gallery story if it's a new family) **and** extend a Playground scenario (or add a focused scenario) so the stories still cover it.
 
-**Sandbox gap:** the fixtures already list all 15 tools; the playground does not yet have a dedicated `sandbox::*` scenario — add `sandbox-exec.ts` (or similar) when touching sandbox as a template for others.
+**Sandbox gap:** the fixtures already list all 15 functions; the playground does not yet have a dedicated `sandbox::*` scenario — add `sandbox-exec.ts` (or similar) when touching sandbox as a template for others.
 
 ### 6. Tests
 
@@ -408,8 +408,8 @@ cd ade/web && pnpm storybook
 Custom renderers interact with these flags (from `FunctionCallMessage.tsx`):
 
 ```tsx
-const sandboxPreview = SandboxToolView.tryRenderPreview(message)
-const sandboxTerminal = !pending ? SandboxToolView.tryRender(message) : null
+const sandboxPreview = SandboxFunctionView.tryRenderPreview(message)
+const sandboxTerminal = !pending ? SandboxFunctionView.tryRender(message) : null
 const hasSandboxTerminal = sandboxTerminal != null
 
 const showRequestPaneAbove =
@@ -444,7 +444,7 @@ Keep worker logic in its worker UI whenever it can ship with the function. Add a
 | Utility | Location | Use for |
 |---------|----------|---------|
 | `unwrapEnvelope` | `sandbox/parsers.ts` | Harness `{ content, details, terminate }` |
-| `parseSandboxErrorDisplay` | `sandbox/parsers.ts` | Only if your tools emit the same error shapes |
+| `parseSandboxErrorDisplay` | `sandbox/parsers.ts` | Only if your functions emit the same error shapes |
 | `Chip`, `MetaRow`, `ActionLine` | `sandbox/shared.tsx` | Metadata rows |
 | `Terminal`, `AnsiOutput` | `sandbox/terminal/` | Exec/run-style output |
 | `JsonHighlight` / `CodeHighlight` | `src/lib/syntax.tsx` | JSON / code blocks |
@@ -481,7 +481,7 @@ Consider extracting `unwrapEnvelope` and a generic `parseFunctionErrorDisplay` t
 | `sandbox/parsers.ts` | Zod + envelope + errors |
 | `sandbox/format.ts` | Formatting helpers |
 | `sandbox/ErrorView.tsx` | `SandboxErrorView` / invocation errors |
-| `sandbox/*View.tsx` | Per-tool UI |
+| `sandbox/*View.tsx` | Per-function UI |
 | `sandbox/__tests__/parsers.test.ts` | Unit tests |
 | `stories/fixtures/sandbox-fixtures.ts` | Fixture data (required) |
 | `components/chat/FunctionCallMessage.stories.tsx` | Registers fixture gallery stories |

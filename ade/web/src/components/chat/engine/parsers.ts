@@ -1,5 +1,5 @@
 /**
- * Zod schemas + envelope helpers for the engine catalogue tools and the
+ * Zod schemas + envelope helpers for the engine catalogue functions and the
  * agent's observe surface. Mirrors the sandbox `parsers.ts` shape:
  * non-strict schemas (so unknown fields pass through), a re-exported
  * `unwrapEnvelope`, and `safeParseRequest` / `safeParseResponse` that unwrap
@@ -333,7 +333,7 @@ export type WorkersRegisterResponse = z.infer<
 /**
  * The agent's observe request (`harness/src/functions/subscribe.rs`):
  * `{ function_id, namespace?, args?, filters?, target?, label?, once?,
- * conditions?, lifecycle? }` — `target` omitted means "wake this session".
+ * conditions?, lifecycle? }` — `target` omitted means "notify this session".
  * Only `function_id` is guaranteed; everything else is optional so the view
  * always renders. `args` and `filters` are opaque JSON read per function.
  */

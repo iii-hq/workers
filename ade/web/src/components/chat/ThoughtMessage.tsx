@@ -99,7 +99,7 @@ export function ThoughtMessage({ message }: ThoughtMessageProps) {
             native details closes in one frame and everything under it
             jumps up, while the track folds over its content and the rows
             below ride up with it. The label swaps in place the same way
-            the tool card's "Calling" becomes "Called". */}
+            the function-call card's "Calling" becomes "Called". */}
         <Pressable
           className="chat-thought__summary inline-flex items-center gap-1.5 select-none"
           aria-expanded={open}

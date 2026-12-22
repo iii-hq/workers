@@ -211,7 +211,7 @@ fn default_prompt_teaches_asking_the_user() {
 
 #[test]
 fn default_prompt_says_a_spawned_child_reports_back() {
-    // A spawn from a turn arms the parent's child report, so the prompt must
+    // A spawn from a turn creates the parent's child-report observer, so the prompt must
     // not tell the model to build its own return channel for every child.
     let path = repo_root().join("harness/prompts/default.txt");
     let name = label(&path);

@@ -1495,6 +1495,83 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
     stack.finish();
 }
 
+// Prevents: a sign-in told as its account's own when another client made that
+// account the default before tmux placed it, and it landed on another one on
+// ~/.claude.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_is_where_tmux_placed_it() {
+    let switch = |from: &str, to: &str, reason: &str, at_ms: u64| {
+        json!({ "from": from, "to": to, "reason": reason, "auto": false, "following": 0,
+            "restarted": [], "after_turn": [], "at_ms": at_ms })
+    };
+    let start = "tmux::accounts::login_start";
+    for hidden in [false, true] {
+        let Some(stack) = stack().await else { return };
+        let switched = |from: &str, to: &str, reason: &str| {
+            let mut world = stack.tmux.world();
+            let at_ms = now_ms() + world.calls.len() as u64;
+            world.claude["global"] = json!(to);
+            world.claude["last_switch"] = switch(from, to, reason, at_ms);
+            let history = world.claude["global_history"].as_array_mut().unwrap();
+            history.push(json!({ "account": to, "at_ms": at_ms }));
+        };
+        stack.tmux.hold(start);
+        let payload = json!({ "harness": "claude-code", "account": "personal",
+            "browser": "host" });
+        let (login, ()) = tokio::join!(stack.ok(facade::SIGN_IN_START_ID, payload), async {
+            stack
+                .tmux
+                .wait("asked", |tmux| !tmux.calls(start).is_empty())
+                .await;
+            switched("default", "personal", "manual");
+            stack.tmux.release(start);
+        });
+        switched("personal", "client", "login");
+        if hidden {
+            switched("client", "default", "manual");
+        }
+        {
+            let mut world = stack.tmux.world();
+            world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+        }
+        let done = stack.ended(&login).await;
+        assert_eq!(done["state"], "done");
+        if hidden {
+            assert_eq!(done["result"], Value::Null);
+            assert_eq!(done["problem"]["code"], "unreadable");
+        } else {
+            assert_eq!(done["result"]["account"], "client", "{done}");
+        }
+        stack.finish();
+    }
+}
+
+// Prevents: the default account's sign-in told as nobody's because tmux
+// touched up the last switch since it began.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_touched_up_is_still_the_one_before() {
+    let Some(stack) = stack().await else { return };
+    {
+        let mut world = stack.tmux.world();
+        world.claude["last_switch"] = json!({ "from": "personal", "to": "default",
+            "reason": null, "auto": true, "following": 0, "restarted": [], "after_turn": [],
+            "at_ms": 1, "back_at_ms": now_ms() + 60_000 });
+    }
+    let payload = json!({ "harness": "claude-code", "account": "default", "browser": "host" });
+    let login = stack.ok(facade::SIGN_IN_START_ID, payload).await;
+    {
+        // The default account chosen again: tmux won't switch back.
+        let mut world = stack.tmux.world();
+        let last = world.claude["last_switch"].as_object_mut().unwrap();
+        last.remove("back_at_ms");
+        world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
+    }
+    let done = stack.ended(&login).await;
+    assert_eq!(done["result"]["account"], "default", "{done}");
+    assert_eq!(done.get("problem"), None);
+    stack.finish();
+}
+
 // Prevents: the default account's sign-in told as its own, and that account
 // made the default again, once another change hid where it landed; or a
 // newer choice of the default account undone by it.

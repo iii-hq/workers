@@ -522,7 +522,7 @@ function ObserverTarget({
   )
 }
 
-/** Human-readable event copy: the `action` the observer was armed with,
+/** Human-readable event copy: the `action` the observer was created with,
  * which says what it waits for in the caller's own words (see
  * `observerDisplayName` for the fallbacks). */
 export function activityEventText(activity: ObserverActivityMessage): string {

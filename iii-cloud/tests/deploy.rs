@@ -345,7 +345,7 @@ async fn merge_then_confirm_creates_one_pinned_deployment_and_follows_it_to_read
     assert_eq!(
         terminal_events(&s.h, NEW_ID).await,
         1,
-        "one wake-up when it ends"
+        "one notification when it ends"
     );
     let stored =
         s.h.ctx
@@ -1203,7 +1203,7 @@ async fn a_failed_deploy_keeps_early_causes_from_more_than_one_worker() {
 }
 
 #[tokio::test]
-async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
+async fn a_replaced_deployment_is_not_a_terminal_notification_and_needs_action_is() {
     let s = setup(plan(false)).await;
     s.server.reset().await;
     let waiting = deployment(DEP_ID, "abc1234", "needs_action", "push");
@@ -1253,7 +1253,7 @@ async fn a_replaced_deployment_is_not_a_terminal_wake_up_and_needs_action_is() {
     );
     assert!(
         events.iter().skip(1).all(|(_, t)| !t),
-        "replaced wakes nobody: {events:?}"
+        "replaced notifies nobody: {events:?}"
     );
     assert_eq!(
         s.h.ctx.store.read(|st| st.deploys[0].outcome),

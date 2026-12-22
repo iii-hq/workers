@@ -53,23 +53,40 @@ pub struct StatusReport {
     #[serde(default)]
     pub skip_permissions: Option<crate::skip_permissions::TurnSkipPermissions>,
     pub children: Vec<ChildRef>,
-    /// The session owns an armed wake (a one-shot notify subscription, claimed
-    /// or not, until its delivery has seeded the woken turn), or its finished
-    /// turn drained a queued message and is about to be reseeded: a
-    /// completed turn here is NOT the run's outcome — a later turn in this
-    /// session carries it. Mirrors the `terminal` flag on
-    /// `harness::on-turn-completed` (`expects_wake == !terminal`). Pollers
-    /// (e.g. workflow reconcile) must treat `completed && expects_wake` as
-    /// still running.
+    /// The session is observing: it owns an active observer that notifies it
+    /// (a one-shot observer without a target, fired or not, until its
+    /// notification has seeded the next turn), or its finished turn drained a
+    /// queued message and is about to be reseeded: a completed turn here is
+    /// NOT the run's outcome — a later turn in this session carries it.
+    /// Mirrors the `terminal` flag on `harness::on-turn-completed`
+    /// (`observing == !terminal`). Pollers (e.g. workflow reconcile) must
+    /// treat `completed && observing` as still running.
+    ///
+    /// Serialized under `observing` and, as a deprecated alias of `observing`
+    /// kept for workers built before the rename, under `expects_wake` with the
+    /// same value.
     #[serde(default)]
-    pub expects_wake: bool,
+    pub observing: bool,
     #[serde(default)]
     pub open_asks: usize,
-    /// WHAT the session is parked on, when `expects_wake`: each armed wake's
-    /// watch and deadline, so "parked 12m on state operation_meta/status —
-    /// never written" is readable from the outside instead of the session
-    /// just looking quietly done.
-    pub armed_wakes: Option<Vec<crate::bindings::ArmedWake>>,
+    /// WHAT the session is parked on, when `observing`: each active
+    /// observer's observed function and deadline, so "parked 12m on state
+    /// operation_meta/status — never written" is readable from the outside
+    /// instead of the session just looking quietly done.
+    ///
+    /// Serialized under `observers` and, as a deprecated alias of `observers`
+    /// kept for workers built before the rename, under `armed_wakes`.
+    pub observers: Option<Vec<crate::bindings::ActiveObserver>>,
+    /// Deprecated alias of `observing`, with the same value, kept for workers
+    /// built before the rename. Declared here so the response schema still
+    /// lists it; the report always serializes `observing`'s value under it.
+    #[serde(default)]
+    pub expects_wake: bool,
+    /// Deprecated alias of `observers`, with the same value, kept for workers
+    /// built before the rename. Declared here so the response schema still
+    /// lists it; the report always serializes `observers`' value under it.
+    #[serde(default)]
+    pub armed_wakes: Option<Vec<crate::bindings::ActiveObserver>>,
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
@@ -152,7 +169,9 @@ impl Serialize for StatusReport {
         }
 
         report.serialize_entry("children", &self.children)?;
-        report.serialize_entry("expects_wake", &self.expects_wake)?;
+        report.serialize_entry("observing", &self.observing)?;
+        // Deprecated alias of `observing`, kept for workers built before the rename.
+        report.serialize_entry("expects_wake", &self.observing)?;
         report.serialize_entry("open_asks", &self.open_asks)?;
         if verbose {
             serialize_optional(&mut report, "todo", &self.todo)?;
@@ -165,7 +184,9 @@ impl Serialize for StatusReport {
         }
 
         if verbose {
-            serialize_non_empty(&mut report, "armed_wakes", &self.armed_wakes)?;
+            serialize_non_empty(&mut report, "observers", &self.observers)?;
+            // Deprecated alias of `observers`, kept for workers built before the rename.
+            serialize_non_empty(&mut report, "armed_wakes", &self.observers)?;
             serialize_non_empty(&mut report, "queued", &self.queued)?;
             serialize_optional(&mut report, "context", &self.context)?;
         }
@@ -266,13 +287,13 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         crate::session_status::spawn_reconcile(deps, &req.session_id);
         return Ok(None);
     };
-    // `None` (unreadable store) fails closed, same as `session_expects_wake`.
-    let mut armed = crate::bindings::armed_wakes(deps, &record).await;
-    // A fired wake retires only after seeding the next turn, so a newer turn here means the wakes read missed it.
+    // `None` (unreadable store) fails closed, same as `session_observing`.
+    let mut active = crate::bindings::active_observers(deps, &record).await;
+    // A fired observer retires only after seeding the next turn, so a newer turn here means the observers read missed it.
     let mut rereads = 0;
     while record.status.is_terminal()
         && !record.continues
-        && armed.as_ref().is_some_and(Vec::is_empty)
+        && active.as_ref().is_some_and(Vec::is_empty)
     {
         let reread =
             crate::state::get_turn_unhydrated(&deps.iii, &req.session_id, cfg.session_timeout_ms)
@@ -283,7 +304,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             Err(error) => {
                 // An unconfirmed final answer fails closed instead of failing the read.
                 tracing::warn!(session_id = %req.session_id, %error, "turn re-read failed");
-                armed = None;
+                active = None;
                 break;
             }
         }) else {
@@ -292,8 +313,8 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         record = newer;
         rereads += 1;
         // Fail closed on a session that keeps starting turns under the read.
-        armed = if rereads < 3 {
-            crate::bindings::armed_wakes(deps, &record).await
+        active = if rereads < 3 {
+            crate::bindings::active_observers(deps, &record).await
         } else {
             None
         };
@@ -335,14 +356,16 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
             turn_id: c.turn_id,
         })
         .collect();
-    // A finished turn that drained a queued wake is replaced by its reseeded
-    // turn moments later; until then it is not the run's outcome either.
-    let expects_wake = armed.as_ref().is_none_or(|wakes| !wakes.is_empty())
+    // A finished turn that drained a queued notification is replaced by its
+    // reseeded turn moments later; until then it is not the run's outcome either.
+    let observing = active
+        .as_ref()
+        .is_none_or(|observers| !observers.is_empty())
         || (record.status.is_terminal() && record.continues);
-    let armed_wakes = req
+    let observers = req
         .verbose
-        .then(|| armed.unwrap_or_default())
-        .filter(|wakes| !wakes.is_empty());
+        .then(|| active.unwrap_or_default())
+        .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
@@ -379,9 +402,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         result_error: claude_code_text(&record, record.result_error.as_deref()),
         stop_reason: claude_code_text(&record, record.stop_reason.as_deref()),
         failure: record.failure.clone(),
-        expects_wake,
+        observing,
+        expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
-        armed_wakes,
+        armed_wakes: observers.clone(),
+        observers,
         context,
         todo,
     }))
@@ -417,6 +442,7 @@ mod tests {
             "status": "completed",
             "step": 4,
             "turn_count": 3,
+            "observing": false,
             "expects_wake": false,
             "open_asks": 0,
             "result_error": null,
@@ -460,6 +486,7 @@ mod tests {
             BTreeSet::from([
                 "children",
                 "expects_wake",
+                "observing",
                 "open_asks",
                 "result_error",
                 "session_id",
@@ -679,8 +706,16 @@ mod tests {
                 "session_id": "s_child",
                 "turn_id": "t_child"
             }],
+            "observing": true,
             "expects_wake": true,
             "open_asks": 0,
+            "observers": [{
+                "observer_id": "sub_1",
+                "function_id": "state::on-changed",
+                "filters": { "input.scope": { "$eq": "work" } },
+                "created_at": 10,
+                "expires_at": 20
+            }],
             "armed_wakes": [{
                 "observer_id": "sub_1",
                 "function_id": "state::on-changed",
@@ -710,6 +745,30 @@ mod tests {
     }
 
     #[test]
+    fn status_serializes_observing_and_its_deprecated_aliases_with_equal_values() {
+        for observing in [false, true] {
+            let mut report = lean_report(None);
+            report.observing = observing;
+            report.pending_function_calls = Some(Vec::new());
+            report.observers = Some(vec![crate::bindings::ActiveObserver {
+                observer_id: "sub_1".into(),
+                function_id: Some("state::on-changed".into()),
+                args: None,
+                filters: None,
+                created_at: 10,
+                expires_at: None,
+            }]);
+
+            let serialized = serde_json::to_value(report).unwrap();
+
+            assert_eq!(serialized["observing"], json!(observing));
+            assert_eq!(serialized["expects_wake"], serialized["observing"]);
+            assert_eq!(serialized["observers"][0]["observer_id"], "sub_1");
+            assert_eq!(serialized["armed_wakes"], serialized["observers"]);
+        }
+    }
+
+    #[test]
     fn verbose_status_keeps_legacy_empty_collection_omissions() {
         let mut fixture = json!({
             "session_id": "s_parent",
@@ -726,14 +785,15 @@ mod tests {
             "depth": 0,
             "pending_function_calls": [],
             "children": [],
+            "observing": false,
             "expects_wake": false,
             "open_asks": 0,
-            "armed_wakes": [],
+            "observers": [],
             "queued": []
         });
         let report: StatusReport = serde_json::from_value(fixture.clone()).unwrap();
         let fixture = fixture.as_object_mut().unwrap();
-        fixture.remove("armed_wakes");
+        fixture.remove("observers");
         fixture.remove("queued");
         let expected = Value::Object(std::mem::take(fixture));
 

@@ -94,7 +94,7 @@ fn timeout_note(requested: Option<u64>, effective: u64) -> String {
     };
     format!(
         "{cause}. For work that runs longer, start it with shell::exec_bg and observe \
-         shell::on-job-finished with args {{ job_id }} to be woken when it ends, instead of \
+         shell::on-job-finished with args {{ job_id }} to be notified when it ends, instead of \
          waiting or re-running it."
     )
 }

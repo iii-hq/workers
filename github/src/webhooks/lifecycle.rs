@@ -707,8 +707,8 @@ impl Service {
             d.jobs.retain(|_, j| {
                 !matches!(j, Job::Notify { target, .. } | Job::ReviewNotify { target, .. } if ids.contains(&target.id))
             });
-            // A one-shot wake is disposed right after it fires and observes
-            // again at the end of its turn; only a grace period tells that
+            // A one-shot observer is disposed right after it fires, and its
+            // agent observes again at the end of its turn; only a grace period tells that
             // apart from an owner that is gone for good.
             let orphans = super::listeners::mark_orphans(d, &removed, Utc::now());
             if grace == 0 {

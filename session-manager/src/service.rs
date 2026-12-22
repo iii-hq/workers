@@ -1784,7 +1784,7 @@ impl SessionService {
                 });
             };
             // Custom entries default to included here: a transcript reader wants
-            // compaction markers and wake records in place, and dropping them
+            // compaction markers and observer notification records in place, and dropping them
             // after blocking would leave a page whose blocks no longer match
             // what the caller sees.
             let include_custom = req.include_custom.unwrap_or(true);

@@ -41,7 +41,7 @@ connection named `shop`; use `db: "shop"`.
 
 "Save a query" means a `.sql` file in the connection's queries folder — the
 `folder` from `database::listDatabases` (or the mention's summary). Write the
-file there with the file tools (format it first with `database::formatSql`);
+file there with the file functions (format it first with `database::formatSql`);
 that folder is what the apps list as the connection's queries. A connection
 without a `folder` has nowhere to save one: say so. `database::saveQuery` is
 something else — a console-only snippet list in the `state` worker, not a

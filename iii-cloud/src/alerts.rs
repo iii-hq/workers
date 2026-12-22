@@ -491,7 +491,7 @@ fn changed(ctx: &Ctx) {
         0 => "no alerts from iii cloud".to_string(),
         n => format!("{n} from iii cloud: {}", list[0].title),
     };
-    // Not terminal: an alert never wakes an agent that waits on a record.
+    // Not terminal: an alert never notifies an agent that waits on a record.
     ctx.emit(
         EventKind::Alerts,
         "current",

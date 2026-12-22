@@ -101,10 +101,7 @@ impl Harness for IiiHarness {
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .to_string(),
-            expects_wake: response
-                .get("expects_wake")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            observing: observing(&response),
             error: response
                 .get("result_error")
                 .and_then(Value::as_str)
@@ -242,6 +239,15 @@ impl EngineWindow for IiiEngineWindow {
     }
 }
 
+/// Whether the session is observing: `observing`, or the deprecated
+/// `expects_wake` a harness built before the rename still sends. A current
+/// harness sends both with the same value.
+fn observing(response: &Value) -> bool {
+    ["observing", "expects_wake"]
+        .iter()
+        .any(|key| response.get(*key).and_then(Value::as_bool) == Some(true))
+}
+
 /// First key present, so a harness that renamed a metric still reports one.
 fn pick<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|key| value.get(*key))
@@ -263,5 +269,18 @@ mod tests {
             Some(0.25)
         );
         assert!(pick(&response, &["duration_ms", "wall_ms"]).is_none());
+    }
+
+    #[test]
+    fn observing_is_read_from_the_new_key_the_old_key_or_both() {
+        assert!(observing(&json!({ "observing": true })));
+        assert!(observing(&json!({ "expects_wake": true })));
+        assert!(observing(
+            &json!({ "observing": true, "expects_wake": true })
+        ));
+        assert!(!observing(
+            &json!({ "observing": false, "expects_wake": false })
+        ));
+        assert!(!observing(&json!({ "status": "completed" })));
     }
 }

@@ -29,8 +29,8 @@ pub const ON_RUN_COMPLETED_DESC: &str = "A workflow run reached a terminal state
      with filters. Delivery is at-least-once: dedup on run_id. A replay reaches a call target \
      as the bare event, not the observed envelope. A notification ending in `…(truncated)`, or \
      with an array ending in an `…N more entries omitted` string, is incomplete: call \
-     workflow::status once for the run. If the wake expires unfired, observe again the same \
-     way. Called by the workflow worker only.";
+     workflow::status once for the run. If the observer expires without firing, observe again \
+     the same way. Called by the workflow worker only.";
 
 /// The observer args of `workflow::on-run-completed`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
@@ -102,7 +102,7 @@ pub trait EventDeliverer: Send + Sync {
     fn observed_for(&self, function_id: &str, call: &Call) -> bool;
 
     /// Whether an observer of this one run (args `{run_id}`) is active. An
-    /// every-run observer does not count: it wakes no caller.
+    /// every-run observer does not count: it notifies no caller.
     fn run_observed(&self, run_id: &str) -> bool;
 
     /// Send `request`, best-effort: a failure is dropped.

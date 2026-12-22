@@ -339,7 +339,7 @@ describe('createDecisionSideChat', () => {
     }
     const immediatelyBefore: TranscriptItem = {
       entry_id: 'result-before-hold',
-      custom: { custom_type: 'wake', data: {} },
+      custom: { custom_type: 'observer-notification', data: {} },
     }
     const calls: Array<[string, Record<string, unknown>]> = []
     const call = vi.fn(async (id: string, input: Record<string, unknown>) => {

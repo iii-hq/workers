@@ -9,7 +9,7 @@
 //!
 //! There are no built-in reaction gates anymore — they existed to bound
 //! event-spawned agent chains, and a binding no longer starts an agent.
-//! Nothing throttles a wake or call binding besides its own `lifecycle` and
+//! Nothing throttles a notify or call binding besides its own `lifecycle` and
 //! conditions.
 
 use serde::Deserialize;
@@ -26,7 +26,7 @@ pub struct Skip {
     pub gate: &'static str,
     pub reason: String,
     /// Whether this blocked fire also retires the binding (a spent
-    /// lifecycle); a plain condition skip leaves it armed.
+    /// lifecycle); a plain condition skip leaves it active.
     pub retire: bool,
 }
 
@@ -64,7 +64,7 @@ pub enum Decision {
         #[serde(default)]
         payload: Option<Value>,
     },
-    /// Do not deliver. A recurring binding stays armed.
+    /// Do not deliver. A recurring binding stays active.
     Skip {
         #[serde(default)]
         reason: Option<String>,

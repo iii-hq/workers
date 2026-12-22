@@ -58,8 +58,9 @@ jobs:
           toolchain: 1.97.1
 
       - uses: ./.github/actions/sccache
+        if: inputs.use-cache
         with:
-          endpoint: ${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
           bucket: ${{ vars.CI_CACHE_BUCKET }}
           access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.CI_CACHE_SECRET_ACCESS_KEY }}
@@ -127,6 +128,7 @@ jobs:
           bin-dir: target/harness-stack-bin
           rustflags: ${{ inputs.coverage && '-Cinstrument-coverage -Cllvm-args=-runtime-counter-relocation' || '' }}
           components: ${{ inputs.coverage && 'llvm-tools' || '' }}
+          compile-cache: ${{ inputs.use-cache }}
           endpoint: ${{ inputs.use-cache && secrets.CI_CACHE_ENDPOINT || '' }}
           bucket: ${{ vars.CI_CACHE_BUCKET }}
           access-key-id: ${{ secrets.CI_CACHE_ACCESS_KEY_ID }}

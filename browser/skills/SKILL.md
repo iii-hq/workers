@@ -368,7 +368,7 @@ you the outcome; observe when you need to follow sessions you do not drive.
 
 ### How to observe
 
-As an agent, call `harness::observe`. Without a `target`, each event wakes
+As an agent, call `harness::observe`. Without a `target`, each event notifies
 this session:
 
 ```json
