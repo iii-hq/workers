@@ -24,7 +24,7 @@ import {
   Steps,
   Text,
 } from '@iii-dev/native-ui'
-import { approve } from '../actions'
+import { approve, approveAsking } from '../actions'
 import { Body, Film } from '../body'
 import type { Artifact, ArtifactCard, Artifacts, Entry, Item, Ref } from '../model/api'
 import { count, why } from '../model/say'
@@ -46,9 +46,9 @@ export function Gallery(props: { at: Ref; first: number }) {
     return !!r?.approved && !r.older
   }
   const may = () => !!item.value()?.can.review && item.value()?.card.state === 'OPEN' && !mine()
-  const yes = () => {
+  const yes = (go: typeof approve) => {
     const i = item.value()
-    if (i && may()) void approve(i.card, i.card.pr?.head ?? '')
+    if (i && may()) void go(i.card, i.card.pr?.head ?? '')
   }
   const says = () => {
     const i = item.value()
@@ -64,7 +64,7 @@ export function Gallery(props: { at: Ref; first: number }) {
           <Text role="small" tone={says()?.tone === 'default' ? 'muted' : (says()?.tone ?? 'muted')} maxLines={1}>
             {says()?.text ?? ''}
           </Text>
-          <Button testTag="approve" kind="outline" small visible={may()} onPress={yes}>
+          <Button testTag="approve" kind="outline" small visible={may()} onPress={() => yes(approve)}>
             Approve
           </Button>
           <IconButton
@@ -81,7 +81,7 @@ export function Gallery(props: { at: Ref; first: number }) {
         </>
       }
       shortcuts={[{ id: 'approve', keys: 'a', label: 'Approve' }]}
-      onShortcut={yes}
+      onShortcut={() => yes(approveAsking)}
     >
       <Row weight={1} align="stretch">
         <Scroll width={tight() ? 240 : 288}>

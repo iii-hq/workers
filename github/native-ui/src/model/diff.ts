@@ -52,10 +52,15 @@ export interface Part {
   threads: Thread[]
 }
 
-/** The rows cut where somebody spoke; threads on lines the patch does not show come apart. */
-export function partsOf(rows: Row[], threads: readonly Thread[]): { parts: Part[]; elsewhere: Thread[] } {
+/** The rows cut where somebody spoke, or writes (`cuts`); threads on lines the patch does not show come apart. */
+export function partsOf(
+  rows: Row[],
+  threads: readonly Thread[],
+  cuts: readonly number[] = [],
+): { parts: Part[]; elsewhere: Thread[] } {
   const at = new Map<number, Thread[]>()
   const elsewhere: Thread[] = []
+  for (const cut of cuts) if (cut >= 0 && cut < rows.length) at.set(cut, [])
   for (const t of threads) {
     const row = t.outdated ? -1 : rowAt(rows, t.line, t.side)
     if (row < 0) elsewhere.push(t)

@@ -80,6 +80,12 @@ export async function approve(r: Ref, sha: string, body = '', comments: Remark[]
   return true
 }
 
+/** The same, from a key: one letter is too little to say yes with. */
+export async function approveAsking(r: Ref, sha: string, body = '', comments: Remark[] = []): Promise<boolean> {
+  const sure = await iii.ui.confirm({ title: `Approve ${whole(r)}?`, confirm: 'Approve' })
+  return sure ? approve(r, sha, body, comments) : false
+}
+
 export async function askForChanges(r: Ref, sha: string, body: string, comments: Remark[] = []): Promise<boolean> {
   const payload: JsonObject = { ...at(r), event: 'request-changes', body: body.trim() }
   if (sha) payload.commit_sha = sha
@@ -90,11 +96,21 @@ export async function askForChanges(r: Ref, sha: string, body: string, comments:
 }
 
 export async function commentReview(r: Ref, sha: string, body: string, comments: Remark[]): Promise<boolean> {
-  const payload: JsonObject = { ...at(r), event: 'comment', comments }
+  const payload: JsonObject = { ...at(r), event: 'comment' }
+  if (comments.length) payload.comments = comments
   if (body.trim()) payload.body = body.trim()
   if (sha) payload.commit_sha = sha
   if (!(await act(`send your review of #${r.number}`, FN.review, payload, r.repo))) return false
   toast('Your review is there', 'success')
+  return true
+}
+
+/** One comment on a line, there at once. */
+export async function commentLine(r: Ref, sha: string, remark: Remark): Promise<boolean> {
+  const payload: JsonObject = { ...at(r), event: 'comment', comments: [remark] }
+  if (sha) payload.commit_sha = sha
+  if (!(await act('send your comment', FN.review, payload, r.repo))) return false
+  toast(`Sent on line ${remark.line}`, 'success')
   return true
 }
 

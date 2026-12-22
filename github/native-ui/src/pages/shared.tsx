@@ -108,6 +108,8 @@ export function Write(props: {
   send: (body: string) => Promise<boolean>
   autofocus?: boolean
   testTag: string
+  /** What its button says. */
+  label?: string
   /** Beside the field while nothing is written. */
   idle?: import('@iii-dev/native-ui').JSX.Element
 }) {
@@ -133,7 +135,7 @@ export function Write(props: {
       />
       <Show when={typed().trim() || !props.idle} fallback={props.idle}>
         <Button testTag={`${props.testTag}-send`} kind="primary" loading={busy()} enabled={!!typed().trim()} onPress={() => void go()}>
-          Send
+          {props.label ?? 'Send'}
         </Button>
       </Show>
     </Row>
