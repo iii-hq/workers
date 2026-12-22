@@ -54,11 +54,10 @@ const LIMIT = 500
 
 /** The whole Work view in one pass; the optional parts fall back to empty rather than failing the page. */
 export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<WorkSnapshot> {
-  const [active, status] = await Promise.all([
+  // One round trip: each read stands alone.
+  const [active, status, completed, attention, projects, containers] = await Promise.all([
     iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'active' }, limit: LIMIT }),
     iii.call<StatusResponse>('control-plane::status', {}),
-  ])
-  const [completed, attention, projects, containers] = await Promise.all([
     iii
       .call<ListResponse>('control-plane::activities::list', {
         filter: { state: 'terminal' },
