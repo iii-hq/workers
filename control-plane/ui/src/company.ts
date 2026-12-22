@@ -260,7 +260,8 @@ export function terminalWentOn(item: Pick<AttentionItem, 'resolved_by'>): boolea
  * the filter, its work ended, the machine doesn't say): the row then goes without a word, never as an answer nobody gave.
  */
 export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> & { id?: string }, record: Pick<AttentionItem, 'state' | 'resolved_by'> | null | undefined): { text: string; chip: string } | null {
-  if (!record) return null
+  // Open again: a refused deploy brings its item back.
+  if (!record || record.state === 'open') return null
   const by = record.resolved_by
   const type = by?.actor?.type ?? by?.type
   // The terminal's own worker clears its wait without a signature: the agent went on there.

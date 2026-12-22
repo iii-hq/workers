@@ -3,7 +3,7 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check, ChevronUp, Cloud, Folder, Hash, LoaderCircle, Mail, MessageCircle, MessageSquare, Send, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Acting } from './acting'
-import { fetchClosed, respond } from './api'
+import { fetchRecords, respond } from './api'
 import { actedWords, channelTrail, closedWords, fixNote, isTerminalWait, questionText, terminalWaitText } from './company'
 import { failedStep, failureWords, nameOfWork, needRows, phoneButtons, type RowButton, rowButtons } from './first'
 import { KIND_ICON } from './kinds'
@@ -414,7 +414,7 @@ export function NeedsYouPanel({
   const tellClosed = (gone: { item: AttentionItem; at: number }[]) => {
     if (gone.length === 0) return
     const ids = gone.map((g) => g.item.id)
-    void fetchClosed(handlers.host.iii, ids)
+    return fetchRecords(handlers.host.iii, ids)
       .catch(() => [] as AttentionItem[])
       .then((records) => {
         for (const { item, at } of gone) {
@@ -429,13 +429,15 @@ export function NeedsYouPanel({
             }, 1500),
           )
         }
+        return records
       })
   }
   useEffect(() => {
     const now = new Map(shown.map((e, at) => [e.item.id, { item: e.item, at }]))
     const gone = [...seen.current.values()].filter((s) => !now.has(s.item.id) && !visible.some((v) => v.id === s.item.id))
     seen.current = now
-    tellClosed(gone.filter((g) => !mine.current.gone(g.item.id)))
+    void tellClosed(gone.filter((g) => !mine.current.gone(g.item.id)))
+    setHeld((h) => h.filter((x) => mine.current.has(x.entry.item.id) || !now.has(x.entry.item.id)))
     // The shown list is what changes; `visible` follows it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items])
@@ -447,10 +449,19 @@ export function NeedsYouPanel({
       setHeld((h) => [...h, { entry, at }])
       return
     }
-    setHeld((h) => h.filter((x) => x.entry.item.id !== id))
-    if (state === 'said') return mine.current.said(id)
+    const release = () => setHeld((h) => h.filter((x) => x.entry.item.id !== id))
+    if (state === 'said') {
+      mine.current.said(id)
+      release()
+      return
+    }
     const at = mine.current.refused(id)
-    if (at != null) tellClosed([{ item: entry.item, at }])
+    if (at == null) return release()
+    // The list dropped it meanwhile. A refused deploy opens it again: the row waits there, with the reason, until the list has it back.
+    void tellClosed([{ item: entry.item, at }])?.then((records) => {
+      if (records.find((r) => r.id === id)?.state === 'open') handlers.onChanged()
+      else release()
+    })
   }
   const kept = held.filter((h) => !shown.some((e) => e.item.id === h.entry.item.id))
   if (shown.length === 0 && closed.length === 0 && kept.length === 0 && people.length === 0) return null

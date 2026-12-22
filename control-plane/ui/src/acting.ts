@@ -5,6 +5,10 @@
 export class Acting {
   private rows = new Map<string, { at: number; gone: boolean; said: boolean }>()
 
+  has(id: string): boolean {
+    return this.rows.has(id)
+  }
+
   started(id: string, at: number): void {
     this.rows.set(id, { at, gone: false, said: false })
   }
@@ -25,7 +29,7 @@ export class Acting {
     else if (row) row.said = true
   }
 
-  /** The machine refused. The place it had, when it meanwhile closed some other way and that is still to be said. */
+  /** The machine refused. The place it had, when the list dropped it meanwhile: it comes back, or closed some other way. */
   refused(id: string): number | null {
     const row = this.rows.get(id)
     this.rows.delete(id)
