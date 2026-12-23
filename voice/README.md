@@ -570,7 +570,8 @@ The dictionary is off by default. In Voice settings, enter a trusted
 worker name under **Dictionary** or set `dictionary: { worker: words }`
 in the Voice configuration. Clear the field or omit `dictionary` to turn
 it off. Replacements can change text typed into any focused app, including
-a terminal. Recogniser hints can send words to a remote provider.
+a terminal. In a voice call they can change what the agent receives
+without an edit step. Recogniser hints can send words to a remote provider.
 
 Voice checks that the configured worker serves `dictionary::list` in the
 same namespace before and after fetching its list. Both checks must return
@@ -589,6 +590,8 @@ and respellings over 512 bytes are skipped.
   the latter when the language is not known): the most used and then the
   most recently added, each once, at most 50 words and 600 characters, the
   most important last, since Whisper keeps the end of a long prompt.
+  Streaming `router::transcribe_live` gets no prompt. Replacements still
+  apply to its final words.
 - **Replacements.** Each `replaces` form becomes its word in
   `voice::transcribe`'s text and segments, and in each dictated sentence as
   it settles, so its `final` event and the `voice::dictation::stop` reply
@@ -614,7 +617,9 @@ A form split across two dictated sentences is not replaced.
 Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test dictionary_engine`
 with iii 0.28.0 and Node 22 as in CI. The test starts Voice on isolated
 engines. A local test worker serves the dictionary and echoes the text
-sent to the router. Only the configured owner should change pronunciation.
+sent to the router. It also receives synthetic audio. The test checks
+pronunciation, prompts, transcripts and final events with both the trusted
+worker and another owner.
 No model or speech account is needed.
 
 ## Dictation over the bus
@@ -788,6 +793,9 @@ temporary file that is deleted at once.
 What it sends is below, and what the engine's traces keep of it is in
 [What the traces keep](#what-the-traces-keep).
 
+- **Dictionary words** can go to a transcription provider as hints for
+  whole recordings or sentences. [Replacements](#vocabulary-from-a-dictionary)
+  can change what a voice call sends to the agent.
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, through llm-router. A call has no clean-up.
@@ -813,6 +821,7 @@ endpointing change reloads the recognizer on next use.
 | `added` | empty | What Voice's own page put on the engine (workers, names of keys), so that taking a service out knows what is its to remove. Never a key. |
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
+| `dictionary.worker` | unset | [Trusted dictionary worker](#vocabulary-from-a-dictionary). Can change dictation and the words sent to an agent in a voice call. |
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |

@@ -90,6 +90,9 @@ impl Warnings {
             Some(FetchError::Failed) if answered => {
                 ("dictionary call failed", "keeping the last list")
             }
+            Some(FetchError::Failed) => {
+                ("initial dictionary call failed", "no vocabulary available")
+            }
             None if rejected.count() > 0 => {
                 ("dictionary::list rejected entries", "using valid rows")
             }
@@ -123,6 +126,7 @@ mod tests {
         let none = Rejected::default();
         let (bad, counts) = parse(&json!([{"word":42}]));
         let malformed = bad.as_ref().err();
+        assert!(warnings.update(Some(&FetchError::Failed), none, false));
         assert!(!warnings.update(Some(&FetchError::Failed), none, false));
         assert!(warnings.update(Some(&FetchError::Failed), none, true));
         assert!(!warnings.update(Some(&FetchError::Failed), none, true));

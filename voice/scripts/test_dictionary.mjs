@@ -1,5 +1,6 @@
 // Run the built Voice worker on a fresh engine. A local router echoes the
-// text as bytes so the voice::speak result shows what went to synthesis.
+// text sent to synthesis and reports a misheard word for synthetic audio.
+// Check both prompts, corrected transcripts and the final dictation event.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";

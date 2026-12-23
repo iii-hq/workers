@@ -1662,6 +1662,39 @@ pub(crate) mod tests {
         sessions.open(output, Some("pt-BR".into())).await.unwrap()
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_call_reader_gets_the_corrected_final() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sessions, _) = portuguese(dir.path(), "model.bin");
+        let (words, mut heard) = mpsc::unbounded_channel();
+        let handle = sessions
+            .open(Output::Reader(words), Some("pt-BR".into()))
+            .await
+            .unwrap();
+        let dictionary = Dictionary::from_reply(&serde_json::json!([{
+            "word": "iii", "replaces": ["triple i"], "languages": ["en"]
+        }]))
+        .unwrap();
+        let (output, events) = {
+            let mut session = handle.lock().await;
+            let job = session.stage(Segment {
+                segment: 0,
+                text: String::new(),
+                start_secs: None,
+                end_secs: None,
+            });
+            let events = session.settle(job.index, Pass::Heard("triple i".into()), &dictionary);
+            (session.output_function_id.clone(), events)
+        };
+        for event in events {
+            sessions.deliver(&output, &event).await;
+        }
+        let event = heard.try_recv().unwrap();
+        assert_eq!(event.kind, TranscriptKind::Final);
+        assert_eq!(event.text, "iii");
+    }
+
     /// A final is written long after its words: a tap may come in between.
     #[cfg(unix)]
     #[tokio::test]

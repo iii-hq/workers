@@ -102,7 +102,13 @@ impl Entry {
         let Some(language) = language.map(str::trim).filter(|l| !l.is_empty()) else {
             return self.languages.is_empty();
         };
-        let primary = |t: &str| t.split('-').next().unwrap_or(t).to_ascii_lowercase();
+        let primary = |t: &str| {
+            t.trim()
+                .split(['-', '_'])
+                .next()
+                .unwrap_or(t)
+                .to_ascii_lowercase()
+        };
         self.languages.is_empty()
             || self
                 .languages
@@ -456,6 +462,19 @@ mod tests {
         // With no language known, words of a particular language stay out.
         assert_eq!(d.hints(None).unwrap(), "Kubernetes, New York, iii");
         assert_eq!(Dictionary::default().hints(None), None);
+    }
+
+    #[test]
+    fn underscored_language_tags_match_on_either_side() {
+        let dictionary = Dictionary::from_reply(&json!([{
+            "word": "iii", "languages": "pt_BR", "say": {"respell": "três is"}
+        }]))
+        .unwrap();
+        for tag in ["pt", "pt-BR", "pt_PT"] {
+            assert_eq!(dictionary.hints(Some(tag)).as_deref(), Some("iii"));
+            assert_eq!(dictionary.pronounce("iii", Some(tag)), "três is");
+        }
+        assert_eq!(dictionary.hints(Some("de_CH")), None);
     }
 
     #[test]

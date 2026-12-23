@@ -25,7 +25,7 @@ export function DictionaryWorker({ value, onChange, invalid, onInvalid }: Props)
   return (
     <SettingsField
       label="Trusted worker"
-      description="Leave blank to turn off. This worker can change dictated text in any app, including terminals. Its words may go to your transcription provider."
+      description="Leave blank to turn off. This worker can change dictation in any app, including terminals, and what voice calls send to the agent. Its words may go to your transcription provider."
       error={rejected && 'Dictionary off in this draft. Enter a plain worker name without spaces, control characters, the iii-cli: prefix or a function suffix.'}
       renderControl={(control) => (
         <Input
