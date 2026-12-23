@@ -3481,6 +3481,39 @@ esac
         assert_eq!(order, [&json!("first"), &json!("second")]);
     }
 
+    // Prevents: a message the person stopped, or that was dropped, typed by
+    // the next worker (PR #2556 review).
+    #[tokio::test]
+    async fn a_stopped_message_is_not_typed_by_the_next_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let (w, _) = held_at_launch(root.path(), false).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            // Its turn took it, and has not typed it yet.
+            let mut turn = crate::cli::sess::Turn::new("t2", now_ms());
+            turn.untyped = true;
+            turn.waited = Some(0);
+            s.turn = Some(turn);
+            s.unsent = Some(s.behind.remove(0).message);
+        });
+        let saved = |w: &Arc<Worker>| {
+            let next = Worker::new(
+                iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+                w.config.clone(),
+            );
+            async move {
+                next.load_state().await;
+                next.with("c1", |s| s.behind.len())
+            }
+        };
+        w.save_now().await.unwrap();
+        assert_eq!(saved(&w).await, Some(1));
+        w.end_turn("c1", "cancelled", json!({}), false).await;
+        w.flush_state().await;
+        assert_eq!(saved(&w).await, Some(0));
+        w.stop();
+    }
+
     // Prevents: a message behind a card lost as the worker restarts, or
     // kept for good once Claude Code is gone (PR #2556 review).
     #[tokio::test]

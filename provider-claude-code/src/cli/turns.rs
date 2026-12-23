@@ -1985,6 +1985,10 @@ impl Worker {
         else {
             return;
         };
+        if turn.waited.is_some() {
+            // Stopped or dropped, it is not typed by the next worker.
+            self.save_state();
+        }
         if dropped {
             let (me, id) = (self.clone(), id.to_string());
             tokio::spawn(async move { me.notice(&id, crate::cli::steer::LOST).await });
