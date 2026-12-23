@@ -66,7 +66,10 @@ export function room(): Room {
   return iii.env.width >= 1080 ? 'desk' : 'fold'
 }
 
-/** Under what is read, always in reach; on a page too low for both it comes after it, in the same scroll. */
+/**
+ * Under what is read, always in reach; on a page too low for both it comes
+ * after it, in the same scroll. A column of its own, in a page's row too.
+ */
 export function Footed(props: {
   children: JSX.Element
   foot?: JSX.Element
@@ -75,7 +78,7 @@ export function Footed(props: {
   testTag?: string
 }) {
   return (
-    <>
+    <Column weight={1}>
       <Scroll weight={1}>
         <Column gap={props.gap} padding={props.padding} testTag={props.testTag}>
           {props.children}
@@ -83,7 +86,7 @@ export function Footed(props: {
         <Show when={low()}>{props.foot}</Show>
       </Scroll>
       <Show when={!low()}>{props.foot}</Show>
-    </>
+    </Column>
   )
 }
 
@@ -255,7 +258,7 @@ export const toneOf = (state: State): Tone =>
 
 const TAG = 24
 /** A phone's text may be twice as large: this much holds it, and in less the foot of its letters is cut. */
-const TAG_PHONE = 28
+const TAG_PHONE = 32
 const tag = () => (room() === 'phone' ? TAG_PHONE : TAG)
 /**
  * The environment's name: production is filled with the ink wherever it is
@@ -275,6 +278,14 @@ export function EnvTag(props: { env: Pick<Env, 'name' | 'production'>; onPress?:
     </Show>
   )
 }
+
+/** A narrow column's name: production is filled there too, by its first letters. */
+export const ShortTag = (props: { env: Env; onPress?: () => void }) => (
+  <EnvTag
+    env={{ ...props.env, name: props.env.production && /^production$/i.test(props.env.name) ? 'prod' : props.env.name }}
+    onPress={props.onPress}
+  />
+)
 
 /**
  * How an environment is, in the first line of its pages: the project's dot,
@@ -479,7 +490,7 @@ export const Small = (props: Parameters<typeof Text>[0]) => <Text role="small" t
 export function Heading(props: { title: string; aside?: string }) {
   return (
     <Row gap={12} align="center">
-      <Text role="micro" tone="muted" maxLines={1}>
+      <Text role="micro" tone="muted" maxLines={2}>
         {props.title}
       </Text>
       <Small maxLines={1} weight={1} align="end" visible={!!props.aside}>

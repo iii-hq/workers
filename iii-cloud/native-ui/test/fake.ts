@@ -62,13 +62,16 @@ interface Drawn {
   slots?: Record<string, Drawn[]>
 }
 /**
- * Columns that take a whole row from what stands after them: on Android one
- * without a weight or a width, whose own children stretch, is as wide as the
- * row lets it be, and the words beside it are nowhere.
+ * What takes the room of all that stands after it, on Android: a Column in a
+ * row, without a weight or a width, whose own children stretch, is as wide as
+ * the row lets it be; and a Row that stretches, without a height or a weight,
+ * is as tall as the page has left, unless it is in something that scrolls.
+ * A line across that stands in a row is a wall.
  */
+const SCROLLS = new Set(['Scroll', 'List', 'Grid', 'Sheet'])
 export function greedy(host: TestHost): string[] {
   const out: string[] = []
-  const walk = (n: Drawn) => {
+  const walk = (n: Drawn, ends = true) => {
     const kids = Object.values(n.slots ?? {})
       .flat()
       .filter((c) => c.props?.visible !== false)
@@ -78,10 +81,51 @@ export function greedy(host: TestHost): string[] {
         if (c.type !== 'Column' || p.weight || p.width || (p.align && p.align !== 'stretch')) continue
         out.push(JSON.stringify(c).slice(0, 300))
       }
-    kids.forEach(walk)
+    if (n.type === 'Row')
+      for (const c of kids)
+        if (c.type === 'Divider' && !c.props?.vertical && !c.props?.weight && !c.props?.width)
+          out.push(`a line across in ${JSON.stringify(n).slice(0, 300)}`)
+    if (n.type === 'Row' && n.props?.align === 'stretch' && ends && !n.props.height && !n.props.weight)
+      out.push(JSON.stringify(n).slice(0, 300))
+    const scrolls = SCROLLS.has(n.type) && n.props?.axis !== 'horizontal'
+    for (const c of kids) walk(c, c.props?.height ? true : ends && !scrolls)
   }
   for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
   return out
+}
+
+/** How wide a letter is at twice the text, on a phone: about, by the size of the role it is said in. */
+const LETTER: Record<string, number> = { codeSmall: 13, micro: 12, code: 15.5, small: 13, smallStrong: 13.5 }
+const TIMES: Record<string, number> = { time: 8, date: 6, short: 6, dateTime: 16 }
+/** Names people gave, in a column as narrow as what is drawn in it. */
+const GIVEN = new Set(['staging'])
+/**
+ * Words in a width of their own that twice the text doesn't leave whole: the
+ * host tells no page how large its text is, so what a phone shows in a column
+ * has to hold there too. A name somebody gave may be cut: only what we say.
+ */
+export function tight(host: TestHost): string[] {
+  const out: string[] = []
+  const walk = (n: Drawn, wide = 0) => {
+    const p = n.props ?? {}
+    if (p.visible === false) return
+    const own = typeof p.width === 'number' && p.width > 0 ? p.width : p.width || p.weight ? 0 : wide
+    if (own && (n.type === 'Text' || n.type === 'Timestamp')) {
+      const text = String(p.text ?? '')
+      // A word alone goes on in the next line, broken: it is still all there.
+      const lines = Number(p.maxLines ?? 9)
+      const longest = Math.min(
+        lines === 1 ? 999 : Math.max(0, ...text.split(/\s/).map((x) => x.length)),
+        Math.ceil(text.length / lines),
+      )
+      const letters = n.type === 'Timestamp' ? (TIMES[String(p.style)] ?? 8) : longest
+      const need = letters * (LETTER[String(p.role)] ?? 15)
+      if (need > own && !GIVEN.has(text)) out.push(`${text || p.style} in ${own}`)
+    }
+    for (const c of Object.values(n.slots ?? {}).flat()) walk(c, own)
+  }
+  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
+  return [...new Set(out)]
 }
 
 /** Charts whose name doesn't say what they show: a screen reader would say `Chart, 12 points`. */

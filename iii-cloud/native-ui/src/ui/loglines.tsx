@@ -63,12 +63,11 @@ import { between, isLive } from '../model/logs-read'
 import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
-import { AtMoment, Axis, type Span } from './clock'
+import { Axis, Marks, type Span } from './clock'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
 import { low, room, TONE } from './parts'
-import { Release } from './release'
 
 /** The bars of the hours above: where each begins, and what was said in it. */
 interface Bars {
@@ -344,23 +343,8 @@ export function Hours(props: { place: LogPlace; stream: Stream }) {
   })
   return (
     <Column gap={2}>
-      <Box width={-1}>
-        <For each={live()}>
-          {(d) => (
-            <AtMoment at={d.finishedAt} span={s().bars().span}>
-              <Column align="center">
-                <Text role="codeSmall" tone="muted" maxLines={1}>
-                  {`#${d.number}`}
-                </Text>
-                <Release state={d === live()[0] ? 'live' : 'past'} label={`#${d.number} went live here`} />
-              </Column>
-            </AtMoment>
-          )}
-        </For>
-        <Column padding={[26, 0, 0, 0]}>
-          <Trouble testTag="hours-above" hour={hour()} at={s().at()} onSelect={(i) => s().toBar(i)} />
-        </Column>
-      </Box>
+      <Marks small versions={live()} span={s().bars().span} serving={live()[0]?.id ?? null} />
+      <Trouble testTag="hours-above" hour={hour()} at={s().at()} onSelect={(i) => s().toBar(i)} />
       <Axis span={s().bars().span} at={null} every={s().bars().every} />
     </Column>
   )
@@ -460,6 +444,8 @@ export function Standing(props: { place: LogPlace; stream: Stream; tight?: boole
 
 /** The bar of a murmur: two dp a line, and no longer than this. */
 const WIDE = 130
+/** `34.702` before a line, whole in twice the text too. */
+const SEC = 82
 /** What stands between the lines (0: a minute, a silence, what got lost), a line, what is routine, the line that broke it. */
 interface Shown {
   key: string
@@ -520,7 +506,7 @@ const roleOf = (r: LogRow | undefined, open: boolean): LineRole =>
   r?.kind === 'line' && r.broke ? 'title' : open ? 'strong' : 'body'
 /** `desk`: read line by line; anywhere else a line is as tall as a finger, and its text stands further in. */
 function shownOf(p: LogPlace, r: LogRow, desk: boolean): Shown {
-  const inside = desk ? 178 : 106
+  const inside = desk ? 178 : SEC + 42
   if (r.kind === 'minute')
     return {
       ...EMPTY,
@@ -732,7 +718,7 @@ export function useRows(
           onPress={(item: Shown) => pick(item.key)}
           onLongPress={(item: Shown) => void lineMenu(p, lineAt(item.key))}
           leading={
-            <Column width={64}>
+            <Column width={SEC}>
               <Text role="codeSmall" tone={row.mark} text={row.sec} />
               <Text role="codeSmall" tone="muted" maxLines={1} visible={row.named} text={row.who} />
             </Column>
@@ -764,11 +750,11 @@ export function useRows(
           <StatusDot hue={row.hue} visible={row.named} />
           <Text role="smallStrong" maxLines={1} weight={1} visible={row.named} text={row.who} />
         </Row>
-        <Row width={82} visible={row.stood}>
+        <Row width={SEC + 18} visible={row.stood}>
           <Column width={16} padding={[4, 0, 0, 0]}>
             <StatusDot hue={row.hue} />
           </Column>
-          <Column width={64}>
+          <Column width={SEC}>
             <Text role="codeSmall" tone={row.mark} text={row.sec} />
             <Text role="codeSmall" tone="muted" maxLines={1} text={row.who} />
           </Column>
