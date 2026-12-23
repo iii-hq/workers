@@ -271,7 +271,7 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         .filter(|p| place::plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| place::folder(ctx, p));
-    let hidden = place::hidden(ctx, folder.as_deref());
+    let hidden = place::hidden(ctx, &place::here_of(ctx, &place, &environment).await);
     let secrets = Hider::new(&hidden.values);
     let here = match folder {
         Some(folder) if have(&folder, [&from.commit, &to.commit]).await => {
@@ -530,9 +530,11 @@ pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionCh
             file.workers.dedup();
         }
     }
+    // Somebody's words, as those of a page: a secret in them is told by its look too.
+    let words = |text: &str| hide(&crate::veil::veil("commit.md", text));
     for commit in read.commits.iter_mut().chain(&mut read.undone) {
-        commit.message = cut(&hide(&commit.message), 300);
-        commit.author = commit.author.take().map(|a| cut(&hide(&a), 100));
+        commit.message = cut(&words(&commit.message), 300);
+        commit.author = commit.author.take().map(|a| cut(&words(&a), 100));
     }
     let mut settings = match unread {
         Some(_) => Vec::new(),
@@ -1155,6 +1157,9 @@ fn secret_value(key: &str, value: &Value) -> bool {
         return false;
     }
     let last = key.rsplit('.').next().unwrap_or(key);
+    let ordinary = |name: &str, value: &str| {
+        place::ordinary(name, value) && !crate::veil::numbered(name, value)
+    };
     let given = value.is_string() || value.is_number() && key.contains(".environment.");
     // `['API_KEY=…']`, `['--db-password', '…']`, and the same as one text.
     let words = |text: &str| {
@@ -1169,7 +1174,7 @@ fn secret_value(key: &str, value: &Value) -> bool {
             asked = flag && !rest.contains('=') && place::secret_name(&name(rest));
             let pair = rest.split_once('=').is_some_and(|(n, v)| {
                 let v = v.trim_matches(['"', '\'']);
-                !v.is_empty() && !named(v) && !place::ordinary(&name(n), v)
+                !v.is_empty() && !named(v) && !ordinary(&name(n), v)
             });
             secret || pair
         })
@@ -1193,7 +1198,7 @@ fn secret_value(key: &str, value: &Value) -> bool {
     // In an environment a value that looks like a secret is one, whatever its name.
     let known = place::secret_name(last) || key.contains(".environment.");
     listed
-        || given && known && !place::ordinary(last, &text)
+        || given && known && !ordinary(last, &text)
         || crate::console::credential_like(value)
         || crate::veil::tells(&text)
 }
@@ -1687,6 +1692,12 @@ mod tests {
                 json!(["CMD", "curl", "--user", "ana:natal", "http://localhost"]),
             ),
             (env("VAULT_PIN"), json!(482913)),
+            (env("DOOR_PIN"), json!(4829)),
+            (env("DB_PASSWORD"), json!("4829")),
+            (
+                "containers.db.environment".into(),
+                json!(["PORT=5432", "DOOR_PIN=4829"]),
+            ),
             (
                 "containers.db.environment".into(),
                 json!(["CITY=Natal", "API_KEY=natal"]),
@@ -1727,6 +1738,10 @@ mod tests {
             (
                 "containers.db.command".into(),
                 json!(["serve", "--no-password", "--port", "80"]),
+            ),
+            (
+                "containers.db.environment".into(),
+                json!(["PORT=5432", "TOKEN_TTL=3600", "DOOR_PIN_PORT=8080"]),
             ),
             ("containers.db.scale".into(), json!(2)),
         ] {

@@ -487,3 +487,75 @@
 -AAAAIHcXJ1bnRoZXdvcmxkaXNtYWRlb2ZzdG9uZQ==
 +X
  Private-MAC: 57
+@ k8s/inline.yaml
+ kind: Secret
+ metadata: {name: shop, labels: {city: natal}}
+-data: {DB: Y291cmllcg==, "KEY": "bmF0YWw=",CITY: bmF0YWw=}
+-stringData: { DB: natal, 'NOTE': 'the van, late', PORT: 57 } # Ana's
++data: {DB: X, "KEY": "X",CITY: X}
++stringData: { DB: X, 'NOTE': 'X', PORT: X } # Ana's
+ type: Opaque
+ ---
+ kind: ConfigMap
+ data: {CITY: Natal, VAN: "57"}
+@ k8s/inline.yaml
+ kind: Secret
+-data: {DB: Y291cmllcg==,
+-  KEY: bmF0YWw=,
+-  CITY: bmF0YWw=}
++data: {DB: X,
++  KEY: X,
++  CITY: X}
+ type: Opaque
+@ k8s/list.yaml
+ kind: List
+ items:
+ - kind: Secret
+   data:
+-    DB: Y291cmllcg==
++    DB: X
+   type: Opaque
+@ k8s/shop.json
+-{"apiVersion": "v1", "kind": "Secret", "data": {"DB": "Y291cmllcg=="}, "stringData": {}, "metadata": {"name": "shop"}}
++{"apiVersion": "v1", "kind": "Secret", "data": {"DB": "X"}, "stringData": {}, "metadata": {"name": "shop"}}
+@ k8s/shop.json
+-{"apiVersion":"v1","data":{"DB":"Y291cmllcg=="},"kind":"Secret","type":"Opaque"}
++{"apiVersion":"v1","data":{"DB":"X"},"kind":"Secret","type":"Opaque"}
+@ k8s/city.json
+ {"kind":"ConfigMap","data":{"CITY":"Natal"}}
+@ src/next.ts
+ const apiKey =
+-  "natal57"; const password = "caico57"; send("natal");
++  "X"; const password = "X"; send("natal");
+@ src/next.ts
+ const apiKey =
+-  "natal57", url = "https://8f14e45fceea167a@o1.test/2", t = "ghp_0123456789abcdefghij";
++  "X", url = "https://X@o1.test/2", t = "X";
+@ src/next.ts
+ const apiKey =
+-  'natal57'; const city = "natal57"; const x = 'token: '; const port = 5432;
++  'X'; const city = "natal57"; const x = 'token: '; const port = 5432;
+@ config/door.yaml
+-pin: "4829"
+-password: 4829
+-db_password: 123456
+-admin: {pin: 4829, attempts: 3, port: 5432}
++pin: "X"
++password: X
++db_password: X
++admin: {pin: X, attempts: 3, port: 5432}
+ attempts: 3
+ password_port: 5432
+ pins: 4
+ pin: 12
+@ config/door.json
+-{"pin": 4829, "password": 90210, "port": 5432, "attempts": 3, "year": 2026}
++{"pin": X, "password": X, "port": 5432, "attempts": 3, "year": 2026}
+@ src/door.ts
+-const pin = "4829";
++const pin = "X";
+ const attempts = 3;
+ const maxTokens = 4096;
+@ api/shop.proto
+ string password = 2;
+ string token = 12;

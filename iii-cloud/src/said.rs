@@ -2328,8 +2328,7 @@ async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
     let signed = ctx.crashes.lock().unwrap().signed;
     let known = async {
         let place = place::find(ctx, environment).await?;
-        let folder = place::home(ctx, &place).await?;
-        let hidden = place::hidden(ctx, folder.as_deref());
+        let hidden = place::hidden(ctx, &place::here(ctx, &place).await?);
         Ok(Known {
             signed,
             place,
@@ -3086,7 +3085,7 @@ fn logged_keys(lines: &[Line]) -> Vec<&str> {
 fn secrets(text: &str, keys: &HashSet<&str>) -> Vec<Span> {
     let mut found = veil::logged(text);
     if !keys.is_empty() {
-        let own = veil::key_lines(text).filter(|run| keys.contains(run));
+        let own = veil::runs(text).filter(|run| keys.contains(run));
         found.extend(own.map(|run| veil::span(text, run)));
         found = veil::apart(found);
     }

@@ -1542,7 +1542,11 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
         make(dir.path());
         used(&w, dir.path(), ENV);
         let started = Instant::now();
-        let found = iii_cloud::place::hidden(&w.h.ctx, Some(dir.path()));
+        let here = iii_cloud::place::Here {
+            folder: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let found = iii_cloud::place::hidden(&w.h.ctx, &here);
         let took = started.elapsed();
         // A build without optimization, on a machine that is busy, takes some seconds.
         let most = if cfg!(debug_assertions) { 10 } else { 2 };
@@ -3309,6 +3313,154 @@ async fn a_private_key_that_is_logged_line_by_line_is_told_nowhere() {
             assert!(all.contains(&format!("again {ID}")) || key.len() == 3);
         }
     }
+}
+
+/// A key may be cut in shorter lines than most: between its first and its last line each is hidden, and not the words
+/// of the program that wrote them.
+#[tokio::test]
+async fn a_private_key_in_short_lines_is_told_nowhere() {
+    let begin = "-----BEGIN PRIVATE KEY-----";
+    let end = "-----END PRIVATE KEY-----";
+    // One of them is letters alone, and the last is a short one.
+    let body = format!("{}{}QbvxrtypLmncwszaq81mzx57na==", keys::BODY, keys::TAIL);
+    for wide in [16, 20] {
+        for before in ["", "INFO OrderService [9f8e7d6c] ", "J"] {
+            let mut key = vec![begin.to_string()];
+            let parts = body.as_bytes().chunks(wide);
+            key.extend(parts.map(|p| String::from_utf8(p.to_vec()).unwrap()));
+            key.push(end.into());
+            let mut lines = vec![
+                l(1_100.0, "OrderService started in Natal57 for Connection 12"),
+                l(900.0, "OrderService took Order57A at Connection 12"),
+            ];
+            for (n, line) in key.iter().enumerate() {
+                let at = 1_000.0 - n as f64 * 0.001;
+                let text = match before {
+                    "J" => json!({"level": "info", "msg": line, "n": n}).to_string(),
+                    _ => format!("{before}{line}"),
+                };
+                lines.push(l(at, text));
+                // Its own, meanwhile.
+                lines.push(l(at - 0.000_5, "OrderService waits for Connection 12"));
+            }
+            let w = world(3_600.0, 50, lines).await;
+            let said = w.said(3_600.0, 0.0).await;
+            let mut all = serde_json::to_string_pretty(&said).unwrap();
+            for g in &said.groups {
+                let ask = ask_lines(&w, &g.id, 3_600.0, None);
+                let found = lines_within(&w.h.ctx, ask, LONG).await.unwrap();
+                all.push_str(&serde_json::to_string_pretty(&found).unwrap());
+            }
+            for line in &key[1..key.len() - 1] {
+                assert!(
+                    !all.contains(line.as_str()),
+                    "{wide} {before:?} {line}: {all}"
+                );
+            }
+            for told in [
+                "OrderService started in",
+                "OrderService took",
+                "OrderService waits for Connection",
+            ] {
+                assert!(all.contains(told), "{wide} {before:?} {told}: {all}");
+            }
+        }
+    }
+}
+
+/// The `.env` beside the compose file is the one of the environment that is asked about, wherever in the project that
+/// is, and also when another environment is in use.
+#[tokio::test]
+async fn the_values_beside_the_compose_file_of_the_environment_are_hidden() {
+    let line = "it is beside-the-compose now";
+    let w = world(3_600.0, 50, vec![l(1.0, line)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    let inner = dir.path().join("services/api");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join(".env"), "X_KEY=beside-the-compose\n").unwrap();
+    let manifest = |manifest: &str| {
+        let body = json!({"id": ENV, "name": "production", "project_id": "p", "production": true, "branch": "main", "manifest": manifest});
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .with_priority(1)
+            .mount(&w.server)
+    };
+    // The environment in use is another one of the project, with its compose file at the root.
+    let other = "55555555-5555-4555-8555-555555555555";
+    let project: Project = serde_json::from_value(json!({
+        "path": dir.path(), "repository": "acme/shop",
+        "checkout": {"branch": "main", "head": "h", "changed_files": [], "ahead": 0},
+        "team": {"id": TEAM, "name": "Acme", "slug": "acme"}, "teams": [],
+        "cloud_project": {"id": "p", "name": "shop", "slug": "shop"},
+        "environment": {"id": other, "name": "test", "production": false, "branch": "main", "manifest": "worker-compose.yaml", "url": null},
+        "environments": [{"id": other, "name": "test", "production": false, "branch": "main"}, {"id": ENV, "name": "production", "production": true, "branch": "main"}],
+        "importable": null, "github_access": true,
+        "workspace": {"mode": "checkout", "path": dir.path(), "branch": "main"}
+    }))
+    .unwrap();
+    manifest("services/api/worker-compose.yaml").await;
+    for in_use in [false, true] {
+        used(&w, dir.path(), other);
+        w.h.ctx
+            .store
+            .update(|s| s.project = in_use.then(|| project.clone()));
+        let said = w.said(3_600.0, 0.0).await;
+        assert_eq!(
+            said.groups[0].sample.text, "it is [redacted] now",
+            "{in_use}"
+        );
+        assert_eq!(said.unhidden, None);
+    }
+    // And what an agent's worktree of that environment has, beside the compose file there.
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tree.path().join("services/api")).unwrap();
+    std::fs::write(
+        tree.path().join("services/api/.env"),
+        "X_KEY=in-the-worktree\n",
+    )
+    .unwrap();
+    git(tree.path(), &["init", "-q", "-b", "iii-cloud/fix"]);
+    git(tree.path(), &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let handoff = serde_json::from_value(json!({
+        "id": "h1", "marker": "m", "environment_id": ENV, "team_id": TEAM, "kind": "ready",
+        "check_id": null, "deployment_id": null, "asked_at_ms": 0,
+        "agent": {"handoff_id": "h1", "session_id": null, "state": "done", "started_at": "t", "last_activity_at": null, "steps": 0, "current": null, "question": null},
+        "workspace_path": tree.path(), "branch": "iii-cloud/fix",
+        "env": {"id": ENV, "name": "production", "production": true, "branch": "main", "manifest": null, "url": null}
+    }))
+    .unwrap();
+    w.h.ctx.store.update(|s| s.handoffs = vec![handoff]);
+    w.search
+        .lines
+        .lock()
+        .unwrap()
+        .push(l(1.5, "or in-the-worktree"));
+    let said = serde_json::to_string(&w.said(3_600.0, 0.0).await).unwrap();
+    assert!(!said.contains("in-the-worktree"), "{said}");
+    w.search.lines.lock().unwrap().pop();
+    // One that can't be read is told.
+    std::fs::remove_file(inner.join(".env")).unwrap();
+    std::os::unix::fs::symlink("gone", inner.join(".env")).unwrap();
+    let said = w.said(3_600.0, 0.0).await;
+    let why =
+        "`services/api/.env` couldn't be read whole, so a value kept there may be shown here.";
+    assert_eq!(said.unhidden.as_deref(), Some(why));
+    // A folder outside the project's isn't its own, whatever the compose file's path says.
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join(".env"), "X_KEY=beside-the-compose\n").unwrap();
+    std::os::unix::fs::symlink(out.path(), dir.path().join("services/web")).unwrap();
+    w.server.reset().await;
+    Mock::given(method("GET"))
+        .and(path_regex("/(logs|logs/facets|health)$"))
+        .respond_with(Answers(w.search.clone()))
+        .mount(&w.server)
+        .await;
+    deployments(&w.server, &w.search.time(3_600.0), 57, true).await;
+    manifest("services/web/worker-compose.yaml").await;
+    let said = w.said(3_600.0, 0.0).await;
+    assert_eq!(said.groups[0].sample.text, line);
 }
 
 /// The smallest and the largest number are told of more values than are: none of them is a secret.

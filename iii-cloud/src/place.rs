@@ -331,24 +331,44 @@ pub fn folder_of(ctx: &Ctx, environment_id: &str) -> Option<PathBuf> {
     folder(ctx, &project)
 }
 
-/// The folder here of the environment's project. Of the one in use it is known; else iii cloud says
-/// which project it is: this machine remembers only the environment each was last used for.
-pub async fn home(ctx: &Ctx, place: &Place) -> Res<Option<PathBuf>> {
-    let here = ctx.store.read(|s| {
-        s.project.as_ref().is_some_and(|p| {
-            p.environments.iter().any(|e| e.id == place.environment)
-                || p.environment
-                    .as_ref()
-                    .is_some_and(|e| e.id == place.environment)
-        })
-    });
-    if here {
-        return Ok(folder_of(ctx, &place.environment));
-    }
-    Ok(home_of(ctx, place, &environment(ctx, place).await?))
+/// Where an environment is on this machine.
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    /// The folder of its project.
+    pub folder: Option<PathBuf>,
+    /// Where it runs, which may be a worktree of it.
+    pub run: Option<PathBuf>,
+    /// Its compose file, in both.
+    pub manifest: Option<String>,
 }
 
-/// `home`, with the environment as iii cloud answered it.
+/// Of the environment in use it is known; else iii cloud says which project it is of, and which compose file it has:
+/// this machine remembers only the environment each project was last used for.
+pub async fn here(ctx: &Ctx, place: &Place) -> Res<Here> {
+    if let Ok(sel) = selected(ctx)
+        && sel.env.id == place.environment
+    {
+        return Ok(Here {
+            folder: folder_of(ctx, &place.environment),
+            run: Some(sel.workspace),
+            manifest: sel.env.manifest,
+        });
+    }
+    Ok(here_of(ctx, place, &environment(ctx, place).await?).await)
+}
+
+/// `here`, with the environment as iii cloud answered it.
+pub async fn here_of(ctx: &Ctx, place: &Place, environment: &Value) -> Here {
+    let folder = home_of(ctx, place, environment);
+    let manifest = environment.get("manifest").and_then(Value::as_str);
+    Here {
+        run: run_here(ctx, &place.environment, folder.as_deref()).await,
+        folder,
+        manifest: manifest.map(str::to_owned),
+    }
+}
+
+/// The folder of its project, with the environment as iii cloud answered it.
 pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf> {
     match environment.get("project_id").and_then(Value::as_str) {
         Some(project) => folder(ctx, project),
@@ -374,19 +394,15 @@ pub struct Hidden {
 
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
 /// those of the project's `.env` files (`.env.local`, `.env.production`), but for the ordinary ones (`LOG_LEVEL=info`), which would
-/// hide the words of half the lines.
-pub fn secrets(ctx: &Ctx, folder: Option<&Path>) -> Vec<String> {
-    hidden(ctx, folder).values
-}
-
-/// `secrets`, and what couldn't be read of them.
-pub fn hidden(ctx: &Ctx, folder: Option<&Path>) -> Hidden {
+/// hide the words of half the lines. And what couldn't be read of them.
+pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
     use crate::bounded::{Own, own};
+    let folder = here.folder.as_deref();
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
     let mut room = ENV_BYTES;
     let mut files = 0;
-    for file in env_dirs(ctx, folder).iter().flat_map(|dir| env_files(dir)) {
+    for file in env_dirs(ctx, here).iter().flat_map(|dir| env_files(dir)) {
         let max = room.min(crate::values::MAX_ENV_FILE);
         let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
             true => (Vec::new(), true),
@@ -452,28 +468,31 @@ fn env_files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The folders whose `.env` is the project's: its own, those in it, and where the environment in use
-/// runs and has its compose file. None is a link, nor behind one.
-fn env_dirs(ctx: &Ctx, folder: Option<&Path>) -> Vec<PathBuf> {
+/// The folders whose `.env` is the project's: its own, those in it, where the environment runs and has its compose
+/// file, and where the one in use does. None is a link, nor behind one.
+fn env_dirs(ctx: &Ctx, here: &Here) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
+    let real = |path: &Path| path.canonicalize().ok();
+    let beside = |root: &Path, manifest: &str| {
+        let inner = Path::new(manifest).parent()?;
+        let dir = root.join(inner);
+        (real(&dir)? == real(root)?.join(inner)).then_some(dir)
+    };
+    let manifest = here.manifest.as_deref();
+    for root in [&here.folder, &here.run].into_iter().flatten() {
+        dirs.push(root.clone());
+        dirs.extend(manifest.and_then(|m| beside(root, m)));
+    }
     if let Ok(sel) = selected(ctx) {
         let checked = ctx
             .store
             .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
         dirs.push(sel.workspace.clone());
         for manifest in [sel.env.manifest, checked].into_iter().flatten() {
-            let Some(inner) = Path::new(&manifest).parent() else {
-                continue;
-            };
-            let dir = sel.workspace.join(inner);
-            let real = |path: &Path| path.canonicalize().ok();
-            if real(&dir).is_some_and(|d| Some(d) == real(&sel.workspace).map(|w| w.join(inner))) {
-                dirs.push(dir);
-            }
+            dirs.extend(beside(&sel.workspace, &manifest));
         }
     }
-    if let Some(folder) = folder {
-        dirs.push(folder.to_path_buf());
+    if let Some(folder) = &here.folder {
         let mut nested: Vec<PathBuf> = std::fs::read_dir(folder)
             .into_iter()
             .flatten()

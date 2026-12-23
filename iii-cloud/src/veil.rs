@@ -867,10 +867,52 @@ fn keys(text: &str) -> Vec<Span> {
     found
 }
 
-/// What in `text` is Base64 as a line of a key is; its last one is short.
-pub fn key_lines(text: &str) -> impl Iterator<Item = &str> {
+/// What in `text` may be Base64, no longer than a line of a key.
+pub fn runs(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii() || !base64(c as u8))
-        .filter(|run| run.len() <= 76 && mixed(run))
+        .filter(|run| (4..=76).contains(&run.len()))
+}
+
+/// What in `text` is Base64 as a line of a key is; its last one is short.
+fn key_lines(text: &str) -> impl Iterator<Item = &str> {
+    runs(text).filter(|run| mixed(run))
+}
+
+/// What of a key is in `lines`, all that a program wrote between its first and its last line, however short they are.
+/// The program's own words are in many of them, or have few turns from one kind of letter to another.
+fn between<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    use std::collections::{HashMap, HashSet};
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    for line in lines {
+        for run in runs(line).collect::<HashSet<_>>() {
+            *times.entry(run).or_default() += 1;
+        }
+    }
+    let once = || lines.iter().flat_map(|l| runs(l)).filter(|r| times[r] == 1);
+    let kind = |c: &u8| {
+        (
+            c.is_ascii_lowercase(),
+            c.is_ascii_uppercase(),
+            c.is_ascii_digit(),
+        )
+    };
+    let turns = |run: &str| {
+        let pairs = run.as_bytes().windows(2);
+        pairs.filter(|w| kind(&w[0]) != kind(&w[1])).count()
+    };
+    let is = |run: &&str| run.len() >= 8 && turns(run) * 3 > run.len();
+    let mut found: Vec<&str> = once().filter(is).collect();
+    // All but the last are as long as each other: one of letters alone is told by that.
+    let mut long: HashMap<usize, usize> = HashMap::new();
+    for run in &found {
+        *long.entry(run.len()).or_default() += 1;
+    }
+    let long = long.into_iter().max_by_key(|(len, times)| (*times, *len));
+    if let Some((long, _)) = long.filter(|(_, times)| *times > 2) {
+        found.extend(once().filter(|run| run.len() == long));
+    }
+    found.extend(once().filter(|run| run.len() % 4 == 0 && run.ends_with('=')));
+    found
 }
 
 /// The lines of the private keys that were logged one by one, each in a record of its own with something before it.
@@ -890,17 +932,28 @@ pub fn logged_keys<'a, T>(
         _ => (None, None),
     };
     let mut found = Vec::new();
-    let mut walk = |who: Option<&str>, records: &mut dyn Iterator<Item = &'a T>| {
+    // What `who` wrote from a record on, up to another edge, and whether a key ends there.
+    let walk = |who: Option<&str>, records: &mut dyn Iterator<Item = &'a T>| {
         let own = records.take(NEAR).filter(|r| of(r).0 == who);
-        let lines = own.take(KEY_LINES).take_while(|r| edges(r) == (None, None));
-        lines.for_each(|r| found.extend(key_lines(of(r).1)));
+        let mut lines = Vec::new();
+        for record in own.take(KEY_LINES + 1) {
+            match edges(record) {
+                (None, None) => lines.push(of(record).1),
+                (_, end) => return (lines, end.is_some()),
+            }
+        }
+        (lines, false)
     };
     for (n, record) in records.iter().enumerate() {
         let who = of(record).0;
-        match edges(record) {
+        let (lines, whole) = match edges(record) {
             (begin @ Some(_), end) if begin > end => walk(who, &mut records[n + 1..].iter()),
-            (None, Some(_)) => walk(who, &mut records[..n].iter().rev()),
-            _ => {}
+            (None, Some(_)) => (walk(who, &mut records[..n].iter().rev()).0, false),
+            _ => continue,
+        };
+        found.extend(lines.iter().flat_map(|l| key_lines(l)));
+        if whole {
+            found.extend(between(&lines));
         }
     }
     found
@@ -998,11 +1051,14 @@ fn above(text: &str, start: usize, end: usize) -> Option<Span> {
 fn document(text: &str) -> bool {
     text.split("\n---").next().is_some_and(|d| {
         d.lines().any(|l| {
-            let l = l.trim().trim_end_matches(',');
+            let l = l.trim().trim_start_matches("- ").trim_end_matches(',');
             matches!(
                 l,
                 "kind: Secret" | "kind: \"Secret\"" | "kind: 'Secret'" | "\"kind\": \"Secret\""
-            )
+            ) || l.starts_with('{')
+                && ["\"kind\":\"Secret\"", "\"kind\": \"Secret\""]
+                    .iter()
+                    .any(|kind| l.contains(kind))
         })
     })
 }
@@ -1089,18 +1145,24 @@ impl Veil {
                 self.data = Some(deep);
                 return;
             }
+            if !self.flows(at, line) {
+                self.data = Some(deep);
+            }
         }
+        // What comes after it on its line is told by itself.
+        let (mut at, mut line) = (at, line);
         if let Some((says, name, above)) = self.next.take()
-            && self.under(at, line, deep, says, &name, above)
+            && let Some(end) = self.under(at, line, deep, says, &name, above)
         {
-            return;
+            at += end;
+            line = &line[end..];
         }
         self.addresses(at, line);
         self.words(at, line);
         self.pairs(at, line, deep);
     }
 
-    /// The value of a name on the line before: `const apiKey =`, then `"natal57";`. Whether it was one.
+    /// The value of a name on the line before: `const apiKey =`, then `"natal57";`. How far it goes, when it is one.
     fn under(
         &mut self,
         at: usize,
@@ -1109,7 +1171,7 @@ impl Veil {
         says: Says,
         name: &str,
         above: usize,
-    ) -> bool {
+    ) -> Option<usize> {
         let bare = line.trim();
         let quote = |c: char| matches!(c, '"' | '\'' | '`');
         let (value, quoted) = match bare.strip_prefix(quote) {
@@ -1117,10 +1179,12 @@ impl Veil {
             // YAML's own, deeper than its name.
             None => (bare, false),
         };
+        let start = deep + usize::from(quoted);
+        let end = (start + value.len() + usize::from(quoted)).min(line.len());
         if self.kind == Kind::Log && quoted && cookie(name) {
             // Node writes one on each line.
             self.next = Some((says, name.to_owned(), above));
-            return self.cookies(at + deep + 1, value, true).is_some();
+            return self.cookies(at + start, value, true).map(|_| end);
         }
         let one = quoted && !matches!(bare[value.len() + 1..].get(1..2), Some(":"))
             || self.kind == Kind::Settings
@@ -1130,10 +1194,9 @@ impl Veil {
                 && !bare.contains(": ");
         let found = one && self.is_one(says, value, quoted) && !same(name, value);
         if found {
-            let start = at + deep + usize::from(quoted);
-            self.hide(start, start + value.len());
+            self.hide(at + start, at + start + value.len());
         }
-        found
+        found.then_some(end)
     }
 
     /// Hides the value of each cookie at the beginning of `text`, and not what is said of them: how far they go.
@@ -1195,6 +1258,63 @@ impl Veil {
         }
         let from = start + value.find(inner).unwrap_or(0);
         self.hide(from, from + inner.len());
+    }
+
+    /// `data: {DB_PASSWORD: bmF0YWw=, "KEY": "natal"}` of a `Secret`: each value. Whether they end on this line.
+    fn flows(&mut self, at: usize, line: &str) -> bool {
+        let b = line.as_bytes();
+        let mut read = 0;
+        for name in ["data", "stringData"] {
+            for (n, _) in line.match_indices(name) {
+                let before = n.checked_sub(1).map_or(b' ', |n| b[n]);
+                if n < read || before.is_ascii_alphanumeric() || b"_-./".contains(&before) {
+                    continue;
+                }
+                let rest = line[n + name.len()..].trim_start_matches(['\\', '"', '\'', ' ']);
+                let Some(rest) = rest.strip_prefix(':').map(str::trim_start) else {
+                    continue;
+                };
+                let Some(rest) = rest.strip_prefix('{') else {
+                    continue;
+                };
+                let Some(end) = self.flow(at, line, line.len() - rest.len()) else {
+                    return false;
+                };
+                read = end;
+            }
+        }
+        true
+    }
+
+    /// The values of `{…}`, from what comes after its beginning: where it ends.
+    fn flow(&mut self, at: usize, line: &str, from: usize) -> Option<usize> {
+        let b = line.as_bytes();
+        let upto = |from: usize, ends: &dyn Fn(usize) -> bool| {
+            (from..b.len()).find(|i| ends(*i)).unwrap_or(b.len())
+        };
+        let mut value = false;
+        let mut i = from;
+        while i < b.len() {
+            match b[i] {
+                b'}' => return Some(i + 1),
+                b',' => value = false,
+                b':' if !value => value = true,
+                c if !value || c.is_ascii_whitespace() => {}
+                quote @ (b'"' | b'\'') => {
+                    let end = upto(i + 1, &|n| b[n] == quote && b[n - 1] != b'\\');
+                    self.hide(at + i + 1, at + end);
+                    i = end;
+                }
+                _ => {
+                    let end = upto(i, &|n| matches!(b[n], b',' | b'}'));
+                    self.hide(at + i, at + i + line[i..end].trim_end().len());
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        None
     }
 
     /// `https://57ab…@o1.test/2`, `https://hooks.test/T0/57ab…`.
@@ -1637,9 +1757,14 @@ impl Veil {
             // `secret=S3_SECRET_KEY status=missing`.
             let near = line.floor_char_boundary(from.saturating_sub(100))
                 ..line.floor_char_boundary(end + 100);
-            let named = self.kind == Kind::Log && a_name(judged) && absent(&line[near]);
-            if !word && !said && !named && self.is_one(says, judged, quoted) && !same(name, judged)
-            {
+            let named = self.kind == Kind::Log && a_name(judged) && absent(&line[near.clone()]);
+            // `pass=1570 fail=3`: how many did.
+            let counted = name.eq_ignore_ascii_case("pass") && number(judged) && {
+                let near = line[near].to_ascii_lowercase();
+                ["fail", "skip", "test"].iter().any(|w| near.contains(w))
+            };
+            let not = word || said || named || counted;
+            if !not && self.is_one(says, judged, quoted) && !same(name, judged) {
                 self.hide(at + start, at + start + text.len());
                 // Past the quote that closes it.
                 return Some(end + usize::from(quoted));
@@ -1689,7 +1814,12 @@ impl Veil {
     /// The value after a name that `says` so is a secret.
     fn is_one(&self, says: Says, value: &str, quoted: bool) -> bool {
         let value = value.trim();
-        if value.is_empty() || common(value) || self.kind == Kind::Log && how_it_is(value) {
+        // Under any other name a short number is a port, a year or how many there are.
+        let number = says == Says::Secret && number(value);
+        if value.is_empty()
+            || common(value) && !number
+            || self.kind == Kind::Log && how_it_is(value)
+        {
             return false;
         }
         if value.len() > VALUE {
@@ -1719,7 +1849,7 @@ impl Veil {
             // A sentence for people, or a pass phrase.
             (Says::Secret, Kind::Settings) => true,
             (Says::Secret, Kind::Code) => !spaced,
-            (Says::Secret, Kind::Log) => !spaced && !(self.said && a_word(value)),
+            (Says::Secret, Kind::Log) => !spaced && (number || !(self.said && a_word(value))),
             (Says::Secret, Kind::Words) => {
                 let value = value.trim_matches(|c: char| !c.is_alphanumeric() && c != '=');
                 !spaced && value.bytes().any(|c| !c.is_ascii_alphabetic() && c != b'.')
@@ -1816,6 +1946,17 @@ fn how_it_is(value: &str) -> bool {
         && HOW
             .binary_search(&value.to_ascii_lowercase().as_str())
             .is_ok()
+}
+
+/// `4829`: a PIN, or a password of digits. Of fewer it is a place, or how many.
+fn number(value: &str) -> bool {
+    value.len() >= 4 && value.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `pin: 4829`: a number that is a secret by its name alone. As one of the values that are hidden wherever they are,
+/// it would hide a port and a year too.
+pub fn numbered(name: &str, value: &str) -> bool {
+    says(name) == Says::Secret && number(value.trim())
 }
 
 /// `token: expected`, `pass: 1500ms`, `auth: 12:57`: a word after a colon, a time or a size.
@@ -2073,6 +2214,10 @@ mod tests {
             "name:",
             "{password:(",
             "-u a:",
+            "{\"kind\":\"Secret\",\"data\":{",
+            "{\"kind\":\"Secret\",\"data\":{\"a\":\"b\"},",
+            "{\"kind\":\"Secret\",\"data\":{\"a\":\"",
+            "kind: Secret\ndata: {a: b,\n",
             "token:é",
             "<a>",
             "data:\n",

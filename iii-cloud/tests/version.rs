@@ -977,6 +977,49 @@ async fn an_ordinary_value_of_the_env_file_hides_no_word() {
     assert_eq!(told.unhidden.as_deref(), Some(why));
 }
 
+/// What somebody wrote in a commit: a secret in it is one, whether the project knows it or not, also where it is cut.
+#[tokio::test]
+async fn a_secret_in_a_commit_is_hidden_by_its_look() {
+    let w = world().await;
+    let root = &w.repo.checkout;
+    let a = commit(root, "a");
+    let token = "ghp_aB3xK9mQ2vL7aB3xK9mQ2vL7aB3xK9mQ2vL7";
+    let long = format!("{}{token} and so on", "it was so. ".repeat(26));
+    commit(
+        root,
+        &format!("rotate {token} and API_KEY=Zx81qmLeRcPa57Vb"),
+    );
+    commit(
+        root,
+        "Print labels, set the password field to 8 letters (#57)",
+    );
+    let b = commit(root, &long);
+    w.versions(&a, &b).await;
+    // Once as it goes on, once as it is undone.
+    for (from, to) in [(A, B), (B, A)] {
+        let told = w.changes(from, to).await.unwrap();
+        let commits = if from == A {
+            &told.commits
+        } else {
+            &told.undone
+        };
+        assert_eq!(commits.len(), 3);
+        assert_eq!(
+            commits[2].message,
+            "rotate [redacted] and API_KEY=[redacted]"
+        );
+        assert_eq!(
+            commits[1].message,
+            "Print labels, set the password field to 8 letters (#57)"
+        );
+        assert!(
+            !commits[0].message.contains("ghp"),
+            "{}",
+            commits[0].message
+        );
+    }
+}
+
 /// A file that is a secret by its name, one whose cut falls in a secret, one with a key far in it,
 /// and a link.
 #[tokio::test]

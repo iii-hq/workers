@@ -21,6 +21,20 @@
 + {"body":"{\"inner\":\"{\\\"token\\\":\\\"[*]\\\"}\"}"}
 - {"msg":"env\nDB_PASSWORD=natal57\nPORT=3000"}
 + {"msg":"env\nDB_PASSWORD=[*]\nPORT=3000"}
+- door pin: 4829 for ana
++ door pin: [*] for ana
+- door pin=4829 attempts=3 port=5432
++ door pin=[*] attempts=3 port=5432
+- {"user":"ana","pin":4829,"attempts":3,"port":5432}
++ {"user":"ana","pin":[*],"attempts":3,"port":5432}
+- {"user":"ana","password":"90210","year":2026}
++ {"user":"ana","password":"[*]","year":2026}
+- signed in with password: 4829
++ signed in with password: [*]
+- user=ana pass=4829 host=db1
++ user=ana pass=[*] host=db1
+- run: migrate --password 4829 --port 5432
++ run: migrate --password [*] --port 5432
 - can't sign in as ana: password='natal57'
 + can't sign in as ana: password='[*]'
 - refreshed token: 9f8e7d6c5b4a for ana
@@ -256,6 +270,12 @@ key "orders" not found in bucket "labels"
 accessKeyId is not set
 signature mismatch for order 57
 keycloak ready
+pass=1570 fail=3
+{"pass":1570,"fail":3}
+pass: 1570 tests in 1500ms
+pin: 57 board 3
+token: 12 of 57
+attempts=3 port=5432
 passenger=57 seat=12A
 passed: 57, failed: 3
 compass: 157deg
