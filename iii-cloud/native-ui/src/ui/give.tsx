@@ -341,7 +341,7 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
             />
           </Show>
           <Show when={there() && props.world.can(FN.write)}>
-            <AwayButton enabled={ready()} onPress={() => setLeaving(true)} />
+            <AwayButton name={w().row.name} enabled={ready()} onPress={() => setLeaving(true)} />
           </Show>
         </Row>
         <Show when={groups().length}>
@@ -373,8 +373,15 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
   )
 }
 
-export const AwayButton = (props: { enabled: boolean; onPress: () => void }) => (
-  <Button testTag="away" kind="ghost" enabled={props.enabled} onPress={() => props.onPress()}>
+export const AwayButton = (props: { name: string; small?: boolean; enabled: boolean; onPress: () => void }) => (
+  <Button
+    testTag="away"
+    a11yLabel={`Take ${props.name} away`}
+    kind={props.small ? 'outline' : 'ghost'}
+    small={props.small}
+    enabled={props.enabled}
+    onPress={() => props.onPress()}
+  >
     Take it away
   </Button>
 )

@@ -535,51 +535,45 @@ function One(props: { of: Of; d: Domain; own: string | null }) {
             )}
           </For>
         </Show>
-        <Row gap={8} wrap>
-          <Show when={mayTouch(props.of)}>
-            <Button
-              testTag={`check:${props.d.host}`}
-              kind="primary"
-              small
-              enabled={iii.env.online}
-              loading={busy()}
-              onPress={() => void checkDomain(env(), props.d)}
-            >
-              Check now
-            </Button>
-          </Show>
-          <Show when={props.d.status === 'pending_dns'}>
-            <Button
-              testTag={`send:${props.d.host}`}
-              kind="outline"
-              icon="share-2"
-              small
-              onPress={() =>
-                void Promise.resolve(iii.share({ text: lettersOf(props.d, props.own) })).catch(() => undefined)
-              }
-            >
-              Send it to someone
-            </Button>
-          </Show>
-        </Row>
       </Show>
-      <Show when={mayTouch(props.of)}>
-        <Show
-          when={leaving()}
-          fallback={
-            <Row>
-              <AwayButton enabled={!busy() && iii.env.online} onPress={() => setLeaving(true)} />
-            </Row>
-          }
-        >
-          <Away
-            env={env()}
-            says={awayDomain(props.d, props.own)}
+      <Row gap={8} wrap>
+        <Show when={!open() && mayTouch(props.of)}>
+          <Button
+            testTag={`check:${props.d.host}`}
+            kind="primary"
+            small
+            enabled={iii.env.online}
             loading={busy()}
-            onAway={() => void takeDomain(env(), props.d)}
-            onKeep={() => setLeaving(false)}
-          />
+            onPress={() => void checkDomain(env(), props.d)}
+          >
+            Check now
+          </Button>
         </Show>
+        <Show when={props.d.status === 'pending_dns'}>
+          <Button
+            testTag={`send:${props.d.host}`}
+            kind="outline"
+            icon="share-2"
+            small
+            onPress={() =>
+              void Promise.resolve(iii.share({ text: lettersOf(props.d, props.own) })).catch(() => undefined)
+            }
+          >
+            Send it to someone
+          </Button>
+        </Show>
+        <Show when={!leaving() && mayTouch(props.of)}>
+          <AwayButton name={props.d.host} small enabled={!busy() && iii.env.online} onPress={() => setLeaving(true)} />
+        </Show>
+      </Row>
+      <Show when={leaving() && mayTouch(props.of)}>
+        <Away
+          env={env()}
+          says={awayDomain(props.d, props.own)}
+          loading={busy()}
+          onAway={() => void takeDomain(env(), props.d)}
+          onKeep={() => setLeaving(false)}
+        />
       </Show>
     </Column>
   )
