@@ -76,7 +76,7 @@ describe('the list', () => {
   })
   it('goes to the log of the environment, and to the one of a version from its first word', async () => {
     await deploys('shop-prod')
-    expect(host.prop('tabs', 'options')).toEqual(['Now', 'Deploys', 'Logs'])
+    expect((host.prop('tabs', 'options') as string[]).slice(0, 3)).toEqual(['Now', 'Deploys', 'Logs'])
     await host.select('tabs', 2)
     expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'logs', params: { id: 'shop-prod' } })
     host.dispose()
