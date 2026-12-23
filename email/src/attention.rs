@@ -590,6 +590,10 @@ impl Attention {
     }
 }
 
+/// Neither that the answer counted nor that it did not. Mail does not change
+/// once it is sent, so another answer is what tells.
+const MAYBE_APPLIED: &str = "The machine did not respond in time: your answer may or may not have counted. Answer again to be sure.";
+
 /// What a refusal says, without naming the item.
 /// `None` for an `unknown_item`: it is another machine's, nobody here answers it.
 fn refusal_text(reason: Option<&str>) -> Option<&'static str> {
@@ -600,6 +604,7 @@ fn refusal_text(reason: Option<&str>) -> Option<&'static str> {
         Some("invalid_input") | Some("action_not_allowed") => {
             "That answer does not fit this item. Nothing was changed."
         }
+        Some(channel::NO_ANSWER) => MAYBE_APPLIED,
         _ => "That could not be applied. Try again.",
     })
 }
@@ -1112,6 +1117,11 @@ mod tests {
             ),
             ("not_destination", channel::CANNOT_ANSWER),
             ("failed", "That could not be applied. Try again."),
+            // It may have counted: said to be neither.
+            (
+                "no_answer",
+                "The machine did not respond in time: your answer may or may not have counted. Answer again to be sure.",
+            ),
         ] {
             let (attention, fake) = setup(false, true);
             *fake.reason.lock().unwrap() = Some(reason.into());
