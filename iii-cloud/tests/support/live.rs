@@ -75,7 +75,7 @@ pub struct Cloud {
     pub own: Vec<(DateTime<Utc>, String)>,
     /// How long before it serves that is.
     pub early: Duration,
-    /// None of them arrives.
+    /// None of them arrives: only what its build wrote is there.
     pub mute: bool,
     /// The functions of its queue, as `resources.data_topic` tells them. With none, it has no queue.
     pub queue: Vec<Value>,
@@ -176,14 +176,18 @@ impl Cloud {
                     };
                     (l.clone(), by, "worker")
                 });
-                let own = self.own.iter().filter(|_| !self.mute).map(|(at, by)| {
+                let own = self.own.iter().map(|(at, by)| {
                     let line = Line {
                         at: *at,
                         worker: "",
                         level: "info",
                         message: "Engine listening on address: 0.0.0.0:49134".into(),
                     };
-                    (line, by.as_str(), "engine")
+                    (
+                        line,
+                        by.as_str(),
+                        if self.mute { "build" } else { "engine" },
+                    )
                 });
                 let mut lines: Vec<(Line, &str, &str)> = mine
                     .chain(own)
@@ -210,7 +214,7 @@ impl Cloud {
                 }
                 let more = lines.len() > self.page;
                 lines.truncate(self.page);
-                let name = |of: &str, own: &str| (*own != *"engine").then(|| of.to_string());
+                let name = |of: &str, own: &str| (*own == *"worker").then(|| of.to_string());
                 ok(
                     json!({"lines": lines.iter().map(|(l, by, source)| json!({"time": text_of(l.at), "source": source, "deployment_id": by,
                     "group": name("web", source), "worker": name(l.worker, source), "level": l.level, "message": l.message, "trace_id": null})).collect::<Vec<_>>(), "next_cursor": more.then_some("older")}),

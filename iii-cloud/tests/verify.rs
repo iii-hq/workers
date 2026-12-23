@@ -550,7 +550,7 @@ async fn an_app_with_nothing_to_say_and_a_clock_nobody_knows() {
 /// that the clock is right; what it wrote a while before doesn't.
 #[tokio::test]
 async fn an_app_with_nothing_to_say_whose_log_from_before_is_too_long() {
-    for (early, state) in [(0, VerifyState::Held), (1000, VerifyState::NotKnown)] {
+    for (early, state) in [(400, VerifyState::Held), (1000, VerifyState::NotKnown)] {
         let (s, id, chat) = prepared().await;
         {
             let mut c = s.cloud.lock().unwrap();
