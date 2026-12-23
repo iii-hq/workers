@@ -4,6 +4,12 @@
 
 ### Added
 
+- **The conversation takes Claude Code's own name and summary.** The title
+  Claude Code writes in its transcript (`ai-title`) and the one-line summary
+  it keeps of the work (`detail` in the background session's job record) go
+  to the harness (`harness::agent-named`) when they change, and the summary
+  also after a turn ends. A name the person typed stays. Needs a harness
+  with that function; with an older one nothing changes.
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
   for `~/.claude`), written with `session::patch-meta` (`touch: false`) each

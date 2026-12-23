@@ -15,6 +15,7 @@ pub mod host;
 pub mod launch;
 pub mod manager;
 pub mod media;
+pub mod names;
 pub mod options;
 pub mod permission;
 pub mod preview;

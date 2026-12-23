@@ -501,6 +501,8 @@ pub struct Sess {
     /// Claude Code's sign-in error in a wake whose Chat turn had not come
     /// yet: that turn fails on it when it comes (D396).
     pub early_failure: Option<crate::cli::accounts::Failure>,
+    /// The name and summary the harness was last given (`named.rs`).
+    pub named: crate::cli::named::Named,
 }
 
 impl Sess {
@@ -585,6 +587,7 @@ impl Sess {
             last_switch: None,
             switch_ended: None,
             early_failure: None,
+            named: Default::default(),
             term_card: None,
             term_by_hand: None,
             term_missed: 0,
