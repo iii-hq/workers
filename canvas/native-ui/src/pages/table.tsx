@@ -81,9 +81,16 @@ export function TablePage(props: { listing: Listing }) {
     return n ? `${screens(n)} with it` : ''
   }
   // The window's shape, in steps: a window being resized doesn't lay the table again at each pixel.
-  const shape = createMemo(() => Math.round(((iii.env.width || 1368) / ((iii.env.height || 844) - 196)) * 4) / 4)
+  const shape = createMemo(() => {
+    const high = Math.max(200, Math.round(((iii.env.height || 844) - 196) / 50) * 50)
+    return `${Math.max(200, Math.round((iii.env.width || 1368) / 100) * 100 - 48)} ${high}`
+  })
+  const box = () => {
+    const [w, h] = shape().split(' ').map(Number)
+    return { w, h }
+  }
   /** Where each is: words looked for and a canvas gone to don't move them. */
-  const plan = createMemo(() => planOf(groups(), { w: shape() * 1000, h: 1000 }, now()))
+  const plan = createMemo(() => planOf(groups(), box(), now()))
   const table = createMemo(() =>
     tableOf(plan(), { line, lit: lit(), picked: picked() ? { id: picked() as string, files: sharp() } : null }),
   )

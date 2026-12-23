@@ -120,16 +120,18 @@ describe('the table', () => {
     expect(boards.length).toBeLessThanOrEqual(1000)
     expect(labels.length).toBeLessThanOrEqual(200)
   })
-  it('has the whole name of a canvas narrower than it', () => {
-    const w = world()
-    w.canvases = w.canvases.filter((c) => c.id === 'late')
-    const groups = groupsOf(listing(w).canvases, 'when', { clock: null, now: NOW, hues: new Map() })
-    const narrow = tableOf(groups, box, given)
-    w.canvases[0].title = 'Stock is slow, and what we say'
-    const again = groupsOf(listing(w).canvases, 'when', { clock: null, now: NOW, hues: new Map() })
-    const named = tableOf(again, box, given)
-    const right = (t: typeof named) => (t.whole as { x: number; w: number }).x + (t.whole as { w: number }).w
-    expect(right(named)).toBeGreaterThan(right(narrow))
+  it('has every name whole, however far it is seen', () => {
+    for (const by of ['project', 'tag', 'when'] as const)
+      for (const size of [
+        { w: 1052, h: 600 },
+        { w: 1352, h: 700 },
+        { w: 1852, h: 900 },
+      ]) {
+        const { whole, labels } = tableOf(groups(by), size, given)
+        const zoom = Math.min(size.w / whole.w, size.h / whole.h)
+        for (const { id, x, text } of labels.filter((l) => !l.id.startsWith('head ')))
+          expect((whole.x + whole.w - x) * zoom, `${id}, by ${by}`).toBeGreaterThan(text.length * 7)
+      }
   })
   it('is empty with no canvas', () => {
     expect(tableOf([], box, given).boards).toEqual([])

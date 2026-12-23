@@ -28,8 +28,8 @@ const COLUMN = 130
 const SMALL = 102
 const SMALL_WIDTH = 150
 const SMALL_STEP = 117
-/** What a letter of a name takes across when all of the table is seen, and the most of them that count. */
-const NAME = { letter: 27, most: 24 }
+/** What a letter of a name takes across, in dp however far the table is, and the most of them that count. */
+const NAME = { letter: 7.6, most: 24 }
 const CORNERS = { whole: 14, pile: 6 }
 /** Between the screens of a canvas, before they are made small. */
 const BETWEEN = 36
@@ -107,13 +107,13 @@ interface Way {
 /** A group, with the sizes of the ones of it that are drawn whole. */
 interface Measured {
   group: Group
-  whole: readonly { canvas: Canvas; w: number; h: number; name: number }[]
+  whole: readonly { canvas: Canvas; w: number; h: number }[]
 }
 const measured = (group: Group, now: number): Measured => ({
   group,
   whole: group.canvases.slice(0, recent(group.canvases, now)).map((canvas) => {
     const { w, h } = aloneOf(canvas)
-    return { canvas, w, h, name: Math.min(canvas.title.length, NAME.most) * NAME.letter }
+    return { canvas, w, h }
   }),
 })
 
@@ -134,14 +134,14 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
     let [x, y] = [0, bottoms[column] + HEAD]
     heads.push({ group, x: left, y })
     const { canvases } = group
-    for (const { canvas, w, h, name } of whole) {
+    for (const { canvas, w, h } of whole) {
       const scale = Math.min(TALL / h, Math.min(WIDEST, width) / w)
       if (x && x + w * scale > width) {
         x = 0
         y += TALL + ROW
       }
       places.push({ canvas, scale, x: left + x, y: y + TALL - h * scale })
-      right = Math.max(right, left + x + Math.max(w * scale, name))
+      right = Math.max(right, left + x + w * scale)
       x += w * scale + GAP
     }
     for (let i = whole.length; i < canvases.length; i += 3) {
@@ -160,7 +160,7 @@ function lay(groups: readonly Measured[], columns: number, total: number, most: 
   return { places, heads, w: right, h: Math.max(...bottoms) - COLUMN }
 }
 
-/** The way that shows all of it as large as can be in a window of `box`. */
+/** The way that shows all of it as large as can be in a window of `box`, in dp. */
 export interface Plan extends Way {
   /** Screens drawn of each older canvas. */
   blocks: number
@@ -180,7 +180,15 @@ export function planOf(canvases: readonly Group[], box: { w: number; h: number }
       if (!best || fits > zoom * 1.02) [best, zoom] = [way, fits]
     }
   }
-  return best && { ...best, blocks: older > 100 ? 1 : 3 }
+  if (!best) return null
+  // A name is as wide on screen however far it all is: the last ones have to be whole too.
+  let { w } = best
+  for (let i = 0; i < 2; i++) {
+    const letter = NAME.letter / Math.min(box.w / Math.max(w, LEAST_WIDTH), box.h / best.h)
+    for (const { canvas, scale, x } of best.places)
+      if (scale) w = Math.max(w, x + Math.min(canvas.title.length, NAME.most) * letter)
+  }
+  return { ...best, w, blocks: older > 100 ? 1 : 3 }
 }
 
 export interface TableGiven {
