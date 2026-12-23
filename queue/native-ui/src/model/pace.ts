@@ -108,12 +108,16 @@ function stood(r: Recent, ago = r.arrived.length * r.every): boolean {
 /** So long one step of a worker's own work may take, and hold the ones behind it: the queue worker goes by the same. */
 const LONG = 30 * MINUTE
 
+/** The function they wait for is missing for less than a minute: its worker may only be starting again. */
+const justGone = (q: Queue, now: number): boolean => q.nobodyRunsSince !== null && now - q.nobodyRunsSince < MINUTE
+
 /** What one that another worker keeps does while some wait and none was settled in the last minutes. */
 function stepOf(q: Queue, now: number): Move {
   if (q.running === null) return 'untimed'
   // All came in meanwhile: its worker may be starting again.
   if (q.recent && !stood(q.recent)) return 'moving'
-  return q.running && !(q.runningSince !== null && now - q.runningSince > LONG) ? 'moving' : 'stopped'
+  if (q.running) return q.runningSince !== null && now - q.runningSince > LONG ? 'stopped' : 'moving'
+  return justGone(q, now) ? 'moving' : 'stopped'
 }
 
 /** Some of a person's run since before the last minute, and none was done in all of the time counted. */
@@ -131,7 +135,7 @@ export const missedText = (q: Queue): string | null =>
 /** What one does while some wait and none was settled in the last minutes. */
 function stillOf(q: Queue, now: number): Move {
   if (q.keeper) return stepOf(q, now)
-  return q.recent && !stood(q.recent, MINUTE) ? 'moving' : 'stopped'
+  return justGone(q, now) || (q.recent && !stood(q.recent, MINUTE)) ? 'moving' : 'stopped'
 }
 
 /** How long until one sent now is handled: null when the pace doesn't tell. */

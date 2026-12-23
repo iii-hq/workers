@@ -63,6 +63,8 @@ export interface Queue {
   waiting: number | null
   /** The functions some of these wait for: no worker runs them now. */
   nobodyRuns: readonly string[]
+  /** Since when the first of them is missing; null: none is, or an older worker, which doesn’t say. */
+  nobodyRunsSince: number | null
   running: number | null
   /** When the oldest of these began; null: none runs, or nothing tells. */
   runningSince: number | null
@@ -155,6 +157,7 @@ export function readOverview(raw: unknown): Overview {
           name,
           waiting: depth === null ? null : Math.max(0, depth - left.waiting),
           nobodyRuns: list(q.nobody_runs).flatMap((id) => str(id) ?? []),
+          nobodyRunsSince: num(q.nobody_runs_since),
           running: num(q.running),
           runningSince: num(q.running_since),
           dead: num(q.dlq_depth),

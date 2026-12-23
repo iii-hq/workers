@@ -142,6 +142,14 @@ describe('a line', () => {
       // One that another worker keeps has all of the five minutes.
       [{ ...four, ...ago(0), ...turns }, 'untimed', '4 wait, and nobody runs harness::turn now'],
       [{ ...four, ...lately(Array(30).fill(0)), ...turns }, 'stopped', '4 wait, and nobody runs harness::turn now'],
+      // They wait for long, and their function is missing for less than a minute: its worker may be starting again.
+      ...[away, turns].flatMap((gone) =>
+        ([59_999, 60_000] as const).map((ms) => {
+          const said = `4 wait, and nobody runs ${gone.nobody_runs[0]} now`
+          const more = { ...four, ...lately(Array(30).fill(0)), ...gone, nobody_runs_since: NOW - ms }
+          return [more, ms < MINUTE ? 'untimed' : 'stopped', said] as const
+        }),
+      ),
       // Others of it go through, or nothing tells how fast.
       [{ ...flow(2, 2), depth: 2, ...away }, 'untimed', '2 wait, and nobody runs mailer::send now'],
       [

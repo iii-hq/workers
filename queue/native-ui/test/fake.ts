@@ -135,7 +135,8 @@ function apart(q: QueueRow, now: number): boolean {
   const recent = q.recent as { done: number[]; gave_up: number[]; there_before: number } | null | undefined
   const goesOn = !!recent && (!recent.there_before || [...recent.done, ...recent.gave_up].some((n) => n > 0))
   if (q.depth === 0 || goesOn) return true
-  return !!q.running && !(q.running_since && now - Number(q.running_since) > 30 * 60_000)
+  if (q.running) return !(q.running_since && now - Number(q.running_since) > 30 * 60_000)
+  return !!q.nobody_runs_since && now - Number(q.nobody_runs_since) < 60_000
 }
 
 /** With the queues inside other workers among them, as the worker answers. */
