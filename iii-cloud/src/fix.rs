@@ -262,6 +262,10 @@ pub(crate) async fn start(
         },
     ];
     let message = format!("{marker}\n{}", words.join("\n\n").trim());
+    // With where they are on the page, or more than the order's sentence, some of it is what the person wrote.
+    if request.context.is_none() && !handoff.leave.said {
+        crate::leave::writes(ctx, &id, &id, &message);
+    }
     let sent = send_first(ctx, &handoff, previous.as_deref(), message, &model, &title).await;
     let Some((session, turn)) = sent else {
         undo().await;
@@ -1187,6 +1191,7 @@ async fn again(ctx: &Ctx, h: &Handoff, session: &str, study: &Study) -> Step {
         functions: function_policy(Intent::Investigate),
         output: Some(study_output()),
     };
+    crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
     if let Some(id) = deliver_turn(ctx, session, &h.workspace_path, &turn).await {
         with_study(ctx, h, |s| {
             s.turns += 1;
@@ -1204,6 +1209,7 @@ async fn go(ctx: &Ctx, h: &Handoff, session: &str) -> Step {
         functions: function_policy(Intent::Fix),
         output: None,
     };
+    crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
     // Refused, it is tried again at the next poll.
     if deliver_turn(ctx, session, &h.workspace_path, &turn)
         .await
@@ -1253,6 +1259,7 @@ async fn ask(ctx: &Ctx, h: &Handoff, session: &str, risk: Risk) -> Step {
         functions: json!({ "allow": ["harness::ask"], "deny": [], "expose": "agent_call" }),
         output: None,
     };
+    crate::leave::writes(ctx, &h.id, &turn.key, &turn.message);
     let at = chrono::Utc::now().timestamp_millis();
     let sent = deliver_turn(ctx, session, &h.workspace_path, &turn)
         .await
@@ -1294,7 +1301,7 @@ async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &R
     // The person's own words, there or in the chat: only ones that say to fix it do.
     let words = match answer["other"].as_str() {
         Some(words) => Some(words.to_string()),
-        None => said_since(ctx, h, session, since).await,
+        None => said_since(ctx, session, since).await,
     };
     match words {
         Some(w) if crate::minichat::intent_of(&w, Intent::Ask) == Intent::Fix => {
@@ -1309,12 +1316,7 @@ async fn answered(ctx: &Ctx, h: &Handoff, session: &str, study: &Study, risk: &R
 }
 
 /// What the person last wrote in the chat after `since`.
-pub(crate) async fn said_since(
-    ctx: &Ctx,
-    h: &Handoff,
-    session: &str,
-    since: i64,
-) -> Option<String> {
+pub(crate) async fn said_since(ctx: &Ctx, session: &str, since: i64) -> Option<String> {
     let tail = ctx
         .plat
         .call(
@@ -1327,7 +1329,7 @@ pub(crate) async fn said_since(
         .as_array()?
         .iter()
         .rev()
-        .filter(|entry| crate::handoff::is_a_word(entry, &h.marker))
+        .filter(|entry| crate::handoff::is_a_word(ctx, entry))
         .map(|entry| &entry["message"])
         .filter(|m| m["timestamp"].as_i64().is_some_and(|at| at > since))
         .map(crate::handoff::first_text)

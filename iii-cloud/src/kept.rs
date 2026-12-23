@@ -365,7 +365,7 @@ async fn has_more(ctx: &Ctx, h: &Handoff, up: &WentUp, session: &str) -> bool {
         || crate::snapshot::dirty_paths(ctx, dir)
             .await
             .is_some_and(|paths| !paths.is_empty());
-    let said = crate::fix::said_since(ctx, h, session, up.at_ms);
+    let said = crate::fix::said_since(ctx, session, up.at_ms);
     changed && (up.more || said.await.is_some())
 }
 

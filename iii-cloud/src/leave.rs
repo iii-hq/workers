@@ -11,7 +11,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use iii_activity::ExecutionContext;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
@@ -26,6 +28,45 @@ use crate::types::*;
 const PAGE: &str = "browser:";
 /// The control plane's word on an order of iii cloud, now.
 const ORDER_FN: &str = "control-plane::remote::order";
+
+/// How many of the worker's own messages are kept: many more than any press waits for.
+const MAX_OWN: usize = 200;
+
+/// A message this worker wrote by itself into the chat of a fix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnMessage {
+    pub handoff_id: String,
+    /// The key it is sent by.
+    pub key: String,
+    /// The hash of its words.
+    pub words: String,
+}
+
+fn hash(words: &str) -> String {
+    hex::encode(Sha256::digest(words.trim().as_bytes()))
+}
+
+/// Kept before `message` goes, with nothing in it that the person wrote: the fixes of an environment
+/// have one chat, and none of them takes it for the person's word.
+pub(crate) fn writes(ctx: &Ctx, handoff_id: &str, key: &str, message: &str) {
+    ctx.store.update(|s| {
+        s.own_messages.retain(|own| own.key != key);
+        s.own_messages.push(OwnMessage {
+            handoff_id: handoff_id.to_owned(),
+            key: key.to_owned(),
+            words: hash(message),
+        });
+        let old = s.own_messages.len().saturating_sub(MAX_OWN);
+        s.own_messages.drain(..old);
+    });
+}
+
+/// Whether the message sent by `key` still says what this worker wrote, and nothing more.
+pub(crate) fn wrote(ctx: &Ctx, key: &str, message: &str) -> bool {
+    let words = hash(message);
+    let same = |own: &OwnMessage| own.key == key && own.words == words;
+    ctx.store.read(|s| s.own_messages.iter().any(same))
+}
 
 /// The press this request comes from: read from who made the call that goes, and kept with the fix.
 pub(crate) async fn pressed(ctx: &Ctx, request: &HandoffRequest) -> Leave {
@@ -413,8 +454,7 @@ async fn wrote_nothing(ctx: &Ctx, h: &Handoff, chat: &str) -> Option<bool> {
     let asks = asks["entries"].as_array()?;
     let chosen: Vec<&Value> = asks.iter().filter(|ask| only_options(ask)).collect();
     let is_chosen = |entry: &Value| chosen.iter().any(|ask| brings(entry, ask));
-    let theirs =
-        |entry: &Value| is_a_word(entry, &h.marker) && !is_draft(entry) && !is_chosen(entry);
+    let theirs = |entry: &Value| is_a_word(ctx, entry) && !is_draft(entry) && !is_chosen(entry);
 
     let tail = read(
         "session::messages-tail",

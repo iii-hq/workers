@@ -125,11 +125,13 @@ pub(crate) fn is_sent(entry: &Value) -> bool {
     entry["message"]["role"] == "user" && !iii_activity::harness_wrote(entry.get("origin"))
 }
 
-/// Whether it is somebody's word: sent, and not by this worker, whose messages have both its key and
-/// the marker of the hand-off. One whose sender nobody can tell is.
-pub(crate) fn is_a_word(entry: &Value, marker: &str) -> bool {
-    let id = entry["entry_id"].as_str().unwrap_or_default();
-    let ours = id.starts_with(OURS) && first_text(&entry["message"]).contains(marker);
+/// Whether it is somebody's word: sent, and not one that this worker wrote by itself, for any fix, and
+/// that nobody changed while it waited. What the person writes on the page goes by a key of the worker's too.
+pub(crate) fn is_a_word(ctx: &Ctx, entry: &Value) -> bool {
+    let key = entry["entry_id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix(OURS));
+    let ours = key.is_some_and(|key| crate::leave::wrote(ctx, key, &first_text(&entry["message"])));
     is_sent(entry) && !ours
 }
 
@@ -440,11 +442,13 @@ async fn join_active(
         // A real ask of the agent's is open: the page's text would read as its answer.
         Some(_) if asks => false,
         Some(session) => {
+            let key = new_id();
+            crate::leave::writes(ctx, &active.id, &key, &text);
             deliver(
                 ctx,
                 session,
                 &text,
-                &new_id(),
+                &key,
                 &active.workspace_path,
                 Intent::Fix,
             )
@@ -477,6 +481,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     if request.kind == HandoffKind::DeployFix {
         return fix_of_the_page(ctx, &sel, request).await;
     }
+    // Of a question the text is what the person wrote; of any other kind, the button's sentence.
+    let by_button = request.kind != HandoffKind::Ask;
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
     let mut intent = Intent::Fix;
@@ -698,15 +704,11 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         } else {
             match (&h.agent.session_id, request.text.as_deref()) {
                 (Some(session), Some(text)) => {
-                    deliver(
-                        ctx,
-                        session,
-                        &format!("{}\n{text}", h.marker),
-                        &new_id(),
-                        &h.workspace_path,
-                        Intent::Fix,
-                    )
-                    .await
+                    let (key, message) = (new_id(), format!("{}\n{text}", h.marker));
+                    if by_button {
+                        crate::leave::writes(ctx, &h.id, &key, &message);
+                    }
+                    deliver(ctx, session, &message, &key, &h.workspace_path, Intent::Fix).await
                 }
                 (Some(_), None) => true,
                 // No chat yet: nothing to deliver to. The page starts the chat with the marker
@@ -814,29 +816,32 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
     if request.kind != HandoffKind::Auto
         && let (Some((session, asks)), Some(text)) = (previous, text.as_deref())
-        && deliver(
-            ctx,
-            &session,
-            &format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" }),
-            &id,
-            &handoff.workspace_path,
-            intent,
-        )
-        .await
     {
-        handoff.agent.session_id = Some(session.clone());
-        delivered_to = Some(session);
+        let message = format!("{marker}\n{}{text}", if asks { SET_ASIDE } else { "" });
+        if by_button {
+            crate::leave::writes(ctx, &id, &id, &message);
+        }
+        let folder = &handoff.workspace_path;
+        if deliver(ctx, &session, &message, &id, folder, intent).await {
+            handoff.agent.session_id = Some(session.clone());
+            delivered_to = Some(session);
+        }
     }
     // A first question gets its chat from the worker, so even its first turn runs read-only; a fix of the item
     // the person is on, under the fix's policy.
     if now
         && delivered_to.is_none()
         && let Some(text) = text.as_deref()
-        && let Some(session) = start_session(ctx, &handoff, &format!("{marker}\n{text}")).await
     {
-        let_read(ctx, &session).await;
-        handoff.agent.session_id = Some(session.clone());
-        delivered_to = Some(session);
+        let message = format!("{marker}\n{text}");
+        if by_button {
+            crate::leave::writes(ctx, &id, &id, &message);
+        }
+        if let Some(session) = start_session(ctx, &handoff, &message).await {
+            let_read(ctx, &session).await;
+            handoff.agent.session_id = Some(session.clone());
+            delivered_to = Some(session);
+        }
     }
     // What the page leaves in a new chat is sent by the person, who may change it first.
     if delivered_to.is_none() {
@@ -2264,11 +2269,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     let session = agent.session_id.clone().unwrap_or_default();
     if let Some(text) = handoff.pending_text.as_deref() {
         // Text that arrived before the chat did.
+        let (key, message) = (new_id(), format!("{}\n{text}", handoff.marker));
+        crate::leave::writes(ctx, &handoff.id, &key, &message);
         if deliver(
             ctx,
             &session,
-            &format!("{}\n{text}", handoff.marker),
-            &new_id(),
+            &message,
+            &key,
             &handoff.workspace_path,
             handoff.agent.intent,
         )
@@ -2290,6 +2297,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             true => handoff.agent.intent,
             false => Intent::Fix,
         };
+        crate::leave::writes(ctx, &handoff.id, &key, &marked);
         if deliver(
             ctx,
             &session,
@@ -3481,6 +3489,7 @@ async fn send_continue(
         Some(Notice::Lacks(commit)) => format!("{}-lacks-{commit}", handoff.id),
         None => format!("{}-continue-{n}", handoff.id),
     };
+    crate::leave::writes(ctx, &handoff.id, &key, &text);
     let sent = deliver(
         ctx,
         session,

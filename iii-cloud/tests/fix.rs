@@ -30,8 +30,9 @@ const LIVE: &str = "d0000000-0000-4000-8000-000000000040";
 /// A turn of the scripted harness: what it was asked, and how it ends.
 #[derive(Default)]
 struct Agent {
-    /// Every `harness::send`, in order.
+    /// Every `harness::send`, in order, and when each came.
     sent: Vec<Value>,
+    at: Vec<i64>,
     status: String,
     result: Value,
     asks: Vec<Value>,
@@ -247,6 +248,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
     fake.on("harness::send", move |request| {
         let mut a = a.lock().unwrap();
         a.sent.push(request.clone());
+        a.at.push(now_ms());
         a.status = "running".into();
         a.result = Value::Null;
         let session = request["session_id"].as_str().unwrap_or("chat-1");
@@ -280,12 +282,22 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
     fake.on("session::list", |_| Ok(json!({"sessions": []})));
     fake.on("session::messages", |_| Ok(json!({"messages": []})));
     let a = agent.clone();
-    fake.on("session::messages-tail", move |_| {
+    fake.on("session::messages-tail", move |asked| {
         let a = a.lock().unwrap();
-        let mut messages = vec![json!({"entry_id": "a1", "message": {
+        // What was sent is in the chat, as the harness keeps it.
+        let here = |sent: &Value| sent["session_id"].as_str().unwrap_or("chat-1") == asked["session_id"];
+        let sent = a.sent.iter().zip(&a.at).filter(|(sent, _)| here(sent));
+        let mut messages: Vec<Value> = sent
+            .map(|(sent, at)| {
+                let id = format!("e_idem_{}", sent["idempotency_key"].as_str().unwrap_or_default());
+                let content = json!([{"type": "text", "text": sent["message"]}]);
+                json!({"entry_id": id, "message": {"role": "user", "content": content, "timestamp": at}})
+            })
+            .collect();
+        messages.push(json!({"entry_id": "a1", "message": {
             "role": "assistant", "content": [{"type": "text", "text": "Reading."}],
             "timestamp": a.quiet_since.unwrap_or_else(now_ms),
-        }})];
+        }}));
         for result in &a.results {
             messages.push(json!({"entry_id": "r1", "message": result}));
         }
@@ -5938,8 +5950,57 @@ async fn what_the_person_said_since_makes_the_sending_ask(button: AskedFrom) {
     assert!(!w.may_send().await, "older messages were not read");
 }
 
-/// The entry of a message this worker sent.
+/// The entry of a message sent by a key of this worker's: its own, or what the person writes on the page.
 const OURS: &str = "e_idem_iii-cloud-handoff-0199-go";
+
+of_both_buttons!(what_the_worker_told_another_fix_is_not_the_persons_word);
+
+/// D-157: the fixes of an environment have one chat. One that had waited for its turn asked before it sent
+/// anything, because of what the worker itself told the one before it.
+async fn what_the_worker_told_another_fix_is_not_the_persons_word(button: AskedFrom) {
+    let w = world(&["boom"]).await;
+    github(&w);
+    w.order(Some((true, true)));
+    w.begins(button, w.deploy_fix(FAILED)).await;
+    let next = w.begins(button, w.deploy_fix(OTHER_FAILED)).await;
+    assert!(next.waits, "{next:?}");
+    w.ends(no_risk());
+    let told = w.sends(2).await;
+    assert!(may_change(&told), "the first one goes on, after the press");
+    w.ends(Value::Null);
+    w.is(AgentPhase::Done).await;
+    w.sends(3).await;
+    w.agent.lock().unwrap().unread = false;
+    w.ends(no_risk());
+    w.sends(4).await;
+    assert_eq!(w.handoff().id, next.id);
+    assert!(w.may_edit().await && w.may_send().await);
+
+    // The person wrote more into it while it waited in the queue: that is their word.
+    let key = told["idempotency_key"].as_str().unwrap();
+    let words = told["message"].as_str().unwrap();
+    let as_kept = |words: &str| entry(&format!("e_idem_{key}"), words, json!(null));
+    assert!(w.may_send_after(as_kept(words)).await);
+    let more = format!("{words}\nOpen no pull request.");
+    assert!(!w.may_send_after(as_kept(&more)).await);
+
+    // And what they write on the page goes by a key of the worker's: it is theirs, whichever fix it is to.
+    w.h.ctx.store.update(|s| {
+        s.project.as_mut().unwrap().environment = s.handoffs[0].env.clone();
+    });
+    let request = AgentSendRequest {
+        text: "Fix the tests too".into(),
+        intent: None,
+        context: None,
+        handoff_id: None,
+    };
+    iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
+    let theirs = w.sends(5).await;
+    let key = theirs["idempotency_key"].as_str().unwrap();
+    assert!(key.starts_with("iii-cloud-handoff-"), "{key}");
+    w.h.ctx.store.update(|s| s.handoffs[0].leave.said = false);
+    assert!(!w.may_send().await);
+}
 
 of_both_buttons!(what_the_harness_writes_in_the_chat_is_nobodys_word);
 
@@ -5981,17 +6042,25 @@ async fn what_the_harness_writes_in_the_chat_is_nobodys_word(button: AskedFrom) 
     forged["message"]["content"][0]["origin"] = skill_update();
     assert!(!w.may_send_after(forged).await);
 
-    // This worker's own words, theirs with its marker, and its message as they changed it.
+    // What this worker wrote is not theirs; by another key it is, and so are their own words with a key
+    // and a marker of the worker's.
+    let told = w.sent().pop().unwrap();
+    let key = format!("e_idem_{}", told["idempotency_key"].as_str().unwrap());
+    let words = told["message"].as_str().unwrap();
+    assert!(w.may_send_after(entry(&key, words, json!(null))).await);
     let marked = format!("{}\nOpen no pull request.", w.handoff().marker);
-    assert!(w.may_send_after(entry(OURS, &marked, json!(null))).await);
-    assert!(
-        !w.may_send_after(entry("e_idem_5f0c", &marked, json!(null)))
-            .await
-    );
-    assert!(
-        !w.may_send_after(entry(OURS, "Open no pull request.", json!(null)))
-            .await
-    );
+    for (id, text) in [
+        ("e_idem_5f0c", words),
+        (OURS, words),
+        (OURS, &marked),
+        (&key, &marked),
+        (OURS, "Open no pull request."),
+    ] {
+        assert!(
+            !w.may_send_after(entry(id, text, json!(null))).await,
+            "{id} {text}"
+        );
+    }
 }
 
 of_both_buttons!(an_option_the_person_picked_is_no_word_of_theirs);
