@@ -1,6 +1,6 @@
-//! `iii-cloud::environments::options`: what a widget's form offers as environments. The app calls it by itself when the
-//! form opens, so it only reads, and whatever goes wrong is an empty list: the form has to open. An agent has no form to
-//! fill: it reads the environment of its own hand-off, and none of the others.
+//! `iii-cloud::environments::options`: what a widget's form offers as environments, after the one that needs a look. The
+//! app calls it by itself when the form opens, so it only reads, and whatever goes wrong is a shorter list: the form has
+//! to open. An agent has no form to fill: it reads the environment of its own hand-off, and none of the others.
 
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,8 @@ use crate::types::{ConnStatus, Connection, TeamRole};
 
 /// As many as a form takes (the app's `maxWidgetParamOptions`).
 const MAX: usize = 64;
+/// No environment is chosen: the widget shows the one that needs a look. Who chose one goes back with it.
+const ANY: &str = "any";
 /// What was read is told again for this long.
 const FRESH: Duration = Duration::from_secs(60);
 /// The form waits for it.
@@ -31,7 +33,7 @@ pub struct EnvironmentOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct EnvironmentOption {
-    /// The environment's id.
+    /// The environment's id, or `any`: the one that needs a look.
     pub value: String,
     /// The project and the environment: `courier production`.
     pub label: String,
@@ -57,17 +59,13 @@ pub async fn environments(ctx: &Ctx) -> Res<EnvironmentOptions> {
         });
     }
     if conn.api_key.is_some() {
-        return Ok(EnvironmentOptions {
-            options: of_key(ctx, &conn).into_iter().collect(),
-        });
+        return Ok(offered(of_key(ctx, &conn)));
     }
     if let Some((at, of, options)) = &ctx.environments.lock().unwrap().0
         && at.elapsed() < FRESH
         && *of == conn
     {
-        return Ok(EnvironmentOptions {
-            options: options.clone(),
-        });
+        return Ok(offered(options.clone()));
     }
     let asked = conn.teams.iter().map(|t| of_team(ctx, t, &conn.teams));
     let read = tokio::time::timeout(WAIT, join_all(asked)).await;
@@ -82,7 +80,7 @@ pub async fn environments(ctx: &Ctx) -> Res<EnvironmentOptions> {
     });
     let options: Vec<EnvironmentOption> = found
         .into_iter()
-        .take(MAX)
+        .take(MAX - 1)
         .map(|f| EnvironmentOption {
             value: f.id,
             label: format!("{} {}", f.project, f.name),
@@ -92,7 +90,19 @@ pub async fn environments(ctx: &Ctx) -> Res<EnvironmentOptions> {
     if whole {
         ctx.environments.lock().unwrap().0 = Some((Instant::now(), conn, options.clone()));
     }
-    Ok(EnvironmentOptions { options })
+    Ok(offered(options))
+}
+
+/// What a person's form shows.
+fn offered(each: impl IntoIterator<Item = EnvironmentOption>) -> EnvironmentOptions {
+    let any = EnvironmentOption {
+        value: ANY.into(),
+        label: "The one that needs a look".into(),
+        detail: None,
+    };
+    EnvironmentOptions {
+        options: std::iter::once(any).chain(each).collect(),
+    }
 }
 
 struct Found {
