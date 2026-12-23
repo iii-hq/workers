@@ -141,10 +141,10 @@ function RegistryResult({ empty }: { empty: boolean }) {
   )
 }
 
-const messages: Record<ManualSearchReason, string> = {
+const messages: Record<ManualSearchReason, string | null> = {
   disabled: 'Registry search is off.',
-  missing:
-    'No Directory settings found for this project. Start or update III Directory.',
+  // A running Directory can predate the identity function.
+  missing: null,
   invalid:
     'Invalid Directory setting. Turn “Include installable workers” on or off in Settings.',
   timeout:

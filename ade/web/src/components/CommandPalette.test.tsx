@@ -85,7 +85,10 @@ describe('CommandPalette row tags', () => {
       )
     })
     const button = document.activeElement as HTMLButtonElement
-    expect(document.body.textContent).toContain('No Directory settings found')
+    expect(clicked).toBe(false)
+    expect(document.body.textContent).not.toContain(
+      'Start or update III Directory',
+    )
     expect(button.textContent).toBe('Search registry once')
     act(() => button.click())
     expect(clicked).toBe(true)

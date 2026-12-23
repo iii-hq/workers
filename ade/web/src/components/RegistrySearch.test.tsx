@@ -24,6 +24,7 @@ function View({ open }: { open: boolean }) {
       <RegistrySearch
         reason={registry.manualReason}
         failed={registry.error}
+        searching={registry.searching}
         searchOnce={registry.searchOnce}
       />
     )
@@ -61,12 +62,29 @@ describe('provider registry searches', () => {
     expect(host.textContent).toContain('Registry search is off')
     expect(fetchProviders).toHaveBeenCalledTimes(1)
   })
+  it('offers only a one-time search when Directory cannot identify its settings', async () => {
+    read.mockResolvedValue('missing')
+    let rejectSearch!: (error: Error) => void
+    fetchProviders.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectSearch = reject
+      }),
+    )
+    await show(true)
+    expect(host.textContent).toBe('Search registry once')
+    expect(fetchProviders).not.toHaveBeenCalled()
+    const button = host.querySelector('button')
+    await act(async () => button?.click())
+    expect(host.textContent).toContain('Searching the registry')
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    await act(async () => rejectSearch(new Error('offline')))
+    expect(host.textContent).toContain('The workers registry is unreachable')
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    await act(async () => button?.click())
+    expect(host.textContent).toContain('provider-local')
+    expect(fetchProviders).toHaveBeenCalledTimes(2)
+  })
   it.each([
-    [
-      'missing',
-      'No Directory settings found for this project',
-      'Start or update',
-    ],
     ['unreadable', 'Could not read Directory settings', 'connection'],
     ['timeout', 'Directory settings timed out', 'reopen'],
     ['invalid', 'Invalid Directory setting', 'Include installable workers'],

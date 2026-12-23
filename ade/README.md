@@ -307,11 +307,11 @@ The command palette, Add a provider and model setup follow **Include installable
 workers** in the Directory settings (`registry_search`, on by default). Turn it
 off to keep these views from fetching the public provider list automatically.
 ADE asks the current project's Directory for its configuration ID before
-reading the switch. If Directory is missing, predates
-`directory::configuration-id` or returns unreadable settings, ADE explains
-why and waits for a click. Start or update III Directory and check that
-`registry_search` is a boolean when set. Installed providers and local
-setup choices remain available.
+reading the switch. If Directory is absent or predates
+`directory::configuration-id`, ADE offers **Search registry once** without
+asking you to update. If the settings read fails, times out or returns an
+invalid switch, ADE explains what to check. In each case, search waits for
+a click. Installed providers and local setup choices remain available.
 
 **Search registry once** fetches the provider list for this view without changing
 the setting. The browser contacts `api.workers.iii.dev` directly, including the
