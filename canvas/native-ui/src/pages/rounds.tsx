@@ -6,12 +6,14 @@ import {
   Card,
   Column,
   Compare,
+  type ComparePin,
   createEffect,
   createMemo,
   createSignal,
   Divider,
   EmptyState,
   For,
+  iii,
   type JsonObject,
   Page,
   Row,
@@ -145,16 +147,32 @@ export const replyOn = (id: string, note: Note): void => {
   open(id, note.board ? { board: note.board } : {})
 }
 
-const COMPARE = 392
+/** How tall the two are at most: on a phone the whole of a screen is seen, wherever it changed. */
+const TALL = { wide: 520, phone: 460 }
 
 /** The last round: the line to drag over the first screen it changed, and the others to pick. */
 function LastRound(props: { id: string; round: number }) {
   const view = useRound(props.id, () => props.round)
   const boards = createMemo(() => seenIn(view.value()))
   const [picked, setPicked] = createSignal<string | null>(null)
-  const one = () => boards().find((b) => b.board === picked()) ?? boards()[0]
+  const of = (board: string | null | undefined) => boards().find((b) => b.board === board)
+  const one = () => of(picked()) ?? of(view.value()?.notes[0]?.board) ?? boards()[0]
   const note = () => told(notesOf(view.value(), one()?.board))
   const said = () => note()?.answer ?? note()?.words ?? view.value()?.round.summary ?? ''
+  /** Where it changed: each on the side that is seen of it before the line is moved. */
+  const pins = createMemo(() =>
+    notesOf(view.value(), one()?.board).flatMap((of): ComparePin[] =>
+      of.x === null || of.y === null
+        ? []
+        : [{ x: of.x, y: of.y, n: of.n, state: 'draft', side: !isWide() && of.x > 0.5 ? 'after' : 'before' }],
+    ),
+  )
+  const shape = () => {
+    const side = one()?.after ?? one()?.before
+    return side?.w && side.h ? side.w / side.h : undefined
+  }
+  const tall = () =>
+    isWide() ? TALL.wide : Math.round(Math.min(TALL.phone, ((iii.env.width || 390) - 32) / (shape() ?? 0.5)))
   return (
     <Show when={view.value()} fallback={<Waiting what="this round" error={view.error()} retry={view.retry} />}>
       <Show
@@ -179,14 +197,10 @@ function LastRound(props: { id: string; round: number }) {
                   beforeLabel="Before"
                   afterLabel="Now"
                   mode={isWide() ? 'side' : 'wipe'}
-                  height={isWide() ? 520 : COMPARE}
-                  fit={isWide() ? 'contain' : 'cover'}
+                  height={tall()}
                   radius={12}
-                  aspect={
-                    (b().after ?? b().before)?.w
-                      ? ((b().after ?? b().before)?.w ?? 1) / ((b().after ?? b().before)?.h ?? 1)
-                      : undefined
-                  }
+                  aspect={shape()}
+                  pins={pins()}
                 />
               )}
             </Show>
@@ -218,15 +232,24 @@ function LastRound(props: { id: string; round: number }) {
                   )
                 }}
               </For>
-              <Column width={220} padding={[8, 0, 0, 6]}>
-                <Text testTag="picked" role="strong" maxLines={1}>
+            </Scroll>
+            <Row gap={12} align="start">
+              <Column weight={1} gap={4}>
+                <Text testTag="picked" role="strong" maxLines={2}>
                   {b().title}
                 </Text>
-                <Text role="small" tone="muted" maxLines={2}>
+                <Text testTag="picked-line" role="small" tone="muted" maxLines={6} visible={said() !== ''}>
                   {said()}
                 </Text>
               </Column>
-            </Scroll>
+              <Button
+                testTag="open-round"
+                small
+                onPress={() => void iii.nav.push('round', { id: props.id, round: props.round, board: b().board })}
+              >
+                Open the round
+              </Button>
+            </Row>
             <Show when={note()?.state === 'asked' && note()}>
               {(on: Accessor<Note>) => <Asks note={on()} onReply={() => replyOn(props.id, on())} />}
             </Show>

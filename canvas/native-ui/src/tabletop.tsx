@@ -166,7 +166,7 @@ export function Tabletop(props: Given) {
             <Column gap={8}>
               <Each each={pairs(screens())} key={([first]) => first.id} atOnce={8}>
                 {(pair) => (
-                  <Row gap={8} align="stretch">
+                  <Row gap={8} align="start">
                     <Each each={pair()} key={(b) => b.id}>
                       {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} grows />}
                     </Each>

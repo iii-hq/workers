@@ -34,7 +34,7 @@ import { unsaid } from '../pen'
 import { toast } from '../store'
 import { RoundStrip } from '../strip'
 import { DeskSurface } from '../surface'
-import { Each, isRoomy, isWide, NoPicturesNotice, Notices, Waiting } from '../ui'
+import { Each, FLUSH, isRoomy, isWide, NoPicturesNotice, Notices, Waiting } from '../ui'
 import { AgentRow } from './library'
 import { ZoomControl } from './table'
 
@@ -216,6 +216,19 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
       <Show when={isWide()} fallback={<OnPhone desk={desk} />}>
         <Wide desk={desk} drawing={props.drawing} />
       </Show>
+      <Sheet
+        testTag="kept-first"
+        open={desk.keptFirst() !== null}
+        title={`${desk.keptFirst() ?? ''} is kept`}
+        onDismiss={desk.gotIt}
+      >
+        <Column gap={16}>
+          <Text>To see it on Home, add the widget “A screen” there once. What you keep next shows by itself.</Text>
+          <Button testTag="got-it" kind="primary" alignSelf="stretch" onPress={desk.gotIt}>
+            Got it
+          </Button>
+        </Column>
+      </Sheet>
     </Page>
   )
 }
@@ -266,6 +279,7 @@ function OnPhone(props: { desk: Desk }) {
       >
         <ListRow
           testTag="copy-png"
+          padding={FLUSH}
           icon="image"
           title="Copy as PNG"
           subtitle={picked() ? `${(picked()?.w ?? 0) * 2} × ${(picked()?.h ?? 0) * 2}, ready to paste` : ''}
@@ -274,6 +288,7 @@ function OnPhone(props: { desk: Desk }) {
         <Show when={picked()?.live}>
           <ListRow
             testTag="copy-html"
+            padding={FLUSH}
             icon="code"
             title="Copy as HTML"
             subtitle="One file that opens anywhere"
@@ -282,6 +297,7 @@ function OnPhone(props: { desk: Desk }) {
         </Show>
         <ListRow
           testTag="share"
+          padding={FLUSH}
           icon="share-2"
           title="Share the picture"
           subtitle="To another app on this phone"

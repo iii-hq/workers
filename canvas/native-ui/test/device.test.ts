@@ -339,3 +339,152 @@ describe('screens that are wider than their frame', () => {
     expect(pictures()[0][2]).toBeNull()
   })
 })
+
+// ── The rest of the walk ────────────────────────────────────────────────────
+
+describe('over a page that plays on a phone', () => {
+  it('there is only the pill, in the middle: open and put away', async () => {
+    host = await app(only(checkout('calm')))
+    await host.mount('play', { id: 'checkout', board: 'pay' } as never)
+    await host.tick(300)
+    for (const what of ['hide', 'show']) {
+      // A Column as wide as the page would stretch it from edge to edge.
+      expect(host.prop('over-page', 'align')).toBe('center')
+      expect(host.findAll({ type: 'Box', testTag: 'stage' })[0].props?.contentAlign).toBe('topCenter')
+      await host.press(what)
+    }
+  })
+})
+
+describe('before and now, on a phone', () => {
+  const compare = (name: string) => host.prop('compare', name)
+  const rounds = async (canvas: Canvas, env: object = PHONE) => {
+    host = await app(only(canvas), { env })
+    await host.mount('rounds', { id: canvas.id } as never)
+    await host.tick(300)
+  }
+  it('shows a screen whole, so that what changed is seen wherever it is, with the notes at their places', async () => {
+    const canvas = repair('done')
+    canvas.rounds[2].notes[0].y = 0.8
+    canvas.rounds[2].notes[1] = { ...canvas.rounds[2].notes[1], board: 'day-phone', x: 0.9, y: 0.1 }
+    await rounds(canvas)
+    expect(compare('fit') ?? 'contain').toBe('contain')
+    const [tall, shape] = [compare('height') as number, compare('aspect') as number]
+    expect(shape).toBeCloseTo(390 / 844)
+    expect(tall * shape).toBeLessThanOrEqual(358)
+    expect(tall).toBeLessThan(600)
+    // Each on the side of the line where it is seen.
+    expect(compare('pins')).toMatchObject([
+      { x: 0.24, y: 0.8, n: 1, side: 'before' },
+      { x: 0.9, y: 0.1, n: 2, side: 'after' },
+    ])
+  })
+  it('is no taller than a screen of a computer is there', async () => {
+    const canvas = repair('done')
+    canvas.rounds[2].notes = [canvas.rounds[2].notes[1]]
+    await rounds(canvas)
+    expect(compare('label')).toBe('Booking, all in one page, before and now')
+    expect(compare('height')).toBe(Math.round(358 / 1.6))
+  })
+  it('begins with the screen of the first note, and its words have the whole width under the row', async () => {
+    await rounds(repair('done'))
+    expect(text('picked')).toBe('The day')
+    expect(text('picked-line')).toMatch(/^Every screen now opens Sundays/)
+    const row = host.findAll({ type: 'Scroll', axis: 'horizontal' })[0]
+    expect(host.findAll('picked', { within: row.id })).toEqual([])
+    expect(host.findAll('pick-repair-phone', { within: row.id })).toHaveLength(1)
+    await host.press('open-round')
+    expect(host.deck[host.deck.length - 1]).toMatchObject({
+      name: 'round',
+      params: { id: 'repair', round: 3, board: 'day-phone' },
+    })
+  })
+})
+
+describe('a screen kept on Home', () => {
+  const keepIt = async (board: string) => {
+    await host.longPress('surface', board)
+    await host.tick(300)
+  }
+  it('says how it comes there and stays until that is read; from then on it is one line', async () => {
+    host = await app(only(checkout('calm')), {
+      ui: {
+        actionMenu: (args) =>
+          (args as { actions: { label: string }[] }).actions.findIndex((a) => a.label === 'Keep it on Home'),
+      },
+    })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await keepIt('cart')
+    expect(host.prop('kept-first', 'open')).toBe(true)
+    expect(host.prop('kept-first', 'title')).toBe('Cart is kept')
+    expect(said()).toContain('add the widget “A screen” there once')
+    expect(host.toasts).toEqual([])
+    await host.tick(60_000)
+    expect(host.prop('kept-first', 'open')).toBe(true)
+    await host.press('got-it')
+    expect(host.prop('kept-first', 'open')).not.toBe(true)
+    await keepIt('pay')
+    expect(host.prop('kept-first', 'open')).not.toBe(true)
+    expect(host.toasts.map((t) => t.text)).toEqual(['Payment is kept on Home'])
+    expect(host.storage.get('home')).toMatchObject({ board: 'pay' })
+  })
+})
+
+// ── What takes the whole height ─────────────────────────────────────────────
+
+interface Node {
+  type: string
+  props?: Record<string, unknown>
+  slots?: Record<string, Node[]>
+}
+/** Rows whose children fill a height that nobody gives: Android and Apple take all there is left, a browser what they need. */
+function endless(node: Node, tall = true, path = ''): string[] {
+  const props = node.props ?? {}
+  const row = node.type === 'Row' && !props.wrap
+  return Object.values(node.slots ?? {})
+    .flat()
+    .flatMap((child) => {
+      const mine = child.props ?? {}
+      const fills = row && (mine.alignSelf ? mine.alignSelf === 'stretch' : props.align === 'stretch')
+      const has = Boolean(mine.height) || (row ? fills && tall : Number(mine.weight ?? 0) > 0)
+      const where = `${path}/${child.type}${mine.testTag ? `#${mine.testTag}` : ''}`
+      const line = child.type === 'Divider' && mine.vertical === true
+      const bad = row && !tall && (fills || line) && !mine.height
+      return [...(bad ? [where] : []), ...endless(child, has, where)]
+    })
+}
+
+describe('nothing takes the height of what is under it', () => {
+  const POSTURES = [
+    ['half open', { ...PHONE, posture: 'tabletop', hinge: { at: 420, size: 0 } }],
+    ['half open, unfolded', { ...FOLD, posture: 'tabletop', hinge: { at: 414, size: 24 } }],
+    ['a book', { ...FOLD, posture: 'book', hinge: { at: 353.5, size: 0 } }],
+  ] as const
+  for (const [where, env] of [...PLACES, ...POSTURES])
+    it(`on ${where}`, async () => {
+      for (const stage of ['draft', 'done', 'sent', 'born'] as const)
+        for (const [page, params] of PAGES) {
+          host = await app(world({ canvases: [...acme(stage), repair('done')] }), { env })
+          await host.mount(page, params as never)
+          await host.tick(300)
+          expect([stage, page, ...endless(host.tree() as Node)]).toEqual([stage, page])
+          calm(host)
+          host.dispose()
+        }
+      host = await app(world())
+    })
+  it('and one that did would be found', () => {
+    const row = (props: object, height?: number): Node => ({
+      type: 'Column',
+      slots: {
+        children: [
+          { type: 'Row', props: { ...props, height }, slots: { children: [{ type: 'Card' }] } },
+          { type: 'Row', slots: { children: [{ type: 'Divider', props: { vertical: true, height } }] } },
+        ],
+      },
+    })
+    expect(endless(row({ align: 'stretch' }))).toEqual(['/Row/Card', '/Row/Divider'])
+    expect(endless(row({ align: 'stretch' }, 40))).toEqual([])
+  })
+})

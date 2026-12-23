@@ -174,11 +174,11 @@ export function AgentPage(props: { params: JsonObject }) {
       <Column gap={10}>
         <Label>What goes along</Label>
         <Card padding={1}>
-          <Row align="stretch">
+          <Row>
             <Fact n={given.of.boards.length} one="screen" />
-            <Divider vertical />
+            <Divider vertical height={FACT} />
             <Fact n={given.of.rounds[0]?.round ?? 0} one="round" />
-            <Divider vertical />
+            <Divider vertical height={FACT} />
             <Fact n={given.of.drafts.length} one="note to send" many="notes to send" />
           </Row>
         </Card>
@@ -345,6 +345,9 @@ const Label = (props: { children: JSX.Element }) => (
     {props.children}
   </Text>
 )
+
+/** How tall one is: a Row of them that stretched would take the whole page on a phone. */
+const FACT = 72
 
 const Fact = (props: { n: number; one: string; many?: string }) => (
   <Column weight={1} padding={[12, 14]}>

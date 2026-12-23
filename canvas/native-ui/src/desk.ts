@@ -26,7 +26,7 @@ import { type BoardView, type Changed, type Drawing, type Note, obj, type Round,
 import { doneLook, firstLook, inView, mapCovers, nameZoom, type Region, restsAt, type Size } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { answer, type Unfinished, useNotebook } from './pen'
-import { atHome, keepAtHome, readHome, toast } from './store'
+import { atHome, keep, keepAtHome, kept, readHome, toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
 export type Stage = 'draft' | 'sent' | 'done' | 'past'
@@ -42,6 +42,9 @@ const MOST_PINS = 390
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
 const STEP = 1_100
 const WATCH = 14_000
+
+/** This device was told how a kept screen comes to Home. */
+const TOLD = 'home told'
 
 export function useDesk(id: string, params: JsonObject) {
   const { drawing, error, gone, reload } = useDrawing(id)
@@ -487,9 +490,16 @@ export function useDesk(id: string, params: JsonObject) {
     })
     await items[choice]?.[2]()
   }
-  const keepOnHome = (on: BoardView) => {
+  /** Said once, until it is answered: a kept screen shows only where its widget is, and adding that is up to the person. */
+  const [keptFirst, setKeptFirst] = createSignal<string | null>(null)
+  const keepOnHome = async (on: BoardView) => {
     keepAtHome({ canvas: id, board: on.id, title: on.title })
-    toast(`${on.title} is kept. On Home, add the widget “A screen”`)
+    if (await kept(TOLD)) toast(`${on.title} is kept on Home`)
+    else setKeptFirst(on.title)
+  }
+  const gotIt = () => {
+    setKeptFirst(null)
+    void keep(TOLD, true)
   }
   const link = (href: string) => {
     const to = board(playing())?.links.find((l) => l.href === href)?.board
@@ -594,6 +604,8 @@ export function useDesk(id: string, params: JsonObject) {
     finding,
     findNext,
     openRound,
+    keptFirst,
+    gotIt,
     openRounds: () => void iii.nav.push('rounds', { id }),
     openCanvas: () => open(id),
   }

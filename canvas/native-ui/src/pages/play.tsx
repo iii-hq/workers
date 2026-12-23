@@ -264,7 +264,7 @@ function Pill(props: {
   onNote: () => void
 }) {
   return (
-    <Column padding={[props.bare ? 0 : 12, 0, 0, 0]}>
+    <Column testTag="over-page" align="center" padding={[props.bare ? 0 : 12, 0, 0, 0]}>
       <Show
         when={!props.bare}
         fallback={

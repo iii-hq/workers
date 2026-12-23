@@ -55,7 +55,8 @@ async function once(fn: string, payload: JsonObject, of: string, patience?: Pati
   if (went.answer) asked.delete(what)
   return { ...went, found: () => asked.delete(what) }
 }
-const letters = () => Math.random().toString(36).slice(2)
+/** From a whole number: the VM writes the last digit of a fraction wrong now and then. */
+const letters = () => Math.floor(Math.random() * 36 ** 8).toString(36)
 const newKey = (): string => `${Date.now().toString(36)}-${letters()}${letters()}`.slice(0, 64)
 
 const cant = (what: string, e: unknown): null => {
