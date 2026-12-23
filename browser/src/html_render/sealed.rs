@@ -735,7 +735,10 @@ mod tests {
             let mut children: [libc::pid_t; 3] = [0; 3];
             for at in 0..children.len() {
                 let child = libc::fork();
+                assert!(child >= 0, "{}", std::io::Error::last_os_error());
                 if child == 0 {
+                    // It goes with this test, however that ends.
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                     for byte in (0..SHARED).step_by(4096) {
                         std::ptr::read_volatile(shared.cast::<u8>().add(byte));
                     }
@@ -744,7 +747,7 @@ mod tests {
                     }
                 }
                 children[at] = child;
-                libc::setpgid(child, children[0]);
+                assert_eq!(libc::setpgid(child, children[0]), 0);
             }
             libc::munmap(shared, SHARED);
             let group = children[0] as u32;
