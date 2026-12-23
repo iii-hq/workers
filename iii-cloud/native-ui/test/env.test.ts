@@ -180,18 +180,18 @@ describe('one that is stopped', () => {
   })
   it('sends to an owner of the team what only an owner can start, and never says why', async () => {
     const w = worker(world())
-    const stopped = { status: 'stopped', health: 'stopped', more: { stopped_for: { reason: 'trial_ended' } } }
+    const stopped = { status: 'stopped', health: 'stopped', more: { stopped_for: { reason: 'the-reason' } } }
     Object.assign(w.cloud.projects[0].envs[1], stopped)
     await open('cour-stg', w)
     expect(read(host, 'trouble')).toEqual(['It is stopped. Ask an owner of the team'])
     expect(there('start')).toBe(false)
-    expect(read(host).join(' ')).not.toMatch(/trial|plan|bill|pay|price/i)
+    expect(read(host).join(' ')).not.toContain('the-reason')
   })
   it('shows the owner’s answer, not the reason, when it is refused', async () => {
     const w = worker(world())
     w.more['iii-cloud::api::write'] = () => ({
       status: 402,
-      body: { error: { code: 'PAYMENT_REQUIRED', message: 'Your card was refused' } },
+      body: { error: { code: 'X', message: 'The reason nobody should read here' } },
     })
     await open('cour-stg', w)
     await host.press('start')

@@ -324,7 +324,9 @@ describe('everybody’s day', () => {
   })
   it('draws who has more requests taller, and nobody too small to see', () => {
     expect(heightOf(183_000, 183_000)).toBe(72)
-    expect(heightOf(4000, 183_000)).toBeGreaterThan(heightOf(40, 183_000))
+    // A staging with a fortieth of the requests is a low lane, not almost as tall.
+    expect(heightOf(4300, 183_000)).toBeLessThan(35)
+    expect(heightOf(4300, 183_000)).toBeGreaterThan(heightOf(40, 183_000))
     expect(heightOf(0, 183_000)).toBe(24)
   })
   it('says whether anybody else failed at that moment', () => {
@@ -359,10 +361,11 @@ describe('words', () => {
   })
   it('never says a word about what is paid', () => {
     const refusals = [
-      { code: 'TRIAL_ENDED', message: 'Your trial has ended' },
-      { code: 'X', message: 'Upgrade to the next plan to start it' },
-      { code: 'X', message: 'You owe $12 for this month' },
+      { code: 'TRIAL_ENDED', message: 'no' },
+      { code: 'PAYMENT_REQUIRED', message: 'no' },
       { code: 'X', message: 'no', status: 402 },
+      // One word of it in a sentence is enough.
+      ...['trial', 'upgrade', 'invoice', '$'].map((word) => ({ code: 'X', message: `See ${word} first` })),
     ]
     for (const r of refusals) expect(why(r)).toBe('Ask an owner of the team')
     expect(speaksOfMoney('The plan of this deploy has two problems')).toBe(false)

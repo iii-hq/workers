@@ -191,8 +191,8 @@ describe('nothing about what is paid', () => {
     const w = worker(world())
     w.cloud.refused['/projects/summary'] = {
       status: 402,
-      code: 'TRIAL_ENDED',
-      message: 'Your trial ended. Upgrade your plan to go on, from $20 a month.',
+      code: 'X',
+      message: 'The reason nobody should read here',
     }
     await open(w)
     expect(read(host, 'error')).toEqual(['Couldn’t read your projects', 'Ask an owner of the team', 'Try again'])

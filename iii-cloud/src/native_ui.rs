@@ -74,7 +74,10 @@ mod tests {
     /// loads.
     #[test]
     fn the_app_calls_functions_this_worker_has() {
-        let served: Vec<_> = catalog().iter().map(|function| function.function_id).collect();
+        let served: Vec<_> = catalog()
+            .iter()
+            .map(|function| function.function_id)
+            .collect();
         let called: Vec<_> = BUNDLE
             .split(['"', '\'', '`'])
             .filter(|word| word.starts_with("iii-cloud::"))

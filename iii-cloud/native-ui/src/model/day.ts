@@ -156,11 +156,10 @@ export function thenSaid(mine: Bars, others: readonly Bars[], at: number | null)
 /** Whether anything was counted: a site of files is served elsewhere, and iii cloud counts none of its visits. */
 export const isCounted = (b: Bars): boolean => b.asOf !== null && b.requests.some((n) => n > 0)
 
-/** How tall a lane is: taller where more happens, by how many times and not by how many. */
+/** How tall a lane is: taller where more happens, and never too low to see. */
 export function heightOf(requests: number, most: number, least = 24, tallest = 72): number {
   if (requests <= 0 || most <= 0) return least
-  const share = Math.log10(1 + requests) / Math.log10(1 + most)
-  return Math.round(least + (tallest - least) * Math.max(0, Math.min(1, share)) ** 2)
+  return Math.round(least + (tallest - least) * Math.sqrt(Math.min(1, requests / most)))
 }
 
 /** A moment worth a look, in one line: `courier fails since`, `shop had a bad hour at`. */
