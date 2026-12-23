@@ -522,7 +522,9 @@ Include at most 1,000 entries. Each entry needs a nonempty container name
 and current version. For a channel such as `latest`, set `current` to the
 version resolved in the Compose lock (for example, `1.0.0`). Set `latest` to
 the target version or `null` if unknown. Keep each reason between 1 and 500
-characters after trimming. An invalid entry hides the entire report.
+characters after trimming. An invalid entry hides the entire report. Check
+the browser console for the namespace and first invalid field, or for a
+failed or timed-out status call. Returning `null` produces no warning.
 
 Expose `package-updates::on-changed` in the same namespace. Call it with
 `{}` after publishing, replacing or clearing the report. Notify each new

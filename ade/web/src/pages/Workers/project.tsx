@@ -37,7 +37,7 @@ import {
   waveLabel,
   withAlsoStarts,
 } from './model'
-import { updateReasons } from './update-reasons'
+import type { UpdateReasons } from './update-reasons'
 
 type Validation =
   | { ok: true; order: string[]; deferred: string[] }
@@ -153,7 +153,7 @@ export function ProjectView({
       : null
   const [report, setReport] = useState<{
     source: string
-    value: unknown
+    value: UpdateReasons
   } | null>(null)
   useEffect(() => {
     if (!source || !namespace) {
@@ -164,9 +164,7 @@ export function ProjectView({
       setReport({ source, value })
     })
   }, [api, namespace, source])
-  const reasonFor = updateReasons(
-    report?.source === source ? report.value : null,
-  )
+  const reasonFor = report?.source === source ? report.value : null
 
   const lifecycle = async (verb: 'up' | 'down' | 'restart') => {
     if (verb !== 'up') {
@@ -417,7 +415,7 @@ export function ProjectView({
                 <TableBody>
                   {packages.map((c) => {
                     const newer = latest.outdated(c.name)
-                    const note = reasonFor(c, newer)
+                    const note = reasonFor?.(c, newer)
                     return (
                       <TableRow
                         key={c.name}

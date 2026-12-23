@@ -31,23 +31,52 @@ export function updateProvider(
     : null
 }
 
+// Never print provider-supplied messages or arbitrary error codes.
+function callFailure(error: unknown) {
+  const code =
+    error && typeof error === 'object' && 'code' in error ? error.code : null
+  switch (code) {
+    case 'TIMEOUT':
+      return 'timed out'
+    case 'function_not_found':
+      return 'was not found, check the provider registration'
+    case 'FORBIDDEN':
+    case 'NAMESPACE_FORBIDDEN':
+      return 'was refused, check namespace and function permissions'
+    default:
+      return 'call failed, check the provider logs'
+  }
+}
+
 let nextHandler = 0
 
 /** Observe before the first read. A notification only invalidates the report. */
 export function watchUpdateReport(
   iii: ExtensionIii,
   namespace: string,
-  publish: (report: unknown) => void,
+  publish: (lookup: UpdateReasons) => void,
 ) {
   let connected = false
   let revision = 0
   const refresh = async () => {
     if (!connected) return
     const mine = ++revision
-    const value = await iii
-      .call('package-updates::status', {}, { namespace, timeoutMs: 3000 })
-      .catch(() => null)
-    if (mine === revision) publish(value)
+    let value: unknown
+    try {
+      value = await iii.call(
+        'package-updates::status',
+        {},
+        { namespace, timeoutMs: 3000 },
+      )
+    } catch (error) {
+      if (mine !== revision) return
+      console.warn(
+        `package-updates::status in namespace ${namespace} ${callFailure(error)}`,
+      )
+      publish(null)
+      return
+    }
+    if (mine === revision) publish(updateReasons(value, namespace))
   }
 
   // Each pane needs its own target, even within the same browser tab.
@@ -97,15 +126,26 @@ const report = z.object({
     .max(1000),
 })
 
+export type UpdateReasons = ReturnType<typeof updateReasons>
+
 /** Informational only. Match all three fields so a changed pin or a newer
  * registry release never inherits an old explanation. */
-export function updateReasons(input: unknown) {
+export function updateReasons(input: unknown, namespace: string) {
+  if (input === null) return null
   const parsed = report.safeParse(input)
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0]
+    const field = issue.path.join('.') || 'report'
+    console.warn(
+      `package-updates::status in namespace ${namespace} returned invalid ${field} (${issue.code})`,
+    )
+    return null
+  }
   return (
     row: Pick<DeclaredContainer, 'name' | 'version' | 'resolved'>,
     target: string | null,
   ) => {
-    if (!parsed.success || !target) return null
+    if (!target) return null
     const current = channelOf(row.version) ? row.resolved : row.version
     const matches = parsed.data.packages.filter(
       (item) =>

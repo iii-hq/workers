@@ -14,7 +14,10 @@ const item = {
   reason: 'Waiting for review',
 }
 const row = { name: item.name, version: item.current, resolved: null }
-const lookup = updateReasons({ checkedAt, packages: [item] })
+function reasons(input: unknown) {
+  return updateReasons(input, 'project') ?? (() => null)
+}
+const lookup = reasons({ checkedAt, packages: [item] })
 
 describe('Registry package update notes', () => {
   it('matches a pin or a resolved channel and includes the report time', () => {
@@ -29,7 +32,7 @@ describe('Registry package update notes', () => {
   })
   it('accepts Z and colon-separated offsets but rejects a missing zone or compact offset', () => {
     const find = (zone: string) =>
-      updateReasons({
+      reasons({
         checkedAt: `2026-06-05T08:00:00${zone}`,
         packages: [item],
       })(row, item.latest)
@@ -47,7 +50,7 @@ describe('Registry package update notes', () => {
   it('enforces report and reason limits for the whole report', () => {
     const other = { ...item, name: 'other', reason: 'x'.repeat(500) }
     const packages = [item, ...Array(999).fill(other)]
-    expect(updateReasons({ checkedAt, packages })(row, item.latest)).toEqual({
+    expect(reasons({ checkedAt, packages })(row, item.latest)).toEqual({
       checkedAt,
       reason: item.reason,
     })
@@ -55,7 +58,7 @@ describe('Registry package update notes', () => {
       [...packages, other],
       [item, { ...other, reason: 'x'.repeat(501) }],
     ]) {
-      const find = updateReasons({ checkedAt, packages: bad })
+      const find = reasons({ checkedAt, packages: bad })
       expect(find(row, item.latest)).toBeNull()
     }
   })
@@ -66,7 +69,7 @@ describe('Registry package update notes', () => {
       { checkedAt, packages: [null] },
       { checkedAt, packages: [item, item] },
     ]) {
-      expect(updateReasons(bad)(row, item.latest)).toBeNull()
+      expect(reasons(bad)(row, item.latest)).toBeNull()
     }
   })
 })
@@ -114,7 +117,7 @@ it('drops superseded and disposed report reads and releases the subscription', a
   const call = vi
     .fn()
     .mockResolvedValueOnce('stale')
-    .mockResolvedValueOnce('fresh')
+    .mockResolvedValueOnce({ checkedAt, packages: [item] })
     .mockResolvedValueOnce('late')
   const offHandler = vi.fn()
   const offObserver = vi.fn()
@@ -136,11 +139,72 @@ it('drops superseded and disposed report reads and releases the subscription', a
   const changed = on.mock.calls[0][1]
   changed()
   await flush()
-  expect(publish.mock.calls).toEqual([['fresh']])
+  expect(publish).toHaveBeenCalledOnce()
+  expect(publish.mock.calls[0][0](row, item.latest)?.reason).toBe(item.reason)
   changed()
   stop()
   await flush()
-  expect(publish.mock.calls).toEqual([['fresh']])
+  expect(publish).toHaveBeenCalledOnce()
   for (const off of [offHandler, offObserver, offConnection])
     expect(off).toHaveBeenCalledOnce()
+})
+
+it('warns once per failed read without logging provider data and accepts null silently', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockRejectedValueOnce({ code: 'TIMEOUT', message: 'private' })
+    .mockRejectedValueOnce({ code: 'function_not_found' })
+    .mockRejectedValueOnce({ code: 'NAMESPACE_FORBIDDEN' })
+    .mockRejectedValueOnce({ code: 'private', message: 'private' })
+    .mockResolvedValueOnce({
+      checkedAt,
+      packages: [item, { ...item, reason: 'private'.repeat(100) }],
+    })
+  const on = vi.fn((_id: string, _handler: () => void) => () => {})
+  const publish = vi.fn()
+  const stop = watchUpdateReport(
+    {
+      browserId: 'tab',
+      call,
+      trigger: call,
+      on,
+      observe: () => () => {},
+      addConnectionStateListener: (listener) => {
+        listener('connected')
+        return () => {}
+      },
+    },
+    'deployment',
+    publish,
+  )
+  try {
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+    expect(warn).not.toHaveBeenCalled()
+    const changed = on.mock.calls[0][1]
+    for (const message of [
+      'timed out',
+      'was not found',
+      'was refused',
+      'call failed',
+      'packages.1.reason (too_big)',
+    ]) {
+      changed()
+      await vi.waitFor(() =>
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining(message)),
+      )
+    }
+    expect(warn).toHaveBeenCalledTimes(5)
+    for (const [message] of warn.mock.calls) {
+      expect(message).toContain('package-updates::status')
+      expect(message).toContain('deployment')
+    }
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private')
+    expect(publish).toHaveBeenCalledTimes(6)
+    for (const [value] of publish.mock.calls) expect(value).toBeNull()
+  } finally {
+    stop()
+    warn.mockRestore()
+  }
 })
