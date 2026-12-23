@@ -51,6 +51,7 @@ import {
 import { clean } from '../model/logs'
 import { and, DAY, MINUTE, many, Refusal, why } from '../model/words'
 import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
+import { along } from './along'
 import { HoldOr } from './give'
 import { Each, Heading } from './parts'
 import { Release, type ReleaseState } from './release'
@@ -283,12 +284,15 @@ export function ConfigView(props: {
                 {`${l.worker} ${l.key}`}
               </Text>
               <Row gap={8} align="center" wrap>
-                <Text role="code" size={size()} tone="muted" maxLines={2}>
-                  {`${was} →`}
-                </Text>
-                <Text role="code" size={size()} maxLines={2}>
-                  {is}
-                </Text>
+                {/* The arrow points at what it becomes, whatever way the language is read. */}
+                {along([
+                  <Text role="code" size={size()} tone="muted" maxLines={2}>
+                    {`${was} →`}
+                  </Text>,
+                  <Text role="code" size={size()} maxLines={2}>
+                    {is}
+                  </Text>,
+                ])}
               </Row>
             </Column>
           )
@@ -399,12 +403,14 @@ export function ConfigView(props: {
                     leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
                     trailing={
                       <Row gap={6} align="center">
-                        <Text role="codeSmall" tone="muted" visible={!!was()}>
-                          {was()}
-                        </Text>
-                        <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
-                          {is()}
-                        </Text>
+                        {along([
+                          <Text role="codeSmall" tone="muted" visible={!!was()}>
+                            {was()}
+                          </Text>,
+                          <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
+                            {is()}
+                          </Text>,
+                        ])}
                       </Row>
                     }
                     onPress={

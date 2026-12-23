@@ -42,16 +42,19 @@ import {
   type Talk,
   wouldText,
 } from '../model/machines'
+import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
 import { and, bytes, grouped, MINUTE, many, why } from '../model/words'
 import { type Ask, FN, type Kept } from '../store'
 import { HoldOr } from './give'
 import { HandButton } from './hand'
-import { type House, WorkerMark } from './house'
+import { type House, stateOf, WorkerMark } from './house'
 import { DayAxis, getsOf, Memory, problemOf } from './moment'
 import { Figure, Heading, Small, TONE } from './parts'
 
 const mayTouch = (h: House): boolean => h.place.world.can(FN.write) && mayChange(h.place.world, h.place.env())
+/** Stopped: iii cloud restarts nothing then, and doesn't say what a size would do. */
+const isStopped = (h: House): boolean => h.machines().value?.running === false
 const Cant = (props: { house: House }) => (
   <Small testTag="cant-change" visible={!mayTouch(props.house)}>
     {props.house.place.world.can(FN.write)
@@ -64,11 +67,11 @@ function Restart(props: { house: House; m: Machine }) {
   const env = () => props.house.place.env()
   const who = () => (props.m.own ? ENGINE : props.m.name)
   return (
-    <Show when={mayTouch(props.house) && !props.m.later && props.m.name !== 'iii-cron'}>
+    <Show when={mayTouch(props.house) && !isStopped(props.house) && !props.m.later && props.m.name !== 'iii-cron'}>
       <HoldOr
         testTag="restart"
         env={env()}
-        text={`Restart ${who()}`}
+        text={`Restart ${shortName(who())}`}
         enabled={iii.env.online}
         loading={isBusy(restartKey(env(), [who()]))}
         onDone={() => void restart(env(), [who()])}
@@ -93,7 +96,7 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
   })
   const size = () => chosen() ?? m().size
   const other = () => size() !== m().size
-  const can = () => mayTouch(h()) && !m().own && h().machines().value?.running !== false && sizes().includes(m().size)
+  const can = () => mayTouch(h()) && !m().own && !isStopped(h()) && sizes().includes(m().size)
   const busy = () => isBusy(machinesKey(p().env()))
   const growth = () => {
     const u = used()
@@ -116,6 +119,11 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
     )
   }
   const seen = () => h().machines().value
+  const would = () => {
+    const u = used()
+    return u && wouldText(u, size())
+  }
+  const whenText = () => resizeText(p().env().current?.number ?? null)
   return (
     <Column gap={14} testTag="room-view">
       <Column gap={4}>
@@ -171,12 +179,11 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
             enabled={!busy()}
             onChange={(i) => choose(sizes()[i] ?? null)}
           />
-          <Text role="small" testTag="would">
-            {(other() && used() && wouldText(used() as NonNullable<ReturnType<typeof used>>, size())) ||
-              (other() ? resizeText(p().env().current?.number ?? null) : 'Slide to see these hours with another size.')}
+          <Text role="small" testTag="would" visible={!other() || !!would()}>
+            {other() ? (would() ?? '') : 'Slide to see these hours with another size.'}
           </Text>
           <Small visible={other()} testTag="what-then">
-            {other() ? resizeText(p().env().current?.number ?? null) : ''}
+            {other() ? whenText() : ''}
           </Small>
         </Column>
       </Show>
@@ -193,6 +200,9 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
         <Small testTag="room-own">There is nothing to set here: iii cloud gives it what it needs.</Small>
       </Show>
       <Cant house={h()} />
+      <Small testTag="room-stopped" visible={mayTouch(h()) && !m().own && isStopped(h())}>
+        It is stopped. Once it runs again you can restart it here, or give it another size.
+      </Small>
       <Row gap={8} wrap testTag="room-does">
         <Show
           when={other() && seen()}
@@ -230,7 +240,10 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
           )}
         </Show>
       </Row>
-      <Small visible={!other() && mayTouch(h()) && m().name !== 'iii-cron' && !m().later} testTag="restart-does">
+      <Small
+        visible={!other() && mayTouch(h()) && !isStopped(h()) && m().name !== 'iii-cron' && !m().later}
+        testTag="restart-does"
+      >
         {restartText(m())}
       </Small>
     </Column>
@@ -266,10 +279,7 @@ export function WorkerView(props: {
         .groups()
         .find((g) => g.workers.includes(props.worker)) ?? null,
   )
-  const v = () =>
-    p()
-      .vitals()
-      .value?.workers.find((w) => w.worker === props.worker)
+  const v = () => stateOf(h(), props.worker)
   const said = createMemo(() => lastSaid(props.lines().value ?? [], props.worker, props.short ? 1 : 3))
   const beside = () => (m()?.workers ?? []).filter((w) => w !== props.worker)
   const [to, moveTo] = createSignal<string | null>(null)
@@ -361,7 +371,7 @@ export function WorkerView(props: {
               {(g) => (
                 <Chip
                   testTag={`move:${g.name}`}
-                  text={g.title}
+                  text={shortName(g.title)}
                   selected={g.name === (to() ?? m()?.name)}
                   onPress={() => moveTo(g.name)}
                 />
@@ -377,7 +387,7 @@ export function WorkerView(props: {
                     testTag="move-it"
                     env={p().env()}
                     primary
-                    text={`Move it to ${g().title}`}
+                    text={`Move it to ${shortName(g().title)}`}
                     loading={isBusy(machinesKey(p().env()))}
                     enabled={iii.env.online}
                     onDone={() => {

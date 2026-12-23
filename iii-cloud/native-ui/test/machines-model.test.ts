@@ -1,4 +1,5 @@
 /** The machines before they are drawn: how full, how it grows, and what another size would have done. */
+
 import { describe, expect, it } from 'vitest'
 import type { Vitals } from '../src/model/api'
 import type { LogLine } from '../src/model/logs-lines'
@@ -26,6 +27,7 @@ import {
   wouldText,
 } from '../src/model/machines'
 import { readStores, storeName } from '../src/model/stores'
+import { shortName } from '../src/model/text'
 import { built, changeGroup, kept, machinesOf } from './machines'
 
 const MIB = 1024 ** 2
@@ -204,3 +206,13 @@ describe('what is kept', () => {
   })
 })
 const HOUR = 60 * MIN
+
+describe('a name that is too long for a chip', () => {
+  it('is cut in the middle, and never where it fits', () => {
+    expect(shortName('tracker')).toBe('tracker')
+    const cut = shortName('a-worker-that-somebody-named-in-a-hurry-1', 24)
+    expect(cut.startsWith('a-worker')).toBe(true)
+    expect(cut.length).toBeLessThanOrEqual(24)
+    expect(cut.endsWith('hurry-1')).toBe(true)
+  })
+})

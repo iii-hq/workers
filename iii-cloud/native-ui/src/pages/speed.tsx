@@ -76,7 +76,7 @@ function Hundred(props: {
     <Show when={props.onPick} fallback={<Bars100 />}>
       <Row gap={6}>
         {/* The chart writes over its bars: what each line is stands beside it, under the line. */}
-        <Column width={36} height={props.height}>
+        <Column height={props.height}>
           <Spacer size={(props.height * (TOP - EDGES.length)) / TOP} />
           <For each={EDGES}>
             {(edge) => (

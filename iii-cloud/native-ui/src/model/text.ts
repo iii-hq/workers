@@ -33,3 +33,7 @@ export const oneLine = (text: string, most = 400): string => {
   const said = clean(text, most)
   return (/\s\s|[^\S ]/.test(said) ? said.replace(/\s+/g, ' ') : said).trim()
 }
+
+/** A name for a chip or a button, which don't cut one: what tells two alike apart is mostly at the end. */
+export const shortName = (name: string, most = 24): string =>
+  name.length > most ? `${name.slice(0, Math.ceil(most / 2) - 1)}…${name.slice(1 - Math.floor(most / 2))}` : name

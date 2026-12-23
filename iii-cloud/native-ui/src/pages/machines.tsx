@@ -22,6 +22,7 @@ import {
 import type { Env } from '../model/api'
 import type { LogLine } from '../model/logs-lines'
 import { talksOf } from '../model/machines'
+import { shortName } from '../model/text'
 import { why } from '../model/words'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
@@ -115,7 +116,7 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
   const Whole = () => (
     <Scroll weight={1} gap={16} padding={phone() ? [10, 16, 24, 16] : [14, 16, 24, 16]} testTag="house">
       <HouseTitle house={house} big={phone() ? 28 : 26} />
-      <Show when={running()} fallback={<Steps place={place} />}>
+      <Show when={running()} fallback={<Steps place={place} small={!phone()} />}>
         <Sky house={house} height={phone() ? 84 : 110} />
       </Show>
       <Rooms
@@ -135,7 +136,7 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
       <Small testTag="house-hint">
         {!running()
           ? 'What it keeps stays. Its rooms are empty until it starts.'
-          : 'Press a worker to see who it talks to. Press the day to see the rooms then.'}
+          : `Press a worker to see who it talks to.${place.bars().asOf === null ? '' : ' Press the day to see the rooms then.'}`}
       </Small>
     </Scroll>
   )
@@ -161,11 +162,11 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
         fallback={
           <Column weight={1}>
             <Whole />
-            <Divider />
+            <Divider visible={running() || !!worker()} />
             <Show
               when={worker()}
               fallback={
-                <Row gap={8} padding={[10, 16]} testTag="foot">
+                <Row gap={8} padding={[10, 16]} testTag="foot" visible={running()}>
                   <Show when={house.first()}>
                     {(m) => (
                       <Button
@@ -174,7 +175,9 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
                         weight={1}
                         onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
                       >
-                        {house.used(m())?.falls.length ? `Make ${m().title} bigger` : 'Look at the sizes'}
+                        {house.used(m())?.falls.length
+                          ? `Make ${shortName(m().title, 16)} bigger`
+                          : 'Look at the sizes'}
                       </Button>
                     )}
                   </Show>

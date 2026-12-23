@@ -79,12 +79,26 @@ describe('the building', () => {
     expect(there('sky')).toBe(false)
     expect(there('start')).toBe(true)
     expect(read(host, 'house-hint')[0]).toMatch(/^What it keeps stays/)
+    // Whatever was read before it stopped, nobody is in now.
+    expect(read(host, 'full:app')).toEqual(['1 GiB'])
+    expect(tagged(host, 'memory:')).toEqual([])
+    expect(host.prop('worker:api', 'icon')).toBe('circle')
+    expect(host.prop('foot', 'visible')).toBe(false)
+    host.dispose()
+    // iii cloud restarts nothing that is stopped.
+    await open({ id: 'cour-stg', page: 'machine', group: 'app' })
+    expect([there('restart'), there('size')]).toEqual([false, false])
+    expect(read(host, 'room-stopped')[0]).toMatch(/^It is stopped\./)
   })
   it('says so without a worker, and when it can’t be read', async () => {
     const of = inside()
     of.machines['docs-prod'] = { ...of.machines['cour-prod'], groups: [] }
     await open({ of, id: 'docs-prod' })
     expect(there('no-machines')).toBe(true)
+    host.dispose()
+    await open({ id: 'docs-prod' })
+    // Its requests aren't counted: there is no day to press.
+    expect(read(host, 'house-hint')).toEqual(['Press a worker to see who it talks to.'])
     host.dispose()
     const cloud = world()
     cloud.refused['/machines'] = { status: 503, code: 'UNAVAILABLE', message: 'busy' }

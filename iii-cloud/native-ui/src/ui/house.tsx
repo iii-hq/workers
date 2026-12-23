@@ -33,6 +33,7 @@ import {
   usedOf,
 } from '../model/machines'
 import { readStores, type Store, storeName } from '../model/stores'
+import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
 import { bytes, grouped, MINUTE, many, percent, Refusal, SECOND, short } from '../model/words'
 import { type Ask, againEnv, cloud, envPath, type Kept, now, useRead } from '../store'
@@ -92,6 +93,8 @@ export function useHouse(place: Place): House {
     first: createMemo(() => firstOf(groups(), of, looping())),
   }
 }
+/** Stopped, and looked at now: nobody is in it, whatever was read a moment ago. */
+export const isEmpty = (h: House): boolean => h.machines().value?.running === false && h.place.at() === null
 const busyEngine = (m: Machines | null): boolean => m?.engine.status === 'restarting'
 
 /** What is wrong, or that nothing is, over the building. */
@@ -163,6 +166,9 @@ export function Sky(props: { house: House; height: number }) {
 const high = (limit: number | null, by: number): number =>
   Math.round((36 + 18 * Math.max(0, Math.log2((limit ?? 0) / (500 * 1024 * 1024)))) * by)
 
+/** How a worker is; undefined: not read, or nobody is in. */
+export const stateOf = (h: House, worker: string) =>
+  isEmpty(h) ? undefined : h.place.vitals().value?.workers.find((w) => w.worker === worker)
 const markOf = (w: Vitals['workers'][number] | undefined) =>
   !w ? 'unread' : w.looping ? 'failing' : w.ready ? 'well' : 'part'
 
@@ -184,12 +190,12 @@ export function Rooms(props: {
       <For each={h().groups()}>
         {(m) => {
           const u = createMemo(() => h().used(m))
-          const full = () => fullness(u(), at())
+          const full = () => (isEmpty(h()) ? null : fullness(u(), at()))
           const left = () => {
-            const ms = at() === null && u() ? fullIn(u() as Used, now()) : null
+            const ms = at() === null && u() && !isEmpty(h()) ? fullIn(u() as Used, now()) : null
             return ms === null ? null : ms < MINUTE ? 'full any moment' : `full in ${short(ms)}`
           }
-          const bad = () => !!u()?.falls.length || (full() ?? 0) >= 0.9
+          const bad = () => (!isEmpty(h()) && !!u()?.falls.length) || (full() ?? 0) >= 0.9
           return (
             <Card
               testTag={`room:${m.name}`}
@@ -200,7 +206,7 @@ export function Rooms(props: {
             >
               <Row gap={8} align="center">
                 <Text role="strong" maxLines={1}>
-                  {m.title}
+                  {shortName(m.title)}
                 </Text>
                 <Text role="codeSmall" tone="muted" maxLines={1} weight={1} testTag={`full:${m.name}`}>
                   {m.later
@@ -212,7 +218,7 @@ export function Rooms(props: {
                 </Text>
                 <Icon name="chevron-right" size={14} tone="muted" />
               </Row>
-              <Show when={u()?.readings.some((r) => r !== null) && !m.later}>
+              <Show when={u()?.readings.some((r) => r !== null) && !m.later && !isEmpty(h())}>
                 <Memory
                   usage={p().usage().value}
                   vitals={p().vitals().value}
@@ -225,15 +231,12 @@ export function Rooms(props: {
               <Row gap={6} wrap>
                 <For each={m.workers}>
                   {(w) => {
-                    const v = () =>
-                      p()
-                        .vitals()
-                        .value?.workers.find((x) => x.worker === w)
+                    const v = () => stateOf(h(), w)
                     const talk = () => props.talks.find((t) => t.who === w)
                     return (
                       <Chip
                         testTag={`worker:${w}`}
-                        text={w}
+                        text={shortName(w, 28)}
                         icon={
                           talk()
                             ? 'arrow-left-right'
@@ -265,7 +268,7 @@ export function Rooms(props: {
 
 /** The state of one worker as a shape. */
 export const WorkerMark = (props: { house: House; worker: string }) => (
-  <StateMark state={markOf(props.house.place.vitals().value?.workers.find((w) => w.worker === props.worker))} />
+  <StateMark state={markOf(stateOf(props.house, props.worker))} />
 )
 
 /** What is kept whoever is in, two and two. */
