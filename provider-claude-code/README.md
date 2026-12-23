@@ -345,10 +345,10 @@ agent started with `harness::spawn` has its own. Each conversation starts on a
 settings file of its own, because Claude Code's daemon hands its own
 environment to every session, and that may be another conversation's shell. It
 is `claude-settings/<session id>.json` in the worker's state folder, named by a
-hash of the id when that is over 100 characters or has anything but lowercase
-letters, digits, `_` and `-`. It is deleted with the conversation, or, while Claude Code still lists a
-session of it (one in a git worktree of its own, say), when the worker next
-starts after that session is gone.
+hash of the id when that is empty, over 100 characters, or has anything but
+lowercase letters, digits, `_` and `-`. It is deleted with the conversation, or,
+while Claude Code still lists a session of it (one in a git worktree of its own,
+say), when the worker next starts after that session is gone.
 
 A conversation that already runs when you update the worker gets its ids the
 next time Claude Code starts for it. Until then it has none, or, when Claude
