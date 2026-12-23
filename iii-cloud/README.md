@@ -163,7 +163,7 @@ this version of the worker has for a screen.
 | `iii-cloud::values` | `environment_id?`, `manifest?`, `from?` | The names an environment reads and which are set. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`). An agent may call it. |
 | `iii-cloud::values::save`, `iii-cloud::values::skip` | `environment_id`, `items` or `names`, `skip` | Saves the values you chose, or skips names for now, in the environment you name. Yours only. |
 | `iii-cloud::logs::follow`, `iii-cloud::stream::follow` | `environment_id`, `worker?` or `kind`, `deployment_id?` | The live lines of an environment, or the events of a deployment (`deployment`), of its machines (`machines`) or of the environment (`environment`). Yours only. |
-| `iii-cloud::clone` | `repository`, `path` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that is there or is a link, asks for no password, and stops after 10 minutes. Yours only. |
+| `iii-cloud::clone` | `repository`, `path`, `cloud_project_id?` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that is there or is a link, asks for no password, and stops after 10 minutes. With `cloud_project_id` the folder is also remembered as that project's, so an agent can work on it, and the project in use stays. The project must be one you can open (`NO_ACCESS`) and built from that repository (`REPOSITORY_MISMATCH`). Then a folder that already is that repository is taken as it is, and nothing in it changes (`already_there`). Yours only. |
 
 ## Automatic mode
 

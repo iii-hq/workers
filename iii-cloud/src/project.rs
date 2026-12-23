@@ -175,10 +175,94 @@ pub async fn folders_under(ctx: &Ctx, home: &Path, request: FoldersRequest) -> R
 }
 
 /// `iii-cloud::clone`: `git clone https://github.com/<repository> <path>`, the command the page
-/// shows under "Not cloned yet?", into a new folder under the home folder.
-pub async fn clone(_ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
+/// shows under "Not cloned yet?", into a new folder under the home folder. With a cloud project, the folder is
+/// remembered as that project's.
+pub async fn clone(ctx: &Ctx, request: CloneRequest) -> Res<Cloned> {
     let home = std::env::var_os("HOME").ok_or_else(|| CloudError::invalid("no home folder"))?;
-    clone_under(Path::new(&home), request).await
+    clone_for(ctx, Path::new(&home), request, CLONE).await
+}
+
+/// `clone`, with `home` as the home folder, given up past `limit`.
+pub async fn clone_for(
+    ctx: &Ctx,
+    home: &Path,
+    request: CloneRequest,
+    limit: Bounds,
+) -> Res<Cloned> {
+    let Some(id) = request.cloud_project_id.clone() else {
+        return clone_within(home, request, limit).await;
+    };
+    let (repository, dest) = new_folder(home, &request)?;
+    // Before anything is on the disk: a folder of one project is never another's.
+    let (team, project) = crate::place::project(ctx, &id).await?;
+    let name = str_of(&project, "name").unwrap_or_else(|| repository.clone());
+    let built_from = project
+        .pointer("/repository/full_name")
+        .and_then(Value::as_str);
+    if !built_from.is_some_and(|r| r.eq_ignore_ascii_case(&repository)) {
+        let built_from = match built_from {
+            Some(other) => format!("is built from {other}"),
+            None => "has no repository in iii cloud".into(),
+        };
+        return Err(CloudError::new(
+            "REPOSITORY_MISMATCH",
+            format!("{name} {built_from}, not from {repository}."),
+        ));
+    }
+    let cloned = match code_at(ctx, &dest, &repository).await? {
+        Some(path) => Cloned {
+            path: path.to_string_lossy().into_owned(),
+            already_there: true,
+        },
+        None => clone_within(home, request, limit).await?,
+    };
+    ctx.store.update(|s| {
+        let team_name = (s.connection.iter().flat_map(|c| &c.teams))
+            .find(|t| t.id == team)
+            .map(|t| t.name.clone());
+        // Taken up before: the environment and the way the person chose stay. Else no environment is said to run
+        // here, and an agent works in a copy.
+        let before = (s.recent_projects.iter())
+            .find(|r| r.path == cloned.path && r.cloud_project_id == id)
+            .cloned();
+        let (environment_id, environment_name, mode) = match before {
+            Some(r) => (r.environment_id, r.environment_name, r.mode),
+            None => (None, None, WorkspaceMode::Worktree),
+        };
+        s.remember_project(RecentProject {
+            path: cloned.path.clone(),
+            repository,
+            cloud_project_id: id,
+            cloud_project_name: name,
+            team_id: Some(team),
+            team_name,
+            environment_id,
+            environment_name,
+            mode,
+            used_at: now(),
+            missing: false,
+        });
+    });
+    Ok(cloned)
+}
+
+/// The folder, when it is the top of a git work tree whose `origin` is this repository. It is only read. An agent's
+/// own copy is refused.
+async fn code_at(ctx: &Ctx, dir: &Path, repository: &str) -> Res<Option<PathBuf>> {
+    if !crate::home::has_repository(dir, repository).await {
+        return Ok(None);
+    }
+    let top = ["rev-parse", "--show-toplevel"];
+    let Ok(top) = crate::bounded::git_text(dir, &top, crate::bounded::READ).await else {
+        return Ok(None);
+    };
+    // A folder inside a repository has its `origin` too.
+    let top = Path::new(top.trim_end_matches('\n')).canonicalize().ok();
+    let Some(top) = top.filter(|t| Some(t) == dir.canonicalize().ok().as_ref()) else {
+        return Ok(None);
+    };
+    refuse_agent_copy(ctx, &top.to_string_lossy()).await?;
+    Ok(Some(top))
 }
 
 /// A big repository on a slow line; the caller waits for it.
@@ -192,8 +276,8 @@ pub async fn clone_under(home: &Path, request: CloneRequest) -> Res<Cloned> {
     clone_within(home, request, CLONE).await
 }
 
-/// `clone_under`, given up past `limit`.
-pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> Res<Cloned> {
+/// The repository a clone is of, and the new folder it goes into.
+fn new_folder(home: &Path, request: &CloneRequest) -> Res<(String, PathBuf)> {
     let repository = parse_remote(&format!("https://github.com/{}", request.repository.trim()))
         .ok_or_else(|| CloudError::invalid("repository must be owner/name"))?;
     let home = home
@@ -219,6 +303,12 @@ pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> 
             "path is a link to another folder. Pick the name of a new folder.",
         ));
     }
+    Ok((repository, dest))
+}
+
+/// `clone_under`, given up past `limit`.
+pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> Res<Cloned> {
+    let (repository, dest) = new_folder(home, &request)?;
     let url = format!("https://github.com/{repository}");
     let dest_arg = dest.to_string_lossy().into_owned();
     // Given up past the limit, git takes the half-made folder back.
@@ -235,7 +325,8 @@ pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> 
             }
         })?;
     if !out.ok() {
-        let why = out.why().to_string();
+        // The person's git may send GitHub's address to one with their token in it.
+        let why = crate::redact::redact_sign_ins(out.why());
         tracing::warn!(error = %why, "git clone failed");
         let message = if why.contains("already exists") {
             format!("There is already a folder at {dest_arg}. Use it, or pick another path.")
@@ -253,7 +344,10 @@ pub async fn clone_within(home: &Path, request: CloneRequest, limit: Bounds) -> 
             CloudError::new("CLONE_FAILED", message).with_fix(Some(crate::error::cut(&why, 300)))
         );
     }
-    Ok(Cloned { path: dest_arg })
+    Ok(Cloned {
+        path: dest_arg,
+        already_there: false,
+    })
 }
 
 /// `~` and `~/x` as typed on the page, under `home`; any other path as it is.

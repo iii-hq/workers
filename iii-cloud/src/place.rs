@@ -48,15 +48,56 @@ pub fn id<'a>(field: &str, id: &'a str) -> Res<&'a str> {
     }
 }
 
+fn connected(s: &crate::store::State) -> Option<&crate::types::Connection> {
+    (s.connection.as_ref()).filter(|c| c.status == ConnStatus::Connected)
+}
+
+/// The teams to ask for something: the person's, then the ones of what they used here.
+fn teams(s: &crate::store::State) -> Vec<String> {
+    let mut teams: Vec<String> = Vec::new();
+    let conn = connected(s);
+    let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
+    let key = conn.and_then(|c| c.api_key.as_ref()).map(|k| &k.team_id);
+    let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
+    for team in mine.chain(key).chain(recent) {
+        if plain(team) && !teams.contains(team) {
+            teams.push(team.clone());
+        }
+    }
+    teams
+}
+
+/// A cloud project the person can open, as iii cloud has it now, and its team.
+pub async fn project(ctx: &Ctx, project_id: &str) -> Res<(String, Value)> {
+    let project = id("cloud_project_id", project_id)?;
+    for team in ctx.store.read(teams) {
+        let asked = Req::get(format!("/teams/{team}/projects/{project}"));
+        match ctx.call(&asked).await {
+            Ok(body) if crate::project::is_removed(&body) => {
+                return Err(CloudError::new(
+                    "PROJECT_DELETED",
+                    "That project no longer exists in iii cloud.",
+                ));
+            }
+            Ok(body) => return Ok((team, body)),
+            // Another team's, or none of the person's: ask the next.
+            Err(e) if matches!(e.status, Some(403 | 404)) => {}
+            Err(e) => return Err(owner(e)),
+        }
+    }
+    // Signed out, no team was asked: say that, not that the project isn't there.
+    ctx.credential().await?;
+    Err(CloudError::new(
+        "NO_ACCESS",
+        "You can't open that project in iii cloud.",
+    ))
+}
+
 /// Where `environment_id` is: among what this machine knows, else in the person's teams.
 pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
     let environment = id("environment_id", environment_id)?;
     let (known, teams) = ctx.store.read(|s| {
-        let conn = s
-            .connection
-            .as_ref()
-            .filter(|c| c.status == ConnStatus::Connected);
-        let key = conn.and_then(|c| c.api_key.as_ref());
+        let key = connected(s).and_then(|c| c.api_key.as_ref());
         let here = s.project.as_ref().filter(|p| {
             p.environments.iter().any(|e| e.id == environment)
                 || p.environment.as_ref().is_some_and(|e| e.id == environment)
@@ -80,15 +121,7 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
                     .map(|h| h.team_id.clone())
             })
             .filter(|team| plain(team));
-        let mut teams: Vec<String> = Vec::new();
-        let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
-        let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
-        for team in mine.chain(key.map(|k| &k.team_id)).chain(recent) {
-            if plain(team) && !teams.contains(team) {
-                teams.push(team.clone());
-            }
-        }
-        (known, teams)
+        (known, teams(s))
     });
     let at = |team: String| Place {
         team,
