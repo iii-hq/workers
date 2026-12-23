@@ -166,7 +166,7 @@ describe('as it is written', () => {
     await open(speaking({}, log))
     const empty = host.find('lines').id
     log.down = false
-    await host.press('lines-retry')
+    await host.press('retry')
     await host.tick(1500)
     const first = host.find('lines').id
     expect([first === empty, rows().length > 20]).toEqual([false, true])
@@ -549,7 +549,7 @@ describe('when it can’t be read', () => {
     await open(speaking({}, log))
     expect(read(host, 'lines-failed')).toEqual(['Couldn’t read the log', 'iii cloud can’t be reached.', 'Try again'])
     log.down = false
-    await host.press('lines-retry')
+    await host.press('retry')
     await host.tick(1500)
     expect(rows().length).toBeGreaterThan(20)
     await landed(host)

@@ -47,7 +47,7 @@ import {
 import { shortName } from '../model/text'
 import { servedAt } from '../model/versions'
 import { and, bytes, grouped, MINUTE, many, notFromHere, why } from '../model/words'
-import { type Ask, FN, type Kept } from '../store'
+import { type Ask, answerOf, FN, type Kept, useWait } from '../store'
 import { HoldOr } from './give'
 import { HandButton } from './hand'
 import { type House, stateOf, WorkerMark } from './house'
@@ -122,6 +122,8 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
     )
   }
   const seen = () => h().machines().value
+  /** What another size would do is told by what it used. */
+  const waits = useWait(() => other() && answerOf(p().usage()) === undefined && m().name)
   const would = () => {
     const u = used()
     return u && wouldText(u, size())
@@ -182,8 +184,10 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
             enabled={!busy()}
             onChange={(i) => choose(sizes()[i] ?? null)}
           />
-          <Text role="small" testTag="would" visible={!other() || !!would()}>
-            {other() ? (would() ?? '') : 'Slide to see these hours with another size.'}
+          <Text role="small" testTag="would" visible={!other() || !!would() || !p().usage().value}>
+            {!other()
+              ? 'Slide to see these hours with another size.'
+              : (would() ?? (waits() ? 'Reading what it used…' : 'Couldn’t read what it used, nor if this is enough.'))}
           </Text>
           <Small visible={other()} testTag="what-then">
             {other() ? whenText() : ''}
@@ -236,7 +240,7 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
                 primary
                 text={`Give it ${sizeText(size())}`}
                 loading={busy()}
-                enabled={iii.env.online}
+                enabled={iii.env.online && !waits()}
                 what={[p().env(), all(), m(), size()]}
                 send={resize}
               />

@@ -18,7 +18,6 @@ import {
   Scroll,
   Show,
   Spacer,
-  Spinner,
   Text,
   Timestamp,
   untrack,
@@ -27,11 +26,12 @@ import type { Bars, Env } from '../model/api'
 import { nth } from '../model/logs'
 import { BANDS, bandAt, hourOf, lastHourBefore, quickOf, type Speed, speedOf } from '../model/speed'
 import { servedAt } from '../model/versions'
-import { DAY, many, why } from '../model/words'
+import { DAY, many } from '../model/words'
 import { trafficAsk, useRead, useWorld, type World, weekAsk } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { DayAxis, DayMarks, RequestsChart, usePlaceOf } from '../ui/moment'
 import { Choice, Deed, Deeds, Footed, Heading, How, room, Small, share } from '../ui/parts'
+import { Until } from '../ui/until'
 
 export function SpeedPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -273,25 +273,7 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
   return (
     <Show
       when={day()}
-      fallback={
-        <Show
-          when={kept().error}
-          fallback={
-            <Column padding={32} align="center">
-              <Spinner />
-            </Column>
-          }
-        >
-          {(e) => (
-            <EmptyState
-              testTag="speed-failed"
-              icon="gauge"
-              title="Couldn’t read how fast it is"
-              description={`${why(e())}.`}
-            />
-          )}
-        </Show>
-      }
+      fallback={<Until error={kept().error} testTag="speed-failed" icon="gauge" title="Couldn’t read how fast it is" />}
     >
       <Show
         when={day()?.asOf !== null}

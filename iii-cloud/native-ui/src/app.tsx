@@ -22,6 +22,7 @@ import { DataPage, StorePage } from './pages/data'
 import { DayPage } from './pages/day'
 import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
+import { NeedsPage } from './pages/home'
 import { LogsPage } from './pages/logs'
 import { RequestPage } from './pages/logs-request'
 import { MachinePage, MachinesPage } from './pages/machines'
@@ -32,6 +33,7 @@ import { SpeedPage } from './pages/speed'
 import { UpPage } from './pages/up'
 import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
+import { WeekPage } from './pages/week'
 import { screen } from './ui/parts'
 import { widgets } from './widgets'
 
@@ -39,6 +41,8 @@ defineApp({
   catalog: 6,
   pages: {
     root: screen(RootPage),
+    needs: screen(NeedsPage),
+    week: screen(WeekPage),
     env: screen(EnvPage),
     logs: screen(LogsPage),
     request: screen(RequestPage),

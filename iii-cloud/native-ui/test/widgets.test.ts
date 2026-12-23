@@ -86,14 +86,13 @@ describe('every widget', () => {
       }
       const { connection } = status()
       const out = { ...(connection as Json), status: 'signed_out', user: null, teams: [] }
-      expect(await way({ ...whole(), status: status({ connection: out }) })).toEqual([
-        ['Sign in to see it here'],
-        'root',
-      ])
-      expect(await way(whole(world({ projects: [] })))).toEqual([['No project yet'], 'root'])
+      // Its own page where it is about all of them, and the one of what needs you where it is about one.
+      const to = { everyone: 'day', week: 'week' }[id] ?? 'needs'
+      expect(await way({ ...whole(), status: status({ connection: out }) })).toEqual([['Sign in to see it here'], to])
+      expect(await way(whole(world({ projects: [] })))).toEqual([['No project yet'], to])
       const down = world()
       down.refused = { '/projects/summary': { status: 503, code: 'X', message: 'x' } }
-      expect(await way(whole(down))).toEqual([['Couldn’t read your projects'], 'root'])
+      expect(await way(whole(down))).toEqual([['Couldn’t read your projects'], to])
       await home(id, sizes[0])
     })
 
@@ -403,12 +402,12 @@ describe('what the log repeats', () => {
 describe('the week', () => {
   const asked = () =>
     called(host, 'iii-cloud::api').filter((p) => /\/deployments$/.test(String(p.path)) && !!(p.query as Json)?.since)
-  it('says what every project sent up in seven days, and opens the first page', async () => {
+  it('says what every project sent up in seven days, and opens each one’s part of it', async () => {
     await home('week', 'L')
     const [title] = read(host, 'week-title')
     expect(title).toMatch(/^\d+ went live$/)
     expect(read(host, 'week-text')[0]).toMatch(/^1 failed, fixed within a day\. 1 waits, 1 is on its way\.$/)
-    expect(frame('week').open).toBe('root')
+    expect(frame('week').open).toBe('week')
   })
 
   it('asks each environment once, only for these days, and only where something went up', async () => {

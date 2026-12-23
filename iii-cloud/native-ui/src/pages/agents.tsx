@@ -8,7 +8,6 @@ import {
   EmptyState,
   type Hue,
   iii,
-  Page,
   Row,
   Scroll,
   Show,
@@ -33,19 +32,17 @@ import { grouped, lasting, many, TOO_OLD, why } from '../model/words'
 import { allHandoffsAsk, FN, now, unseenIn, useRead, useWorld, type World } from '../store'
 import { Ask, Goes, lookOf, StageMark, Stretch, useAnswers } from '../ui/agent'
 import { DayBars } from '../ui/clock'
-import { Gate } from '../ui/gate'
+import { AllPage } from '../ui/gate'
 import { openAgent } from '../ui/hand'
-import { Each, EnvTag, huesOf, room, Silence, Small } from '../ui/parts'
+import { Each, EnvTag, huesOf, room, Small } from '../ui/parts'
 
 export function AgentsPage() {
   const world = useWorld()
   const hue = createMemo(() => huesOf(world.projects()))
   return (
-    <Page testTag="agents" title="Agents" top={<Silence world={world} />}>
-      <Gate world={world}>
-        <Agents world={world} hue={hue()} />
-      </Gate>
-    </Page>
+    <AllPage world={world} testTag="agents" title="Agents">
+      <Agents world={world} hue={hue()} />
+    </AllPage>
   )
 }
 

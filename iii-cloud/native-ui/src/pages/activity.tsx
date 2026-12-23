@@ -10,7 +10,6 @@ import {
   createMemo,
   createSignal,
   Divider,
-  EmptyState,
   For,
   type Hue,
   IconButton,
@@ -22,7 +21,6 @@ import {
   Row,
   Scroll,
   Show,
-  Spinner,
   StatusDot,
   Text,
   Timestamp,
@@ -35,7 +33,6 @@ import { marksIn } from '../model/versions'
 import { DAY, MINUTE, many, why } from '../model/words'
 import {
   type Ask,
-  again,
   cloud,
   deploymentsAsk,
   now,
@@ -52,6 +49,7 @@ import { Gate, Gone } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
 import { Dated, Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
 import { EventRow } from '../ui/thread'
+import { Until } from '../ui/until'
 
 const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
   const raw = await cloud(`/teams/${p.teamId}/projects/${p.id}/activity`, cursor ? { cursor } : {})
@@ -219,28 +217,7 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
     <Show
       when={read()}
       fallback={
-        <Show
-          when={newest().error}
-          fallback={
-            <Column weight={1} padding={32} align="center">
-              <Spinner />
-            </Column>
-          }
-        >
-          {(e) => (
-            <EmptyState
-              testTag="record-failed"
-              icon="history"
-              title="Couldn’t read who changed what"
-              description={`${why(e())}.`}
-              actions={
-                <Button testTag="retry" small onPress={() => again((k) => k === `record ${p().id}`)}>
-                  Try again
-                </Button>
-              }
-            />
-          )}
-        </Show>
+        <Until error={newest().error} testTag="record-failed" icon="history" title="Couldn’t read who changed what" />
       }
     >
       <Row weight={1} align="stretch">

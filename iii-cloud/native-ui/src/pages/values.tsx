@@ -18,7 +18,6 @@ import {
   ListDetail,
   ListRow,
   type NodeRef,
-  onCleanup,
   Page,
   Row,
   Scroll,
@@ -51,7 +50,7 @@ import {
 } from '../model/plates'
 import type { Values } from '../model/values'
 import { MINUTE, many, why } from '../model/words'
-import { type Ask, cloud, envPath, sure, toast, useReads, useWorld, valuesAsk, type World } from '../store'
+import { type Ask, cloud, envPath, sure, toast, useReads, useWait, useWorld, valuesAsk, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { About, GiveIt, Story, sendIt, sourceOf, useDraft, type Worth, WorthHead, worthText } from '../ui/give'
 import { SIDE } from '../ui/loglines'
@@ -218,12 +217,7 @@ function Beside(props: {
   const mine = () => values().get(`values ${env().id}`)
   const whose = createMemo(() => `${props.scope} ${env().id}`)
   /** Who reads each name is known a moment later: the wall waits for it, and not for long. */
-  const [waited, setWaited] = createSignal('')
-  createEffect(() => {
-    const who = whose()
-    const soon = setTimeout(() => setWaited(who), 500)
-    onCleanup(() => clearTimeout(soon))
-  })
+  const early = useWait(whose, 500)
   /**
    * What is only not read yet would look like what couldn't be. And the wall
    * is made once, not again for every answer that comes in time.
@@ -232,7 +226,7 @@ function Beside(props: {
     of.every(
       (x) =>
         (x.values || values().get(`values ${x.env.id}`)?.error) &&
-        (x.reads || reads().get(`variables ${x.env.id}`)?.error || waited() === whose()),
+        (x.reads || reads().get(`variables ${x.env.id}`)?.error || !early()),
     )
   const sections = createMemo<readonly Section[]>(() => {
     const acts = setters()

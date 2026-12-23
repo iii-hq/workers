@@ -73,7 +73,7 @@ describe('nobody signed in', () => {
     await open(w)
     expect(read(host, 'error')).toEqual([
       'Couldn’t read iii cloud',
-      'The iii-cloud worker here is too old for it',
+      'The iii-cloud worker here is too old for it.',
       'Try again',
     ])
   })
@@ -189,7 +189,7 @@ describe('nothing about what is paid', () => {
       message: 'The reason nobody should read here',
     }
     await open(w)
-    expect(read(host, 'error')).toEqual(['Couldn’t read your projects', 'Ask an owner of the team', 'Try again'])
+    expect(read(host, 'error')).toEqual(['Couldn’t read your projects', 'Ask an owner of the team.', 'Try again'])
   })
   it('isn’t in the bundle’s own words', async () => {
     await open(worker(world()))

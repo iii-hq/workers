@@ -22,7 +22,6 @@ import {
   Segmented,
   Show,
   Slider,
-  Spinner,
   Text,
   Timestamp,
   ValueView,
@@ -56,6 +55,7 @@ import { HoldOr } from './give'
 import { Each, Heading, low, room } from './parts'
 import { Release, type ReleaseState } from './release'
 import { useSoon } from './soon'
+import { Until } from './until'
 
 const configAsk = (e: Env): Ask<Config> => ({
   key: `config ${e.id}`,
@@ -538,23 +538,12 @@ export function ConfigView(props: {
     <Show
       when={config()}
       fallback={
-        <Show
-          when={kept().error}
-          fallback={
-            <Column padding={32} align="center">
-              <Spinner />
-            </Column>
-          }
-        >
-          {(e) => (
-            <EmptyState
-              testTag="config-failed"
-              icon="sliders-horizontal"
-              title="Couldn’t read what they are told"
-              description={`${why(e())}.`}
-            />
-          )}
-        </Show>
+        <Until
+          error={kept().error}
+          testTag="config-failed"
+          icon="sliders-horizontal"
+          title="Couldn’t read what they are told"
+        />
       }
     >
       <Show

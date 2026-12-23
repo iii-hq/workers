@@ -16,7 +16,6 @@ import {
   Row,
   Scroll,
   Show,
-  Spinner,
   Text,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
@@ -25,8 +24,9 @@ import { shortName } from '../model/text'
 import { and, MINUTE, why } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
-import { Bare } from '../ui/house'
+import { Bare, Over } from '../ui/house'
 import { Heading, How, low, room, Small } from '../ui/parts'
+import { Until } from '../ui/until'
 import {
   ExportButton,
   type Keeps,
@@ -64,26 +64,13 @@ const Read = (props: { keeps: Keeps; hue: Hue; children: Element }) => (
   <Show
     when={props.keeps.stores().value}
     fallback={
-      <Show
-        when={props.keeps.stores().error}
-        fallback={
-          <Column weight={1} padding={32} align="center">
-            <Spinner />
-          </Column>
-        }
-      >
-        {(e) => (
-          <Bare
-            env={props.keeps.env()}
-            hue={props.hue}
-            world={props.keeps.world}
-            tag="data-failed"
-            icon="database"
-            title="Couldn’t read what it keeps"
-            text={`${why(e())}.`}
-          />
-        )}
-      </Show>
+      <Until
+        error={props.keeps.stores().error}
+        testTag="data-failed"
+        icon="database"
+        title="Couldn’t read what it keeps"
+        over={<Over env={props.keeps.env()} hue={props.hue} world={props.keeps.world} />}
+      />
     }
   >
     <Show

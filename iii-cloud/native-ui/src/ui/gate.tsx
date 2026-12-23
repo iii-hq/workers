@@ -1,12 +1,14 @@
 /** What stands before the projects: signing in, a key that opens one environment only, nothing made yet, no answer. */
 
-import { type Accessor, Button, createMemo, EmptyState, iii, type JSX, Match, Show, Spinner } from '@iii-dev/native-ui'
+import { Button, createMemo, EmptyState, type JSX, Match, Page, Show, Spinner } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { isBusy, signIn } from '../actions'
-import { and, why } from '../model/words'
-import { again, unseenIn, type World } from '../store'
+import { and } from '../model/words'
+import { unseenIn, type World } from '../store'
 import { mayBegin, openNew } from './begin'
+import { Silence } from './parts'
 import { SignIn } from './signin'
+import { Refused } from './until'
 
 export function Gate(props: {
   world: World
@@ -22,19 +24,7 @@ export function Gate(props: {
   return (
     <Choose fallback={<Spinner testTag="loading" padding={32} />}>
       <Match when={failed()}>
-        {(e: Accessor<Error>) => (
-          <EmptyState
-            testTag="error"
-            icon="cloud"
-            title="Couldn’t read iii cloud"
-            description={why(e())}
-            actions={
-              <Button testTag="retry" small enabled={iii.env.online} onPress={() => again()}>
-                Try again
-              </Button>
-            }
-          />
-        )}
+        <Refused error={failed()} testTag="error" icon="cloud" title="Couldn’t read iii cloud" />
       </Match>
       <Match when={look().value && look().value?.sign !== 'in'}>
         <SignIn world={props.world} />
@@ -54,16 +44,11 @@ export function Gate(props: {
       </Match>
       <Match when={props.bare && look().value}>{props.children}</Match>
       <Match when={props.world.ready() && unread()}>
-        <EmptyState
+        <Refused
+          error={props.world.silent()[0]?.error}
           testTag="error"
           icon="cloud"
           title="Couldn’t read your projects"
-          description={why(props.world.silent()[0]?.error)}
-          actions={
-            <Button testTag="retry" small enabled={iii.env.online} onPress={() => again()}>
-              Try again
-            </Button>
-          }
         />
       </Match>
       <Match when={!props.empty && props.world.ready() && props.world.projects().length === 0}>
@@ -106,3 +91,10 @@ export function Gone(props: { world: World; what: 'environment' | 'project' }) {
     />
   )
 }
+
+/** A page about every project: what can't be read over it, and what stands before them in its place. */
+export const AllPage = (props: { world: World; testTag: string; title: string; children: JSX.Element }) => (
+  <Page testTag={props.testTag} title={props.title} top={<Silence world={props.world} />}>
+    <Gate world={props.world}>{props.children}</Gate>
+  </Page>
+)

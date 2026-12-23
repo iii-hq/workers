@@ -92,19 +92,19 @@ export const isEmpty = (h: House): boolean => h.machines().value?.running === fa
 const busyEngine = (m: Machines | null): boolean => m?.engine.status === 'restarting'
 
 /** Where there is nothing to draw: which environment it is, and why. */
-export const Bare = (props: {
+interface Whose {
   env: Env
   hue: Hue
   world: World
-  tag: string
-  icon: string
-  title: string
-  text: string
-}) => (
+}
+export const Over = (props: Whose) => (
+  <Column padding={[10, 16, 0, 16]}>
+    <How env={props.env} hue={props.hue} world={props.world} />
+  </Column>
+)
+export const Bare = (props: Whose & { tag: string; icon: string; title: string; text: string }) => (
   <Column weight={1}>
-    <Column padding={[10, 16, 0, 16]}>
-      <How env={props.env} hue={props.hue} world={props.world} />
-    </Column>
+    <Over {...props} />
     <EmptyState testTag={props.tag} icon={props.icon} title={props.title} description={props.text} />
   </Column>
 )

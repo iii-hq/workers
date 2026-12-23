@@ -14,19 +14,18 @@ import {
   Row,
   Scroll,
   Show,
-  Spinner,
   untrack,
 } from '@iii-dev/native-ui'
 import type { Env } from '../model/api'
 import { talksOf } from '../model/machines'
-import { why } from '../model/words'
 import { useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
-import { Bare, Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
+import { Bare, Cellar, type House, HouseTitle, Over, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
 import { Choice, Deed, Deeds, EnvTag, low, room, Small, share } from '../ui/parts'
 import { RoomView, type Talked, talkAsk, WorkerView } from '../ui/room'
+import { Until } from '../ui/until'
 
 const HOURS = 6
 const PANEL = 340
@@ -53,24 +52,13 @@ function Read(props: { house: House; children: Element }) {
     <Show
       when={kept().value}
       fallback={
-        <Show
-          when={kept().error}
-          fallback={
-            <Column padding={32} align="center">
-              <Spinner />
-            </Column>
-          }
-        >
-          {(e) => (
-            <Bare
-              {...at()}
-              tag="machines-failed"
-              icon="server"
-              title="Couldn’t read its machines"
-              text={`${why(e())}.`}
-            />
-          )}
-        </Show>
+        <Until
+          error={kept().error}
+          testTag="machines-failed"
+          icon="server"
+          title="Couldn’t read its machines"
+          over={<Over {...at()} />}
+        />
       }
     >
       <Show

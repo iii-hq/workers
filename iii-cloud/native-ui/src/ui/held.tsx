@@ -10,7 +10,7 @@ import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { asksYes } from '../model/up'
 import { notFromHere } from '../model/words'
-import { FN, planAsk, useRead, type World } from '../store'
+import { answerOf, FN, planAsk, useRead, useWait, type World } from '../store'
 import { useKept } from './kept'
 import { HoldButton, Small } from './parts'
 import { openDeploy } from './version'
@@ -84,12 +84,13 @@ export function Held(props: {
   const full = () => left().length === 0 && given(d()).size > 0 && !!d().sha && !d().uploaded
   /** Once it has its values: whether it asks for more than that. */
   const plan = useRead(() => (full() ? planAsk(props.env, d().sha as string) : null))
+  const waits = useWait(() => full() && answerOf(plan()) === undefined && d().id)
   /** A yes to something is given where all of it is said, and not from a card. */
   const more = () =>
     d().asks.some((a) => a.code !== 'SECRET_MISSING') ||
     (missing().length === 0 && given(d()).size === 0) ||
     asksYes(plan().value ?? null).length > 0
-  const canSend = () => full() && !more() && !!(plan().value || plan().error)
+  const canSend = () => full() && !more()
   return (
     <Column gap={10} testTag={`held-by:${d().id}`}>
       <For each={[...given(d())]}>
@@ -134,7 +135,7 @@ export function Held(props: {
               testTag={`send:${d().id}`}
               production={props.env.production}
               small={props.small}
-              loading={isBusy(sendKey(props.env))}
+              loading={isBusy(sendKey(props.env)) || waits()}
               what={[props.env, d(), plan().value ?? null]}
               send={sendAgain}
             >

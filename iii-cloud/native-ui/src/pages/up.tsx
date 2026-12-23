@@ -21,7 +21,6 @@ import {
   Row,
   Scroll,
   Show,
-  Spinner,
   Steps,
   Text,
   Timestamp,
@@ -52,6 +51,7 @@ import { Brick, bricksIn, Hatch, ROW, Shell } from '../ui/bricks'
 import { EnvFrame } from '../ui/envframe'
 import { Lack } from '../ui/lack'
 import { EnvTag, Footed, Heading, HoldButton, room, Small } from '../ui/parts'
+import { Until } from '../ui/until'
 
 export function UpPage(props: { params: JsonObject }) {
   const p = (name: string) => (typeof props.params[name] === 'string' ? String(props.params[name]) : null)
@@ -255,14 +255,7 @@ function Going(props: { way: Accessor<Ready>; ways: readonly Ready[]; world: Wor
     <Show
       when={c()}
       fallback={
-        <Show when={here().error} fallback={<Spinner padding={32} />}>
-          <EmptyState
-            testTag="no-commits"
-            icon="git-branch"
-            title="Its commits couldn’t be read"
-            description={why(here().error)}
-          />
-        </Show>
+        <Until error={here().error} testTag="no-commits" icon="git-branch" title="Its commits couldn’t be read" />
       }
     >
       <Show
