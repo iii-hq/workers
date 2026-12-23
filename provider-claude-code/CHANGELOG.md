@@ -69,6 +69,18 @@
 
 ### Fixed
 
+- **An answer from the Chat reaches the permission dialog of an MCP tool
+  that has a title.** For a tool that asks the person each time, Claude Code
+  does not take the answer from its hook, so the worker gives it in the
+  terminal. It looked there for the tool's name, and Claude Code 2.1.356
+  writes the title the server gives it ("Read this artifact" for
+  `read_shared_artifact`): the card said "allowed", the dialog stayed open,
+  and "Claude Code needs you in its terminal" came after it, with no way to
+  allow from the Chat. The dialog is known by its call too now: its server
+  and all of its arguments. One that shows another call gets nothing.
+  An answer given before Claude Code draws the dialog waits for it, for a
+  second at most.
+
 - **A pasted message can't end its own paste.** The marker that ends a paste
   was taken out of the text once, so one inside another was put together
   again, and Claude Code read the rest as keys: a line that starts with `!`

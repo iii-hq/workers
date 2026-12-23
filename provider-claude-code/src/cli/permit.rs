@@ -30,6 +30,9 @@ use crate::cli::worker::Worker;
 
 /// How long Claude Code may take to close its dialog once the hook answered.
 const TAKEN_MS: u64 = if cfg!(test) { 600 } else { 2_500 };
+/// How long an answer waits for the dialog of its card, which Claude Code
+/// may draw after its hook asked, while no permission dialog shows.
+const RAISED_MS: u64 = if cfg!(test) { 600 } else { 1_000 };
 /// How long the answer waits for a launch, or another answer, to finish.
 const LOCK_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
 /// How long a dialog no card is about shows before a terminal card opens.
@@ -236,14 +239,24 @@ impl Worker {
             .await
     }
 
-    /// The identity of the permission dialog about `tool` the terminal
-    /// shows now: when a card's answer comes, before the hook gives it to
-    /// Claude Code, the dialog that raised the card.
-    pub fn raised_dialog(&self, id: &str, tool: &str) -> Option<String> {
-        let screen = self.pane(id)?.screen();
-        pane::permission_dialog(&screen)
-            .filter(|d| pane::dialog_names_tool(d, tool))
-            .map(|d| pane::dialog_identity(&d))
+    /// The identity of the permission dialog about the call of `tool` with
+    /// `input` the terminal shows now: when a card's answer comes, before
+    /// the hook gives it to Claude Code, the dialog that raised the card. An
+    /// answer may be faster than Claude Code draws it: with no permission
+    /// dialog on the screen, it is waited for ([`RAISED_MS`]).
+    pub async fn raised_dialog(&self, id: &str, tool: &str, input: &Value) -> Option<String> {
+        let pane = self.pane(id)?;
+        let until = now_ms() + RAISED_MS;
+        loop {
+            if let Some(dialog) = pane::permission_dialog(&pane.screen()) {
+                return pane::dialog_asks(&dialog, tool, input)
+                    .then(|| pane::dialog_identity(&dialog));
+            }
+            if now_ms() >= until {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// [`Self::relay_permission`]; `retry`: Ok, the earlier relay of this
@@ -333,7 +346,15 @@ impl Worker {
         let Some(pane) = self.pane(id) else {
             return (taken(), None);
         };
-        let Some(dialog) = self.still_asked(id, &pane, tool).await else {
+        // Only the dialog the answer was for (the one that raised the card,
+        // or the one a failed relay was about): another (the next call of
+        // the same tool) waits for an answer of its own, and none seen then
+        // is never answered blind.
+        let expected = match &retry {
+            Ok(failed) => failed.dialog.as_deref(),
+            Err(raised) => raised.as_deref(),
+        };
+        let Some(dialog) = self.still_asked(id, &pane, tool, expected).await else {
             // A first relay's dialog another took the place of meanwhile
             // (not gone): what the terminal shows, never the answer.
             let screen = pane.screen();
@@ -349,14 +370,6 @@ impl Worker {
             return (taken(), None);
         };
         let identity = pane::dialog_identity(&dialog);
-        // Only the dialog the answer was for (the one that raised the card,
-        // or the one a failed relay was about): another (the next call of
-        // the same tool) waits for an answer of its own, and none seen then
-        // is never answered blind.
-        let expected = match retry {
-            Ok(failed) => failed.dialog.as_deref(),
-            Err(ref raised) => raised.as_deref(),
-        };
         match expected {
             Some(expected) if expected == identity => {}
             // A first relay's dialog was replaced: what the terminal shows,
@@ -523,16 +536,26 @@ impl Worker {
         Ok(json!({ "state": state }))
     }
 
-    /// The permission dialog about `tool` the terminal still shows once
-    /// Claude Code had time to take the hook's answer: the same all along,
-    /// with no card waiting (a dialog drawn after has a card of its own).
-    async fn still_asked(&self, id: &str, pane: &Pane, tool: &str) -> Option<String> {
+    /// The permission dialog about `tool`, or the `expected` one (known by
+    /// its call when it does not name the tool, [`pane::dialog_asks`]), the
+    /// terminal still shows once Claude Code had time to take the hook's
+    /// answer: the same all along, with no card waiting (a dialog drawn
+    /// after has a card of its own).
+    async fn still_asked(
+        &self,
+        id: &str,
+        pane: &Pane,
+        tool: &str,
+        expected: Option<&str>,
+    ) -> Option<String> {
         let since = now_ms();
         let mut first: Option<String> = None;
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let dialog = pane::permission_dialog(&pane.screen())?;
-            if !pane::dialog_names_tool(&dialog, tool) {
+            if expected != Some(pane::dialog_identity(&dialog).as_str())
+                && !pane::dialog_names_tool(&dialog, tool)
+            {
                 return None;
             }
             match &first {
@@ -551,11 +574,17 @@ impl Worker {
         }
     }
 
-    /// While a permission card about `tool` waits: answers once the person
-    /// answered Claude Code's own dialog in the terminal (it showed, then
-    /// closed on two looks in a row; a hint in place of its footer is no
-    /// close), with what the terminal shows after. Pends for good otherwise.
-    pub async fn answered_in_terminal(&self, id: &str, tool: &str) -> Option<&'static str> {
+    /// While a permission card about the call of `tool` with `input` waits:
+    /// answers once the person answered Claude Code's own dialog in the
+    /// terminal (it showed, then closed on two looks in a row; a hint in
+    /// place of its footer is no close), with what the terminal shows after.
+    /// Pends for good otherwise.
+    pub async fn answered_in_terminal(
+        &self,
+        id: &str,
+        tool: &str,
+        input: &Value,
+    ) -> Option<&'static str> {
         let mut seen: Option<String> = None;
         let mut gone = 0;
         loop {
@@ -566,7 +595,7 @@ impl Worker {
             };
             let screen = pane.screen();
             match pane::permission_dialog(&screen) {
-                Some(dialog) if pane::dialog_names_tool(&dialog, tool) => {
+                Some(dialog) if pane::dialog_asks(&dialog, tool, input) => {
                     seen = Some(dialog);
                     gone = 0;
                 }
@@ -1158,7 +1187,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})).await,
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1190,6 +1219,76 @@ esac
         w.stop();
     }
 
+    // Prevents: "Allow once" said to be applied while Claude Code 2.1.356
+    // still asked, and a terminal card sending the person there: its dialog
+    // had the tool's title ("Read this artifact"), not its name
+    // (read_shared_artifact, 2026-12-22).
+    #[tokio::test]
+    async fn a_dialog_under_the_tool_s_title_gets_the_answer_of_its_call_only() {
+        const SHARED: &str = "mcp__claude-artifacts__read_shared_artifact";
+        let rule = "\u{254C}".repeat(40);
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for (slug, chosen) in [("0000-demo", vec!["chose Yes"]), ("1111-other", vec![])] {
+            std::fs::write(
+                root.join("held"),
+                format!(
+                    "Claude Artifacts — Read this artifact Tool: (MCP)\r\n{rule}\r\n slug: \"{slug}\"\r\n limit: 60\r\n{rule}\r\n About the Claude Artifacts — Read this artifact Tool:"
+                ),
+            )
+            .unwrap();
+            let _ = std::fs::remove_file(root.join("calls"));
+            let w = worker(root);
+            attached(&w).await;
+            let input = json!({ "slug": "0000-demo", "limit": 60 });
+            w.relay_permission(
+                "c1",
+                "cc_p_1",
+                SHARED,
+                "Read shared artifact",
+                Decision::AllowOnce,
+                w.raised_dialog("c1", SHARED, &input).await,
+            )
+            .await;
+            assert_eq!(chose(root), chosen, "{slug}");
+            w.stop();
+        }
+    }
+
+    // Prevents: an answer faster than Claude Code draws its dialog never
+    // reaching it (tier 2, 2.1.356): no dialog was seen before the hook
+    // answered, so none was answered after.
+    #[tokio::test]
+    async fn an_answer_waits_for_its_dialog_to_be_drawn() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(
+            root.join("held"),
+            "Claude Artifacts — Read All Comments Tool: (MCP)",
+        )
+        .unwrap();
+        attached(&w).await;
+        let pane = w.pane("c1").unwrap();
+        pane.write(b"c").unwrap();
+        until("a blank screen", || pane.screen().trim().is_empty()).await;
+        let late = {
+            let pane = pane.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                pane.write(b"x").unwrap();
+            })
+        };
+        let raised = w.raised_dialog("c1", TOOL, &json!({})).await;
+        assert!(raised.is_some_and(|d| d.contains("Read All Comments")));
+        late.await.unwrap();
+        // One that never comes holds the answer for a moment only.
+        pane.write(b"c").unwrap();
+        until("a blank screen", || pane.screen().trim().is_empty()).await;
+        assert_eq!(w.raised_dialog("c1", TOOL, &json!({})).await, None);
+        w.stop();
+    }
+
     // Prevents: a denial chosen as "don't ask again", or its words lost.
     #[tokio::test]
     async fn a_denial_is_no_and_its_words_are_the_next_message() {
@@ -1212,7 +1311,7 @@ esac
             TOOL,
             "Read all comments",
             choice,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})).await,
         )
         .await;
         let states: Vec<String> = relays(&w).into_iter().map(|r| r.0).collect();
@@ -1249,7 +1348,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})).await,
         )
         .await;
         // Claude Code took it: applied, nothing typed.
@@ -1266,7 +1365,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})).await,
         )
         .await;
         w.stop();
@@ -1294,7 +1393,7 @@ esac
             TOOL,
             "Read all comments",
             Decision::AllowOnce,
-            w.raised_dialog("c1", TOOL),
+            w.raised_dialog("c1", TOOL, &json!({})).await,
         )
         .await;
         assert!(chose(root).is_empty(), "{:?}", calls(root));
@@ -1325,7 +1424,7 @@ esac
                 TOOL,
                 "Read all comments in claude-artifacts",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})).await,
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -1388,7 +1487,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})).await,
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -1497,7 +1596,7 @@ esac
                 TOOL,
                 "Read all comments",
                 always,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})).await,
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1632,7 +1731,7 @@ esac
         assert!(pane::dialog_names_tool(&dialog, "Write"), "{dialog}");
         let watch = {
             let w = w.clone();
-            tokio::spawn(async move { w.answered_in_terminal("c1", "Write").await })
+            tokio::spawn(async move { w.answered_in_terminal("c1", "Write", &json!({})).await })
         };
         tokio::time::sleep(Duration::from_millis(400)).await;
         w.pane("c1").unwrap().write(b"\x1b[B").unwrap();
@@ -1655,7 +1754,7 @@ esac
                 "Write",
                 "Overwrite src/billing.ts",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", "Write"),
+                w.raised_dialog("c1", "Write", &json!({})).await,
             )
             .await;
         assert_eq!(outcome, Relayed::Applied("allowed".into()));
@@ -1684,7 +1783,7 @@ esac
                     TOOL,
                     "Read all comments",
                     Decision::AllowOnce,
-                    w.raised_dialog("c1", TOOL),
+                    w.raised_dialog("c1", TOOL, &json!({})).await,
                 )
                 .await
             })
@@ -1711,7 +1810,7 @@ esac
                     TOOL,
                     "Read all comments",
                     Decision::AllowOnce,
-                    w.raised_dialog("c1", TOOL),
+                    w.raised_dialog("c1", TOOL, &json!({})).await,
                 )
                 .await
             })
@@ -1925,7 +2024,7 @@ esac
             attached(&w).await;
             let watch = {
                 let w = w.clone();
-                tokio::spawn(async move { w.answered_in_terminal("c1", TOOL).await })
+                tokio::spawn(async move { w.answered_in_terminal("c1", TOOL, &json!({})).await })
             };
             tokio::time::sleep(Duration::from_millis(400)).await;
             let pane = w.pane("c1").unwrap();
@@ -2365,7 +2464,7 @@ esac
         attached(&w).await;
         let watch = {
             let w = w.clone();
-            tokio::spawn(async move { w.answered_in_terminal("c1", TOOL).await })
+            tokio::spawn(async move { w.answered_in_terminal("c1", TOOL, &json!({})).await })
         };
         tokio::time::sleep(Duration::from_millis(400)).await;
         let pane = w.pane("c1").unwrap();
@@ -2785,7 +2884,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})).await,
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
@@ -2869,7 +2968,7 @@ esac
         attached(&w).await;
         drawn(&w, "Read All Comments").await;
         let pane = w.pane("c1").unwrap();
-        let raised = w.raised_dialog("c1", TOOL);
+        let raised = w.raised_dialog("c1", TOOL, &json!({})).await;
         assert!(raised.is_some());
         let relay = w.relay_permission(
             "c1",
@@ -2917,7 +3016,7 @@ esac
                 TOOL,
                 "Read all comments",
                 Decision::AllowOnce,
-                w.raised_dialog("c1", TOOL),
+                w.raised_dialog("c1", TOOL, &json!({})).await,
             )
             .await;
         assert!(matches!(outcome, Relayed::Failed(_)), "{outcome:?}");
