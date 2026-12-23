@@ -34,7 +34,7 @@ import {
 import type { Env, Level, Project } from '../model/api'
 import { beganAt, type State, WORD } from '../model/day'
 import { whenHeard } from '../model/heard'
-import { sameList } from '../model/same'
+import { markOf, sameList } from '../model/same'
 import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
 import { Keeps, useKeeps } from './kept'
@@ -420,30 +420,56 @@ export const Dated = (props: {
 /** How long a finger stays before it counts, after the quarter of a second the host waits. */
 export const HOLD_MS = 700
 
+/** What a button sends: `send` is given `what`, and reads nothing by itself. */
+export interface Sends<A extends readonly unknown[], R> {
+  what: readonly [...A]
+  send: (...what: A) => R | Promise<R>
+  /** What came of it. */
+  onSent?: (came: R) => void
+}
+export const sendNow = async <A extends readonly unknown[], R>(of: Sends<A, R>, what = of.what): Promise<void> => {
+  const came = await of.send(...(what as unknown as A))
+  of.onSent?.(came)
+}
+const CHANGED = 'It changed meanwhile. Nothing was sent.'
+
 /**
  * What changes production: held, not tapped. Letting go before the time, or
  * moving away, does nothing; a tap says how it works.
+ *
+ * A hold is of what the button said when the finger came down: what is sent
+ * is taken then. The page is read again meanwhile, and nobody sees the words
+ * change under `Keep holding…`: when the button says or sends another thing
+ * by the end, or isn't there any more, nothing is sent, and that is said.
  */
-export function HoldButton(props: {
-  children: string
-  onHeld: () => void
-  /** Whether it changes production: a tap says so. */
-  production: boolean
-  kind?: 'primary' | 'destructive' | 'outline' | 'secondary'
-  icon?: IconName
-  small?: boolean
-  loading?: boolean
-  enabled?: boolean
-  weight?: number
-  testTag?: string
-}) {
+export function HoldButton<A extends readonly unknown[], R>(
+  props: Sends<A, R> & {
+    children: string
+    /** Whether it changes production: a tap says so. */
+    production: boolean
+    kind?: 'primary' | 'destructive' | 'outline' | 'secondary'
+    icon?: IconName
+    small?: boolean
+    loading?: boolean
+    enabled?: boolean
+    weight?: number
+    testTag?: string
+  },
+) {
   const [holding, setHolding] = createSignal(false)
   let timer: ReturnType<typeof setTimeout> | undefined
+  /** The words, what is sent, and its mark, as they were when the finger came down. */
+  let held: { says: string; what: Sends<A, R>['what']; mark: string } | null = null
+  const enabled = () => (props.enabled ?? true) && !props.loading
   const stop = () => {
     clearTimeout(timer)
+    held = null
     setHolding(false)
   }
-  onCleanup(stop)
+  onCleanup(() => {
+    if (held) toast(CHANGED, 'error')
+    stop()
+  })
   return (
     <Button
       testTag={props.testTag}
@@ -452,15 +478,20 @@ export function HoldButton(props: {
       small={props.small}
       weight={props.weight}
       loading={props.loading}
-      enabled={(props.enabled ?? true) && !props.loading}
+      enabled={enabled()}
       a11yLabel={`${props.children}. Press and hold.`}
       onPress={() => toast(props.production ? 'Press and hold: this changes production' : 'Press and hold')}
       onHold={(phase) => {
         if (phase !== 'start') return void (phase === 'back' ? undefined : stop())
+        clearTimeout(timer)
+        held = { says: props.children, what: props.what, mark: markOf(props.what) }
         setHolding(true)
         timer = setTimeout(() => {
+          const then = held
           stop()
-          props.onHeld()
+          if (!then || !enabled() || then.says !== props.children || then.mark !== markOf(props.what))
+            return toast(iii.env.online ? CHANGED : 'The engine isn’t connected. Nothing was sent.', 'error')
+          void sendNow(props, then.what)
         }, HOLD_MS)
       }}
     >

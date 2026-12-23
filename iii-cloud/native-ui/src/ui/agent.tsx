@@ -250,9 +250,9 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
   const [note, setNote] = createSignal<string | null>(null)
   const [going, setGoing] = createSignal<Reach | null>(null)
   const busy = () => isBusy(reachKey(h()))
-  const go = async (reach: Reach) => {
+  const go = async (reach: Reach, of: Hand) => {
     setGoing(reach)
-    const said = await setReach(h(), reach)
+    const said = await setReach(of, reach)
     if (said?.note) setNote(said.note)
     else if (said) close()
   }
@@ -309,7 +309,14 @@ export function Reins(props: { of: Hand; env: Env; world: World; numbered: Numbe
               </Text>
             )}
           </Show>
-          <Ways ways={ways()} tag="reach" loading={busy() ? going() : null} busy={busy()} onGo={(to) => void go(to)} />
+          <Ways
+            ways={ways()}
+            tag="reach"
+            loading={busy() ? going() : null}
+            busy={busy()}
+            of={[h()]}
+            onGo={(to, of) => void go(to, of)}
+          />
           <Show when={ways().some((w) => w.reach === 'production')}>
             <Small testTag="reach-means">
               {`By itself it may then deploy to ${called(props.env)}, go back, restart it and set its variables.`}
@@ -769,7 +776,8 @@ export function Acts(props: {
                   icon="undo-2"
                   small
                   loading={isBusy(backKey(props.env))}
-                  onHeld={() => void goBack(props.env, { target: u().target, serving: u().serving, served: null })}
+                  what={[props.env, { target: u().target, serving: u().serving, served: null }]}
+                  send={goBack}
                 >
                   Undo
                 </HoldButton>

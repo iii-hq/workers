@@ -37,7 +37,7 @@ import type { Value } from '../model/values'
 import { anyTextWorks } from '../model/values'
 import { and, lasting, notFromHere } from '../model/words'
 import { FN, now, type World } from '../store'
-import { EnvTag, Heading, HoldButton, room } from './parts'
+import { EnvTag, Heading, HoldButton, room, type Sends, sendNow } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -217,7 +217,8 @@ const seen = (w: Worth): Seen => ({
   set: w.plate.kind === 'set' || w.plate.kind === 'filled',
   at: w.value?.at ?? null,
 })
-export const sendIt = (w: Worth, what: Give): void => void give(w.env, w.row.name, seen(w), what)
+const asGiven = (w: Worth, what: Give) => [w.env, w.row.name, seen(w), what] as const
+export const sendIt = (w: Worth, what: Give): void => void give(...asGiven(w, what))
 
 /** What a variable is worth, where all of it fits its field: changed from its beginning, the rest would be lost. */
 const plainOf = (w: Worth | null): string | null => {
@@ -276,13 +277,10 @@ export function GiveIt(props: {
   const busy = () => isBusy(setKey(w().env, w().row.name))
   const ready = () => !busy() && iii.env.online
   const able = () => props.world.can(SAVE)
-  const send = (what: Give) => {
+  const send: typeof give = (...of) => {
     // From here on only the call has it.
     if (secret()) setTyped('')
-    sendIt(w(), what)
-  }
-  const type = () => {
-    if (typed() && !busy()) send({ how: 'typed', value: typed(), secret: secret() })
+    return give(...of)
   }
   const from = createMemo(() => sourceOf(w(), props.envs))
   const changed = () => typed().length > 0 && typed() !== w().value?.raw
@@ -307,7 +305,8 @@ export function GiveIt(props: {
             env={w().env}
             says={awayText(w().env, w().value, w().plate, w().row.readers, w().reads, going(w().env))}
             loading={busy()}
-            onAway={() => void takeValue(w().env, w().row.name, seen(w()))}
+            what={[w().env, w().row.name, seen(w())]}
+            send={takeValue}
             onKeep={() => setLeaving(false)}
           />
         </Show>
@@ -352,7 +351,8 @@ export function GiveIt(props: {
             primary
             loading={busy()}
             enabled={changed() && ready()}
-            onDone={type}
+            what={asGiven(w(), { how: 'typed', value: typed(), secret: secret() })}
+            send={send}
             text={there() ? 'Change it' : 'Set it'}
           />
           <Show when={from()}>
@@ -361,7 +361,8 @@ export function GiveIt(props: {
                 testTag="copy-from"
                 env={w().env}
                 enabled={ready()}
-                onDone={() => send({ how: 'copy', from: e() })}
+                what={asGiven(w(), { how: 'copy', from: e() })}
+                send={send}
                 text={`Copy ${e().name}’s`}
               />
             )}
@@ -373,7 +374,8 @@ export function GiveIt(props: {
               // Over one that is there it is always held: what has the one before stops being let in.
               hold={there()}
               enabled={ready()}
-              onDone={() => send({ how: 'random' })}
+              what={asGiven(w(), { how: 'random' })}
+              send={send}
               text={there() ? 'A new random one' : 'A random one'}
             />
           </Show>
@@ -388,7 +390,8 @@ export function GiveIt(props: {
             kind="outline"
             icon="rotate-cw"
             loading={isBusy(restartKey(w().env, groups()))}
-            onHeld={() => void restart(w().env, groups())}
+            what={[w().env, groups()]}
+            send={restart}
           >
             {`Hold to restart ${and(groups().map((g) => shortName(g)))}`}
           </HoldButton>
@@ -399,7 +402,9 @@ export function GiveIt(props: {
               testTag="send-again"
               production={w().env.production}
               loading={isBusy(sendKey(w().env))}
-              onHeld={() => void sendAgain(w().env, d()).then((as) => as?.id && openDeploy(w().env, as.id))}
+              what={[w().env, d()]}
+              send={sendAgain}
+              onSent={(as) => as?.id && openDeploy(w().env, as.id)}
             >
               {`Hold to send #${d().number} again`}
             </HoldButton>
@@ -423,7 +428,9 @@ export const AwayButton = (props: { name: string; small?: boolean; enabled: bool
   </Button>
 )
 /** What follows from taking it away, and then the yes: held in production. */
-export const Away = (props: { env: Env; says: string; loading: boolean; onAway: () => void; onKeep: () => void }) => (
+export const Away = <A extends readonly unknown[], R>(
+  props: Sends<A, R> & { env: Env; says: string; loading: boolean; onKeep: () => void },
+) => (
   <Column gap={10} testTag="leaving">
     <Text role="small" testTag="away-says">
       {props.says}
@@ -435,7 +442,8 @@ export const Away = (props: { env: Env; says: string; loading: boolean; onAway: 
         kind="destructive"
         loading={props.loading}
         enabled={!props.loading && iii.env.online}
-        onDone={() => props.onAway()}
+        what={props.what}
+        send={props.send}
         text={`Take it away from ${props.env.name}`}
       />
       <Button testTag="away-no" kind="ghost" onPress={() => props.onKeep()}>
@@ -446,19 +454,20 @@ export const Away = (props: { env: Env; says: string; loading: boolean; onAway: 
 )
 
 /** Held where it changes production, a tap elsewhere. */
-export function HoldOr(props: {
-  env: Env
-  text: string
-  onDone: () => void
-  testTag: string
-  primary?: boolean
-  kind?: 'destructive'
-  hold?: boolean
-  loading?: boolean
-  enabled: boolean
-  /** Its share of the row it stands in. */
-  weight?: number
-}) {
+export function HoldOr<A extends readonly unknown[], R>(
+  props: Sends<A, R> & {
+    env: Env
+    text: string
+    testTag: string
+    primary?: boolean
+    kind?: 'destructive'
+    hold?: boolean
+    loading?: boolean
+    enabled: boolean
+    /** Its share of the row it stands in. */
+    weight?: number
+  },
+) {
   const kind = () => props.kind ?? (props.primary ? 'primary' : 'outline')
   return (
     <Show
@@ -470,7 +479,7 @@ export function HoldOr(props: {
           weight={props.weight}
           loading={props.loading}
           enabled={props.enabled}
-          onPress={() => props.onDone()}
+          onPress={() => void sendNow(props)}
         >
           {props.text}
         </Button>
@@ -483,7 +492,9 @@ export function HoldOr(props: {
         production={props.env.production}
         loading={props.loading}
         enabled={props.enabled}
-        onHeld={() => props.onDone()}
+        what={props.what}
+        send={props.send}
+        onSent={props.onSent}
       >
         {props.primary || props.kind
           ? `Hold to ${props.text.charAt(0).toLowerCase()}${props.text.slice(1)}`

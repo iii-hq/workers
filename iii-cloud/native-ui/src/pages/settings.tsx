@@ -196,7 +196,8 @@ function Editor(props: {
                   text={stopped() ? 'Start it' : env().production ? 'Hold to stop it' : 'Stop it'}
                   enabled={iii.env.online && !env().starting}
                   loading={busy()}
-                  onDone={() => void (stopped() ? start(env()) : stop(env()))}
+                  what={[env(), stopped()]}
+                  send={(e: Env, on: boolean) => (on ? start(e) : stop(e))}
                 />
               </Row>
             </Show>
@@ -432,7 +433,9 @@ function Whole(props: { of: Of; s: Accessor<Settings>; beside: boolean }) {
                 text="Deploy now"
                 enabled={iii.env.online}
                 loading={isBusy(settingsKey(env()))}
-                onDone={() => void deployAgain(env(), d()).then((as) => as?.id && openDeploy(env(), as.id))}
+                what={[env(), d()]}
+                send={deployAgain}
+                onSent={(as) => as?.id && openDeploy(env(), as.id)}
               />
             </Row>
           )}
@@ -627,7 +630,8 @@ function One(props: { of: Of; d: Domain; own: string | null }) {
           env={env()}
           says={awayDomain(props.d, props.own)}
           loading={busy()}
-          onAway={() => void takeDomain(env(), props.d)}
+          what={[env(), props.d]}
+          send={takeDomain}
           onKeep={() => setLeaving(false)}
         />
       </Show>

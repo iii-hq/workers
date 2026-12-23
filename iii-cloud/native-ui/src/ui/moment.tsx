@@ -761,7 +761,8 @@ export function Steps(props: { place: Place; small?: boolean }) {
                 weight={share()}
                 small={props.small}
                 loading={isBusy(startKey(env()))}
-                onHeld={() => void start(env())}
+                what={[env()]}
+                send={start}
               >
                 Start it
               </HoldButton>

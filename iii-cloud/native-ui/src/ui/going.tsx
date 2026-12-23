@@ -292,7 +292,8 @@ export function CancelButton(props: { env: Env; d: Deployment; small?: boolean }
             weight={share()}
             small={props.small}
             loading={isBusy(cancelKey(props.d))}
-            onHeld={() => void cancel(props.env, props.d)}
+            what={[props.env, props.d]}
+            send={cancel}
           >
             Hold to cancel
           </HoldButton>

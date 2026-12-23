@@ -1,11 +1,34 @@
 /** Handing a problem to an agent: what it gets, and three buttons as long as what each allows. */
 
-import { Button, Column, createSignal, iii, Row, Sheet, Show, Text } from '@iii-dev/native-ui'
-import { hand, handKey, isBusy, type NotPassed, type Passed, type Problem, startChat, withdraw } from '../actions'
+import {
+  Button,
+  Column,
+  createMemo,
+  createSignal,
+  iii,
+  onCleanup,
+  Row,
+  Sheet,
+  Show,
+  Text,
+  untrack,
+} from '@iii-dev/native-ui'
+import {
+  type Handed,
+  hand,
+  handKey,
+  isBusy,
+  type NotPassed,
+  type Passed,
+  type Problem,
+  startChat,
+  withdraw,
+} from '../actions'
 import { DEPLOYS, isOpen, type Reach } from '../model/agents'
 import type { Env } from '../model/api'
-import { and } from '../model/words'
-import type { World } from '../store'
+import { markOf } from '../model/same'
+import { and, called } from '../model/words'
+import { toast, type World } from '../store'
 import { useKept } from './kept'
 import { HoldButton, room, Small, share } from './parts'
 
@@ -56,13 +79,17 @@ const reachText = (w: Way): string =>
  * production is held. A phone says it over each button, and not beside it,
  * where larger text would leave neither its words.
  */
-export function Ways(props: {
+export function Ways<A extends readonly unknown[]>(props: {
   ways: readonly Way[]
   tag: string
   loading: Reach | null
   busy: boolean
-  onGo: (reach: Reach) => void
+  /** What is handed over, or let go further: `onGo` gets it as it was when the button was pressed. */
+  of: readonly [...A]
+  onGo: (reach: Reach, ...of: A) => void
 }) {
+  // Read again they are the same ways, and the same buttons: one that is held isn't built anew under the finger.
+  const ways = createMemo(() => props.ways, [], { equals: (a, b) => markOf(a) === markOf(b) })
   const over = () => room() === 'phone'
   const wide = (w: Way) => (over() ? STAIR[w.wide - 1] * 3 : w.wide)
   return (
@@ -74,7 +101,7 @@ export function Ways(props: {
           </Small>
         ))}
       </Row>
-      {props.ways.map((w) => (
+      {ways().map((w) => (
         <>
           <Small visible={over()}>{reachText(w)}</Small>
           <Row align="center">
@@ -85,7 +112,8 @@ export function Ways(props: {
                 testTag={`${props.tag}:${w.reach}`}
                 loading={props.loading === w.reach}
                 enabled={!props.busy}
-                onHeld={() => props.onGo(w.reach)}
+                what={[w.reach, ...props.of]}
+                send={props.onGo}
               >
                 {w.label}
               </HoldButton>
@@ -96,7 +124,7 @@ export function Ways(props: {
                 weight={wide(w)}
                 loading={props.loading === w.reach}
                 enabled={!props.busy}
-                onPress={() => props.onGo(w.reach)}
+                onPress={() => props.onGo(w.reach, ...(props.of as unknown as A))}
               >
                 {w.label}
               </Button>
@@ -190,7 +218,25 @@ export function CameOf(props: { of: Passed; onDone: () => void }) {
   )
 }
 
-export function HandButton(props: {
+/** What came of it, for who went to another page meanwhile. */
+function fromAway(said: Handed, env: Env): [string, 'error' | 'success' | 'info'] {
+  const at = called(env)
+  if (said === 'no folder')
+    return [`No agent was started on ${at}: ${env.project} has no folder on this computer`, 'error']
+  if ('failed' in said) return [`${at}: ${said.failed}`, 'error']
+  if (!said.draft)
+    return [said.note ? `${at}: ${said.note}` : `An agent works on ${at}`, said.note ? 'info' : 'success']
+  // Nobody is there to open the chat it waits for.
+  void withdraw(said.id)
+  return [`No agent started by itself on ${at}. Hand it over again to open a chat with it`, 'error']
+}
+
+/** What the sheet is about, from when it was opened on: what its buttons hand over. */
+interface Handing {
+  env: Env
+  problem: Problem
+}
+interface HandProps {
   env: Env
   world: World
   problem: () => Problem
@@ -204,35 +250,47 @@ export function HandButton(props: {
   /** What is handed over, where a page has more than one thing to hand. */
   label?: string
   testTag?: string
-}) {
+}
+/** On a desk another environment comes into the same page: each has a button and a sheet of its own. */
+export const HandButton = (props: HandProps) => (
+  <Show when={props.env.id} keyed>
+    {(_id: string) => <HandOne {...props} />}
+  </Show>
+)
+function HandOne(props: HandProps) {
   const name = `${props.testTag ?? 'hand'} ${props.env.id}`
-  const [open, setOpen] = useKept(`${name} open`, false)
+  /** How many are on the page: none once the person went to another environment, or left. */
+  const [shown, setShown] = useKept(`${name} shown`, 0)
+  setShown((n) => n + 1)
+  onCleanup(() => setShown((n) => n - 1))
+  const [open, setOpen] = useKept<Handing | null>(`${name} open`, null)
   const [going, setGoing] = useKept<Reach | null>(`${name} going`, null)
   const [came, setCame] = useKept<Passed | null>(`${name} came`, null)
   const [refused, setRefused] = useKept<NotPassed | null>(`${name} refused`, null)
   const busy = () => isBusy(handKey(props.env))
-  const failed = () => props.problem().failed === true
+  const failed = () => (open()?.problem ?? props.problem()).failed === true
   /** One at work there already: a question goes to it, a fix takes its place. */
   const other = () => agentAt(props.world, props.env)
   const close = () => {
-    setOpen(false)
+    setOpen(null)
     setCame(null)
     setRefused(null)
   }
-  const go = async (reach: Reach) => {
+  const go = async (reach: Reach, of: Handing) => {
     setGoing(reach)
     setRefused(null)
-    const problem = props.problem()
-    const said = await hand(props.env, problem, reach)
+    const said = await hand(of.env, of.problem, reach)
     setGoing(null)
     if (!said) return
+    // Nothing opens over another environment: what came of it is said with the name of its own.
+    if (!untrack(shown)) return void toast(...fromAway(said, of.env))
     if (said === 'no folder') {
       close()
-      return void iii.nav.push('code', { env: props.env.id, reach, problem: { ...problem } })
+      return void iii.nav.push('code', { env: of.env.id, reach, problem: { ...of.problem } })
     }
     if ('failed' in said) {
       setRefused(said)
-      return void setOpen(true)
+      return void setOpen(of)
     }
     if (!said.note) {
       if (!said.draft) {
@@ -240,11 +298,11 @@ export function HandButton(props: {
         return openAgent(said.id)
       }
       // For a version that failed the person's own chat is the way, and nothing went wrong.
-      if (failed() && reach !== 'look' && (await startChat(said.draft))) return close()
+      if (of.problem.failed && reach !== 'look' && (await startChat(said.draft))) return close()
     }
     // Closed meanwhile, it is said all the same.
     setCame(said)
-    setOpen(true)
+    setOpen(of)
   }
   return (
     <Show when={props.world.canHand()}>
@@ -256,11 +314,12 @@ export function HandButton(props: {
           small={props.small}
           weight={props.fill ? share() : props.weight}
           loading={busy() && !open()}
-          onPress={() => setOpen(true)}
+          onPress={() => setOpen({ env: props.env, problem: props.problem() })}
         >
           {props.label ?? 'Hand to an agent'}
         </Button>
-        <Sheet open={open()} title="Hand it to an agent" onDismiss={close}>
+        <Sheet open={!!open()} title="Hand it to an agent" onDismiss={close}>
+          <Small testTag="hand-where">{`About ${called(props.env)}`}</Small>
           <Show when={!came()} fallback={<Show when={came()}>{(c) => <CameOf of={c()} onDone={close} />}</Show>}>
             <Column gap={12} testTag="hand-sheet">
               <Text tone="secondary" visible={props.gets().length > 0} testTag="hand-gets">
@@ -278,7 +337,8 @@ export function HandButton(props: {
                 tag="hand"
                 loading={going()}
                 busy={busy()}
-                onGo={(reach) => void go(reach)}
+                of={[open() as Handing]}
+                onGo={(reach, of) => void go(reach, of)}
               />
               <Show when={refused()}>
                 {(r) => <Refused of={r()} env={props.env} world={props.world} onSee={close} />}

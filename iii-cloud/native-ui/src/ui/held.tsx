@@ -135,7 +135,8 @@ export function Held(props: {
               production={props.env.production}
               small={props.small}
               loading={isBusy(sendKey(props.env))}
-              onHeld={() => void sendAgain(props.env, d(), plan().value ?? null)}
+              what={[props.env, d(), plan().value ?? null]}
+              send={sendAgain}
             >
               {`Send #${d().number} again`}
             </HoldButton>

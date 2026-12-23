@@ -241,7 +241,9 @@ export function LetGo(props: { of: Waiting; onSent: (as: { id: string | null }) 
               weight={1}
               enabled={iii.env.online}
               loading={isBusy(sendKey(env()))}
-              onHeld={() => void sendAgain(env(), d(), plan().value ?? null).then((as) => as && props.onSent(as))}
+              what={[env(), d(), plan().value ?? null]}
+              send={sendAgain}
+              onSent={(as) => as && props.onSent(as)}
             >
               {`Hold to let #${d().number} go on`}
             </HoldButton>

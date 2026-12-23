@@ -33,3 +33,11 @@ export const sameList = (a: readonly unknown[], b: readonly unknown[]): boolean 
   a === b || (a.length === b.length && a.every((v, i) => Object.is(v, b[i])))
 export const sameMap = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): boolean =>
   a === b || (a.size === b.size && [...a].every(([k, v]) => b.has(k) && Object.is(b.get(k), v)))
+
+/**
+ * What is about to be sent, as text to tell it from another: a thing by its
+ * id, for what is told of it may move while a finger stays, and everything
+ * else by all it says.
+ */
+export const markOf = (what: unknown): string =>
+  JSON.stringify(what, (at, v) => (at && isObj(v) ? (v.id ?? v.handoff ?? v) : v))

@@ -267,8 +267,8 @@ function Password(props: { keeps: Keeps; s: Store; l: Login; row?: boolean }) {
   const k = () => props.keeps
   const others = () => props.l.shared.map((id) => k().world.env(id))
   const names = () => others().map((e) => (e ? called(e) : 'another environment'))
-  // What production comes in with is production's too, whichever environment it is changed from.
-  const env = () => ({ ...k().env(), production: k().env().production || others().some((e) => e?.production) })
+  // What production comes in with is production's too, whichever environment it is changed from, and so may be one that isn't known here.
+  const env = () => ({ ...k().env(), production: k().env().production || others().some((e) => !e || e.production) })
   const can = () => k().world.can(FN.write) && isAdmin(k().world, k().env()) && isReady(props.s) && !props.l.turn
   const twice = () => props.s.logins.length > 1
   const Change = () => (
@@ -279,7 +279,8 @@ function Password(props: { keeps: Keeps; s: Store; l: Login; row?: boolean }) {
         text={env().production ? 'Hold to change it' : 'Change it'}
         enabled={iii.env.online}
         loading={isBusy(passwordKey(props.s, props.l))}
-        onDone={() => void changePassword(k().env(), k().name(props.s), props.s, props.l)}
+        what={[k().env(), k().name(props.s), props.s, props.l]}
+        send={changePassword}
       />
     </Show>
   )
