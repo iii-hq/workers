@@ -3913,6 +3913,34 @@ async fn a_project_that_is_taken_off_takes_its_ready_fixes() {
     assert_eq!(w.h.ctx.store.read(left), (0, 0));
 }
 
+/// D-166: a pull request always says what it fixes, also when its only commit is a merge, whose message
+/// is git's.
+#[tokio::test]
+async fn a_pull_request_of_merges_only_says_what_it_fixes() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.may_go_on(2).await;
+    w.a_colleague_commits_on("main");
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    git(
+        &ws,
+        &["merge", "-q", "--no-commit", "--no-ff", "origin/main"],
+    );
+    w.write("worker-compose.yaml", APP);
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "--no-edit"]);
+    let done = w.sends_as("Not used").await;
+    assert_eq!(done.pull_request.unwrap().number, 41);
+    let gh = w.asked_gh();
+    let opened = gh.split("gh pr create").last().unwrap();
+    assert!(
+        opened.contains("--title Fix deployment 41 of production --body ## iii cloud readiness"),
+        "{opened}"
+    );
+}
+
 /// The queue goes on by itself, and what is ready keeps its press: its commit, its branch and its pull
 /// request are the ones that were checked. Once the next one is ready, that one takes both.
 #[tokio::test]

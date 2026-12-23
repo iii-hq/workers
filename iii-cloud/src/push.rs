@@ -137,7 +137,8 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
             let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();
             report = format!("Includes {}.\n\n{report}", with.join(" and "));
         }
-        match pull_request(&gh_bin, ws, repository, branches, over, &report, &secrets).await {
+        let text = (what_it_fixes(ctx, &h, &env.name), report);
+        match pull_request(&gh_bin, ws, repository, branches, over, text, &secrets).await {
             Ok((number, url, new)) => {
                 if new {
                     crate::taken_along::opened(ctx, &h.id, number);
@@ -658,7 +659,7 @@ async fn pull_request(
     repo: &str,
     (head, base): (&str, &str),
     over: Option<&str>,
-    report: &str,
+    (named, report): (String, String),
     secrets: &Secrets,
 ) -> Res<(u64, String, bool)> {
     let args = [
@@ -683,7 +684,8 @@ async fn pull_request(
         let number = pull["number"].as_u64().unwrap_or(0);
         return Ok((number, url.to_owned(), false));
     }
-    let (title, body) = says(ws, base, over, report).await?;
+    let (title, body) = says(ws, base, over, &report).await?;
+    let title = title.unwrap_or(named);
     // Of a commit that was sent some other way: its message is on GitHub already.
     let text = Piece::new(Some("its text"), &format!("{title}\n{body}"));
     let leaks = secrets.leaks(ws, &[], &[text]).await?;
@@ -702,8 +704,13 @@ async fn pull_request(
 
 /// A new pull request's title and text: the whole fix, not its last commit. Its commits' messages,
 /// from the first one on, without the lines that say who wrote them, then the check's report. `over`:
-/// the commit it began at, whose messages are of an earlier fix.
-async fn says(ws: &Path, base: &str, over: Option<&str>, report: &str) -> Res<(String, String)> {
+/// the commit it began at, whose messages are of an earlier fix. No title: it has only merges.
+async fn says(
+    ws: &Path,
+    base: &str,
+    over: Option<&str>,
+    report: &str,
+) -> Res<(Option<String>, String)> {
     let not = [
         Some(format!("^origin/{base}")),
         over.map(|c| format!("^{c}")),
@@ -723,11 +730,25 @@ async fn says(ws: &Path, base: &str, over: Option<&str>, report: &str) -> Res<(S
         let lines: Vec<&str> = message.trim().lines().filter(mine).collect();
         lines.join("\n").trim().to_owned()
     });
-    let mut all: Vec<String> = all.filter(|message| !message.is_empty()).collect();
-    all.push(report.trim().to_owned());
+    let all: Vec<String> = all.filter(|message| !message.is_empty()).collect();
     let text = all.join("\n\n");
-    let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
-    Ok((title.trim().to_owned(), body.trim().to_owned()))
+    let (title, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    let title = Some(title.trim()).filter(|t| !t.is_empty());
+    let body = format!("{}\n\n{}", rest.trim(), report.trim());
+    Ok((title.map(str::to_owned), body.trim().to_owned()))
+}
+
+/// The title of a pull request whose commits say nothing of their own. Its number has no "#": on
+/// GitHub that is a pull request's.
+fn what_it_fixes(ctx: &Ctx, h: &Handoff, env: &str) -> String {
+    let number = ctx.store.read(|s| crate::fix::number_of(s, h));
+    let worker = h.fix.as_ref().and_then(|fix| fix.worker.as_deref());
+    match (h.kind, number, worker) {
+        (HandoffKind::DeployFix, Some(n), _) => format!("Fix deployment {n} of {env}"),
+        (HandoffKind::LiveFix, _, Some(worker)) => format!("Fix the errors of {worker} in {env}"),
+        (HandoffKind::DeployFix | HandoffKind::LiveFix, ..) => format!("Fix {env}"),
+        _ => format!("Publish commits to {env}"),
+    }
 }
 
 /// What the agent does with the answer.
