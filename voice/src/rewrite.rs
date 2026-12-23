@@ -11,7 +11,8 @@
 //! It compares words, so it does not see all of it: a name in place of one
 //! that looks like it, a few words left out of a long text. Numbers are what
 //! hurts most, so each one is compared as the number it is, with its fraction
-//! and what it counts.
+//! and what it counts, and a day or a week with which one it is. The README
+//! lists what is known to get through.
 
 use std::collections::HashSet;
 
@@ -284,7 +285,11 @@ const SAME: &[&[&str]] = &[
     &["quarta", "quartas", "wednesday", "wednesdays", "miercoles"], &["quinta", "quintas", "thursday", "thursdays", "jueves"],
     &["sexta", "sextas", "friday", "fridays", "viernes"], &["sabado", "sabados", "saturday", "saturdays"],
     &["domingo", "domingos", "sunday", "sundays"],
+    &["weekend", "weekends"],
     &["ontem", "yesterday", "ayer"], &["hoje", "today", "hoy"], &["amanha", "tomorrow", "manana"], &["tonight"],
+    // See [`with_days`].
+    &["anteontem", "antes de ontem", "day before yesterday", "anteayer", "antes de ayer"],
+    &["depois de amanha", "day after tomorrow", "pasado manana"],
     &["manha", "manhas", "morning", "mornings", "manana", "am"], &["madrugada", "madrugadas", "am"],
     &["tarde", "tardes", "afternoon", "afternoons", "pm"], &["noite", "noites", "night", "nights", "noche", "noches", "pm"],
     &["evening", "evenings", "pm"], &["noon", "midday", "mediodia", "pm"], &["midnight", "medianoche", "am"],
@@ -298,6 +303,27 @@ const MONTHS: &[&[&str]] = &[
     &["setembro", "september", "septiembre", "sep", "sept"], &["outubro", "october", "octubre", "oct"],
     &["novembro", "november", "noviembre", "nov"], &["dezembro", "december", "diciembre", "dec"],
 ];
+/// Which day, week, month or year it is, by the words before it and those after
+/// it: this one, the next, the last, and so long ago.
+#[rustfmt::skip]
+const WHICH: &[(&[&str], &[&str])] = &[
+    (&["this", "these", "este", "esta", "estes", "estas", "neste", "nesta", "nestes", "nestas", "deste", "desta",
+        "esse", "essa", "esses", "essas", "nesse", "nessa", "nesses", "nessas", "desse", "dessa",
+        "estos", "ese", "esa", "esos", "esas"], &[]),
+    (&["next", "proximo", "proxima", "proximos", "proximas"], &["vem", "viene", "proximo", "proxima"]),
+    (&["last", "ultimo", "ultima", "ultimos", "ultimas"],
+        &["passado", "passada", "passados", "passadas", "pasado", "pasada", "passou", "paso"]),
+    (&["ha", "faz", "hace"], &["ago", "atras"]),
+];
+/// What [`WHICH`] tells of, by the first name of its row in [`SAME`], and the
+/// months. Without "may", which is also a verb.
+#[rustfmt::skip]
+const SPANS: &[&str] = &[
+    "dia", "semana", "weekend", "mes", "ano", "quarter", "trimestre", "manha", "tarde", "noite", "evening",
+    "segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo",
+];
+/// Between the two: "este fim de semana", "sexta-feira que vem".
+const BETWEEN: &[&str] = &["fim", "final", "fin", "de", "few", "coming", "feira", "que"];
 /// These go with a time or a date that says the same without them: "às oito
 /// da manhã" is "8h", and "dia doze de maio" is "12/05". The minutes, only
 /// with their hours.
@@ -309,7 +335,9 @@ const MAY_GO: &[&str] = &[
 ];
 /// "In a week" is "in 1 week". "A semana" is the week.
 #[rustfmt::skip]
-const AFTER_AN: &[&str] = &["second", "minute", "hour", "day", "week", "month", "year", "dollar", "pound"];
+const AFTER_AN: &[&str] = &["second", "minute", "hour", "day", "week", "month", "year", "dollar", "pound", "third"];
+/// The number before one says how many.
+const THIRDS: &[&str] = &["terco", "tercos", "tercio", "tercios", "third", "thirds"];
 const HOURS: &[&str] = &["hora", "horas", "hour", "hours"];
 const MINUTES: &[&str] = &["minuto", "minutos", "minute", "minutes"];
 /// Written after the digits, and says no more than they do: "8h", "1st".
@@ -366,13 +394,12 @@ const NUMBERS: &[(u64, &[&str])] = &[
 #[rustfmt::skip]
 const NOT_SURE: &[(u64, &[&str])] = &[
     (0, &["oh"]), (1, &["um", "uma", "un", "una", "uno", "one", "a", "an", "primeiro", "primeira", "primero", "primera", "first"]),
-    (2, &["dos", "segundo", "segunda", "second"]), (3, &["terceiro", "terceira", "tercero", "tercera", "third"]),
+    (2, &["dos", "segundo", "segunda", "second"]), (3, &["terceiro", "terceira", "tercero", "tercera"]), (3, THIRDS),
     (4, &["quarto", "quarta", "cuarto", "cuarta", "fourth"]), (5, &["quinto", "quinta", "fifth"]),
     (6, &["sexto", "sexta", "sixth"]), (7, &["setimo", "septimo", "seventh"]),
     (8, &["oitavo", "octavo", "eighth"]), (9, &["nono", "noveno", "ninth"]),
     (10, &["decimo", "tenth"]), (11, &["once"]), (12, &["doce", "noon", "mediodia"]),
     (15, &["quarter", "cuarto", "quarto"]), (24, &["midnight", "medianoche"]), (0, &["midnight", "medianoche"]),
-    (45, &["quarter"]),
 ];
 const TIMES: &[(u64, &[&str])] = &[
     (100, &["hundred"]),
@@ -391,9 +418,9 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         return None;
     }
     let ratio = cleaned.chars().count() as f64 / raw.chars().count().max(1) as f64;
-    let said = with_points(words(&spoken(raw)));
+    let said = with_days(with_points(words(&spoken(raw))));
     let (text, markers) = without_markers(cleaned);
-    let kept = with_points(words(&spoken(&text)));
+    let kept = with_days(with_points(words(&spoken(&text))));
     if ratio > MAX_LENGTH_RATIO
         || said.len() < FEW_WORDS
         || said.len().max(kept.len()) > MOST_WORDS
@@ -438,6 +465,7 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
         || lost.iter().any(|word| is(word, &[ASKS]))
         || !taken_back[0] && asks_no_more(&said[0], &kept[0], cleaned)
         || !names_hold(&said, &kept, &still_lost, &hinted)
+        || !dates_hold(&said, &kept, &taken_back)
         || !numbers_hold(&said, &kept, &was, &is_now, markers, &taken_back)
         || !code_holds(raw, cleaned, &taken_back)
     {
@@ -598,6 +626,21 @@ fn with_points(mut words: Vec<String>) -> Vec<String> {
     words
 }
 
+/// The last word of "depois de amanhã" is the whole of it: another day than
+/// "amanhã".
+fn with_days(mut words: Vec<String>) -> Vec<String> {
+    for at in (1..words.len()).rev() {
+        let ends_here = |name: &&&str| {
+            let long = name.split(' ').count();
+            long > 1 && at + 1 >= long && words[at + 1 - long..=at].join(" ") == **name
+        };
+        if let Some(name) = SAME.iter().copied().flatten().find(ends_here) {
+            words[at] = name.to_string();
+        }
+    }
+    words
+}
+
 /// Which of the words that were said the speaker took back.
 fn taken_back(said: &[String], there: &[bool]) -> Vec<bool> {
     let denies = |at: usize| {
@@ -750,6 +793,55 @@ fn names_hold(said: &[String], kept: &[String], lost: &[&str], hinted: &HashSet<
             || is(name, &[MINUTES]) && was.iter().any(|name| is(name, &[HOURS]))
     });
     all_said && none_lost
+}
+
+/// "Next friday" and "a semana passada": where it is said which one it is, the
+/// place of that in [`WHICH`] and what it is said of.
+fn dates(words: &[String]) -> Vec<(usize, usize, usize)> {
+    let span = |word: &str| {
+        let month = MONTHS
+            .iter()
+            .position(|row| row.contains(&word) && word != "may");
+        let is_it = |span: &str| span == word || rows(word).any(|row| row[0] == span);
+        let day = SPANS.iter().position(|span| is_it(span));
+        day.or(month.map(|month| SPANS.len() + month))
+    };
+    let is_between = |word: &str| {
+        let is_number = word.parse::<u64>().is_ok() || !number_words(word).is_empty();
+        is_number || is(word, &[BETWEEN, FILLERS])
+    };
+    let nearest = |words: &mut dyn Iterator<Item = &String>| {
+        let mut words = words.take(4).map(String::as_str);
+        words
+            .find(|word| span(word).is_some() || !is_between(word))
+            .and_then(span)
+    };
+    let mut dates = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        for (which, (before, after)) in WHICH.iter().enumerate() {
+            if is(word, &[before]) {
+                let next = nearest(&mut words[at + 1..].iter());
+                dates.extend(next.map(|span| (at, which, span)));
+            }
+            if is(word, &[after]) {
+                let last = nearest(&mut words[..at].iter().rev());
+                dates.extend(last.map(|span| (at, which, span)));
+            }
+        }
+    }
+    dates
+}
+
+/// The next week is no other one, and "the week" doesn't say which.
+fn dates_hold(said: &[String], kept: &[String], taken_back: &[bool]) -> bool {
+    let (was, is_now) = (dates(said), dates(kept));
+    let has = |dates: &[(usize, usize, usize)], (_, which, span): (usize, usize, usize)| {
+        dates.iter().any(|date| (date.1, date.2) == (which, span))
+    };
+    is_now.iter().all(|date| has(&was, *date))
+        && was
+            .iter()
+            .all(|date| taken_back[date.0] || has(&is_now, *date))
 }
 
 fn is(word: &str, lists: &[&[&str]]) -> bool {
@@ -922,7 +1014,7 @@ fn alike(a: &str, b: &str) -> bool {
 /// A number of a text, or the [`POINT`] in one.
 #[derive(Debug, Clone, PartialEq)]
 struct Number {
-    /// What it is, and what else it may be: "quarter" is 15 and 45.
+    /// What it is, and what else it may be: midnight is 24 and 0.
     digits: Vec<String>,
     /// The words it begins and ends at.
     from: usize,
@@ -969,10 +1061,11 @@ fn number_words(word: &str) -> Vec<(u64, bool)> {
 }
 
 /// What "meia" is at `at`: the half of what was said before it, half an hour,
-/// noon, midnight or, in a telephone, a six. `None` for "no meio da tela".
+/// noon, midnight or, in a telephone, a six. `None` for "no meio da tela". And
+/// the "quarter" beside an hour.
 fn half(words: &[String], at: usize, after_a_number: bool) -> Option<Number> {
     let word = |at: usize| words.get(at).map_or("", String::as_str);
-    if !is(word(at), &[HALF]) {
+    if !is(word(at), &[HALF, &["quarter"]]) {
         return None;
     }
     let of = |digits: &[&str], to: usize, sure: bool| {
@@ -991,6 +1084,9 @@ fn half(words: &[String], at: usize, after_a_number: bool) -> Option<Number> {
     let after =
         after_a_number && at > 1 && (joined(at - 1) || word(at - 1) == "a" && joined(at - 2));
     match (word(at), word(at + 1)) {
+        ("quarter", "past" | "after") => of(&["15"], at, true),
+        ("quarter", "to" | "till" | "til") => of(&["45"], at, true),
+        ("quarter", _) => None,
         ("meio" | "medio", "dia") => of(&["12"], at + 1, true),
         ("meia" | "media", "noite" | "noche") => of(&["24", "0"], at + 1, true),
         _ if after => of(&[".5", "30"], at, true),
@@ -1099,7 +1195,9 @@ fn numbers(words: &[String]) -> Vec<Number> {
             close(&mut open, &mut found);
         }
         let after = words.get(at + 1).map_or("", String::as_str);
-        if values.is_empty() || is_article && !is(after, &[AFTER_AN]) {
+        // "One million" is the million that comes now.
+        let is_of = one && TIMES.iter().any(|(_, words)| words.contains(&after));
+        if values.is_empty() || is_of || is_article && !is(after, &[AFTER_AN]) {
             continue;
         }
         let ends = found.last().map(|number| (number.at + 1, number.sure));
@@ -1108,26 +1206,43 @@ fn numbers(words: &[String]) -> Vec<Number> {
             // "Uma hora" counts, and so does the last of "três dois um".
             // Alone it may only be an article.
             sure: one
-                && (after == POINT || rows(after).next().is_some() || ends == Some((at, true))),
+                && (after == POINT
+                    || rows(after).next().is_some()
+                    || is(after, &[THIRDS])
+                    || ends == Some((at, true))),
             ..Number::new(String::new(), at, false)
         });
     }
     close(&mut open, &mut found);
     found.sort_by_key(|number| (number.from, number.at));
     for at in 1..found.len() {
-        // "Half past nine" is 9:30.
-        if words
-            .get(found[at - 1].at + 1)
-            .is_some_and(|word| word == "past")
-        {
-            found.swap(at - 1, at);
+        let part = found[at - 1].at;
+        if found[at].from != part + 2 {
+            continue;
+        }
+        // "Half past nine" is 9:30, and "quarter to nine" is 8:45.
+        match (words[part].as_str(), words[part + 1].as_str()) {
+            (_, "past") | ("quarter", "after") => found.swap(at - 1, at),
+            ("quarter", "to" | "till" | "til") => {
+                for hour in &mut found[at].digits {
+                    *hour = match hour.parse::<u64>() {
+                        Ok(0) => "23".to_string(),
+                        Ok(1) => "12".to_string(),
+                        Ok(next) => (next - 1).to_string(),
+                        Err(_) => continue,
+                    };
+                }
+                found.swap(at - 1, at);
+            }
+            _ => {}
         }
     }
     for at in 1..found.len() {
         let (last, from) = (found[at - 1].at, found[at].from);
         let joined = from == last + 2 && is(&words[last + 1], &[JOINS]);
         // "Dois quilos e meio".
-        found[at].goes_on = from <= last + 1 || joined || found[at].digits[0] == ".5";
+        found[at].goes_on = (from <= last + 1 || joined || found[at].digits[0] == ".5")
+            && !is(&words[from], &[THIRDS]);
     }
     found
 }
@@ -1161,7 +1276,8 @@ fn numbers_hold(
     }
     is_now.extend((1..=markers).map(|n| Number::new(n.to_string(), usize::MAX, false)));
     let later = said.iter().any(|word| is_later(word));
-    let (was_written, is_written) = (written(was), written(&is_now));
+    let (was, is_now) = (&compared(was, said, kept), &compared(&is_now, kept, said));
+    let (was_written, is_written) = (written(was), written(is_now));
     let held = |numbers: &[Number], other: &HashSet<String>| {
         let mut held = vec![false; numbers.len()];
         for (range, digits) in together(numbers) {
@@ -1172,11 +1288,32 @@ fn numbers_hold(
         held
     };
     let was_kept = was.iter().zip(held(was, &is_written));
-    let was_said = is_now.iter().zip(held(&is_now, &was_written));
+    let was_said = is_now.iter().zip(held(is_now, &was_written));
     was_kept
         .filter(|(number, _)| number.sure && !taken_back[number.at])
         .chain(was_said.filter(|(number, _)| number.sure))
         .all(|(_, held)| held)
+}
+
+/// The `numbers` of `words`, to be looked for in the `other` text. What may be a
+/// number and is a word of both is none: the "dos" of "dois dos pedidos" is no
+/// 2. One that is only here is a number, as in "o terceiro pedido", unless it
+/// says nothing alone or [`rows`] knows it, as it does "segunda".
+fn compared(numbers: &[Number], words: &[String], other: &[String]) -> Vec<Number> {
+    let word = |number: &Number| words.get(number.at).map_or("", String::as_str);
+    let in_both = |number: &&Number| {
+        let is_it = |other: &String| other == word(number);
+        !number.sure && other.iter().any(is_it)
+    };
+    let says = |word: &str| {
+        !word.is_empty() && !is(word, &[SMALL, FILLERS]) && rows(word).next().is_none()
+    };
+    let numbers = numbers.iter().filter(|number| !in_both(number));
+    let compared = numbers.map(|number| Number {
+        sure: number.sure || says(word(number)),
+        ..number.clone()
+    });
+    compared.collect()
 }
 
 /// "Dezenove e noventa" and "nine dollars and five cents" are written with a
@@ -1716,6 +1853,206 @@ mod tests {
             (
                 "send it tomorrow before the call starts",
                 "Send it today before the call starts.",
+            ),
+        ] {
+            assert!(!takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+    }
+
+    #[test]
+    fn which_day_which_week_and_which_of_them_are_as_they_were_said() {
+        for (raw, cleaned) in [
+            (
+                "the meeting is at a quarter past nine tomorrow",
+                "The meeting is at 9:15 tomorrow.",
+            ),
+            (
+                "the meeting is at quarter to nine tomorrow",
+                "The meeting is at 8:45 tomorrow.",
+            ),
+            (
+                "the meeting is at quarter to one tomorrow",
+                "The meeting is at 12:45 tomorrow.",
+            ),
+            (
+                "the meeting is at quarter to nine in the evening",
+                "The meeting is at 20:45.",
+            ),
+            (
+                "half past nine or ten works for me tomorrow",
+                "9:30 or 10 works for me tomorrow.",
+            ),
+            (
+                "um a entrega é depois de amanhã na loja né",
+                "A entrega é depois de amanhã na loja.",
+            ),
+            (
+                "a entrega foi antes de ontem na loja do centro da cidade",
+                "A entrega foi anteontem na loja do centro da cidade.",
+            ),
+            (
+                "it's tomorrow no wait the day after tomorrow with the studio",
+                "It's the day after tomorrow with the studio.",
+            ),
+            (
+                "we ship it next uh friday to everyone",
+                "We ship it next Friday to everyone.",
+            ),
+            (
+                "we ship it next week no wait this week to everyone",
+                "We ship it this week to everyone.",
+            ),
+            (
+                "a gente entrega essa semana sem falta né",
+                "A gente entrega esta semana, sem falta.",
+            ),
+            (
+                "o relatório cobre os últimos três meses de vendas",
+                "O relatório cobre os últimos 3 meses de vendas.",
+            ),
+            (
+                "a gente assinou há duas semanas atrás com o estúdio",
+                "A gente assinou há 2 semanas com o estúdio.",
+            ),
+            (
+                "um this may be the wrong file for the client",
+                "It may be the wrong file for the client.",
+            ),
+            (
+                "dois terços dos pedidos atrasaram esta semana",
+                "2/3 dos pedidos atrasaram esta semana.",
+            ),
+            (
+                "one third of the orders were late this week",
+                "A third of the orders were late this week.",
+            ),
+            (
+                "dois dos pedidos atrasaram esta semana",
+                "2 dos pedidos atrasaram esta semana.",
+            ),
+            (
+                "the studio is on the third floor of the building",
+                "The studio is on the 3rd floor of the building.",
+            ),
+        ] {
+            assert!(takes(raw, cleaned), "{raw}: {cleaned}");
+        }
+        for (raw, cleaned) in [
+            (
+                "the meeting is at quarter past nine tomorrow",
+                "The meeting is at 9:45 tomorrow.",
+            ),
+            (
+                "the meeting is at quarter past nine tomorrow",
+                "The meeting is at nine tomorrow.",
+            ),
+            (
+                "the meeting is at quarter to nine tomorrow",
+                "The meeting is at 9:15 tomorrow.",
+            ),
+            (
+                "the meeting is at quarter to nine tomorrow",
+                "The meeting is at 9:45 tomorrow.",
+            ),
+            (
+                "a entrega é depois de amanhã na loja",
+                "A entrega é amanhã na loja.",
+            ),
+            (
+                "a entrega é amanhã na loja do centro",
+                "A entrega é depois de amanhã na loja do centro.",
+            ),
+            (
+                "a entrega foi anteontem na loja do centro",
+                "A entrega foi ontem na loja do centro.",
+            ),
+            (
+                "the call is the day after tomorrow with the studio",
+                "The call is tomorrow with the studio.",
+            ),
+            (
+                "la entrega es pasado mañana en la tienda",
+                "La entrega es mañana en la tienda.",
+            ),
+            (
+                "we ship the new version next month to everyone",
+                "We ship the new version this month to everyone.",
+            ),
+            (
+                "we ship the new version next month to everyone",
+                "We ship the new version in a month to everyone.",
+            ),
+            (
+                "let's talk friday about the budget with mira",
+                "Let's talk this Friday about the budget with Mira.",
+            ),
+            (
+                "a gente entrega na semana que vem sem falta",
+                "A gente entrega nesta semana sem falta.",
+            ),
+            (
+                "a gente entregou na semana passada sem falta",
+                "A gente entregou na semana sem falta.",
+            ),
+            (
+                "a gente entrega na próxima sexta feira sem falta",
+                "A gente entrega na sexta-feira sem falta.",
+            ),
+            (
+                "o contrato vence no próximo ano sem multa",
+                "O contrato vence neste ano sem multa.",
+            ),
+            (
+                "the report covers the next three months of sales",
+                "The report covers these three months of sales.",
+            ),
+            (
+                "viajo no próximo fim de semana com a mira",
+                "Viajo neste fim de semana com a Mira.",
+            ),
+            (
+                "i travel next weekend with mira and bruno",
+                "I travel this weekend with Mira and Bruno.",
+            ),
+            (
+                "this week is full so let's talk next friday or next monday",
+                "This week is full, so let's talk next Friday or this Monday.",
+            ),
+            (
+                "let's meet next june with the whole team",
+                "Let's meet this June with the whole team.",
+            ),
+            (
+                "we signed the contract two weeks ago with the studio",
+                "We signed the contract in two weeks with the studio.",
+            ),
+            (
+                "um terço dos pedidos atrasou esta semana",
+                "Dois terços dos pedidos atrasaram esta semana.",
+            ),
+            (
+                "um terço dos pedidos atrasou esta semana",
+                "O terço dos pedidos atrasou esta semana.",
+            ),
+            (
+                "a third of the orders were late this week",
+                "A quarter of the orders were late this week.",
+            ),
+            (
+                "two thirds of the orders were late this week",
+                "23 of the orders were late this week.",
+            ),
+            (
+                "dois dos pedidos atrasaram esta semana",
+                "Um dos pedidos atrasou esta semana.",
+            ),
+            (
+                "o segundo pedido da norte atrasou de novo",
+                "O terceiro pedido da Norte atrasou de novo.",
+            ),
+            (
+                "o terceiro pedido da norte atrasou de novo",
+                "O pedido da Norte atrasou de novo.",
             ),
         ] {
             assert!(!takes(raw, cleaned), "{raw}: {cleaned}");

@@ -33,5 +33,6 @@
   Voice was started again too. Voice brings the schema as soon as it is back,
   and reads the settings again.
 - **A cleaned dictation keeps its numbers.** "Um vírgula cinco por cento" could
-  come back as "15%", and half an hour, May or two weeks as another time or
-  date. What can't be told goes as it was said.
+  come back as "15%", and half an hour, May, two weeks, the day after tomorrow or
+  next month as another time or date. What can't be told goes as it was said.
+  The README lists what still gets through.

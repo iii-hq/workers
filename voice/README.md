@@ -788,6 +788,8 @@ steps, whatever the version of `fp`:
 
 - `voice::choices::set`, `remove` and `check`, `voice::voices::sample`,
   `voice::models::download` and `remove`, and `voice::call::start`, always;
+- `voice::setup::detect_language` with `download: true`, when its model isn't
+  there;
 - `voice::speak`, `voice::transcribe` and `voice::dictation::start` when a
   service or another address reads or listens, because the text or the sound
   would go there and may be charged. With a voice or a model on this engine they
@@ -821,11 +823,13 @@ or the dictation goes as it was said:
 - **What may come:** a word written right, an article or a preposition, a name
   or term from `hints`, and digits and signs for what you said: "R$ 250", "10%",
   "12:30", "1,5 GB", "23/12". No other new word.
-- **Numbers, amounts, dates and times** are the ones you said, with their
-  fraction and their unit: "um vírgula cinco por cento" is "1,5%" and never
-  "15%", and half an hour, two weeks, March, Thursday or eight in the morning
-  become no other. What cannot be told, like "três e cinquenta" for "3,50"
-  without the currency, goes as you said it.
+- **Numbers, amounts, dates and times** are compared with the ones you said,
+  with their fraction and their unit: "um vírgula cinco por cento" is "1,5%" and
+  not "15%", "quarter to nine" is "8:45", and half an hour, two thirds, March,
+  Thursday or eight in the morning become no other. Nor does the day after
+  tomorrow become tomorrow, or next month this one. What cannot be told, like
+  "três e cinquenta" for "3,50" without the currency, goes as you said it. This
+  too has holes, and they are below.
 - **What must stay:** every path, flag and identifier, the order of the
   words, and the question when it was one. So must a "no" that you did not take
   back, "nobody", "never", "without", "stop", "avoid", "maybe", "almost" and
@@ -843,6 +847,11 @@ holes. What it is known to let through:
 - how sure or how many: "I guess", "parece que", "at least", "no máximo", "mal",
   "só" or "just" left out, "it is" where you said "it might be", "muitos" where
   you said "poucos";
+- how often, how much and until when, in words: "on Friday" where you said "by
+  Friday" or "after Friday", "on Monday" where you said "every Monday", "every
+  week" where you said "every other week", "the thirtieth" where you said "the
+  twentieth", "9:10" where you said "from nine to ten", and "twice", "half of",
+  "a dozen", "the second" or the end of "the week after next" left out;
 - a name or a word that looks like yours: "Marcelo" where you said "Marcos",
   "Juliana" where you said "Júlia", "a Paula" where you said "o Paulo",
   "assassinado" where you said "assinado", "commits" where you said "commit";
