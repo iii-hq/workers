@@ -18,7 +18,7 @@
  */
 
 import { catalog, eventsByName, type Json, type JsonObject, propByName, requestsByMethod, typesByTag } from './catalog'
-import { FileError, type FileUse, fileId, type HostFile, isFile, type ReadFile, readFile, textOf } from './files'
+import { asPng, FileError, type FileUse, fileId, type HostFile, isFile, type ReadFile, readFile, textOf } from './files'
 import { HostTree } from './tree'
 import { createWorkerVm, type VmFactory, type VmMessage, type VmTransport } from './vm'
 
@@ -289,19 +289,6 @@ function given(args: JsonObject): File {
   } catch {
     throw new FileError('invalid', 'data is not base64')
   }
-}
-
-/** A browser's clipboard takes a picture as PNG alone; where nothing draws (a test) it stays as it is. */
-async function asPng(picture: Blob): Promise<Blob> {
-  if (picture.type === 'image/png' || typeof createImageBitmap !== 'function') return picture
-  const bitmap = await createImageBitmap(picture).catch((err) => {
-    throw new FileError('unsupported', messageOf(err))
-  })
-  const canvas = document.createElement('canvas')
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
-  return new Promise((resolve) => canvas.toBlob((png) => resolve(png ?? picture), 'image/png'))
 }
 
 export function defaultEnv(overrides?: Partial<Env>): Env {
@@ -673,28 +660,42 @@ export class WebHost {
   /** A subscribed event of a node: `[2, node, event, args]`. */
   emit(id: number, event: string, args: Json[] = []): void {
     if (!this.subscribed(id, event)) return
-    this.acted(id, event)
+    this.acted(id, event, args)
     this.enqueue([2, id, eventsByName.get(event)!.tag, args])
   }
 
   /** An event of a template node, for the item with `key`: `[3, list, key, node, event, args]`. */
   emitItem(listId: number, key: Json, id: number, event: string, args: Json[] = []): void {
     if (!this.subscribed(id, event)) return
-    this.acted(id, event)
+    this.acted(id, event, args)
     this.enqueue([3, listId, key, id, eventsByName.get(event)!.tag, args])
   }
 
   /** When the person last touched a page of the app, by {@link TOUCHES} and {@link PRESSED}. */
   private pageTouch = Number.NEGATIVE_INFINITY
 
-  private acted(id: number, event: string): void {
+  /** That of the hold that goes on, and its button: its end takes it away (micStart, clipboardWrite). */
+  private heldTouch = { at: Number.NEGATIVE_INFINITY, node: -1 }
+
+  private acted(id: number, event: string, args: Json[]): void {
     const type = this.typeName(this.tree.nodes.get(id)?.type ?? -1)
     // With no page open it is a widget's.
-    if (TOUCHES.has(event) && !NO_TOUCH[event]?.includes(type) && this.state.deck.length) this.pageTouch = Date.now()
+    if (!this.state.deck.length) return
+    if (event === 'hold' && args[0] === 'start') {
+      this.pageTouch = Date.now()
+      this.heldTouch = { at: this.pageTouch, node: id }
+    } else if (event === 'hold' && (args[0] === 'release' || args[0] === 'cancel')) this.letGo()
+    else if (TOUCHES.has(event) && !NO_TOUCH[event]?.includes(type)) this.pageTouch = Date.now()
+  }
+
+  private letGo(): void {
+    if (this.pageTouch === this.heldTouch.at) this.pageTouch = Number.NEGATIVE_INFINITY
   }
 
   /** Refuses a file for clipboardWrite, share and saveFile when nobody touched a page of late. */
   private untouched(reqId: number): boolean {
+    // A button destroyed while it is held has no end to send.
+    if (!this.tree.nodes.has(this.heldTouch.node)) this.letGo()
     if (Date.now() - this.pageTouch <= FILE_MS) return false
     this.error(reqId, 'forbidden', "no touch of the person on this worker's pages in the last minute")
     return true

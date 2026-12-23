@@ -12,7 +12,7 @@ export interface HostFile {
 }
 
 /** What takes the file: how large it may be, and of which types. */
-export type FileUse = 'picture' | 'page' | 'text' | 'file'
+export type FileUse = 'picture' | 'image' | 'page' | 'text' | 'file'
 
 export interface ReadFile {
   bytes: Uint8Array<ArrayBuffer>
@@ -21,9 +21,11 @@ export interface ReadFile {
 
 const { maxPictureBytes, maxHtmlChars, maxFileBytes, fileChunkBytes } = catalog.limits
 
-/** A page and a text are counted in characters once decoded: one is 3 bytes at most. */
+const PICTURES = ['image/png', 'image/jpeg', 'image/webp']
+/** An Image takes a GIF too, for its first frame. A page and a text are counted in characters once decoded: one is 3 bytes at most. */
 const USES: Record<FileUse, { most: number; mimes?: string[] }> = {
-  picture: { most: maxPictureBytes, mimes: ['image/png', 'image/jpeg', 'image/webp'] },
+  picture: { most: maxPictureBytes, mimes: PICTURES },
+  image: { most: maxPictureBytes, mimes: [...PICTURES, 'image/gif'] },
   page: { most: 3 * maxHtmlChars, mimes: ['text/html'] },
   text: { most: 3 * maxHtmlChars },
   file: { most: maxFileBytes },
@@ -125,4 +127,17 @@ export function dataUrl({ bytes, mime }: ReadFile): string {
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return `data:${mime};base64,${btoa(binary)}`
+}
+
+/** A browser's clipboard takes a picture as PNG alone; where nothing draws (a test) it stays as it is. */
+export async function asPng(picture: Blob): Promise<Blob> {
+  if (picture.type === 'image/png' || typeof createImageBitmap !== 'function') return picture
+  const bitmap = await createImageBitmap(picture).catch((err) => {
+    throw new FileError('unsupported', err instanceof Error ? err.message : String(err))
+  })
+  const canvas = document.createElement('canvas')
+  canvas.width = bitmap.width
+  canvas.height = bitmap.height
+  canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+  return new Promise((resolve) => canvas.toBlob((png) => resolve(png ?? picture), 'image/png'))
 }

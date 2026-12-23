@@ -30,6 +30,7 @@ import {
   scroll,
   under,
   type World,
+  wheelDp,
   wheelZoom,
   wholeBox,
 } from '@iii-dev/native-ui/surface'
@@ -353,17 +354,17 @@ function Surface({ p, parent }: NodeProps): ReactNode {
       if (!cam || now.current.mode === 'still' || own(e.target)) return
       e.preventDefault()
       const { world, free } = now.current
+      const turned = (d: number) => wheelDp(d, e.deltaMode === e.DOM_DELTA_LINE ? 'lines' : null)
       holds.current = null
       if (e.ctrlKey || e.metaKey) {
         const r = el.getBoundingClientRect()
         const scale = r.width ? el.offsetWidth / r.width : 1
         const at: Size = [(e.clientX - r.left) * scale, (e.clientY - r.top) * scale]
-        place(enlarge(cam, wheelZoom(e.deltaY, e.deltaMode === 1), at, world, free))
+        place(enlarge(cam, wheelZoom(turned(e.deltaY)), at, world, free))
         return
       }
-      const line = e.deltaMode === 1 ? 20 : 1
-      const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY]
-      place(scroll(cam, [dx * line, dy * line], world, free))
+      const [dx, dy] = [turned(e.deltaX), turned(e.deltaY)]
+      place(scroll(cam, e.shiftKey && !dx ? [dy, 0] : [dx, dy], world, free))
     }
     el.addEventListener('wheel', wheel, { passive: false })
     return () => el.removeEventListener('wheel', wheel)
@@ -397,7 +398,7 @@ function Surface({ p, parent }: NodeProps): ReactNode {
       fire(node, 'press', [first.id, 0.5, 0.5])
       return done()
     }
-    if (e.key === 'Escape' && playing && subscribed(p, 'dismiss')) {
+    if (e.key === 'Escape' && (playing || mode === 'point') && subscribed(p, 'dismiss')) {
       fire(node, 'dismiss')
       return done()
     }

@@ -250,8 +250,11 @@ export const drag = (camera, [dx, dy], world, free) =>
   hold({ ...camera, x: camera.x - dx / camera.zoom, y: camera.y - dy / camera.zoom }, world, free)
 export const scroll = (camera, [dx, dy], world, free) => drag(camera, [-dx, -dy], world, free)
 
-/** How many times larger the wheel makes it with Ctrl or Cmd: 20 dp for a line. */
-export const wheelZoom = (dy, inLines = false) => Math.exp(-(inLines ? dy * 20 : dy) / 240)
+/** A wheel's turn in dp: a mouse's notch is 64, and a line, where the system counts those, a third of one. */
+export const wheelDp = (turn, counts) => turn * ({ notches: 64, lines: 64 / 3 }[counts] ?? 1)
+
+/** How many times larger the wheel makes it with Ctrl or Cmd, for `dy` dp. */
+export const wheelZoom = (dy) => Math.exp(-dy / 240)
 
 /** Two fingers, from two points of the box to two others: enlarge around their middle, then go with it. */
 export function pinch(camera, [a, b], [c, d], world, free, lines = LINES) {

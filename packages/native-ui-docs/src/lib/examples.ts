@@ -14,7 +14,7 @@ export interface Example extends ExampleMeta {
   /** The bundle's URL under the base path (with its hash, so a new build is fetched). */
   bundle: string
   height: number
-  /** Whether the web preview draws it: of what catalogues 5 and 6 added it draws the sealed page alone. */
+  /** Whether the web preview draws it: of what catalogues 5 and 6 added it draws the sealed page and {@link DRAWN}. */
   live: boolean
 }
 
@@ -24,6 +24,9 @@ interface Generated {
   bytes: number | null
   sha256: string | null
 }
+
+/** The examples of catalogues 5 and 6 that use only what the web preview draws (native-ui-web's README). */
+const DRAWN = new Set(['button-hold', 'scroll-snap'])
 
 const built = generated as unknown as Record<string, Generated>
 
@@ -37,7 +40,7 @@ export const examples: Example[] = EXAMPLES.map((meta) => {
     bytes: g.bytes,
     bundle: `${BASE_PATH}/bundles/${meta.id}.js${g.sha256 ? `?v=${g.sha256.slice(0, 12)}` : ''}`,
     height: meta.height ?? DEFAULT_HEIGHT,
-    live: (g.catalog !== 5 && g.catalog !== 6) || meta.component === 'HtmlView',
+    live: (g.catalog !== 5 && g.catalog !== 6) || meta.component === 'HtmlView' || DRAWN.has(meta.id),
   }
 })
 

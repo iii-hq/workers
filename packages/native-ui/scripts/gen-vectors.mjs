@@ -43,10 +43,11 @@
  *     there is something in it. to: the camera it goes to; null when the
  *     view asks for nothing, or waits.
  *   moves: [{name, set, box, inset?, from, move, to}], one move of the
- *     person: {drag: [dx, dy]} a finger's; {wheel: [dx, dy]}; {wheel: [0,
- *     dy], zoom: true, at, lines?: true} with Ctrl or Cmd, the pointer at
- *     `at` (lines: dy counts lines); {pinch: [[x, y], [x, y]], to: [[x, y],
- *     [x, y]]} two fingers; {times: n, at}, a trackpad's pinch.
+ *     person: {drag: [dx, dy]} a finger's; {wheel: [dx, dy]}, in dp, or
+ *     with notches: true or lines: true in what the system counts; {wheel:
+ *     [0, dy], zoom: true, at} with Ctrl or Cmd, the pointer at `at`;
+ *     {pinch: [[x, y], [x, y]], to: [[x, y], [x, y]]} two fingers;
+ *     {times: n, at}, a trackpad's pinch.
  *   changes: [{name, set, box, inset?, from, now: {box, inset?}, to}], the
  *     node's box changed and no view holds.
  *   arrives: [{name, set, box, inset?, from, board, to}], the camera after
@@ -731,6 +732,8 @@ const AT = { x: 300, y: 150, zoom: 0.6 }
 const MOVES = [
   ['a finger to the right and down', 'checkout', PHONE_BOX, AT, { drag: [90, 45] }],
   ['the wheel down and to the right', 'checkout', DESKTOP, AT, { wheel: [30, 120] }],
+  ['the wheel of a mouse, a notch down', 'checkout', DESKTOP, AT, { wheel: [0, 1], notches: true }],
+  ['the same, where the system counts lines', 'checkout', DESKTOP, AT, { wheel: [0, 3], lines: true }],
   ['a finger, too far: 48 dp of the boards stay', 'checkout', PHONE_BOX, AT, { drag: [5000, 5000] }],
   ['the wheel, too far the other way', 'checkout', DESKTOP, AT, { wheel: [9000, 9000] }],
   ['too far, with a strip: they stay in the free area', 'checkout', DESKTOP, AT, { wheel: [0, -9000] }, STRIP],
@@ -750,6 +753,13 @@ const MOVES = [
     { wheel: [0, -120], zoom: true, at: [700, 200] },
   ],
   ['Ctrl and the wheel down', 'checkout', DESKTOP, AT, { wheel: [0, 96], zoom: true, at: [100, 700] }],
+  [
+    'Ctrl and the wheel of a mouse, a notch up',
+    'checkout',
+    DESKTOP,
+    AT,
+    { wheel: [0, -1], zoom: true, at: [514, 380], notches: true },
+  ],
   [
     'Ctrl and a wheel that counts lines',
     'checkout',
@@ -1028,8 +1038,9 @@ export function moved(from, move, world, free) {
   if (move.drag) return surface.drag(from, move.drag, world, free)
   if (move.pinch) return surface.pinch(from, move.pinch, move.to, world, free)
   if (move.times) return surface.enlarge(from, move.times, move.at, world, free)
-  if (move.zoom) return surface.enlarge(from, surface.wheelZoom(move.wheel[1], move.lines), move.at, world, free)
-  return surface.scroll(from, move.wheel, world, free)
+  const wheel = move.wheel.map((d) => surface.wheelDp(d, move.notches ? 'notches' : move.lines ? 'lines' : null))
+  if (move.zoom) return surface.enlarge(from, surface.wheelZoom(wheel[1]), move.at, world, free)
+  return surface.scroll(from, wheel, world, free)
 }
 
 function surfaceVectors() {

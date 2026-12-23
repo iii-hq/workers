@@ -445,8 +445,9 @@ body's edge.
 An iii app of an older catalogue shows "Needs a newer iii app" instead of an
 app that declares 5, so declare it only when a page uses one of these; a
 widget declares its own catalogue, and the app's other widgets keep running.
-The docs site's web preview draws nothing of catalogues 5 and 6 but HtmlView:
-it shows such an example's source, and the iii app draws it.
+The docs site's web preview draws little of catalogues 5 and 6 (HtmlView, a
+picture's `file`, a Text's `size`, `snap`, a Button's `keys`, a held button):
+of the rest it shows an example's source, and the iii app draws it.
 
 **`Countdown`** counts down to `until`: `digits` (3:12, 1:02:33), `ring`
 (the digits in a ring that empties from `from` to `until`), `text` (in 3
@@ -915,7 +916,8 @@ so nothing runs in the script while a finger moves.
   ```
 
 - **`mode="point"`** while the person is to say where: a crosshair, and every
-  tap at once. **`mode="still"`** for a few boards inside a page that scrolls.
+  tap at once; Escape is `onDismiss`, for the script to go back to browse.
+  **`mode="still"`** for a few boards inside a page that scrolls.
 - **`playing={{ board, src }}`** puts the live page of a board in its place,
   sealed as an `HtmlView`'s, with `onReady`, `onError` and `onLink`. A tap
   beside it is `onPress`, and Escape `onDismiss`: the script stops it, with
@@ -1556,7 +1558,7 @@ await host.open('canvas', 'n1')                    // a pin
 await host.region('canvas', [900, 300, 480, 360, 1.5]) // it came to rest there: region [x, y, w, h, zoom]
 await host.pageSays('canvas', 'ready')             // the page that plays, or an HtmlView's: ready, or error and why
 await host.link('canvas', 'pay.html')              // a link in it
-await host.escape('canvas')                        // dismiss: the script stops it
+await host.escape('canvas')                        // dismiss, of a page that plays or of mode point: the script stops it
 await host.resize('page', 820)                     // an HtmlView's handle let go: frame, then end; the size it took
 await host.pageSays('page', 'frame', 390, 844, 0.86) // the size its page is drawn at
 ```

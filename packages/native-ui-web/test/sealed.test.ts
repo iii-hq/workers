@@ -1,21 +1,11 @@
 /**
  * What leaves the sealed page, in a real browser and counted where it would arrive. Needs Chrome or Chromium
- * (CHROME_PATH, or one in PATH, as CI's runners have); without one it is skipped, and says so.
+ * (chrome.ts); without one it is skipped, and says so.
  */
-import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { type AddressInfo, createServer as createListener } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { sealed } from '../src/render/page'
-
-const chrome =
-  process.env.CHROME_PATH ??
-  ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'].find(
-    (name) => spawnSync(name, ['--version']).status === 0,
-  )
+import { chrome, inChrome } from './chrome'
 
 /** Pages that try to leave with what the person typed. `go`: runs in the page once it is there; OUT: the listener. */
 const page = (body: string, go = '') => `<!doctype html><input id="typed" value="secret">${body}
@@ -67,45 +57,14 @@ async function arrivals(pages: Record<string, string>, change = (doc: string) =>
   await new Promise<void>((ready) => listener.listen(0, '127.0.0.1', ready))
   const out = `http://127.0.0.1:${(listener.address() as AddressInfo).port}`
   const docs = Object.values(pages).map((html) => change(sealed(html.replaceAll('OUT', out), 'light', 'pass')))
-  let done = () => {}
-  const finished = new Promise<void>((ready) => {
-    done = ready
-  })
-  const server = createServer((req, res) => {
-    if (req.url === '/done') done()
-    res.setHeader('content-type', 'text/html')
-    // As SealedPage draws it.
-    res.end(`<!doctype html><script>const docs = ${JSON.stringify(docs).replaceAll('<', '\\u003c')}
-      for (const doc of docs) { const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = doc; document.body ? document.body.append(f) : document.documentElement.append(f) }
-      setTimeout(() => fetch('/done'), 2500)</script>`)
-  })
-  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
-  const profile = mkdtempSync(join(tmpdir(), 'nui-sealed-'))
-  const browser = spawn(
-    chrome as string,
-    [
-      ...['--headless=new', '--no-sandbox', '--no-first-run', '--disable-gpu', '--no-proxy-server'],
-      // Or it waits for a keyring and for its own updates first.
-      ...['--password-store=basic', '--disable-background-networking', '--disable-component-update', '--disable-sync'],
-      ...[`--user-data-dir=${profile}`, `http://127.0.0.1:${(server.address() as AddressInfo).port}/`],
-    ],
-    { stdio: 'ignore' },
-  )
-  const gone = new Promise<void>((ready) => browser.on('exit', () => ready()))
+  // As SealedPage draws it.
+  const html = `<!doctype html><script>const docs = ${JSON.stringify(docs).replaceAll('<', '\\u003c')}
+    for (const doc of docs) { const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = doc; document.body ? document.body.append(f) : document.documentElement.append(f) }
+    setTimeout(() => fetch('/done', { method: 'POST' }), 2500)</script>`
   try {
-    await Promise.race([
-      finished,
-      gone.then(() => {
-        throw new Error('the browser went away before the pages were done')
-      }),
-    ])
+    await inChrome(html)
   } finally {
-    browser.kill('SIGKILL')
-    await gone
     listener.close()
-    server.close()
-    server.closeAllConnections()
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
   return { connections, paths: [...new Set(paths)].sort() }
 }

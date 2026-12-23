@@ -81,7 +81,7 @@ buttons are `<prefix>-<name>`, and each asks again every time it is pressed.
 
 | Page | Tags |
 |---|---|
-| `checkout` | `cv-canvas`: 8 boards, 3 labels, 4 pins (one in each state). A tap selects, the bar has `cv-play`, `cv-note` (`mode` point: the next tap leaves a pin) and `cv-near`; `cv-all`, `cv-closer`, `cv-further`, `cv-late` (two boards), `cv-point`, `cv-stop`. `cv-last` says the last event, then where the surface is |
+| `checkout` | `cv-canvas`: 8 boards, 3 labels, 4 pins (one in each state). A tap selects, the bar has `cv-play`, `cv-note` (`mode` point: the next tap leaves a pin, Escape goes back) and `cv-near`; `cv-all`, `cv-closer`, `cv-further`, `cv-late` (two boards), `cv-point`, `cv-stop`. `cv-last` says the last event, then where the surface is |
 | `table` | `tb-canvas`: 200 boards in 25 groups, a name under each from 4 % on. A tap selects a group: one outline. `tb-all`, `tb-first`, `tb-final` |
 | `playing` | `pl-canvas`: a page plays from the start. In the params: `board` (`cart`, `addr`, `pay`, `done`, `fold`, `wide`), `page` (`{ w, h }`), `path` (another file: `missing.html`, `never.html`). `pl-play`, `pl-stop`, `pl-narrow` and `pl-twice` (the same page laid out at 320 and at 780), `pl-near`, `pl-larger`, `pl-smaller`, `pl-all`. A pin under the page is not drawn, one beside it is; a tap beside it stops it |
 | `view` | `vw-canvas` with `vw-all`, `vw-all-tight` (no pad), `vw-one`, `vw-two`, `vw-gone` (waits), `vw-part` (its `region` is that part), `vw-far` (held: 48 dp of the boards stay), `vw-larger`, `vw-smaller`, `vw-none` (null), `vw-inset` (132 dp at the bottom and 40 at the end, or none) |

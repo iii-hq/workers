@@ -45,15 +45,21 @@ export const NodeView = memo(function NodeView({ id }: { id: number }): ReactNod
 })
 
 const NEWER = /^Catalogue [56]\b/
-/**
- * What catalogues 5 and 6 added to a type this host draws, by type and prop (or slot): not drawn here. HtmlView, all
- * of catalogue 6, is.
- */
+/** The props of those that are drawn here, by type; HtmlView, all of catalogue 6, is too. */
+const DRAWN: Record<string, string[]> = {
+  Image: ['file', 'aspect', 'anchor'],
+  Text: ['size'],
+  Scroll: ['snap', 'at'],
+  Button: ['keys'],
+}
+/** What catalogues 5 and 6 added to a type this host draws, by type and prop (or slot), and it doesn't draw. */
 const NOT_DRAWN = new Map(
   catalog.types.map((t) => [
     t.tag,
     {
-      props: new Map(t.props.filter((p) => NEWER.test(p.doc ?? '')).map((p) => [p.tag, p.name])),
+      props: new Map(
+        t.props.filter((p) => NEWER.test(p.doc ?? '') && !DRAWN[t.name]?.includes(p.name)).map((p) => [p.tag, p.name]),
+      ),
       slots: new Map(t.slots.filter((s) => NEWER.test(s.doc ?? '')).map((s) => [s.slot, s.name])),
     },
   ]),
