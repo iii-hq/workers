@@ -2,6 +2,7 @@
 import { answerConfig, type Configured, configured } from './config'
 import type { Worker } from './fake'
 import { type Built, built, changeGroup, kept, machinesOf } from './machines'
+import { answerSettings, type Set as Settled } from './settings'
 import { answerStore, type Stored } from './stores'
 import { valuesOf } from './values'
 import { answer, at, iso, type Json, MINUTE, NOW } from './world'
@@ -25,6 +26,7 @@ export interface Inside {
   machines: Record<string, Built>
   stores: Record<string, Json[]>
   stored: Stored
+  set: Settled
 }
 export const SECRET = 'sk_kept-in-the-cloud'
 /** Every name of a project, by who reads it. */
@@ -54,6 +56,7 @@ export function inside(): Inside {
     machines: built(),
     stores: { 'cour-prod': kept(iso(NOW - 3 * MINUTE)) },
     stored: { files: {}, copies: {} },
+    set: { settings: {}, domains: {} },
   }
   let n = 0
   for (const env of [
@@ -132,6 +135,20 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
     set(String(p.environment_id), String(p.name), { type: 'secret', value: 'random-and-seen-by-nobody' })
     return { name: p.name, environment_id: p.environment_id }
   }
+  const settled = (path: string, method: string, body: Json) => {
+    const [, id, what = ''] = /\/environments\/([^/]+)(?:\/(.+))?$/.exec(path) ?? []
+    for (const p of w.cloud.projects)
+      for (const e of p.envs)
+        if (e.id === id) {
+          if (what === 'machines/stop') {
+            Object.assign(e, { status: 'stopped', health: 'stopped' })
+            return { status: 202, body: {} }
+          }
+          const { production = false, status = 'active', url = `https://${p.name}-${e.name}.acme.example` } = e
+          return answerSettings(of.set, { ...e, production, status, url }, method, what, body)
+        }
+    return undefined
+  }
   const api = w.more['iii-cloud::api']
   w.more['iii-cloud::api'] = (p, host) => {
     const [path, q] = [String(p.path), (p.query ?? {}) as Json]
@@ -141,6 +158,8 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
       return of.config[config[1]]
         ? answerConfig(of.config[config[1]], 'GET', config[2] ?? '', q, {})
         : { status: 200, body: { version: 0, draft_changed: false, workers: [], versions: [] } }
+    const own = settled(path, 'GET', {})
+    if (own && !refused) return own
     const one = STORE.exec(path)
     if (one && !refused) return answerStore(of.stored, of.stores[one[1]] ?? [], 'GET', one[2], one[3], {})
     const inside = /\/environments\/([^/]+)\/(machines|resources)$/.exec(path)
@@ -203,6 +222,11 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
     if (config && !refused) {
       w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
       return answerConfig(of.config[config[1]], method, config[2], {}, (p.body ?? {}) as Json)
+    }
+    const own = refused ? undefined : settled(path, method, (p.body ?? {}) as Json)
+    if (own) {
+      w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
+      return own
     }
     const one = STORE.exec(path)
     if (one && !refused) {

@@ -39,6 +39,7 @@ const TABS = [
   { id: 'values', name: 'Values', page: 'values' },
   { id: 'machines', name: 'Machines', page: 'machines' },
   { id: 'data', name: 'Data', page: 'data' },
+  { id: 'settings', name: 'Settings', page: 'settings' },
 ] as const
 export type Tab = (typeof TABS)[number]['id']
 const WIDE = 92

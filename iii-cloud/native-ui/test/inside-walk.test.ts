@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { app, called, DESK, FOLD, type Worker, worker } from './fake'
 import { giveInside, inside, SECRET } from './inside'
 import { bucket, postgres, queue, store } from './machines'
+import { domain } from './settings'
 import { aFile, LINK, nights } from './stores'
 import { iso, type Json, MINUTE, NOW, status, world } from './world'
 
@@ -60,6 +61,18 @@ function everyStore() {
     }),
   ].map((s) => ({ ...s, bindings: [{ environment_id: 'shop-prod', alias: s.alias, credential_id: `login-${s.id}` }] }))
   of.stored = { files: { 'store-main': aFile('ready', { bytes: 1 }) }, copies: { 'store-main': nights([1, 0.4]) } }
+  const settings = {
+    build_command: LONG.repeat(3),
+    release: { worker: LONG, command: LONG },
+    healthcheck: { path: '/' },
+  }
+  of.set.settings['shop-prod'] = { settings, pending: ['build_command', 'groups'], from_file: ['build'] }
+  of.set.domains['shop-prod'] = [
+    domain(`${LONG}.${LONG}.example`, 'pending_dns'),
+    domain('a.example', 'verifying'),
+    domain('b.example', 'failed'),
+    domain('c.example', 'active'),
+  ]
   return of
 }
 const whole = (more: Partial<Worker> = {}) => giveInside(worker(world(), { without: new Set(), ...more }), everyStore())
@@ -105,6 +118,7 @@ const pagesOf = (envs: string[]): [string, Json][] => [
     ['machines', { id }],
     ['speed', { id, at: 0 }],
     ['data', { id }],
+    ['settings', { id }],
   ]),
   ['machine', { id: 'cour-prod', group: 'live' }],
   ['machine', { id: 'cour-prod', group: 'iii' }],
@@ -112,12 +126,14 @@ const pagesOf = (envs: string[]): [string, Json][] => [
   ['store', { id: 'shop-prod', store: 'store-main' }],
   ['store', { id: 'shop-prod', store: 'store-media' }],
   ['store', { id: 'shop-prod', store: 'gone' }],
+  ['domains', { id: 'shop-prod' }],
+  ['domains', { id: 'cour-stg' }],
 ]
 /** Every environment where something differs, and the three that differ the most. */
 const ALL = pagesOf(['cour-prod', 'cour-stg', 'shop-prod', 'supp-prod', 'docs-prod', 'nope'])
 const SOME = pagesOf(['cour-prod', 'cour-stg', 'shop-prod'])
 /** What a tap may ask for: what serves nobody until it is held, and a file or a copy, which change nothing. */
-const DRAFT = /\/config\/draft|\/resources\/[^/]+\/(exports|backup)/
+const DRAFT = /\/config\/draft|\/resources\/[^/]+\/(exports|backup)|\/domains\/[^/]+\/check$/
 
 describe('the inside of an environment', () => {
   for (const [scene, make] of Object.entries(SCENES))

@@ -24,6 +24,7 @@ import { LogsPage } from './pages/logs'
 import { RequestPage } from './pages/logs-request'
 import { MachinePage, MachinesPage } from './pages/machines'
 import { RootPage } from './pages/root'
+import { DomainsPage, SettingsPage } from './pages/settings'
 import { SpeedPage } from './pages/speed'
 import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
@@ -43,6 +44,8 @@ defineApp({
     speed: screen(SpeedPage),
     data: screen(DataPage),
     store: screen(StorePage),
+    settings: screen(SettingsPage),
+    domains: screen(DomainsPage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     agent: screen(AgentPage),

@@ -4,11 +4,21 @@
  * to a message, a key or a log, whatever comes of it.
  */
 
-import { iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
+import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
 import { isLost, once, openUrl, write } from './actions'
-import { type Env, list, obj, str, time } from './model/api'
+import { type Deployment, type Env, list, obj, readDeployments, str, time } from './model/api'
 import { type Config, draftMark, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
+import {
+  bodyOf,
+  DOMAIN,
+  type Domain,
+  readDomain,
+  readSettings,
+  type Settings,
+  type Word,
+  worthOf,
+} from './model/settings'
 import { type Login, linkOf, readStores, type Store } from './model/stores'
 import { and, called, Refusal, why } from './model/words'
 import { again, againEnv, cloud, envPath, toast, type World } from './store'
@@ -320,3 +330,123 @@ export const copyNow = (env: Env, s: Store, name: string): Promise<boolean | nul
     },
     `${name} isn’t copied`,
   )
+
+// ── How it is set ───────────────────────────────────────────────────────────
+
+/** Its settings change one at a time, and it is stopped or sent again while none does. */
+export const settingsKey = (env: Pick<Env, 'id'>): string => `settings ${env.id}`
+/** Sends what `act` sends once `moved` finds that nothing changed since the screen was drawn. */
+const careful = (
+  env: Env,
+  moved: () => Promise<string | null>,
+  act: () => Promise<unknown>,
+  said: { done: string; lost: string; failed: string },
+): Promise<boolean | null> =>
+  once(settingsKey(env), async () => {
+    let sent = false
+    try {
+      const why = await moved()
+      if (why) {
+        toast(`${why}. Nothing was sent.`, 'error')
+        return false
+      }
+      sent = true
+      await act()
+      toast(said.done, 'success')
+      return true
+    } catch (e) {
+      toast(sent && isLost(e) ? said.lost : `${said.failed}: ${why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+
+/** The last thing changed from this screen, and all of it before: iii cloud doesn't keep what it was. */
+const [last, setLast] = createSignal<{ id: string; word: Word; before: Settings } | null>(null)
+export const lastChange = (env: Pick<Env, 'id'>) => (last()?.id === env.id ? last() : null)
+/** `as`: with what goes with the word as it was then, when it is put back. */
+export const saveSetting = async (
+  env: Env,
+  seen: Settings,
+  word: Word,
+  to: string | null,
+  workers: readonly string[],
+  as = seen,
+): Promise<boolean | null> => {
+  const body = bodyOf(as, word, to, workers)
+  const done = await careful(
+    env,
+    async () => {
+      const now = readSettings(await cloud(envPath(env)))
+      const same =
+        now && JSON.stringify(bodyOf(now, word, to, workers)) === JSON.stringify(bodyOf(seen, word, to, workers))
+      return same && worthOf(now, word) === worthOf(seen, word) ? null : 'Somebody changed it meanwhile'
+    },
+    () => write(`setting ${env.id} ${JSON.stringify([worthOf(seen, word), body])}`, envPath(env), body, 'PATCH'),
+    {
+      done: word === 'name' ? 'It has another name now' : 'Saved. It counts from the next deploy on.',
+      lost: 'No answer. Look at the sentence before you try again.',
+      failed: 'It stays as it was',
+    },
+  )
+  if (done) setLast(as === seen ? { id: env.id, word, before: seen } : null)
+  return done
+}
+/** The code that serves once more, with what was set since. */
+export const deployAgain = (env: Env, serves: Deployment): Promise<boolean | null> =>
+  careful(
+    env,
+    async () => {
+      const [newest] = readDeployments(await cloud(`${envPath(env)}/deployments`))
+      return newest?.id === serves.id ? null : `#${newest?.number ?? 0} is newer than #${serves.number}`
+    },
+    () => write(`deploy ${env.id} ${serves.id}`, `${envPath(env)}/deployments`, { commit: serves.sha }),
+    {
+      done: `${called(env)} gets #${serves.number}’s commit again, with what was changed`,
+      lost: 'No answer. Look at the newest version before you try again.',
+      failed: `Couldn’t deploy to ${called(env)}`,
+    },
+  )
+export const stop = (env: Env): Promise<boolean | null> =>
+  careful(
+    env,
+    async () => {
+      const now = readSettings(await cloud(envPath(env)))
+      return now?.status === 'active' ? null : 'It doesn’t run any more'
+    },
+    () => write(`stop ${env.id} ${env.current?.id}`, `${envPath(env)}/machines/stop`),
+    {
+      done: `${called(env)} is stopping`,
+      lost: 'No answer. Look at whether it runs before you try again.',
+      failed: `${called(env)} goes on running`,
+    },
+  )
+
+export const domainKey = (env: Pick<Env, 'id'>, host: string): string => `domain ${env.id} ${host}`
+export const addDomain = (env: Env, host: string): Promise<boolean | null> =>
+  once(domainKey(env, ''), async () => {
+    try {
+      await write(`domain ${env.id} ${host}`, `${envPath(env)}/domains`, { hostname: host })
+      toast(`${host} waits for its records`, 'success')
+      return true
+    } catch (e) {
+      toast(`${host} wasn’t added: ${isLost(e) ? 'nobody answered in time' : why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })
+export const checkDomain = (env: Env, d: Domain): Promise<boolean | null> =>
+  once(domainKey(env, d.host), async () => {
+    try {
+      const now = readDomain(await write(`check ${d.id} ${Date.now()}`, `${envPath(env)}/domains/${d.id}/check`))
+      if (now) toast(`${d.host}: ${DOMAIN[now.status][0].toLowerCase()}`, now.status === 'failed' ? 'error' : 'info')
+      return true
+    } catch (e) {
+      toast(`${d.host} couldn’t be checked: ${why(e)}`, 'error')
+      return false
+    } finally {
+      againEnv(env.id)
+    }
+  })

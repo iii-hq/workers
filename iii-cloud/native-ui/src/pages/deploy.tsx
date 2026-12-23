@@ -38,6 +38,7 @@ import {
   type World,
   wordsAsk,
 } from '../store'
+import { Brings } from '../ui/brings'
 import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
@@ -214,6 +215,7 @@ function Over(props: { history: History; d: Deployment; hue: Hue }) {
       </Column>
       <Show when={waits()}>
         <Held env={env()} deployment={props.d} world={h().world} />
+        <Brings env={env()} d={props.d} world={h().world} />
       </Show>
       <VersionDetail history={h()} turn={turn()} most={12} bare />
       <Show when={!waits()}>
