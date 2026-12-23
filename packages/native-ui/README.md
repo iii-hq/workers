@@ -125,8 +125,9 @@ action), `catalog: 4` for `Stat.chart` and `Chart.curve` on a page,
 and give the worker's descriptor the same
 (`NativeUi::catalog(n)`, which the hub reads before it loads anything). The
 SDK warns once when an app uses a piece newer than it declared (the
-generated `SINCE` table says which version added what); an app that needs
-none of it keeps 1, as the browser does, and runs on older apps too.
+generated `SINCE` table says which version added what), except for a file
+given to a request, which fails (`unsupported`); an app that needs none of it
+keeps 1, as the browser does, and runs on older apps too.
 Widgets (catalogue 4, below) don't raise it: each declaration carries its
 own catalogue, so the pages keep running on older apps, and a widget's view
 uses `Stat.chart` and `Chart.curve` without a warning (the SDK can't tell a
@@ -1016,8 +1017,13 @@ HTML, to paste in an editor), within 60 s of a touch of the person on a page
 of the app, else `forbidden`: long enough to ask the worker to draw the
 picture first. It resolves when the file is there: say "Copied" then. A newer
 copy takes the place of one on its way (`cancelled`). `share` and `saveFile`
-take up to 100 MiB this way, and show the person that they are on their way
-past 1 s, with Cancel (`cancelled`).
+take up to 100 MiB this way, within the same 60 s, and show the person that
+they are on their way past 1 s, with Cancel (`cancelled`); bytes the script has
+already (`data`) and text need no touch. Another page doesn't end the 60 s, as
+it does the 5 s of `iii.mic.start`. An iii app that draws an older catalogue
+can't take a file, so there, and in an app that declares one, all three are
+`unsupported` at once, before anything is sent: offer the person something else
+(`clipboard.writeText` of a link).
 
 **`iii.env.hinge`**: `{ at, size }`, where the screen bends, in dp of the
 page's box: from its start side when `posture` is `book`, from its top when it
@@ -1220,7 +1226,7 @@ the host checks:
 | `iii.nav` | `push`, `pop`, `replace`, `popToRoot` over the pages of `defineApp`. A page keeps its place (Pitfalls, below). From a widget, `push` opens the app with the page on top (catalogue 6), within 5 s of a touch on a widget; else `forbidden`. |
 | `iii.env`, `iii.onEnv` | `windowClass` (`compact`/`wide`, the 720 dp cut), `posture`, `platform`, `visible`, `theme` (`dark` on every host for now: the colours follow the app's look by themselves), `locale`, `online`, `timeZone` (catalogue 5: the device's IANA name; `UTC` on an older host), `width` and `height` (catalogue 5: the box the app's pages are drawn in, in dp, for a layout the 720 dp cut doesn't settle; 0 on an older host), `hinge` (catalogue 7: where the screen bends; `null` on an older host); reactive in Solid scopes. Use `visible` to stop work nobody sees. |
 | `iii.ui` | `toast`, `actionMenu` (an action sheet on the phone, an NSMenu on the Mac; resolves with the index, or -1 when it was dismissed or, from the iii app that draws catalogue 6 on, went with its page), `confirm`, `prompt`, `focus`. The three questions, `openUrl`, `share` and `saveFile` take no press and no key until half a second has gone by with none (Pitfalls, below). From a widget the three questions are `forbidden` (Home widgets, above). |
-| `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7). From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
+| `iii.clipboard`, `iii.openUrl`, `iii.share`, `iii.saveFile` | `clipboard.writeText(text)`, and `writeFile(file, 'image' \| 'text')` (catalogue 7) for one the worker has, within 60 s of a touch. `openUrl` always asks the person, with the address in view, and takes only http, https and mailto (another scheme rejects here with `forbidden`); `share` and `saveFile` take up to 25 MiB, or a `file` of the worker's up to 100 MiB (catalogue 7), within 60 s of a touch too; with nothing to share or save, `invalid`. From a widget the three are `forbidden`, and `writeFile` too (Home widgets, above). |
 | `iii.chat` | Catalogue 6. `start(text)`: a new conversation with `text` in its field, 1 to 32 000 characters, in which the forms named above stay words; `open(session)`: one that exists. Resolve true when the Chat opened, which a Sheet of the app's never holds. From a widget: as `iii.nav.push`. |
 | `iii.mic` | Catalogue 6. `start({ seconds?, chunkMs?, to? })` → `{ rate, sendTo(to), stop(), done }`: a recording whose sound goes to a function of the app's namespace (above). One touch of the person starts one. The app asks them the first time. |
 | `iii.storage` | `get`, `set`, `remove`, `keys`: key/value on the device per (environment, worker); keys up to 128 characters, values up to 64 KiB of JSON, 256 KiB in all (`quota`). |
@@ -1567,10 +1573,10 @@ A file that goes out is fetched through `calls`, each answer checked as
 `readFile` does, and the request fails with the code a device gives:
 `too_big`, `unsupported`, `bad_answer`, or the function's own. What got there
 is in `clipboardFiles` (`{ file, as, mime, size, bytes }`; a text is in
-`clipboard` too), `shared` and `saved`. `iii.clipboard.writeFile` needs a
-touch on a page in the last 60 s, and a newer copy makes the older one
-`cancelled`; a page that goes while its `share` waits for the file does that
-too.
+`clipboard` too), `shared` and `saved`. All three need a touch on a page in the
+last 60 s, and catalogue 7 in the host and in the app (`unsupported`). A newer
+copy makes the older one `cancelled`; a page that goes while its `share` waits
+for the file does that too.
 
 `iii.chat` answers what `ui.chat(args)` says and is recorded in `chats`.
 From a widget it, `iii.nav.push` and `iii.mic.start` are `forbidden` until a

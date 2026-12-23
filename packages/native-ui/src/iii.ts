@@ -9,7 +9,7 @@ import { batch, createSignal, type Setter } from 'solid-js'
 import { declaredPages, type PageRef } from './app'
 import { ENUMS, IN, METHOD, type MicEnd } from './generated/catalog'
 import * as LIMITS from './generated/limits'
-import { checkSince, sameValue } from './runtime/tree'
+import { appCatalog, checkSince, declares, sameValue } from './runtime/tree'
 import { IiiError, notify, observe, onEntry, reportError, request, run } from './runtime/wire'
 import type { HostFile, JsonObject, JsonValue, NodeRef, Unsubscribe } from './types'
 
@@ -183,7 +183,10 @@ export interface Clipboard {
    * before. Only within 60 s of a touch of the person on a page (what
    * `iii.mic.start` counts, and a press on a Canvas), so the script may first
    * ask its worker to make the picture; else `forbidden`, and always from a
-   * widget. Rejects also with `too_big`, `unsupported` (another type),
+   * widget. Another page on top doesn't take that touch away, as it does
+   * `iii.mic.start`'s. In an iii app that draws an older catalogue, and in an
+   * app that declares one, `unsupported` at once (`share` and `saveFile` of a
+   * file too). Rejects also with `too_big`, `unsupported` (another type),
    * `cancelled` (a newer copy took its place) and what the file's function
    * fails with.
    */
@@ -323,15 +326,17 @@ export interface Iii {
   openUrl(url: string): Promise<boolean>
   /**
    * The system's own sheet for sharing. With a file the worker has (catalogue
-   * 7) it comes once the app has all of it; `cancelled` when the person
-   * stopped it, or left the page meanwhile.
+   * 7) it comes once the app has all of it, and only within 60 s of a touch of
+   * the person on a page, as `clipboard.writeFile`: else `forbidden`.
+   * `cancelled` when the person stopped it, or left the page meanwhile.
    */
   share(item: ShareText | ShareFile | ShareHostFile): Promise<void>
   /**
    * Saves into Downloads/iii (Android) and resolves with the path shown to
    * the person. A phone or a tablet saves at once; a computer asks where
-   * first, as `ui.confirm` asks. A file the worker has (catalogue 7) goes on
-   * downloading when the person leaves the page.
+   * first, as `ui.confirm` asks. A file the worker has (catalogue 7) needs a
+   * touch of the last 60 s, as `share`'s, and goes on downloading when the
+   * person leaves the page.
    */
   saveFile(file: ShareFile | ShareHostFile): Promise<{ path: string }>
   readonly storage: KvStorage
@@ -431,12 +436,24 @@ function args(fields: Record<string, unknown>): JsonObject {
   return out
 }
 
+/**
+ * Refuses what an older iii app would take for something else: `asked` needs
+ * catalogue `since` in the iii app that runs this one, and declared here, or
+ * it would fail only on somebody else's.
+ */
+function needs(asked: string, since: number): void {
+  const draws = Number(hostInfo?.catalog)
+  if (draws >= since && declares(since)) return
+  const both = `this iii app draws ${draws} and defineApp({ catalog }) says ${appCatalog.version}`
+  throw new IiiError('unsupported', `${asked} is catalogue ${since}: ${both}`)
+}
+
 /** A HostFile as a request names it; throws when it isn't one, or is another worker's. */
 function fileOf(asked: string, file: HostFile): JsonObject {
   if (typeof file?.fn !== 'string' || !file.fn) {
     throw new IiiError('invalid', `${asked} needs a file of the worker: { fn, payload?, key? }`)
   }
-  checkSince(asked, 7)
+  needs(asked, 7)
   checkOwn('call', file.fn)
   return args({ fn: file.fn, payload: file.payload, key: file.key })
 }
@@ -677,17 +694,18 @@ export const iii: Iii = {
     return request(METHOD.openUrl, { url: String(url) }).then((v) => field<boolean>('opened', false)(v) === true)
   },
   async share(item) {
-    const fields =
-      'file' in item
-        ? { file: fileOf('iii.share of a file', item.file), mime: item.mime, filename: item.filename }
-        : 'data' in item
-          ? { data: item.data, mime: item.mime, filename: item.filename }
-          : { text: item.text, title: item.title }
-    await request(METHOD.share, args(fields))
+    const { text, title, data, file, mime, filename } = (item ?? {}) as Partial<ShareText & ShareFile & ShareHostFile>
+    if (file !== undefined) {
+      await request(METHOD.share, args({ file: fileOf('iii.share of a file', file), data, mime, filename }))
+    } else if (data !== undefined) await request(METHOD.share, args({ data, mime, filename }))
+    else if (text !== undefined) await request(METHOD.share, args({ text, title }))
+    else throw new IiiError('invalid', 'iii.share needs text, data or a file')
   },
-  async saveFile(file) {
-    const bytes = 'file' in file ? { file: fileOf('iii.saveFile of a file', file.file) } : { data: file.data }
-    const saved = await request(METHOD.saveFile, args({ ...bytes, mime: file.mime, filename: file.filename }))
+  async saveFile(item) {
+    const { data, file, mime, filename } = (item ?? {}) as Partial<ShareFile & ShareHostFile>
+    if (file === undefined && data === undefined) throw new IiiError('invalid', 'iii.saveFile needs data or a file')
+    const from = file === undefined ? undefined : fileOf('iii.saveFile of a file', file)
+    const saved = await request(METHOD.saveFile, args({ file: from, data, mime, filename }))
     return { path: String(field<string>('path', '')(saved)) }
   },
   storage,
