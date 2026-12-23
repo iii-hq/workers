@@ -103,11 +103,14 @@ impl Downloads {
     }
 }
 
+/// A connection that never says its name.
+const NAMELESS: &str = "nameless";
+
 /// Runs a handler as the engine does for a call of the worker `who`.
 async fn called_by<T>(who: Option<&str>, handler: impl Future<Output = T>) -> T {
     let caller = who.map(|name| Caller {
         worker_id: Some(format!("c-{name}")),
-        worker_name: Some(name.to_string()),
+        worker_name: (name != NAMELESS).then(|| name.to_string()),
         ..Caller::default()
     });
     let invocation = InvocationCtx {
@@ -1303,7 +1306,7 @@ async fn a_choice_made_while_a_dictation_starts_is_for_the_next_one() {
         world
             .state
             .sessions
-            .start_with(local, "app::heard".into(), None, Agreed::default());
+            .start_with(local, "app::heard".into(), None, Agreed::default(), None);
     let refused = start
         .await
         .err()
@@ -1496,7 +1499,7 @@ async fn what_goes_on_never_passes_to_somebody_there_was_no_yes_to() {
     let sessions = &world.state.sessions;
     let open = async |agreed| {
         let cfg = world.state.cfg.read().await.clone();
-        let started = sessions.start_with(cfg, "app::words".into(), None, agreed);
+        let started = sessions.start_with(cfg, "app::words".into(), None, agreed, None);
         started.await.unwrap()
     };
     let (one, both) = (yes(&["elevenlabs"]), yes(&["elevenlabs", "acme"]));
@@ -1698,8 +1701,20 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
     }
     let yes = json!({ "agreed": ["demoai"] });
     dictates(&world, phone, json!({}), yes).await;
-    assert_eq!(named(), (json!("demoai"), Value::Null));
-    assert_eq!(sent(), 5);
+    assert_eq!(named(), (json!("demoai"), json!(true)));
+    // Who calls changes nothing here, so nobody waits to be told.
+    let began = std::time::Instant::now();
+    let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
+    assert_eq!(wrote["text"], TIDY);
+    assert_eq!(sent(), 6);
+    let nobody_tidies = json!({ "providers": [] });
+    world.bus.answer("router::provider::list", nobody_tidies);
+    let wrote = dictates(&world, [Some(NAMELESS); 2], json!({}), json!({})).await;
+    assert_eq!(wrote["text"], SAID);
+    let error = wrote["cleanup_error"].as_str().unwrap();
+    assert!(error.contains("no llm-router provider"), "{error}");
+    assert!(began.elapsed() < Duration::from_secs(4), "it waited");
+    provider("local");
     let list = world.list().await;
     assert_eq!(list["listening"]["cleanup"]["provider"]["local"], true);
 
