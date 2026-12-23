@@ -487,10 +487,15 @@ pub fn select(screen: &str) -> Option<Select> {
             .rev()
             .find(|i| DIALOG_FOOTER.is_match(rows[*i]))
     })?;
+    // Its body, as `open_dialog` takes it.
     let top = rows[..footer]
         .iter()
         .rposition(|l| DIALOG_RULE.is_match(l) || DIALOG_FRAME.is_match(l))
-        .map_or(0, |i| i + 1);
+        .map(|i| i + 1)
+        .or_else(|| {
+            let drawn = (0..rows.len()).rev().filter(|i| !rows[*i].is_empty());
+            drawn.take(16).last()
+        })?;
     // Where the words of a row start, the marker aside.
     let column =
         |row: &str| -> Option<usize> { row.chars().position(|c| !c.is_whitespace() && c != '❯') };
@@ -508,22 +513,30 @@ pub fn select(screen: &str) -> Option<Select> {
         .last()
         .unwrap_or(pointed);
     let end = (pointed..footer).take_while(listed).last()? + 1;
+    // All of its options, not the first of a list drawn in parts.
+    if rows[end..footer].iter().any(|l| !l.is_empty()) {
+        return None;
+    }
     let words = |i: usize| rows[i].trim_start_matches(|c: char| c.is_whitespace() || c == '❯');
     let number = |i: usize| -> Option<usize> { NUMBER.captures(words(i))?[1].parse().ok() };
     // Numbered: from its "1.", whatever is drawn right above it.
     let numbered = number(pointed).is_some();
     let first = if numbered {
-        (first..=pointed).rev().find(|i| number(*i) == Some(1))?
+        (first..=pointed)
+            .rev()
+            .find(|i| number(*i) == Some(1) && column(rows[*i]) == Some(at))?
     } else {
         first
     };
     let mut read: Vec<(String, String)> = Vec::new();
     for (i, row) in rows.iter().enumerate().take(end).skip(first) {
-        let option = match number(i).filter(|_| numbered) {
-            Some(n) if n == read.len() + 1 => true,
-            Some(_) => return None,
-            None => !numbered && column(row) == Some(at),
-        };
+        // A row further in is about the option above it, whatever it says.
+        let option = column(row) == Some(at)
+            && match number(i).filter(|_| numbered) {
+                Some(n) if n == read.len() + 1 => true,
+                Some(_) => return None,
+                None => !numbered,
+            };
         if option {
             let all = NUMBER
                 .captures(words(i))
@@ -547,7 +560,8 @@ pub fn select(screen: &str) -> Option<Select> {
         .into_iter()
         .map(|(drawn, all)| {
             let all = all.split_whitespace().collect::<Vec<_>>().join(" ");
-            let label = crate::cli::js::clip(&drawn, LABEL_MAX);
+            let label = crate::cli::labels::sanitize(&drawn, false);
+            let label = crate::cli::js::clip(&label, LABEL_MAX);
             Choice {
                 description: (all != label).then_some(all),
                 label,
@@ -2034,6 +2048,17 @@ pub(crate) mod tests {
         assert!(read.options[1].label.chars().count() <= LABEL_MAX);
         let whole = read.options[1].description.as_deref().unwrap();
         assert!(whole.ends_with("npm run build in /home/dev/app"), "{whole}");
+        // Rows a command draws inside an option are no options.
+        let read = select(&dialog(
+            " Run it?\n   1. Yes\n   2. Yes, and don't ask again for run\n      1. Cancel this\n      2. Only print help\n ❯ 3. No",
+        ))
+        .unwrap();
+        assert_eq!(read.options.len(), 3);
+        assert_eq!(read.options[1].label, "Yes, and don't ask again for run");
+        // With no rule over it, only the end of what is above.
+        let bare = (0..40).map(|n| format!("● Line {n}\n")).collect::<String>()
+            + " Pick\n ❯ 1. One\n   2. Two\n\n esc to cancel";
+        assert!(!select(&bare).unwrap().text.contains("Line 9\n"));
         for not in [
             // One option, none pointed at, two alike, nothing asked.
             " Pick\n ❯ 1. One",
@@ -2046,6 +2071,7 @@ pub(crate) mod tests {
             " Pick\n   3. Three\n ❯ 4. Four",
             " Pick\n ❯ 1. One\n   2. Two\n   4. Four",
             " Pick\n ❯ One\n   Two\n   ↓ 3 more",
+            " Pick\n ❯ 1. One\n   2. Two\n\n   3. Three",
         ] {
             assert_eq!(select(&dialog(not)), None, "{not}");
         }

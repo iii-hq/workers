@@ -193,6 +193,7 @@ impl Worker {
             s.background.restore(now_ms());
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
+            s.held_turn = saved.held_turn;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -388,6 +389,7 @@ impl Worker {
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
+                held_turn: s.held_turn.clone(),
             });
         }
         SavedState { sessions }

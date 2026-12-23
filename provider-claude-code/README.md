@@ -648,7 +648,7 @@ harness starts a sub-agent only in a harness that declares it (and
 Nobody should have to open Claude Code's terminal. Each time it waits on the
 person outside its hooks, the worker writes one record to
 `terminal-needs.jsonl` in its folder (`harness.state_dir`; readable by its
-owner only, the newest 500 kept): what Claude Code showed, its version, and
+owner only, the newest kept, up to 1 MiB): what Claude Code showed, its version, and
 how it ended. `answer_in` says whether the Chat had the options (`chat`) or
 the person needed the terminal (`terminal`); the second kind is also a `WARN`
 line in the log. List those to see what is left to handle:

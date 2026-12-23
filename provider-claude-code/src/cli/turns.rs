@@ -3010,11 +3010,13 @@ impl Worker {
             let on_their_way = self
                 .with(&id, |s| {
                     let mut t = Turn::new(turn_id, now_ms());
-                    t.prompt_seen = true;
+                    t.untyped = s.held_turn.take().is_some_and(|held| held == turn_id);
+                    t.prompt_seen = !t.untyped;
                     s.turn = Some(t);
                     !s.steers.is_empty()
                 })
                 .unwrap_or(false);
+            let untyped = self.with(&id, |s| s.turn.as_ref().is_some_and(|t| t.untyped));
             let running = match &bg_id {
                 Some(b) => bg::find(&self.claude_config(&id), b)
                     .await
@@ -3031,6 +3033,20 @@ impl Worker {
                         false,
                     )
                     .await;
+                }
+                // Its message waited for a dialog's card and was never
+                // typed: said so, and the dialog gets its card again.
+                _ if untyped == Some(true) => {
+                    self.end_turn(
+                        &id,
+                        "failed",
+                        json!({ "reason": "The worker restarted while your message waited for an answer to Claude Code's question, so it was not sent to Claude Code. Send it again." }),
+                        false,
+                    )
+                    .await;
+                    if let Some(b) = &bg_id {
+                        let _ = self.attach(&id, b).await;
+                    }
                 }
                 // Idle, unless a message sent into the turn is still to run:
                 // Claude Code may be about to (the liveness pass ends the
@@ -3216,6 +3232,9 @@ impl Worker {
         let mut until = since + READY_TIMEOUT_MS;
         let mut accepted = 0;
         loop {
+            if turn.is_some_and(|t| self.turn_stopping(id, t)) {
+                return Err(EnsureError::Stopped);
+            }
             if !pane.alive() {
                 // What Claude Code said as it left: its refusal of the flag
                 // (as root, say) is the turn's reason, when the turn wanted
@@ -3281,6 +3300,13 @@ impl Worker {
             let now = now_ms();
             if now < since + CARD_HOLDS_MS && self.card_holds(id, turn) {
                 until = until.max(now + READY_TIMEOUT_MS);
+                let held = turn.map(str::to_string);
+                if self.with(id, |s| {
+                    std::mem::replace(&mut s.held_turn, held.clone()) != held
+                }) == Some(true)
+                {
+                    self.save_state();
+                }
             }
             if now >= until {
                 return Err(EnsureError::Failed(match dialog {
@@ -3579,7 +3605,15 @@ impl ReadyWait {
 
 impl Drop for ReadyWait {
     fn drop(&mut self) {
-        self.worker.with(&self.id, |s| s.ready_wait = false);
+        let held = self.worker.with(&self.id, |s| {
+            s.ready_wait = false;
+            s.held_turn.take().is_some()
+        });
+        // Dropped with the runtime too, as the worker stops: what it saved
+        // then says the message was held.
+        if held == Some(true) && tokio::runtime::Handle::try_current().is_ok() {
+            self.worker.save_state();
+        }
     }
 }
 

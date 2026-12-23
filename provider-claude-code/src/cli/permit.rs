@@ -651,16 +651,12 @@ impl Worker {
             .await;
         let state = match outcome {
             Relayed::Applied(detail) => {
-                let closed = detail == CLOSED_IN_TERMINAL;
-                self.need_ended(
-                    question,
-                    if closed {
-                        "answered_in_terminal"
-                    } else {
-                        "chosen_in_chat"
-                    },
-                    None,
-                );
+                let outcome = match detail.as_str() {
+                    CLOSED_IN_TERMINAL => "answered_in_terminal",
+                    WITHDRAW_TURN_STOPPED => "stopped",
+                    _ => "chosen_in_chat",
+                };
+                self.need_ended(question, outcome, None);
                 "applied"
             }
             Relayed::Failed(_) => "failed",
@@ -921,7 +917,10 @@ impl Worker {
             let Some(dialog) = dialog else {
                 self.with(&id, |s| {
                     s.dialog_since = None;
-                    s.term_by_hand = None;
+                    // Gone for good, not a redraw caught halfway.
+                    if pane::shows_prompt(&screen) {
+                        s.term_by_hand = None;
+                    }
                 });
                 continue;
             };
@@ -2933,6 +2932,10 @@ esac
             // Longer than a launch waits with no card.
             tokio::time::sleep(Duration::from_millis(2_000)).await;
             assert!(!launch.is_finished(), "the message was given up");
+            assert_eq!(
+                w.with("c1", |s| s.held_turn.clone()).flatten().as_deref(),
+                Some("t1")
+            );
             if stop {
                 w.with("c1", |s| s.turn.as_mut().unwrap().stopping = true);
             } else {
@@ -2942,7 +2945,9 @@ esac
                 }))
                 .await;
             }
-            let ready = tokio::time::timeout(Duration::from_secs(4), launch)
+            // Stopped, it ends at once: what comes next needs its lock.
+            let wait = Duration::from_millis(if stop { 1_000 } else { 4_000 });
+            let ready = tokio::time::timeout(wait, launch)
                 .await
                 .expect("the launch went on")
                 .unwrap();
@@ -2950,6 +2955,52 @@ esac
             assert_eq!(chose(root).is_empty(), stop);
             w.stop();
         }
+    }
+
+    // Prevents: a message held behind a dialog's card reported as run once
+    // the worker restarts, though Claude Code never got it (PR #2556 review).
+    #[tokio::test]
+    async fn a_message_held_over_a_restart_is_not_delivered() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let w = worker(root);
+        std::fs::write(root.join("held"), "Resume from summary?").unwrap();
+        w.with("c1", |s| {
+            s.bg = Some("ab12cd34".into());
+            s.held_turn = Some("t1".into());
+        });
+        w.save_now().await.unwrap();
+        // The next worker reads it.
+        let again = Worker::new(
+            iii_sdk::IIIClient::new("ws://127.0.0.1:9"),
+            w.config.clone(),
+        );
+        again.load_state().await;
+        assert_eq!(
+            again
+                .with("c1", |s| s.held_turn.clone())
+                .flatten()
+                .as_deref(),
+            Some("t1")
+        );
+        crate::cli::worker::tests_support::record_calls(&again);
+        crate::cli::worker::tests_support::reply(
+            &again,
+            "harness::status",
+            |_| json!({ "turn_id": "t1", "status": "running" }),
+        );
+        again.resume_turns().await;
+        let report = crate::cli::worker::tests_support::calls(&again)
+            .into_iter()
+            .find(|(f, _)| f == "harness::turn::report")
+            .map(|(_, p)| p)
+            .expect("the turn's end");
+        assert_eq!(report["status"], "failed", "{report}");
+        assert_eq!(report["undelivered"], true, "{report}");
+        // Its dialog can get a card again.
+        assert!(again.pane("c1").is_some());
+        w.stop();
+        again.stop();
     }
 
     // Prevents: a card turned down opening again and again, words of the

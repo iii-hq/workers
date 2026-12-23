@@ -412,6 +412,9 @@ pub struct Sess {
     pub prompt_owed: Option<u64>,
     /// The launch only waits for Claude Code's prompt (`turns.rs` `wait_ready`).
     pub ready_wait: bool,
+    /// The turn whose message a dialog's card keeps from being typed: saved,
+    /// so a restart says the message was not delivered.
+    pub held_turn: Option<String>,
     /// A restart the turns want waits for Claude Code to be idle, and the
     /// Chat was told so (once, until it happens).
     pub restart_held_told: bool,
@@ -516,6 +519,7 @@ impl Sess {
             stopped_ms: 0,
             prompt_owed: None,
             ready_wait: false,
+            held_turn: None,
             restart_held_told: false,
             move_held_told: None,
             in_use: Default::default(),
@@ -602,6 +606,9 @@ pub struct SavedSession {
     /// started it there yet (`switch.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_to: Option<crate::cli::accounts::SessAccount>,
+    /// The turn whose message waited for a dialog's card, not typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_turn: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

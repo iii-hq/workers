@@ -114,6 +114,11 @@ impl SwitchError {
     }
 }
 
+/// How long a switch waits for a launch of the conversation: as long as one
+/// waits for Claude Code's prompt, with no card in its way.
+const LAUNCH_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
 /// The account a target names in the metadata: its id, or `global`.
 fn target_key(account: &SessAccount) -> String {
     if account.pinned() {
@@ -404,7 +409,12 @@ impl Worker {
         launching: &tokio::sync::Mutex<()>,
         label: &str,
     ) -> Result<(Stopped, Ended, Option<SessAccount>), SwitchError> {
-        let _launching = launching.lock().await;
+        // A launch may keep it for as long as a card waits for the person.
+        let Ok(_launching) = tokio::time::timeout(LAUNCH_WAIT, launching.lock()).await else {
+            return Err(SwitchError::Busy(
+                "Claude Code is starting, or waits for an answer in the conversation; nothing was stopped. Answer it or stop the turn, then try again.".into(),
+            ));
+        };
         self.switch_target(target).await?;
         let running = match bg {
             Some(bg) => match crate::cli::bg::find_strict(config, bg).await {
@@ -807,7 +817,11 @@ impl Worker {
             let Some(launching) = self.with(&id, |s| s.launching.clone()) else {
                 continue;
             };
-            let _launching = launching.lock().await;
+            // One that starts, or waits for an answer, holds nothing yet.
+            let Ok(_launching) = tokio::time::timeout(LAUNCH_WAIT, launching.lock()).await else {
+                tracing::warn!(session = %id, "a launch under way keeps the conversation; what holds the switch of the default account there was not stopped");
+                continue;
+            };
             self.with(&id, |s| s.switching += 1);
             let held = self.stop_holding(&id, &bg, false).await;
             self.end_switching_soon(&id);
@@ -1002,5 +1016,26 @@ mod tests {
                 "the conversation stays where it was"
             );
         }
+    }
+
+    // Prevents: "Switch now" waiting without end for a launch that a card
+    // holds until the person answers (PR #2556 review).
+    #[tokio::test]
+    async fn a_launch_held_by_a_card_makes_the_switch_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let w = crate::cli::worker::tests_support::worker(root.path());
+        w.world()
+            .sessions
+            .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+        let launching = w.with("c1", |s| s.launching.clone()).unwrap();
+        let _held = launching.lock().await;
+        let target: SessAccount =
+            serde_json::from_value(json!({ "id": "personal", "source": "session" })).unwrap();
+        let config = w.config.clone();
+        let stopped = w
+            .stop_for_switch("c1", &target, None, &config, &launching, "Personal")
+            .await;
+        assert!(matches!(stopped, Err(SwitchError::Busy(_))));
+        assert_eq!(w.with("c1", |s| s.account.clone()).flatten(), None);
     }
 }

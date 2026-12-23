@@ -22,9 +22,8 @@ use crate::cli::worker::Worker;
 
 /// The most a record keeps of a dialog, in characters.
 const TEXT_MAX: usize = 4_000;
-/// Past this size the file keeps its [`KEEP`] newest records.
-const FILE_MAX: u64 = 1024 * 1024;
-const KEEP: usize = 500;
+/// Past this size the file keeps its newest records, up to half of it.
+const FILE_MAX: usize = 1024 * 1024;
 /// How many `claude-code::terminal::needs` answers unless asked otherwise.
 const LIST_DEFAULT: usize = 50;
 
@@ -81,13 +80,19 @@ fn read(file: &Path) -> Vec<Need> {
 }
 
 fn append(file: &Path, need: &Need) -> Result<()> {
-    if std::fs::metadata(file).is_ok_and(|m| m.len() > FILE_MAX) {
-        let needs = read(file);
-        let lines: Vec<String> = needs[needs.len().saturating_sub(KEEP)..]
+    if std::fs::metadata(file).is_ok_and(|m| m.len() > FILE_MAX as u64) {
+        let mut size = 0;
+        let mut lines: Vec<String> = read(file)
             .iter()
+            .rev()
             .filter_map(|n| serde_json::to_string(n).ok())
             .map(|line| line + "\n")
+            .take_while(|line| {
+                size += line.len();
+                size <= FILE_MAX / 2
+            })
             .collect();
+        lines.reverse();
         let beside = file.with_extension("jsonl.new");
         crate::cli::hooks::write_private(&beside, lines.concat().as_bytes())?;
         std::fs::rename(&beside, file)?;
@@ -245,7 +250,8 @@ mod tests {
             w.need_opened("c1", &format!("n{n}"), "dialog", &text, vec![]);
         }
         let size = std::fs::metadata(w.needs_file()).unwrap().len();
-        assert!(size < FILE_MAX + 2 * (KEEP * TEXT_MAX) as u64, "{size}");
+        assert!(size < (FILE_MAX + 2 * TEXT_MAX) as u64, "{size}");
+        assert!(size > (FILE_MAX / 4) as u64, "{size}");
         assert_eq!(
             w.needs_list(&NeedsRequest::default())["needs"][0]["id"],
             "n299"
