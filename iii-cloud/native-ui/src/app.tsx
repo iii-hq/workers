@@ -19,6 +19,7 @@ import { EnvPage } from './pages/env'
 import { LogsPage } from './pages/logs'
 import { RequestPage } from './pages/logs-request'
 import { RootPage } from './pages/root'
+import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
 import { screen } from './ui/parts'
 
@@ -29,6 +30,7 @@ defineApp({
     env: screen(EnvPage),
     logs: screen(LogsPage),
     request: screen(RequestPage),
+    values: screen(ValuesPage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     day: screen(DayPage),
