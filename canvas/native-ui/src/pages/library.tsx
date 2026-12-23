@@ -40,7 +40,7 @@ import {
   openBlocks,
   openLine,
 } from '../model/words'
-import { clock, hues, libraryStale, listing, load, loadError, now, useListing } from '../store'
+import { clock, hues, listing, load, loadError, now, useListing } from '../store'
 import { Each, isRoomy, isWide, NoCanvas, NoPicturesNotice, Notices, pictured, Shot, Waiting } from '../ui'
 import { PairPage } from './pair'
 import { TablePage } from './table'
@@ -133,14 +133,19 @@ export const Away = (props: { count: number }) => (
 
 export function Unreadable(props: { listing: Listing }) {
   const first = () => props.listing.unreadable[0]
+  const many = () => props.listing.unreadable.length
   return (
     <StatusPanel
       testTag="unreadable"
       visible={!!first()}
       variant="warn"
       padding={[10, 16]}
-      headline={`${count(props.listing.unreadable.length, 'folder')} can’t be read`}
-      detail={first() ? `${first().folder}. Nothing was written over it: ask an agent to repair it.` : ''}
+      headline={`${canvases(many())} can’t be read`}
+      detail={
+        first()
+          ? `${first().folder}${many() > 1 ? `, and ${many() - 1} more` : ''}. Nothing was written over ${many() > 1 ? 'them' : 'it'}: ask an agent to repair ${many() > 1 ? 'them' : 'it'}.`
+          : ''
+      }
     />
   )
 }
@@ -182,7 +187,7 @@ function ShelvesPage(props: { listing: Listing }) {
         </>
       }
     >
-      <Notices stale={libraryStale()} retry={() => void load()} />
+      <Notices stale={loadError()} disk={props.listing.diskTrouble} retry={() => void load()} />
       <Scroll testTag="library" weight={1} onRefresh={() => void load()}>
         <NoPicturesNotice why={props.listing.noPictures} />
         <Show when={news()[0]}>{(c: Accessor<Canvas>) => <NewsHero canvas={c()} />}</Show>

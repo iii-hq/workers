@@ -147,7 +147,7 @@ export function RoundPage(props: { params: JsonObject }) {
             />
           }
         >
-          <Notices stale={view.value() ? view.error() : ''} retry={view.retry} />
+          <Notices stale={view.value() ? view.error() : ''} disk={view.value()?.diskTrouble} retry={view.retry} />
           <Show when={view.value()} fallback={waiting()}>
             <Show when={view.value()?.dropped}>
               <StatusPanel

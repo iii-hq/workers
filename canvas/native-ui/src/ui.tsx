@@ -124,24 +124,32 @@ export const Slow = () => (
   </Show>
 )
 
-/** Over what a page shows: what takes long, and that it couldn't be read again. */
-export const Notices = (props: { stale: string; retry: () => void }) => (
-  <Show when={props.stale || waitingFor()}>
-    <Column padding={[4, 16]}>
-      <Slow />
-      <Show when={props.stale}>
-        <Row gap={12} padding={[4, 0]}>
-          <Text testTag="stale" role="small" tone="warning" weight={1}>
-            {`This may be out of date. ${props.stale}`}
-          </Text>
-          <Button testTag="refresh" small enabled={iii.env.online} onPress={() => props.retry()}>
-            Try again
-          </Button>
-        </Row>
-      </Show>
-    </Column>
-  </Show>
-)
+/** Over what a page shows: what takes long, that it couldn't be read again, and that nothing can be written (`disk`). */
+export const Notices = (props: { stale: string; disk?: boolean; retry: () => void }) => {
+  const said = () =>
+    props.stale
+      ? `This may be out of date. ${props.stale}`
+      : props.disk
+        ? 'The engine can’t write to its disk. You can look at everything, but notes can’t be kept until there is room on it.'
+        : ''
+  return (
+    <Show when={said() || waitingFor()}>
+      <Column padding={[4, 16]}>
+        <Slow />
+        <Show when={said()}>
+          <Row gap={12} padding={[4, 0]}>
+            <Text testTag={props.stale ? 'stale' : 'disk'} role="small" tone="warning" weight={1}>
+              {said()}
+            </Text>
+            <Button testTag="refresh" small enabled={iii.env.online} onPress={() => props.retry()}>
+              Try again
+            </Button>
+          </Row>
+        </Show>
+      </Column>
+    </Show>
+  )
+}
 
 /** A screen's picture, cut at its bottom; before it has one, its name on a plain card of its size. */
 export function Shot(props: {

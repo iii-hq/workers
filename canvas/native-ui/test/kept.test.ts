@@ -1,7 +1,7 @@
 /** What a person can lose, or be told wrong: words typed, notes sent, a library too large to be all there. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, calm, changed, DESKTOP, Held, PHONE, words } from './fake'
+import { app, called, calm, changed, DESKTOP, Held, keys, PHONE, words } from './fake'
 import { type Canvas, checkout, large, only, type World, world } from './world'
 
 let host: TestHost
@@ -210,13 +210,79 @@ describe('an answer that was lost', () => {
     expect(lastToast()).toBe('Couldn’t send the notes. No answer came in time. Try again')
     expect(has('send')).toBe(true)
   })
-  it('and when nobody can tell it says to look first', async () => {
-    const w = await open(only(checkout('draft')), PHONE)
-    const no = { code: 'connection_lost', message: 'x' }
-    w.broken = { 'canvas::notes::send': no, 'canvas::get': no }
+  it('and when nobody can tell, sending again sends them once', async () => {
+    const w = await open(only(checkout('draft'), { lost: new Set(['canvas::notes::send']) }), PHONE)
+    w.broken = { 'canvas::get': { code: 'connection_lost', message: 'x' } }
     await host.press('send')
     await host.settle()
-    expect(lastToast()).toBe('No answer came: look here again before you send the notes once more')
+    expect(lastToast()).toBe('Couldn’t send the notes. No answer came in time. Try again')
+    w.broken = {}
+    await host.press('send')
+    await host.settle()
+    expect(w.canvases[0].rounds).toHaveLength(4)
+    expect(has('send')).toBe(false)
+    const [first, second, ...others] = keys(host, 'canvas::notes::send')
+    expect(first).toMatch(/^[a-z0-9-]{8,64}$/)
+    expect(second).toBe(first)
+    expect(others).toEqual([])
+  })
+  it('has the same key for the same note, and another for the next one', async () => {
+    const w = await open(only(checkout('draft')), DESKTOP)
+    w.broken = { 'canvas::notes::add': { code: 'timeout', message: 'x' } }
+    await write('Larger')
+    await host.press('add')
+    await host.settle()
+    await host.type('words', 'Larger still')
+    await host.press('add')
+    await host.settle()
+    await host.type('words', 'Larger')
+    w.broken = {}
+    await host.press('add')
+    await host.settle()
+    await write('Larger')
+    await host.press('add')
+    await host.settle()
+    const [one, other, again, next] = keys(host, 'canvas::notes::add')
+    expect(again).toBe(one)
+    expect(new Set([one, other, next]).size).toBe(3)
+    expect(w.canvases[0].drafts.filter((n) => n.words === 'Larger')).toHaveLength(2)
+  })
+  it('of a canvas handed over is asked for again with its key', async () => {
+    const w = only(checkout('draft'))
+    host = await app(w, { env: PHONE })
+    await host.mount('agent', { id: 'checkout' } as never)
+    await host.tick(300)
+    w.broken = { 'canvas::hand': { code: 'timeout', message: 'x' } }
+    await host.press('hand')
+    await host.settle()
+    w.broken = {}
+    await host.press('hand')
+    await host.settle()
+    const [first, second] = keys(host, 'canvas::hand')
+    expect(second).toBe(first)
+    expect(first).toBeTruthy()
+    expect(has('handed')).toBe(true)
+  })
+  it('of a round brought back, which has no key, says to look first', async () => {
+    const w = only(checkout('done'))
+    host = await app(w, { env: PHONE })
+    await host.mount('rounds', { id: 'checkout' } as never)
+    await host.tick(300)
+    const no = { code: 'connection_lost', message: 'x' }
+    w.broken = { 'canvas::rounds::bring-back': no, 'canvas::get': no }
+    await host.press('bring-2')
+    await host.settle()
+    expect(lastToast()).toBe('No answer came: look here again before you bring it back once more')
+  })
+  it('notes that went a moment ago from another device are only said to have gone', async () => {
+    const w = await open(only(checkout('draft')), PHONE)
+    const c = w.canvases[0]
+    c.rounds.push({ ...checkout('waiting').rounds[3], created_at: host.clock })
+    c.drafts = []
+    await host.press('send')
+    await host.settle()
+    expect(lastToast()).toBe('Your notes were sent a moment ago')
+    expect(has('send')).toBe(false)
   })
   it('is a canvas handed over all the same', async () => {
     host = await app(only(checkout('draft'), { lost: new Set(['canvas::hand']) }), { env: PHONE })
@@ -316,17 +382,33 @@ describe('what is said of it', () => {
       if (env === PHONE) host.dispose()
     }
   })
-  it('and what an engine shows that can’t write to its disk says that it may be old', async () => {
+  it('and an engine that can’t write to its disk says so once, and that all can still be looked at', async () => {
     const w = world({ canvases: [checkout('done')], disk: 'No space left on device (os error 28)' })
-    const text = 'This may be out of date. The engine can’t write to its disk. Make room there, then try again'
+    const text =
+      'The engine can’t write to its disk. You can look at everything, but notes can’t be kept until there is room on it.'
+    const once = () => expect(said().split(text)).toHaveLength(2)
     host = await app(w, { env: PHONE })
     await host.mount('root')
     await host.tick(300)
-    expect(said()).toContain(text)
+    once()
     host.dispose()
     await open(w)
-    expect(said()).toContain(text)
+    once()
     expect(said()).not.toContain('os error')
+    host.dispose()
+    host = await app(w, { env: PHONE })
+    await host.mount('rounds', { id: 'checkout' } as never)
+    await host.tick(300)
+    once()
+  })
+  it('rounds that can’t be read are named, and the others are there', async () => {
+    host = await app(only(checkout('done'), { brokenRounds: [1, 2] }), { env: PHONE })
+    await host.mount('rounds', { id: 'checkout' } as never)
+    await host.tick(300)
+    expect(has('unreadable')).toBe(true)
+    expect(host.prop('unreadable', 'headline')).toBe('Rounds 1 and 2 can’t be read')
+    expect(said()).not.toContain('line 1 column 1')
+    expect(has('compare')).toBe(true)
   })
   it('so do the rounds of a canvas', async () => {
     const w = only(checkout('done'))

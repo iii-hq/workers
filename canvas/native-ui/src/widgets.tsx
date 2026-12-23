@@ -208,7 +208,7 @@ function Saying(props: {
   const sendThem = async () => {
     if (busy()) return
     setBusy(true)
-    const went = await send(c().id, agentName(c().agent))
+    const went = await send(c().id, agentName(c().agent), String(c().updatedAt))
     setBusy(false)
     if (went) props.onSent(c().id)
   }

@@ -141,8 +141,7 @@ export function useAnswer<T>(ask: () => Promise<T>): Read<T> {
   let generation = 0
   createEffect(() => {
     again()
-    followed()
-    if (!shown() || !iii.env.visible) return
+    if (!followed() || !shown() || !iii.env.visible) return
     const mine = ++generation
     ask().then(
       (answer) => {

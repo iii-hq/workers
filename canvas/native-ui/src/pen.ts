@@ -7,7 +7,7 @@
  */
 
 import { type Accessor, batch, createEffect, createSignal, onCleanup, type Setter, untrack } from '@iii-dev/native-ui'
-import { addNote, editNote, type Spot, send } from './actions'
+import { addNote, batchOf, editNote, type Spot, send } from './actions'
 import { type Drawing, each, type Json, type Note, num, obj, str } from './model/api'
 import { agentName } from './model/words'
 import { keep, kept, toast } from './store'
@@ -208,7 +208,7 @@ export function useNotebook(id: string, drawing: Accessor<Drawing | null>, reloa
   const sendAll = async (): Promise<boolean> => {
     if (busy() || !drafts().length) return false
     setBusy(true)
-    const sent = await send(id, agentName(drawing()?.head.agent ?? null))
+    const sent = await send(id, agentName(drawing()?.head.agent ?? null), batchOf(drafts()))
     await reload()
     setBusy(false)
     return !!sent

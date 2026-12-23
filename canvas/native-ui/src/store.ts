@@ -206,9 +206,6 @@ export async function readWhole(payload: JsonObject): Promise<Listing> {
   return whole
 }
 
-/** Why what is seen of the library may be old; nothing when it isn't. */
-export const libraryStale = (): string => loadError() || (listing()?.diskTrouble ? why({ code: 'disk' }) : '')
-
 /** In a page that shows the library, or something of it. */
 export function useListing(): void {
   const shown = useContext(OnScreen)

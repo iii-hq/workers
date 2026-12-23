@@ -121,6 +121,10 @@ export interface World {
   unreadable?: Json[]
   /** Why nothing can be written to the engine's disk. */
   disk?: string
+  /** Rounds whose files are broken, by their numbers: they are only named. */
+  brokenRounds?: number[]
+  /** What each request that has an id was answered. */
+  answered?: Map<string, unknown>
   /** Nobody hears the notes, and why. */
   deaf?: string
   talks: Talk[]
@@ -798,7 +802,11 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         notes: c.drafts.map((n) => noteView(c, n)),
         ...(drawing ? { drawing: view(drawing) } : {}),
         ...(waiting ? { waiting: view(waiting) } : {}),
-        rounds: [...c.rounds].reverse().slice(0, 30).map(roundHead),
+        rounds: [...c.rounds]
+          .reverse()
+          .slice(0, 30)
+          .filter((r) => !w.brokenRounds?.includes(r.round))
+          .map(roundHead),
         more_rounds: c.rounds.length > 30,
         ...(of ? { shown: of.round } : {}),
         ...(news ? { news } : {}),
@@ -813,7 +821,19 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         .reverse()
         .filter((r) => payload.before === undefined || r.round < Number(payload.before))
       const limit = Number(payload.limit ?? 30)
-      return { rounds: all.slice(0, limit).map(roundHead), more: all.length > limit }
+      const isBroken = (r: Round) => !!w.brokenRounds?.includes(r.round)
+      const some = all.slice(0, limit)
+      const unreadable = some.filter(isBroken).map(({ round }) => ({
+        round,
+        file: `/home/ana/.iii/canvas/${c.id}/rounds/${round}.json`,
+        why: 'expected value at line 1 column 1',
+      }))
+      return {
+        rounds: some.filter((r) => !isBroken(r)).map(roundHead),
+        more: all.length > limit,
+        ...(unreadable.length ? { unreadable } : {}),
+        ...(w.disk ? { disk_trouble: w.disk } : {}),
+      }
     },
     'canvas::rounds::get': () => {
       const c = find(payload.canvas_id)
@@ -890,6 +910,9 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
         const r = c.rounds.find((one) => one.round === payload.round)
         return { round: payload.round, count: r?.notes.length ?? 0, next: false, ...reach }
       }
+      const last = c.rounds[c.rounds.length - 1]
+      if (!c.drafts.length && last?.status === 'sent' && now - last.created_at < MINUTE)
+        return { round: last.round, count: last.notes.length, nothing_new: true, next: false, ...reach }
       if (!c.drafts.length) throw new Refused('bad_request', 'there are no notes to send')
       const drawing = c.rounds.some((r) => r.status === 'drawing')
       const made: Round = {
@@ -1009,7 +1032,12 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
   }
   const run = functions[fn]
   if (!run) throw new Refused('function_not_found', `there is no ${fn}`)
-  return run()
+  if (payload.request_id === undefined) return run()
+  // Asked again: only answered.
+  w.answered ??= new Map()
+  const request = `${fn} ${payload.canvas_id} ${payload.request_id}`
+  if (!w.answered.has(request)) w.answered.set(request, run())
+  return w.answered.get(request)
 }
 
 /** A part of a file, as `canvas::file` gives it. */

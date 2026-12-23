@@ -17,6 +17,9 @@ const ordinal = (n: number): string => {
   return `${n}${one === 1 ? 'st' : one === 2 ? 'nd' : one === 3 ? 'rd' : 'th'}`
 }
 
+/** `2`, `2 and 5`, `2, 5 and 7`. */
+export const listed = (all: readonly (string | number)[]): string =>
+  all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all[all.length - 1]}`
 export const capital = (words: string): string => words.charAt(0).toUpperCase() + words.slice(1)
 
 // ── A canvas ────────────────────────────────────────────────────────────────

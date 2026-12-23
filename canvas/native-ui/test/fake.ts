@@ -97,9 +97,15 @@ export async function changed(host: TestHost, id: string, what = 'boards'): Prom
   await host.tick(300)
 }
 
-/** The payloads `fn` was called with. */
-export const called = (host: TestHost, fn: string): Json[] =>
+const payloads = (host: TestHost, fn: string): Json[] =>
   host.requests.filter((r) => r.method === 'call' && r.args.fn === fn).map((r) => (r.args.payload ?? {}) as Json)
+
+/** The payloads `fn` was called with, without the keys that tell one call from another. */
+export const called = (host: TestHost, fn: string): Json[] =>
+  payloads(host, fn).map(({ request_id: _, ...payload }) => payload)
+
+/** Those keys. */
+export const keys = (host: TestHost, fn: string): unknown[] => payloads(host, fn).map((p) => p.request_id)
 
 /** Every text on the page that is on top, in order. */
 export const words = (host: TestHost): string[] =>

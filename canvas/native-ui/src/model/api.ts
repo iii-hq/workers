@@ -471,6 +471,7 @@ export interface RoundView {
   boards: readonly Changed[]
   /** Its pictures were thrown away to save room: it can't be brought back. */
   dropped: boolean
+  diskTrouble: boolean
 }
 
 function readSide(v: unknown): Side | null {
@@ -478,6 +479,9 @@ function readSide(v: unknown): Side | null {
   const [w, h] = [num(o?.w), num(o?.h)]
   return w && h ? { files: readFiles(o?.files), w, h } : null
 }
+
+/** Rounds whose files nobody can read, by their numbers. */
+export const readUnreadable = (v: unknown): number[] => each(obj(v)?.unreadable, (r) => num(r.round))
 
 export function readRoundView(v: unknown): RoundView {
   const o = obj(v)
@@ -498,6 +502,7 @@ export function readRoundView(v: unknown): RoundView {
       }
     }),
     dropped: o?.dropped === true,
+    diskTrouble: str(o?.disk_trouble) !== null,
   }
 }
 
@@ -562,6 +567,8 @@ export function readFound(v: unknown): Found {
 export interface Sent {
   round: number
   count: number
+  /** There was nothing to send: these went a moment ago. */
+  nothingNew: boolean
   /** The agent is still drawing the round before: this one is next. */
   next: boolean
   /** A conversation hears of them. */
@@ -573,6 +580,7 @@ export function readSent(v: unknown): Sent {
   return {
     round: num(o?.round) ?? 0,
     count: num(o?.count) ?? 0,
+    nothingNew: o?.nothing_new === true,
     next: o?.next === true,
     reaches: o?.reaches === true,
   }

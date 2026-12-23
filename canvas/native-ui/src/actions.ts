@@ -39,6 +39,24 @@ async function attempt(
   }
 }
 
+/** What was asked and isn't known to be done, each with the key it was asked with. */
+const asked = new Map<string, string>()
+
+/**
+ * A write that must not happen twice: the same thing asked again, after an answer that was lost, goes with the same
+ * key, and the worker does it once. `of` tells it from the same call made for something else.
+ */
+async function once(fn: string, payload: JsonObject, of: string, patience?: Patience) {
+  const what = JSON.stringify([fn, payload, of])
+  const key = asked.get(what) ?? newKey()
+  asked.set(what, key)
+  const went = await attempt(fn, { ...payload, request_id: key }, patience)
+  if (went.answer) asked.delete(what)
+  return { ...went, found: () => asked.delete(what) }
+}
+const letters = () => Math.random().toString(36).slice(2)
+const newKey = (): string => `${Date.now().toString(36)}-${letters()}${letters()}`.slice(0, 64)
+
 const cant = (what: string, e: unknown): null => {
   toast(`Couldn’t ${what}. ${why(e)}`, 'error')
   return null
@@ -59,10 +77,17 @@ async function orFound<T>(
   id: string,
   failed: unknown,
   find: (now: Drawing) => T | null | undefined,
+  /** Of a write with a key: what to do once it is found. Without one, asking again could do it twice. */
+  found?: () => void,
 ): Promise<T | null> {
   if (!isLost(failed)) return cant(what, failed)
   const now = await read(FN.get, { canvas_id: id }).then(readDrawing, () => null)
-  if (now) return find(now) ?? cant(what, failed)
+  const made = now && find(now)
+  if (made) {
+    found?.()
+    return made
+  }
+  if (now || found) return cant(what, failed)
   toast(`No answer came: look here again before you ${what} once more`, 'error')
   return null
 }
@@ -294,11 +319,11 @@ export async function addNote(
   known: readonly Note[] = [],
 ): Promise<Note | null> {
   const payload = { canvas_id: id, words, ...at(spot), ...(replyTo ? { reply_to: replyTo } : {}) }
-  const { answer, failed } = await attempt(FN.noteAdd, payload)
-  if (!answer)
-    return orFound('keep the note', id, failed, (now) =>
-      now.drafts.find((n) => n.words === words && !known.some((old) => old.id === n.id)),
-    )
+  const { answer, failed, found } = await once(FN.noteAdd, payload, '')
+  if (!answer) {
+    const isNew = (n: Note) => n.words === words && !known.some((old) => old.id === n.id)
+    return orFound('keep the note', id, failed, (now) => now.drafts.find(isNew), found)
+  }
   const note = answer.note
   return note && typeof note === 'object' && !Array.isArray(note) ? readNote(note) : null
 }
@@ -318,26 +343,27 @@ export async function removeNote(id: string, note: Note): Promise<void> {
   await addNote(id, note, note.words, note.replyTo ?? undefined)
 }
 
-/** All the notes go together, as one round. */
-export async function send(id: string, agent: string): Promise<Sent | null> {
-  const { answer, failed } = await attempt(
-    FN.send,
-    { canvas_id: id },
-    { slow: 'Sending your notes. The engine is slow to answer.' },
-  )
-  const sent = answer ? readSent(answer) : await orFound('send the notes', id, failed, wereSent)
+/** All the notes go together, as one round. `batch` tells these notes from the ones of another time. */
+export async function send(id: string, agent: string, batch: string): Promise<Sent | null> {
+  const slow = 'Sending your notes. The engine is slow to answer.'
+  const { answer, failed, found } = await once(FN.send, { canvas_id: id }, batch, { slow })
+  const sent = answer ? readSent(answer) : await orFound('send the notes', id, failed, wereSent, found)
   if (!sent) return null
-  if (!sent.reaches) toast('Sent, but no chat hears them. Hand the canvas to another chat', 'info')
+  if (sent.nothingNew) toast(`${sent.count === 1 ? 'Your note was' : 'Your notes were'} sent a moment ago`, 'info')
+  else if (!sent.reaches) toast('Sent, but no chat hears them. Hand the canvas to another chat', 'info')
   else if (sent.next) toast(`${count(sent.count, 'note')} sent. ${agent} reads them when this round is done`)
   return sent
 }
+
+/** What tells a batch from another: the notes in it. */
+export const batchOf = (drafts: readonly Note[]): string => drafts.map((n) => n.id).join(' ')
 
 /** None is left to send, and a round has them. */
 function wereSent(now: Drawing): Sent | null {
   const last = now.waiting ?? now.drawing
   if (now.drafts.length || !last) return null
   const next = !!(now.waiting && now.drawing)
-  return { round: last.round.round, count: last.notes.length, next, reaches: !!now.head.agent }
+  return { round: last.round.round, count: last.notes.length, nothingNew: false, next, reaches: !!now.head.agent }
 }
 
 /** Tells the agent once more of a round nobody read. */
@@ -385,13 +411,19 @@ export async function hand(id: string, to: Choice['to'], name: string, before: A
     'session_id' in to
       ? `Telling ${name} what the canvas is about. It can take a minute.`
       : `Starting a new chat with ${name}, and telling it of the canvas. It can take a minute.`
-  const { answer, failed } = await attempt(FN.hand, { canvas_id: id, to: { ...to } }, { timeoutMs: 120_000, slow })
+  const patience = { timeoutMs: 120_000, slow }
+  const { answer, failed, found } = await once(
+    FN.hand,
+    { canvas_id: id, to: { ...to } },
+    before?.session ?? '',
+    patience,
+  )
   if (answer) return readHanded(answer)
   if ((failed as { code?: unknown }).code === 'not_found') {
     toast(`${name} isn’t there any more. Choose another one`, 'error')
     return null
   }
-  return orFound('hand it over', id, failed, ({ head: { agent } }) =>
-    agent && agent.session !== before?.session ? { agent, reaches: null, stopped: null } : null,
-  )
+  const handed = ({ head: { agent } }: Drawing) =>
+    agent && agent.session !== before?.session ? { agent, reaches: null, stopped: null } : null
+  return orFound('hand it over', id, failed, handed, found)
 }

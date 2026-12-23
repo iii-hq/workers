@@ -17,7 +17,7 @@ import type { Listing } from '../model/api'
 import { NO_PROJECT } from '../model/library'
 import { canvases, count, why } from '../model/words'
 import { CanvasList, useCanvasRows } from '../rows'
-import { libraryStale, listing, load, readWhole, useListing } from '../store'
+import { listing, load, loadError, readWhole, useListing } from '../store'
 import { Notices, Waiting } from '../ui'
 
 export function ShelfPage(props: { params: JsonObject }) {
@@ -48,7 +48,7 @@ export function ShelfPage(props: { params: JsonObject }) {
     if (own()) void untrack(again)
   })
   const from = () => (own() ? put() : listing())
-  const wrong = () => (own() ? error() || (put()?.diskTrouble ? why({ code: 'disk' }) : '') : libraryStale())
+  const wrong = () => (own() ? error() : loadError())
   const retry = () => void (own() ? again() : load())
   const mine = createMemo(() =>
     (from()?.canvases ?? []).filter((c) => (away || c.project === project) && (tag === null || c.tags.includes(tag))),
@@ -60,7 +60,7 @@ export function ShelfPage(props: { params: JsonObject }) {
   return (
     <Page title={title} subtitle={`${canvases(mine().length)}${tag === null ? '' : ` with the tag ${tag}`}`}>
       <Show when={from()} fallback={<Waiting what="the canvases" error={wrong()} retry={retry} />}>
-        <Notices stale={wrong()} retry={retry} />
+        <Notices stale={wrong()} disk={from()?.diskTrouble} retry={retry} />
         <CanvasList
           testTag="canvases"
           source={rows}

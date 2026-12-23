@@ -27,7 +27,7 @@ import {
   TextField,
   usePage,
 } from '@iii-dev/native-ui'
-import { hand, openChat, send } from '../actions'
+import { batchOf, hand, openChat, send } from '../actions'
 import { useAnswer, useDrawing } from '../drawing'
 import { type Agents, type Choice, type Handed, newChats, openChats, readAgents, readAgreed } from '../model/agents'
 import type { Agent, Drawing } from '../model/api'
@@ -69,7 +69,7 @@ export function AgentPage(props: { params: JsonObject }) {
   const sendAll = async () => {
     if (busy()) return
     setBusy(true)
-    const sent = await send(id, agentName(agent()))
+    const sent = await send(id, agentName(agent()), batchOf(drawing()?.drafts ?? []))
     if (!sent) await canvas.reload()
     setBusy(false)
     if (sent) page.pop()

@@ -38,7 +38,7 @@ import { type BoardView, type Canvas, type Listing, type News, readDrawing } fro
 import { BYS, type By, fileFor, groupsOf } from '../model/library'
 import { boardId, canvasOf, type Plan, planOf, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, newsTitle, openBlocks, openLine, screens } from '../model/words'
-import { canvas, clock, FN, hues, keep, kept, libraryStale, load, now, read } from '../store'
+import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read } from '../store'
 import { NoPicturesNotice, Notices } from '../ui'
 import { Away, libraryLine, NotAll, Unreadable } from './library'
 
@@ -196,7 +196,7 @@ export function TablePage(props: { listing: Listing }) {
         </Row>
       }
     >
-      <Notices stale={libraryStale()} retry={() => void load()} />
+      <Notices stale={loadError()} disk={props.listing.diskTrouble} retry={() => void load()} />
       <NoPicturesNotice why={props.listing.noPictures} />
       <Box weight={1} contentAlign="bottomEnd">
         <Surface
