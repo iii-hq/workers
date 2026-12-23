@@ -1022,7 +1022,7 @@ case "$1" in
         draw $sel
       done
     fi
-    printf '\033[2J\033[H\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
+    printf '\033[?2004h\033[2J\033[H\342\235\257 \r\n? for shortcuts\r\n'; exec cat >> "$OUT/typed" ;;
 esac
 "#
         .replace("@OUT@", &out.display().to_string())

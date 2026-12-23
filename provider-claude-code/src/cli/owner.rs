@@ -578,7 +578,7 @@ stop) touch '{root}/stopped' ;;
 rm) ;;
 --bg) rm -f '{root}/stopped'; touch '{root}/resumed'; echo 'backgrounded · ab12cd34' ;;
 attach)
-  if [ -e '{root}/resumed' ]; then printf '⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; sleep 5; exit 0; fi
+  if [ -e '{root}/resumed' ]; then printf '\033[?2004h⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'; sleep 5; exit 0; fi
   stty raw -echo 2>/dev/null
   rule='▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔'
   belongs() {{
@@ -606,7 +606,7 @@ attach)
       else
         [ $sel = 0 ] || {{ screen=belongs; sel=0; belongs 0; continue; }}
         touch '{copied}'
-        printf '\033[2J\033[H⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'
+        printf '\033[?2004h\033[2J\033[H⏺ hi\r\n──\r\n❯ \r\n──\r\n? for shortcuts\r\n'
         sleep 5; exit 0
       fi
     fi
