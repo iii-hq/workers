@@ -468,7 +468,17 @@ export type DeployFailure = {
   release_command?: string | null
 }
 
-export type ChangeKind = 'connection' | 'project' | 'check' | 'run' | 'secret' | 'deploy' | 'agent' | 'alerts' | 'queue'
+export type ChangeKind =
+  | 'connection'
+  | 'project'
+  | 'check'
+  | 'run'
+  | 'secret'
+  | 'deploy'
+  | 'agent'
+  | 'alerts'
+  | 'queue'
+  | 'pull'
 
 /** The fixes that wait in an environment changed: `iii-cloud::project::status` has each one. */
 export type FixQueue = {
@@ -503,7 +513,7 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | FixQueue
+  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | FixQueue | PullRequest
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }

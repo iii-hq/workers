@@ -224,7 +224,10 @@ describe('check events', () => {
     await fire(older)
     expect(title()).toBe('4 problems before production · 2 are yours')
     // The timeline and the deployments go by the short list: it has every check, the newest first.
-    const listed = () => hubOf(h.host).get().status?.checks?.map((c) => [c.id, c.ready])
+    const listed = () =>
+      hubOf(h.host)
+        .get()
+        .status?.checks?.map((c) => [c.id, c.ready])
     expect(listed()).toEqual([['chk-older', true]])
     await fire({
       ...cur,

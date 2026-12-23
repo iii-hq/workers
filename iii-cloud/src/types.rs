@@ -3037,6 +3037,9 @@ pub enum EventKind {
     /// The fixes that wait in an environment changed, whoever changed them: the id is the
     /// environment's, the record is `FixQueue`, and `iii-cloud::project::status` has each fix.
     Queue,
+    /// The pull request of the environment in use was opened or changed, as far as this worker read:
+    /// the record is `Status.pr`.
+    Pull,
 }
 
 /// The fixes that wait for the agent of an environment.

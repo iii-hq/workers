@@ -6531,3 +6531,28 @@ async fn the_fixes_of_every_folder_are_read_with_no_folder() {
     };
     assert_eq!((&fix.handoff_id, fix.state), (&id, FixState::Ready));
 }
+
+/// D-174: the page said "No pull request yet. Your agent opens it" until its window was looked at again.
+#[tokio::test]
+async fn a_pull_request_the_worker_opened_is_told_to_the_page() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    w.shows();
+    let _ = (first, second);
+    assert_eq!(w.h.ctx.store.read(|s| s.pr.clone()), None);
+    w.write("two", "Fix the second");
+    let sent = w.sends_as("Fix the second").await;
+    let opened = sent.pull_request.unwrap().number;
+    for _ in 0..200 {
+        let events = w.h.fake.events.lock().unwrap().clone();
+        let mut pulls = events.iter().filter(|e| e.kind == EventKind::Pull);
+        if let Some(told) = pulls.next_back() {
+            assert_eq!(told.record["number"], opened);
+            assert_eq!(told.record["state"], "OPEN");
+            let kept = w.h.ctx.store.read(|s| s.pr.clone());
+            assert_eq!(kept.unwrap().number, opened);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the page never heard of #{opened}");
+}

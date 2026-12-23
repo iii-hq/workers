@@ -142,6 +142,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
                     commit: done.commit.clone(),
                 };
                 crate::fix::opened_pull(ctx, &h, pull.clone());
+                crate::status::pull_opened(ctx, &env.id);
                 done.pull_request = Some(pull);
             }
             Err(e) => done.error = Some(e.to_worker_error()),

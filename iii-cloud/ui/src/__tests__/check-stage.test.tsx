@@ -16,7 +16,7 @@ import { rcValues, valueItem } from '../fixtures/values'
 import { handOff } from '../handoff'
 import { hubOf, useStatus } from '../hub'
 import { WithMiniChat } from '../MiniChat'
-import { agentAsks, checklist, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
+import { agentAsks, checklist, EVENTS_FN, handoffMessage, notConnected, openProblems, runTail, wayOf } from '../model'
 import { secretLike, waitingElsewhere } from '../parts'
 import type { Route } from '../route'
 import type { ChangeEvent, Deploy, Status, WorkerError } from '../types'
@@ -3092,6 +3092,17 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
   })
 
   const production = (over: Partial<Status> = {}): Status => ({ ...base, check: ready, checks: [], pr: null, ...over })
+
+  it('the pull request the worker just opened takes the place of "No pull request yet" with nothing read again (D-174)', async () => {
+    const h = await stage(production(), marker)
+    expect(text()).toContain('No pull request yet.')
+    const before = h.calls.length
+    const record = { ...pr, number: 77, head_sha: ready.commit }
+    await act(async () => void h.handlers.get(`${EVENTS_FN}::console-test`)?.({ kind: 'pull', id: '77', record }))
+    expect(text()).not.toContain('No pull request yet.')
+    expect(text()).toContain('#77')
+    expect(h.calls).toHaveLength(before)
+  })
 
   it('production with no pull request: the main button asks your agent to open it, then it merges and deploys', async () => {
     const h = await stage(production(), marker)

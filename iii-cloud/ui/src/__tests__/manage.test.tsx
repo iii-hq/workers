@@ -465,6 +465,11 @@ describe('page states (Mng9)', () => {
       expect(reads()).toHaveLength(before + 1)
     })
 
+    it('a worker that started again has read nothing yet: the page asks for it as it opens (D-174)', async () => {
+      const { reads } = await open(() => ({ ...b.status, refreshed_at: null }))
+      expect(reads().at(-1)?.payload).toEqual({ refresh: true })
+    })
+
     it('behind another tab nothing is heard: coming back reads it', async () => {
       let status = b.status
       const { reads } = await open(() => status)

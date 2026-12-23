@@ -11,6 +11,7 @@ import type {
   Deploy,
   HeldCall,
   Project,
+  PullRequest,
   Run,
   SecretRequest,
   Status,
@@ -182,6 +183,8 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
       const d = ev.record as Deploy
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
     }
+    case 'pull':
+      return { ...s, pr: ev.record as PullRequest, pr_error: null }
     default:
       return s
   }
@@ -409,10 +412,13 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
   const hub = hubOf(host)
   const state = useSyncExternalStore(hub.subscribe, hub.get)
   useEffect(() => {
-    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud.
+    // A status the worker kept from a while ago is not shown as current: it is read again from iii cloud. So is that of
+    // one that started again and read nothing since.
     void hub.refresh(false).then(() => {
-      const at = hub.get().status?.refreshed_at
-      if (refresh && at && Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
+      const { status } = hub.get()
+      if (!refresh || !status?.project) return
+      const at = status.refreshed_at
+      if (!at || Date.now() - Date.parse(at) > STALE_AFTER) void hub.refresh(true, true)
     })
     if (!refresh) return
     const back = () => {
