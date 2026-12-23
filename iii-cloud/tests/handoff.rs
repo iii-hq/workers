@@ -1192,6 +1192,10 @@ fn a_proposal_waiting_for_confirmation_is_found_in_the_tail() {
         !awaits_confirmation(&propose_tail(true)),
         "the person wrote since"
     );
+    // A note of the harness is not their answer.
+    let mut noted = propose_tail(true);
+    noted[3]["origin"] = json!({"skill_update": true});
+    assert!(awaits_confirmation(&noted));
     // Confirmed already: the result says it does not require confirmation.
     let mut done = propose_tail(false);
     done[1] = json!({"entry_id": "t2", "message": {"role": "function_result", "function_id": "ade::working-directory::propose", "content": [], "details": {"requires_confirmation": false}, "timestamp": 11}});
@@ -5922,9 +5926,10 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
         message.contains("Secrets & variables · the name TOKEN (secret, set)"),
         "{message}"
     );
-    // The feed shows the person's words, never the worker's lines.
+    // The feed shows the person's words, never the worker's lines nor the harness's notes.
     *w.tail.lock().unwrap() = Some(vec![
         json!({"entry_id": "u9", "message": {"role": "user", "content": [{"type": "text", "text": message}], "timestamp": NOW_FN()}}),
+        json!({"entry_id": "e_t9_skills_0", "origin": {"skill_update": true}, "message": {"role": "user", "content": [{"type": "text", "text": "The available skills have changed."}], "timestamp": NOW_FN()}}),
     ]);
     let feed = iii_cloud::minichat::feed(
         &h.ctx,

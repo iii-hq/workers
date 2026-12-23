@@ -4694,7 +4694,7 @@ pub(crate) async fn append_resume_nudge(
             &nudge,
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
-            Some(&origin(turn_id)),
+            Some(&json!({ "turn_id": turn_id, "resume": true })),
         )
         .await?;
     Ok(())

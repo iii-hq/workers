@@ -116,6 +116,23 @@ pub(crate) fn first_text(message: &Value) -> String {
         .join(" ")
 }
 
+/// What the harness calls the entry of a message this worker sent: `e_idem_` and the key of the send.
+const OURS: &str = "e_idem_iii-cloud-handoff-";
+
+/// Whether an entry of a chat, or of its queue, is a message somebody sent: not one the harness wrote
+/// itself. By its origin, never by its text.
+pub(crate) fn is_sent(entry: &Value) -> bool {
+    entry["message"]["role"] == "user" && !iii_activity::harness_wrote(entry.get("origin"))
+}
+
+/// Whether it is somebody's word: sent, and not by this worker, whose messages have both its key and
+/// the marker of the hand-off. One whose sender nobody can tell is.
+pub(crate) fn is_a_word(entry: &Value, marker: &str) -> bool {
+    let id = entry["entry_id"].as_str().unwrap_or_default();
+    let ours = id.starts_with(OURS) && first_text(&entry["message"]).contains(marker);
+    is_sent(entry) && !ours
+}
+
 pub fn env_values(ctx: &Ctx) -> Vec<String> {
     env_pairs(ctx).into_iter().map(|(_, v)| v).collect()
 }
@@ -3010,7 +3027,7 @@ pub fn awaits_confirmation(items: &[Value]) -> bool {
                     pending = text.contains("\"requires_confirmation\":true");
                 }
             }
-            Some("user") => pending = false,
+            Some("user") if is_sent(item) => pending = false,
             _ => {}
         }
     }

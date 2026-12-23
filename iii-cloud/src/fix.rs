@@ -1210,11 +1210,11 @@ async fn said_since(ctx: &Ctx, h: &Handoff, session: &str, since: i64) -> Option
         .as_array()?
         .iter()
         .rev()
-        .map(|i| &i["message"])
-        .filter(|m| m["role"] == "user" && m["timestamp"].as_i64().is_some_and(|at| at > since))
+        .filter(|entry| crate::handoff::is_a_word(entry, &h.marker))
+        .map(|entry| &entry["message"])
+        .filter(|m| m["timestamp"].as_i64().is_some_and(|at| at > since))
         .map(crate::handoff::first_text)
-        // The worker's own messages carry the marker.
-        .find(|t| !t.trim().is_empty() && !t.contains(&h.marker))
+        .find(|t| !t.trim().is_empty())
 }
 
 fn with_study(ctx: &Ctx, h: &Handoff, change: impl FnOnce(&mut Study)) {

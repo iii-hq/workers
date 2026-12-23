@@ -215,7 +215,9 @@ from what the call says of itself. No answer, or one it is not sure of, means th
 - a fix that ended, was stopped or was replaced, and the same chat used later for something else. Pressing the button
   again begins again;
 - sending, once the person wrote anything to the agent since the press, changed the draft before sending it, or said no
-  to a pull request. The fix goes on changing its copy, and what it sends waits for them;
+  to a pull request. The fix goes on changing its copy, and what it sends waits for them. What the harness writes in
+  the chat by itself (its skills changed, an event) is not the person's: the origin the harness gives the entry says
+  so, never the text;
 - "The whole way", which has other words beside its button. A problem of the check that the person hands over while it
   works goes to it, and the button says so: outside production it deploys;
 - a fix nobody pressed for (the page starts one by itself after a failed check, or an agent asked for it).
