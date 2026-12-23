@@ -1261,7 +1261,11 @@ async fn an_answered_item_says_who_answered_it_and_from_where() {
     ] {
         raise(name, kind).await;
         let tell = async || match answered {
-            Some(approved) => w.runtime.emit_attention_answered(&item(name), approved).await,
+            Some(approved) => {
+                w.runtime
+                    .emit_attention_answered(&item(name), approved)
+                    .await
+            }
             None => w.runtime.emit_question_answered(&item(name), false).await,
         };
         if !late {
@@ -1277,10 +1281,7 @@ async fn an_answered_item_says_who_answered_it_and_from_where() {
     w.runtime
         .emit_question_answered(&item("dismissed"), true)
         .await;
-    assert_eq!(
-        settled("dismissed").await,
-        by("dismissed", "local", "user")
-    );
+    assert_eq!(settled("dismissed").await, by("dismissed", "local", "user"));
 
     // Nobody answered it: it says so.
     raise("alone", "question").await;

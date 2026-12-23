@@ -2368,7 +2368,12 @@ async fn what_ended_says_its_agents_last_sentence_and_that_it_was_left_undone() 
         done_id.clone(): { "line": said },
     });
     let mut kept = json!([]);
-    for (chat, wanted) in [(false, &undone), (true, &whole), (false, &undone), (true, &whole)] {
+    for (chat, wanted) in [
+        (false, &undone),
+        (true, &whole),
+        (false, &undone),
+        (true, &whole),
+    ] {
         w.share(json!({
             "accept_work": { "enabled": true, "kinds": ["agent.session"] },
             "chat": chat,

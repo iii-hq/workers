@@ -878,17 +878,7 @@ mod tests {
             "nothing from before the project was shared"
         );
         let nothing = store
-            .with_conn(|c| {
-                super::read(
-                    c,
-                    &BTreeMap::new(),
-                    &[],
-                    &[],
-                    &BTreeMap::new(),
-                    None,
-                    NOW,
-                )
-            })
+            .with_conn(|c| super::read(c, &BTreeMap::new(), &[], &[], &BTreeMap::new(), None, NOW))
             .unwrap();
         assert_eq!(nothing, vec![Part::default()], "an empty set is one part");
     }
