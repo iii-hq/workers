@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::node::{dns_name, funnel_allowed, status_json};
 use super::{EmptyInput, FunctionSpec, register_fn, run, run_json, spec, string_at, u64_at};
 use crate::config::{SharedConfig, WorkerConfig, validate_console_url};
+use crate::guard::{self, NodeAction};
 
 pub const SHARE_ID: &str = "tailscale::share";
 pub const STOP_ID: &str = "tailscale::share::stop";
@@ -23,7 +24,7 @@ const SERVE_LIST_DESC: &str =
     "List every Serve and Funnel route on this node with its URL, target, and visibility.";
 const SERVE_ADD_DESC: &str = "Publish any local service, port, or directory on this node over Tailscale Serve (tailnet only) or Funnel (public; needs allow_funnel and confirm_public).";
 const SERVE_REMOVE_DESC: &str = "Remove one route by mode, HTTPS port, and path. mode=funnel removes public access and keeps the tailnet-only route with its original target; mode=serve removes the route entirely.";
-const SERVE_RESET_DESC: &str = "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`). Requires confirm=true.";
+const SERVE_RESET_DESC: &str = "Remove every Serve and Funnel route on this node (`serve reset` and `funnel reset`); with a node guard, only the routes on the ports it names. Requires confirm=true.";
 
 const FUNNEL_PORTS: [u16; 3] = [443, 8443, 10000];
 const CONSOLE_STATUS_ID: &str = "ade::status";
@@ -216,7 +217,8 @@ pub struct StopOutput {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ResetInput {
-    /// Must be `true`: every Serve and Funnel route on this node is removed.
+    /// Must be `true`: every Serve and Funnel route on this node is removed (with a node guard,
+    /// those on the ports it names).
     #[serde(default)]
     pub confirm: bool,
 }
@@ -273,6 +275,9 @@ pub fn console_url_from_status(status: Result<Value, String>) -> Result<String, 
 
 async fn serve_add(config: &WorkerConfig, input: ServeAddInput) -> Result<ShareOutput, String> {
     let target = validate_target(&input.target)?;
+    if target.starts_with('/') {
+        guard::allow_path(config, &target)?;
+    }
     publish(
         config,
         input.mode,
@@ -295,6 +300,10 @@ async fn publish(
     let port = https_port.unwrap_or(config.default_https_port);
     let path = normalize_path(path)?;
     validate_port(mode, port)?;
+    guard::allow_port(config, port)?;
+    if mode == ShareMode::Funnel {
+        guard::allow(config, NodeAction::Funnel)?;
+    }
     if mode == ShareMode::Funnel && (!config.allow_funnel || !confirm_public) {
         return Err("public Funnel requires allow_funnel=true in the configuration and confirm_public=true in this request".to_string());
     }
@@ -376,6 +385,7 @@ async fn stop_route(
 ) -> Result<StopOutput, String> {
     let path = normalize_path(&input.path)?;
     validate_port(input.mode, input.https_port)?;
+    guard::allow_port(config, input.https_port)?;
     let port = input.https_port.to_string();
     let existing = serve_status(config)
         .await
@@ -477,12 +487,93 @@ async fn serve_reset(config: &WorkerConfig, input: ResetInput) -> Result<RoutesO
     if !input.confirm {
         return Err("serve reset removes every route on this node; pass confirm=true".to_string());
     }
+    guard::allow(config, NodeAction::Reset)?;
+    if config.node_guard.is_some() {
+        return reset_allowed_ports(config).await;
+    }
     run(config, &["funnel", "reset"]).await?;
     run(config, &["serve", "reset"]).await?;
     let value = serve_status(config).await?;
     Ok(RoutesOutput {
         routes: normalize_routes(&value),
     })
+}
+
+/// `serve reset` under a node guard: the routes on the ports it names go one by one, since the
+/// CLI's own reset takes every route on the node.
+async fn reset_allowed_ports(config: &WorkerConfig) -> Result<RoutesOutput, String> {
+    let allowed = |route: &Route| guard::allow_port(config, route.port).is_ok();
+    let mut errors = Vec::new();
+    for route in normalize_routes(&serve_status(config).await?)
+        .iter()
+        .filter(|route| allowed(route))
+    {
+        let port = route.port.to_string();
+        // `serve … off` removes a Funnel route too, and closes Funnel with the port's last one.
+        let off = [
+            "serve",
+            "--yes",
+            "--https",
+            &port,
+            "--set-path",
+            &route.path,
+            "off",
+        ];
+        if let Err(error) = run(config, &off).await {
+            errors.push(format!("{port}{}: {error}", route.path));
+        }
+    }
+    // What the node lists now decides, not what each command answered.
+    let status = serve_status(config).await?;
+    let routes = normalize_routes(&status);
+    let mut left: Vec<String> = routes
+        .iter()
+        .filter(|route| allowed(route))
+        .map(|route| format!("{}{}", route.port, route.path))
+        .collect();
+    // What is not a listed route still answers on its port.
+    for (port, what) in listeners(&status) {
+        if guard::allow_port(config, port).is_ok() && !routes.iter().any(|route| route.port == port)
+        {
+            left.push(format!("{port} ({what})"));
+        }
+    }
+    if left.is_empty() {
+        return Ok(RoutesOutput { routes });
+    }
+    let mut message = format!("serve reset left these in place: {}", left.join(", "));
+    if !errors.is_empty() {
+        message.push_str(&format!(" ({})", errors.join("; ")));
+    }
+    Err(message)
+}
+
+/// Every port this node serves on at its own address, and as what: the TCP forwards, which
+/// `serve::list` leaves out, and what a `tailscale serve` still running in a terminal holds
+/// (`Foreground`, by session). Tailscale Services have addresses of their own and do not count.
+fn listeners(status: &Value) -> Vec<(u16, &'static str)> {
+    let ports = |config: &Value, web: &'static str| {
+        config
+            .get("TCP")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(port, handler)| {
+                let forward = handler.get("TCPForward").is_some();
+                Some((
+                    port.parse().ok()?,
+                    if forward { "TCP forward" } else { web },
+                ))
+            })
+            .collect::<Vec<(u16, &'static str)>>()
+    };
+    let sessions = status
+        .get("Foreground")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|sessions| sessions.values())
+        .flat_map(|config| ports(config, "a running `tailscale serve`"));
+    ports(status, "web").into_iter().chain(sessions).collect()
 }
 
 fn qr_svg(value: &str) -> Result<String, String> {
@@ -767,5 +858,160 @@ mod tests {
     fn empty_serve_config_yields_no_routes() {
         assert!(normalize_routes(&serde_json::json!({})).is_empty());
         assert!(normalize_routes(&serde_json::json!({"Web": {"bad": {}}})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_ports_and_actions_it_does_not_name() {
+        let config = WorkerConfig {
+            allow_funnel: true,
+            ..WorkerConfig::guarded(&[8443], &[])
+        };
+        let add = async |mode, https_port, target: &str| {
+            let input = ServeAddInput {
+                mode,
+                https_port,
+                path: "/".into(),
+                target: target.into(),
+                confirm_public: true,
+            };
+            serve_add(&config, input).await.map(drop).unwrap_err()
+        };
+        let local = "http://127.0.0.1:1";
+        // The default port is checked like any other.
+        assert!(
+            add(ShareMode::Serve, None, local)
+                .await
+                .contains("port 443 ")
+        );
+        assert!(
+            add(ShareMode::Funnel, Some(8443), local)
+                .await
+                .contains("`funnel`")
+        );
+        assert!(
+            add(ShareMode::Serve, Some(8443), "/etc")
+                .await
+                .contains("is outside")
+        );
+        assert!(
+            add(ShareMode::Serve, Some(8443), local)
+                .await
+                .contains("could not start")
+        );
+        for mode in [ShareMode::Serve, ShareMode::Funnel] {
+            let stop = StopInput {
+                mode,
+                https_port: 443,
+                path: "/".into(),
+            };
+            let error = serve_remove(&config, stop).await.unwrap_err();
+            assert!(error.contains("port 443 "), "{error}");
+        }
+        let error = serve_reset(&config, ResetInput { confirm: true }).await;
+        assert!(error.unwrap_err().contains("`reset`"));
+    }
+
+    /// A folder with the fake CLI, on a node that serves port 443 to the tailnet and port 8443
+    /// to the internet.
+    #[cfg(unix)]
+    fn serving(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ts-reset-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fakes/tailscale"),
+            dir.join("tailscale"),
+        )
+        .unwrap();
+        let serve = serde_json::json!({
+            "Web": {
+                "node.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}},
+                "node.ts.net:8443": {"Handlers": {"/app": {"Proxy": "http://127.0.0.1:2"}}}
+            },
+            "AllowFunnel": {"node.ts.net:8443": true}
+        });
+        std::fs::write(dir.join("serve.json"), serve.to_string()).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_guarded_reset_removes_only_the_routes_on_named_ports() {
+        let dir = serving("guarded");
+        let config = WorkerConfig {
+            tailscale_binary: dir.join("tailscale").display().to_string(),
+            ..WorkerConfig::guarded(&[8443], &[NodeAction::Reset])
+        };
+        // The node still lists the route after `off`: that is reported, not passed over.
+        let error = serve_reset(&config, ResetInput { confirm: true })
+            .await
+            .unwrap_err();
+        assert!(error.contains("8443/app"), "{error}");
+
+        // A Tailscale Service on the same port answers on an address of its own.
+        let after = serde_json::json!({
+            "Web": {"node.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}},
+            "Services": {"svc:web": {"TCP": {"8443": {"HTTPS": true}}}}
+        });
+        std::fs::write(dir.join("serve-after.json"), after.to_string()).unwrap();
+        let left = serve_reset(&config, ResetInput { confirm: true })
+            .await
+            .unwrap();
+        assert_eq!(left.routes.len(), 1);
+        assert_eq!(left.routes[0].port, 443);
+        // What `serve::list` leaves out is not passed over either, on a named port.
+        for (serve, left) in [
+            (
+                serde_json::json!({"TCP": {
+                    "443": {"TCPForward": "127.0.0.1:3"},
+                    "8443": {"TCPForward": "127.0.0.1:4"}
+                }}),
+                "8443 (TCP forward)",
+            ),
+            (
+                serde_json::json!({"Foreground": {"session": {
+                    "TCP": {"8443": {"HTTPS": true}},
+                    "Web": {"node.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:5"}}}}
+                }}}),
+                "8443 (a running `tailscale serve`)",
+            ),
+            (
+                serde_json::json!({
+                    "TCP": {"8443": {"HTTPS": true}},
+                    "Web": {"node.ts.net:8443": {"Handlers": {"/": {"Redirect": "https://example.com"}}}}
+                }),
+                "8443 (web)",
+            ),
+        ] {
+            std::fs::write(dir.join("serve.json"), serve.to_string()).unwrap();
+            let error = serve_reset(&config, ResetInput { confirm: true })
+                .await
+                .unwrap_err();
+            assert_eq!(error, format!("serve reset left these in place: {left}"));
+        }
+
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.contains("serve --yes --https 8443 --set-path /app off"));
+        assert!(
+            !calls.contains("reset") && !calls.contains("443 --set-path / "),
+            "{calls}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_guard_reset_is_the_clis_own() {
+        let dir = serving("unguarded");
+        let config = WorkerConfig {
+            tailscale_binary: dir.join("tailscale").display().to_string(),
+            ..WorkerConfig::default()
+        };
+        serve_reset(&config, ResetInput { confirm: true })
+            .await
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.starts_with("funnel reset\nserve reset\n"), "{calls}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

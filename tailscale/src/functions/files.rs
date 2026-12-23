@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{EmptyInput, FunctionSpec, register_fn, run_text, spec};
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::guard::{self, NodeAction};
 
 pub const FILE_TARGETS_ID: &str = "tailscale::file::targets";
 pub const FILE_SEND_ID: &str = "tailscale::file::send";
@@ -244,11 +245,13 @@ async fn file_targets(config: &WorkerConfig, _: EmptyInput) -> Result<FileTarget
 }
 
 async fn file_send(config: &WorkerConfig, input: FileSendInput) -> Result<CommandOutput, String> {
+    guard::allow(config, NodeAction::FileSend)?;
     if input.paths.is_empty() {
         return Err("paths must contain at least one file".to_string());
     }
     for path in &input.paths {
         validate_absolute(path, "each path")?;
+        guard::allow_path(config, path)?;
         if !Path::new(path.trim()).is_file() {
             return Err(format!("{path} is not a file on this host"));
         }
@@ -273,7 +276,9 @@ async fn file_receive(
     config: &WorkerConfig,
     input: FileReceiveInput,
 ) -> Result<CommandOutput, String> {
+    guard::allow(config, NodeAction::FileReceive)?;
     validate_absolute(&input.directory, "directory")?;
+    guard::allow_path(config, &input.directory)?;
     if !Path::new(input.directory.trim()).is_dir() {
         return Err("directory must exist on this host".to_string());
     }
@@ -289,9 +294,12 @@ async fn file_receive(
 }
 
 async fn cert(config: &WorkerConfig, input: CertInput) -> Result<CertOutput, String> {
+    guard::allow(config, NodeAction::Cert)?;
     let domain = validate_name(&input.domain, "domain")?;
     validate_absolute(&input.cert_file, "cert_file")?;
     validate_absolute(&input.key_file, "key_file")?;
+    guard::allow_path(config, &input.cert_file)?;
+    guard::allow_path(config, &input.key_file)?;
     let cert_file = input.cert_file.trim().to_string();
     let key_file = input.key_file.trim().to_string();
     let output = run_text(
@@ -339,8 +347,10 @@ async fn drive_share(
     config: &WorkerConfig,
     input: DriveShareInput,
 ) -> Result<DriveListOutput, String> {
+    guard::allow(config, NodeAction::Drive)?;
     let name = validate_name(&input.name, "name")?;
     validate_absolute(&input.path, "path")?;
+    guard::allow_path(config, &input.path)?;
     let path = input.path.trim().to_string();
     run_text(config, &["drive", "share", &name, &path]).await?;
     drive_list(config, EmptyInput::default()).await
@@ -350,6 +360,7 @@ async fn drive_unshare(
     config: &WorkerConfig,
     input: DriveUnshareInput,
 ) -> Result<DriveListOutput, String> {
+    guard::allow(config, NodeAction::Drive)?;
     let name = validate_name(&input.name, "name")?;
     run_text(config, &["drive", "unshare", &name]).await?;
     drive_list(config, EmptyInput::default()).await
@@ -384,5 +395,58 @@ mod tests {
         assert!(validate_name("phone", "target").is_ok());
         assert!(validate_name("--targets", "target").is_err());
         assert!(validate_name("two words", "target").is_err());
+    }
+
+    /// `cert`, `file::receive`, `file::send`, `drive::share` and `drive::unshare`, on `/etc`.
+    async fn on_etc(config: &WorkerConfig) -> [String; 5] {
+        let cert_in = CertInput {
+            domain: "node.example.ts.net".into(),
+            cert_file: "/etc/node.crt".into(),
+            key_file: "/etc/node.key".into(),
+        };
+        let receive = FileReceiveInput {
+            directory: "/etc".into(),
+            conflict: Conflict::default(),
+            wait: false,
+        };
+        let send = FileSendInput {
+            paths: vec!["/etc/hosts".into()],
+            target: "laptop".into(),
+            name: None,
+        };
+        let share = DriveShareInput {
+            name: "docs".into(),
+            path: "/etc".into(),
+        };
+        let unshare = DriveUnshareInput {
+            name: "docs".into(),
+        };
+        [
+            cert(config, cert_in).await.map(drop).unwrap_err(),
+            file_receive(config, receive).await.map(drop).unwrap_err(),
+            file_send(config, send).await.map(drop).unwrap_err(),
+            drive_share(config, share).await.map(drop).unwrap_err(),
+            drive_unshare(config, unshare).await.map(drop).unwrap_err(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_files_unless_named_and_keeps_them_in_its_folder() {
+        use NodeAction::{Cert, Drive, FileReceive, FileSend};
+        let refused = on_etc(&WorkerConfig::guarded(&[], &[])).await;
+        for (error, action) in
+            refused
+                .iter()
+                .zip(["cert", "file-receive", "file-send", "drive", "drive"])
+        {
+            assert!(error.contains(&format!("`{action}`")), "{error}");
+        }
+        let named = WorkerConfig::guarded(&[], &[Cert, Drive, FileReceive, FileSend]);
+        let [paths @ .., unshare] = on_etc(&named).await;
+        for error in paths {
+            assert!(error.contains("is outside"), "{error}");
+        }
+        // Unsharing names no path, so once allowed it reaches the CLI.
+        assert!(unshare.contains("could not start"), "{unshare}");
     }
 }

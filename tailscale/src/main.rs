@@ -6,7 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use tailscale::config::WorkerConfig;
-use tailscale::{configuration, functions, manifest, ui};
+use tailscale::{configuration, functions, guard, manifest, ui};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -100,8 +100,8 @@ async fn main() -> Result<()> {
     let config = configuration::fetch_config(&iii)
         .await
         .map_err(anyhow::Error::msg)
-        .context("loading tailscale configuration")?
-        .into_shared();
+        .context("loading tailscale configuration")?;
+    let config = guard::at_start(config).into_shared();
 
     functions::register_all(&iii, config.clone());
     configuration::observe_config_changes(&iii, config);

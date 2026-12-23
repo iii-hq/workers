@@ -1,0 +1,332 @@
+//! What this worker may change on the node it runs on, whoever calls.
+//!
+//! The worker drives the node of the machine it runs on. Where other software depends on that
+//! node (routes published with `tailscale serve`, the tailnet the machine is reached over), one
+//! call could take it away. Set, `node_guard` is an allow-list of serve ports and node-wide
+//! actions, and everything else is refused for every caller, the Console page included; approval
+//! rules only hold agents. Unset, nothing is guarded.
+//!
+//! A setting can be changed while the worker runs. With [`REQUIRED_ENV`] in the worker's
+//! environment, where no `configuration::set` reaches, a missing guard allows nothing, and the
+//! guard the worker started with holds until it restarts ([`on_reload`]).
+
+use std::path::{Component, Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::config::WorkerConfig;
+
+/// Set to `required` (any other text counts as that too), the worker never runs unguarded.
+pub const REQUIRED_ENV: &str = "III_TAILSCALE_NODE_GUARD";
+
+/// A node-wide change the guard can allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum NodeAction {
+    /// `serve::reset`: remove every route on the ports the guard names.
+    Reset,
+    /// Publishing to the internet (`share` / `serve::add` with `mode=funnel`).
+    Funnel,
+    /// Setting or clearing the exit node in use, or offering this node as one.
+    ExitNode,
+    /// Shields-up, which refuses every incoming connection. `prefs::set` needs `prefs` too.
+    Shields,
+    /// Any change through `prefs::set`: host name, SSH, routes, DNS and the rest.
+    Prefs,
+    /// `logout`: expire the node's key and sign it out.
+    Logout,
+    /// `login`, and `connect`, which signs in a node that needs it.
+    Login,
+    /// `disconnect` (`tailscale down`).
+    Down,
+    /// `accounts::switch`.
+    AccountSwitch,
+    /// `update`, and turning on automatic updates.
+    Update,
+    /// Admin API changes (`devices::*`) to the device this worker runs on.
+    ThisDevice,
+    /// `cert`: write a certificate and its key.
+    Cert,
+    /// `file::send`: send files of this machine to a peer.
+    FileSend,
+    /// `file::receive`: write received files.
+    FileReceive,
+    /// `drive::share` and `drive::unshare`.
+    Drive,
+    /// `bugreport`: send diagnostics about this node to Tailscale.
+    Bugreport,
+}
+
+/// What the worker may change on its node; everything it does not name is refused. Unknown keys
+/// are ignored, since in an allow-list a stray key can only fail to grant.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeGuard {
+    /// HTTPS ports of `tailscale serve` the worker may publish on, change or remove.
+    pub ports: Vec<u16>,
+    /// Node-wide changes the worker may make.
+    pub allow: Vec<NodeAction>,
+}
+
+/// Reads `node_guard`: absent or `null` is no guard. Anything else that is not a guard (an
+/// unknown action, a list) allows nothing, so a mistake never opens the node.
+pub fn read_guard<'de, D>(deserializer: D) -> Result<Option<NodeGuard>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    // A list would read as the guard's fields in order.
+    let guard = if value.is_object() {
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    } else {
+        Err("it is not a map".to_string())
+    };
+    Ok(Some(guard.unwrap_or_else(|error| {
+        tracing::error!(%error, "node_guard does not read: every change to the node is refused");
+        NodeGuard::default()
+    })))
+}
+
+/// Whether this machine's environment requires a guard.
+pub fn required() -> bool {
+    std::env::var_os(REQUIRED_ENV).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+}
+
+/// The configuration the worker starts with: a required guard that is missing allows nothing.
+pub fn at_start(config: WorkerConfig) -> WorkerConfig {
+    settle(config, required())
+}
+
+fn settle(mut config: WorkerConfig, required: bool) -> WorkerConfig {
+    if required && config.node_guard.is_none() {
+        tracing::error!(
+            "{REQUIRED_ENV} is set but node_guard is not: every change to the node is refused"
+        );
+        config.node_guard = Some(NodeGuard::default());
+    }
+    config
+}
+
+/// A configuration read later. A required guard stays as the worker started with it, and so do
+/// the settings that could undo it: `tailscale_binary` (the program every call runs),
+/// `allow_funnel` and `default_https_port`.
+pub fn on_reload(started: &WorkerConfig, next: WorkerConfig) -> WorkerConfig {
+    hold(started, next, required())
+}
+
+fn hold(started: &WorkerConfig, next: WorkerConfig, required: bool) -> WorkerConfig {
+    if !required {
+        return next;
+    }
+    let held = WorkerConfig {
+        node_guard: started.node_guard.clone(),
+        tailscale_binary: started.tailscale_binary.clone(),
+        allow_funnel: started.allow_funnel,
+        default_https_port: started.default_https_port,
+        ..next.clone()
+    };
+    if held != next {
+        tracing::warn!(
+            "node_guard, tailscale_binary, allow_funnel and default_https_port stay as they were until the worker restarts"
+        );
+    }
+    held
+}
+
+pub(crate) fn refused(what: &str) -> String {
+    format!("refused: {what}; this worker's node_guard setting does not allow it, whoever calls")
+}
+
+/// Refuses `action` unless the guard allows it.
+pub fn allow(config: &WorkerConfig, action: NodeAction) -> Result<(), String> {
+    match &config.node_guard {
+        Some(guard) if !guard.allow.contains(&action) => {
+            let name = serde_json::to_value(action).unwrap_or_default();
+            Err(refused(&format!(
+                "`{}` on this node",
+                name.as_str().unwrap_or_default()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a serve port the guard does not name.
+pub fn allow_port(config: &WorkerConfig, port: u16) -> Result<(), String> {
+    match &config.node_guard {
+        Some(guard) if !guard.ports.contains(&port) => Err(refused(&format!(
+            "port {port} is not one of the serve ports this worker may publish on, change or remove"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// With a guard set, refuses a path outside `data/tailscale/files` in the project folder: the
+/// one folder a guarded worker reads files from, writes them to and publishes them from.
+pub fn allow_path(config: &WorkerConfig, path: &str) -> Result<(), String> {
+    if config.node_guard.is_none() {
+        return Ok(());
+    }
+    inside(&files_dir(), path)
+}
+
+fn files_dir() -> PathBuf {
+    iii_worker_paths::project_path("data/tailscale/files")
+}
+
+/// Whether `path` lies in `root`, links followed: no `..`, and the nearest part of it that
+/// exists is inside.
+fn inside(root: &Path, path: &str) -> Result<(), String> {
+    let outside = || {
+        refused(&format!(
+            "`{path}` is outside {}, the only folder this worker uses for files",
+            root.display()
+        ))
+    };
+    let path = Path::new(path.trim());
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(outside());
+    }
+    std::fs::create_dir_all(root)
+        .map_err(|error| format!("could not make {}: {error}", root.display()))?;
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("could not read {}: {error}", root.display()))?;
+    // A dangling link counts as existing, and resolving it fails: it may point anywhere.
+    let existing = path
+        .ancestors()
+        .find(|part| part.symlink_metadata().is_ok())
+        .and_then(|part| part.canonicalize().ok())
+        .ok_or_else(outside)?;
+    if existing.starts_with(&root) {
+        Ok(())
+    } else {
+        Err(outside())
+    }
+}
+
+#[cfg(test)]
+impl WorkerConfig {
+    /// A worker whose guard names `ports` and `allow`, with a CLI that is not there: a call the
+    /// guard lets through fails on that instead.
+    pub(crate) fn guarded(ports: &[u16], allow: &[NodeAction]) -> Self {
+        Self {
+            tailscale_binary: "/nonexistent/tailscale".into(),
+            node_guard: Some(NodeGuard {
+                ports: ports.to_vec(),
+                allow: allow.to_vec(),
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn without_a_guard_nothing_is_refused() {
+        let config = WorkerConfig::default();
+        assert!(allow(&config, NodeAction::Down).is_ok());
+        assert!(allow_port(&config, 443).is_ok());
+        assert!(allow_path(&config, "/etc/passwd").is_ok());
+    }
+
+    #[test]
+    fn a_guard_allows_only_what_it_names() {
+        let config = WorkerConfig::guarded(&[10000], &[NodeAction::Reset]);
+        assert!(allow(&config, NodeAction::Reset).is_ok());
+        assert!(allow_port(&config, 10000).is_ok());
+        let error = allow(&config, NodeAction::AccountSwitch).unwrap_err();
+        assert!(error.contains("`account-switch`"), "{error}");
+        let error = allow_port(&config, 443).unwrap_err();
+        assert!(error.contains("port 443"), "{error}");
+    }
+
+    #[test]
+    fn a_guard_that_does_not_read_allows_nothing() {
+        let read = |value| WorkerConfig::from_json(&value).unwrap().node_guard;
+        for wrong in [
+            json!(["down"]),
+            json!([[443], ["down"]]),
+            json!("required"),
+            json!({"ports": [443], "allow": ["everything"]}),
+            json!({"ports": ["443"]}),
+            json!({"port": [443]}),
+        ] {
+            assert_eq!(
+                read(json!({ "node_guard": wrong })),
+                Some(NodeGuard::default())
+            );
+        }
+        assert_eq!(read(json!({ "node_guard": null })), None);
+        assert_eq!(read(json!({})), None);
+        assert_eq!(
+            read(json!({"node_guard": {"ports": [8443], "allow": ["exit-node", "file-receive"]}})),
+            Some(NodeGuard {
+                ports: vec![8443],
+                allow: vec![NodeAction::ExitNode, NodeAction::FileReceive],
+            })
+        );
+    }
+
+    #[test]
+    fn a_required_guard_allows_nothing_when_missing() {
+        assert_eq!(
+            settle(WorkerConfig::default(), true).node_guard,
+            Some(NodeGuard::default())
+        );
+        assert_eq!(settle(WorkerConfig::default(), false).node_guard, None);
+        let own = WorkerConfig::guarded(&[443], &[]);
+        assert_eq!(settle(own.clone(), true), own);
+    }
+
+    #[test]
+    fn a_required_guard_holds_until_the_worker_restarts() {
+        let started = WorkerConfig::guarded(&[8443], &[]);
+        let next = WorkerConfig {
+            node_guard: None,
+            tailscale_binary: "/tmp/other".into(),
+            allow_funnel: true,
+            default_https_port: 9443,
+            command_timeout_ms: 5000,
+            ..WorkerConfig::default()
+        };
+        assert_eq!(
+            hold(&started, next.clone(), true),
+            WorkerConfig {
+                command_timeout_ms: 5000,
+                ..started.clone()
+            },
+            "only the rest reloads"
+        );
+        assert_eq!(hold(&started, next.clone(), false), next);
+    }
+
+    #[test]
+    fn guarded_paths_stay_in_the_files_folder() {
+        let base = std::env::temp_dir().join(format!("ts-guard-files-{}", std::process::id()));
+        let root = base.join("files");
+        let path = |rest: &str| format!("{}/{rest}", root.display());
+        assert!(inside(&root, &path("cert.pem")).is_ok());
+        assert!(inside(&root, &path("new/folder/cert.pem")).is_ok());
+        assert!(inside(&root, "/etc/ssl/key.pem").is_err());
+        assert!(inside(&root, &path("../elsewhere")).is_err());
+        assert!(inside(&root, "relative/path").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", root.join("out")).unwrap();
+            std::os::unix::fs::symlink(base.join("nowhere"), root.join("dangling")).unwrap();
+            assert!(inside(&root, &path("out/passwd")).is_err());
+            assert!(inside(&root, &path("dangling")).is_err());
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

@@ -83,6 +83,7 @@ struct OnConfigChangeOutput {
 /// for this entry's `configuration:updated` events, delivered as output. The
 /// observer stays `pending` while the configuration source is not registered.
 pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
+    let started = config.load_full();
     let shared = config.clone();
     let engine = iii.clone();
     iii.register_function(
@@ -90,10 +91,11 @@ pub fn observe_config_changes(iii: &IIIClient, config: SharedConfig) {
         RegisterFunction::new_async(move |_input: OnConfigChangeInput| {
             let shared = shared.clone();
             let engine = engine.clone();
+            let started = started.clone();
             async move {
                 let ok = match fetch_config(&engine).await {
                     Ok(next) => {
-                        shared.store(std::sync::Arc::new(next));
+                        shared.store(std::sync::Arc::new(crate::guard::on_reload(&started, next)));
                         tracing::info!("tailscale configuration reloaded");
                         true
                     }

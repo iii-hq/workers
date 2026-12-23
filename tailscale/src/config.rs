@@ -26,6 +26,10 @@ pub struct WorkerConfig {
     pub command_timeout_ms: u64,
     /// The tailnet admin API (`tailscale::devices::*`).
     pub api: ApiConfig,
+    /// What the worker may change on this node, whoever calls: the serve ports and node-wide
+    /// actions named here, nothing else. Unset, nothing is guarded.
+    #[serde(deserialize_with = "crate::guard::read_guard")]
+    pub node_guard: Option<crate::guard::NodeGuard>,
 }
 
 impl Default for WorkerConfig {
@@ -37,6 +41,7 @@ impl Default for WorkerConfig {
             allow_funnel: false,
             command_timeout_ms: 20_000,
             api: ApiConfig::default(),
+            node_guard: None,
         }
     }
 }
