@@ -172,6 +172,8 @@ pub fn before_code(word: &str) -> bool {
         "codigo",
         "código",
         "erro",
+        "erreur",
+        "fehler",
     ];
     ENDS.iter().any(|e| ends_with(word, e))
 }
@@ -191,14 +193,38 @@ pub fn before_number_code(word: &str) -> bool {
         "codigo",
         "コード",
         "ステータス",
+        "코드",
+        "代码",
+        "状态码",
+        "错误码",
     ];
     ENDS.iter().any(|e| ends_with(word, e))
 }
 
 /// The word before names an error, and one error only: `MySQL error 1213`, `WinError 10061`; not `errors: 3`.
 pub fn before_error_number(word: &str) -> bool {
-    const ENDS: &[&str] = &["error", "err", "erro", "exception", "fault", "エラー"];
+    const ENDS: &[&str] = &[
+        "error",
+        "err",
+        "erro",
+        "erreur",
+        "exception",
+        "fault",
+        "fehler",
+        "エラー",
+        "오류",
+        "错误",
+    ];
     ENDS.iter().any(|e| ends_with(word, e))
+}
+
+/// `código de retorno 404`, `code retour 1`: what the code before it is of.
+pub fn of_a_program(word: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "erro", "erreur", "error", "estado", "retorno", "retour", "saida", "salida", "sortie",
+        "saída",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
 }
 
 /// How a process or a connection ended: the number that follows says why (`exited with 137`, `closed: 1006`).
@@ -316,8 +342,17 @@ pub fn before_status(word: &str) -> bool {
         "upstream",
         "error",
         "erro",
+        "erreur",
+        "estado",
+        "fehler",
+        "statut",
     ];
     WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// An HTTP status that says something failed. The others from 400 to 599 only count.
+pub fn failed_status(n: i64) -> bool {
+    matches!(n, 400..=418 | 421..=426 | 428 | 429 | 431 | 444 | 451 | 499 | 500..=511 | 520..=530)
 }
 
 /// A protocol: a number of three digits after its name is an answer, whatever comes next.
@@ -331,7 +366,7 @@ pub fn protocol(word: &str) -> bool {
 pub fn article(word: &str) -> bool {
     matches!(
         word,
-        "a" | "an" | "as" | "com" | "con" | "of" | "the" | "um" | "uma" | "un" | "with"
+        "a" | "an" | "as" | "com" | "con" | "de" | "of" | "the" | "um" | "uma" | "un" | "with"
     )
 }
 
@@ -378,6 +413,20 @@ pub fn after_status(word: &str) -> bool {
         "da",
         "após",
         "depois",
+        "al",
+        "en",
+        "por",
+        "au",
+        "dans",
+        "lors",
+        "pour",
+        "sur",
+        "bei",
+        "beim",
+        "für",
+        "im",
+        "mit",
+        "von",
     ];
     WORDS.iter().any(|w| w.eq_ignore_ascii_case(word))
 }
@@ -447,12 +496,14 @@ pub fn errorish(text: &str) -> bool {
         b"crash",
         b"denied",
         b"duplicate key",
+        b"erreur",
         b"erro ",
         b"erro:",
         b"error",
         b"exception",
         b"fail",
         b"falh",
+        b"fehler",
         b"invalid",
         b"killed",
         b"lost",
@@ -472,7 +523,17 @@ pub fn errorish(text: &str) -> bool {
         b"unhandled",
         b"unreachable",
     ];
-    const WIDE: [&str; 4] = ["エラー", "失敗", "拒否", "não "];
+    const WIDE: [&str; 9] = [
+        "エラー",
+        "失敗",
+        "拒否",
+        "não ",
+        "échec",
+        "错误",
+        "失败",
+        "오류",
+        "실패",
+    ];
     let b = text.as_bytes();
     let found = (0..b.len()).any(|i| {
         // The first letters of the signs, before anything dearer.
@@ -569,7 +630,7 @@ pub fn says_why(word: &str) -> bool {
 pub fn dashed_code(word: &str) -> bool {
     matches!(
         word,
-        "ORA" | "TNS" | "CVE" | "PLS" | "RUSTSEC" | "CWE" | "SQL"
+        "ORA" | "TNS" | "CVE" | "PLS" | "RUSTSEC" | "CWE" | "SQL" | "SP2"
     )
 }
 
@@ -652,6 +713,59 @@ pub fn name(text: &str) -> bool {
         && b[0].is_ascii_alphabetic()
         && b.iter()
             .all(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.' | b'-' | b'$'))
+}
+
+/// Letters of both cases put together as people do: `OrderId`, `parseJSON`, `iPhone`, `MySQL`,
+/// `HTTPSConnection`; not `OjCEFBWX`.
+pub fn cased(word: &str) -> bool {
+    const SHORT: &[&str] = &[
+        "Ab", "Ad", "Ai", "An", "As", "At", "Be", "By", "Co", "Cs", "Db", "De", "Do", "Ex", "Fs",
+        "Go", "Id", "If", "In", "Io", "Ip", "Is", "It", "Js", "Mc", "Me", "My", "No", "Of", "Ok",
+        "On", "Op", "Or", "Os", "Pg", "Qr", "Re", "So", "Sq", "To", "Ts", "Tx", "Ui", "Un", "Up",
+        "Us", "Vm", "Vs", "We", "Ws",
+    ];
+    if !word.is_ascii() {
+        return true;
+    }
+    let b = word.as_bytes();
+    let small = |i: usize| b[i..].iter().take_while(|c| c.is_ascii_lowercase()).count();
+    // A part that can be said; `Xml` can't, and stands beside one that can: `XmlParser`.
+    let (mut said, mut mute) = (false, false);
+    let mut part = |i: usize, end: usize| {
+        let voiced = !unspoken(&word[i..end], end - i - 1);
+        said |= voiced && end - i >= 3 && !unspoken(&word[i..end], 4);
+        mute |= !voiced && end - i >= 3;
+    };
+    let mut i = small(0);
+    part(0, i.max(1).min(b.len()));
+    while i < b.len() {
+        let capitals = b[i..].iter().take_while(|c| c.is_ascii_uppercase()).count();
+        if capitals == 0 {
+            return false;
+        }
+        // The last capital begins the word after them: `HTTPServer`.
+        let hump = i + capitals - 1;
+        let lower = small(hump + 1);
+        let end = hump + 1 + lower;
+        // `URLs`, `KafkaJS`.
+        let whole = lower == 0 || lower == 1 && b[hump + 1] == b's' && capitals > 1;
+        if capitals - usize::from(!whole) > 6
+            || !whole && lower < 2 && !SHORT.contains(&&word[hump..end])
+        {
+            return false;
+        }
+        if !whole {
+            part(hump, end);
+        }
+        i = end;
+    }
+    said || !mute
+}
+
+/// More letters in a row that aren't vowels than a word has.
+pub fn unspoken(word: &str, most: usize) -> bool {
+    let vowel = |c: &u8| matches!(*c | 0x20, b'a' | b'e' | b'i' | b'o' | b'u' | b'y');
+    word.as_bytes().split(vowel).any(|run| run.len() > most)
 }
 
 /// `AccessDenied`, `NoSuchKey`, `TimeoutError`: two words or more, each with its capital.
@@ -877,6 +991,15 @@ const THINGS: &[&str] = &[
     "行",
 ];
 
+/// What a number right before it measures, though not told apart by size: `12kg`.
+pub fn weight(unit: &str) -> bool {
+    const UNITS: &[&str] = &[
+        "kg", "g", "mg", "lb", "lbs", "oz", "km", "cm", "mm", "mi", "ft", "l", "ml", "pcs", "px",
+        "rpm", "fps", "hz", "Hz", "kHz", "MHz", "GHz", "W", "kW", "kWh", "V", "mV", "mA", "mAh",
+    ];
+    UNITS.contains(&unit)
+}
+
 /// What a number before it counts: `orders`, `rows`; not `internal`, `access`, `status`.
 pub fn counted(word: &str) -> bool {
     thing(word)
@@ -918,21 +1041,31 @@ pub fn names_one(key: &str) -> bool {
         "hostname",
         "id",
         "ip",
+        "jobid",
+        "jti",
         "key",
         "login",
         "name",
         "node",
+        "orderid",
         "owner",
         "pod",
         "recipient",
+        "requestid",
         "sender",
         "session",
+        "sessionid",
+        "sid",
         "sku",
         "slug",
         "tenant",
         "token",
+        "traceid",
+        "uid",
         "user",
+        "userid",
         "username",
+        "uuid",
     ];
     ENDS.iter().any(|e| {
         ends_with(key, e)
@@ -988,6 +1121,50 @@ mod tests {
         assert!(
             camel("AccessDenied") && !camel("Denied") && !camel("ACCESS") && !camel("Ana Souza")
         );
+        for w in [
+            "OrderId",
+            "parseJSON",
+            "iPhone",
+            "MySQL",
+            "HTTPSConnection",
+            "PostgreSQL",
+            "GraphQL",
+            "OAuth",
+            "XmlParser",
+            "XMLHttpRequest",
+            "KafkaJSError",
+            "TypeORMError",
+            "PrismaClientKnownRequestError",
+            "gRPC",
+            "GitHub",
+            "URLs",
+            "IllegalStateException",
+            "getOrdersById",
+            "OpenAI",
+            "macOS",
+            "WebRTC",
+            "JwtError",
+            "noSuchKey",
+            "ZodError",
+            "NSURLSession",
+            "CreateLabelCmd",
+            "SMTPDataError",
+            "ReplyError",
+            "AxiosError",
+            "OutOfMemoryError",
+            "OOMKilled",
+            "CrashLoopBackOff",
+            "ImagePullBackOff",
+            "EntityNotFound",
+            "DbUpdateException",
+            "PDOException",
+            "RpcException",
+        ] {
+            assert!(cased(w), "{w}");
+        }
+        for w in ["OjCEFBWX", "kWKcA", "bXSmgkTF", "wtfbgmGW", "RPPFNgfT"] {
+            assert!(!cased(w), "{w}");
+        }
         assert!(names_one("user_id") && names_one("userId") && names_one("id"));
         assert!(!names_one("valid") && !names_one("paid") && !names_one("monkey"));
     }

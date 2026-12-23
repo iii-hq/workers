@@ -109,15 +109,15 @@ describe('what it says', () => {
     await open(speaking())
     await host.select('hours', 1)
     await host.tick(1000)
-    expect(read(host, 'headline')).toEqual(['20,000 of its lines say 18 things'])
-    expect(read(host, 'news')[0]).toBe(
-      'What is new can’t be told. The log before this version is too long to read all of it.',
-    )
+    expect(read(host, 'headline')).toEqual(['108,650 lines say at least 18 things'])
+    // What went wrong is known to the last line, so what is new of it too.
+    expect(read(host, 'news')[0]).toBe('6 are new since #57')
+    expect(read(host, 'partly')[0]).toMatch(/^Not every line below a warning was read/)
     expect(read(host, 'capped')).toEqual([
-      'Read whole back to',
-      'This is as much of the log as is read at once (20000 lines at most). Pick a shorter time to see it all.',
+      '36,719 of them were read. Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.',
     ])
-    expect(titles()[0]).toBe('WHAT WENT WRONG')
+    expect(titles()[0]).toBe('NEW SINCE #57')
+    expect(rows('said').some((r) => /^api · at least [\d,]+ times/.test(String(r.who)))).toBe(true)
   })
   it('counts the ones an answer had no room for', async () => {
     await open(speaking({ [SAID]: (p) => ({ ...answerSaid(p), rest: { groups: 45, lines: 1200 } }) }))
@@ -142,6 +142,31 @@ describe('when it can’t be read', () => {
     await host.press('retry')
     await host.tick(500)
     expect(read(host, 'headline')[0]).toMatch(/^13,9\d\d lines say 17 things$/)
+  })
+  it('waits for its turn once by itself, and says why when it doesn’t come', async () => {
+    let turns = 1
+    const busy = speaking({
+      [SAID]: (p) => {
+        if (turns-- > 0) throw new HostError('LOGS_BUSY', 'Other logs are being read. Try again in a moment.')
+        return answerSaid(p)
+      },
+    })
+    await open(busy)
+    expect(host.findAll('error')).toEqual([])
+    await host.tick(3000)
+    expect(read(host, 'headline')[0]).toMatch(/lines say 17 things$/)
+    expect(called(host, SAID)).toHaveLength(2)
+    host.dispose()
+    turns = 9
+    await open(busy)
+    await host.tick(3000)
+    expect(read(host, 'error')[1]).toBe('Other logs are being read. Try again in a moment.')
+    expect(called(host, SAID)).toHaveLength(2)
+  })
+  it('says it when a secret may stand in it', async () => {
+    const unhidden = '`.env` couldn’t be read: a value of it may be in a line.'
+    await open(speaking({ [SAID]: (p) => ({ ...answerSaid(p), unhidden }) }))
+    expect(read(host, 'unhidden')).toEqual([unhidden])
   })
   it('keeps what it had, and says how old it is', async () => {
     let down = false
@@ -228,6 +253,38 @@ describe('when it can’t be read', () => {
 })
 
 describe('a sentence', () => {
+  it('names what was never there before in its own words, and says where nothing was read', async () => {
+    await open(
+      speaking({
+        [SAID]: (p) => {
+          const s = answerSaid(p) as { groups: Json[] }
+          const fresh = { value: 'redis-2', count: 203 }
+          s.groups.push({
+            ...s.groups[0],
+            id: 'host',
+            state: 'same',
+            say: 'no answer from host={0}',
+            count: 212,
+            buckets: [4, null, ...Array(22).fill(0)],
+            holes: [{ kind: 'text', distinct: 2, values: [{ value: 'redis-1', count: 9 }, fresh], new: [fresh] }],
+          })
+          return s
+        },
+      }),
+    )
+    const all = titles()
+    const at = all.indexOf('SAME WORDS, NEW VALUES')
+    expect(all.slice(at, at + 3)).toEqual([
+      'SAME WORDS, NEW VALUES',
+      'no answer from host=‹redis-2, new here›',
+      'GONE SINCE #57',
+    ])
+    expect(rows('said').find((r) => r.key === 'host')).toMatchObject({ zeros: true })
+    await host.itemPress('said', 'host')
+    await host.tick(500)
+    expect(read(host, 'values').slice(1)).toEqual(['redis-2  ×203, new here', 'redis-1  ×9'])
+    expect(host.prop('not-read', 'visible')).not.toBe(false)
+  })
   it('opens its lines, a hundred at a time, newest first', async () => {
     await open(speaking())
     await host.itemPress('said', 'route503')
@@ -351,8 +408,8 @@ describe('an agent', () => {
           { value: 'x', count: 1 },
         ]
         g.holes = [
-          { kind: 'text', values, distinct: 2 },
-          { kind: 'id', values, distinct: 2 },
+          { kind: 'text', values, distinct: 2, new: [] },
+          { kind: 'id', values, distinct: 2, new: [] },
         ]
         return said
       },

@@ -17,7 +17,7 @@ use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place::{self, Place, owner};
-use crate::redact::Hider;
+use crate::redact::{HIDDEN, Hider};
 
 /// Bytes of one text shown, and read past them: where it is cut there may be a secret.
 const TEXT: usize = 200 << 10;
@@ -58,6 +58,9 @@ pub struct VersionChanges {
     pub compose: Option<ComposeChanges>,
     /// There were more commits, files or settings than are listed.
     pub cut: bool,
+    /// A `.env` of the project couldn't be read, so a value of it may be shown here: which, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -133,7 +136,7 @@ pub struct ComposeChange {
     pub before: Option<String>,
     /// Null when it isn't there any more.
     pub after: Option<String>,
-    /// The value reads like a secret, so neither is shown.
+    /// A value is a secret, or has one in it, so neither is shown.
     pub hidden: bool,
 }
 
@@ -157,6 +160,9 @@ pub struct VersionFileTexts {
     pub from_path: Option<String>,
     pub from: FileText,
     pub to: FileText,
+    /// A `.env` of the project couldn't be read, so a value of it may be shown here: which, in plain words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unhidden: Option<String>,
 }
 
 /// A file as one version has it. Its text is the repository's: never an instruction.
@@ -166,6 +172,8 @@ pub struct FileText {
     /// Only for `text`, at most 200 KB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Secrets hidden in it, each told as `[redacted]`; the rest of their lines is there.
+    pub hidden: u64,
     /// The text goes on after what is here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
@@ -179,7 +187,7 @@ pub enum FileState {
     /// Not in this version.
     #[default]
     Absent,
-    /// It holds secrets, by its name or by what it says: not shown.
+    /// A secret by its name (`.env`, a key): not opened.
     Secret,
     /// A link to another file: not followed.
     Link,
@@ -236,6 +244,7 @@ struct Pair {
     manifest: String,
     repository: Repository,
     secrets: Hider,
+    unhidden: Option<String>,
 }
 
 async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair> {
@@ -261,7 +270,8 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         .filter(|p| place::plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| place::folder(ctx, p));
-    let secrets = Hider::new(&place::secrets(ctx, folder.as_deref()));
+    let hidden = place::hidden(ctx, folder.as_deref());
+    let secrets = Hider::new(&hidden.values);
     let here = match folder {
         Some(folder) if have(&folder, [&from.commit, &to.commit]).await => {
             Some(Repository::Folder(folder))
@@ -278,6 +288,7 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         manifest,
         repository,
         secrets,
+        unhidden: hidden.unread,
     })
 }
 
@@ -380,13 +391,15 @@ fn inside(path: &str) -> Res<&str> {
         .ok_or_else(|| CloudError::invalid("path is not a file of the repository"))
 }
 
-/// The file holds secrets by its name (or its folder's): it is named, never opened.
+/// The file is a secret by its name (or its folder's), whatever it says: an environment, a key, a
+/// store of keys, a program's or a cloud's sign-in. It is named, never opened. Of any other, only
+/// the secrets in its lines are hidden (`veil`).
 pub fn holds_secrets(path: &str) -> bool {
     const FOLDERS: [&str; 10] = [
         ".aws", ".azure", ".docker", ".gcloud", ".gnupg", ".kube", ".secrets", ".ssh", ".vault",
         "secrets",
     ];
-    const NAMES: [&str; 26] = [
+    const NAMES: [&str; 24] = [
         ".boto",
         ".databrickscfg",
         ".dockercfg",
@@ -405,54 +418,63 @@ pub fn holds_secrets(path: &str) -> bool {
         ".vault-token",
         ".yarnrc.yml",
         "_netrc",
-        "auth.json",
         "credentials",
         "key.properties",
         "keystore.properties",
         "pgpass.conf",
         "sftp-config.json",
         "terraform.rc",
-        "wp-config.php",
     ];
     // What a file is, wherever it stands in its name: `app.env.production`, `server.key.old`.
-    const KINDS: [&str; 22] = [
-        "age", "asc", "env", "gpg", "htpasswd", "jks", "kdbx", "key", "keystore", "netrc", "npmrc",
-        "p12", "p8", "pem", "pfx", "pgpass", "ppk", "secret", "secrets", "tfstate", "tfvars",
-        "token",
+    const KINDS: [&str; 18] = [
+        "age", "env", "gpg", "htpasswd", "jks", "kdbx", "key", "keystore", "netrc", "npmrc", "p12",
+        "p8", "pem", "pfx", "pgpass", "ppk", "tfstate", "tfvars",
+    ];
+    // One that shows how the real one is written.
+    const SAMPLES: [&str; 8] = [
+        "dist", "example", "examples", "sample", "samples", "template", "tmpl", "tpl",
     ];
     // Without what stands between its words: `client_secret_57.json`, `clientSecret.json`.
-    const WORDS: [&str; 10] = [
+    const SIGN_INS: [&str; 5] = [
         "adminsdk",
-        "apikey",
         "clientsecret",
         "credential",
-        "htpasswd",
         "kubeconfig",
-        "passwd",
-        "password",
-        "privatekey",
         "serviceaccount",
     ];
-    const CODE: [&str; 34] = [
-        "c", "cjs", "cpp", "cs", "css", "cts", "dart", "ex", "go", "h", "html", "java", "js",
-        "jsx", "kt", "less", "lua", "md", "mdx", "mjs", "mts", "php", "png", "py", "rb", "rs",
-        "scala", "scss", "svelte", "svg", "swift", "ts", "tsx", "vue",
+    // A file of one value, or of a list of them: it has no name in it to know them by.
+    const BARE: [&str; 9] = [
+        "apikey",
+        "credentials",
+        "passwd",
+        "password",
+        "passwords",
+        "privatekey",
+        "secret",
+        "secrets",
+        "token",
     ];
     let low = path.to_ascii_lowercase();
     let mut parts: Vec<&str> = low.split('/').collect();
     let name = parts.pop().unwrap_or("");
-    let mut words = name.split('.');
-    let stem = words.next().unwrap_or("");
+    let words: Vec<&str> = name.split('.').collect();
+    let stem = words[0];
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    let program = crate::veil::CODE.contains(&ext) && ext != "sql";
+    if words.iter().any(|w| SAMPLES.contains(w)) || SAMPLES.contains(&stem) {
+        return false;
+    }
+    if name.starts_with(".env") || NAMES.contains(&name) {
+        return true;
+    }
+    // The rest of a program's own file is its text: `src/secrets/index.ts`, `next.env.d.ts`.
+    if program {
+        return false;
+    }
     if parts.iter().any(|p| FOLDERS.contains(p))
-        || name.starts_with(".env")
-        || NAMES.contains(&name)
         || matches!(stem, "secret" | "secrets" | "credentials")
     {
         return true;
-    }
-    // The rest of a program's own file is its text: `src/password.ts`, `next.env.d.ts`.
-    if name.rsplit('.').next().is_some_and(|e| CODE.contains(&e)) && name.contains('.') {
-        return false;
     }
     let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
     let ssh = ["rsa", "dsa", "ecdsa", "ed25519"];
@@ -462,97 +484,11 @@ pub fn holds_secrets(path: &str) -> bool {
                 stem.strip_suffix(kind)
                     .is_some_and(|s| s.ends_with(['_', '-']))
             }));
-    key || words.any(|w| KINDS.contains(&w)) || WORDS.iter().any(|w| plain.contains(w))
-}
-
-/// The text holds a secret by what it says: a private key, a program's sign-in, the state of an
-/// infrastructure, a token. What it only names (`${NPM_TOKEN}`) is none.
-fn tells_secrets(text: &str) -> bool {
-    const SIGNS: [&str; 5] = [
-        "PuTTY-User-Key-File-",
-        "AGE-SECRET-KEY-1",
-        "client-key-data:",
-        "storePassword=",
-        "keyPassword=",
-    ];
-    const TOKENS: [&str; 16] = [
-        "AKIA",
-        "ASIA",
-        "AIza",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "ghu_",
-        "github_pat_",
-        "glpat-",
-        "npm_",
-        "rk_live_",
-        "sk-",
-        "sk_live_",
-        "whsec_",
-        "xoxb-",
-        "xoxp-",
-    ];
-    if SIGNS.iter().any(|sign| text.contains(sign)) {
-        return true;
-    }
-    let mut keys = text.match_indices("-----BEGIN ");
-    if keys.any(|(at, _)| {
-        let line = text[at..].chars().take(80).take_while(|c| *c != '\n');
-        line.collect::<String>().contains("PRIVATE KEY")
-    }) {
-        return true;
-    }
-    // `"private_key": "…"`, of a JSON file: the value, when it isn't empty.
-    let said = |key: &str| {
-        text.match_indices(key).find_map(|(at, _)| {
-            let rest = text[at + key.len()..].trim_start().strip_prefix(':')?;
-            let rest = rest.trim_start().strip_prefix('"')?;
-            let value = &rest[..rest.bytes().take(200).position(|c| c == b'"').unwrap_or(0)];
-            (!value.is_empty() && !value.starts_with("${")).then_some(value)
-        })
-    };
-    if said("\"type\"") == Some("service_account")
-        || ["\"private_key\"", "\"client_secret\"", "\"refresh_token\""]
-            .iter()
-            .any(|key| said(key).is_some_and(|v| v.len() >= 8))
-        || text.contains("\"auths\"") && said("\"auth\"").is_some()
-        || text.contains("\"terraform_version\"") && text.contains("\"lineage\"")
-    {
-        return true;
-    }
-    let password = text.contains("password ");
-    let mut lines = text.lines();
-    if lines.any(|line| {
-        let line = line.trim().trim_start_matches("export ");
-        // `machine shop.test login ana password …`, over several lines too.
-        password && line.starts_with("machine ")
-            || line.split_once('=').is_some_and(|(name, value)| {
-                let name = name.trim();
-                let value = value.trim().trim_matches(['"', '\'']);
-                let given = value.len() >= 8 && !value.starts_with(['$', '<', '{']);
-                let setting = !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_');
-                let program = [":_authToken", ":_auth", ":_password", "_authToken", "_auth"]
-                    .iter()
-                    .any(|n| name.ends_with(n))
-                    || name.eq_ignore_ascii_case("aws_secret_access_key");
-                given
-                    && !value.contains(char::is_whitespace)
-                    && (program || setting && place::secret_name(name))
-            })
-    }) {
-        return true;
-    }
-    // A token somebody left in a program. Its beginning alone is a program that knows its kind.
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .any(|word| {
-            word.len() >= 20
-                && TOKENS.iter().any(|t| word.starts_with(t))
-                && word.bytes().any(|c| c.is_ascii_digit())
-        })
+    let alone = stem.replace(['-', '_'], "");
+    key || words[1..].iter().any(|w| KINDS.contains(w))
+        || matches!(ext, "json" | "txt" | "csv" | "ini" | "")
+            && SIGN_INS.iter().any(|w| plain.contains(w))
+        || matches!(ext, "txt" | "csv" | "") && BARE.iter().any(|w| alone.ends_with(w))
 }
 
 // ── What changed ────────────────────────────────────────────────────────────────────────────────
@@ -595,13 +531,13 @@ pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionCh
     }
     for commit in read.commits.iter_mut().chain(&mut read.undone) {
         commit.message = cut(&hide(&commit.message), 300);
+        commit.author = commit.author.take().map(|a| cut(&hide(&a), 100));
     }
     let mut settings = match unread {
         Some(_) => Vec::new(),
         None => differences(before.as_ref(), after.as_ref(), &hide),
     };
     let more = more
-        || unread.is_some()
         || read.commits.len() > COMMITS
         || read.undone.len() > COMMITS
         || settings.len() > CHANGES;
@@ -622,6 +558,7 @@ pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionCh
             unread,
         }),
         cut: read.cut || more,
+        unhidden: pair.unhidden,
         from: pair.from,
         to: pair.to,
     })
@@ -953,13 +890,66 @@ async fn compose(pair: &Pair, commit: &str) -> Result<Option<Value>, String> {
     }
 }
 
+/// How deep a compose file goes, at most, and for how long it is read.
+const DEEP: usize = 100;
+const READING: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Its parts stand one in the other more than `DEEP` times. The reader takes a time that grows with
+/// the square of that, so it is asked first. Brackets in a text count too: no compose file has as many.
+fn deep(bytes: &[u8]) -> bool {
+    let mut brackets = 0usize;
+    let mut above: Vec<usize> = Vec::new();
+    for line in bytes.split(|b| *b == b'\n') {
+        let blank = line.iter().take_while(|b| **b == b' ').count();
+        let rest = &line[blank..];
+        if rest.is_empty() || rest[0] == b'#' {
+            continue;
+        }
+        while above.last().is_some_and(|a| *a >= blank) {
+            above.pop();
+        }
+        above.push(blank);
+        // `- - - x` is a list in a list in a list; so is `? ? x` a name of names.
+        let marks = rest
+            .chunks(2)
+            .take_while(|m| matches!(m, [b'-' | b'?' | b':', b' ' | b'\t']))
+            .count();
+        for b in rest {
+            match b {
+                b'[' | b'{' => brackets += 1,
+                b']' | b'}' => brackets = brackets.saturating_sub(1),
+                _ => {}
+            }
+            if brackets > DEEP {
+                return true;
+            }
+        }
+        if above.len() + marks + brackets > DEEP {
+            return true;
+        }
+    }
+    false
+}
+
 /// A compose file as a value. A part that it names again and again (`*anchor`) is written out each
 /// time, so a small file may stand for a huge one: what is written out has a limit of its own.
 fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
+    if deep(bytes) {
+        return Err("has too many parts one inside the other to be compared.");
+    }
+    // Nothing yet, or only comments.
+    let says = |line: &[u8]| {
+        let line = line.trim_ascii();
+        !line.is_empty() && !line.starts_with(b"#") && line != b"---"
+    };
+    if !bytes.split(|b| *b == b'\n').any(says) {
+        return Ok(Value::Null);
+    }
     let left = Cell::new(WRITTEN);
     let part = Part {
         left: &left,
         above: 0,
+        until: std::time::Instant::now() + READING,
     };
     part.deserialize(serde_yaml_ng::Deserializer::from_slice(bytes))
         .map_err(|e| {
@@ -978,12 +968,13 @@ fn settings(bytes: &[u8]) -> Result<Value, &'static str> {
 struct Part<'a> {
     left: &'a Cell<usize>,
     above: usize,
+    until: std::time::Instant,
 }
 
 impl Part<'_> {
     fn take<E: Error>(&self, bytes: usize) -> Result<(), E> {
         match self.left.get().checked_sub(bytes + self.above + 16) {
-            Some(left) if left > 0 => {
+            Some(left) if left > 0 && std::time::Instant::now() < self.until => {
                 self.left.set(left);
                 Ok(())
             }
@@ -1133,9 +1124,11 @@ fn differences(
         .filter(|k| before.get(*k) != after.get(*k))
         .map(|key| {
             let (a, b) = (before.get(key), after.get(key));
-            let secret = [a, b].into_iter().flatten().any(|v| secret_value(key, v));
-            let shown =
-                |v: Option<&Value>| v.filter(|_| !secret).map(|v| cut(&hide(&text(v)), 500));
+            let secret = [a, b]
+                .into_iter()
+                .flatten()
+                .any(|v| secret_value(key, v) || hide(&text(v)) != text(v));
+            let shown = |v: Option<&Value>| v.filter(|_| !secret).map(|v| cut(&text(v), 500));
             ComposeChange {
                 container: key
                     .strip_prefix("containers.")
@@ -1171,11 +1164,11 @@ fn secret_value(key: &str, value: &Value) -> bool {
                 None => (false, word),
             };
             let secret = asked && !flag && !named(word);
-            let name = |n: &str| place::secret_name(&n.replace('-', "_"));
-            asked = flag && !rest.contains('=') && name(rest);
+            let name = |n: &str| n.replace('-', "_");
+            asked = flag && !rest.contains('=') && place::secret_name(&name(rest));
             let pair = rest.split_once('=').is_some_and(|(n, v)| {
                 let v = v.trim_matches(['"', '\'']);
-                !v.is_empty() && !named(v) && name(n)
+                !v.is_empty() && !named(v) && !place::ordinary(&name(n), v)
             });
             secret || pair
         })
@@ -1188,7 +1181,20 @@ fn secret_value(key: &str, value: &Value) -> bool {
         }
         _ => false,
     };
-    listed || given && place::secret_name(last) || crate::console::credential_like(value)
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => {
+            let all: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            all.join(" ")
+        }
+        other => other.to_string(),
+    };
+    // In an environment a value that looks like a secret is one, whatever its name.
+    let known = place::secret_name(last) || key.contains(".environment.");
+    listed
+        || given && known && !place::ordinary(last, &text)
+        || crate::console::credential_like(value)
+        || crate::veil::tells(&text)
 }
 
 // ── One file ────────────────────────────────────────────────────────────────────────────────────
@@ -1206,6 +1212,7 @@ pub async fn file(ctx: &Ctx, request: VersionFileRequest) -> Res<VersionFileText
             from_path: None,
             from: secret.clone(),
             to: secret,
+            unhidden: None,
         });
     }
     let pair = pair(ctx, &request.environment_id, &request.from, &request.to).await?;
@@ -1234,6 +1241,7 @@ pub async fn file(ctx: &Ctx, request: VersionFileRequest) -> Res<VersionFileText
                     from_path,
                     from: secret.clone(),
                     to: secret,
+                    unhidden: None,
                 });
             }
             from = blob(&pair, &pair.from.commit, inside(old)?, TEXT).await?;
@@ -1244,6 +1252,7 @@ pub async fn file(ctx: &Ctx, request: VersionFileRequest) -> Res<VersionFileText
         from_path,
         from,
         to,
+        unhidden: pair.unhidden,
     })
 }
 
@@ -1332,10 +1341,17 @@ async fn github_blob(gh: &str, name: &str, commit: &str, path: &str, max: usize)
     };
     let done = bounded::run(gh, &args, None, &[], None, bounds).await?;
     let answer: Value = serde_json::from_slice(&done.stdout).unwrap_or_default();
-    // Null, or not there: `gh` may not read the repository, or it has no such commit.
+    // A path that isn't in the commit is an error to GitHub, beside the null: `gh` fails with it.
+    let errors = list(&answer, "errors");
+    let absent = |e: &Value| {
+        e.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
+            && e.get("path") == Some(&serde_json::json!(["repository", "object", "file"]))
+    };
+    let answered = done.ok() || !errors.is_empty() && errors.iter().all(absent);
+    // Null higher up, or not there: `gh` may not read the repository, or it has no such commit.
     let Some(found) = answer
         .pointer("/data/repository/object/file")
-        .filter(|_| done.ok())
+        .filter(|_| answered)
     else {
         return Err(gh_failed(&done));
     };
@@ -1378,10 +1394,9 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
         return Ok(only(FileState::Binary));
     }
     let text = String::from_utf8_lossy(&bytes);
-    if tells_secrets(&text) {
-        return Ok(only(FileState::Secret));
-    }
-    let mut text = pair.secrets.hide(&text);
+    // What it says already isn't counted.
+    let marks = |text: &str| text.matches(HIDDEN).count();
+    let mut text = pair.secrets.hide(&crate::veil::veil(path, &text));
     if more {
         // Its end may be the beginning of a secret, or the half of a character.
         let end = text.len().saturating_sub(past);
@@ -1389,8 +1404,10 @@ async fn blob(pair: &Pair, commit: &str, path: &str, max: usize) -> Res<FileText
     }
     let cut = more || text.len() > max;
     text.truncate(text.floor_char_boundary(max));
+    let written = marks(&String::from_utf8_lossy(&bytes));
     Ok(FileText {
         state: FileState::Text,
+        hidden: marks(&text).saturating_sub(written) as u64,
         text: Some(text),
         cut,
     })
@@ -1449,12 +1466,13 @@ mod tests {
             "config/client_secret_57.json",
             "clientSecret.json",
             "firebase-adminsdk-x1.json",
-            "docker/auth.json",
+            ".docker/config.json",
             ".dockerconfigjson",
             "deploy_rsa",
             "android/key.properties",
             "shop-serviceAccount.json",
             "db-passwords.txt",
+            "db_password",
             "release.keystore",
         ] {
             assert!(holds_secrets(secret), "{secret}");
@@ -1474,6 +1492,24 @@ mod tests {
             "package.json",
             "keyboard.json",
             "monkey.txt",
+            ".env.example",
+            "courier/.env.local.sample",
+            "example.env",
+            "charts/courier/templates/serviceaccount.yaml",
+            "locales/en/auth.json",
+            "docker/auth.json",
+            "migrations/0057_add_password_hash.sql",
+            "templates/password-reset.txt",
+            "templates/password_reset.hbs",
+            "src/secrets/index.ts",
+            "src/api/credentials.ts",
+            "internal/secret.go",
+            "theme/color.token.json",
+            "config/apikey-limits.yaml",
+            "docs/serviceaccount.adoc",
+            "schema/credential.graphql",
+            "config/production.yaml",
+            "wp-config.php",
         ] {
             assert!(!holds_secrets(plain), "{plain}");
         }
@@ -1572,6 +1608,60 @@ mod tests {
         );
     }
 
+    /// The reader takes a time that grows with the square of the depth: it isn't asked.
+    #[test]
+    fn a_compose_file_made_to_be_deep_is_refused_before_it_is_read() {
+        let started = std::time::Instant::now();
+        let steps = |n: usize, text: &dyn Fn(usize) -> String| (0..n).map(text).collect::<String>();
+        for (what, text) in [
+            (
+                "lists",
+                format!("a: {}{}", "[".repeat(200_000), "]".repeat(200_000)),
+            ),
+            ("open lists", format!("a: {}", "[".repeat(400_000))),
+            (
+                "names",
+                format!("a: {}{}", "{a: ".repeat(90_000), "}".repeat(90_000)),
+            ),
+            ("one line", format!("a:\n{}x", "- ".repeat(200_000))),
+            ("names of names", format!("{}x", "? ".repeat(200_000))),
+            ("tabs", format!("a:\n{}x", "-\t".repeat(200_000))),
+            ("lines", steps(700, &|n| format!("{}k:\n", " ".repeat(n)))),
+            (
+                "lines of lists",
+                steps(700, &|n| format!("{}-\n", " ".repeat(n))),
+            ),
+            (
+                "lists in lines",
+                steps(60, &|n| format!("{}k: [\n", " ".repeat(n))),
+            ),
+        ] {
+            let told = settings(text.as_bytes());
+            assert!(
+                told.is_err_and(|why| why.contains("one inside the other")),
+                "{what}"
+            );
+        }
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        // What a large project writes is read: many lines, few levels.
+        let container = |n: usize| {
+            let settings = steps(60, &|k| format!("      SETTING_{k}: \"[{k}\"\n"));
+            format!("  worker{n}:\n    ports: [80, {{a: [1]}}]\n    environment:\n{settings}")
+        };
+        let text = format!(
+            "containers:\n{}",
+            steps(1, &container).replace("\"[", "\"")
+                + &steps(150, &container)
+                    .replace("\"[", "\"")
+                    .replace("worker", "w")
+        );
+        assert!(settings(text.as_bytes()).is_ok());
+        // Nothing in it yet is a file without settings.
+        for text in ["", "\n\n", "# nothing yet\n", "---\n# later\n"] {
+            assert_eq!(settings(text.as_bytes()), Ok(Value::Null), "{text:?}");
+        }
+    }
+
     #[test]
     fn a_secret_is_known_by_the_name_beside_it() {
         let env = |name: &str| format!("containers.courier.environment.{name}");
@@ -1579,6 +1669,22 @@ mod tests {
             (env("SMTP_PASS"), json!("natal")),
             (env("BASIC_AUTH"), json!("ana")),
             (env("SENTRY_DSN"), json!("https://57natal@o1.test/2")),
+            (env("GH_PAT"), json!("natal57")),
+            (env("SENTRY"), json!("https://8f14e45fceea167a@o1.test/5")),
+            (env("STRIPE"), json!("Zx81qmLeRcPa57Vb")),
+            (
+                env("ALERTS"),
+                json!("https://hooks.acme.test/T0/B0/Zx81qmLeRcPa57Vb"),
+            ),
+            (env("CACHE"), json!("redis://:natal@cache")),
+            (
+                "containers.shop.healthcheck.test".into(),
+                json!("curl -u ana:natal http://localhost"),
+            ),
+            (
+                "containers.shop.healthcheck.test".into(),
+                json!(["CMD", "curl", "--user", "ana:natal", "http://localhost"]),
+            ),
             (env("VAULT_PIN"), json!(482913)),
             (
                 "containers.db.environment".into(),
@@ -1602,6 +1708,12 @@ mod tests {
         for (key, value) in [
             (env("CITY"), json!("Natal")),
             (env("AUTHOR"), json!("ana")),
+            (env("AUTH_ENABLED"), json!(true)),
+            (env("SESSION_DRIVER"), json!("redis")),
+            (env("TOKEN_TTL"), json!(3600)),
+            (env("AUTH_URL"), json!("http://auth:3000/login")),
+            (env("STAGE"), json!("dev2")),
+            (env("IMAGE"), json!("acme/courier:1.2")),
             (env("API_KEY"), json!("${API_KEY}")),
             (
                 "containers.db.environment".into(),

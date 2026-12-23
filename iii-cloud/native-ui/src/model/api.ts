@@ -318,19 +318,32 @@ export interface FileSide {
   text: string | null
   why: 'binary' | 'absent' | 'secret' | null
   cut: boolean
+  /** Secrets that stand in it as `[redacted]`. */
+  hidden: number
 }
-export function readFile(raw: unknown): { from: FileSide; to: FileSide } | null {
+export interface FileInTwo {
+  from: FileSide
+  to: FileSide
+  /** Whose secrets couldn't be told, so that one of them may be shown. */
+  unhidden: string | null
+}
+export function readFile(raw: unknown): FileInTwo | null {
   const o = obj(raw)
   const side = (v: unknown): FileSide | null => {
     const s = obj(v)
     const state = among(s?.state, ['text', 'binary', 'absent', 'secret'] as const)
     if (!state) return null
     return state === 'text'
-      ? { text: typeof s?.text === 'string' ? s.text : '', why: null, cut: s?.cut === true }
-      : { text: null, why: state, cut: false }
+      ? {
+          text: typeof s?.text === 'string' ? s.text : '',
+          why: null,
+          cut: s?.cut === true,
+          hidden: num(s?.hidden) ?? 0,
+        }
+      : { text: null, why: state, cut: false, hidden: 0 }
   }
   const [from, to] = [side(o?.from), side(o?.to)]
-  return from && to ? { from, to } : null
+  return from && to ? { from, to, unhidden: str(o?.unhidden) } : null
 }
 
 // ── Every project of a team, in one reading ─────────────────────────────────

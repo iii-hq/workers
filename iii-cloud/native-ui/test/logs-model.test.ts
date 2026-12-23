@@ -7,7 +7,6 @@ import {
   chosen,
   clean,
   drawnText,
-  freshText,
   type Hole,
   headline,
   holeText,
@@ -15,6 +14,7 @@ import {
   oneLine,
   readSaidLines,
   readSaidLog,
+  readText,
   type SaidLog,
   type Sentence,
   saidText,
@@ -27,6 +27,7 @@ import {
   thenAndNow,
   timeText,
   took,
+  varied,
   voices,
   whyUnknown,
 } from '../src/model/logs'
@@ -132,10 +133,12 @@ describe('an answer that isn’t whole', () => {
     expect([atLeast(l, bad), atLeast(l, kept)]).toEqual([false, true])
     expect(saidText(l, bad)).toMatch(/^\d+ times$/)
     expect(saidText(l, kept)).toBe('at least 312 times')
-    expect(headline(l)).toBe('40,000 of 412,000 lines say 2 things')
+    expect(headline(l)).toBe('412,000 lines say at least 2 things')
+    expect(readText(l)).toBe('40,000 of them were read.')
+    expect(readText(log())).toBeNull()
     expect(headline(l, [bad], false)).toMatch(/^\d+ lines say 1 thing$/)
     expect(headline(l, [kept], false)).toBe('At least 312 lines say 1 thing')
-    expect(headline(part({ total: null }))).toBe('40,000 of its lines say 2 things')
+    expect(headline(part({ total: null }))).toBe('40,000 lines say at least 2 things')
     // Not read is not none.
     expect(kept.buckets.slice(0, 3)).toEqual([3, null, 0])
     expect(l.capped?.at).toBeNull()
@@ -149,7 +152,10 @@ describe('an answer that isn’t whole', () => {
   })
   it('from a worker that doesn’t say what it read is whole, or isn’t', () => {
     expect(log().whole).toEqual({ problems: true, others: true })
-    expect(log({ capped: { at: iso(NOW), message: 'x' } }).whole).toEqual({ problems: false, others: false })
+    expect(log({ whole: undefined, capped: { at: iso(NOW), message: 'x' } }).whole).toEqual({
+      problems: false,
+      others: false,
+    })
   })
 })
 
@@ -166,15 +172,26 @@ describe('old words about something new', () => {
   it('stand by themselves, right after what is new', () => {
     const l = log({ groups: [...groups, { ...hosts('redis-2', 'redis-3'), id: 'host' }] })
     const [first, second] = sections(l.sentences, l.compared)
-    expect([first.id, second.id, second.title]).toEqual(['new', 'named', 'ABOUT SOMETHING NEW SINCE #57'])
-    expect(second.sentences.map((s) => [s.id, freshText(s)])).toEqual([['host', 'redis-2 and redis-3']])
+    expect([first.id, second.id, second.title]).toEqual(['new', 'named', 'SAME WORDS, NEW VALUES'])
+    expect(second.sentences.map(sayText)).toEqual(['no answer from host=‹redis-2 and redis-3, new here›'])
+    // A visitor may have written it: an agent isn't told it as the worker's own words.
+    expect(bareText(second.sentences[0])).toBe('no answer from host=…')
     expect(sections(l.sentences, l.compared).filter((s) => s.sentences.some((x) => x.id === 'host'))).toHaveLength(1)
     expect(newsLine(l)).toContain(', 1 names something new')
+  })
+  it('show it where it is the only value there ever was', () => {
+    const one = hole({
+      distinct: 1,
+      values: [{ value: 'STRIPE_KEY', count: 3 }],
+      fresh: [{ value: 'STRIPE_KEY', count: 3 }],
+    })
+    expect(sayText({ say: '{0} is missing', holes: [one] })).toBe('‹STRIPE_KEY, new here› is missing')
+    expect(varied({ holes: [one] } as never)).toEqual([0])
   })
   it('are as before where nothing in them is', () => {
     const l = log({ groups: [hosts()] })
     expect(sections(l.sentences, l.compared).map((s) => s.id)).toEqual(['same'])
-    expect(freshText(l.sentences[0])).toBeNull()
+    expect(sayText(l.sentences[0])).toBe('no answer from host=‹3 values›')
   })
 })
 

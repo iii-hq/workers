@@ -35,6 +35,19 @@ const sure = <T>(value: T | null): T => {
   return value
 }
 
+/** The worker reads two logs at a time: one that is told to wait asks once more by itself. */
+const BUSY = 2500
+async function asking(fn: string, payload: JsonObject): Promise<unknown> {
+  const ask = () => iii.call(fn, payload, { timeoutMs: 25_000 })
+  try {
+    return await ask()
+  } catch (e) {
+    if (!/LOGS_BUSY/.test(`${(e as { code?: unknown } | null)?.code} ${e}`)) throw e
+    await new Promise((go) => setTimeout(go, BUSY))
+    return ask()
+  }
+}
+
 /** Four hundred sentences in one go would hold the screen: so many, then the host has its turn. */
 const AT_ONCE = 80
 export const breath = (): Promise<void> => new Promise((go) => setTimeout(go, 0))
@@ -46,7 +59,7 @@ export interface Told extends SaidLog {
 }
 export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Told> => ({
   key: `said ${e.id} ${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.version ?? ''} ${by.search ?? ''}`,
-  // It reads up to 20,000 lines: twice in five minutes is enough, and pulling the page down asks at once.
+  // It reads up to 40,000 lines: twice in five minutes is enough, and pulling the page down asks at once.
   every: isLive(w) ? 2.5 * MINUTE : 10 * MINUTE,
   run: async () => {
     const { from, to } = between(w, Date.now())
@@ -55,7 +68,7 @@ export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Tol
     if (by.worker) payload.worker = by.worker
     if (by.problems) payload.level = 'warn'
     if (by.version) payload.deployment_id = by.version
-    const raw = await iii.call(LOG.said, payload, { timeoutMs: 25_000 })
+    const raw = await asking(LOG.said, payload)
     const groups = list(obj(raw)?.groups)
     const seen = new Set<string>()
     const sentences: Sentence[] = []
@@ -85,7 +98,7 @@ export async function linesOf(
   if (sentence.worker) payload.worker = sentence.worker
   if (search) payload.search = search
   if (cursor) payload.cursor = cursor
-  return sure(readSaidLines(await iii.call(LOG.lines, payload, { timeoutMs: 25_000 })))
+  return sure(readSaidLines(await asking(LOG.lines, payload)))
 }
 
 // ── What a person doesn't want to hear ──────────────────────────────────────

@@ -524,6 +524,20 @@ describe('going back', () => {
     expect(JSON.stringify(host.find('file:notify/photo.ts'))).toMatch(/press/)
     expect(called(host, 'iii-cloud::version::file')).toEqual([])
   })
+  it('says how many values are hidden in a file, and when one may not be', async () => {
+    const w = worker(world())
+    const text = (hidden: number) => ({ state: 'text', text: `key: [redacted]\nn: ${hidden}`, cut: false, hidden })
+    w.more['iii-cloud::version::file'] = (p) => ({
+      path: p.path,
+      from: text(1),
+      to: text(2),
+      unhidden: '`.env` couldn’t be read: a value of it may be shown here.',
+    })
+    await version('shop-prod', 214, w, { env: DESK })
+    await host.tick(300)
+    expect(read(host, 'hidden')).toEqual(['2 values hidden'])
+    expect(read(host, 'unhidden')).toEqual(['`.env` couldn’t be read: a value of it may be shown here.'])
+  })
   it('says why two versions can’t be compared', async () => {
     const w = worker(world(), {
       more: {
