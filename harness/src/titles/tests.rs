@@ -105,6 +105,32 @@ fn the_first_exchange_is_only_the_first_turn() {
     assert_eq!(first_exchange(&entries(&[user("e_u1", "  ")]), "t_1"), None);
 }
 
+// Prevents: a conversation named after another session's message instead of
+// what the person asked (held-messages §2).
+#[test]
+fn another_sessions_message_names_nothing() {
+    let mut peer = user(
+        "e_p1",
+        "[notification] Message from Release checklist\n\nThe staging build is ready.",
+    );
+    peer["origin"] = json!({ "notification": true, "peer_message": { "v": 1 } });
+    let path = entries(&[
+        peer.clone(),
+        user("e_u1", FIRST),
+        assistant("e_t_1_1_assistant", REPLY),
+    ]);
+    assert_eq!(
+        first_exchange(&path, "t_1").unwrap().first_message,
+        FIRST.to_string()
+    );
+    assert_eq!(
+        latest_exchange(&path, "t_1").unwrap().first_message,
+        FIRST.to_string()
+    );
+    let alone = entries(&[peer, assistant("e_t_1_1_assistant", REPLY)]);
+    assert_eq!(first_exchange(&alone, "t_1"), None);
+}
+
 #[test]
 fn the_answer_is_read_and_cut() {
     assert_eq!(

@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A held message is a card** (held-messages §1). `harness::ask::open` takes
+  a fourth object, `held_message`: a message another session sent that an
+  agent holds until the person delivers or declines it. The Needs-you index
+  lists it as kind `message` (`Message from ‹name›`), always high risk and
+  with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
+  for an agent whose own deadline ran out; an earlier harness keeps it as
+  `other`.
 - **Codex conversations run on their account** (harness-hub W8). A harness
   that describes `account_family` of a family another worker holds (`codex`,
   acp-client's built-in Codex) gets an account at each turn, resolved as

@@ -26,7 +26,7 @@
             ]
           },
           "detail": {
-            "description": "`allowed`, `denied`, `answered_in_terminal`, or the worker's words.",
+            "description": "`allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined` for a held message, or the worker's words.",
             "type": [
               "string",
               "null"
@@ -122,7 +122,7 @@
             ]
           },
           "detail": {
-            "description": "`allowed`, `denied`, `answered_in_terminal`, or the worker's words.",
+            "description": "`allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined` for a held message, or the worker's words.",
             "type": [
               "string",
               "null"

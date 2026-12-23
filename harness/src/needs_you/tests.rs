@@ -82,6 +82,28 @@ fn each_card_is_the_kind_its_object_says() {
         (terminal.kind, terminal.summary.as_str()),
         (ItemKind::Terminal, "Needs you in the terminal")
     );
+    // A message another session sent: read before it is answered, so never
+    // with actions on the notification (held-messages §5.6).
+    let held = ask_draft(
+        &entry(
+            json!({"held_message": {"v": 1, "sender": {"name": "Release checklist"},
+        "body": "The staging build is ready."}}),
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        (held.kind, held.risk, held.summary.as_str()),
+        (
+            ItemKind::Message,
+            Risk::High,
+            "Message from Release checklist"
+        )
+    );
+    assert_eq!(held.quick, None);
+    assert_eq!(json!(held.kind), "message");
+    let nameless = ask_draft(&entry(json!({"held_message": {"v": 1}})), None).unwrap();
+    assert_eq!(nameless.summary, "Message from another conversation");
     let question = ask_draft(&entry(json!({ "deliver_to": null })), None).unwrap();
     assert_eq!(
         (question.kind, question.summary.as_str(), question.quick),
