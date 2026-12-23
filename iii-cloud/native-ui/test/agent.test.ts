@@ -292,7 +292,7 @@ describe('how far it goes', () => {
     await hold('reach:production')
     await host.tick(100)
     expect(read(host, 'reach-note')).toEqual([
-      'It goes as far as before: That took too long, or something changed meanwhile. You can ask for it again',
+      'It goes as far as before: That took too long, or something changed meanwhile. You can ask for it again.',
     ])
     expect([said(), read(host, 'reach')]).toEqual([[], ['■■□ Prepares']])
     expect(there('reach:production')).toBe(true)
@@ -583,7 +583,7 @@ describe('handing it over', () => {
     expect([last()?.name, read(host, 'came-of')]).toEqual([
       'env',
       [
-        'It prepares the fix, and production stays yours: That took too long, or something changed meanwhile. You can ask for it again',
+        'It prepares the fix, and production stays yours: That took too long, or something changed meanwhile. You can ask for it again.',
         'See its work',
       ],
     ])
