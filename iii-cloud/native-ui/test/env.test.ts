@@ -41,6 +41,7 @@ describe('something that fails', () => {
     ])
     expect(read(host, 'log')).toEqual([
       'THE LOG THEN',
+      'Open the log',
       'Reached heap limit, JavaScript heap out of memory',
       'tracker · error',
     ])
@@ -55,7 +56,7 @@ describe('something that fails', () => {
     await host.press('to-now')
     await host.tick(100)
     expect(host.prop('requests', 'selected') ?? null).toBeNull()
-    expect(read(host, 'log')[1]).toBe('GET /parcels/7731 200 in 84 ms')
+    expect(read(host, 'log')[2]).toBe('GET /parcels/7731 200 in 84 ms')
   })
 
   it('reads the log as a log: the newest on top', async () => {

@@ -11,6 +11,7 @@ import {
   createSignal,
   For,
   type Hue,
+  iii,
   Row,
   Show,
   Spinner,
@@ -486,7 +487,18 @@ export function LogCard(props: { place: Place; most: number }) {
   }
   return (
     <Column gap={6} testTag="log">
-      <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+      <Row gap={8} align="center" justify="spaceBetween">
+        <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+        <Button
+          testTag="open-log"
+          kind="ghost"
+          small
+          trailingIcon="chevron-right"
+          onPress={() => void iii.nav.push('logs', { id: p().env().id, from: p().moment().from, to: p().moment().to })}
+        >
+          Open the log
+        </Button>
+      </Row>
       <Show
         when={rows()}
         fallback={
