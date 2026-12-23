@@ -5,10 +5,21 @@
  * on white. What must have the ink itself is not a picture (ui/release.tsx).
  */
 
-import { Image } from '@iii-dev/native-ui'
+import { type Hue, Image } from '@iii-dev/native-ui'
 import { picture, type Rect } from '../model/png'
 
-const COLOR = { grey: '#808080', red: '#E5484D' } as const
+const COLOR = {
+  grey: '#808080',
+  red: '#E5484D',
+  // The app's own colors for things, between what it draws on black and on white.
+  blue: '#3B82F6',
+  purple: '#8B5CF6',
+  teal: '#0FA594',
+  green: '#1FAE56',
+  amber: '#CF9A08',
+  rose: '#F43F5E',
+} as const satisfies Record<Exclude<Hue, 'none'> | 'grey' | 'red', string>
+export type InkColor = keyof typeof COLOR
 
 /** The same few shapes come back all over a page: each is made once. */
 const made = new Map<string, string>()
@@ -25,7 +36,7 @@ function shape(color: string, w: number, h: number, rects: readonly Rect[]): str
 
 /** Boxes of one color, in a picture `width` by `height` dp. */
 export const Boxes = (props: {
-  color: keyof typeof COLOR
+  color: InkColor
   width: number
   height: number
   of: readonly Rect[]
