@@ -130,6 +130,7 @@ async fn it_held_when_the_sign_stayed_away() {
             &Some("Nobody used it in that time, so this says little.".into())
         )
     );
+    assert_eq!(v.came_back_at, None);
     assert!(Utc::now().to_rfc3339() >= v.until);
     assert!(b.news().is_empty());
     // Whoever listens hears it.
@@ -152,9 +153,15 @@ async fn it_held_when_the_sign_stayed_away() {
 async fn it_came_back_and_the_agent_hears_it_without_the_words_of_the_log() {
     let b = back().await;
     b.says("orders", "no connection in the pool after 7 s");
+    let said = text_of(b.s.cloud.lock().unwrap().lines.last().unwrap().at);
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
     assert_eq!(v.note.as_deref(), Some("The log said the same once."));
+    assert_eq!(
+        v.came_back_at,
+        Some(said),
+        "when it was said, not when read"
+    );
     for _ in 0..100 {
         if !b.news().is_empty() {
             break;
@@ -351,9 +358,11 @@ async fn what_the_requests_say_counts_also_without_the_log() {
         c.down.insert("logs");
         c.traffic = requests(90, 60);
     }
+    let failed = b.s.cloud.lock().unwrap().traffic["buckets"][0]["start"].clone();
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
     assert_eq!(v.note.as_deref(), Some("60 of 90 requests failed."));
+    assert_eq!(json!(v.came_back_at), failed);
 }
 
 /// A failure as it is written: what went wrong, and what caused it in a line of its own. One that says no level is
@@ -475,6 +484,7 @@ async fn a_restart_of_the_worker_goes_on_with_it() {
             deployment_id: None,
             restart: None,
             note: None,
+            came_back_at: None,
         });
     });
     iii_cloud::handoff::resume(&s.h.ctx);
@@ -581,10 +591,15 @@ async fn one_that_took_it_down_never_held() {
 #[tokio::test]
 async fn failed_requests_are_read_whatever_the_sign_was() {
     let b = back().await;
-    b.s.cloud.lock().unwrap().traffic = requests(500, 400);
+    let mut traffic = requests(500, 400);
+    let failed = traffic["buckets"][0]["start"].clone();
+    let fine = json!({"start": soon(700), "requests": 9, "errors": 0});
+    traffic["buckets"].as_array_mut().unwrap().insert(0, fine);
+    b.s.cloud.lock().unwrap().traffic = traffic;
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
-    assert_eq!(v.note.as_deref(), Some("400 of 500 requests failed."));
+    assert_eq!(v.note.as_deref(), Some("400 of 509 requests failed."));
+    assert_eq!(json!(v.came_back_at), failed);
 
     // Fewer than when it was found: it held, and they are told.
     let b = back().await;
@@ -726,10 +741,12 @@ async fn the_next_restart_is() {
     let b = restarting().await;
     b.restarts_at(soon(50));
     b.until(|v| v.restart.as_ref().unwrap().ready).await;
-    b.restarts_at(soon(600));
+    let at = soon(600);
+    b.restarts_at(at.clone());
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack);
     assert_eq!(v.note.as_deref(), Some("It restarted once."));
+    assert_eq!(v.came_back_at, Some(at));
 }
 
 #[tokio::test]

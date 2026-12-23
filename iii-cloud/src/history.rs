@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::measure::Measure;
-use crate::moment::clean;
-use crate::power::{ActOutcome, Acted, Caller, Given, Reach};
+use crate::moment::{Moment, clean};
+use crate::power::{ActOutcome, Acted, Caller, DEPLOYS_MAX, Given, Reach};
 use crate::store::State;
 use crate::types::*;
 use crate::verify::{Verify, VerifyState};
@@ -39,9 +39,19 @@ pub struct HandoffRow {
     pub state: AgentPhase,
     pub session_id: Option<String>,
     pub started_at: String,
+    /// Whose it is: the name in iii cloud of the person who handed it over, as `status` has it. Absent when iii cloud
+    /// had none, or an address in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// When and where what it was handed went wrong. The line or the request itself is in `title`: others wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moment: Option<Moment>,
     pub last_activity_at: Option<String>,
     /// What it asks the person.
     pub question: Option<String>,
+    /// What was answered to the last thing it asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<Answered>,
     /// How far it goes now.
     pub reach: Reach,
     /// Why the worker took production back: its chat can't act there.
@@ -56,6 +66,12 @@ pub struct HandoffRow {
     pub given: Vec<Given>,
     /// What it did, oldest first.
     pub acts: Vec<Acted>,
+    /// How many of `acts` are from before the person last said how far it goes: `deploys` counts the ones after them.
+    #[serde(default)]
+    pub counted_from: usize,
+    /// Its deployments to production, of the most it may make before it asks the person again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploys: Option<Deploys>,
     pub changed: Option<Changed>,
     /// What it measured last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +95,33 @@ pub enum HandoffResult {
     ChangedNothing,
     /// The person stopped it, or another took its place, before it was done.
     Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Deploys {
+    /// One that was not sent is not among them, and neither is going back.
+    pub made: usize,
+    pub most: usize,
+}
+
+/// What the person answered, wherever they did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Answered {
+    pub question_id: String,
+    pub at: String,
+    /// One for each thing it asked at once.
+    pub answers: Vec<AnsweredOne>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct AnsweredOne {
+    pub question: String,
+    /// The options that were picked, by their labels. None when it was the person's own words alone.
+    pub picked: Vec<String>,
+    /// The person wrote words of their own: they are in the chat.
+    pub own_words: bool,
+    pub skipped: bool,
 }
 
 /// What it changed in the code, as git has it.
@@ -167,6 +210,55 @@ pub fn title(
     }
 }
 
+/// The name of the person signed in to iii cloud. Never an address, also when that is what their account has for a name.
+pub fn person(ctx: &Ctx) -> Option<String> {
+    let user = ctx.store.read(|s| s.connection.as_ref()?.user.clone())?;
+    let name = clean(&user.name?, &[], 80);
+    (!name.is_empty() && !name.contains('@')).then_some(name)
+}
+
+/// Keep what was answered to this hand-off's question, and tell. `answers` in the questions' order, as the harness has
+/// both.
+pub(crate) fn keep_answer(
+    ctx: &Ctx,
+    id: &str,
+    question_id: &str,
+    at: String,
+    questions: &[serde_json::Value],
+    answers: &[AskAnswer],
+    secrets: &[String],
+) {
+    let answers = answers
+        .iter()
+        .zip(questions)
+        .map(|(a, q)| AnsweredOne {
+            question: clean(q["question"].as_str().unwrap_or_default(), secrets, 300),
+            picked: (a.choice.iter().chain(&a.choices))
+                .map(|c| clean(c, secrets, 200))
+                .collect(),
+            own_words: a.other.is_some(),
+            skipped: a.skipped,
+        })
+        .collect::<Vec<_>>();
+    let kept = ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.id == id)?;
+        // Kept already, when it was answered through this worker.
+        let same = |a: &Answered| a.question_id == question_id && a.answers == answers;
+        if h.live.answered.as_ref().is_some_and(same) {
+            return None;
+        }
+        h.live.answered = Some(Answered {
+            question_id: question_id.into(),
+            at,
+            answers,
+        });
+        Some(())
+    });
+    if kept.is_some() {
+        tell(ctx, id);
+    }
+}
+
 /// A hand-off as a screen lists it.
 pub fn row(h: &Handoff) -> HandoffRow {
     let home = h.live.home.as_ref();
@@ -185,13 +277,21 @@ pub fn row(h: &Handoff) -> HandoffRow {
         state: h.agent.state,
         session_id: h.agent.session_id.clone(),
         started_at: h.agent.started_at.clone(),
+        started_by: h.live.started_by.clone(),
+        moment: h.live.moment.as_ref().map(Moment::facts),
         last_activity_at: h.agent.last_activity_at.clone(),
         question: h.agent.question.clone(),
+        answered: h.live.answered.clone(),
         reach: Reach::of(h),
         reach_note: h.live.reach_note.clone(),
         finished: h.live.finished,
         given: h.live.given.clone(),
         acts: h.live.acts.clone(),
+        counted_from: h.live.counted_from,
+        deploys: Some(Deploys {
+            made: crate::power::deploys_made(h),
+            most: DEPLOYS_MAX,
+        }),
         changed: h.live.changed.clone(),
         measure: h.live.measure.clone(),
         verify: h.live.verify.clone(),

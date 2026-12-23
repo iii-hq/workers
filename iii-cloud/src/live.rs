@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::history::Changed;
+use crate::history::{Answered, Changed};
 use crate::home::{Home, Site};
 use crate::measure::Measure;
 use crate::moment::{Evidence, Moment};
@@ -34,6 +34,9 @@ pub struct Live {
     /// The commit its copy of the code started from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Who handed it over: the name of the person signed in to iii cloud then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
     /// How far the person said it goes. Without it, what its kind always could.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
@@ -71,6 +74,9 @@ pub struct Live {
     /// The newest measurement it told the person.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measure: Option<Measure>,
+    /// What was answered to its last question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered: Option<Answered>,
     /// Whether the problem is gone, once what the agent changed serves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<Verify>,
@@ -225,6 +231,16 @@ pub fn first_words(place: &Site) -> String {
     let project = place.home.project.as_deref().unwrap_or("the project");
     format!(
         "Something is wrong in {project}, {}. Find out why, and fix it.",
+        place.env.name
+    )
+}
+
+/// The same, of a deployment that failed.
+pub fn failed_words(place: &Site, number: Option<u64>) -> String {
+    let project = place.home.project.as_deref().unwrap_or("the project");
+    let what = number.map_or("A deployment".to_string(), |n| format!("Deployment #{n}"));
+    format!(
+        "{what} of {project}, {}, failed. Find out why, and fix it.",
         place.env.name
     )
 }

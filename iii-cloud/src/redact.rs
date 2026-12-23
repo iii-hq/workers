@@ -32,6 +32,78 @@ fn passwords(text: &str) -> Vec<(usize, usize)> {
     found
 }
 
+/// `text` with each `%XX` undone, once.
+pub fn unescaped(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex = |at: usize| (*bytes.get(at)? as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], hex(at + 1), hex(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (one, ..) => {
+                out.push(one);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `text` with the signature of every signed link hidden: without it the link opens nothing. `None` when it has none.
+pub fn redact_signatures(text: &str) -> Option<String> {
+    let spans = signatures(text);
+    (!spans.is_empty()).then(|| hide(text, spans))
+}
+
+/// Where the signatures of a text's links are: `X-Amz-Signature`, `X-Goog-Signature`, `Signature`, `sig`.
+fn signatures(text: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    if !text.contains("://") {
+        return found;
+    }
+    // The same length: its places are the text's.
+    let low = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = low[from..].find("://") {
+        let start = from + at + 3;
+        let end = low[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`'))
+            .map_or(low.len(), |n| start + n);
+        let mut asked = low[start..end].find('?').map_or(end, |n| start + n);
+        while let Some(at) = low[asked..end].find("sig") {
+            let name = asked + at;
+            asked = name + 3;
+            let rest = &low[asked..end];
+            let rest = match rest.strip_prefix("nature") {
+                Some(rest) => rest,
+                // `sig` alone, never the end of another word.
+                None if low[..name].ends_with(['?', '&', ';']) => rest,
+                None => continue,
+            };
+            let Some(value) = rest.strip_prefix('=').or_else(|| rest.strip_prefix("%3d")) else {
+                continue;
+            };
+            let value = end - value.len();
+            let stop = low[value..end]
+                .find(['&', ';', '#', '\\'])
+                .into_iter()
+                .chain(low[value..end].find("%26"))
+                .min()
+                .map_or(end, |n| value + n);
+            if stop > value {
+                found.push((value, stop));
+            }
+            asked = stop;
+        }
+        from = end;
+    }
+    found
+}
+
 /// `text` with each of `spans` (in order, apart from each other) hidden.
 fn hide(text: &str, spans: Vec<(usize, usize)>) -> String {
     let mut out = String::with_capacity(text.len());

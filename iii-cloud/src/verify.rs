@@ -50,6 +50,9 @@ pub struct Verify {
     /// What came back, or why it is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// When the problem was first there again, as iii cloud has it; else when it was seen. Only with `came_back`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came_back_at: Option<String>,
 }
 
 /// A restart the agent asked for.
@@ -325,6 +328,7 @@ fn begin(
                 }
                 .into()
             }),
+            came_back_at: None,
         });
         Some(!nothing)
     });
@@ -425,11 +429,11 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
                 true
             }
             Again::Never(why) => {
-                end(ctx, &h, &v, VerifyState::CameBack, Some(why), WORSE).await;
+                end(ctx, &h, &v, VerifyState::CameBack, Some(why), WORSE, None).await;
                 true
             }
             Again::Unread(why) => {
-                end(ctx, &h, &v, VerifyState::NotKnown, Some(why), "").await;
+                end(ctx, &h, &v, VerifyState::NotKnown, Some(why), "", None).await;
                 true
             }
         };
@@ -441,6 +445,7 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
     let late = Duration::from_std(ctx.secs(GIVE_UP_SECONDS)).unwrap_or_default();
     let given_up = Utc::now() >= until + late;
     let seen = look(ctx, &h, &sign, window, &v).await;
+    let first = seen.as_ref().ok().and_then(|s| s.first);
     let (state, note, why) = match seen {
         Ok(Seen {
             back: Some(what), ..
@@ -467,7 +472,7 @@ async fn step(ctx: &Arc<Ctx>, id: &str) -> bool {
         Err(_) if !given_up => return true,
         Err(e) => (VerifyState::NotKnown, Some(unread(&e)), ""),
     };
-    end(ctx, &h, &v, state, note, why).await;
+    end(ctx, &h, &v, state, note, why, first).await;
     // Another change may have started it again meanwhile: the next look says.
     true
 }
@@ -566,11 +571,15 @@ async fn end(
     state: VerifyState,
     note: Option<String>,
     why: &str,
+    // When it was first there again.
+    first: Option<DateTime<Utc>>,
 ) {
     // A later change is looked at from its own start.
     let ended = change(ctx, &h.id, of, |v| {
         v.state = state;
         v.note = note.clone();
+        v.came_back_at =
+            (state == VerifyState::CameBack).then(|| stamp(first.unwrap_or_else(Utc::now)));
     });
     if !ended {
         return;
@@ -643,6 +652,8 @@ async fn news(ctx: &Arc<Ctx>, h: &Handoff, v: &Verify, what: &str) {
 struct Seen {
     /// The problem, in the worker's own words.
     back: Option<String>,
+    /// When it was first there again.
+    first: Option<DateTime<Utc>>,
     /// Something else, and worse than before the change.
     worse: Option<String>,
     /// A worker is not ready: it may still be starting.
@@ -653,10 +664,10 @@ struct Seen {
     note: Option<String>,
 }
 
-/// How often `told` says the sign.
-fn again(sign: &Sign, told: &Log) -> u64 {
+/// The sentences of `told` that say the sign.
+fn again<'a>(sign: &Sign, told: &'a Log) -> Vec<&'a SaidGroup> {
     let is = |g: &&SaidGroup| sign.said.iter().any(|w| w.are(g));
-    told.groups.iter().filter(is).map(|g| g.count).sum()
+    told.groups.iter().filter(is).collect()
 }
 
 /// Every line that could have said it was read.
@@ -753,20 +764,25 @@ async fn look(
             ..Default::default()
         };
         match said_apart(ctx, request, moment::READ_LOG_FOR, false).await {
-            Ok(told) => match again(sign, &told) {
-                0 => seen.unsure = Unsure::of(sign, &told),
-                n => {
-                    let least = match read_whole(sign, &told) {
-                        true => "",
-                        false => "at least ",
-                    };
-                    let times = match n {
-                        1 => "once".to_string(),
-                        n => format!("{n} times"),
-                    };
-                    seen.back = Some(format!("The log said the same {least}{times}."));
+            Ok(told) => {
+                let said = again(sign, &told);
+                let least = match read_whole(sign, &told) {
+                    true => "",
+                    false => "at least ",
+                };
+                let times = match said.iter().map(|g| g.count).sum::<u64>() {
+                    0 => None,
+                    1 => Some("once".to_string()),
+                    n => Some(format!("{n} times")),
+                };
+                match times {
+                    Some(times) => {
+                        seen.back = Some(format!("The log said the same {least}{times}."));
+                        seen.first = said.iter().filter_map(|g| time(&g.first)).min();
+                    }
+                    None => seen.unsure = Unsure::of(sign, &told),
                 }
-            },
+            }
             // Something else may tell that it is back.
             Err(e) => {
                 seen.unsure = Some(Unsure {
@@ -789,29 +805,35 @@ async fn look(
     let restarts = restarts_since(&health.events, now.0, v.restart.as_ref());
     let count = |n: usize| format!("restarted {n} times.").replace(" 1 times", " once");
     if let Some((group, worker)) = &sign.restarted {
-        let n = restarts.iter().filter(|x| names(x, group, worker)).count();
+        let own = || restarts.iter().filter(|x| names(x, group, worker));
+        let n = own().count();
         if n > 0 {
             seen.back = Some(format!("It {}", count(n)));
+            seen.first = own().filter_map(|x| time(&x.at)).min();
             return Ok(seen);
         }
     }
     let t = moment::traffic(ctx, &base, now).await?;
-    let (requests, errors) = t
-        .buckets
-        .iter()
-        // One that began before the change counts what failed before it.
-        .filter(|b| time(&b.start).is_some_and(|at| at >= now.0))
-        .fold((0, 0), |(r, e), b| (r + b.requests, e + b.errors));
+    // One that began before the change counts what failed before it.
+    let after = || {
+        t.buckets
+            .iter()
+            .filter(|b| time(&b.start).is_some_and(|at| at >= now.0))
+    };
+    let first_failed = || after().find(|b| b.errors > 0).and_then(|b| time(&b.start));
+    let (requests, errors) = after().fold((0, 0), |(r, e), b| (r + b.requests, e + b.errors));
     if let Some(before) = sign.failed
         && fails_again(before, (errors, requests))
     {
         seen.back = Some(format!("{errors} of {requests} requests failed."));
+        seen.first = first_failed();
         return Ok(seen);
     }
     (seen.worse, seen.unready) = unwell(&health, &restarts, m, &then);
     let failed = format!("{errors} of {requests} requests failed.");
     if seen.worse.is_none() && fails_more(then.failed, (errors, requests)) {
         seen.worse = Some(failed.clone());
+        seen.first = first_failed();
     }
     seen.note = match (requests, errors, restarts.len()) {
         (_, 1.., _) => Some(failed),

@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use iii_cloud::cloud::Req;
 use iii_cloud::connect::{connect, device_name};
+use iii_cloud::error::CloudError;
 use iii_cloud::types::*;
 use serde_json::json;
-use support::{Fake, harness};
+use support::{Fake, Harness, harness};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -688,6 +689,108 @@ async fn api_reads_only_and_api_write_is_the_pages() {
             .iter()
             .any(|s| s.function_id == "iii-cloud::api::write")
     );
+}
+
+/// A read of iii cloud, by the agents' function or by the person's.
+async fn read(h: &Harness, path: &str, persons: bool) -> Result<ApiResponse, CloudError> {
+    let request = ApiRequest {
+        method: HttpMethod::Get,
+        path: path.into(),
+        query: None,
+        body: None,
+        if_match: None,
+        idempotency_key: None,
+    };
+    match persons {
+        true => iii_cloud::api::write(&h.ctx, request).await,
+        false => iii_cloud::api::api(&h.ctx, request).await,
+    }
+}
+
+const DUMP: &str = "https://storage.example.test/exports/shop.sql.gz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=5f3c9a&x-id=GetObject";
+
+/// iii cloud answers a `worker` session with the link to a whole database, and with the rows, values, messages and files
+/// in it: an agent gets none of them, however it writes the path, and nothing is asked of iii cloud.
+#[tokio::test]
+async fn an_agent_never_reads_what_a_resource_holds() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"url": DUMP})))
+        .mount(&server)
+        .await;
+    let asked = async || {
+        let all = server.received_requests().await.unwrap();
+        let of = all.iter().filter(|r| r.url.path().contains("/resources/"));
+        of.count()
+    };
+    let r = format!("/teams/{TEAM}/environments/{ENV}/resources/r1");
+    let link = format!("{r}/exports/x1/download");
+    for path in [
+        link.clone(),
+        format!("{link}/"),
+        format!("{link} "),
+        format!("{link};a=1"),
+        format!("{r}/exports/x1/DownLoad"),
+        format!("{r}/EXPORTS/x1/download"),
+        format!("{r}/exports/x1/%64ownload"),
+        format!("{r}/%65xports/x1/downloa%44"),
+        format!("{r}/exports/x1/%2564ownload"),
+        format!("{r}/exports/x1/./download"),
+        format!("{r}/exports/x1/down\tload"),
+        format!("/teams/{TEAM}/environments/{ENV}/%52esources/r1/exports/x1/download"),
+        format!("{r}/data/entries"),
+        format!("{r}/data/values/"),
+        format!("{r}/data/failed"),
+        format!("{r}/data/objects"),
+        format!("{r}/data/object"),
+        format!("{r}/data/scopes"),
+        format!("{r}/Data/%65ntries"),
+        format!("{r}/data/something-new"),
+        format!("{r}/data/tables/entries"),
+    ] {
+        let e = read(&h, &path, false).await.unwrap_err();
+        assert_eq!(e.code, "PERSONS_DATA", "{path:?}");
+        assert!(e.message.contains("person"), "{}", e.message);
+    }
+    assert_eq!(asked().await, 0);
+    // What a resource is made of, and how its export goes.
+    for part in [
+        "",
+        "/exports",
+        "/exports/x1",
+        "/data/session",
+        "/data/tables",
+        "/data/table",
+        "/data/topics",
+        "/data/topic",
+    ] {
+        read(&h, &format!("{r}{part}"), false).await.unwrap();
+    }
+    // The person's own function gives the link, whole.
+    let given = read(&h, &link, true).await.unwrap();
+    assert_eq!(given.body["url"], json!(DUMP));
+}
+
+/// The second net: whatever route a signed link comes from, the agent's copy of it opens nothing.
+#[tokio::test]
+async fn a_signed_link_in_any_answer_reaches_no_agent() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let told = json!({"files": [{"url": DUMP}], "other": "https://courier.example.test/orders?page=2",
+        "said": "saved to https://b.example.test/a?Signature=Zm9v%3D\\u0026Expires=1 and https://c.example.test/a?se=1&sig=q%2Fw, SignatureVersion=2"});
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&told))
+        .mount(&server)
+        .await;
+    let route = format!("/teams/{TEAM}/environments/{ENV}/something");
+    let agents = read(&h, &route, false).await.unwrap().body;
+    assert_eq!(
+        agents,
+        json!({"files": [{"url": DUMP.replace("5f3c9a", "[redacted]")}], "other": "https://courier.example.test/orders?page=2",
+            "said": "saved to https://b.example.test/a?Signature=[redacted]\\u0026Expires=1 and https://c.example.test/a?se=1&sig=[redacted] SignatureVersion=2"})
+    );
+    assert_eq!(read(&h, &route, true).await.unwrap().body, told);
 }
 
 /// A variable the page sets or deletes through `api::write` changes iii cloud's plan: the environment's checks before

@@ -182,6 +182,56 @@
           }
         ]
       },
+      "Answered": {
+        "description": "What the person answered, wherever they did.",
+        "properties": {
+          "answers": {
+            "description": "One for each thing it asked at once.",
+            "items": {
+              "$ref": "#/definitions/AnsweredOne"
+            },
+            "type": "array"
+          },
+          "at": {
+            "type": "string"
+          },
+          "question_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "answers",
+          "at",
+          "question_id"
+        ],
+        "type": "object"
+      },
+      "AnsweredOne": {
+        "properties": {
+          "own_words": {
+            "default": false,
+            "description": "The person wrote words of their own: they are in the chat.",
+            "type": "boolean"
+          },
+          "picked": {
+            "default": [],
+            "description": "The options that were picked, by their labels. None when it was the person's own words alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "question": {
+            "default": "",
+            "type": "string"
+          },
+          "skipped": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Changed": {
         "description": "What it changed in the code, as git has it.",
         "properties": {
@@ -263,6 +313,26 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Deploys": {
+        "properties": {
+          "made": {
+            "description": "One that was not sent is not among them, and neither is going back.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "most": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "made",
+          "most"
+        ],
         "type": "object"
       },
       "Given": {
@@ -385,6 +455,17 @@
             },
             "type": "array"
           },
+          "answered": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Answered"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was answered to the last thing it asked."
+          },
           "changed": {
             "anyOf": [
               {
@@ -400,6 +481,24 @@
               "string",
               "null"
             ]
+          },
+          "counted_from": {
+            "default": 0,
+            "description": "How many of `acts` are from before the person last said how far it goes: `deploys` counts the ones after them.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "deploys": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Deploys"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its deployments to production, of the most it may make before it asks the person again."
           },
           "environment": {
             "type": [
@@ -443,6 +542,17 @@
               }
             ],
             "description": "What it measured last."
+          },
+          "moment": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Moment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When and where what it was handed went wrong. The line or the request itself is in `title`: others wrote it."
           },
           "open": {
             "description": "Its agent is not done and was not stopped.",
@@ -505,6 +615,13 @@
           },
           "started_at": {
             "type": "string"
+          },
+          "started_by": {
+            "description": "Whose it is: the name in iii cloud of the person who handed it over, as `status` has it. Absent when iii cloud had none, or an address in its place.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "state": {
             "$ref": "#/definitions/AgentPhase"
@@ -641,6 +758,108 @@
         ],
         "type": "object"
       },
+      "Moment": {
+        "additionalProperties": false,
+        "description": "When and where something was wrong. Times in RFC 3339.",
+        "properties": {
+          "deployment_id": {
+            "description": "The version that served then (default: what serves now).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MomentLine"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The log line the person pointed at."
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MomentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request the person pointed at."
+          },
+          "to": {
+            "type": "string"
+          },
+          "worker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "MomentLine": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "MomentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "trace_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "path",
+          "status"
+        ],
+        "type": "object"
+      },
       "Reach": {
         "description": "How far the person lets an agent go.",
         "oneOf": [
@@ -728,6 +947,13 @@
       },
       "Verify": {
         "properties": {
+          "came_back_at": {
+            "description": "When the problem was first there again, as iii cloud has it; else when it was seen. Only with `came_back`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "deployment_id": {
             "description": "The deployment that brought it. Absent for a restart.",
             "type": [

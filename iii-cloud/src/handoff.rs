@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::check::selected;
 use crate::cloud::Req;
-use crate::ctx::{Ctx, new_id};
+use crate::ctx::{Ctx, new_id, now};
 use crate::error::{CloudError, Res, cut};
 use crate::types::*;
 
@@ -256,6 +256,7 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
         let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
         x.workspace_path = wt.path.clone();
         x.branch = wt.branch.clone();
+        x.live.base = wt.base.as_ref().map(|b| b.sha.clone());
         x.worktree_note = wt.conflict.clone();
         Some(x.agent.clone())
     });
@@ -528,6 +529,8 @@ async fn make(
     // on the person's model and under the turn's policy, and never leaves it as a draft to send again.
     let now = request.kind == HandoffKind::Ask
         || (request.kind == HandoffKind::LiveFix && request.draft != Some(true))
+        // Only when it is said: the page asks for a draft, and whoever says nothing opens the chat itself.
+        || (request.kind == HandoffKind::DeployFix && request.draft == Some(false))
         || (request.kind == HandoffKind::Ready
             && request.draft != Some(true)
             && request.problem_ids.as_ref().is_some_and(|p| !p.is_empty()));
@@ -610,6 +613,7 @@ async fn make(
         moment,
         before: evidence.as_ref().map(crate::verify::Baseline::of),
         evidence,
+        started_by: crate::history::person(ctx),
         reach: starts,
         // Asked for production, it is on the record when it has it.
         given: starts
@@ -984,7 +988,20 @@ async fn make(
             })
     });
     // A question carries its mode, and every request where the person is, in the worker's words.
-    let first_words = live_fix.then(|| crate::live::first_words(&place));
+    let first_words = match request.kind {
+        HandoffKind::LiveFix => Some(crate::live::first_words(&place)),
+        HandoffKind::DeployFix if now => {
+            let id = handoff.deployment_id.as_deref();
+            let number = ctx.store.read(|s| {
+                s.deploys
+                    .iter()
+                    .find(|d| Some(d.id.as_str()) == id)
+                    .map(|d| d.number)
+            });
+            Some(crate::live::failed_words(&place, number))
+        }
+        _ => None,
+    };
     let text = request.text.as_deref().or(first_words.as_deref()).map(|t| {
         match (request.kind, &request.context) {
             (HandoffKind::Ask, c) => ask_text(ctx, &handoff, Some(intent), c.as_ref(), t),
@@ -1785,7 +1802,7 @@ const ASK_READS: [&str; 6] = [
 ];
 /// And an investigation: iii cloud's routes (GET only), a deploy's evidence, what the log says, what two versions
 /// differ in, and the code, read. The log and the files come redacted, and one that holds secrets is not opened.
-const INVESTIGATE_READS: [&str; 15] = [
+const INVESTIGATE_READS: [&str; 17] = [
     "iii-cloud::api",
     "iii-cloud::watch",
     "iii-cloud::propose",
@@ -1794,6 +1811,8 @@ const INVESTIGATE_READS: [&str; 15] = [
     "iii-cloud::version::changes",
     "iii-cloud::version::file",
     "iii-cloud::handoffs",
+    "iii-cloud::handoff::changes",
+    "iii-cloud::handoff::file",
     "coder::read-file",
     "coder::tree",
     "coder::search",
@@ -2617,6 +2636,13 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             .clone()
             .filter(|_| handoff.agent.question_source == Some(QuestionSource::Agent)),
     };
+    // The one it had is gone, or it asks another: answered in the chat, or on another screen.
+    let asked = (handoff.agent.question.as_ref())
+        .filter(|_| handoff.agent.question_source == Some(QuestionSource::Agent));
+    let asks_now = (obs.question.as_ref()).map(|q| crate::run::redact(q, &secrets));
+    if asks.is_some() && asked.is_some() && asked != asks_now.as_ref() {
+        read_answer(ctx, id, &session, &secrets).await;
+    }
     local.seen_working |= obs.status == "working";
     obs.has_assistant |= local.steps > 0;
     let phase = derive_phase(
@@ -3030,6 +3056,34 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         emit(ctx, &agent);
     }
     Poll::Continue
+}
+
+/// What was answered last in this chat. One that ran out of time, or was put away, was answered by nobody.
+async fn read_answer(ctx: &Ctx, id: &str, session: &str, secrets: &[String]) {
+    let asked = json!({ "session_id": session, "limit": 200 });
+    let Ok(list) = ctx.plat.call("harness::ask::list", asked).await else {
+        return;
+    };
+    // One on its way to the agent is settled when it gets there.
+    let at = |e: &Value| e["settled_at"].as_i64().unwrap_or(i64::MAX);
+    let Some(e) = list["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["outcome"] == "answered")
+        .max_by_key(|e| at(e))
+    else {
+        return;
+    };
+    let answers = serde_json::from_value::<Vec<AskAnswer>>(e["answers"].clone());
+    if let (Some(question), Some(questions), Ok(answers)) = (
+        e["question_id"].as_str(),
+        e["questions"].as_array(),
+        answers,
+    ) {
+        let when = e["settled_at"].as_i64().map_or_else(now, rfc3339);
+        crate::history::keep_answer(ctx, id, question, when, questions, &answers, secrets);
+    }
 }
 
 const NO_SESSION_SECONDS: u64 = 90;
