@@ -115,19 +115,6 @@ export function readyOf(project: Project): Ready | null {
   return latest && (isGoing(latest) || latest.status === 'needs_action') ? null : ready
 }
 
-/** The commits `from` runs and `to` doesn't, newest first; `more`: the list ended before it reached `to`'s. */
-export interface Between {
-  commits: readonly Commit[]
-  more: boolean
-}
-export function between(commits: readonly Commit[], from: string | null, to: string | null): Between {
-  const at = commits.findIndex((c) => c.sha === from)
-  const end = commits.findIndex((c) => c.sha === to)
-  if (at < 0) return { commits: [], more: true }
-  if (end < 0) return { commits: commits.slice(at), more: true }
-  return { commits: end > at ? commits.slice(at, end) : [], more: false }
-}
-
 /** The environments before production that lack what production runs: it went up without passing there. */
 export function skipped(commits: readonly Commit[], project: Project): Env[] {
   const [to, ...rest] = inOrder(project.envs)

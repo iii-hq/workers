@@ -132,6 +132,11 @@ const FILES: Record<string, Record<string, Record<number, string>>> = {
     'notify/photo.ts': { 44: 'export const size = 640', 56: 'export const size = 1080' },
     '.env.example': { 44: 'SMTP_URL=', 56: 'SMTP_URL=\nPHOTO_KEY=' },
   },
+  'supp-prod': {
+    'inbox/src/voice.ts': { 88: 'export const LONGEST = 120\nexport const keep = (note) => save(note)' },
+    'inbox/src/index.ts': { 80: 'serve(read)', 88: 'serve(read)\nserve(voice)' },
+    'replies/src/index.ts': { 80: 'answer(text)', 88: 'answer(text ?? heard)' },
+  },
 }
 const textAt = (env: string, path: string, n: number): string | null => {
   const versions = Object.entries(FILES[env]?.[path] ?? {}).filter(([v]) => Number(v) <= n)

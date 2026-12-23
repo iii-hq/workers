@@ -25,7 +25,7 @@ describe('by project', () => {
   it('begins with the one that has something to take up, and says how many', async () => {
     await open()
     expect(tagged(host, 'board:')).toEqual(['shop', 'courier', 'docs', 'support'])
-    expect(read(host, 'board:shop')[0]).toBe('shop has 5 commits waiting on staging')
+    expect(read(host, 'board:shop')[0]).toBe('shop has 5 commits waiting in staging')
   })
   it('says what each environment has of each commit', async () => {
     await open()
@@ -37,47 +37,12 @@ describe('by project', () => {
     expect(row('8f3c1aa')).toEqual(['production gets it now', 'staging has it', 'dev doesn’t have it yet'])
     expect(row('51ad9c0')).toEqual(['production serves this commit', 'staging has it', 'dev has it'])
   })
-  it('opens the pull request with what the screen showed, then leads to it', async () => {
+  it('leads to the way up, and to the pull request once there is one', async () => {
     const w = await open()
     await host.press('take:shop')
-    await host.tick(100)
-    // Staging runs the newest commit of its branch: the branch itself goes up.
-    expect(called(host, 'iii-cloud::promote')).toEqual([
-      { from_environment_id: 'shop-stg', to_environment_id: 'shop-prod' },
-    ])
-    expect(host.toasts.map((t) => t.text)).toEqual(['#31 is open on GitHub'])
-    expect([host.prop('take:shop', 'text'), host.opened]).toEqual(['Pull request #31', []])
-    await host.press('take:shop')
-    expect(host.opened).toEqual(['https://github.com/acme/shop/pull/31'])
-    expect(called(host, 'iii-cloud::promote')).toHaveLength(1)
-    expect(w.cloud.writes).toEqual([])
-  })
-  it('leaves out what came to the branch after what its environment runs', async () => {
-    const w = worker(world())
-    w.cloud.commits['shop-stg'].unshift(['99e01ab', 'Not on staging yet', 'Mira'])
-    await open(w)
-    await host.press('take:shop')
-    expect(called(host, 'iii-cloud::promote')).toMatchObject([{ commit: 'b27e0d4' }])
-  })
-  it('says why there is none, and leaves GitHub’s own page', async () => {
-    const w = worker(world())
-    w.more['iii-cloud::promote'] = () => {
-      throw new HostError('NO_FOLDER', 'This project’s code isn’t on this machine.')
-    }
-    await open(w)
-    await host.press('take:shop')
-    await host.tick(100)
-    expect(read(host, 'take:shop:failed')).toEqual([
-      'It couldn’t be opened from here: This project’s code isn’t on this machine',
-    ])
-    expect(host.prop('take:shop', 'text')).toBe('Open it on GitHub')
-    await host.press('take:shop')
-    expect(host.opened).toEqual(['https://github.com/acme/shop/compare/main...staging'])
-  })
-  it('opens GitHub’s own page where the worker can’t do it', async () => {
-    await open(worker(world(), { without: new Set(['iii-cloud::promote']) }))
-    await host.press('take:shop')
-    expect(host.opened).toEqual(['https://github.com/acme/shop/compare/main...staging'])
+    await host.tick(400)
+    expect(host.deck.pop()).toMatchObject({ name: 'up', params: { from: 'shop-stg', to: 'shop-prod' } })
+    expect([called(host, 'iii-cloud::promote'), w.cloud.writes]).toEqual([[], []])
   })
   it('shows one project when it is asked for', async () => {
     await open(worker(world()), { project: 'courier' })
@@ -126,7 +91,7 @@ describe('its values', () => {
     ])
     const all = read(host, 'board:shop')
     expect(all.indexOf('production has no value for it. The commits would wait there until it has')).toBeLessThan(
-      all.indexOf('Open the pull request to production'),
+      all.indexOf('Bring them to production'),
     )
   })
   it('never show a secret’s value nor its length, whatever the worker says', async () => {

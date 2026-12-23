@@ -22,13 +22,16 @@ import {
 import { giveKey, given, giveValue, isBusy, sendAgain, sendKey } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
-import { FN, type World } from '../store'
+import { asksYes } from '../model/up'
+import { FN, planAsk, useRead, type World } from '../store'
 import { HoldButton, Small } from './parts'
+import { openDeploy } from './version'
 
-function Value(props: {
+export function Value(props: {
   env: Env
   deployment: Deployment
   name: string
+  world: World
   small?: boolean
   /** What else can be done, beside the button. */
   beside?: JSX.Element
@@ -44,38 +47,40 @@ function Value(props: {
     void giveValue(props.env, props.deployment, props.name, value)
   }
   return (
-    <Column gap={8}>
-      <TextField
-        testTag={`value:${props.name}`}
-        a11yLabel={`The value of ${props.name}`}
-        keyboard="password"
-        leadingIcon="key-round"
-        placeholder={props.name}
-        imeAction="done"
-        value={typed()}
-        enabled={!sending()}
-        onChange={setTyped}
-        onSubmit={give}
-      />
-      <Row gap={8} wrap>
-        <Button
-          testTag={`give:${props.name}`}
-          kind="primary"
-          small={props.small}
-          enabled={typed().length > 0 && iii.env.online}
-          loading={sending()}
-          a11yLabel={`Give ${props.name} its value`}
-          onPress={give}
-        >
-          Give the value
-        </Button>
-        {props.beside}
-      </Row>
-    </Column>
+    <Show when={props.world.can(FN.provide)} fallback={<CantGive many={false} />}>
+      <Column gap={8}>
+        <TextField
+          testTag={`value:${props.name}`}
+          a11yLabel={`The value of ${props.name}`}
+          keyboard="password"
+          leadingIcon="key-round"
+          placeholder={props.name}
+          imeAction="done"
+          value={typed()}
+          enabled={!sending()}
+          onChange={setTyped}
+          onSubmit={give}
+        />
+        <Row gap={8} wrap>
+          <Button
+            testTag={`give:${props.name}`}
+            kind="primary"
+            small={props.small}
+            enabled={typed().length > 0 && iii.env.online}
+            loading={sending()}
+            a11yLabel={`Give ${props.name} its value`}
+            onPress={give}
+          >
+            Give the value
+          </Button>
+          {props.beside}
+        </Row>
+      </Column>
+    </Show>
   )
 }
 
-/** The answer to a version that waits. */
+/** The answer to a version that waits, in a card: its values, and the rest of it on its own page (ui/approve.tsx). */
 export function Held(props: {
   env: Env
   deployment: Deployment
@@ -89,10 +94,15 @@ export function Held(props: {
   const left = createMemo(() => missing().filter((name) => !given(d()).has(name)))
   const able = () => props.world.can(FN.provide)
   const asked = createMemo(() => (able() ? left().slice(0, MOST) : []))
-  const canSend = () => !more() && left().length === 0 && given(d()).size > 0 && !!d().sha
-  /** What it waits for besides values: an approval of what it makes, which has no screen here yet. */
+  const full = () => left().length === 0 && given(d()).size > 0 && !!d().sha && !d().uploaded
+  /** Once it has its values: whether it asks for more than that. */
+  const plan = useRead(() => (full() ? planAsk(props.env, d().sha as string) : null))
+  /** A yes to something is given where all of it is said, and not from a card. */
   const more = () =>
-    d().asks.some((a) => a.code !== 'SECRET_MISSING') || (missing().length === 0 && given(d()).size === 0)
+    d().asks.some((a) => a.code !== 'SECRET_MISSING') ||
+    (missing().length === 0 && given(d()).size === 0) ||
+    asksYes(plan().value ?? null).length > 0
+  const canSend = () => full() && !more() && !!(plan().value || plan().error)
   return (
     <Column gap={10} testTag={`held-by:${d().id}`}>
       <For each={[...given(d())]}>
@@ -105,43 +115,54 @@ export function Held(props: {
           </Row>
         )}
       </For>
-      <Small visible={!able() && left().length > 0} testTag="cant-give">
-        {`${left().length === 1 ? 'Its value' : 'Their values'} can’t be given from here: the iii-cloud worker on this computer is too old for it.`}
-      </Small>
       <For each={asked()}>
         {(name, i) => (
           <Value
             env={props.env}
             deployment={d()}
             name={name}
+            world={props.world}
             small={props.small}
             beside={i() === asked().length - 1 && !more() ? props.children : undefined}
           />
         )}
       </For>
-      <Show when={more()}>
-        <Small testTag="approve">
-          It asks for an approval, and that has no screen here yet. It is on the iii cloud page of this computer’s iii.
-        </Small>
+      <Show when={!able() && left().length > 0}>
+        <CantGive many={left().length > 1} />
       </Show>
       <Show when={asked().length === 0 || more()}>
         <Row gap={8} wrap>
+          <Show when={more()}>
+            <Button
+              testTag={`review:${d().id}`}
+              kind="primary"
+              small={props.small}
+              onPress={() => openDeploy(props.env, d().id)}
+            >
+              See what it asks
+            </Button>
+          </Show>
           <Show when={canSend()}>
             <HoldButton
               testTag={`send:${d().id}`}
               production={props.env.production}
               small={props.small}
               loading={isBusy(sendKey(props.env))}
-              onHeld={() => void sendAgain(props.env, d())}
+              onHeld={() => void sendAgain(props.env, d(), plan().value ?? null)}
             >
               {`Send #${d().number} again`}
             </HoldButton>
           </Show>
-          {props.children}
+          <Show when={!more()}>{props.children}</Show>
         </Row>
       </Show>
     </Column>
   )
 }
+const CantGive = (props: { many: boolean }) => (
+  <Small testTag="cant-give">
+    {`${props.many ? 'Their values' : 'Its value'} can’t be given from here: the iii-cloud worker on this computer is too old for it.`}
+  </Small>
+)
 /** How many fields at once: the others come as these are filled. */
 const MOST = 5

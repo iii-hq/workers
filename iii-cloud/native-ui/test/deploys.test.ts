@@ -139,15 +139,15 @@ describe('the list', () => {
     await host.press('by:Mira')
     expect(drawn()).toContain('214')
   })
-  it('brings what waits before production, with the pull request', async () => {
+  it('leads to what waits before production, and how many they are', async () => {
     const w = worker(world())
     drop(w, 'shop-prod', 214)
     await deploys('shop-prod', w)
     expect(host.prop('bring', 'text')).toBe('Bring 5 commits from staging')
     await host.press('bring')
-    await host.tick(100)
-    expect(called(host, 'iii-cloud::promote')).toEqual([
-      { from_environment_id: 'shop-stg', to_environment_id: 'shop-prod' },
+    expect(host.deck.map((x) => [x.name, x.params]).pop()).toEqual([
+      'up',
+      { project: 'shop', from: 'shop-stg', to: 'shop-prod' },
     ])
     expect(writes(w)).toEqual([])
   })
@@ -347,7 +347,7 @@ describe('one on its way', () => {
   })
   it('that waits for a value takes it here', async () => {
     await version('supp-prod', 88)
-    expect(read(host, 'version-title')).toEqual(['#88 needs a value for CHAT_WEBHOOK_SECRET'])
+    expect(read(host, 'version-title')).toEqual(['#88 needs one secret'])
     expect(there('value:CHAT_WEBHOOK_SECRET')).toBe(true)
   })
   it('that isn’t there is said, and nothing is made up', async () => {

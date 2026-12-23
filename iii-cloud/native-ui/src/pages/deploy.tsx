@@ -19,13 +19,14 @@ import {
   Spinner,
   Text,
   Timestamp,
+  untrack,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { isBusy, type Problem, sendAgain, sendKey } from '../actions'
 import type { Changes, Deployment, Env, FileSide, Line } from '../model/api'
 import { around, clock, type Spot, spotIn, stepsOf, turnsOf } from '../model/deploys'
 import { beforeIt, isGoing } from '../model/versions'
-import { failedTitle, needsOf, reasonOf, stageName, titleOf } from '../model/words'
+import { failedTitle, reasonOf, stageName, titleOf } from '../model/words'
 import {
   changesAsk,
   deploymentAsk,
@@ -38,11 +39,10 @@ import {
   type World,
   wordsAsk,
 } from '../store'
-import { Brings } from '../ui/brings'
+import { Approve, LetGo, useWaitingFor, waitTitle } from '../ui/approve'
 import { EnvFrame } from '../ui/envframe'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
-import { Held } from '../ui/held'
 import { Heading, HoldButton, How, room, Small, StateMark } from '../ui/parts'
 import { type History, logOf, OpenChanges, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
@@ -195,14 +195,18 @@ function Over(props: { history: History; d: Deployment; hue: Hue }) {
       ])[0],
   )
   const waits = () => props.d.status === 'needs_action'
+  const asked = useWaitingFor(env, () => props.d, untrack(h).world)
   const title = () => {
     const n = `#${props.d.number}`
-    if (waits()) return `${n} ${needsOf(props.d)}`
+    if (waits()) return waitTitle(asked)
     if (props.d.current) return `${n} is live`
     return props.d.status === 'ready' ? `${n} served before` : `${n} never went live`
   }
+  const Detail = () => <VersionDetail history={h()} turn={turn()} most={12} bare />
+  /** On a desk what is in it stands beside what it waits for. */
+  const beside = () => waits() && room() === 'desk'
   return (
-    <Frame footed={false}>
+    <Frame footed={waits()} foot={<LetGo of={asked} />} aside={beside() ? <Detail /> : undefined}>
       <How env={env()} hue={props.hue} world={h().world} />
       <Column gap={4}>
         <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="version-title">
@@ -214,10 +218,11 @@ function Over(props: { history: History; d: Deployment; hue: Hue }) {
         <Sent history={h()} d={props.d} />
       </Column>
       <Show when={waits()}>
-        <Held env={env()} deployment={props.d} world={h().world} />
-        <Brings env={env()} d={props.d} world={h().world} />
+        <Approve of={asked} />
       </Show>
-      <VersionDetail history={h()} turn={turn()} most={12} bare />
+      <Show when={!beside()}>
+        <Detail />
+      </Show>
       <Show when={!waits()}>
         <Words env={env()} deployment={props.d} moving={false} most={10} title="ITS LAST WORDS" />
       </Show>

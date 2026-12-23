@@ -1,7 +1,8 @@
 /** A version that waits for values: each is given here, stays nowhere, and then the version is sent again. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, provided, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, hold, paths, provided, read, tagged, type Worker, worker } from './fake'
+import { giveInside } from './inside'
 import { deployment, type Json, NOW, world } from './world'
 
 let host: TestHost
@@ -19,6 +20,7 @@ async function open(w: Worker = worker(world()), options: Parameters<typeof app>
 const VALUE = 'whsec_0f9d-made-up'
 const NAME = 'CHAT_WEBHOOK_SECRET'
 const field = `value:${NAME}`
+const plans = () => paths(host).filter((p) => p.endsWith('/plan')).length
 const said = () => host.toasts.map((t) => t.text)
 const there = (tag: string) => tagged(host, tag).length > 0
 async function give(value = VALUE) {
@@ -158,13 +160,27 @@ describe('giving a value', () => {
     }
   })
 
-  it('has a screen for values only: another approval is said in words', async () => {
+  it('takes values only: a yes to anything else is given where all of it is said', async () => {
     const w = worker(world())
     const [held] = w.cloud.deployments['supp-prod']
-    held.plan_issues = [{ code: 'RESOURCE_CONFIRM', severity: 'block', kind: 'resolve_here', location: {} }]
+    held.plan_issues = []
     await open(w)
-    expect(read(host, 'approve')).toHaveLength(1)
     expect([there('value:'), there('send:')]).toEqual([false, false])
+    await host.press('review:dep-supp-prod-88')
+    expect(host.deck[host.deck.length - 1]).toMatchObject({
+      name: 'deploy',
+      params: { env: 'supp-prod', id: 'dep-supp-prod-88' },
+    })
+  })
+
+  it('asks for its review once it has its values, and leads to it when that asks for a yes', async () => {
+    const w = await open(giveInside(worker(world())))
+    expect(plans()).toBe(0)
+    await give()
+    await host.tick(300)
+    expect(plans()).toBeGreaterThan(0)
+    expect([there('send:'), there('review:')]).toEqual([false, true])
+    expect(w.cloud.writes).toEqual([])
   })
 })
 

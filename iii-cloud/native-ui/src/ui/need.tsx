@@ -19,10 +19,11 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { backKey, goBack, isBusy } from '../actions'
-import type { Commit, Deployment, Env } from '../model/api'
+import type { Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
-import { between, marksIn, type Ready, wayBack } from '../model/versions'
+import type { Crossing } from '../model/up'
+import { marksIn, type Ready, wayBack } from '../model/versions'
 import { doing, lasting, many } from '../model/words'
 import { useCanWrite, type World } from '../store'
 import { DayBars, Marks } from './clock'
@@ -44,12 +45,11 @@ const KIND: Record<Need['kind'], { word: string; icon: IconName; tone: Tone; car
   ready: { word: 'Ready to go up', icon: 'arrow-big-up', tone: 'muted', card: 'default' },
 }
 
-/** `shop has 5 commits waiting on staging`, once the branch says how many. */
-export function readyTitle(ready: Ready, commits: readonly Commit[] | null): string {
-  const b = commits && between(commits, ready.from.current?.sha ?? null, ready.to.current?.sha ?? null)
-  const n = b?.commits.length ?? 0
-  const what = !n ? 'something new' : b?.more ? `more than ${many(n, 'commit')}` : many(n, 'commit')
-  return `${ready.project.name} has ${what} waiting on ${ready.from.name}`
+/** `shop has 5 commits waiting in staging`, once the branches say how many. */
+export function readyTitle(ready: Ready, c: Crossing | null): string {
+  const n = c?.waiting.length ?? 0
+  const what = !n ? 'something new' : c?.more ? `more than ${many(n, 'commit')}` : many(n, 'commit')
+  return `${ready.project.name} has ${what} waiting in ${ready.from.name}`
 }
 
 /** The way back to the version before, held: with what it does in a line under it. */
@@ -81,9 +81,9 @@ export function BackButton(props: {
 }
 
 /** What answers a need: the fields of a version that waits, then the actions, the likeliest first. */
-export function NeedActions(props: { need: Need; world: World; commits: readonly Commit[] | null; small?: boolean }) {
+export function NeedActions(props: { need: Need; world: World; small?: boolean }) {
   const waits = () => (props.need.kind === 'held' ? props.need.deployment : null)
-  const actions = () => <Actions need={props.need} world={props.world} commits={props.commits} small={props.small} />
+  const actions = () => <Actions need={props.need} world={props.world} small={props.small} />
   return (
     <Show
       when={waits()}
@@ -102,11 +102,21 @@ export function NeedActions(props: { need: Need; world: World; commits: readonly
   )
 }
 
-function Actions(props: { need: Need; world: World; commits: readonly Commit[] | null; small?: boolean }) {
+function Actions(props: { need: Need; world: World; small?: boolean }) {
   const n = () => props.need
   const env = () => n().env
+  /** What waits is a version: its own page says all it asks. */
   const closer = (kind: 'outline' | 'primary' = 'outline') => (
-    <Button testTag={`open:${n().key}`} kind={kind} small={props.small} onPress={() => openEnv(env(), null)}>
+    <Button
+      testTag={`open:${n().key}`}
+      kind={kind}
+      small={props.small}
+      onPress={() => {
+        const held = n().kind === 'held' ? n().deployment : null
+        if (held) openDeploy(env(), held.id)
+        else openEnv(env(), null)
+      }}
+    >
       Look closer
     </Button>
   )
@@ -151,14 +161,7 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
             >
               See them
             </Button>
-            <WayUp
-              ready={ready()}
-              commits={props.commits}
-              world={props.world}
-              testTag={`pull:${n().key}`}
-              small={props.small}
-              brief
-            />
+            <WayUp ready={ready()} testTag={`up:${n().key}`} small={props.small} />
           </>
         )}
       </Match>
@@ -166,10 +169,10 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
   )
 }
 
-export const titleOfNeed = (n: Need, commits: readonly Commit[] | null): string =>
-  n.ready ? readyTitle(n.ready, commits) : n.title
+export const titleOfNeed = (n: Need, waiting: Crossing | null): string =>
+  n.ready ? readyTitle(n.ready, waiting) : n.title
 
-export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: readonly Commit[] | null }) {
+export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: Crossing | null }) {
   const n = () => props.need
   const env = () => n().env
   const kind = () => KIND[n().kind]
@@ -201,7 +204,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
       </Row>
       {/* What an agent asks is its own text: large, and never bold. */}
       <Text role={n().kind === 'question' ? 'large' : 'heading'} maxLines={4}>
-        {titleOfNeed(n(), props.commits)}
+        {titleOfNeed(n(), props.waiting)}
       </Text>
       <Show when={n().kind === 'failing' && bars().requests.length > 0}>
         <Column gap={2}>
@@ -224,7 +227,7 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; commits: r
           {n().detail}
         </Text>
       </Show>
-      <NeedActions need={n()} world={props.world} commits={props.commits} />
+      <NeedActions need={n()} world={props.world} />
     </Card>
   )
 }

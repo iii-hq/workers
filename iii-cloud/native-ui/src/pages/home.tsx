@@ -1,9 +1,10 @@
 /** The first page on a phone: what needs me, what is on its way, then every project. */
 
 import { Column, createMemo, type Hue, Row, Scroll, Show, StatusDot, Text } from '@iii-dev/native-ui'
-import type { Commit, Project } from '../model/api'
+import type { Project } from '../model/api'
 import { isCounted, lastHours, sum } from '../model/day'
 import { goingOf, headline, needsOfAll } from '../model/needs'
+import type { Crossing } from '../model/up'
 import { inOrder } from '../model/versions'
 import { many } from '../model/words'
 import type { World } from '../store'
@@ -17,7 +18,7 @@ import { AgentsRow } from './agents'
 export function Home(props: {
   world: World
   hue: (projectId: string) => Hue
-  waiting: (projectId: string) => readonly Commit[] | null
+  waiting: (projectId: string) => Crossing | null
 }) {
   const w = () => props.world
   const needs = createMemo(() => needsOfAll(w().projects(), w().agents(), w().known))
@@ -42,7 +43,7 @@ export function Home(props: {
                 need={n()}
                 world={w()}
                 hue={props.hue(n().env.projectId)}
-                commits={n().ready ? props.waiting(n().env.projectId) : null}
+                waiting={n().ready ? props.waiting(n().env.projectId) : null}
               />
             )}
           </Each>

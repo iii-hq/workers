@@ -26,6 +26,7 @@ import { MachinePage, MachinesPage } from './pages/machines'
 import { RootPage } from './pages/root'
 import { DomainsPage, SettingsPage } from './pages/settings'
 import { SpeedPage } from './pages/speed'
+import { UpPage } from './pages/up'
 import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
 import { screen } from './ui/parts'
@@ -48,6 +49,7 @@ defineApp({
     domains: screen(DomainsPage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
+    up: screen(UpPage),
     agent: screen(AgentPage),
     agents: screen(AgentsPage),
     day: screen(DayPage),

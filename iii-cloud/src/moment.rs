@@ -16,9 +16,7 @@ use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res, cut};
 use crate::home::Site;
-use crate::said::{
-    CapReason, LogLevel, SaidGroup, SaidRequest, SaidState, said_within, sentence_of,
-};
+use crate::said::{LogLevel, SaidGroup, SaidRequest, SaidState, said_apart, sentence_of};
 use crate::types::*;
 
 /// What a brief carries of the evidence, as JSON.
@@ -174,8 +172,12 @@ pub struct TrafficPoint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LogSeen {
     pub read: u64,
-    /// There were more lines than were read.
+    /// There was more than was read or told: `unread` says why.
     pub capped: bool,
+    /// Every warning and error was read. When not, a `count` of one is at least that many, and one that isn't here may
+    /// have been said.
+    #[serde(default)]
+    pub problems: bool,
 }
 
 /// Text from logs, requests and commits.
@@ -192,7 +194,8 @@ pub struct ByOthers {
     /// What the log said while that request ran, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub trace: Vec<MomentLine>,
-    /// The log, each sentence once: the ones this version brought first.
+    /// The log, each sentence once: the one the person pointed at, then warnings and errors; of each the ones this
+    /// version brought first.
     pub said: Vec<Said>,
     /// What the health events said.
     pub events: Vec<MomentLine>,
@@ -228,11 +231,29 @@ pub struct Said {
     pub sample: String,
     pub worker: Option<String>,
     pub level: LogLevel,
+    /// Times it was found.
     pub count: u64,
     pub first: String,
     pub last: String,
     /// Against the log before this version went live: `new`, `more`, `same`, or `unknown` when that can't be told.
     pub state: SaidState,
+}
+
+impl Said {
+    /// It is the sentence `line`, which the person pointed at: all of it, or without the causes that came after it.
+    pub(crate) fn is_line(&self, m: &Moment, line: &str) -> bool {
+        (m.worker.is_none() || self.worker == m.worker)
+            && (same_words(line, &self.say) || same_words(line, &sentence_of(&self.sample)))
+    }
+}
+
+/// `line` may have been cut when it was kept: its beginning is then what there is of it.
+pub(crate) fn same_words(line: &str, say: &str) -> bool {
+    match line.strip_suffix("...").filter(|l| l.len() > 400) {
+        // Its last word may be half a value.
+        Some(cut) => say.starts_with(cut.rsplit_once(' ').map_or(cut, |(l, _)| l)),
+        None => !line.is_empty() && line == say,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -455,6 +476,7 @@ fn why(e: &CloudError) -> String {
         (Some(404), _) => "iii cloud does not have it".into(),
         (_, "NOT_CONNECTED" | "KEY_REJECTED") => "you are signed out of iii cloud".into(),
         (_, "GIT_FAILED") => "git can't read those commits here".into(),
+        (_, "LOGS_BUSY") => "other logs were being read on this computer all that time".into(),
         _ => "iii cloud did not answer in time".into(),
     }
 }
@@ -755,8 +777,12 @@ pub(crate) async fn traffic(
 struct Log {
     said: Vec<Said>,
     seen: LogSeen,
-    /// Why what was said before this version is not known, in plain words.
+    /// Why it is not all of it, in plain words.
+    short: Option<String>,
+    /// Why what was said before this version is not known, or not all of it.
     before: Option<String>,
+    /// Which values could not be hidden in it.
+    unhidden: Option<String>,
 }
 
 fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
@@ -773,8 +799,7 @@ fn said_of(g: SaidGroup, secrets: &[String]) -> Said {
     }
 }
 
-/// The log of the window, each sentence once. Read twice at the same time, what is worth a warning by itself: in a
-/// log that says much, the rest would use up what one read reads.
+/// The log of the window, each sentence once: the one the person pointed at, then what is worth a warning by itself.
 async fn log(
     ctx: &Ctx,
     environment: &str,
@@ -783,46 +808,55 @@ async fn log(
     secrets: &[String],
 ) -> Res<Log> {
     let (from, to) = m.span();
-    let asked = |level: Option<LogLevel>| SaidRequest {
+    let request = SaidRequest {
         environment_id: environment.into(),
         from: stamp(from),
         // An instant is a window too.
         to: stamp(to.max(from + chrono::Duration::minutes(1))),
         worker: m.worker.clone(),
-        level,
+        level: None,
         search: None,
         deployment_id: serving.map(|v| v.deployment_id.clone()),
     };
-    let (loud, all) = tokio::join!(
-        said_within(ctx, asked(Some(LogLevel::Warn)), READ_LOG_FOR),
-        said_within(ctx, asked(None), READ_LOG_FOR),
-    );
-    let loud = loud?;
-    let is_loud = |g: &SaidGroup| matches!(g.level, LogLevel::Error | LogLevel::Warn);
-    let (rest, read, capped) = match all {
-        Ok(a) => (a.groups, a.read, a.capped.is_some()),
-        Err(_) => (vec![], 0, true),
-    };
-    let said = loud
+    let read = || said_apart(ctx, request.clone(), READ_LOG_FOR, true);
+    let told = match read().await {
+        // This worker reads two logs at a time. By the end of a second wait those are done.
+        Err(e) if e.code == "LOGS_BUSY" => read().await,
+        told => told,
+    }?;
+    let short = told.capped.as_ref().map(|c| c.message.clone()).or_else(|| {
+        let rest = told.rest.as_ref()?;
+        Some(format!(
+            "It says too many different things: {} more sentences are not here.",
+            rest.groups
+        ))
+    });
+    let mut said: Vec<Said> = told
         .groups
         .into_iter()
-        .filter(is_loud)
-        .chain(rest.into_iter().filter(|g| !is_loud(g)))
         // What stopped being said is no sign of what is wrong now.
         .filter(|g| g.count > 0)
-        .take(SAID_MAX)
         .map(|g| said_of(g, secrets))
         .collect();
+    let line = m.line.as_ref().map(|l| sentence_of(&l.text));
+    said.sort_by_key(|s| {
+        let pointed = line.as_deref().is_some_and(|l| s.is_line(m, l));
+        (!pointed, s.level < LogLevel::Warn)
+    });
+    said.truncate(SAID_MAX);
     Ok(Log {
         said,
         seen: LogSeen {
-            read: read.max(loud.read),
-            capped: capped || loud.capped.is_some() || loud.rest.is_some(),
+            read: told.read,
+            capped: short.is_some(),
+            problems: told.whole.problems,
         },
-        before: match loud.compared {
-            Some(c) => c.unknown,
+        short,
+        before: match told.compared {
+            Some(c) => c.unknown.or(c.partly),
             None => Some("iii cloud didn't say which version served then.".into()),
         },
+        unhidden: told.unhidden,
     })
 }
 
@@ -863,13 +897,6 @@ async fn trace(
         .collect())
 }
 
-/// iii cloud did not answer for the newest part of the log: nothing was seen, and that says nothing.
-pub(crate) fn lost(said: &crate::said::Said) -> bool {
-    said.capped
-        .as_ref()
-        .is_some_and(|c| c.reason == CapReason::Failed)
-}
-
 /// Everything iii cloud and the project's folder say about the moment. It never fails: what can't be read is said.
 pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> Evidence {
     let base = format!("/teams/{}/environments/{}", place.team_id, place.env.id);
@@ -908,7 +935,8 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
         within(health(ctx, &base, window, secrets)),
         within(usage(ctx, &base, around)),
         within(traffic(ctx, &base, window)),
-        within(log(ctx, &place.env.id, m, v.serving.as_ref(), secrets)),
+        // It has a time of its own, and waits for its turn.
+        log(ctx, &place.env.id, m, v.serving.as_ref(), secrets),
         traced,
         commits
     );
@@ -974,8 +1002,14 @@ pub async fn gather(ctx: &Ctx, place: &Site, m: &Moment, secrets: &[String]) -> 
         Ok(l) => {
             out.written_by_others.said = l.said;
             out.log = Some(l.seen);
-            if let Some(why) = l.before {
-                say("the log before this version", why);
+            for (what, why) in [
+                ("all of the log", l.short),
+                ("the log before this version", l.before),
+                ("every value to hide", l.unhidden),
+            ] {
+                if let Some(why) = why {
+                    say(what, why);
+                }
             }
         }
         Err(e) => say("the log", why(&e)),
@@ -1038,6 +1072,13 @@ fn fit(e: &mut Evidence) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iii_cloud_is_not_blamed_for_a_log_that_waited() {
+        let e = CloudError::new("LOGS_BUSY", "Other logs are being read.");
+        assert!(why(&e).starts_with("other logs were being read"));
+        assert!(why(&crate::home::unreadable("it")).starts_with("iii cloud"));
+    }
 
     #[test]
     fn evidence_fits_a_brief_whatever_was_said() {
