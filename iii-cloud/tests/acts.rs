@@ -379,6 +379,12 @@ async fn a_variable_and_never_a_secret() {
         // Its value would be readable by the whole team.
         ("POOL_SIZE", SECRET, "SECRET_IS_THE_PERSONS"),
         ("POOL_SIZE", "ghp_abcdefghijklmnop", "SECRET_IS_THE_PERSONS"),
+        // As it was read, with its secret hidden: the app would lose it.
+        (
+            "ENDPOINT",
+            "https://[redacted]@pay.example.test/v2",
+            "SECRET_IS_THE_PERSONS",
+        ),
         ("III_ENGINE", "1", "RESERVED_NAME"),
         ("IIICLOUD_X", "1", "RESERVED_NAME"),
         ("DATABASE_URL", "x", "DATABASE_FROM_CLOUD"),
@@ -402,6 +408,10 @@ async fn a_variable_and_never_a_secret() {
     assert_eq!(body, json!({"type": "variable", "value": "12"}));
     // The value before reads like a secret: it is not written down.
     let out = a.set("ENDPOINT", "https://pay.example.test").await.unwrap();
+    assert_eq!(out.act.was, None);
+    let maps = json!({"name": "MAPS", "type": "variable", "value": "https://maps.example.test/v1?key=natal", "status": "set"});
+    a.s.cloud.lock().unwrap().variables.push(maps);
+    let out = a.set("MAPS", "https://maps.example.test/v2").await.unwrap();
     assert_eq!(out.act.was, None);
 }
 

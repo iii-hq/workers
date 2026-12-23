@@ -637,6 +637,36 @@ async fn the_values_of_a_project_with_no_folder_here_are_the_ones_iii_cloud_name
     assert_eq!(w.in_use(), before);
 }
 
+/// The same values as `iii-cloud::api` gives of `/variables`: an agent reads them without their secrets here too.
+#[tokio::test]
+async fn an_agent_reads_the_values_without_the_secrets_somebody_saved_as_variables() {
+    let w = world().await;
+    let set = |name: &str, value: &str| {
+        let mut row = row(name, "variable", "set", &["courier"], None);
+        row["value"] = json!(value);
+        row
+    };
+    let relay = "smtp://ana:natal@mail.example.test";
+    variables(&w, PROD, vec![set("CITY", "Lisbon"), set("RELAY", relay)]).await;
+    let read =
+        |v: &Values| -> Vec<Option<String>> { v.items.iter().map(|i| i.value.clone()).collect() };
+    let told = || iii_cloud::values::told(&w.h.ctx, of(PROD));
+    let agents = support::live::as_agent("a-chat", told()).await.unwrap();
+    let hidden = "smtp://ana:[redacted]@mail.example.test";
+    assert_eq!(
+        read(&agents),
+        [Some("Lisbon".to_string()), Some(hidden.to_string())]
+    );
+    assert_eq!(agents.hidden, Some(1));
+    // The page saves what it reads.
+    let whole = support::live::as_person(told()).await.unwrap();
+    assert_eq!(
+        read(&whole),
+        [Some("Lisbon".to_string()), Some(relay.to_string())]
+    );
+    assert_eq!(whole.hidden, None);
+}
+
 #[tokio::test]
 async fn with_a_folder_the_file_names_them_and_iii_cloud_adds_what_another_branch_reads() {
     let w = world().await;

@@ -631,32 +631,35 @@ async fn save_writes_each_choice_once_and_answers_without_a_value() {
         ]
     );
     let base = format!("/api/v1{}", vars(ENV));
+    // Several go at once, and get there in any order.
+    let mut puts = sent(&w.server, "PUT").await;
+    puts.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        sent(&w.server, "PUT").await,
+        puts,
         vec![
-            (
-                format!("{base}/GH_TOKEN"),
-                json!({"type": "secret", "value": typed})
-            ),
-            (
-                format!("{base}/SLACK_CHANNEL"),
-                json!({"type": "variable", "value": "#ops-prod-room"})
-            ),
             (
                 format!("{base}/APP_BASE_URL"),
                 json!({"type": "variable", "value": "https://test.example.app"})
+            ),
+            (
+                format!("{base}/GH_TOKEN"),
+                json!({"type": "secret", "value": typed})
             ),
             (
                 format!("{base}/OPTIONAL_FLAG"),
                 json!({"type": "variable", "value": ""})
             ),
             (
-                format!("{base}/STILL"),
-                json!({"type": "secret", "value": "here"})
-            ),
-            (
                 format!("{base}/SET_ONE"),
                 json!({"type": "variable", "value": "two\nlines"})
+            ),
+            (
+                format!("{base}/SLACK_CHANNEL"),
+                json!({"type": "variable", "value": "#ops-prod-room"})
+            ),
+            (
+                format!("{base}/STILL"),
+                json!({"type": "secret", "value": "here"})
             ),
         ]
     );

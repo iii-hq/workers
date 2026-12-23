@@ -342,7 +342,24 @@ fn cloud_item(name: &str, stored: &Stored) -> ValueItem {
     }
 }
 
-/// `iii-cloud::values`.
+/// `iii-cloud::values`, as whoever asks may read it: an agent reads no secret that was saved as an ordinary variable.
+pub async fn told(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
+    let mut values = values(ctx, request).await?;
+    if !crate::settings::are_open(ctx).await {
+        let mut hidden = 0;
+        for item in &mut values.items {
+            let value = item.value.as_deref();
+            if let Some(shown) = value.and_then(|v| crate::settings::shown(&item.name, v)) {
+                item.value = Some(shown);
+                hidden += 1;
+            }
+        }
+        values.hidden = Some(hidden);
+    }
+    Ok(values)
+}
+
+/// The names the environment reads, and what is known of each.
 pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     let chosen = match (&request.environment_id, &request.handoff_id) {
         (Some(id), None) => place::chosen(ctx, Some(id)).await?,
@@ -664,6 +681,7 @@ pub async fn values(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
     let save = may_save(&ctx.conn().await, sel);
     Ok(Values {
         names_from_cloud: m.is_none(),
+        hidden: None,
         environment_id: sel.env.id.clone(),
         environment: sel.env.name.clone(),
         manifest,
