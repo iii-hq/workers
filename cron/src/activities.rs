@@ -5,17 +5,19 @@
 //! - `external_id` is the observer's id; the id of the activity follows from it.
 //! - `waiting` while the observer is active (the job waits for its next
 //!   fire), `stopped` once the observer is removed.
-//! - `name` is the cron expression: it says when the task runs, it is not
-//!   sensitive, and the observers of one expression share a job. What the
-//!   schedule calls is the attribute `target` (a function id, as the observer
-//!   named it).
+//! - `name` is the one `cron::schedules::list` gives it (D-109): of a
+//!   schedule a chat made, what the agent called it or else the chat's title;
+//!   of any other, the function it calls. When it runs is the attribute
+//!   `expression`, which the observers of one job share, and what it calls the
+//!   attribute `target` (a function id, as the observer named it).
 //! - No actions on an observer: it belongs to whoever registered it. No
 //!   Execution Context: nothing here is called on behalf of an activity, and
 //!   the control plane makes the owner a `worker`.
 //! - One a chat made (its target is the harness's delivery) is that chat's:
 //!   `session_id` names it, and it takes `stop`, which removes it as the chat
 //!   itself would (`harness::observers::dispose`). The harness is asked whose
-//!   it is, a moment after: it keeps the observer once the engine took it.
+//!   it is, a moment after: it keeps the observer once the engine took it. It
+//!   is asked again after a fire, as a chat's title changes.
 //!
 //! - `next_run_at` (attribute, ms since the epoch) is the schedule's next fire,
 //!   from the agenda. It is refreshed after each fire. A schedule that fires
@@ -38,7 +40,7 @@
 //! calls `cron::schedules::pause`, `resume`, `run` and `delete` make. A
 //! saved schedule is in the project of the call that made it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -50,7 +52,7 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::json;
 
 use crate::keeper::Keeper;
-use crate::schedules::{HARNESS_DELIVER_FN, whose};
+use crate::schedules::{Chat, HARNESS_DELIVER_FN, whose};
 
 pub const PROVIDER: &str = "cron";
 pub const KIND: &str = "schedule";
@@ -69,6 +71,9 @@ const SAVED: &str = "saved:";
 
 /// The actions a saved schedule takes, in the order the manifest lists them.
 pub const ACTIONS: [&str; 4] = ["pause", "resume", "run", "stop"];
+
+/// The name of a chat's schedule until the harness says a better one.
+const OF_A_CHAT: &str = "A chat’s schedule";
 
 /// Removes an observer of a chat: from the engine, and from what the harness keeps of it.
 const HARNESS_DISPOSE_FN: &str = "harness::observers::dispose";
@@ -231,7 +236,7 @@ pub fn manifest() -> ProviderManifest {
     ProviderManifest::new(PROVIDER, env!("CARGO_PKG_VERSION")).kind(
         KindManifest::new(KIND, LABEL)
             .capabilities(ACTIONS)
-            .attributes(["target", "next_run_at"]),
+            .attributes(["target", "expression", "next_run_at"]),
     )
 }
 
@@ -274,13 +279,21 @@ pub fn record_of(
     expression: &str,
     target: &str,
 ) -> ActivityRecord {
-    let mut record = ActivityRecord::new(namespace, PROVIDER, KIND, observer_id, expression);
+    let name = if target == HARNESS_DELIVER_FN {
+        OF_A_CHAT
+    } else {
+        target
+    };
+    let mut record = ActivityRecord::new(namespace, PROVIDER, KIND, observer_id, name);
     record.label = LABEL.into();
     record.observed_state = ObservedState::Waiting;
     record.health = Health::Healthy;
     record
         .attributes
         .insert("target".into(), json!(target.to_string()));
+    record
+        .attributes
+        .insert("expression".into(), json!(expression));
     if let Some(next) = next_run_at(expression, Utc::now()) {
         record.attributes.insert("next_run_at".into(), json!(next));
     }
@@ -290,6 +303,11 @@ pub fn record_of(
 /// Whether an observer was made by a chat.
 fn of_a_chat(record: &ActivityRecord) -> bool {
     record.attributes.get("target") == Some(&json!(HARNESS_DELIVER_FN))
+}
+
+/// Whether an observer runs on `expression`.
+fn runs_on(record: &ActivityRecord, expression: &str) -> bool {
+    record.attributes.get("expression") == Some(&json!(expression))
 }
 
 /// Says that the chat `session_id` made this schedule. It is a child of the chat's session, which
@@ -332,7 +350,10 @@ impl Provider {
         let mut record = record_of(&self.namespace, observer_id, expression, target);
         let previous = records.get(observer_id);
         match previous.and_then(|p| p.context.session_id.as_deref()) {
-            Some(session_id) => made_by(&mut record, session_id),
+            Some(session_id) => {
+                made_by(&mut record, session_id);
+                record.name = previous.map(|p| p.name.clone()).unwrap_or_default();
+            }
             None if of_a_chat(&record) => self.ask_whose(),
             None => {}
         }
@@ -367,22 +388,30 @@ impl Provider {
         });
     }
 
-    /// Puts its chat on each schedule the harness names one for; `true` when none is left.
+    /// Puts its chat and its name on each schedule the harness names one for; `true` when none is
+    /// left without a chat.
     async fn learn_whose(&self) -> bool {
         let chats = whose(&self.iii).await.unwrap_or_default();
+        self.learn(&chats).await
+    }
+
+    async fn learn(&self, chats: &HashMap<String, Chat>) -> bool {
         let mut records = self.records.lock().await;
         let mut left = false;
         for (observer_id, record) in records.iter_mut() {
-            if !of_a_chat(record)
-                || record.observed_state.is_terminal()
-                || record.context.session_id.is_some()
-            {
+            if !of_a_chat(record) || record.observed_state.is_terminal() {
                 continue;
             }
+            let known = record.context.session_id.is_some();
             let Some(chat) = chats.get(observer_id) else {
-                left = true;
+                left |= !known;
                 continue;
             };
+            let name = chat.schedule_name().unwrap_or(&record.name).to_owned();
+            if known && name == record.name {
+                continue;
+            }
+            record.name = name;
             made_by(record, &chat.session_id);
             record.revision = self.runtime.emit_upsert(record.clone()).await;
             record.instance_id = self.runtime.instance_id().to_string();
@@ -399,20 +428,24 @@ impl Provider {
     /// fire is one call for all of them, so it names none.
     pub async fn reference_of(&self, expression: &str) -> Option<String> {
         let records = self.records.lock().await;
-        let mut holding =
-            observers(&records).filter(|r| !r.observed_state.is_terminal() && r.name == expression);
+        let mut holding = observers(&records)
+            .filter(|r| !r.observed_state.is_terminal() && runs_on(r, expression));
         let only = holding.next()?;
         holding.next().is_none().then(|| only.id.clone())
     }
 
     /// `expression` fired at `fired`: its schedules carry the fire after it.
-    pub async fn fired(&self, expression: &str, fired: DateTime<Utc>) {
+    pub async fn fired(self: &Arc<Self>, expression: &str, fired: DateTime<Utc>) {
         let next = next_run_at(expression, fired);
         let mut records = self.records.lock().await;
         let held: Vec<String> = observers(&records)
-            .filter(|r| !r.observed_state.is_terminal() && r.name == expression)
+            .filter(|r| !r.observed_state.is_terminal() && runs_on(r, expression))
             .map(|r| r.external_id.clone())
             .collect();
+        let of_chats = |id: &String| records.get(id).is_some_and(of_a_chat);
+        if next.is_some() && held.iter().any(of_chats) {
+            self.ask_whose();
+        }
         for observer_id in held {
             let Some(mut record) = records.get(&observer_id).cloned() else {
                 continue;
@@ -708,6 +741,7 @@ pub fn register(iii: &IIIClient) -> Arc<Provider> {
 mod tests {
     use super::*;
     use iii_sdk::{InitOptions, register_worker};
+    use serde_json::Value;
 
     fn provider() -> Arc<Provider> {
         register(&register_worker("ws://127.0.0.1:1", InitOptions::default()))
@@ -721,7 +755,10 @@ mod tests {
         assert_eq!(m.kinds[0].label, "Scheduled task");
         assert_eq!(m.kinds[0].capabilities, ["pause", "resume", "run", "stop"]);
         assert!(!m.kinds[0].process);
-        assert_eq!(m.kinds[0].attributes, ["target", "next_run_at"]);
+        assert_eq!(
+            m.kinds[0].attributes,
+            ["target", "expression", "next_run_at"]
+        );
     }
 
     fn at(rfc3339: &str) -> DateTime<Utc> {
@@ -815,15 +852,71 @@ mod tests {
     }
 
     #[test]
-    fn an_active_schedule_waits_and_is_named_by_its_expression() {
+    fn an_active_schedule_waits_and_is_named_as_the_list_names_it() {
         let record = record_of("default", "obs-1", "0 0 9 * * Mon-Fri", "app::nightly");
         assert_eq!(record.id, "default:cron:schedule:obs-1");
-        assert_eq!(record.name, "0 0 9 * * Mon-Fri");
+        assert_eq!(record.name, "app::nightly");
+        assert_eq!(record.attributes["expression"], "0 0 9 * * Mon-Fri");
+        // D-109: whose a chat's is comes a moment later, and never as an expression.
+        let poll = record_of("default", "obs-2", "0 */5 * * * *", HARNESS_DELIVER_FN);
+        assert_eq!(poll.name, "A chat’s schedule");
         assert_eq!(record.label, "Scheduled task");
         assert_eq!(record.observed_state, ObservedState::Waiting);
         assert!(record.capabilities.is_empty() && record.process.is_none());
         assert!(record.parent_id.is_none() && record.owner.is_none());
         assert_eq!(record.attributes["target"], "app::nightly");
+    }
+
+    /// D-109: what the agent called it, else its chat's title, which changes.
+    #[tokio::test]
+    async fn a_chats_schedule_has_the_name_the_list_gives_it() {
+        let provider = provider();
+        let says = |label: Value, title: &str| {
+            crate::schedules::chats(&json!({ "observers": [{
+                "engine_observer_id": "o1", "observer_id": "obs_1", "session_id": "s1",
+                "label": label, "title": title,
+            }] }))
+        };
+        let name = async || provider.records.lock().await["o1"].name.clone();
+        provider
+            .scheduled("o1", "0 */5 * * * *", HARNESS_DELIVER_FN)
+            .await;
+        assert_eq!(name().await, "A chat’s schedule");
+        assert!(provider.learn(&says(Value::Null, "New chat")).await);
+        assert_eq!(name().await, "New chat");
+        assert!(
+            provider
+                .learn(&says(Value::Null, "Build orchestrator"))
+                .await
+        );
+        assert_eq!(name().await, "Build orchestrator");
+        assert!(
+            provider
+                .learn(&says(json!("Backup every 5 minutes"), "Build"))
+                .await
+        );
+        assert_eq!(name().await, "Backup every 5 minutes");
+        let seq = provider.runtime.seq();
+        assert!(
+            provider
+                .learn(&says(json!("Backup every 5 minutes"), "Other"))
+                .await
+        );
+        // A harness that is away takes no name back, and the engine handing it over again neither.
+        assert!(provider.learn(&HashMap::new()).await);
+        provider
+            .scheduled("o1", "0 */5 * * * *", HARNESS_DELIVER_FN)
+            .await;
+        assert_eq!(provider.runtime.seq(), seq);
+        // Its fires are found by the expression still, and the harness is asked again after one.
+        provider
+            .asking
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        provider
+            .fired("0 */5 * * * *", at("2030-01-01T00:00:00+00:00"))
+            .await;
+        assert_eq!(provider.runtime.seq(), seq + 1);
+        assert!(provider.asking.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     fn nightly(is: SavedIs) -> Saved {

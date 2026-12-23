@@ -456,9 +456,11 @@ plane (provider `cron`, kind `schedule`, label "Scheduled task"). The worker
 registers `cron::activities::snapshot` and the private event function
 `cron::activities::on-changed`.
 
-- `external_id` is the observer's id. `name` is the cron expression (it says
-  when the task runs and is not sensitive); the attribute `target` is the
-  function the observer names, i.e. what the schedule runs.
+- `external_id` is the observer's id. `name` is the name `cron::schedules::list`
+  gives it: the function it calls or, for one a chat made, what the agent called
+  it or else the chat's title ("A chat’s schedule" until the harness says). The
+  attribute `expression` is the cron expression, and `target` the function the
+  observer names, i.e. what the schedule runs.
 - `observed_state` is `waiting` while the observer is active and `stopped`
   (`reason: "removed"`) once it is removed. After a restart of this worker the
   engine hands the observers back and the schedules are published again.

@@ -641,9 +641,16 @@ pub(crate) struct Chat {
     label: Option<String>,
 }
 
+impl Chat {
+    /// The name of its schedule, in the list and in the activity.
+    pub(crate) fn schedule_name(&self) -> Option<&str> {
+        self.label.as_deref().or(self.title.as_deref())
+    }
+}
+
 /// Each chat's observers of `cron::on-tick`, by the engine's id for them,
 /// from `harness::observers::list`.
-fn chats(listing: &Value) -> HashMap<String, Chat> {
+pub(crate) fn chats(listing: &Value) -> HashMap<String, Chat> {
     let text = |row: &Value, key: &str| {
         row[key]
             .as_str()
@@ -786,15 +793,14 @@ impl Planned {
         let from_chat = observer.target.function_id == HARNESS_DELIVER_FN;
         let (origin, name, owner, target) = if from_chat {
             let chat = chats.get(&observer.id);
-            let title = chat.and_then(|chat| chat.title.clone());
-            let label = chat.and_then(|chat| chat.label.clone());
+            let name = chat.and_then(Chat::schedule_name).map(str::to_string);
             let owner = Owner {
                 kind: OwnerKind::Chat,
-                name: title.clone(),
+                name: chat.and_then(|chat| chat.title.clone()),
                 session_id: chat.map(|chat| chat.session_id.clone()),
                 since: None,
             };
-            (Origin::Chat, label.or(title), owner, None)
+            (Origin::Chat, name, owner, None)
         } else {
             let owner = Owner {
                 kind: OwnerKind::Worker,

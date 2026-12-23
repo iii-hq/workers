@@ -65,7 +65,8 @@ async fn an_observer_is_a_schedule_until_it_is_removed() {
     assert_eq!(waiting["kind"], "schedule");
     assert_eq!(waiting["label"], "Scheduled task");
     assert_eq!(waiting["provider"], "cron");
-    assert_eq!(waiting["name"], EXPRESSION);
+    assert_eq!(waiting["name"], "e2e::nightly");
+    assert_eq!(waiting["attributes"]["expression"], EXPRESSION);
     assert_eq!(waiting["attributes"]["target"], "e2e::nightly");
     assert_eq!(waiting["revision"], 1);
     let external_id = waiting["external_id"].as_str().unwrap().to_string();
@@ -211,7 +212,10 @@ async fn a_chats_schedule_says_whose_it_is_and_can_be_removed() {
             )
             .await;
             let all = snapshot["activities"].as_array().unwrap();
-            if let Some(found) = all.iter().find(|a| a["name"] == expression) {
+            if let Some(found) = all
+                .iter()
+                .find(|a| a["attributes"]["expression"] == expression)
+            {
                 if accepts(found) {
                     return found.clone();
                 }
@@ -233,9 +237,10 @@ async fn a_chats_schedule_says_whose_it_is_and_can_be_removed() {
     let (poll_id, other_id) = (id_of(&known), id_of(&until(OTHER, |_| true).await));
     kept.lock().unwrap().push(json!({
         "observer_id": "obs_1", "engine_observer_id": poll_id, "session_id": "s_build",
-        "title": "Build orchestrator",
+        "title": "Build orchestrator", "label": "Backup every 5 minutes",
     }));
     let known = until(POLL, |a| a["context"]["session_id"] == "s_build").await;
+    assert_eq!(known["name"], "Backup every 5 minutes", "{known}");
     assert_eq!(known["capabilities"], json!(["stop"]), "{known}");
     assert_eq!(
         known["parent_id"], "default:harness:agent.session:s_build",
