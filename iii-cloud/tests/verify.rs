@@ -1442,6 +1442,7 @@ async fn an_ordinary_fix_held_unless_the_problem_took_long_to_show() {
         "value and restart",
         "restart",
         "queue",
+        "quiet app",
     ];
     let run = async |what: &'static str, soon_after: bool| {
         let s = setup().await;
@@ -1531,7 +1532,9 @@ async fn an_ordinary_fix_held_unless_the_problem_took_long_to_show() {
             b.until(|v| v.restart.as_ref().unwrap().ready).await;
         }
         b.until(|v| v.state == VerifyState::Verifying).await;
-        b.goes_on();
+        if what != "quiet app" {
+            b.goes_on();
+        }
         b.is_used(812, 0);
         if what == "queue" {
             b.s.cloud.lock().unwrap().queue = vec![queue("label", ago(18), 14)];
