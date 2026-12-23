@@ -728,8 +728,9 @@ speech:
   to the engine. A missing or invalid file stops startup even when the
   engine already holds the settings.
 - **Upgrades and rollback.** The inline and preview imports are for
-  people who ran earlier builds of this branch. A deployment upgrading
-  from a version without speech settings has no presets to migrate.
+  people who ran preview builds of speech settings before their first
+  release. A deployment upgrading from a version without speech settings
+  has no presets to migrate.
   Stop preview workers before upgrading.
   The separate record wins over obsolete inline settings at boot and on
   reload. The engine still expands environment references across the
