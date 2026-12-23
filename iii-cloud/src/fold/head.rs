@@ -48,14 +48,30 @@ fn object<'v>(line: &'v Map<String, Value>, names: &[&str]) -> Option<&'v Map<St
 /// that say what happened. Fields that only say which one, or when, are left out: their values
 /// are in the line itself.
 fn spoken(line: &Map<String, Value>) -> Option<(String, Option<String>)> {
-    let message = string(line, &["msg", "message", "text", "log", "body"]);
+    // Rust's `tracing` puts what was said under `fields`.
+    if let Some(inner) = object(line, &["fields"]) {
+        let mut flat = line.clone();
+        flat.remove("fields");
+        for (key, value) in inner {
+            flat.entry(key).or_insert_with(|| value.clone());
+        }
+        return spoken(&flat);
+    }
+    let message = string(line, &["msg", "message", "text", "log", "body", "@m"]);
     let error = object(line, &["err", "error", "exception", "e"]);
     let failure = error
         .and_then(|e| string(e, &["message", "msg", "detail"]))
         .or_else(|| {
             string(
                 line,
-                &["err", "error", "exception", "error_message", "errorMessage"],
+                &[
+                    "err",
+                    "error",
+                    "exception",
+                    "error_message",
+                    "errorMessage",
+                    "error.message",
+                ],
             )
         });
     let stack = error
@@ -68,6 +84,7 @@ fn spoken(line: &Map<String, Value>) -> Option<(String, Option<String>)> {
                     "stack_trace",
                     "stacktrace",
                     "exc_info",
+                    "error.stack_trace",
                     "exception",
                 ],
             )

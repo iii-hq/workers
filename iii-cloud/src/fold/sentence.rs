@@ -120,6 +120,13 @@ pub fn sentence(line: &str) -> Sentence {
 /// The time a logger puts first says nothing the line's own time doesn't: `[…]`, `time=…` too.
 fn skip_clock(text: &str) -> usize {
     let b = text.as_bytes();
+    // `E1223 10:05:03.123456`: the level's letter, the month and the day, then the time.
+    if matches!(b.first(), Some(b'I' | b'W' | b'E' | b'F')) && b.get(5) == Some(&b' ') {
+        let day = run(b, 1, u8::is_ascii_digit);
+        if let Some(end) = time(b, 6).filter(|end| day == 5 && b.get(*end) == Some(&b' ')) {
+            return end + 1;
+        }
+    }
     let mut i = 0;
     for key in ["time=", "ts=", "timestamp=", "at="] {
         if text.starts_with(key) {
@@ -178,6 +185,8 @@ struct Scan<'a> {
     before: &'a str,
     /// The text is about a failure; asked once.
     errorish: Option<bool>,
+    /// It is a database's query; asked once.
+    sql: Option<bool>,
     /// A method and an address were read, and no status yet.
     request: bool,
     /// No closing quote of this kind from here on.
@@ -202,6 +211,7 @@ impl<'a> Scan<'a> {
             word: "",
             before: "",
             errorish: None,
+            sql: None,
             request: false,
             unclosed: Vec::new(),
             closing: usize::MAX,
@@ -213,6 +223,10 @@ impl<'a> Scan<'a> {
 
     fn at(&self, i: usize) -> u8 {
         self.b.get(i).copied().unwrap_or(0)
+    }
+
+    fn query(&mut self) -> bool {
+        *self.sql.get_or_insert_with(|| words::sql(self.s))
     }
 
     fn failing(&mut self) -> bool {
@@ -375,8 +389,8 @@ impl<'a> Scan<'a> {
     fn digits(&mut self) {
         let from = self.i;
         let signed = usize::from(!self.at(from).is_ascii_digit());
-        // `main.rs:10:15` is a line and a column.
-        if !self.out.ends_with(':')
+        // `main.rs:10:15` is a line and a column; `labels/12/23/57.pdf` a path.
+        if !self.out.ends_with([':', '/'])
             && let Some(end) = date(self.b, from)
         {
             return self.hole(end, Kind::Time, None);
@@ -458,11 +472,19 @@ impl<'a> Scan<'a> {
         let piped = self.out.ends_with("| ") && self.s[end..].starts_with(" |");
         let named = words::before_status(word) || words::link(word) && words::before_status(before);
         // "returned 503 rows" counts something.
-        let counts = next == b' '
+        let counts = !error
+            && next == b' '
             && self.at(end + 1).is_ascii_lowercase()
             && !words::after_status(first_word(&self.s[end + 1..]));
         let literal = piped
-            || named && !counts && (bad || !matches!(word, "got" | "received" | "returned"))
+            || named
+                && !counts
+                && (bad
+                    || next == b':' && word == "failed"
+                    || !matches!(
+                        word,
+                        "got" | "received" | "returned" | "failed" | "completed"
+                    ))
             || self.request && !counts && (word.is_empty() || words::link(word))
             || bad && next == b')' && self.out.ends_with('(') && self.failing();
         if literal {
@@ -889,7 +911,10 @@ impl<'a> Scan<'a> {
         key || said
             || word
             || request
-            || !spaced && text.starts_with('/')
+            || !spaced && (text.starts_with('/') || text.contains("://"))
+            // A query is its words; so are the names it quotes.
+            || spaced && words::sql(text)
+            || !spaced && self.b[after - 1] == b'"' && self.query()
             || !text.contains(char::is_alphanumeric)
             || words::loud_code(text)
             || words::code_shape(text) && self.failing()
@@ -914,7 +939,7 @@ impl<'a> Scan<'a> {
         let c = self.at(self.i);
         let bare = c != 0
             && !c.is_ascii_whitespace()
-            && !matches!(c, b'"' | b'\'' | b'{' | b'[' | b'(' | b'=');
+            && !matches!(c, b'"' | b'\'' | b'{' | b'[' | b'(' | b'=' | b'>');
         if !bare || !words::names_one(key) {
             return;
         }
@@ -1415,7 +1440,7 @@ fn part(b: &[u8], i: usize, min: usize, max: usize, low: u32, high: u32) -> Opti
     (low..=high).contains(&n).then_some(end)
 }
 
-fn word_at<'b>(b: &'b [u8], i: usize) -> &'b [u8] {
+fn word_at(b: &[u8], i: usize) -> &[u8] {
     let end = i.min(b.len())
         + b[i.min(b.len())..]
             .iter()

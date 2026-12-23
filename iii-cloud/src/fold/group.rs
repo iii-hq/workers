@@ -447,6 +447,7 @@ mod tests {
             "[{}] ready",
             "({}) ready",
             "Parcel {}: failed",
+            "Slow query: {}",
         ] {
             let read: std::collections::HashSet<String> = (0..1_200)
                 .map(|n| sentence(&say.replace("{}", &n.to_string())).template)

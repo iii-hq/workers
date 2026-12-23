@@ -823,3 +823,41 @@ Support ticket SUP-1204 answered in 3 days
 Search for "blue shirt" returned 12 results
 Search for "mug" returned 503 results
 Search for "" returned 0 results
+
+# ── Lines of well known programs ────────────────────────────────────────────────────────
+= [error] {0}#{1}: *{2} connect() failed (111: Connection refused) while connecting to upstream, client: {3}, request: "GET /orders/{4} HTTP/1.1", upstream: "http://{5}/orders/{6}"
+2026/12/23 10:05:03 [error] 31#31: *57 connect() failed (111: Connection refused) while connecting to upstream, client: 10.0.0.7, request: "GET /orders/57 HTTP/1.1", upstream: "http://10.0.0.9:3000/orders/57"
+2026/12/23 10:05:09 [error] 31#31: *61 connect() failed (111: Connection refused) while connecting to upstream, client: 10.0.0.8, request: "GET /orders/58 HTTP/1.1", upstream: "http://10.0.0.9:3000/orders/58"
+
+= prisma:query SELECT "public"."orders"."id" FROM "public"."orders" WHERE "public"."orders"."id" = {0} LIMIT {1}
+prisma:query SELECT "public"."orders"."id" FROM "public"."orders" WHERE "public"."orders"."id" = $1 LIMIT $2
+
+= prisma:query SELECT "public"."parcels"."id" FROM "public"."parcels" WHERE "public"."parcels"."id" = {0} LIMIT {1}
+prisma:query SELECT "public"."parcels"."id" FROM "public"."parcels" WHERE "public"."parcels"."id" = $1 LIMIT $2
+
+= Order Load ({0}) SELECT "orders".* FROM "orders" WHERE "orders"."id" = {1} [["id", {2}]]
+Order Load (1.2ms)  SELECT "orders".* FROM "orders" WHERE "orders"."id" = $1  [["id", 57]]
+Order Load (0.4ms)  SELECT "orders".* FROM "orders" WHERE "orders"."id" = $1  [["id", 58]]
+
+= Parameters: {"id"=>"{0}"}
+  Parameters: {"id"=>"57"}
+  Parameters: {"id"=>"58"}
+
+= {0} controller.go:{1}] error syncing '{2}': not found, requeuing
+E1223 10:05:03.123456       1 controller.go:57] error syncing 'default courier': not found, requeuing
+E1223 10:05:09.001204       1 controller.go:57] error syncing 'default shop': not found, requeuing
+
+= order {0} accepted by the engine
+{"timestamp":"2026-12-23T10:05:03.123456Z","level":"INFO","fields":{"message":"order 57 accepted by the engine","order_id":57},"target":"courier::api"}
+{"timestamp":"2026-12-23T10:05:04.123456Z","level":"INFO","fields":{"message":"order 58 accepted by the engine","order_id":58},"target":"courier::api"}
+
+= PUT labels/{0}/{1}/{2}/{3}.pdf 200 OK {4}
+PUT labels/2026/12/23/57.pdf 200 OK 312ms
+PUT labels/2026/12/24/9.pdf 200 OK 12ms
+
+= ConnectionError: Error 111 connecting to redis:{0}. Connection refused.
+ConnectionError: Error 111 connecting to redis:6379. Connection refused.
+
+= WebSocket connection to 'ws://{0}/' failed: Unexpected response code: 502
+WebSocket connection to 'ws://127.0.0.1:49134/' failed: Unexpected response code: 502
+WebSocket connection to 'ws://10.0.0.7:49134/' failed: Unexpected response code: 502

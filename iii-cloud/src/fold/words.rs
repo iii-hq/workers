@@ -343,7 +343,9 @@ pub fn reason(status: &str, after: &str, named: bool) -> bool {
         ("504", "Gateway Time"),
     ];
     PHRASES.iter().any(|(code, phrase)| {
-        *code == status && after.starts_with(phrase) && (named || phrase.contains(' '))
+        *code == status
+            && after.starts_with(phrase)
+            && (named || phrase == &"OK" || phrase.contains(' '))
     })
 }
 
@@ -387,6 +389,23 @@ pub fn errorish(text: &str) -> bool {
                 .is_some_and(|w| w.eq_ignore_ascii_case(s))
         })
     })
+}
+
+/// A database's query, or a piece of one.
+pub fn sql(text: &str) -> bool {
+    const SIGNS: [&str; 5] = [
+        "SELECT ",
+        "INSERT INTO ",
+        "DELETE FROM ",
+        " SET ",
+        "CREATE ",
+    ];
+    SIGNS.iter().any(|sign| text.contains(sign))
+        && (text.contains("SELECT ")
+            || text.contains(" INTO ")
+            || text.contains(" FROM ")
+            || text.contains("UPDATE ")
+            || text.contains(" TABLE "))
 }
 
 /// `ECONNREFUSED`, `ERR_HTTP_HEADERS_SENT`, `INSUFFICIENT_STOCK`.
