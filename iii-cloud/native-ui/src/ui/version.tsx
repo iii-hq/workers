@@ -415,7 +415,9 @@ export function VersionDetail(props: {
             <Figure
               testTag="v-took"
               value={clock(ms())}
-              label={t().went === 'failed' ? 'until it failed' : 'to go live'}
+              label={
+                t().went === 'failed' ? 'until it failed' : t().went === 'never' ? 'until it stopped' : 'to go live'
+              }
             />
           )}
         </Show>

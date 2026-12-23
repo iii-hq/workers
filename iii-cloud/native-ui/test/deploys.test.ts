@@ -197,6 +197,7 @@ describe('one on its way', () => {
     await host.tick(500)
     expect(read(host, 'version-title')).toEqual(['#214 never went live'])
     expect(read(host, 'never-live')).toEqual(['It was canceled at Workers. Nothing changed for its visitors.'])
+    expect(read(host, 'v-took')).not.toContain('to go live')
   })
   it('isn’t stopped when it went live meanwhile, and says so', async () => {
     const w = await version('shop-prod', 214)
