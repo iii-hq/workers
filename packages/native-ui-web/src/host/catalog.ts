@@ -23,6 +23,7 @@ export interface SlotSpec {
   name: string
   many: boolean
   template?: boolean
+  doc?: string
 }
 
 export interface TypeSpec {
