@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use iii_cloud::copy::*;
 use iii_cloud::error::Res;
 use iii_cloud::version::{FileState, VersionFileTexts};
+use support::keys;
 use support::live::*;
 use support::repo::git;
 
@@ -53,6 +54,43 @@ impl Work {
         };
         as_person(Box::pin(file(&self.s.h.ctx, request))).await
     }
+}
+
+/// A private key is hidden however it is written, as the copy was when the agent began and as it is now.
+#[tokio::test]
+async fn an_agent_reads_no_private_key_however_it_is_written() {
+    let w = work().await;
+    let ways = keys::ways();
+    for (n, (_, path, text)) in ways.iter().enumerate() {
+        write(&w.ws, &format!("k{n}/{path}"), text);
+    }
+    let first = w.commit("keys");
+    w.s.h.ctx.store.update(|s| {
+        s.handoffs[0].live.base = Some(first.clone());
+    });
+    for (n, (_, path, text)) in ways.iter().enumerate() {
+        write(&w.ws, &format!("k{n}/{path}"), &format!("{text}\nmore\n"));
+    }
+    w.commit("more");
+    let chat = w.s.handoff(&w.id).live.chat.unwrap();
+    let mut wrong = String::new();
+    for (n, (name, path, _)) in ways.iter().enumerate() {
+        let request = HandoffFileRequest {
+            handoff_id: w.id.clone(),
+            path: format!("k{n}/{path}"),
+        };
+        let read = Box::pin(file(&w.s.h.ctx, request));
+        let told = as_agent(&chat, read).await.unwrap();
+        for side in [told.from, told.to] {
+            assert_eq!(side.state, FileState::Text, "{name}");
+            assert!(side.hidden > 0, "{name}: {side:?}");
+            let text = side.text.unwrap();
+            if keys::shown(&text).is_some() || keys::coded_shown(&text) {
+                wrong += &format!("── {name}:\n{text}\n");
+            }
+        }
+    }
+    assert!(ways.len() > 50 && wrong.is_empty(), "{wrong}");
 }
 
 #[tokio::test]

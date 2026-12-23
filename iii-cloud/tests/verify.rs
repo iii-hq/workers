@@ -9,6 +9,7 @@ use iii_cloud::fold::crash;
 use iii_cloud::fold::group::Window;
 use iii_cloud::history::{HandoffResult, row};
 use iii_cloud::power::{Act, ActOutcome, Acted, Action, may};
+use iii_cloud::redact::HIDDEN;
 use iii_cloud::types::*;
 use iii_cloud::verify::{Verify, VerifyState};
 use serde_json::json;
@@ -726,6 +727,74 @@ async fn an_error_kept_as_an_ordinary_line_never_held_because_it_was_not_read() 
     assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
 }
 
+/// A part of the line is hidden: it is looked for by the rest, and one that has something else there may be the same.
+#[tokio::test]
+async fn a_line_with_a_secret_in_it_is_looked_for_by_the_rest() {
+    let line = |key: &str| format!("printing: no label with key {key} for courier");
+    let of = line(SECRET);
+    for (busy, again, state, says) in [
+        (
+            true,
+            None,
+            VerifyState::Held,
+            "812 requests, nothing failed.",
+        ),
+        (
+            true,
+            Some(SECRET),
+            VerifyState::CameBack,
+            "The log said the same once.",
+        ),
+        (
+            true,
+            Some("of Ana"),
+            VerifyState::NotKnown,
+            "The log says the same line again but for",
+        ),
+        (
+            false,
+            None,
+            VerifyState::Held,
+            "812 requests, nothing failed.",
+        ),
+        (
+            false,
+            Some(SECRET),
+            VerifyState::CameBack,
+            "The log said the same once.",
+        ),
+        (
+            false,
+            Some("of Ana"),
+            VerifyState::NotKnown,
+            "The log says the same line again but for",
+        ),
+    ] {
+        let b = kept_as_ordinary(&of, "orders").await;
+        if !busy {
+            let mut c = b.s.cloud.lock().unwrap();
+            c.page = 1000;
+        }
+        if let Some(key) = again {
+            hidden_among_them(&b, &line(key));
+        }
+        let v = b.over().await;
+        let note = v.note.unwrap();
+        assert_eq!(v.state, state, "{busy} {again:?}: {note}");
+        assert!(note.starts_with(says), "{busy} {again:?}: {note}");
+        assert!(!note.contains(SECRET), "{note}");
+        // The words that are looked for are never those that say that something is hidden.
+        assert_eq!(
+            b.asked(|_, q| q.as_deref().is_some_and(|q| q.contains("redacted"))),
+            0
+        );
+        assert_eq!(
+            b.asked(|_, q| looks_for(q, "printing: no label with key")) > 0,
+            busy
+        );
+    }
+}
+
 /// Its own words find the line, and not the one after it that says what caused it.
 #[tokio::test]
 async fn the_same_line_with_a_cause_nobody_read_did_not_hold() {
@@ -779,7 +848,8 @@ async fn kept_as_ordinary(line: &str, busy: &'static str) -> Back {
     }
     let mut asked = fix_production();
     let moment = asked.moment.as_mut().unwrap();
-    moment.line.as_mut().unwrap().text = line.into();
+    // As the person's screen has it.
+    moment.line.as_mut().unwrap().text = line.replace(SECRET, HIDDEN);
     moment.worker = None;
     let made = s.start(asked).await;
     s.cloud.lock().unwrap().page = 2;

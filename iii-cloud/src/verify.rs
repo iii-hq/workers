@@ -17,6 +17,7 @@ use crate::held::{
     never, new_error, unread, verdict, without_words,
 };
 use crate::moment::{self, Evidence, Moment, stamp, time};
+use crate::redact::HIDDEN;
 use crate::said::{
     CapReason, Crashed, LogLevel, Said as Log, SaidGroup, SaidRequest, SaidState, said_apart,
     sentence_of,
@@ -197,6 +198,13 @@ impl Sought {
         g.worker == self.worker && moment::same_words(&self.head, &sentence_of(&g.sample.text))
     }
 
+    /// It may be: what differs is in a part that is hidden, or was cut.
+    fn may_be(&self, g: &SaidGroup) -> bool {
+        g.worker == self.worker
+            && !self.is_like(g)
+            && may_say(&self.head, &sentence_of(&g.sample.text))
+    }
+
     /// The line is there, and what caused it that time may be in one that was not read.
     fn is_open(&self, told: &Log) -> bool {
         let open = |g: &SaidGroup| g.open || !told.crashes;
@@ -204,12 +212,31 @@ impl Sought {
     }
 }
 
+/// Two sentences are the same as far as both can be read: until the first part that is hidden or was cut in one of them,
+/// and from the last one on.
+fn may_say(a: &str, b: &str) -> bool {
+    let read = |s: &str| {
+        let kept = s.strip_suffix("...").filter(|s| s.len() > 400);
+        let end = s.rfind(HIDDEN).map_or(0, |at| at + HIDDEN.len());
+        (
+            kept.is_none() && end == 0,
+            s.find(HIDDEN).or(kept.map(str::len)).unwrap_or(s.len()),
+            kept.map_or(s.len() - end, |_| 0),
+        )
+    };
+    let ((a_whole, a_start, a_end), (b_whole, b_start, b_end)) = (read(a), read(b));
+    let (start, end) = (a_start.min(b_start), a_end.min(b_end));
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    !(a_whole && b_whole) && a[..start] == b[..start] && a[a.len() - end..] == b[b.len() - end..]
+}
+
 /// The longest words between the values of `head` that `line` has as they are. Only what a program writes the same way
 /// in plain text and in JSON.
 fn piece_of(head: &str, line: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || " _-.:,=()".contains(c);
     let mut fixed = String::new();
-    let mut rest = head;
+    let head = head.replace(HIDDEN, "\n");
+    let mut rest = head.as_str();
     while let Some((before, hole)) = rest.split_once('{') {
         fixed.push_str(before);
         fixed.push('\n');
@@ -1021,6 +1048,7 @@ async fn alone(
         if let Some(times) = times(&again(sign, &own), all_read(true, &own)) {
             return Ok(Some(times));
         }
+        blurred(sign, &own)?;
         // What caused it may be on a line without those words.
         if own.groups.iter().any(|g| s.is_like(g)) {
             // It may be told, once all the crashes were looked for.
@@ -1034,9 +1062,19 @@ async fn alone(
             return Err(missing);
         }
     }
-    Ok(None)
+    blurred(sign, told).map(|()| None)
 }
 
+/// None of `told` is a line of the sign but for a part that is hidden.
+fn blurred(sign: &Sign, told: &Log) -> Fact<()> {
+    let may_be = |g: &SaidGroup| sign.sought.iter().any(|s| s.may_be(g));
+    match told.groups.iter().any(may_be) {
+        true => Err(never(BLURRED)),
+        false => Ok(()),
+    }
+}
+
+const BLURRED: &str = "The log says the same line again but for a part that is hidden, so nobody knows whether it is the same problem. Look at it yourself.";
 const SAME_LINE: &str = "The log says the same line again, and is too long to tell whether for the same cause. Look at it yourself.";
 const NOT_ALONE: &str = "The log is too long to read all of it, and this line can't be looked for by itself, so nobody knows. Look at it yourself.";
 
@@ -1588,6 +1626,33 @@ mod tests {
         // Nobody knows which worker it is about: any.
         m.worker = None;
         assert!(new(&of("mail", LogLevel::Error), None, &none, &m));
+    }
+
+    /// A part that is hidden says nothing of what is there: the rest is what there is to go by.
+    #[test]
+    fn a_line_with_a_hidden_part_is_compared_by_the_rest() {
+        let key = format!("no label for key={HIDDEN} of courier");
+        let long = "a van ".repeat(100);
+        for (head, line, may) in [
+            (key.as_str(), "no label for key=abc of courier", true),
+            (key.as_str(), "no label for key=abc of support", false),
+            (key.as_str(), "no label for van=abc of courier", false),
+            ("no label for key=abc of courier", key.as_str(), true),
+            (HIDDEN, "no label", true),
+            ("no label", "no labels", false),
+            ("no label...", "no label for courier", false),
+            (&format!("{long}and..."), &format!("{long}..."), true),
+            (&format!("{long}and..."), &format!("the {long}..."), false),
+        ] {
+            assert_eq!(may_say(head, line), may, "{head} | {line}");
+        }
+        assert_eq!(
+            piece_of(&key, &key).as_deref(),
+            Some("no label for key="),
+            "never the word that says that something is hidden"
+        );
+        let line = format!("up {HIDDEN}");
+        assert_eq!(piece_of(&line, &line), None);
     }
 
     #[test]
