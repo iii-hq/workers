@@ -1227,7 +1227,9 @@ index's), so an app observes one conversation with
 (a session lookup failed, or a session or ancestor is missing).
 `harness::status`
 and `harness::on-turn-completed` expose `open_asks`, counting entries in
-`open` or `expired`. `harness::status` also returns the session's `todo` list
+`open` or `expired`. The end of a turn another harness runs says `1` when the
+count cannot be read: hold, and read `harness::status`. `harness::status` also
+returns the session's `todo` list
 (see [Execution list](#execution-list-harnesstodo)).
 
 At a blocking expiry, the entry moves to `expired` and the harness sends the

@@ -251,6 +251,11 @@
   harness took before it died is carried out by the next, and a call that was already running then is
   closed as interrupted, not run again. An error means that the answer was not taken. A hook that
   held a call and observes it again after the release reads `call.released: true`.
+- **A turn in another harness that ended on a question is not announced with none open.** The end
+  of such a turn counts the session's open questions for `harness::on-turn-completed`, and a count
+  that could not be read went out as `open_asks: 0`: the board moved the card on while its agent
+  waited on the person. It now goes out as `1`, so a reader of the event holds and reads
+  `harness::status`, which has the count or says that it cannot be read.
 - **A message sent right after a Stop is answered.** While the stopped turn still ended, the
   message joined its queue and the turn's end dropped it: the person saw it in the chat with
   nothing after it. A person's message that comes after `harness::stop` now gets the next turn; so
