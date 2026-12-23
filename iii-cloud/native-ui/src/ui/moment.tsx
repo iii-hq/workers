@@ -327,11 +327,13 @@ export function Memory(props: {
         kind="bar"
         width={-1}
         height={props.height}
-        series={points()}
+        // A bar that is touched says its number: in a measure that is read.
+        series={points().map((p) => (p === null ? null : Math.round(p / MIB)))}
+        unit="MiB"
         tones={tones()}
         min={0}
-        max={props.group.limit ? props.group.limit * 1.08 : null}
-        thresholds={props.group.limit ? [{ value: props.group.limit, tone: 'muted' }] : null}
+        max={props.group.limit ? (props.group.limit / MIB) * 1.08 : null}
+        thresholds={props.group.limit ? [{ value: props.group.limit / MIB, tone: 'muted' }] : null}
       />
       <For each={restarts()}>
         {(at) => (
@@ -344,6 +346,7 @@ export function Memory(props: {
   )
 }
 const KILL = 6
+const MIB = 1024 * 1024
 
 /** The warnings and the errors of the log, one bar a stretch: red where one was an error. */
 export function ProblemsChart(props: { place: Place; height: number }) {
