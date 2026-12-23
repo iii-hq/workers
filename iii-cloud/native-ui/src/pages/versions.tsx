@@ -26,9 +26,9 @@ import {
 import { pullRequest } from '../actions'
 import type { Commit, Env, Project } from '../model/api'
 import { type Had, inWords, lackingFor, type Uneven as Odd, unevenOf, type Values } from '../model/values'
-import { aheadOf, between, inOrder, isGoing, type Place, placeOf, type Ready, skipped } from '../model/versions'
+import { aheadOf, inOrder, isGoing, type Place, placeOf, type Ready, skipped } from '../model/versions'
 import { and, many, titleOf, why } from '../model/words'
-import { commitsAsk, FN, useRead, useReads, useWorld, valuesAsk, type World } from '../store'
+import { commitsAsk, FN, useCrossings, useRead, useReads, useWorld, valuesAsk, type World } from '../store'
 import { Gate } from '../ui/gate'
 import { openEnv, readyTitle } from '../ui/need'
 import { Each, EnvTag, Heading, huesOf, room, Silence, Small, StateMark } from '../ui/parts'
@@ -157,10 +157,8 @@ const boardWidth = () => iii.env.width - TAKE - 60
 /** On a desk, beside the board: what would go up, and what else isn't the same everywhere. */
 function Take(props: { project: Project; projects: readonly Project[]; world: World }) {
   const ready = createMemo(() => aheadOf(props.project) as Ready)
-  const list = useRead<readonly Commit[]>(() => commitsAsk(ready().from))
-  const waiting = createMemo(() =>
-    between(list().value ?? [], ready().from.current?.sha ?? null, ready().to.current?.sha ?? null),
-  )
+  const between = useCrossings(() => [ready()])
+  const waits = () => between(ready())?.waiting ?? []
   const others = createMemo(() =>
     props.projects
       .filter((p) => p.repository)
@@ -188,12 +186,12 @@ function Take(props: { project: Project; projects: readonly Project[]; world: Wo
           <Column gap={4}>
             <Heading title={`${props.project.name}, ${ready().from.name} to ${ready().to.name}`.toUpperCase()} />
             <Text role="title" maxLines={2}>
-              {waiting().commits.length
-                ? `${waiting().more ? 'More than ' : ''}${many(waiting().commits.length, 'commit')} to take`
+              {waits().length
+                ? `${between(ready())?.more ? 'More than ' : ''}${many(waits().length, 'commit')} to take`
                 : 'Something new to take'}
             </Text>
           </Column>
-          <For each={waiting().commits.slice(0, SHOWN)}>
+          <For each={waits().slice(0, SHOWN)}>
             {(c) => (
               <Column gap={2}>
                 <Text maxLines={2}>{c.message || c.sha.slice(0, 7)}</Text>
@@ -222,14 +220,7 @@ function Take(props: { project: Project; projects: readonly Project[]; world: Wo
         <Divider />
         <Column padding={16} gap={12}>
           <Lacking ready={ready()} world={props.world} at />
-          <WayUp
-            ready={ready()}
-            commits={list().value}
-            world={props.world}
-            testTag={`take:${props.project.id}`}
-            weight={1}
-            told
-          />
+          <WayUp ready={ready()} testTag={`take:${props.project.id}`} />
         </Column>
       </Show>
     </Column>
@@ -266,6 +257,7 @@ function Board(props: {
     return e ? commitsAsk(e) : null
   })
   const ready = createMemo(() => aheadOf(p()))
+  const between = useCrossings(() => (ready() && p().repository ? [ready() as Ready] : []))
   /** One line for a commit, and room beside its mark for the version and its time. */
   const wide = () => room() === 'desk' && cells().length <= 5
   const cell = () => (wide() ? CELL : cells().length > 3 ? 48 : 64)
@@ -281,9 +273,7 @@ function Board(props: {
   })
   const hidden = () => {
     const r = ready()
-    const all = list().value
-    if (!r || !all) return 0
-    return Math.max(0, between(all, r.from.current?.sha ?? null, r.to.current?.sha ?? null).commits.length - SHOWN)
+    return r ? Math.max(0, (between(r)?.waiting.length ?? 0) - SHOWN) : 0
   }
   const Commit = (row: { of: Commit }) => (
     <Show
@@ -325,7 +315,7 @@ function Board(props: {
       <Row gap={8} align="center">
         <StatusDot hue={props.hue} />
         <Text role="heading" weight={1} maxLines={2}>
-          {ready() ? readyTitle(ready() as Ready, list().value) : p().name}
+          {ready() ? readyTitle(ready() as Ready, between(ready() as Ready)) : p().name}
         </Text>
       </Row>
       <Show when={envs().length} fallback={<Text tone="muted">It has no environment yet</Text>}>
@@ -404,7 +394,7 @@ function Board(props: {
         {(r) => (
           <>
             <Lacking ready={r()} world={props.world} at={props.compared} />
-            <WayUp ready={r()} commits={list().value} world={props.world} testTag={`take:${p().id}`} told />
+            <WayUp ready={r()} testTag={`take:${p().id}`} />
           </>
         )}
       </Show>

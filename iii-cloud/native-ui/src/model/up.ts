@@ -48,7 +48,8 @@ export function crossing(
   if (start < 0) return { waiting: [], more: true, base: null, only: [] }
   const mine = here.slice(start)
   const end = mine.findIndex(has)
-  if (end < 0) return { waiting: mine, more: true, base: null, only: [] }
+  // Without the other branch, one that isn't in the list says nothing of the ones that are.
+  if (end < 0) return { waiting: there ? mine : [], more: true, base: null, only: [] }
   const base = mine[end]
   const past = there?.findIndex((c) => isSame(c.sha, base.sha)) ?? 0
   return {
@@ -58,10 +59,11 @@ export function crossing(
     only: (there ?? []).slice(0, past).filter((c) => !here.some((x) => isSame(x.sha, c.sha))),
   }
 }
-/** What is newer still in another environment, and not here: said, for a person looks for it. */
+/** What another environment runs and this one's branch doesn't have: said, for a person looks for it. */
 export function onlyIn(other: readonly Commit[], here: readonly Commit[], runs: string | null): readonly Commit[] {
   const at = other.findIndex((c) => isSame(c.sha, runs))
-  return at > 0 ? other.slice(0, at).filter((c) => !here.some((x) => isSame(x.sha, c.sha))) : []
+  const end = other.findIndex((c, i) => i >= at && here.some((x) => isSame(x.sha, c.sha)))
+  return at < 0 || end < 0 ? [] : other.slice(at, end)
 }
 
 // ── What it would do there ──────────────────────────────────────────────────
@@ -87,7 +89,7 @@ const SETTING: Record<string, string> = {
   build: 'how it is built',
   runtimes: 'its runtimes',
   release: 'what runs first',
-  healthcheck: 'when it is live',
+  healthcheck: 'its health check',
   groups: 'its machines',
 }
 /** `{timeout: '30s'}` as `timeout` → `30s`, however deep. */
@@ -138,7 +140,7 @@ export function readReview(raw: unknown): Review | null {
 /** Whether somebody has to say yes to it there, and to what. */
 export const asksYes = (r: Pick<Review, 'makes' | 'replaces'> | null): string[] => [
   ...(r?.makes.length ? [`it makes ${and(r.makes)}`] : []),
-  ...(r?.replaces.length ? [`its file changes ${and(r.replaces.map((x) => x.setting))}`] : []),
+  ...(r?.replaces.length ? [`the file changes ${and(r.replaces.map((x) => x.setting))}`] : []),
 ]
 /** What is sent with that yes. */
 export const yesTo = (r: Pick<Review, 'makes' | 'replaces'> | null): Json => ({
@@ -146,37 +148,85 @@ export const yesTo = (r: Pick<Review, 'makes' | 'replaces'> | null): Json => ({
   ...(r?.replaces.length ? { confirm_overrides: true } : {}),
 })
 
+/** One thing a commit brings there that it lacks: said in its line, by the one that brought it. */
+export interface Fact {
+  id: string
+  text: string
+  /** It stops there until somebody answers. */
+  stops: boolean
+}
+export const factsOf = (r: Review): Fact[] => [
+  ...r.lacks.map((x) => ({ id: `lacks ${x.name}`, text: `needs ${x.name}`, stops: true })),
+  ...r.makes.map((x) => ({ id: `makes ${x}`, text: `makes ${x}`, stops: false })),
+  ...(r.workers?.added ?? []).map((x) => ({ id: `worker ${x}`, text: `a new worker, ${x}`, stops: false })),
+  ...r.replaces.map((x) => ({ id: `file ${x.setting}`, text: `the file sets ${x.setting}`, stops: false })),
+]
+
 /**
- * Which commit brought a need: the oldest whose plan has it. What one needs
- * the ones after it do too, so half of what is left is asked for at a time.
- * `has` is null where it isn't read yet; `ask` is the one to read next.
+ * Which commit brought something: the oldest whose review has it. What one
+ * brings the ones after it have too, so half of what is left is asked for at
+ * a time. `has` is null where that commit isn't read yet; `read` is every one
+ * this looks at, for whoever keeps them read.
  */
 export function broughtBy(
-  taken: readonly Commit[],
+  waiting: readonly Commit[],
   has: (sha: string) => boolean | null,
-): { by: Commit | null; ask: Commit | null } {
-  let [there, not] = [0, taken.length]
+): { by: Commit | null; read: string[] } {
+  let [there, not] = [0, waiting.length]
+  const read: string[] = []
   while (not - there > 1) {
     const half = (there + not) >> 1
-    const known = has(taken[half].sha)
-    if (known === null) return { by: null, ask: taken[half] }
+    const { sha } = waiting[half]
+    read.push(sha)
+    const known = has(sha)
+    if (known === null) return { by: null, read }
     if (known) there = half
     else not = half
   }
-  return { by: taken[there] ?? null, ask: null }
+  return { by: waiting[there] ?? null, read }
 }
+/** By commit, what it brought; and the ones to read to know. `newest` is the review of all of it. */
+export function broughtAll(
+  c: Pick<Crossing, 'waiting' | 'more'>,
+  newest: Review | null,
+  reviewOf: (sha: string) => Review | null,
+): { by: ReadonlyMap<string, readonly Fact[]>; read: readonly string[] } {
+  const [by, read] = [new Map<string, Fact[]>(), new Set<string>()]
+  for (const fact of newest ? factsOf(newest) : []) {
+    if (read.size >= MOST_READ) break
+    const found = broughtBy(c.waiting, (sha) => {
+      const r = reviewOf(sha)
+      return r && factsOf(r).some((f) => f.id === fact.id)
+    })
+    for (const sha of found.read) read.add(sha)
+    // Where the list ended first, the oldest one in it is only the last that could be looked at.
+    if (!found.by || (c.more && found.by === c.waiting[c.waiting.length - 1])) continue
+    by.set(found.by.sha, [...(by.get(found.by.sha) ?? []), fact])
+  }
+  return { by, read: [...read] }
+}
+/** Each is a whole plan of iii cloud's: past so many, what a commit brings isn't said in its line. */
+const MOST_READ = 8
 
 // ── In words ────────────────────────────────────────────────────────────────
 
 /** `5 commits wait on staging`, `2 of 5 commits go to production`. */
 export function upTitle(way: Ready, c: Crossing, taken: number): string {
   const all = c.waiting.length
-  if (!all) return c.more ? 'Its commits can’t be compared' : `${called(way.to)} has all of ${way.from.name}`
+  if (!all) return c.more ? 'They can’t be compared' : `${capital(way.to.name)} has all of ${way.from.name}`
   const n = c.more ? `More than ${many(all, 'commit')}` : many(all, 'commit')
   if (taken < all) return `${taken} of ${c.more ? 'more than ' : ''}${many(all, 'commit')} to ${way.to.name}`
-  return `${n} ${all === 1 && !c.more ? 'waits' : 'wait'} on ${way.from.name}`
+  return `${n} ${all === 1 && !c.more ? 'waits' : 'wait'} in ${way.from.name}`
 }
-const called = (e: Env): string => `${e.name.charAt(0).toUpperCase()}${e.name.slice(1)}`
+/** What is missing on the other side, as a title of its own. */
+export function needTitle(to: Env, r: Review | null): string {
+  if (!r) return `What ${to.name} lacks isn’t known`
+  if (r.blocks.length) return 'Something stands in its way'
+  if (r.lacks.length) return `It lacks ${r.lacks.length === 1 ? 'one secret' : `${r.lacks.length} values`}`
+  if (r.makes.length || r.replaces.length) return 'It waits there for a yes'
+  return `${capital(to.name)} has what it needs`
+}
+const capital = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 
 /** Whether a pull request is between the two: they deploy two branches. */
 export const byPull = (way: Ready): boolean => way.from.branch !== way.to.branch
@@ -186,6 +236,7 @@ export function upSteps(way: Ready, taken: number, review: Review | null): StepI
   const { from, to } = way
   const yes = asksYes(review)
   const [lacks, serves] = [review?.lacks.length ?? 0, to.current?.number ?? null]
+  const names = and(review?.lacks.map((x) => x.name) ?? [], 3)
   const begins = {
     push: 'Then it goes up by itself.',
     ci: 'Then your CI sends it there.',
@@ -196,7 +247,7 @@ export function upSteps(way: Ready, taken: number, review: Review | null): StepI
       ? [
           {
             title: 'A pull request opens on GitHub',
-            detail: `${many(taken, 'commit')} from ${from.branch} into ${to.branch}. ${called(to)} stays as it is.`,
+            detail: `${many(taken, 'commit')} from ${from.branch} into ${to.branch}. ${capital(to.name)} stays as it is.`,
           },
           { title: 'Somebody merges it there', detail: begins },
         ]
@@ -205,11 +256,7 @@ export function upSteps(way: Ready, taken: number, review: Review | null): StepI
       ? [
           {
             title: 'It waits for you here',
-            detail:
-              `${and([...(lacks ? [`it has no value for ${and(review?.lacks.map((x) => x.name) ?? [], 3)}`] : []), ...yes])}.`.replace(
-                /^i/,
-                'I',
-              ),
+            detail: capital(`${and([...(lacks ? [`it has no value for ${names}`] : []), ...yes])}.`),
           },
         ]
       : []),

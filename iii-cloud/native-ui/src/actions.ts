@@ -20,6 +20,7 @@ import {
 } from './model/api'
 import { canCancel } from './model/deploys'
 import { giveProduction } from './model/reach'
+import { type Review, yesTo } from './model/up'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -192,11 +193,14 @@ export const giveValue = (env: Env, d: Deployment, name: string, value: string):
   })
 
 export const sendKey = (e: Env): string => `send ${e.id}`
+/** iii cloud makes nothing of a plan that isn't the one that was read. */
+const planMoved = (e: unknown): boolean => (e as { code?: unknown } | null)?.code === 'CONFLICT'
 /**
  * The same code again: a version that waited, now that it has what it waited
  * for (iii cloud never takes one up by itself), or one that never went live.
+ * `review`: what was said of it on the screen, and the yes is to that only.
  */
-export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =>
+export const sendAgain = (env: Env, seen: Deployment, review?: Review | null): Promise<boolean | null> =>
   once(sendKey(env), async () => {
     const held = seen.status === 'needs_action'
     let sent = false
@@ -214,15 +218,23 @@ export const sendAgain = (env: Env, seen: Deployment): Promise<boolean | null> =
       sent = true
       const path = `${envPath(env)}/deployments`
       await (held
-        ? write(`send ${seen.id}`, path, { commit: seen.sha })
+        ? write(
+            `send ${seen.id}`,
+            path,
+            { commit: seen.sha, ...yesTo(review ?? null) },
+            'POST',
+            review?.mark ?? undefined,
+          )
         : write(`send ${seen.id}`, `${path}/${seen.id}/retry`))
       toast(`${called(env)} gets #${seen.number}’s ${seen.uploaded ? 'code' : 'commit'} again`, 'success')
       return true
     } catch (e) {
       toast(
-        sent && isLost(e)
-          ? `No answer about #${seen.number}. Look at the newest version before you try again.`
-          : `Couldn’t send #${seen.number} again: ${why(e)}`,
+        planMoved(e) && review
+          ? `What it does in ${env.name} changed meanwhile. Nothing was sent.`
+          : sent && isLost(e)
+            ? `No answer about #${seen.number}. Look at the newest version before you try again.`
+            : `Couldn’t send #${seen.number} again: ${why(e)}`,
         'error',
       )
       return false
@@ -273,21 +285,22 @@ export function pullRequest(ready: Ready): string | null {
   return `https://github.com/${project.repository}/compare/${branch(to.branch)}...${branch(from.branch)}`
 }
 
-export const upKey = (r: Ready): string => `up ${r.from.id} ${r.to.id} ${r.from.current?.sha}`
+/** Up to one commit; missing: up to what its environment runs. */
+export const upKey = (r: Ready, upTo = r.from.current?.sha): string => `up ${r.from.id} ${r.to.id} ${upTo}`
 /** What came of each way up asked for here: a pull request on GitHub, or why there is none. */
 type Taken = { number: number; url: string } | { failed: string }
 const [taken, setTaken] = createSignal<ReadonlyMap<string, Taken>>(new Map())
-export const takenUp = (r: Ready): Taken | undefined => taken().get(upKey(r))
+export const takenUp = (r: Ready, upTo?: string): Taken | undefined => taken().get(upKey(r, upTo))
 
 /**
  * Opens the pull request, or finds the one already open. It takes the commits
- * that were on the screen: when the branch went on since, only up to the one
- * its environment runs.
+ * that were on the screen: up to the one the person stopped at, or when the
+ * branch went on since, up to the one its environment runs.
  */
-export const takeUp = (r: Ready, commits: readonly Commit[] | null): Promise<boolean | null> =>
-  once(upKey(r), async () => {
-    const keep = (t: Taken) => setTaken((all) => new Map(all).set(upKey(r), t))
-    const sha = r.from.current?.sha
+export const takeUp = (r: Ready, commits: readonly Commit[] | null, upTo?: string): Promise<boolean | null> =>
+  once(upKey(r, upTo), async () => {
+    const keep = (t: Taken) => setTaken((all) => new Map(all).set(upKey(r, upTo), t))
+    const sha = upTo ?? r.from.current?.sha
     const whole = !sha || commits?.[0]?.sha === sha
     try {
       const pr = obj(
@@ -310,6 +323,41 @@ export const takeUp = (r: Ready, commits: readonly Commit[] | null): Promise<boo
           : `It couldn’t be opened from here: ${why(e)}`,
       })
       return false
+    }
+  })
+
+/**
+ * Where both follow one branch there is no pull request: the commit itself is
+ * sent. Only the plan that was on the screen, and only over what served then.
+ */
+export const sendUp = (way: Ready, sha: string, review: Review): Promise<string | null> =>
+  once(upKey(way, sha), async () => {
+    const [{ to }, path] = [way, `${envPath(way.to)}/deployments`]
+    let sent = false
+    try {
+      const [newest] = readDeployments(await cloud(path))
+      if ((newest?.id ?? null) !== (to.latest ?? to.current)?.id) {
+        toast(`${called(to)} got #${newest?.number} meanwhile. Nothing was sent.`, 'error')
+        return null
+      }
+      sent = true
+      const made = readDeployment(
+        await write(`up ${to.id} ${sha}`, path, { commit: sha, ...yesTo(review) }, 'POST', review.mark ?? undefined),
+      )
+      toast(made ? `${called(to)} gets it as #${made.number}` : `${called(to)} gets it`, 'success')
+      return made?.id ?? null
+    } catch (e) {
+      toast(
+        planMoved(e)
+          ? `What it does in ${to.name} changed meanwhile. Nothing was sent.`
+          : sent && isLost(e)
+            ? `No answer about it. Look at ${called(to)}’s newest version before you try again.`
+            : `Couldn’t send it: ${why(e)}`,
+        'error',
+      )
+      return null
+    } finally {
+      againEnv(to.id)
     }
   })
 

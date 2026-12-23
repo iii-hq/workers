@@ -1,4 +1,5 @@
 /** What the screens say, from what iii cloud answers: every rule is a pure function. */
+
 import { inflateSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import {
@@ -23,7 +24,8 @@ import { headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../sr
 import { picture } from '../src/model/png'
 import { BOX, edgeOf } from '../src/model/release'
 import { reuse } from '../src/model/same'
-import { aheadOf, between, inOrder, movedOn, placeOf, readyOf, servedAt, skipped, wayBack } from '../src/model/versions'
+import { crossing } from '../src/model/up'
+import { aheadOf, inOrder, movedOn, placeOf, readyOf, servedAt, skipped, wayBack } from '../src/model/versions'
 import { lasting, needsOf, shareText, speaksOfMoney, why } from '../src/model/words'
 import {
   answer,
@@ -234,16 +236,13 @@ describe('from staging to production', () => {
     const shop = projectOf(w, 'shop')
     const ahead = aheadOf(shop)
     expect([ahead?.from.name, ahead?.to.name]).toEqual(['staging', 'production'])
-    expect(between(commitsOf(w, 'shop-stg'), 'b27e0d4', '51ad9c0').commits).toHaveLength(5)
+    expect(crossing(commitsOf(w, 'shop-stg'), null, 'b27e0d4', '51ad9c0').waiting).toHaveLength(5)
     // #214 is on its way there: that is the news.
     expect(readyOf(shop)).toBeNull()
   })
   it('does not offer a version older than what production runs', () => {
     expect(aheadOf(projectOf(world(), 'courier'))).toBeNull()
     expect(aheadOf(projectOf(world(), 'support'))).toBeNull()
-  })
-  it('says when the list ends before production’s commit', () => {
-    expect(between(commitsOf(world(), 'shop-stg'), 'b27e0d4', 'zzz')).toMatchObject({ more: true })
   })
   it('places a commit in each environment', () => {
     const w = world()

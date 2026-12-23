@@ -1,0 +1,167 @@
+/**
+ * A value that isn't there yet, given in its place: made at random and seen
+ * by nobody, copied from where it is without being shown, or typed. Where it
+ * goes is production most of the time, so each of them is held there.
+ */
+
+import {
+  Button,
+  Column,
+  createMemo,
+  createSignal,
+  iii,
+  type JSX,
+  onCleanup,
+  Row,
+  Show,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { isBusy } from '../actions'
+import { GENERATE, type Give, give, SAVE, setKey } from '../actions-inside'
+import type { Env } from '../model/api'
+import type { Values } from '../model/values'
+import { and } from '../model/words'
+import { FN, useRead, valuesAsk, type World } from '../store'
+import { HoldOr } from './give'
+
+export function Lack(props: {
+  name: string
+  readers: readonly string[]
+  to: Env
+  /** Where the code that needs it comes from: most of the time it has one. */
+  from: Env | null
+  world: World
+  onGiven?: () => void
+  /** What stands before its name. */
+  children?: JSX.Element
+}) {
+  const [typing, setTyping] = createSignal(false)
+  const [typed, setTyped] = createSignal('')
+  onCleanup(() => setTyped(''))
+  const readable = () => props.world.can(FN.values)
+  const there = useRead<Values>(() => (readable() ? valuesAsk(props.to) : null))
+  const source = useRead<Values>(() => (readable() && props.from ? valuesAsk(props.from) : null))
+  const known = () => there().value?.values.find((v) => v.name === props.name)
+  /** `to` may not know the name yet: then what is set where the code comes from is what can be copied. */
+  const from = createMemo(() => {
+    const [k, f] = [known(), props.from]
+    if (!f) return null
+    return (k ? k.copies.includes(f.id) : source().value?.values.some((v) => v.name === props.name && v.had === 'set'))
+      ? f
+      : null
+  })
+  const busy = () => isBusy(setKey(props.to, props.name))
+  const ready = () => !busy() && iii.env.online
+  const may = () => props.world.can(SAVE) && there().value?.save === 'ok'
+  const send = async (what: Give) => {
+    // From here on only the call has it.
+    setTyped('')
+    if (await give(props.to, props.name, { set: false, at: null }, what)) {
+      setTyping(false)
+      props.onGiven?.()
+    }
+  }
+  const type = () => {
+    if (typed() && !busy()) void send({ how: 'typed', value: typed(), secret: true })
+  }
+  const says = () =>
+    [
+      props.readers.length ? `${and(props.readers, 3)} ${props.readers.length > 1 ? 'read' : 'reads'} it.` : '',
+      from() ? `${props.to.name} has none, ${from()?.name} has one.` : `${props.to.name} has none.`,
+    ]
+      .filter((x) => x)
+      .map((x) => x.replace(/^./, (c) => c.toUpperCase()))
+      .join(' ')
+  return (
+    <Column gap={10} testTag={`lack:${props.name}`}>
+      <Column gap={2}>
+        <Text role="code" maxLines={2} overflow="middle">
+          {props.name}
+        </Text>
+        <Text role="small" tone="muted" maxLines={3}>
+          {says()}
+        </Text>
+      </Column>
+      <Show
+        when={may()}
+        fallback={
+          <Show when={there().value || there().error || !readable()}>
+            <Text role="small" tone="attention" testTag={`cant-give:${props.name}`}>
+              {props.world.can(SAVE) && there().value
+                ? `Only an owner or an admin gives ${props.to.name} a value. Ask an owner of the team.`
+                : 'It can’t be given from here now.'}
+            </Text>
+          </Show>
+        }
+      >
+        <Show when={typing()}>
+          <TextField
+            testTag={`field:${props.name}`}
+            a11yLabel={`The value of ${props.name} on ${props.to.name}`}
+            keyboard="password"
+            leadingIcon="lock"
+            placeholder={`A value for ${props.to.name}`}
+            imeAction="done"
+            value={typed()}
+            enabled={!busy()}
+            onChange={setTyped}
+          />
+        </Show>
+        <Row gap={8} wrap>
+          <Show
+            when={typing()}
+            fallback={
+              <>
+                <Show when={props.world.can(GENERATE)}>
+                  <HoldOr
+                    testTag={`make:${props.name}`}
+                    env={props.to}
+                    enabled={ready()}
+                    loading={busy()}
+                    onDone={() => void send({ how: 'random' })}
+                    text="Make one"
+                  />
+                </Show>
+                <Show when={from()}>
+                  {(e) => (
+                    <HoldOr
+                      testTag={`copy:${props.name}`}
+                      env={props.to}
+                      enabled={ready()}
+                      onDone={() => void send({ how: 'copy', from: e() })}
+                      text={`Copy ${e().name}’s`}
+                    />
+                  )}
+                </Show>
+                <Button testTag={`type:${props.name}`} kind="ghost" enabled={ready()} onPress={() => setTyping(true)}>
+                  Type it
+                </Button>
+              </>
+            }
+          >
+            <HoldOr
+              testTag={`set:${props.name}`}
+              env={props.to}
+              primary
+              enabled={typed().length > 0 && ready()}
+              loading={busy()}
+              onDone={type}
+              text="Set it"
+            />
+            <Button
+              testTag={`back:${props.name}`}
+              kind="ghost"
+              onPress={() => {
+                setTyped('')
+                setTyping(false)
+              }}
+            >
+              Another way
+            </Button>
+          </Show>
+        </Row>
+      </Show>
+    </Column>
+  )
+}

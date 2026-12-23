@@ -64,8 +64,9 @@ import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
 import type { Known } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
+import { type Crossing, crossing, type Review, readReview } from './model/up'
 import { readValues, type Values } from './model/values'
-import { aheadOf } from './model/versions'
+import { aheadOf, type Ready } from './model/versions'
 import { DAY, isMissing, MINUTE, Refusal, SECOND } from './model/words'
 
 export const FN = {
@@ -437,6 +438,12 @@ export const valuesAsk = (e: Place): Ask<Values> => ({
   every: 5 * MINUTE,
   run: async () => sure(readValues, await iii.call(FN.values, { environment_id: e.id }, { timeoutMs: 30_000 })),
 })
+/** What a commit would need and change there. It is a heavy question: once every five minutes at most, by the commit. */
+export const planAsk = (e: Place, sha: string): Ask<Review | null> => ({
+  key: `plan ${e.id} ${sha}`,
+  every: 5 * MINUTE,
+  run: async () => readReview(await cloud(`${envPath(e)}/plan`, { commit: sha })),
+})
 export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act[]> => ({
   key: `activity ${p.id}`,
   every: 2 * MINUTE,
@@ -605,22 +612,30 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
   }
 }
 
-/** How many commits wait, per project with something ready: the branch of the environment they come from says it. */
-export function useWaiting(world: World, most = 8): (projectId: string) => readonly Commit[] | null {
-  const from = createMemo(() =>
-    world.projects().flatMap((p) => {
-      const r = aheadOf(p)
-      return r && p.repository ? [{ project: p.id, env: r.from }] : []
-    }),
-  )
+/** What waits between two environments, by the branches of both; null: not read yet, or there is no way between them. */
+export function useCrossings(ways: Accessor<readonly Ready[]>): (way: Ready) => Crossing | null {
   const lists = useReads<readonly Commit[]>(() =>
-    from()
-      .slice(0, most)
-      .map((x) => commitsAsk(x.env)),
+    [...new Map(ways().flatMap((w) => [w.from, w.to].map((e) => [e.id, e] as const))).values()].map(commitsAsk),
   )
+  return ({ from, to }) => {
+    const [here, there] = [from, to].map((e) => lists().get(`commits ${e.id}`))
+    if (!here?.value || !(there?.value || there?.error)) return null
+    return crossing(here.value, there.value ?? null, from.current?.sha ?? null, to.current?.sha ?? null)
+  }
+}
+/** The same, per project with something ready to go up. */
+export function useWaiting(world: World, most = 8): (projectId: string) => Crossing | null {
+  const ways = createMemo(() =>
+    world
+      .projects()
+      .flatMap((p) => (p.repository ? [aheadOf(p)] : []))
+      .filter((r) => r !== null)
+      .slice(0, most),
+  )
+  const between = useCrossings(ways)
   return (projectId) => {
-    const x = from().find((f) => f.project === projectId)
-    return x ? (lists().get(`commits ${x.env.id}`)?.value ?? null) : null
+    const way = ways().find((w) => w.project.id === projectId)
+    return way ? between(way) : null
   }
 }
 

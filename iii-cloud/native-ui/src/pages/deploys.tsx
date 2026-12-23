@@ -22,9 +22,9 @@ import { Switch as Choose } from 'solid-js'
 import { pullRequest } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { clock, pageOf, type Turn } from '../model/deploys'
-import { backTo, between, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
+import { backTo, inTheWay, isGoing, type Ready, readyOf, wayBack } from '../model/versions'
 import { grouped, lasting, many, titleOf, why } from '../model/words'
-import { againEnv, commitsAsk, FN, now, useRead, type World } from '../store'
+import { againEnv, FN, now, useCrossings, type World } from '../store'
 import { How, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { Turns, topOf, WEEKS, Week, weeksFrom } from '../ui/turns'
@@ -334,11 +334,10 @@ function Next(props: { history: History; turn: Turn; small?: boolean }) {
   const env = () => h().env()
   const d = () => props.turn.d
   const ready = useReady(h().world, env)
-  const commits = useRead(() => (ready() ? commitsAsk((ready() as Ready).from) : null))
+  const between = useCrossings(() => (ready() ? [ready() as Ready] : []))
   const waiting = () => {
-    const r = ready()
-    const b = r && between(commits().value ?? [], r.from.current?.sha ?? null, r.to.current?.sha ?? null)
-    return b?.commits.length ?? 0
+    const c = ready() && between(ready() as Ready)
+    return c && !c.more ? c.waiting.length : 0
   }
   const next = createMemo(() =>
     nextOf(
@@ -399,12 +398,9 @@ function Next(props: { history: History; turn: Turn; small?: boolean }) {
             {(b) => (
               <WayUp
                 ready={b().ready}
-                commits={commits().value}
-                world={h().world}
                 testTag="bring"
                 small={props.small}
                 label={`Bring ${waiting() ? many(waiting(), 'commit') : 'what is new'} from ${b().ready.from.name}`}
-                told
                 weight={1}
               />
             )}

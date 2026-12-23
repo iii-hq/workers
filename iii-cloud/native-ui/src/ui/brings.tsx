@@ -6,24 +6,16 @@ import { give, SAVE, setKey } from '../actions-inside'
 import type { Deployment, Env } from '../model/api'
 import { sum } from '../model/day'
 import { missingOf } from '../model/needs'
-import { bringsOf, hostOf, type Plan, readPlan } from '../model/settings'
+import { bringsOf, hostOf } from '../model/settings'
 import type { Values } from '../model/values'
-import { and, MINUTE, shareText } from '../model/words'
-import { cloud, envPath, useRead, valuesAsk, type World } from '../store'
+import { and, shareText } from '../model/words'
+import { planAsk, useRead, valuesAsk, type World } from '../store'
 import { HoldOr } from './give'
 import { Heading, Small } from './parts'
 
 export function Brings(props: { env: Env; d: Deployment; world: World }) {
   const env = () => props.env
-  const plan = useRead<Plan | null>(() =>
-    props.d.sha && !props.d.uploaded
-      ? {
-          key: `plan ${env().id} ${props.d.sha}`,
-          every: 5 * MINUTE,
-          run: async () => readPlan(await cloud(`${envPath(env())}/plan`, { commit: props.d.sha })),
-        }
-      : null,
-  )
+  const plan = useRead(() => (props.d.sha && !props.d.uploaded ? planAsk(env(), props.d.sha) : null))
   const values = useRead<Values>(() => (missingOf(props.d).length ? valuesAsk(env()) : null))
   const lacks = createMemo(() => missingOf(props.d).filter((name) => !given(props.d).has(name)))
   const found = (name: string) => values().value?.values.find((v) => v.name === name)

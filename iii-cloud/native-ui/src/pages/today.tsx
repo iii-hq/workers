@@ -19,9 +19,10 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { isBusy, start, startKey } from '../actions'
-import type { Act, Commit, Deployment, Env, Group as Machines, Usage } from '../model/api'
+import type { Act, Deployment, Env, Group as Machines, Usage } from '../model/api'
 import { isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
 import { failedText, headline, type Need, needsOfAll } from '../model/needs'
+import type { Crossing } from '../model/up'
 import { inOrder, isGoing, marksIn } from '../model/versions'
 import { doing, grouped, titleOf } from '../model/words'
 import { activityAsk, groupsAsk, usageAsk, useCanWrite, useRead, useReads, type World } from '../store'
@@ -47,7 +48,7 @@ interface Group {
 export function Today(props: {
   world: World
   hue: (projectId: string) => Hue
-  waiting: (projectId: string) => readonly Commit[] | null
+  waiting: (projectId: string) => Crossing | null
 }) {
   const w = () => props.world
   const [order, setOrder] = createSignal(0)
@@ -132,7 +133,7 @@ export function Today(props: {
                       hue={props.hue(e().projectId)}
                       state={w().state(e())}
                       need={needOf(e())}
-                      commits={props.waiting(e().projectId)}
+                      waiting={props.waiting(e().projectId)}
                       hours={hours()}
                       at={at()}
                       onMoment={setAt}
@@ -170,7 +171,7 @@ function EnvLine(props: {
   hue: Hue
   state: State
   need: Need | null
-  commits: readonly Commit[] | null
+  waiting: Crossing | null
   hours: number
   at: number | null
   onMoment: (at: number) => void
@@ -290,12 +291,12 @@ function EnvLine(props: {
               testTag={n().key}
             >
               <Text role={n().kind === 'question' ? 'body' : 'strong'} maxLines={3}>
-                {titleOfNeed(n(), n().ready ? props.commits : null)}
+                {titleOfNeed(n(), n().ready ? props.waiting : null)}
               </Text>
               <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>
                 {n().detail}
               </Text>
-              <NeedActions need={n()} world={props.world} commits={props.commits} small />
+              <NeedActions need={n()} world={props.world} small />
             </Card>
           )}
         </Show>
