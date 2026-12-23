@@ -38,7 +38,11 @@ export async function inChrome(html: string): Promise<string> {
   await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready))
   const profile = mkdtempSync(join(tmpdir(), 'nui-chrome-'))
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
-  const browser = spawn(chrome as string, [...FLAGS, `--user-data-dir=${profile}`, url], { stdio: 'ignore' })
+  // A group of its own, so that its helpers end with it: one that lives on writes in the profile while it is removed.
+  const browser = spawn(chrome as string, [...FLAGS, `--user-data-dir=${profile}`, url], {
+    stdio: 'ignore',
+    detached: true,
+  })
   const gone = new Promise<void>((ready) => browser.on('exit', () => ready()))
   try {
     return await Promise.race([
@@ -48,10 +52,19 @@ export async function inChrome(html: string): Promise<string> {
       }),
     ])
   } finally {
-    browser.kill('SIGKILL')
+    try {
+      process.kill(-(browser.pid as number), 'SIGKILL')
+    } catch {
+      // It is gone already.
+    }
     await gone
     server.close()
     server.closeAllConnections()
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    } catch (err) {
+      // A folder left in the temporary one says nothing of what was tested.
+      console.warn(`${profile} stays: ${err}`)
+    }
   }
 }
