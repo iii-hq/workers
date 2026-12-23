@@ -300,9 +300,7 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         <Show when={writing()}>
           <NewIssue
             repo={now()?.repo ?? repos()[0]?.repo ?? ''}
-            repos={repos()
-              .slice(0, MOST)
-              .map((r) => r.repo)}
+            repos={repos().map((r) => r.repo)}
             triage
             onDone={() => setWriting(false)}
           />

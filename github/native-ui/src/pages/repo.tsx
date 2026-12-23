@@ -451,19 +451,32 @@ function Out(props: {
   )
 }
 
-/** `repos`: the ones to choose from; without them it goes in `repo`. */
+/** `repos`: the ones to choose from, with `repo` picked; without them it goes in `repo`. */
 export function NewIssue(props: { repo: string; repos?: string[]; triage: boolean; onDone: () => void }) {
-  const [where, setWhere] = createSignal(props.repo)
-  const choices = useSlot(() => (props.triage ? choicesSlot(where()) : null))
-  const [title, setTitle, sendTitle] = useWords(where, `title ${props.repo}`)
-  const [body, setBody, sendBody] = useWords(where, `issue ${props.repo}`)
+  const about = props.repos ? '' : props.repo
+  const [at, setAt] = createSignal(props.repo)
+  const [title, setTitle, sendTitle] = useWords(at, `title ${about}`)
+  const [body, setBody, sendBody] = useWords(at, `issue ${about}`)
+  // The words stay with the repository they are for: an issue meant for a private one opens in no other.
+  const [kept, keep] = useWords(at, `in ${about}`)
+  if (!title() && !body()) keep('')
+  /** '' when it can no longer be chosen: the person says where. */
+  const where = () => {
+    const repo = kept() || at()
+    return props.repos?.some((r) => same(r, repo)) === false ? '' : repo
+  }
+  const typed = (write: (text: string) => void) => (text: string) => {
+    keep(kept() || at())
+    write(text)
+  }
+  const choices = useSlot(() => (props.triage && where() ? choicesSlot(where()) : null))
   const [labels, setLabels] = createSignal<readonly string[]>([])
   const [mine, setMine] = createSignal(false)
   const [busy, setBusy] = createSignal(false)
   const flip = (l: string) => setLabels(labels().includes(l) ? labels().filter((x) => x !== l) : [...labels(), l])
   // What one picked is not what the next one wants.
   createEffect((was?: string) => {
-    const who = whoOn(where())
+    const who = whoOn(at())
     if (was && was !== who) {
       setLabels([])
       setMine(false)
@@ -472,8 +485,8 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
   })
   const here = useHere()
   const create = async () => {
-    if (busy() || !title().trim()) return
     const repo = where()
+    if (busy() || !repo || !title().trim()) return
     const [picked, own] = [[...labels()], mine()]
     let number: number | null = null
     setBusy(true)
@@ -493,14 +506,15 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
     <Column gap={12} padding={[0, 0, 16, 0]}>
       <Show when={props.repos}>
         <Row gap={8} wrap>
-          <For each={props.repos}>
+          <For each={props.repos?.filter((r, i) => i < 12 || same(r, where()) || same(r, props.repo))}>
             {(r) => (
               <Chip
                 testTag={`in-${r}`}
                 selected={same(r, where())}
                 onPress={() => {
                   setLabels([])
-                  setWhere(r)
+                  setAt(r)
+                  keep(r)
                 }}
               >
                 {r}
@@ -508,20 +522,23 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
             )}
           </For>
         </Row>
+        <Text testTag="issue-where" role="small" tone="warning" visible={!where()}>
+          Pick a repository: the one it was for is not in the list.
+        </Text>
       </Show>
       <TextField
         testTag="issue-title"
         placeholder="What is wrong, in one line"
         value={title()}
         autofocus
-        onChange={setTitle}
+        onChange={typed(setTitle)}
       />
       <TextField
         testTag="issue-body"
         placeholder="What you did, what you saw, what you expected"
         value={body()}
         lines={4}
-        onChange={setBody}
+        onChange={typed(setBody)}
       />
       <Show when={choices.value()?.labels.length}>
         <Row gap={8} wrap testTag="issue-labels">
@@ -544,7 +561,7 @@ export function NewIssue(props: { repo: string; repos?: string[]; triage: boolea
         width={-1}
         kind="primary"
         loading={busy()}
-        enabled={!!title().trim()}
+        enabled={!!where() && !!title().trim()}
         onPress={() => void create()}
       >
         Create issue

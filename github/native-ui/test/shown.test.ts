@@ -945,6 +945,89 @@ describe('words that were begun', () => {
   })
 })
 
+describe('a new issue from the list of what waits', () => {
+  const create = () => called(host, 'github::issue::create').map((p) => [p.repo, p.title])
+  const picked = () =>
+    [SHOP, 'acme/mailer', BILL, 'acme/docs'].filter((r) => host.findAll(`in-${r}`).some((n) => n.props?.selected))
+  const write = async (repo: string | null, title: string) => {
+    await press('new-issue')
+    if (repo) await press(`in-${repo}`)
+    await host.type('issue-title', title)
+  }
+  const away = async () => {
+    await host.emit('writing', 'dismiss')
+    await host.settle()
+  }
+
+  it('is opened where one picked, also after it was put away', async () => {
+    await open('root', {}, world(), WIDE)
+    await write(BILL, 'The invoice names a customer')
+    await away()
+    await press('new-issue')
+    expect(host.prop('issue-title', 'value')).toBe('The invoice names a customer')
+    expect(picked()).toEqual([BILL])
+    await press('create-issue')
+    expect(create()).toEqual([[BILL, 'The invoice names a customer']])
+    // With its words went the place: the next one begins where the person is.
+    await press('new-issue')
+    expect(picked()).toEqual([SHOP])
+  })
+
+  it('stays where its words were written when another thing is in front, and when they are written anew', async () => {
+    await open('root', {}, world(), WIDE)
+    await write(null, 'The cart forgets a gift note')
+    await away()
+    await host.itemPress('desk-list', `${BILL}#212`)
+    await host.settle()
+    await press('new-issue')
+    expect(host.prop('issue-title', 'value')).toBe('The cart forgets a gift note')
+    expect(picked()).toEqual([SHOP])
+    await host.type('issue-title', '')
+    await host.type('issue-title', 'A gift note is lost')
+    expect(picked()).toEqual([SHOP])
+    await press('create-issue')
+    expect(create()).toEqual([[SHOP, 'A gift note is lost']])
+  })
+
+  it('whose repository left the list keeps its words, and asks where it goes', async () => {
+    const w = world()
+    await open('root', {}, w, WIDE)
+    await write(BILL, 'The invoice names a customer')
+    await away()
+    const p = w.day['github::pending {}']
+    p.repos = p.repos.filter((r: Json) => r.repo !== BILL)
+    p.order = p.order.filter((r: Json) => r.repo !== BILL)
+    await later()
+    await press('new-issue')
+    expect(host.prop('issue-title', 'value')).toBe('The invoice names a customer')
+    expect(picked()).toEqual([])
+    expect(shown(host, 'issue-where')).toBe(true)
+    expect(on('create-issue')).toBe(false)
+    await host.emit('create-issue', 'press')
+    // Nor by what is written next.
+    await host.type('issue-title', 'The invoice names somebody')
+    expect(picked()).toEqual([])
+    expect(create()).toEqual([])
+    await press('in-acme/docs')
+    expect(shown(host, 'issue-where')).toBe(false)
+    await press('create-issue')
+    expect(create()).toEqual([['acme/docs', 'The invoice names somebody']])
+  })
+
+  it('whose repository leaves the list while it is written goes nowhere by itself', async () => {
+    const w = world()
+    await open('root', {}, w, WIDE)
+    await write(BILL, 'The invoice names a customer')
+    const p = w.day['github::pending {}']
+    p.repos = p.repos.filter((r: Json) => r.repo !== BILL)
+    p.order = p.order.filter((r: Json) => r.repo !== BILL)
+    await later()
+    expect(picked()).toEqual([])
+    expect(on('create-issue')).toBe(false)
+    expect(host.prop('issue-title', 'value')).toBe('The invoice names a customer')
+  })
+})
+
 describe('an answer to a question', () => {
   it('is no answer to the next one', async () => {
     const w = only(95, 212)
