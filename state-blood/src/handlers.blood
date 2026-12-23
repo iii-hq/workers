@@ -26,14 +26,16 @@ pub fn dispatch(
             "state::list_keys" => field("keys", texts(s.keys(group(move data)?))),
             "state::list_groups" => {
                 let _ = state_blood.input.read(move data, "StateListGroupsInput", [])?
-                field("groups", texts(s.scopes()))
+                field("groups", texts([g.clone() for g in s.scopes() if g != state_blood.barrier.SCOPE]))
             },
             "state::compare-and-set" => compare_and_set(mut s, move data)?,
+            "state::barrier" => barrier(mut s, move data)?,
             _ => fail HandlerError { code: "function_not_found", message: "Function not found" },
         }
     } catch {
         state_blood.input.BadInput { why } =>
             fail HandlerError { code: "invocation_failed", message: "serialization error: $why" },
+        state_blood.barrier.BadArrival { why } => fail refused("BARRIER_ERROR: $why"),
         _ => ?,
     }
 }
@@ -99,6 +101,43 @@ priv fn compare_and_set(mut s: state_blood.store.Store, move data: std.json.Valu
     }
     closed(move out)
 }
+
+/// A barrier writes its own scope here and never through set: it is not a change that anybody
+/// watches.
+priv fn barrier(mut s: state_blood.store.Store, move data: std.json.Value) -> state_blood.canon.Json
+    fails { HandlerError, state_blood.input.BadInput, state_blood.barrier.BadArrival }
+{
+    let fields = [
+        state_blood.input.Field { name: "event", alias: .None, required: false, kind: .Any },
+        state_blood.input.Field { name: "condition_config", alias: .None, required: false, kind: .Rule },
+    ]
+    let slots = state_blood.input.read(move data, "BarrierInput", fields)?
+    let event = taken(mut slots, 0)
+    let config = taken(mut slots, 1)
+    if config is .Null {
+        fail refused("BARRIER_CONFIG: state::barrier needs `condition_config` { id, expect, key_from?, carry? } — on a harness::observe observer it goes in `conditions: [{ function_id, config }]`")
+    }
+    let rule = state_blood.barrier.read_rule(move config)?
+    let id = rule.id.clone()
+    let old = s.get(state_blood.barrier.SCOPE, id)
+    let current: Option<std.json.Value> = .None
+    if old is .Some(j) { current = .Some(j.value()) }
+    let state_blood.barrier.Arrived { state, decision } = state_blood.barrier.arrive(move current, move rule, move event)?
+    let new = state_blood.canon.Json.of(state)
+    // Without a stored state, one that holds nothing is not worth a file.
+    let before = old ?? state_blood.canon.Json { text: "null" }
+    let unchanged = if before.text == "null" {
+        new.text == r#"{"arrived":{},"complete":false}"#
+    } else {
+        state_blood.canon.same_json(before, new)
+    }
+    if !unchanged {
+        let _ = s.set(state_blood.barrier.SCOPE, id, move new)
+    }
+    state_blood.canon.Json.of(decision)
+}
+
+priv fn refused(why: str) -> HandlerError { HandlerError { code: "invocation_failed", message: "handler error: $why" } }
 
 priv fn scope_and_key(move data: std.json.Value, type_name: str) -> (str, str) fails { state_blood.input.BadInput } {
     let fields = [state_blood.input.required("scope", .Text), state_blood.input.required("key", .Text)]

@@ -1,0 +1,196 @@
+/// The Rust worker's own barrier tests (state/src/barrier.rs), same names and values.
+namespace state_blood
+
+priv fn rule_with(move expect: barrier.Expect) -> barrier.Rule {
+    barrier.Rule { id: "run-x", expect: move expect, key_from: .None, carry: .None }
+}
+
+priv fn counting(n: u64) -> barrier.Rule { rule_with(barrier.Expect.Count { n }) }
+
+priv fn named(names: [str]) -> barrier.Rule { rule_with(barrier.Expect.Keys { keys: [n.clone() for n in names] }) }
+
+priv fn event(key: str, value: str) -> str { "{\"key\":\"$key\",\"new_value\":$value,\"scope\":\"run\"}" }
+
+/// The state and the decision as JSON text. An empty current means that there is no state.
+priv struct Seen { state: str, decision: str }
+
+priv fn arrival(current: str, move rule: barrier.Rule, ev: str) -> Seen fails { canon.BadJson, barrier.BadArrival } {
+    let before: Option<std.json.Value> = .None
+    if current.len() > 0 { before = .Some(canon.parse(std.bytes.of_str(current))?) }
+    let r = barrier.arrive(move before, move rule, canon.parse(std.bytes.of_str(ev))?)?
+    Seen { state: r.state.encode(), decision: r.decision.encode() }
+}
+
+priv fn why_refused(current: str, move rule: barrier.Rule, ev: str) -> str fails { canon.BadJson } {
+    try {
+        let _ = arrival(current, move rule, ev)?
+        "no failure"
+    } catch {
+        barrier.BadArrival { why } => why,
+        _ => ?,
+    }
+}
+
+priv fn allows(s: Seen) -> bool { s.decision.contains("\"decision\":\"allow\"") }
+
+priv fn skips(s: Seen) -> bool { s.decision.contains("\"decision\":\"skip\"") }
+
+priv fn numbers(n: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..n { out.push("$i") }
+    out
+}
+
+test "a_count_barrier_skips_until_the_last_arrival" {
+    let a = arrival("", counting(3), event("a", "1"))?
+    assert skips(a) && a.decision.contains("waiting on 2 more")
+    let b = arrival(a.state, counting(3), event("b", "2"))?
+    assert skips(b)
+    let c = arrival(b.state, counting(3), event("c", "3"))?
+    assert allows(c) && c.state.contains("\"complete\":true")
+    // Every arrival's carried value is there, not just the last.
+    assert c.decision == r#"{"decision":"allow","payload":{"results":{"a":{"key":"a","new_value":1,"scope":"run"},"b":{"key":"b","new_value":2,"scope":"run"},"c":{"key":"c","new_value":3,"scope":"run"}}},"reason":"barrier `run-x` complete (3/3)"}"#
+}
+
+test "it_allows_exactly_once" {
+    let first = arrival("", counting(1), event("a", "1"))?
+    assert allows(first)
+    let again = arrival(first.state, counting(1), event("a", "1"))?
+    assert skips(again) && again.decision.contains("already complete")
+    assert again.state == first.state
+    // A different arrival that lands late, too.
+    assert skips(arrival(first.state, counting(1), event("z", "9"))?)
+}
+
+test "a_duplicate_arrival_counts_once" {
+    let first = arrival("", counting(2), event("a", "1"))?
+    let again = arrival(first.state, counting(2), event("a", "1"))?
+    assert again.state == first.state
+    assert skips(again) && again.decision.contains("already counted")
+    assert allows(arrival(again.state, counting(2), event("b", "2"))?)
+}
+
+test "a_named_set_names_what_is_missing" {
+    let first = arrival("", named(["a", "b"]), event("a", "1"))?
+    assert first.decision == r#"{"decision":"skip","reason":"barrier `run-x`: 1/2 arrived, waiting on [\"b\"]"}"#
+    assert allows(arrival(first.state, named(["a", "b"]), event("b", "2"))?)
+}
+
+test "duplicate_named_expectations_are_rejected" {
+    assert why_refused("", named(["a", "a"]), event("a", "1"))?.contains("duplicate expected arrival key `a`")
+}
+
+test "empty_and_oversized_expectations_are_rejected" {
+    assert why_refused("", counting(0), event("a", "1"))?.contains("at least one arrival")
+    assert why_refused("", named([]), event("a", "1"))?.contains("at least one arrival")
+    assert why_refused("", counting(u64.MAX), event("a", "1"))?.contains("cannot exceed")
+}
+
+test "expectation_schema_exposes_the_runtime_bounds" {
+    let found: u64 = 0
+    for f in specs.public() {
+        if f.id != "state::barrier" { continue }
+        found += 1
+        assert f.request_format.contains(r#""maximum":10000.0,"minimum":1.0"#)
+        assert f.request_format.contains(r#""maxItems":10000,"minItems":1"#)
+    }
+    assert found == 1
+}
+
+test "an_unexpected_arrival_is_refused_by_name" {
+    let r = arrival("", named(["a", "b"]), event("typo", "1"))?
+    assert r.state == r#"{"arrived":{},"complete":false}"#
+    assert skips(r) && r.decision.contains("`typo`")
+}
+
+test "an_oversized_named_set_is_refused" {
+    assert why_refused("", rule_with(barrier.Expect.Keys { keys: numbers(10001) }), event("0", "1"))?.contains("cannot exceed")
+}
+
+test "a_missing_arrival_key_errors_rather_than_collapsing" {
+    let rule = barrier.Rule { id: "run-x", expect: barrier.Expect.Count { n: 2 }, key_from: .Some("/nope"), carry: .None }
+    assert why_refused("", move rule, event("a", "1"))?.contains("no arrival key")
+}
+
+test "carry_selects_what_the_downstream_receives" {
+    let rule = barrier.Rule { id: "run-x", expect: barrier.Expect.Count { n: 1 }, key_from: .None, carry: .Some("/new_value") }
+    let r = arrival("", move rule, event("a", r#"{"ok":true}"#))?
+    assert allows(r) && r.decision.contains(r#""results":{"a":{"ok":true}}"#)
+}
+
+test "a_non_string_arrival_key_is_stringified" {
+    let rule = barrier.Rule { id: "run-x", expect: barrier.Expect.Count { n: 2 }, key_from: .Some("/new_value/n"), carry: .None }
+    let first = arrival("", rule.clone(), event("a", r#"{"n":1}"#))?
+    let second = arrival(first.state, move rule, event("b", r#"{"n":2}"#))?
+    assert second.state.contains(r#""arrived":{"1":"#) && second.state.contains(r#","2":"#)
+    assert allows(second)
+}
+
+test "unreadable_state_errors_instead_of_restarting_the_count" {
+    assert why_refused(r#""not a barrier""#, counting(2), event("a", "1"))?.contains("unreadable")
+}
+
+test "a damaged state is an error" {
+    let why = why_refused(r#"{"arrived":3}"#, counting(2), event("a", "1"))?
+    assert why == "barrier `run-x` state is unreadable: invalid type: integer `3`, expected a map"
+}
+
+test "a smaller expect completes on the next arrival" {
+    let a = arrival("", counting(3), event("a", "1"))?
+    let b = arrival(a.state, counting(3), event("b", "2"))?
+    assert skips(b)
+    let last = arrival(b.state, counting(1), event("b", "2"))?
+    assert allows(last) && last.decision.contains("complete (1/1)")
+}
+
+test "keys follow the order of their bytes and pointers follow RFC 6901" {
+    let rule = barrier.Rule { id: "p", expect: barrier.Expect.Count { n: 9 }, key_from: .Some("/a~1b/m~0n/1"), carry: .Some("/nope") }
+    let state = ""
+    for key in ["m", "z", "a", "é", "B"] {
+        state = arrival(state, rule.clone(), "{\"a/b\":{\"m~n\":[0,\"$key\"]}}")?.state
+    }
+    assert state == r#"{"arrived":{"B":null,"a":null,"m":null,"z":null,"é":null},"complete":false}"#
+    for bad in ["/a~1b/m~0n/01", "/a~1b/m~0n/+1", "/a~1b/m~0n/2", "a", "/a~1b/m~0n/-1"] {
+        let r = barrier.Rule { id: "p", expect: barrier.Expect.Count { n: 9 }, key_from: .Some(bad.clone()), carry: .None }
+        assert why_refused("", move r, r#"{"a/b":{"m~n":[0,1]}}"#)?.contains("no arrival key")
+    }
+}
+
+priv fn barrier_call(mut s: store.Store, data: str) -> str fails { canon.BadJson } {
+    let input = canon.parse(std.bytes.of_str(data))?
+    try {
+        handlers.dispatch(mut s, "state::barrier", move input)?.text
+    } catch {
+        handlers.HandlerError { code, message } => "$code: $message",
+    }
+}
+
+test "the function writes the barrier only when it changes" {
+    let s = new_store()
+    let other = r#"{"event":{"key":"typo"},"condition_config":{"id":"j","expect":["a","b"]}}"#
+    assert barrier_call(mut s, other)?.contains("is not one of the expected arrivals")
+    assert s.scopes().len() == 0
+    let first = r#"{"event":{"key":"a"},"condition_config":{"id":"j","expect":2},"binding":1}"#
+    assert barrier_call(mut s, first)? == r#"{"decision":"skip","reason":"barrier `j`: 1/2 arrived, waiting on 1 more"}"#
+    assert s.get(barrier.SCOPE, "j") is .Some(_)
+    let _ = s.drain_dirty()
+    assert barrier_call(mut s, first)?.contains("already counted")
+    assert !s.is_dirty()
+    assert barrier_call(mut s, r#"[{"key":"b"},["j",2]]"#)?.contains("\"decision\":\"allow\"")
+    assert s.is_dirty()
+    // Its own scope is bookkeeping, not a group.
+    assert handlers.dispatch(mut s, "state::list_groups", canon.parse(std.bytes.of_str("{}"))?)?.text == r#"{"groups":[]}"#
+}
+
+test "the function refuses a call without a rule" {
+    let s = new_store()
+    // The rule is read before the items of the list are counted.
+    assert barrier_call(mut s, r#"[1,"x",2]"#)? == "invocation_failed: serialization error: invalid type: string \"x\", expected struct BarrierConfig"
+    for data in ["{}", r#"{"condition_config":null,"event":1}"#] {
+        assert barrier_call(mut s, data)? == "invocation_failed: handler error: BARRIER_CONFIG: state::barrier needs `condition_config` { id, expect, key_from?, carry? } — on a harness::observe observer it goes in `conditions: [{ function_id, config }]`"
+    }
+    for expect in [r#""2""#, "-1", "2.0", "[1]", "null", "{}"] {
+        assert barrier_call(mut s, "{\"condition_config\":{\"id\":\"j\",\"expect\":$expect}}")? == "invocation_failed: serialization error: data did not match any variant of untagged enum Expect"
+    }
+    assert barrier_call(mut s, r#"{"condition_config":{"id":"j","expect":0}}"#)? == "invocation_failed: handler error: BARRIER_ERROR: barrier `j`: `expect` must contain at least one arrival"
+}

@@ -5,8 +5,9 @@ namespace state_blood.input
 pub struct BadInput { pub why: str }
 
 /// What a field must hold. Path: null, a text or a list of texts. Ops: the operations of
-/// state::update.
-pub enum Kind { Any, Text, Integer, Path, Ops }
+/// state::update. Expect: what a barrier waits for, a count or a list of texts. Rule: null or the
+/// condition_config of state::barrier.
+pub enum Kind { Any, Text, OptionalText, Integer, Bool, Map, Path, Ops, Expect, Rule }
 
 /// A field that is not required has a default: it may be absent, also at the end of a list.
 pub struct Field { pub name: str, pub alias: Option<str>, pub required: bool, pub kind: Kind }
@@ -16,7 +17,13 @@ pub fn required(name: str, kind: Kind) -> Field { Field { name: name.clone(), al
 /// The value of each field, in the order of fields, which is the order of the Rust struct. The
 /// values move out of v: a copy of a large one holds up every other call.
 pub fn read(move v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<std.json.Value>> fails { BadInput } {
-    let places = match v {
+    let places = shape(v, type_name, fields)?
+    take(move v, places)
+}
+
+/// What read checks, without taking the values.
+pub fn shape(v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Option<u64>> fails { BadInput } {
+    match v {
         .Object { .. } => members(v, fields)?,
         .List { items } => {
             let out = positions(items, 0, "struct $type_name", fields)?
@@ -25,7 +32,6 @@ pub fn read(move v: std.json.Value, type_name: str, fields: [Field]) -> Vec<Opti
         },
         _ => fail invalid_type(v, "struct $type_name"),
     }
-    take(move v, places)
 }
 
 /// Moves out of an object or a list the values at the places that members or positions found.
@@ -125,9 +131,14 @@ priv fn check(v: std.json.Value, kind: Kind) fails { BadInput } {
     match kind {
         .Any => {},
         .Text => { let _ = text(v)? },
+        .OptionalText => if !(v is .Null) { let _ = text(v)? },
         .Integer => { let _ = integer(v)? },
+        .Bool => if !(v is .Bool { .. }) { fail invalid_type(v, "a boolean") },
+        .Map => if !(v is .Object { .. }) { fail invalid_type(v, "a map") },
         .Path => if !is_path(v) { fail BadInput { why: "data did not match any variant of untagged enum MergePath" } },
         .Ops => state_blood.update_ops.check_ops(v)?,
+        .Rule => if !(v is .Null) { state_blood.barrier.check_rule(v)? },
+        .Expect => if !is_expect(v) { fail BadInput { why: "data did not match any variant of untagged enum Expect" } },
     }
 }
 
@@ -135,14 +146,24 @@ priv fn is_path(v: std.json.Value) -> bool {
     match v {
         .Null => true,
         .Str { .. } => true,
-        .List { items } => {
-            for i in 0..items.len() {
-                if !items[i].is_str() { return false }
-            }
-            true
-        },
+        .List { items } => all_texts(items),
         _ => false,
     }
+}
+
+priv fn is_expect(v: std.json.Value) -> bool {
+    match v {
+        .Number { value } => !state_blood.canon.is_float(value.text) && v.as_u64() is .Some(_),
+        .List { items } => all_texts(items),
+        _ => false,
+    }
+}
+
+priv fn all_texts(items: buf<std.json.Value>) -> bool {
+    for i in 0..items.len() {
+        if !items[i].is_str() { return false }
+    }
+    true
 }
 
 /// A text as Rust prints it with {:?}. Rust escapes what its Unicode tables call not printable or
@@ -150,7 +171,7 @@ priv fn is_path(v: std.json.Value) -> bool {
 /// characters, private use, and the marks used with Latin letters and symbols. The others print as
 /// they are here and differ from Rust, among them common text in Hindi and Thai, and in Hebrew and
 /// Arabic with vowel marks.
-priv fn quoted(s: str) -> str {
+pub fn quoted(s: str) -> str {
     let out: str = "\""
     for c in std.text.chars(s) {
         match c {

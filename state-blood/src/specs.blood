@@ -24,6 +24,14 @@ pub fn public() -> Vec<FunctionSpec> {
             r#private: false,
         },
         FunctionSpec {
+            id: "state::barrier",
+            description: r#"Fan-in gate for an observer condition: record one arrival and answer `skip` until the expected set has arrived, then `allow` exactly once carrying every arrival's payload."#,
+            request_format: r##"{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"BarrierConfig":{"description":"The caller-authored half: what this barrier is and how to read an arrival out of the event.","properties":{"carry":{"default":null,"description":"JSON pointer into the event for the value to accumulate (default: the whole event).","type":["string","null"]},"expect":{"allOf":[{"$ref":"#/definitions/Expect"}],"description":"A count, or the exact set of arrival keys."},"id":{"description":"Barrier identity. Two observers sharing an id share the barrier — that is how several predecessors feed one downstream.","type":"string"},"key_from":{"default":null,"description":"JSON pointer into the event for the arrival key (default `/key`); a pointer that resolves to nothing is an error.","type":["string","null"]}},"required":["expect","id"],"type":"object"},"Expect":{"anyOf":[{"format":"uint64","maximum":10000.0,"minimum":1.0,"type":"integer"},{"items":{"type":"string"},"maxItems":10000,"minItems":1,"type":"array"}],"description":"What the barrier is waiting for: a COUNT, or a named set. A named set is stricter and better: it catches the arrival that was never going to come."}},"description":"The condition-contract envelope. `event` is the fired event; the rest of the envelope (binding, context) is accepted and ignored so the same function works as a condition and as a direct call.","properties":{"condition_config":{"anyOf":[{"$ref":"#/definitions/BarrierConfig"},{"type":"null"}]},"event":{"default":null}},"title":"BarrierInput","type":"object"}"##,
+            response_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","description":"The typed decision a condition returns.","oneOf":[{"properties":{"decision":{"enum":["allow"],"type":"string"},"payload":true,"reason":{"type":"string"}},"required":["decision","reason"],"type":"object"},{"properties":{"decision":{"enum":["skip"],"type":"string"},"reason":{"type":"string"}},"required":["decision","reason"],"type":"object"}],"title":"Decision"}"#,
+            metadata: .None,
+            r#private: false,
+        },
+        FunctionSpec {
             id: "state::get",
             description: r#"Read the value stored at a key in a state scope"#,
             request_format: r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"key":{"description":"Identifier for the value within the scope.","type":"string"},"scope":{"description":"Namespace that groups related keys.","type":"string"}},"required":["key","scope"],"title":"StateGetInput","type":"object"}"#,

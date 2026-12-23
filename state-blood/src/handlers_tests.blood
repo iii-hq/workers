@@ -60,7 +60,7 @@ test "refuses bad input" {
 
 test "describes every function it serves" {
     let all = specs.public()
-    assert all.len() == 8
+    assert all.len() == 9
     for f in all {
         assert canon.parse(std.bytes.of_str(f.request_format))?.is_object()
         assert canon.parse(std.bytes.of_str(f.response_format))?.is_object()

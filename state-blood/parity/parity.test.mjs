@@ -1,7 +1,7 @@
 // The Rust worker in the default namespace and the Blood worker in "blood", on one engine, given
 // the same calls.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
@@ -147,6 +147,75 @@ test('same replies for deep values', () =>
     }
   }))
 
+const arrival = (id, key, expect, extra) => ({ event: { key, ...extra }, condition_config: { id, expect } })
+
+test('one winner per barrier', () =>
+  withWorkers(pair(), async ({ one }) => {
+    const names = Array.from({ length: 50 }, (_, i) => 'w' + i)
+    for (const kind of ['rust', 'blood']) {
+      const replies = await Promise.all(names.map((key, i) => one(kind, 'barrier', arrival('race', key, 50, { i }))))
+      const allows = replies.filter(({ result }) => result.decision === 'allow')
+      assert.equal(allows.length, 1, kind)
+      const all = Object.fromEntries(names.map((key, i) => [key, { i: 'int ' + i, key }]))
+      assert.deepEqual(allows[0].result.payload, { results: all }, kind)
+    }
+  }))
+
+test('one winner per swap', () =>
+  withWorkers(pair(), async ({ one }) => {
+    const at = { scope: 's', key: 'k' }
+    for (const kind of ['rust', 'blood']) {
+      const replies = await Promise.all(Array.from({ length: 50 }, (_, i) => one(kind, 'compare-and-set', { ...at, value: i })))
+      assert.equal(replies.filter(({ result }) => result.swapped).length, 1, kind)
+      const winner = replies.findIndex(({ result }) => result.swapped)
+      assert.deepEqual(await one(kind, 'get', at), { result: 'int ' + winner }, kind)
+    }
+  }))
+
+/** The scope file the workers write, for a state that no call can make. */
+function scopeFile(values) {
+  const text = Buffer.from(JSON.stringify(values))
+  const size = Math.ceil(text.length / 4) * 4
+  const out = Buffer.alloc(size + 8)
+  assert.ok(text.length > 8)
+  text.copy(out)
+  out.writeUInt32LE((text.length & 0x3f) + 0x80 + (text.length >> 6) * 256, size)
+  out.writeUInt32LE(2 ** 32 - size, size + 4)
+  return out
+}
+
+test('same replies for a damaged barrier state', async () => {
+  const states = [
+    'not a barrier', 3, 1.5, true, [], [{}], [{}, true], [{}, true, 1], [1], [{}, 1], {}, { x: 1 }, { arrived: 3 },
+    { arrived: null }, { arrived: [] }, { complete: 1 }, { complete: null }, { complete: 'x', arrived: 'y' },
+    { arrived: { z: 1 } }, { arrived: { z: 1 }, complete: true }, { complete: true }, null,
+  ]
+  const dirs = pair()
+  for (const dir of Object.values(dirs)) {
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'state_barrier.bin'), scopeFile(Object.fromEntries(states.map((state, i) => ['b' + i, state]))))
+  }
+  await withWorkers(dirs, async ({ one, sdk }) => {
+    for (const [i, state] of states.entries()) {
+      // Twice: the first call may rewrite the state.
+      for (const key of ['a', 'a']) {
+        const [rust, blood] = await Promise.all(
+          ['rust', 'blood'].map((kind) =>
+            sdk.call('state::barrier', arrival('b' + i, key, 2), NAMESPACES[kind]).then(
+              (result) => ({ result }),
+              ({ code, message }) => ({ code, message }),
+            ),
+          ),
+        )
+        assert.deepStrictEqual(blood, rust, JSON.stringify(state))
+      }
+    }
+    assert.deepStrictEqual(await one('blood', 'list_groups', {}), await one('rust', 'list_groups', {}))
+  })
+  // What was written back, and what was left alone.
+  assert.ok(readFileSync(join(dirs.blood, 'state_barrier.bin')).equals(readFileSync(join(dirs.rust, 'state_barrier.bin'))))
+})
+
 /** mulberry32: the same seed gives the same script. */
 function random(seed) {
   const next = () => {
@@ -179,8 +248,31 @@ function random(seed) {
   return { pick, value, ops: () => Array.from({ length: 1 + Math.floor(next() * 4) }, op) }
 }
 
+/** One arrival at one of a few barriers, so that they fill up, repeat and finish. */
+function barrierCall(r) {
+  const event = { key: r.pick(['k1', 'k2', 'k3', 'é', 1, num('1.0'), null, ['k1']]), new_value: r.value() }
+  const config = {
+    id: 'b' + r.pick([1, 2, 3, 4, 5, 6, 7, 8]),
+    expect: r.pick([1, 2, 3, 4, ['k1', 'k2'], ['k3', 'é', 'k1'], ['k1', '1.0']]),
+    key_from: r.pick([undefined, null, '/key', '/key', '/new_value', '/new_value/a', '/key/0', '']),
+    carry: r.pick([undefined, null, '/new_value', '/new_value/0', '/nope', '']),
+  }
+  return { event, condition_config: config }
+}
+
+/** Writes to distinct keys, sent together. Their order in the scope is not fixed, so only the set is compared. */
+async function burst(one, both, scope, r) {
+  const writes = Array.from({ length: 8 }, (_, i) => ({ scope, key: 'k' + i, value: r.value() }))
+  const sorted = async (kind) => {
+    await Promise.all(writes.map((write) => one(kind, 'set', write)))
+    return (await one(kind, 'list_keys', { scope })).result.keys.sort()
+  }
+  assert.deepStrictEqual(await sorted('blood'), await sorted('rust'))
+  for (const { key } of writes) await both('get', { scope, key })
+}
+
 test('same replies for random scripts', () =>
-  withWorkers(pair(), async ({ both }) => {
+  withWorkers(pair(), async ({ one, both }) => {
     for (let seed = 1; seed <= 20; seed++) {
       const r = random(seed)
       for (let i = 0; i < 200; i++) {
@@ -196,8 +288,12 @@ test('same replies for random scripts', () =>
           () => ['list', { scope }],
           () => ['list_keys', { scope }],
           () => ['list_groups', {}],
+          () => ['barrier', barrierCall(r)],
+          () => ['barrier', barrierCall(r)],
+          () => ['burst', 'burst-' + seed + '-' + i],
         ])()
-        await both(fn, payload).catch((error) => {
+        const run = fn === 'burst' ? burst(one, both, payload, r) : both(fn, payload)
+        await run.catch((error) => {
           error.message = 'seed ' + seed + ', call ' + i + ': ' + error.message
           throw error
         })
@@ -222,6 +318,9 @@ test('both refuse bad input', () =>
       ['compare-and-set', { ...at, expected: 1 }],
       ['update', at],
       ['update', { ...at, ops: {} }],
+      ['barrier', null],
+      ['barrier', { condition_config: { id: 'j' } }],
+      ['barrier', { condition_config: { id: 'j', expect: '2' } }],
       ...[
         { path: 'a' },
         { type: 'push', path: 'a' },
@@ -244,7 +343,7 @@ test('both refuse bad input', () =>
   }))
 
 /** The functions that both workers have. */
-const FUNCTIONS = ['set', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
+const FUNCTIONS = ['set', 'barrier', 'get', 'delete', 'update', 'list', 'list_keys', 'list_groups', 'compare-and-set']
 
 test('same registrations', () =>
   withWorkers(pair(), async ({ raw }) => {
@@ -272,8 +371,9 @@ const FIELDS = {
   list_keys: ['scope'],
   list_groups: [],
   'compare-and-set': ['scope', 'key', 'expected', 'value'],
+  barrier: ['event', 'condition_config'],
 }
-const GOOD = { scope: 's', key: 'k', value: 1, ops: [], expected: 1 }
+const GOOD = { scope: 's', key: 'k', value: 1, ops: [], expected: 1, event: { key: 'a' }, condition_config: { id: 'good', expect: 3 } }
 
 /** Inputs of state::update with one op, right after the value 2 is stored. */
 const OPS = [
@@ -297,6 +397,33 @@ const ESCAPED = [
   0x2010, 0x2027, 0x2028, 0x202a, 0x202f, 0x2030, 0x205f, 0x2060, 0x206f, 0x20d0, 0x3000, 0x3001, 0xe000, 0xf8ff, 0xfe0f,
   0xfeff, 0xfff9, 0xfffd, 0xffff, 0xe0001, 0xe0100, 0x10ffff,
 ].map((c) => String.fromCodePoint(c))
+
+/** Rules and events that state::barrier refuses, and some it takes. */
+function barrierInputs() {
+  const event = { key: 'a' }
+  const good = { id: 'j', expect: 2 }
+  const rules = [
+    1, 'x', true, [], ['j'], ['j', 2], ['j', 2, '/key'], ['j', 2, null, null], ['j', 2, null, null, 1], [1, 2], ['j', 'x'], {},
+    { id: 'j' }, { expect: 1 }, { id: 1, expect: 1 }, { ...good, extra: 1 },
+    ...[0, -1, num('2.0'), num('-0'), 10001, num('18446744073709551615'), num('18446744073709551616'), '2', null, true, {}, [], [1],
+      ['a', 1], ['a', 'a'], ['b', 'a\n"é\u0007', 'a\n"é\u0007'], Array.from({ length: 10001 }, (_, i) => 'k' + i)].map((expect) => ({ id: 'j', expect })),
+    ...[1, [], {}, true].flatMap((v) => [{ ...good, key_from: v }, { ...good, carry: v }]),
+    { carry: 1, expect: 'x', id: 1, key_from: 1 }, { expect: 'x', id: 1 }, { id: 'quote"d', expect: 0 },
+  ]
+  const events = [null, 1, 'x', [], {}, { key: null }, { key: '' }, { other: 1 }]
+  return [
+    ...rules.map((condition_config) => ({ event, condition_config })),
+    ...events.map((event) => ({ event, condition_config: good })),
+    ...['', 'key', '/', '/key/x', '/nope'].map((key_from) => ({ event, condition_config: { id: 'p', expect: 9, key_from } })),
+    // The members are read in the order of their names.
+    { event: 1, condition_config: 1 },
+    { condition_config: null },
+    {},
+    { condition_config: { id: 'w', expect: ['é\u0001', 'b', 'a'] }, event: { key: 'b' } },
+    { condition_config: { id: 'w', expect: ['é\u0001', 'b', 'a'] }, event: { key: 'b' } },
+    { condition_config: { id: 'w', expect: ['é\u0001', 'b', 'a'] }, event: { key: 'zz' } },
+  ]
+}
 
 function badInputs() {
   const inputs = [null, 1, -1, num('1.0'), num('1e300'), num('1e-7'), true, 'x', 'é 😀' + ESCAPED.join(''), [], ['s'], ['s', 'k'],
@@ -331,6 +458,7 @@ function badInputs() {
     ['update', { ...at, ops: [{ type: 'remove', path: 'a' }, 1] }],
     ['update', ['s', 'k', [['set', '', 3]]]],
   )
+  calls.push(...barrierInputs().map((input) => ['barrier', input]))
   for (const op of OPS) calls.push(['set', { ...at, value: 2 }], ['update', { ...at, ops: [op] }])
   return calls
 }
