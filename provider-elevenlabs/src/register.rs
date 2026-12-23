@@ -35,7 +35,7 @@ pub fn declaration() -> ProviderDeclaration {
         // Listing gates the router's refresh-on-config-change call, which
         // must fire so the live voices' models appear as soon as a key lands.
         supports_model_listing: Some(true),
-        supports_voice_listing: None,
+        supports_voice_listing: Some(true),
         // Speech only: no chat model to start with.
         default_models: None,
         default_thinking_level: None,
@@ -162,6 +162,22 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             .metadata(json!({ "internal": true })),
         );
     }
+    {
+        let (iii_voices, http_voices, cache_voices) = (iii.clone(), http.clone(), cache.clone());
+        iii.register_function(
+            surface::VOICES_ID,
+            RegisterFunction::new_async(move |req: crate::voices::VoicesRequest| {
+                let (iii, http, cache) = (
+                    iii_voices.clone(),
+                    http_voices.clone(),
+                    cache_voices.clone(),
+                );
+                async move { crate::voices::voices(&iii, &http, &cache, req).await }
+            })
+            .description(surface::VOICES_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
     iii.register_function(
         surface::REFRESH_MODELS_ID,
         RegisterFunction::new_async(make_refresh_models(iii.clone(), http.clone()))
@@ -210,6 +226,7 @@ mod tests {
         );
         let models = d.models.expect("static slice");
         assert!(models.iter().all(|m| m.speech.is_some()));
-        assert!(models.iter().any(|m| m.id == "scribe_v1"));
+        assert!(models.iter().any(|m| m.id == "scribe_v3"));
+        assert_eq!(d.supports_voice_listing, Some(true));
     }
 }

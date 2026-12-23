@@ -80,7 +80,7 @@ same caller-supplied `request_id`.
 | `router::embed::providers` | The providers with a live embed surface, each with its `locality`, and `automatic`, the one a `router::embed` that names none reaches now (`{local_only?}` → `{providers[], automatic?, waiting[]}`). Calls no provider. |
 | `router::transcribe` | Speech to text: `{model?, provider?, audio_base64, mime?, language?, prompt?}` → `{provider, model, text, segments[]?, language?, duration_secs?}`. The provider comes from the named `provider`, else from the catalog owner of the `stt` model, else the first provider that declared one. |
 | `router::speak` | Text to speech: `{model?, provider?, text, voice?, format?, language?, speed?, words?, settings?}` → `{provider, model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}`. Same resolution over `tts` models. `duration_secs` is the provider's figure, else measured by the router from the audio; `words: true` asks for word timings (see [Speech providers](#speech-providers)). |
-| `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?}` → `{voices[{provider, model?, id, name, languages, gender?, description?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
+| `router::voices::list` | The voices `router::speak` can use: `{provider?, model?, language?, search?}` → `{voices[{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, category?}], errors[{provider, message}]?}`, gathered from every provider that declares `supports_voice_listing` (or only the named one), sorted by provider, name and id. See [Speech providers](#speech-providers). |
 | `router::count_tokens` | Count prompt tokens: `{model, provider?, system_prompt?, tools?, messages, thinking_level?, response_format?}` → `{provider, model, tokens, estimator}`, resolved with the same routing rules as `router::chat` and forwarded to `provider::<id>::count_tokens`. Never runs the model and costs nothing; `estimator` is `provider` (metering API) or `tiktoken` (local tokenizer). A provider without the surface is a typed `router/no_token_counter` error, so callers can fall back to their own estimate. |
 | `router::provider::list` | Registered providers with `configured` / `available` status, where each credential comes from (`credential_source`, `credential_ref`, `credential_error` — never a value), and each provider's starting point: `default_model` and `default_thinking_level` (see [Default model](#default-model)). `locality` says [where it runs](#where-a-provider-runs). |
 
@@ -629,7 +629,7 @@ refuses them with a message that names the right door.
 |---|---|---|
 | `provider::<id>::transcribe` | `{model?, audio_base64, mime, language?, prompt?}` | `{model, text, segments[{text, start_secs?, end_secs?}]?, language?, duration_secs?}` |
 | `provider::<id>::speak` | `{model?, text, voice?, format, language?, speed?, words?, voice_settings?}` | `{model, audio_base64, mime, voice?, duration_secs?, words[{text, start, end}]?, characters_billed?}` |
-| `provider::<id>::voices` | `{model?, language?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?}]}` |
+| `provider::<id>::voices` | `{model?, language?, search?}` | `{voices[{id, name?, model?, languages[]?, gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 
 `model` arrives as the id the caller named, or `null` for the provider's
 default. `format` is what the caller asked for (`mp3`, `wav`, `pcm16`,
@@ -695,6 +695,15 @@ and has no voices surface, `router/provider_unavailable` when it declared
 it but its surface is not registered now, `router/bad_provider_response`
 when the reply lacks a voices array). The router keeps provider error
 codes and drops upstream response excerpts. Each provider gets 10 seconds.
+
+For a voice picker, a voice may carry `preview_url` (an `https` address of a
+recorded sample: hearing it there spends nothing, while a `router::speak`
+may), `own` (the caller's account made the voice) and `category` in the
+provider's words. `search` is sent to a provider only when the caller gives
+it. One that searches its whole account answers `searched: true`; the router
+searches the reply of any other, in the name, the description, the languages
+and the category. A provider that has more voices than it listed answers
+`more: true` and is named under `more`: a `search` finds the rest.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference

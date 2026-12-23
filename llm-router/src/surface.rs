@@ -75,8 +75,9 @@ pub const SPEAK_DESC: &str = "Text to speech through provider::<id>::speak: {mod
      models when none is named.";
 
 pub const VOICES_LIST_ID: &str = "router::voices::list";
-pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {provider?, model?, language?} to {voices: \
-     [{provider, model?, id, name, languages, gender?, description?}], errors?}, gathered from \
+pub const VOICES_LIST_DESC: &str = "List the voices router::speak can use: {provider?, model?, language?, search?} to {voices: \
+     [{provider, model?, id, name, languages, gender?, description?, preview_url?, own?, \
+     category?}], errors?, more?}, gathered from \
      provider::<id>::voices on providers that declare supports_voice_listing.";
 
 pub const COUNT_TOKENS_ID: &str = "router::count_tokens";

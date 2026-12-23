@@ -1,7 +1,7 @@
 //! `router::voices::list`: the voices `router::speak` can use, across every
 //! speech provider that lists them. Providers opt in with
 //! `supports_voice_listing: true` on their declaration and answer
-//! `provider::<id>::voices {model?, language?}` with `{voices: [...]}`; the
+//! `provider::<id>::voices {model?, language?, search?}` with `{voices: [...]}`; the
 //! router asks them all at once, stamps `provider` (and `model` when known)
 //! on each voice, filters and sorts. A provider declared without the flag
 //! is asked only when a caller names it, so existing providers keep working
@@ -41,6 +41,10 @@ pub struct VoicesListRequest {
     /// Voices that declare no languages are kept.
     #[serde(default)]
     pub language: Option<String>,
+    /// Only voices this text is found in: the name, the description, the
+    /// languages or the category, or whatever the provider searches.
+    #[serde(default)]
+    pub search: Option<String>,
 }
 
 /// One voice `router::speak` can be given as `voice` (with this `provider`).
@@ -65,6 +69,17 @@ pub struct Voice {
     /// The provider's own description of the voice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// `https` address of a recorded sample: hearing it there costs nothing.
+    /// Without one, hearing the voice takes a `router::speak`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    /// The caller's account made this voice (cloned or designed it). Absent
+    /// when the provider does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<bool>,
+    /// As the provider names it, e.g. `premade` or `cloned`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
 }
 
 /// A provider whose voices are missing from the list: it was asked and
@@ -86,6 +101,10 @@ pub struct VoicesListResponse {
     /// Providers whose voices are missing; see [`VoiceListingFailure`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<VoiceListingFailure>,
+    /// Providers that have more voices than they listed: `search` finds the
+    /// others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<String>,
 }
 
 /// One entry of `provider::<id>::voices`' `{voices: [...]}`. An entry that
@@ -103,11 +122,24 @@ struct ProviderVoice {
     gender: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    // Kept as they come: one in another shape is dropped, not the voice.
+    #[serde(default)]
+    preview_url: Value,
+    #[serde(default)]
+    own: Value,
+    #[serde(default)]
+    category: Value,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProviderVoicesReply {
     voices: Vec<Value>,
+    /// The provider applied `search` itself, perhaps over more than it shows.
+    #[serde(default)]
+    searched: Value,
+    /// It has more voices than these.
+    #[serde(default)]
+    more: Value,
 }
 
 /// Who gets asked, and the bare model id they are asked about.
@@ -261,6 +293,28 @@ fn language_matches(wanted: &str, spoken: &str) -> bool {
     !wanted.is_empty() && (covers(&wanted, &spoken) || covers(&spoken, &wanted))
 }
 
+/// Whether `search` is in what a person reads of a voice. Case-insensitive.
+fn is_found(voice: &Voice, search: &str) -> bool {
+    let search = search.to_lowercase();
+    [
+        Some(&voice.name),
+        voice.description.as_ref(),
+        voice.category.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(&voice.languages)
+    .any(|text| text.to_lowercase().contains(&search))
+}
+
+fn filled(value: Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 /// The caller's voices from one provider's reply: stamped, filtered by the
 /// request (in case the provider ignored the hints), unnamed ones named by id.
 fn voices_from_reply(
@@ -268,7 +322,10 @@ fn voices_from_reply(
     reply: ProviderVoicesReply,
     model: Option<&str>,
     language: Option<&str>,
+    search: Option<&str>,
 ) -> Vec<Voice> {
+    // A provider that searched may have looked where the reply does not show.
+    let search = search.filter(|_| reply.searched != Value::Bool(true));
     reply
         .voices
         .into_iter()
@@ -295,7 +352,11 @@ fn voices_from_reply(
             languages: v.languages.unwrap_or_default(),
             gender: v.gender,
             description: v.description,
+            preview_url: filled(v.preview_url).filter(|url| url.starts_with("https://")),
+            own: v.own.as_bool(),
+            category: filled(v.category),
         })
+        .filter(|v| search.is_none_or(|search| is_found(v, search)))
         .collect()
 }
 
@@ -307,12 +368,18 @@ async fn ask(
     declares: bool,
     model: Option<&str>,
     language: Option<&str>,
+    search: Option<&str>,
 ) -> Result<ProviderVoicesReply, Error> {
     let function_id = format!("provider::{provider}::voices");
+    let mut payload = json!({ "model": model, "language": language });
+    // Only when asked for: a provider from before it sees what it always saw.
+    if let Some(search) = search {
+        payload["search"] = json!(search);
+    }
     let reply = iii
         .call(CallRequest {
             function_id: function_id.clone(),
-            payload: json!({ "model": model, "language": language }),
+            payload,
             action: None,
             timeout_ms: Some(VOICES_TIMEOUT_MS),
         })
@@ -403,24 +470,34 @@ pub fn make_voices_list(
                 &registered,
                 &models,
             )?;
-            let language = req
-                .language
-                .as_deref()
-                .map(str::trim)
-                .filter(|l| !l.is_empty());
+            let given = |value: &'_ Option<String>| {
+                value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            let (language, search) = (given(&req.language), given(&req.search));
+            let (language, search) = (language.as_deref(), search.as_deref());
             let model = targets.model.as_deref();
             let replies = join_all(targets.providers.iter().map(|p| {
                 let declares = registered
                     .iter()
                     .any(|r| &r.declaration.id == p && lists_voices(r));
-                ask(&iii, p, declares, model, language)
+                ask(&iii, p, declares, model, language, search)
             }))
             .await;
             let mut voices = Vec::new();
+            let mut more = Vec::new();
             let mut errors = targets.skipped;
             for (provider, reply) in targets.providers.iter().zip(replies) {
                 match reply {
-                    Ok(reply) => voices.extend(voices_from_reply(provider, reply, model, language)),
+                    Ok(reply) => {
+                        if reply.more == Value::Bool(true) {
+                            more.push(provider.clone());
+                        }
+                        voices.extend(voices_from_reply(provider, reply, model, language, search));
+                    }
                     Err(error) if targets.named => return Err(error),
                     Err(error) => errors.push(VoiceListingFailure {
                         provider: provider.clone(),
@@ -430,7 +507,11 @@ pub fn make_voices_list(
             }
             voices
                 .sort_by(|a, b| (&a.provider, &a.name, &a.id).cmp(&(&b.provider, &b.name, &b.id)));
-            Ok(VoicesListResponse { voices, errors })
+            Ok(VoicesListResponse {
+                voices,
+                errors,
+                more,
+            })
         })
     }
 }
@@ -628,6 +709,7 @@ mod tests {
             ])),
             Some("model-a"),
             Some("de"),
+            None,
         );
         let ids: Vec<&str> = got.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(ids, vec!["F1", "any", "N1", "K2"]);
@@ -635,7 +717,7 @@ mod tests {
         assert!(got.iter().all(|v| v.model.as_deref() == Some("model-a")));
         assert_eq!(got[0].gender.as_deref(), Some("female"));
 
-        let unfiltered = voices_from_reply("p", reply(json!([{ "id": "M1" }])), None, None);
+        let unfiltered = voices_from_reply("p", reply(json!([{ "id": "M1" }])), None, None, None);
         assert_eq!(unfiltered[0].name, "M1");
         assert_eq!(unfiltered[0].model, None);
         let wire = serde_json::to_value(&unfiltered[0]).unwrap();
@@ -643,5 +725,51 @@ mod tests {
             wire,
             json!({ "provider": "p", "id": "M1", "name": "M1", "languages": [] })
         );
+    }
+
+    #[test]
+    fn a_picker_gets_the_sample_and_whose_voice_it_is() {
+        let got = voices_from_reply(
+            "p",
+            reply(json!([
+                { "id": "1", "name": "Mira", "own": true, "category": "cloned",
+                  "preview_url": "https://example.com/mira.mp3" },
+                // In clear, or in another shape: the voice stays, the field goes.
+                { "id": "2", "name": "Milo", "own": "yes", "category": "",
+                  "preview_url": "http://example.com/milo.mp3" }
+            ])),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            serde_json::to_value(&got).unwrap(),
+            json!([
+                { "provider": "p", "id": "1", "name": "Mira", "languages": [], "own": true,
+                  "category": "cloned", "preview_url": "https://example.com/mira.mp3" },
+                { "provider": "p", "id": "2", "name": "Milo", "languages": [] }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_search_is_made_here_unless_the_provider_made_it() {
+        let voices = json!([
+            { "id": "1", "name": "Mira", "languages": ["pt-BR"] },
+            { "id": "2", "name": "Otto", "description": "An admirable narrator" },
+            { "id": "3", "name": "Ana", "category": "cloned" }
+        ]);
+        let ids = |reply, search| {
+            voices_from_reply("p", reply, None, None, Some(search))
+                .into_iter()
+                .map(|v| v.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(reply(voices.clone()), "MIR"), ["1", "2"]);
+        assert_eq!(ids(reply(voices.clone()), "pt"), ["1"]);
+        assert_eq!(ids(reply(voices.clone()), "clone"), ["3"]);
+        let searched =
+            serde_json::from_value(json!({ "voices": voices, "searched": true })).unwrap();
+        assert_eq!(ids(searched, "british"), ["1", "2", "3"]);
     }
 }

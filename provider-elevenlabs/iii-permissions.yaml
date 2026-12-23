@@ -7,5 +7,6 @@ rules:
   # handling; agents go through router::transcribe / router::speak.
   - '!provider::elevenlabs::transcribe'
   - '!provider::elevenlabs::speak'
+  - '!provider::elevenlabs::voices'
   - '!provider::elevenlabs::refresh_models'
   - '!provider::elevenlabs::on_router_ready'

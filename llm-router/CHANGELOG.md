@@ -30,6 +30,12 @@
   so existing providers and callers are unchanged. Rust code that builds a
   `ProviderDeclaration` field by field adds `supports_voice_listing: None`
   (every provider in this repository does).
+- **What a voice picker needs from `router::voices::list`.** Voices may carry
+  `preview_url` (an `https` sample that spends no credits), `own` and
+  `category`; the request takes `search`, applied by the provider when it can
+  (`searched: true`) and by the router otherwise; `more` names providers with
+  more voices than they listed. All optional: a provider that answers as
+  before is listed as before, and gets `search` only when a caller sent one.
 
 ## 1.7.0
 

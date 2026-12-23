@@ -12,12 +12,18 @@ use llm_router::types::model::{Model, SpeechModality, SpeechModel};
 use llm_router::types::router::{RefreshModelsRequest, RefreshModelsResponse};
 use serde::Deserialize;
 
-/// The Scribe speech-to-text models. Scribe v1 handles 99 languages and
-/// detects the language itself; the list stays empty rather than naming
-/// all of them.
-pub const STT_MODELS: [(&str, &str); 2] = [
-    ("scribe_v1", "Scribe v1"),
-    ("scribe_v1_experimental", "Scribe v1 (experimental)"),
+/// The Scribe speech-to-text models for whole recordings. Scribe handles 90+
+/// languages and detects the language itself; the list stays empty rather
+/// than naming all of them. ElevenLabs answers the two `scribe_v1` ids with
+/// `scribe_v3`; they stay for the settings that name them.
+pub const STT_MODELS: [(&str, &str); 4] = [
+    ("scribe_v3", "Scribe v3"),
+    ("scribe_v2", "Scribe v2"),
+    ("scribe_v1", "Scribe v1 (answered by v3)"),
+    (
+        "scribe_v1_experimental",
+        "Scribe v1 experimental (answered by v3)",
+    ),
 ];
 
 /// Text-to-speech models to declare before the first refresh lands, so a
@@ -205,11 +211,14 @@ mod tests {
     #[test]
     fn the_static_slice_covers_both_families() {
         let models = static_models();
-        assert!(
-            models
-                .iter()
-                .any(|m| m.id == "scribe_v1" && m.speech_modality() == Some(SpeechModality::Stt))
-        );
+        for id in ["scribe_v3", "scribe_v2", "scribe_v1"] {
+            assert!(
+                models
+                    .iter()
+                    .any(|m| m.id == id && m.speech_modality() == Some(SpeechModality::Stt)),
+                "{id}"
+            );
+        }
         assert!(models.iter().any(|m| m.id == "eleven_multilingual_v2"
             && m.speech_modality() == Some(SpeechModality::Tts)));
         assert!(models.iter().all(|m| m.provider == PROVIDER_ID));

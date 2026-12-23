@@ -20,7 +20,9 @@ use crate::errors::{classify_bus_error, upstream_status};
 use crate::state;
 
 pub const DEFAULT_API_URL: &str = "https://api.elevenlabs.io/v1";
-pub const DEFAULT_TRANSCRIBE_MODEL: &str = "scribe_v1";
+/// ElevenLabs answers `scribe_v1`, the default until now, with this one, at
+/// its price (their changelog of 2026-11-30).
+pub const DEFAULT_TRANSCRIBE_MODEL: &str = "scribe_v3";
 pub const DEFAULT_SPEAK_MODEL: &str = "eleven_multilingual_v2";
 /// George, one of the premade voices every account has.
 pub const DEFAULT_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
@@ -54,7 +56,7 @@ pub fn api_url_or_default(api_url: Option<&str>) -> String {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TranscribeRequest {
-    /// Speech-to-text model id; `scribe_v1` when omitted.
+    /// Speech-to-text model id; `scribe_v3` when omitted.
     #[serde(default)]
     pub model: Option<String>,
     /// The audio, base64. Any common container; `mime` names it.
@@ -350,12 +352,12 @@ fn segments_from_words(words: &[WireWord]) -> Vec<TranscriptSegment> {
     out
 }
 
-struct Resolved {
-    credential: String,
-    api_url: String,
+pub(crate) struct Resolved {
+    pub(crate) credential: String,
+    pub(crate) api_url: String,
 }
 
-async fn resolve(iii: &IIIClient, cache: &ScaffoldCache) -> Result<Resolved, Error> {
+pub(crate) async fn resolve(iii: &IIIClient, cache: &ScaffoldCache) -> Result<Resolved, Error> {
     let token = cache.load_token(iii, state::STATE_SCOPE).await;
     let resolved = match cache
         .resolve(

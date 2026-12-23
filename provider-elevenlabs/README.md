@@ -2,9 +2,10 @@
 
 ElevenLabs speech behind [llm-router](https://github.com/iii-hq/workers/tree/main/llm-router): speech to text with
 Scribe and text to speech with the Eleven voices. The worker implements the
-speech half of the provider protocol, `provider::elevenlabs::transcribe`
-and `provider::elevenlabs::speak`, so `router::transcribe` and
-`router::speak` reach ElevenLabs without any caller knowing its API. The
+speech half of the provider protocol, `provider::elevenlabs::transcribe`,
+`provider::elevenlabs::speak` and `provider::elevenlabs::voices`, so
+`router::transcribe`, `router::speak` and `router::voices::list` reach
+ElevenLabs without any caller knowing its API. The
 voice worker uses them with `stt.backend: router` / `tts.backend: router`.
 
 There is no chat surface: the provider declares only speech models, so
@@ -25,7 +26,7 @@ key lands.
 
 | Family | Ids | Notes |
 |---|---|---|
-| Speech to text | `scribe_v1`, `scribe_v1_experimental` | 99 languages, detected automatically; word timings become sentence segments. |
+| Speech to text | `scribe_v3` (default), `scribe_v2`, `scribe_v1`, `scribe_v1_experimental` | 90+ languages, detected automatically; word timings become sentence segments. ElevenLabs deprecated the `scribe_v1` ids and answers them with `scribe_v3`, at its price: they stay listed for settings that name them. |
 | Text to speech | every model `GET /v1/models` marks `can_do_text_to_speech` (`eleven_multilingual_v2`, `eleven_flash_v2_5`, `eleven_v3`, ...) | Each carries the language ids it speaks. `eleven_multilingual_v2` is the default. |
 
 `router::models::list` with `modality: "stt"` or `"tts"` lists them;
@@ -38,16 +39,24 @@ worker serves batch requests only).
 |---|---|---|
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
 | `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
+| `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
 
 - `voice` is a voice id or the name of a voice on the account (`George`,
   `Sarah`); names resolve through `GET /v1/voices`. Omitted, George speaks.
+- `voices` lists the account's voices, the person's own and cloned ones
+  (`own`, `category`) among them, from `GET /v2/voices`: up to 1,000, then
+  `more: true`, and `search` looks through all of them. `preview_url` is a
+  recorded sample and spends no credits. A gateway without the `v2` list
+  answers through `GET /v1/voices`. The key needs ElevenLabs' permission to
+  read voices.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
   WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,
-  `provider/auth_expired`, `provider/quota_exceeded`, `provider/rate_limited`,
+  `provider/auth_expired`, `provider/quota_exceeded` (no credits left),
+  `provider/voice_not_found`, `provider/rate_limited`,
   `provider/invalid_input`, `provider/upstream_transient`.
 
 ## Configuration
