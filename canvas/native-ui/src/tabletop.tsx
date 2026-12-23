@@ -46,7 +46,7 @@ interface Given {
 export function Tabletop(props: Given) {
   const book = useNotebook(props.id, props.canvas.drawing, props.canvas.reload)
   const drawing = () => props.canvas.drawing()
-  const [questions, question] = useQuestions(props.id, drawing, book.writing)
+  const [questions, question] = useQuestions(props.id, drawing, book)
   const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
   const screens = createMemo(() => playable(drawing()?.boards ?? [], props.board))
   const beside = () => (iii.env.width || 882) >= TWO_SIDES

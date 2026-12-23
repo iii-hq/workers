@@ -25,7 +25,7 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import { ask } from './actions'
-import type { Place } from './fit'
+import { type Place, pageTall } from './fit'
 import type { NoPictures } from './model/api'
 import type { Picture } from './model/library'
 import { installPictures, LONG, OnScreen, pictures, useCanvases, usePictures, usePlace, waitingFor } from './store'
@@ -33,6 +33,8 @@ import { installPictures, LONG, OnScreen, pictures, useCanvases, usePictures, us
 /** A page of the app: it follows the worker, and what is in it knows when another page covers it. */
 export const screen = (View: Component<{ params: JsonObject }>) => (props: { params: JsonObject }) => {
   useCanvases()
+  // Each page learns it: the next one may come with the keyboard open.
+  createEffect(pageTall)
   return (
     <OnScreen.Provider value={usePlace()}>
       <View params={props.params} />

@@ -134,18 +134,31 @@ export function useRound(id: string, round: Accessor<number | null>, version: Ac
   )
 }
 
-/** What the agent asked in the last round: what nobody answered, and what is asked where one `writes` the answer. */
+/** What is asked where one writes the answer. Once nobody asks it any more, what is written there is a note. */
+export function useAsked(
+  book: { writing: () => Parameters<typeof askedNow>[0]; unask: () => void },
+  drawing: Accessor<Drawing | null>,
+  read: () => readonly Note[] | undefined,
+): Accessor<string | null> {
+  const asked = createMemo(() => askedNow(book.writing(), drawing(), read()))
+  createEffect(() => {
+    if (asked() === undefined) untrack(book.unask)
+  })
+  return () => asked() ?? null
+}
+
+/** What the agent asked in the last round: what nobody answered, and what is asked where one writes in `book`. */
 export function useQuestions(
   id: string,
   drawing: Accessor<Drawing | null>,
-  writes: () => Parameters<typeof askedNow>[0],
+  book: Parameters<typeof useAsked>[0],
 ): [questions: Accessor<readonly Note[]>, asked: Accessor<string | null>] {
   const drafts = () => drawing()?.drafts ?? []
   const of = createMemo(() => askingRound(drawing()))
   const version = createMemo(() => versionOf(drawing()))
   const round = useRound(id, of, version)
   const notes = () => round.value()?.notes ?? []
-  return [() => questionsOf(notes(), drafts()), () => askedNow(writes(), drawing(), notes())]
+  return [() => questionsOf(notes(), drafts()), useAsked(book, drawing, notes)]
 }
 
 /** What `ask` answers, read when the page is shown and again when it comes back. What was there stays when it fails. */

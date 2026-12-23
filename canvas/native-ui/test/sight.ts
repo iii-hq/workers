@@ -6,6 +6,7 @@
 import type { CanvasPin, CanvasView } from '@iii-dev/native-ui'
 import { types } from '@iii-dev/native-ui/catalog.json'
 import {
+  barRoom,
   type Camera,
   drag,
   freeArea,
@@ -21,8 +22,13 @@ import {
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { boxes, type Node } from './letters'
 
-const SET = 2
-const VIEW = types.find((type) => type.name === 'Canvas')?.props.find((prop) => prop.name === 'view')?.tag
+export const SET = 2
+export const VIEW = types.find((type) => type.name === 'Canvas')?.props.find((prop) => prop.name === 'view')?.tag
+
+/** The bar of the screen that is picked: a small button on its plate, in dp. */
+const BAR = 32 + 8
+/** From the middle of a pin to its edge. */
+const DISC = 14
 
 /** What is seen of the world, as a host says it. */
 export interface Region extends Rect {
@@ -37,7 +43,12 @@ export class Sight {
   lost = 0
   private node = 0
   private size: Size = [0, 0]
+  /** The free area as it was laid out last, and all that a view which holds is worked out from. */
+  private area: Rect = { x: 0, y: 0, w: 0, h: 0 }
+  private from = ''
   private holds: CanvasView | null = null
+  /** The bar's room that a view which holds has made. */
+  private kept = 0
   private read = 0
   private told = ''
 
@@ -67,19 +78,33 @@ export class Sight {
       return views.slice(-1).map(([, , , value]) => value as CanvasView)
     })
   }
-  private go(view: CanvasView): void {
+  /** All that says where a view is, but for the view. */
+  private get given() {
+    const selected = (this.host.prop('surface', 'selected') ?? []) as unknown as string | string[]
+    const { slots } = this.host.find('surface') as unknown as Node
+    const bar = slots?.bar?.some((one) => one.props?.visible !== false) ? BAR : 0
+    return { world: this.world, free: this.free, selected: [selected].flat(), bar }
+  }
+  private go(view: CanvasView, isNew = true): void {
+    const { given } = this
+    if (isNew) this.kept = 0
     this.holds = 'by' in view ? null : view
-    this.camera = goTo(view, { world: this.world, free: this.free, from: this.camera }) ?? this.camera
+    this.kept = barRoom(view, { ...given, kept: this.kept })
+    this.camera = goTo(view, { ...given, from: this.camera, kept: this.kept }) ?? this.camera
   }
   private layOut(height: number): void {
     const box = boxes(this.host.tree() as Node, this.width, height, this.letters).get('surface')
     // Another page is over it.
-    if (!box || `${box}` === `${this.size}`) return
-    const was = this.free
+    if (!box) return
+    const isResized = `${box}` !== `${this.size}`
     this.size = box
-    const { world, free } = this
-    this.camera = (this.holds && goTo(this.holds, { world, free })) || resized(this.camera, was, free, world)
-    if (!this.isSeen()) this.lost++
+    const from = JSON.stringify(this.given)
+    // A view that holds is worked out again with anything it is worked out from: the screens and the bar too.
+    if (this.holds && from !== this.from) this.go(this.holds, false)
+    else if (isResized) this.camera = resized(this.camera, this.area, this.free, this.world)
+    this.from = from
+    this.area = this.free
+    if (isResized && !this.isSeen()) this.lost++
   }
   /** Everything comes to rest, and the script hears where, until it asks for nothing more. */
   async rest(): Promise<void> {
@@ -132,9 +157,12 @@ export class Sight {
     const board = this.world.boards.find((b) => b.id === pin?.board)
     return pin && board ? { board, at: { x: board.x + pin.x * board.w, y: board.y + pin.y * board.h } } : null
   }
-  isSeen(): boolean {
-    const [at, { x, y, w, h }] = [this.pin()?.at, this.region]
-    return !!at && at.x > x && at.x < x + w && at.y > y && at.y < y + h
+  /** All of its disc, or as much of it as `disc` dp around its middle. */
+  isSeen(disc = DISC): boolean {
+    const [at, { x, y, w, h, zoom }] = [this.pin()?.at, this.region]
+    // What is a hair's breadth out is a number's rounding.
+    const r = (disc - 0.5) / zoom
+    return !!at && at.x - r > x && at.x + r < x + w && at.y - r > y && at.y + r < y + h
   }
   /** The place of a screen that is nearest to one of what is seen, in fractions of that. */
   nearest(x: number, y: number): [board: string, x: number, y: number] {

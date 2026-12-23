@@ -21,11 +21,11 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { copy, open, type Spot, seen, share } from './actions'
-import { useDrawing, usePast, useRound } from './drawing'
+import { useAsked, useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
-import { grows, keysTake, keysTook, sideWidth } from './fit'
+import { grows, keysAreOpen, keysTake, keysTook, noKeys, sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
-import { askedNow, askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
+import { askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
 import {
   doneLook,
   firstLook,
@@ -55,6 +55,8 @@ const MANY = 100
 const MOST_PINS = 390
 /** On a phone, how far from the middle a place may be that is seen over the keyboard, in dp: with large letters there is little. */
 const OFF_MIDDLE = 48
+/** Of a wide page: its two bars, and what the surface keeps free for the zoom. */
+const BARS = 141 + ZOOM_ROOM.bottom
 /** No keyboard comes that isn't there by then. */
 const NO_KEYS = 1_500
 /** Between two steps of the first drawing seen again; all of it takes no longer than `WATCH`. */
@@ -70,7 +72,7 @@ export function useDesk(id: string, params: JsonObject) {
   readHome()
   const [selected, select] = createSignal<string | null>(null)
   const [aiming, aim] = createSignal(false)
-  const { writing, words, setWords, drafts, cancel, aside, putAside, ...book } = useNotebook(id, drawing, reload)
+  const { writing, words, setWords, drafts, cancel, aside, putAside, unask, ...book } = useNotebook(id, drawing, reload)
   const [past, setPast] = createSignal<number | null>(null)
   const [held, hold] = createSignal(false)
   const [view, ask] = createSignal<CanvasView | null>(null, { equals: false })
@@ -115,7 +117,7 @@ export function useDesk(id: string, params: JsonObject) {
     createMemo(() => versionOf(drawing())),
   )
   /** What is asked where one writes the answer. */
-  const asked = createMemo(() => askedNow(writing(), drawing(), round.value()?.notes))
+  const asked = useAsked({ writing, unask }, drawing, () => round.value()?.notes)
   /** What the agent asked and nobody answered. */
   const questions = createMemo((): readonly Note[] => {
     const read = round.value()
@@ -300,8 +302,9 @@ export function useDesk(id: string, params: JsonObject) {
     setRegion(now)
     const [size, had, at] = [sizeOf(now), sizeOf(was), spot()]
     if (grows()) {
-      if (Math.abs(size.w - whole.w) > 1 || size.h > whole.h) whole = size
-      else if (size.h < whole.h - 1) keysTook(whole.h - size.h)
+      // What goes while nobody writes is a notice's, or another window's.
+      if (!at || Math.abs(size.w - whole.w) > 1 || size.h > whole.h) whole = size
+      else if (size.h < whole.h - 1) keysTook(whole.h - size.h, whole.h)
     }
     if (at && grows() && shown()) {
       if (!was.w) return toSpot(at)
@@ -339,16 +342,18 @@ export function useDesk(id: string, params: JsonObject) {
     const { width, height, windowClass } = iii.env
     if (region().w) return sizeOf(region())
     if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
-    return { w: (width || 1200) - sideWidth() - 1, h: (height || 844) - 141 - ZOOM_ROOM.bottom }
+    return { w: (width || 1200) - sideWidth() - 1, h: (height || 844) - BARS }
   }
+  /** The keyboard is open before one writes: it came with the words to find, or on the page before this one. */
+  const isTaken = (now: Region) => keysAreOpen(sizeOf(now).h, BARS)
   /** To what is written about: a phone has it close, over the field. Beside the notes it only comes into view, unless it is there. */
   const toSpot = (to: Spot) => {
     const [of, now] = [board(to.board), region()]
     if (of && compact()) return closeTo(of, to.y ?? CORNER.y)
     const isSeen = !of || inView([placeOf(to, of)], now).length > 0
     if (!grows() || !now.w) return isSeen ? undefined : goTo([of.id], 40)
-    const takes = keysTake()
-    const moved = isSeen && !takes ? null : keepSpot(to, Math.min(sizeOf(now).h, whole.h - takes), true)
+    const moved =
+      isSeen && !keysTake() ? null : keepSpot(to, isTaken(now) ? now.h * now.zoom : whole.h - keysTake(), true)
     // Where nothing has to move, no view holds it any more: that one would be another size over the keyboard.
     setView(moved ?? { by: 1 })
   }
@@ -492,7 +497,7 @@ export function useDesk(id: string, params: JsonObject) {
       went = at
       if (isOther) setRegion({ ...region(), w: 0 })
       toSpot(at)
-      const timer = setTimeout(keysTook, NO_KEYS)
+      const timer = setTimeout(() => isTaken(region()) || noKeys(), NO_KEYS)
       onCleanup(() => clearTimeout(timer))
     }),
   )

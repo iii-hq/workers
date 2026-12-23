@@ -89,21 +89,31 @@ const [MOST, SCREENS] = [0.45, 0.2]
 const TYPING = { phone: 0.58, tablet: 0.48 }
 /** No fold is as tall as this, and every tablet that stands upright is. */
 const UPRIGHT = 1_000
-/** The page while no keyboard was open: only one of the phones says that it is shorter with one. */
+/** The page while no keyboard was open: Android's is as tall with one, Apple's says that it is shorter. */
 let page = { w: 0, h: 0 }
-function typingRoom(): number {
+export function pageTall(): number {
   const [w, h] = [iii.env.width || 390, iii.env.height || 844]
   if (w !== page.w || h > page.h) page = { w, h }
-  return Math.min(h, page.h * (isRoomy() || (isWide() && page.h > UPRIGHT) ? TYPING.tablet : TYPING.phone))
+  return page.h
 }
-/** What the keyboard took of pages that are so wide: nothing where one types on a keyboard of its own. */
-const took = new Map<number, number>()
+const typingRoom = (): number =>
+  Math.min(
+    iii.env.height || 844,
+    pageTall() * (isRoomy() || (isWide() && pageTall() > UPRIGHT) ? TYPING.tablet : TYPING.phone),
+  )
+/** What the keyboard took of a surface on pages that are so wide, and how tall that was before. */
+const took = new Map<number, { by: number; of?: number }>()
 /** What it takes: as much as it was seen to, and until then as much as most do. */
-export const keysTake = (): number => took.get(iii.env.width) ?? (iii.env.height || 844) - typingRoom()
-/** Without `by`: none came where none was seen before. */
-export const keysTook = (by?: number): void => {
-  if (by !== undefined || !took.has(iii.env.width)) took.set(iii.env.width, by ?? 0)
+export const keysTake = (): number => took.get(iii.env.width)?.by ?? pageTall() - typingRoom()
+/** It came, and took `by` of a surface that was `of` tall. */
+export const keysTook = (by: number, of: number): void => void took.set(iii.env.width, { by, of })
+/** None came where none was seen before: one types on a keyboard of its own there. */
+export const noKeys = (): void => {
+  if (!took.has(iii.env.width)) took.set(iii.env.width, { by: 0 })
 }
+/** Whether it is open over a surface that is `high` by now, and would be all of the page but `bars`. */
+export const keysAreOpen = (high: number, bars: number): boolean =>
+  (took.get(iii.env.width)?.of ?? pageTall() - bars) - high > keysTake() / 2
 /** What is left for words with the largest letters, over `rest` and the keyboard. */
 export const overKeys = (rest: Tall): number => typingRoom() - bar(largest()) - rest(largest())
 

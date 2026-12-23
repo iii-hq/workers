@@ -21,17 +21,17 @@ export const versionOf = (drawing: Drawing | null): string =>
 
 /**
  * What an answer is written to: the question as its note has it now, on its way or in the round that was `read`; as it
- * was when the answer was begun while that note isn't here.
+ * was when the answer was begun while that note isn't here. Undefined: the agent asks it no more.
  */
 export function askedNow(
   writing: { replyTo: string | null; asked: string | null } | null,
   drawing: Drawing | null,
   read: readonly Note[] = [],
-): string | null {
+): string | null | undefined {
   if (!writing?.replyTo) return null
   const all = [...(drawing?.drawing?.notes ?? []), ...(drawing?.waiting?.notes ?? []), ...read]
   const note = all.find((one) => one.id === writing.replyTo)
-  return note ? note.question : writing.asked
+  return note ? (note.question ?? undefined) : writing.asked
 }
 
 /** The ones nobody answered. A note that answers one is known here before the round is read again. */

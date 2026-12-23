@@ -190,7 +190,8 @@ describe.each(Object.entries(TOUCH))('on %s', (_, place) => {
       await VIEWS[look]()
       await begin()
       const before = sight.region
-      const isSeen = sight.isSeen()
+      // Where it was tapped: its pin may be cut there, but not once it was gone to.
+      const isSeen = sight.isSeen(0)
       if (way.startsWith('a tap')) expect(isSeen).toBe(true)
       const asked = sight.asked.length
       await settle()
@@ -290,7 +291,106 @@ describe('the keyboard that was seen once', () => {
   })
 })
 
+/** The place is where it has to be over the keyboard before that comes, and in sight all the while. */
+async function isReady(at: Place): Promise<void> {
+  await settle()
+  const { zoom } = sight.region
+  near(asks(sight.region, sight.region.h * zoom - (at.page - at.seen)), 0, UNSEEN)
+  sight.lost = 0
+  await keyboard(at, true)
+  expect([sight.isSeen(), sight.lost]).toEqual([true, 0])
+  near(sight.region.zoom, zoom, 0.0005)
+}
+describe('what isn’t the keyboard’s', () => {
+  it.each(WIDE)('a notice over the page before one writes is not as tall as a keyboard, on %s', async (_, place) => {
+    await open(place)
+    await VIEWS['moved and larger']()
+    const less = { ...place, page: place.page - 90, seen: place.seen - 90 }
+    await sight.page(less.page)
+    await settle()
+    await point()
+    await tap(0.5, 0.97)
+    await isReady(less)
+    // Nor what goes with the notice, once the keyboard is known.
+    await keyboard(less, false)
+    await host.press('cancel')
+    await sight.page(place.page)
+    await settle()
+    await tap(0.5, 0.97)
+    await isReady(place)
+  })
+  it.each(WIDE)('a window that is split before one writes is a shorter page, on %s', async (_, place) => {
+    await open(place)
+    const page = Math.round(place.page * 0.75)
+    const part = { ...place, env: { ...place.env, height: page }, page, seen: page - (place.page - place.seen) * 0.6 }
+    await host.env({ height: page } as never)
+    await sight.page(page)
+    await settle()
+    await point()
+    await tap(0.5, 0.97)
+    await settle()
+    await keyboard(part, true)
+    expect(sight.isSeen()).toBe(true)
+    await keyboard(part, false)
+    await host.press('cancel')
+    await settle()
+    // From then on it is known there.
+    await tap(0.5, 0.9)
+    await isReady(part)
+  })
+  it.each(WIDE)('one that is open when the canvas is takes nothing twice, on %s', async (_, place) => {
+    // With a row of words over its keys: taller than anybody counts with.
+    const high = place.seen - 20
+    host = await app(noted(), { env: place.env as never })
+    await host.mount('root')
+    await host.tick(300)
+    if (place.says) await host.env({ height: high } as never)
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    sight = new Sight(host, place.env.width, high)
+    await sight.rest()
+    await point()
+    const before = sight.region
+    await tap(0.5, 0.75)
+    await settle()
+    near(went(before, sight.region).y, asks(before, before.h * before.zoom))
+    near(asks(sight.region, sight.region.h * sight.region.zoom), 0)
+    // It was there all along: the next note has its room for one again.
+    await host.tick(2000)
+    await keyboard(place, false)
+    await host.press('cancel')
+    await settle()
+    await tap(0.5, 0.97)
+    await isReady(place)
+  })
+})
+
 describe('while one writes', () => {
+  it.each(Object.entries(TOUCH))('the app is left and comes back, on %s', async (_, place) => {
+    await open(place)
+    await point()
+    await tap(0.5, 0.8)
+    await host.type('words', 'Say until when')
+    await settle()
+    await keyboard(place, true)
+    const [typing, asked, field] = [sight.region, sight.asked.length, host.find('words')?.id]
+    // The keyboard goes with it, and the agent draws meanwhile.
+    await host.env({ visible: false } as never)
+    await keyboard(place, false)
+    await host.tick(60_000)
+    await changed(host, 'checkout')
+    await host.env({ visible: true } as never)
+    await settle()
+    expect(sight.isSeen()).toBe(true)
+    await keyboard(place, true)
+    expect(sight.asked).toHaveLength(asked)
+    same(typing, sight.region)
+    expect([host.find('words')?.id, host.prop('words', 'value'), sight.isSeen()]).toEqual([
+      field,
+      'Say until when',
+      true,
+    ])
+  })
   it.each(
     Object.entries(TOUCH),
   )('the person takes the surface elsewhere, and it stays there, on %s', async (_, place) => {
@@ -372,19 +472,23 @@ describe('while one writes', () => {
       near(sight.region.zoom, zoom, 0.0005)
     }
   })
-  it('more screens are planned while the first ones are drawn', async () => {
+  it.each(Object.entries(TOUCH))('more screens are planned while the first ones are drawn, on %s', async (_, place) => {
     const w = only(checkout('born'))
     const last = w.canvases[0].scene.pop() as World['canvases'][0]['scene'][0]
-    await open(LYING, 1, w)
+    await open(place, 1, w)
     await host.shortcut('n')
     await tap(0.2, 0.5)
     await settle()
-    const before = sight.region
-    w.canvases[0].scene.push(last)
-    await changed(host, 'checkout')
-    await settle()
-    expect(host.prop('surface', 'boards')).toHaveLength(4)
-    same(before, sight.region)
+    for (const isOpen of [false, true]) {
+      await keyboard(place, isOpen)
+      const before = sight.region
+      w.canvases[0].scene.push({ ...last, id: `${last.id}-${isOpen}`, x: last.x + (isOpen ? 1_000 : 0) })
+      await changed(host, 'checkout')
+      await settle()
+      expect(host.prop('surface', 'boards')).toHaveLength(isOpen ? 5 : 4)
+      same(before, sight.region)
+      expect(sight.isSeen()).toBe(true)
+    }
   })
 })
 

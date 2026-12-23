@@ -402,7 +402,71 @@ describe('what the agent asked', () => {
       expect([text('asked'), host.prop('words', 'placeholder')]).toEqual([LATER, 'Your answer'])
       expect(called(host, 'canvas::notes::add')).toEqual([expect.objectContaining({ reply_to: 'n2' })])
     })
+    it(`is a note there once the agent asks it no more, on ${where}`, async () => {
+      const w = asks({}, 4)
+      const { board, x, y } = w.canvases[0].rounds[3].notes[1]
+      await start(w)
+      if (env === ON_THE_TABLE) await host.emit('words', 'focus', [false])
+      await host.press('answer-it')
+      if (env === ON_THE_TABLE) await host.emit('words', 'focus', [true])
+      await host.type('words', 'With its price')
+      const field = host.find('words').id
+      await says(w, { state: 'done', question: undefined })
+      // What is seen and what is sent are the same: no question, the words, and a note at that place.
+      expect([host.find('words').id, host.prop('words', 'value')]).toEqual([field, 'With its price'])
+      expect(host.prop('words', 'placeholder')).not.toBe('Your answer')
+      expect(words(host)).not.toContain(ASKED)
+      expect(words(host).join(' ')).not.toContain('Add answer')
+      await host.press('add')
+      await settle()
+      const [sent] = called(host, 'canvas::notes::add')
+      expect(sent).toMatchObject({ words: 'With its price', board, x, y })
+      expect(sent).not.toHaveProperty('reply_to')
+      expect(w.canvases[0].drafts.map((one) => one.words)).toEqual(['With its price'])
+      expect(host.findAll('words').every((one) => !one.props?.value)).toBe(true)
+    })
   }
+  it('stays the answer that it is while nobody knows what was asked', async () => {
+    const hold = new Held(['canvas::rounds::get'])
+    const w = asks({}, 4)
+    const { board, x, y } = w.canvases[0].rounds[3].notes[1]
+    w.canvases[0].drafts = [{ ...unsent()[0], id: 'mine', words: 'With its price', board, x, y, reply_to: 'n2' }]
+    host = await app(w, { env: DESKTOP, hold })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await host.press({ text: 'With its price' })
+    expect(host.prop('words', 'placeholder')).toBe('What should change here?')
+    // Its round is read by now.
+    await hold.let(host, 'canvas::rounds::get')
+    await host.tick(300)
+    expect([text('asked'), host.prop('words', 'value')]).toEqual([ASKED, 'With its price'])
+  })
+  it('takes what waits at its place along, when it is asked no more', async () => {
+    const w = asks({}, 4)
+    // It was asked about all of the screen, where something was begun before.
+    Object.assign(w.canvases[0].rounds[3].notes[1], { x: undefined, y: undefined })
+    const pick = (args: unknown) =>
+      (args as { actions: { label: string }[] }).actions.findIndex((one) => one.label === 'Write a note')
+    host = await app(w, { env: DESKTOP, ui: { actionMenu: pick } })
+    await host.mount('canvas', { id: 'checkout' } as never)
+    await host.tick(300)
+    await host.longPress('surface', 'pay')
+    await host.type('words', 'Bigger')
+    await host.press('surface', 'cart', 0.5, 0.5)
+    await host.press('cancel')
+    await host.press('stop')
+    expect(has('go-on')).toBe(true)
+    await host.press('answer-it')
+    await host.type('words', 'With its price')
+    Object.assign(w.canvases[0].rounds[3].notes[1], { state: 'done', question: undefined })
+    w.canvases[0].updated += 1_000
+    await changed(host, 'checkout', 'notes')
+    expect(host.prop('words', 'value')).toBe('Bigger\nWith its price')
+    await host.press('add')
+    await settle()
+    expect(w.canvases[0].drafts.map((one) => one.words)).toEqual(['Bigger\nWith its price'])
+    expect([has('words'), has('go-on')]).toEqual([false, false])
+  })
   it('goes on with an answer that was put aside, as it is by then', async () => {
     const w = asks({}, 4)
     await fresh(w, DESKTOP)

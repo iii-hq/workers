@@ -294,6 +294,19 @@ export function useNotebook(id: string, drawing: Accessor<Drawing | null>, reloa
     const spot = { board: note.board, x: note.x, y: note.y }
     begin(pen, { ...at(spot), note: note.id, before: note.words, replyTo: note.replyTo })
   }
+  /** What this answers is asked no more, and the worker takes no answer to it: it is a note at that place. */
+  const unask = () => {
+    const now = writing()
+    if (!now?.replyTo) return
+    const note = { ...now, replyTo: null, asked: null }
+    // One that waits there goes on with it: nothing that was said is lost.
+    const waits = aside().find((one) => one.key === placeOf(note))
+    batch(() => {
+      pen.setAside((all) => all.filter((one) => one !== waits))
+      pen.setWriting(note)
+      if (waits) setWords([waits.words, words()].filter(Boolean).join('\n'))
+    })
+  }
   /** Drops the words being written, also when they wait to be saved: only when the person says so. */
   const cancel = () => {
     const now = writing()
@@ -373,6 +386,7 @@ export function useNotebook(id: string, drawing: Accessor<Drawing | null>, reloa
     drafts,
     write,
     change,
+    unask,
     cancel,
     save,
     sendAll,

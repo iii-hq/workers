@@ -982,6 +982,12 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
       const words = String(payload.words ?? '').trim()
       if (!words) throw new Refused('bad_request', 'a note needs words')
       if (words.length > 4000) throw new Refused('too_big', 'a note has at most 4000 letters')
+      const asked = c.rounds.flatMap((r) => r.notes).find((n) => n.id === payload.reply_to)
+      if (payload.reply_to && !asked?.question)
+        throw new Refused(
+          'bad_request',
+          `the note ${payload.reply_to} asked nothing: write this one without \`reply_to\``,
+        )
       const place = { board: payload.board, x: payload.x, y: payload.y, reply_to: payload.reply_to }
       const said = Object.fromEntries(Object.entries(place).filter(([, v]) => v !== undefined))
       const note: Note = { id: `new${now}-${c.drafts.length}`, n: c.drafts.length + 1, state: 'draft', words, ...said }
