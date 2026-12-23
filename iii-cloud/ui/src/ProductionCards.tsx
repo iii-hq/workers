@@ -171,6 +171,7 @@ export function CloudOverlay({ host }: { host: Host }) {
   const left = all.filter((p) => !away.includes(once(p)))
   const shown = [...left.filter((p) => p.now), ...left.filter((p) => !p.now).slice(0, OVER_MAX)]
   const cards = shown.map((p) => <Card key={once(p)} host={host} p={p} phone={phone} onSeen={() => putAway(p)} />)
-  const first = shown.length === 0 ? null : phone ? cards : <div className="iii-cloud-alertcard iii-cloud-production">{cards}</div>
+  const first =
+    shown.length === 0 ? null : phone ? cards : <div className="iii-cloud-alertcard iii-cloud-production">{cards}</div>
   return <AlertOverlay host={host} first={first} />
 }
