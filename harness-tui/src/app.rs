@@ -309,7 +309,22 @@ enum ApprovalEvent {
     Resolved {
         session_id: String,
         function_call_id: String,
+        /// The `pending_at` of the hold that ended; none from an older gate.
+        pending_at: Option<i64>,
+        /// When it ended (ms epoch).
+        resolved_at: Option<i64>,
     },
+}
+
+/// Whether the hold since `shown` is the one that ended. The same call can be
+/// held again before that end is heard; an older gate does not say which hold
+/// it was, so it is one that began before the end.
+fn hold_ended(shown: Option<i64>, pending_at: Option<i64>, resolved_at: Option<i64>) -> bool {
+    match (shown, pending_at, resolved_at) {
+        (Some(shown), Some(ended), _) => shown == ended,
+        (Some(shown), None, Some(at)) => shown < at,
+        _ => true,
+    }
 }
 
 impl ApprovalEvent {
@@ -328,7 +343,12 @@ impl ApprovalEvent {
             Self::Resolved {
                 session_id,
                 function_call_id,
-            } => list.retain(|a| !is_approval(a, session_id, function_call_id)),
+                pending_at,
+                resolved_at,
+            } => list.retain(|a| {
+                !(is_approval(a, session_id, function_call_id)
+                    && hold_ended(a.pending_at, *pending_at, *resolved_at))
+            }),
         }
     }
 }
@@ -3348,6 +3368,8 @@ impl App {
                 self.record_approval_event(ApprovalEvent::Resolved {
                     session_id,
                     function_call_id,
+                    pending_at: event.get("pending_at").and_then(Value::as_i64),
+                    resolved_at: event.get("resolved_at").and_then(Value::as_i64),
                 });
             }
         }
@@ -4020,6 +4042,8 @@ mod tests {
         ApprovalEvent::Resolved {
             session_id: "s".to_string(),
             function_call_id: "c1".to_string(),
+            pending_at: Some(2),
+            resolved_at: Some(3),
         }
         .apply(&mut list);
         assert!(list.is_empty(), "the gate settled the call");
@@ -4285,6 +4309,8 @@ mod tests {
             ApprovalEvent::Resolved {
                 session_id: "s".to_string(),
                 function_call_id: "a".to_string(),
+                pending_at: Some(1),
+                resolved_at: Some(2),
             },
             ApprovalEvent::Created(approval("s", "b")),
         ];
@@ -4428,6 +4454,36 @@ mod tests {
             ),
             (1, 0, true)
         );
+    }
+
+    /// The events come in any order: the end of a hold can be heard after the
+    /// call was held again, for something else.
+    #[tokio::test]
+    async fn the_end_of_a_hold_leaves_the_next_one_of_the_call_on_the_list() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        let held = |app: &mut App, at: i64| {
+            let event = json!({ "session_id": "s", "function_call_id": "c1",
+                "function_id": "shell::exec", "pending_at": at });
+            app.on_engine(Topic::ApprovalCreated, &event);
+        };
+        let left = |app: &mut App, mut event: Value| {
+            event["session_id"] = json!("s");
+            event["function_call_id"] = json!("c1");
+            app.on_engine(Topic::ApprovalResolved, &event);
+            app.current_approvals().len()
+        };
+        held(&mut app, 1_700);
+        held(&mut app, 1_800);
+        // The first hold's: named by the gate, and by an older one, which
+        // gives the time of the end alone.
+        let named = json!({ "pending_at": 1_700, "resolved_at": 1_790 });
+        assert_eq!(left(&mut app, named), 1);
+        assert_eq!(left(&mut app, json!({ "resolved_at": 1_790 })), 1);
+        // Its own takes it off, whichever gate tells it.
+        let own = json!({ "pending_at": 1_800, "resolved_at": 1_850 });
+        assert_eq!(left(&mut app, own), 0);
+        held(&mut app, 1_900);
+        assert_eq!(left(&mut app, json!({ "resolved_at": 1_950 })), 0);
     }
 
     #[tokio::test]
