@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
 use crate::cli::util::now_ms;
@@ -387,6 +388,17 @@ fn erase_draft(text: &str) -> Vec<u8> {
 /// Claude Code draws its prompt: ready for a message.
 pub fn shows_prompt(screen: &str) -> bool {
     screen.contains('❯') || screen.contains("? for shortcuts")
+}
+
+/// What Claude Code points at last on the screen is a numbered option, not
+/// its prompt: a dialog waits, whatever stands in its footer's place.
+pub fn points_at_option(screen: &str) -> bool {
+    static OPTION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"❯ \d+\.").unwrap());
+    screen
+        .lines()
+        .rfind(|l| l.contains('❯'))
+        .is_some_and(|l| OPTION.is_match(l))
 }
 
 /// Claude Code shows a dialog or a menu (a permission question without the
@@ -778,12 +790,6 @@ pub fn permission_dialog(screen: &str) -> Option<String> {
 /// Claude Code names an MCP tool by its words ("Read All Comments" for
 /// `mcp__claude-artifacts__read_all_comments`), a built-in one by its kind.
 pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
-    fn letters(s: &str) -> String {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    }
     let short = tool.rsplit("__").next().unwrap_or(tool);
     // A Write asks "Create file" for a new file, "Overwrite file" for one
     // that is there.
@@ -794,11 +800,117 @@ pub fn dialog_names_tool(dialog: &str, tool: &str) -> bool {
         "NotebookEdit" => &["notebook"],
         other => &[other],
     };
-    let shown = letters(dialog);
+    // An MCP tool's words are in the title: an argument may say another's.
+    let title = dialog
+        .find("(MCP)")
+        .filter(|_| tool.starts_with("mcp__"))
+        .map_or(dialog, |end| &dialog[..end]);
+    let shown = letters(title);
     words
         .iter()
         .map(|w| letters(w))
         .any(|w| !w.is_empty() && shown.contains(&w))
+}
+
+/// Whether the permission dialog `dialog` asks about the call of `tool`
+/// with `input`: it names the tool ([`dialog_names_tool`]), or it shows this
+/// very MCP call ([`dialog_shows_call`]).
+pub fn dialog_asks(dialog: &str, tool: &str, input: &Value) -> bool {
+    dialog_names_tool(dialog, tool) || dialog_shows_call(dialog, tool, input)
+}
+
+/// Whether `dialog` shows the MCP call of `tool` with `input`: the same
+/// server and the same arguments, all of them, whole, and no other. Which of
+/// the server's tools it is does not show for certain: Claude Code writes
+/// the title the server gives one ("Claude Artifacts — Read this artifact"
+/// for `mcp__claude-artifacts__read_shared_artifact`, 2.1.356), so two tools
+/// called with the same arguments read the same here (`permit.rs` minds
+/// it). Arguments are drawn between two `╌` rules, one `key: value` each (no
+/// rules without any); a text of several lines, or a long one, is drawn as
+/// it is under its key, each row after a `│`. One with a list or an object
+/// is never known.
+pub fn dialog_shows_call(dialog: &str, tool: &str, input: &Value) -> bool {
+    static KEY: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^([\w$][\w.$-]*):(?:\s|$)").unwrap());
+    let server = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+        .map(|(server, _)| letters(server));
+    let (Some(server), Some(args)) = (server, input.as_object()) else {
+        return false;
+    };
+    let lines: Vec<&str> = dialog.lines().map(str::trim).collect();
+    let parts: Vec<&[&str]> = lines
+        .split(|l| l.chars().count() >= 8 && l.chars().all(|c| c == '╌'))
+        .collect();
+    let named = parts[0]
+        .iter()
+        .find(|l| l.contains("(MCP)"))
+        .and_then(|l| l.split_once(" — "))
+        .is_some_and(|(name, _)| !server.is_empty() && letters(name) == server);
+    if !named {
+        return false;
+    }
+    let body = match parts.len() {
+        1 => return args.is_empty(),
+        2 => return false,
+        _ => parts[1],
+    };
+    // Each argument as drawn: beside its key, and the rows under it. A row
+    // that starts as a key does is one of the text above it, unless it is an
+    // argument of this call not seen yet.
+    let mut shown: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in body {
+        let key = KEY.captures(line).map(|c| c.get(1).unwrap().as_str());
+        match key.filter(|k| args.contains_key(*k) && shown.iter().all(|(seen, _)| seen != k)) {
+            Some(key) => shown.push((key, vec![&line[key.len() + 1..]])),
+            None => match shown.last_mut() {
+                Some((_, rows)) => rows.push(line),
+                None => return false,
+            },
+        }
+    }
+    shown.len() == args.len()
+        && shown
+            .iter()
+            .all(|(key, rows)| shows_value(rows, &args[*key]))
+}
+
+/// Whether `rows` (beside a key, then under it) show `value`, the spaces and
+/// the line breaks aside: the terminal wraps.
+fn shows_value(rows: &[&str], value: &Value) -> bool {
+    fn solid(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    match value {
+        Value::String(text) if rows[0].trim().is_empty() => {
+            let drawn: Option<String> = rows[1..]
+                .iter()
+                .map(|r| r.strip_prefix('│').map(solid))
+                .collect();
+            rows.len() > 1 && drawn == Some(solid(text))
+        }
+        Value::String(text) => {
+            let drawn = solid(&rows.concat());
+            // Over several rows, a quote inside may end it: another argument
+            // can follow then.
+            let plain = rows.len() == 1 || !text.contains('"');
+            drawn == solid(&value.to_string()) || (plain && drawn == format!("\"{}\"", solid(text)))
+        }
+        Value::Number(_) | Value::Bool(_) | Value::Null => {
+            let value = value.to_string();
+            solid(&rows.concat()) == value
+        }
+        Value::Array(_) | Value::Object(_) => false,
+    }
+}
+
+/// The letters and digits of `s`, in lower case.
+fn letters(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// A dialog as compared with another: every line trimmed, an option row
@@ -910,6 +1022,7 @@ pub fn screen_of(capture: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use serde_json::json;
 
     // Prevents: an answer for an overwrite of `draft  final.txt` given to
     // one of `draft final.txt` (spaces folded), while another selected
@@ -1172,6 +1285,18 @@ pub(crate) mod tests {
         assert_eq!(erase_draft("olá\nok"), vec![0x7f; 6]);
         assert_eq!(erase_draft("a\tb").len(), 10);
         assert!(erase_draft("").is_empty());
+    }
+
+    #[test]
+    fn a_numbered_option_pointed_at_is_no_prompt() {
+        assert!(points_at_option(
+            "Run it?\n ❯ 1. Yes\n   2. No\n ctrl+d again"
+        ));
+        // One above, chosen before, and the prompt under it.
+        assert!(!points_at_option(
+            "❯ 1. fix it\n● Done\n❯ \n ? for shortcuts"
+        ));
+        assert!(!points_at_option("nothing"));
     }
 
     #[test]
@@ -1634,6 +1759,127 @@ pub(crate) mod tests {
             None
         );
         assert_eq!(permission_dialog(BELONGS), None);
+    }
+
+    // Prevents: the dialog of an MCP tool whose server gives it a title
+    // (Claude Code 2.1.356 on read_shared_artifact, 2026-12-22) taken for
+    // another tool's, so the Chat's answer never reached it; and another
+    // call's dialog taken for it.
+    #[test]
+    fn a_dialog_under_a_tool_s_title_is_known_by_its_call() {
+        const TOOL: &str = "mcp__claude-artifacts__read_shared_artifact";
+        let titled = |args: &str| {
+            permission_dialog(
+                &READ_ALL
+                    .replace("Read All Comments", "Read this artifact")
+                    .replace(" slug: \"0000-demo\"", args),
+            )
+            .expect("a permission dialog")
+        };
+        let dialog = titled(" slug: \"0000-demo\"\n limit: 60");
+        let call = json!({ "slug": "0000-demo", "limit": 60 });
+        assert!(!dialog_names_tool(&dialog, TOOL));
+        assert!(dialog_asks(&dialog, TOOL, &call));
+        // Another value, one argument more or less, another server, a tool
+        // of Claude Code's own.
+        for other in [
+            json!({ "slug": "1111-demo", "limit": 60 }),
+            json!({ "slug": "0000-demo", "limit": 50 }),
+            json!({ "slug": "0000-demo", "limit": 6 }),
+            json!({ "slug": "0000", "limit": 60 }),
+            json!({ "slug": "0000/demo", "limit": 60 }),
+            json!({ "slug": "0000-Demo", "limit": 60 }),
+            json!({ "slug": "0000-demo", "limit": "60" }),
+            json!({ "slug": "0000-demo" }),
+            json!({ "slug": "0000-demo", "limit": 60, "offset": 1 }),
+            json!({}),
+        ] {
+            assert!(!dialog_asks(&dialog, TOOL, &other), "{other}");
+        }
+        for tool in [
+            "mcp__tracker__read_shared",
+            "mcp__artifacts__get_shared",
+            "Bash",
+        ] {
+            assert!(!dialog_asks(&dialog, tool, &call), "{tool}");
+        }
+        // As 2.1.356 draws them: a value the terminal wraps, a text of
+        // several lines (one reads as a key), one that is long.
+        let long = "note: a word and ".repeat(20);
+        let rows = |text: &str| {
+            text.as_bytes()
+                .chunks(150)
+                .map(|row| format!("   │ {}", std::str::from_utf8(row).unwrap()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let drawn = |body: &str, text: &str| {
+            titled(&format!(
+                " slug: \"0000-\n demo\"\n body:\n{body}\n text:\n{}\n deep: true",
+                rows(text)
+            ))
+        };
+        let body = "   │ Hi team,\n   │ slug: looks \"good\" \\ ok";
+        let call = json!({
+            "slug": "0000-demo", "body": "Hi team,\nslug: looks \"good\" \\ ok", "text": long, "deep": true,
+        });
+        assert!(dialog_asks(&drawn(body, &long), TOOL, &call));
+        // Another text after the same start, one cut, one with more to it.
+        for (body, text) in [
+            ("   │ Hi team,\n   │ please delete it", long.as_str()),
+            (body, &long[..120]),
+            (body, &format!("{long}and more")),
+        ] {
+            assert!(
+                !dialog_asks(&drawn(body, text), TOOL, &call),
+                "{body} {text}"
+            );
+        }
+        // An argument whose text goes on as another one would.
+        assert!(!dialog_asks(
+            &titled(&format!(" body:\n{}\n edits: 5", rows(&long))),
+            TOOL,
+            &json!({ "body": format!("{long}\nedits: 5") })
+        ));
+        // One whose text closes its quotes and goes on as another would, and
+        // one whose key starts with a digit.
+        let two = titled(" slug: \"0000-demo\"\n 2fa: \"on\"");
+        assert!(dialog_asks(
+            &two,
+            TOOL,
+            &json!({ "slug": "0000-demo", "2fa": "on" })
+        ));
+        assert!(!dialog_asks(
+            &two,
+            TOOL,
+            &json!({ "slug": "0000-demo\"2fa:\"on" })
+        ));
+        // An argument with the words of another tool of the server.
+        assert!(!dialog_names_tool(
+            &titled(" slug: \"read all comments\""),
+            "mcp__claude-artifacts__read_all_comments"
+        ));
+        // A list or an object is not compared: never known by it.
+        assert!(!dialog_asks(
+            &titled(" slug: \"0000-demo\"\n edits: [{ old: \"a\" }]"),
+            TOOL,
+            &json!({ "slug": "0000-demo", "edits": [{ "old": "a" }] })
+        ));
+        // No arguments: no rules.
+        let bare = dialog
+            .lines()
+            .filter(|l| !l.starts_with('╌') && !l.starts_with("slug") && !l.starts_with("limit"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(dialog_asks(&bare, TOOL, &json!({})));
+        assert!(!dialog_asks(&bare, TOOL, &json!({ "slug": "0000-demo" })));
+        // By its name still, whatever the arguments.
+        let named = permission_dialog(READ_ALL).unwrap();
+        assert!(dialog_asks(
+            &named,
+            "mcp__claude-artifacts__read_all_comments",
+            &json!({})
+        ));
     }
 
     /// What `claude attach` receives while Claude Code 2.1.346 waits on an
