@@ -458,6 +458,8 @@ mod tests {
             (at("nothing"), 5),
             (dir.path().to_path_buf(), 5),
             ("/dev/zero".into(), 5),
+            // Empty, and still no file.
+            ("/dev/null".into(), 5),
         ] {
             assert_eq!(file(&path, max), None, "{}", path.display());
         }
