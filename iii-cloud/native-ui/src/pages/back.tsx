@@ -13,7 +13,6 @@ import {
   iii,
   type JsonObject,
   Row,
-  Scroll,
   Show,
   Spinner,
   Text,
@@ -28,7 +27,7 @@ import { and, grouped, lasting, many, titleOf, why } from '../model/words'
 import { changesAsk, FN, now, previewAsk, useRead, useWorld, type World } from '../store'
 import { DayBars } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
-import { Heading, HoldButton, How, room, Small } from '../ui/parts'
+import { Footed, Heading, HoldButton, How, room, Small } from '../ui/parts'
 import { Release } from '../ui/release'
 import { type History, OpenChanges, Sent, useHistory } from '../ui/version'
 
@@ -63,91 +62,94 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
   }
   return (
     <Column weight={1}>
-      <Scroll weight={1}>
-        <Column gap={20} padding={wide() ? [20, 24, 28, 24] : [16, 16, 24, 16]}>
-          <How env={props.env()} hue={props.hue()} world={props.world} />
-          <Show when={back()} fallback={<Nowhere history={h} />}>
+      <Footed
+        gap={20}
+        padding={wide() ? [20, 24, 28, 24] : [16, 16, 24, 16]}
+        foot={
+          <Show when={props.world.can(FN.write) && props.env().status === 'active' && back()}>
             {(b) => (
               <>
-                <Row gap={12} align="start">
-                  <Column weight={1} gap={4}>
-                    <Text role="title" size={wide() ? 26 : 28} maxLines={2} testTag="back-title">
-                      {`Back to #${b().target.number}`}
-                    </Text>
-                    <Text tone="secondary" maxLines={3}>
-                      {titleOf(b().target, all())}
-                    </Text>
-                    <Sent history={h} d={b().target} />
-                  </Column>
-                  <Show when={choices().length > 1}>
-                    <Row>
-                      <IconButton
-                        testTag="earlier"
-                        icon="chevron-left"
-                        label="An earlier version"
-                        enabled={at() < choices().length - 1}
-                        onPress={() => step(1)}
-                      />
-                      <IconButton
-                        testTag="later"
-                        icon="chevron-right"
-                        label="A later version"
-                        enabled={at() > 0}
-                        onPress={() => step(-1)}
-                      />
-                    </Row>
-                  </Show>
-                </Row>
-                <Row gap={12} align="stretch" testTag="both">
-                  <Side history={h} id={b().target.id} word="Comes back" hue={props.hue()} />
-                  <Side history={h} id={b().serving.id} word="Serves now" hue={props.hue()} />
-                </Row>
-                <Show when={`${b().target.id} ${b().serving.id}`} keyed>
-                  {(_pair: string) => (
-                    <Row gap={28} align="start">
-                      <Column weight={1} gap={20}>
-                        <Stays env={props.env()} target={b().target.id} />
-                        <Show when={!wide()}>
-                          <Differs history={h} back={b()} onFile={setFile} file={file()} />
-                        </Show>
-                      </Column>
-                      <Show when={wide()}>
-                        <Column weight={1} gap={20}>
-                          <Differs history={h} back={b()} onFile={setFile} file={file()} />
-                        </Column>
-                      </Show>
-                    </Row>
-                  )}
-                </Show>
+                <Divider />
+                <Column gap={6} padding={[12, 16]}>
+                  <Row>
+                    <HoldButton
+                      testTag="hold-back"
+                      weight={1}
+                      production={props.env().production}
+                      icon="undo-2"
+                      loading={isBusy(backKey(props.env()))}
+                      onHeld={() => void go(b())}
+                    >
+                      {`Hold to go back to #${b().target.number}`}
+                    </HoldButton>
+                  </Row>
+                  <Small align="center" maxLines={3} testTag="then">
+                    {`#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
+                  </Small>
+                </Column>
               </>
             )}
           </Show>
-        </Column>
-      </Scroll>
-      <Show when={props.world.can(FN.write) && props.env().status === 'active' && back()}>
-        {(b) => (
-          <>
-            <Divider />
-            <Column gap={6} padding={[12, 16]}>
-              <Row>
-                <HoldButton
-                  testTag="hold-back"
-                  weight={1}
-                  production={props.env().production}
-                  icon="undo-2"
-                  loading={isBusy(backKey(props.env()))}
-                  onHeld={() => void go(b())}
-                >
-                  {`Hold to go back to #${b().target.number}`}
-                </HoldButton>
+        }
+      >
+        <How env={props.env()} hue={props.hue()} world={props.world} />
+        <Show when={back()} fallback={<Nowhere history={h} />}>
+          {(b) => (
+            <>
+              <Row gap={12} align="start">
+                <Column weight={1} gap={4}>
+                  <Text role="title" size={wide() ? 26 : 28} maxLines={2} testTag="back-title">
+                    {`Back to #${b().target.number}`}
+                  </Text>
+                  <Text tone="secondary" maxLines={3}>
+                    {titleOf(b().target, all())}
+                  </Text>
+                  <Sent history={h} d={b().target} />
+                </Column>
+                <Show when={choices().length > 1}>
+                  <Row>
+                    <IconButton
+                      testTag="earlier"
+                      icon="chevron-left"
+                      label="An earlier version"
+                      enabled={at() < choices().length - 1}
+                      onPress={() => step(1)}
+                    />
+                    <IconButton
+                      testTag="later"
+                      icon="chevron-right"
+                      label="A later version"
+                      enabled={at() > 0}
+                      onPress={() => step(-1)}
+                    />
+                  </Row>
+                </Show>
               </Row>
-              <Small align="center" maxLines={3} testTag="then">
-                {`#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
-              </Small>
-            </Column>
-          </>
-        )}
-      </Show>
+              <Row gap={12} align="stretch" testTag="both">
+                <Side history={h} id={b().target.id} word="Comes back" hue={props.hue()} />
+                <Side history={h} id={b().serving.id} word="Serves now" hue={props.hue()} />
+              </Row>
+              <Show when={`${b().target.id} ${b().serving.id}`} keyed>
+                {(_pair: string) => (
+                  <Row gap={28} align="start">
+                    <Column weight={1} gap={20}>
+                      <Stays env={props.env()} target={b().target.id} />
+                      <Show when={!wide()}>
+                        <Differs history={h} back={b()} onFile={setFile} file={file()} />
+                      </Show>
+                    </Column>
+                    <Show when={wide()}>
+                      <Column weight={1} gap={20}>
+                        <Differs history={h} back={b()} onFile={setFile} file={file()} />
+                      </Column>
+                    </Show>
+                  </Row>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
+      </Footed>
     </Column>
   )
 }

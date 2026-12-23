@@ -27,7 +27,7 @@ import { EnvFrame } from '../ui/envframe'
 import { Bare, Cellar, type House, HouseTitle, Rooms, Sky, SpeedButton, useHouse } from '../ui/house'
 import { Steps, usePlaceOf } from '../ui/moment'
 import { BackButton } from '../ui/need'
-import { EnvTag, room, Small } from '../ui/parts'
+import { EnvTag, low, room, Small } from '../ui/parts'
 import { RoomView, talkAsk, WorkerView } from '../ui/room'
 
 const HOURS = 6
@@ -133,6 +133,9 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
         }}
         onWorker={pick}
       />
+      <Show when={low()}>
+        <Foot />
+      </Show>
       <Cellar
         house={house}
         onStore={(s) => void iii.nav.push(phone() ? 'store' : 'data', { id: props.env().id, store: s.id })}
@@ -162,6 +165,35 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
       )}
     </Show>
   )
+  /** Who the worker picked talks to; else what can be done about a room. */
+  const Foot = () => (
+    <Show
+      when={worker()}
+      fallback={
+        <Row gap={8} padding={low() ? 0 : [10, 16]} testTag="foot" visible={running()}>
+          <Show when={house.first()}>
+            {(m) => (
+              <Button
+                testTag="sizes"
+                kind="outline"
+                weight={1}
+                onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
+              >
+                {house.used(m())?.falls.length ? 'More memory' : 'Look at the sizes'}
+              </Button>
+            )}
+          </Show>
+          <Show when={place.state() === 'failing'}>
+            <BackButton env={props.env()} deployments={place.deployments().value} weight={1} />
+          </Show>
+        </Row>
+      }
+    >
+      <Column padding={low() ? 0 : [12, 16]}>
+        <Worker short />
+      </Column>
+    </Show>
+  )
   return (
     <Read house={house}>
       <Show
@@ -169,32 +201,9 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
         fallback={
           <Column weight={1}>
             <Whole />
-            <Divider visible={running() || !!worker()} />
-            <Show
-              when={worker()}
-              fallback={
-                <Row gap={8} padding={[10, 16]} testTag="foot" visible={running()}>
-                  <Show when={house.first()}>
-                    {(m) => (
-                      <Button
-                        testTag="sizes"
-                        kind="outline"
-                        weight={1}
-                        onPress={() => void iii.nav.push('machine', { id: props.env().id, group: m().name })}
-                      >
-                        {house.used(m())?.falls.length ? 'More memory' : 'Look at the sizes'}
-                      </Button>
-                    )}
-                  </Show>
-                  <Show when={place.state() === 'failing'}>
-                    <BackButton env={props.env()} deployments={place.deployments().value} weight={1} />
-                  </Show>
-                </Row>
-              }
-            >
-              <Column padding={[12, 16]}>
-                <Worker short />
-              </Column>
+            <Show when={!low()}>
+              <Divider visible={running() || !!worker()} />
+              <Foot />
             </Show>
           </Column>
         }

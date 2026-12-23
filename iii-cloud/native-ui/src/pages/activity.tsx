@@ -49,7 +49,7 @@ import {
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
-import { Each, Heading, huesOf, room, Silence, Small } from '../ui/parts'
+import { Each, Heading, huesOf, low, room, Silence, Small } from '../ui/parts'
 import { EventRow } from '../ui/thread'
 
 const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
@@ -268,6 +268,7 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
                 )}
               </Show>
             </Column>
+            <Show when={low() && trouble()}>{(t) => <Actions e={t().e as Event} env={t().env} />}</Show>
             <Show when={people().length > 1 && room() !== 'desk'}>
               <Row gap={6} wrap testTag="people">
                 <Chip testTag="by:all" text="All" selected={who() === null} onPress={() => setWho(null)} />
@@ -321,7 +322,7 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
             </Show>
           </Column>
         </Scroll>
-        <Show when={room() !== 'desk' && trouble()}>
+        <Show when={room() !== 'desk' && !low() && trouble()}>
           {(t) => (
             <>
               <Divider />

@@ -18,6 +18,8 @@ import {
   type JsonObject,
   onCleanup,
   Row,
+  Scroll,
+  type ScrollProps,
   Show,
   StatusDot,
   StatusPanel,
@@ -56,6 +58,27 @@ export type Room = 'phone' | 'fold' | 'desk'
 export function room(): Room {
   if (iii.env.windowClass !== 'wide' || low()) return 'phone'
   return iii.env.width >= 1080 ? 'desk' : 'fold'
+}
+
+/** Under what is read, always in reach; on a page too low for both it comes after it, in the same scroll. */
+export function Footed(props: {
+  children: JSX.Element
+  foot?: JSX.Element
+  gap?: number
+  padding?: ScrollProps['padding']
+  testTag?: string
+}) {
+  return (
+    <>
+      <Scroll weight={1}>
+        <Column gap={props.gap} padding={props.padding} testTag={props.testTag}>
+          {props.children}
+        </Column>
+        <Show when={low()}>{props.foot}</Show>
+      </Scroll>
+      <Show when={!low()}>{props.foot}</Show>
+    </>
+  )
 }
 
 // ── Lists ───────────────────────────────────────────────────────────────────

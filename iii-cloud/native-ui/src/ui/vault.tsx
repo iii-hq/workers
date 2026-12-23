@@ -75,7 +75,7 @@ import {
   type World,
 } from '../store'
 import { HoldOr } from './give'
-import { holds, storesAsk, underIt } from './house'
+import { heldText, holds, storesAsk, underIt } from './house'
 import { Boxes, type InkColor } from './ink'
 import { Heading, Small } from './parts'
 import { useSoon } from './soon'
@@ -552,11 +552,7 @@ export function StoreView(props: {
         <Small testTag="store-name">{`${k().name(s())}${k().name(s()).endsWith(s().alias) ? '' : `, ${s().alias}`}`}</Small>
         <Text role="title" size={26} maxLines={3} testTag="store-title">
           {finding()?.title ??
-            (s().external
-              ? 'Elsewhere'
-              : r()?.login
-                ? `${opened(s())} sessions open`
-                : `${holds(s())} ${underIt(s())}`)}
+            (s().external ? 'Elsewhere' : r()?.login ? `${opened(s())} sessions open` : heldText(s()))}
         </Text>
         <Text role="small" tone="secondary" visible={!!text()} testTag="store-text">
           {text() ?? ''}

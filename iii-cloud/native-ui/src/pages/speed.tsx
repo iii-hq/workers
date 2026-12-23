@@ -31,7 +31,7 @@ import { DAY, many, why } from '../model/words'
 import { trafficAsk, useRead, useWorld, type World, weekAsk } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { DayAxis, DayMarks, RequestsChart, usePlaceOf } from '../ui/moment'
-import { Heading, How, room, Small } from '../ui/parts'
+import { Footed, Heading, How, room, Small } from '../ui/parts'
 
 export function SpeedPage(props: { params: JsonObject }) {
   const id = String(props.params.id ?? '')
@@ -242,6 +242,31 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
       </Show>
     </Column>
   )
+  const Foot = () => (
+    <>
+      <Divider />
+      <Row gap={8} padding={[10, 16]} testTag="foot">
+        <Button
+          testTag="see-hour"
+          kind="outline"
+          weight={1}
+          onPress={() => void iii.nav.push('env', { id: props.env().id, at: (hour()?.to ?? 0) - 1 })}
+        >
+          See that hour
+        </Button>
+        <Button
+          testTag="hour-log"
+          kind="primary"
+          weight={1}
+          onPress={() =>
+            void iii.nav.push('logs', { id: props.env().id, from: hour()?.from ?? 0, to: hour()?.to ?? 0 })
+          }
+        >
+          Its log
+        </Button>
+      </Row>
+    </>
+  )
   return (
     <Show
       when={day()}
@@ -280,10 +305,10 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
           <Show
             when={wide()}
             fallback={
-              <Scroll weight={1} gap={16} padding={[10, 16, 24, 16]}>
+              <Footed gap={16} padding={[10, 16, 24, 16]} foot={<Foot />}>
                 <Hundreds />
                 <Reading />
-              </Scroll>
+              </Footed>
             }
           >
             <Row weight={1} align="stretch">
@@ -296,27 +321,9 @@ function HowFast(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; 
               </Scroll>
             </Row>
           </Show>
-          <Divider />
-          <Row gap={8} padding={[10, 16]} testTag="foot">
-            <Button
-              testTag="see-hour"
-              kind="outline"
-              weight={1}
-              onPress={() => void iii.nav.push('env', { id: props.env().id, at: (hour()?.to ?? 0) - 1 })}
-            >
-              See that hour
-            </Button>
-            <Button
-              testTag="hour-log"
-              kind="primary"
-              weight={1}
-              onPress={() =>
-                void iii.nav.push('logs', { id: props.env().id, from: hour()?.from ?? 0, to: hour()?.to ?? 0 })
-              }
-            >
-              Its log
-            </Button>
-          </Row>
+          <Show when={wide()}>
+            <Foot />
+          </Show>
         </Column>
       </Show>
     </Show>

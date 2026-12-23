@@ -26,7 +26,7 @@ import { and, MINUTE, why } from '../model/words'
 import { now, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
 import { Bare } from '../ui/house'
-import { Heading, How, room, Small } from '../ui/parts'
+import { Heading, How, low, room, Small } from '../ui/parts'
 import {
   ExportButton,
   type Keeps,
@@ -236,7 +236,25 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
       <Small testTag="data-hint">
         {`${phone() ? 'Press one to see more of it, or to change its password. ' : ''}Read every 5 minutes, files once a day.`}
       </Small>
+      <Show when={low()}>
+        <Export />
+      </Show>
     </Scroll>
+  )
+  const Export = () => (
+    <Show when={file.may() && file.file().value && base()}>
+      {(s) => (
+        <>
+          <Divider />
+          <Row gap={8} align="center" padding={low() ? 0 : [10, 16]} testTag="foot">
+            <Small weight={1} maxLines={1}>
+              {keeps.name(s())}
+            </Small>
+            <ExportButton keeps={keeps} s={s()} of={file} />
+          </Row>
+        </>
+      )}
+    </Show>
   )
   return (
     <Read keeps={keeps} hue={props.hue()}>
@@ -245,18 +263,8 @@ function Basement(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>;
         fallback={
           <Column weight={1}>
             <Whole />
-            <Show when={file.may() && file.file().value && base()}>
-              {(s) => (
-                <>
-                  <Divider />
-                  <Row gap={8} align="center" padding={[10, 16]} testTag="foot">
-                    <Small weight={1} maxLines={1}>
-                      {keeps.name(s())}
-                    </Small>
-                    <ExportButton keeps={keeps} s={s()} of={file} />
-                  </Row>
-                </>
-              )}
+            <Show when={!low()}>
+              <Export />
             </Show>
           </Column>
         }
