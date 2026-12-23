@@ -79,6 +79,29 @@ The worker also saves on Ctrl+C and SIGTERM. A crash or `kill -9` loses the chan
 save, as in `state`. A private `compare-and-set` with `durable: true` gets its
 reply only after the save.
 
+The exit code is 0 after a stop. It is 1 when the last save fails, when the start fails, and when the
+engine refuses the worker, for example because the name is taken.
+
+The engine must be release 0.26 or later, as for `state`: it announces `observe.v1` and `observe.v2`.
+We tested with 0.28.1-rc.2. With an engine that does not announce them (0.24), each claim fails with
+`UNKNOWN_CALLER`, nobody gets events, and the log does not say why. Release 0.25 announces only
+`observe.v1`; we did not test it.
+
+### A file that does not load
+
+| File in the data folder | What the start does |
+|---|---|
+| `<scope>.bin` that cannot be read: no permission, disk error, link to nothing | It fails with exit code 1. The log names the file and the cause |
+| `<scope>.bin` with damaged content | It renames the file to `<scope>.bin.unreadable`, and the scope starts empty. The log gives both names and the cause |
+| `__state_private_namespaces.bin`, damaged or with a folder in its place | It fails with exit code 1 and renames nothing |
+| `*.bin` that is a folder or a named pipe, or whose name is not the name of a scope | It skips it, with a line in the log |
+
+If `<scope>.bin.unreadable` exists, the new name ends in `.unreadable.2`, then `.3`: no file is
+replaced. If the file cannot be renamed, the start fails with exit code 1.
+
+To get the data back, stop the worker, repair the file and give it its old name. This replaces what was
+written to the scope after the start.
+
 ### Replace `state`
 
 **Test data or a copy only, and one worker per data folder.**
@@ -123,6 +146,9 @@ cd parity && npm install && npm test
 node --test --test-name-pattern='serves set and get' live.test.mjs   # one test
 ```
 
+`npm test` runs three files: `live.test.mjs` (the worker with an engine), `files.test.mjs` (files that are
+damaged, or that cannot be read or saved) and `parity.test.mjs` (the same calls to both workers).
+
 The tests start their own engine (`iii` on the `PATH`, or `III_BIN`) on a free port, with temporary
 directories. They do not use port 49134. `STATE_BLOOD_BIN` and `STATE_RUST_BIN` replace the two
 worker binaries. We ran them with Node 24.
@@ -158,6 +184,10 @@ worker binaries. We ran them with Node 24.
 ### Safer on purpose
 
 - If the data folder exists but cannot be read, the start fails. `state` starts empty.
+- If a file of a scope cannot be read, the start fails. If it is damaged, it gets another name, see
+  [above](#a-file-that-does-not-load). `state` skips the file, and the next write to the scope replaces it.
+- A file with a value deeper than 128 levels loads. `state::update` can make such a value. `state` skips
+  the whole file, and the next write to the scope replaces it: think of this before you go back to `state`.
 - If the file of the private namespaces (`__state_private_namespaces.bin`) is damaged, the start
   fails. `state` starts, and all private scopes are public.
 - If one stored claim is damaged, the scopes that can still be read from it stay closed, and the log
@@ -179,15 +209,33 @@ worker binaries. We ran them with Node 24.
 
 - To save a scope, the main loop first copies all of it, and answers nobody during the copy. With a
   large scope you can see this pause.
-- No new connection attempt starts while a save runs. A save that is due can wait up to 10 s for an
-  attempt to end. So after a lost connection, the worker can come back later, or lose more in a crash.
-  `state` does both at once.
+- No new connection attempt starts while a save runs, until that save is 10 s old. A save that is due can
+  wait up to 10 s for an attempt to end. So after a lost connection, the worker can come back later, or
+  lose more in a crash. `state` does both at once.
+- While a very large reply is on its way to an engine that does not read, the worker saves nothing. A stop
+  still takes about 1 s, with the last save.
+- One scope that cannot be saved makes each call with `durable: true` fail with `FLUSH_ERROR`, for all
+  tenants, as in `state`. For example, `state::set` takes a scope name of 300 letters, which is too long
+  for a file name. To delete the key does not help: only a restart does, and it loses that scope. The log
+  names the scope and the cause.
 
 ### Small differences
 
 - The list of workers shows the runtime `blood`.
 - The worker sends the header `x-iii-worker-namespace` when it has a namespace.
-- Events arrive in the order of the writes. `state` can deliver them in another order.
+- The worker sends the events in the order of the writes, but the engine can deliver a small event before a
+  larger one. We wrote a large value and then a small one, 20 times for each size. The small event came
+  first:
+
+  | Size of the large value | `state` | `state-blood` |
+  |---|---|---|
+  | 20 kB | 20 of 20 | 0 of 20 |
+  | 100 kB | 3 of 20 | 10 of 20 |
+  | 1 MB | 0 of 20 | 18 of 20 |
+  | 5 MB | 0 of 20 | 19 of 20 |
+
+  So the last event is not always the last write. `state::get` gives the current value.
+- When the last save fails, the exit code is 1. `state` exits with 0.
 - An event arrives when its old value and its new value are together up to about 33 MB. With `state`,
   the limit is about 8 MB. We measured this with an observer that gets the input and the output.
 - Errors have no `stacktrace`.
