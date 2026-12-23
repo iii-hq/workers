@@ -341,14 +341,14 @@ pub(crate) fn names_for(ctx: &Ctx, id: &str) -> (Option<String>, Option<String>,
 /// ends (`terminal: true`), and one that starts waiting for action (once).
 /// `replaced` is not terminal: the confirmed deployment that replaced it is
 /// the one to follow.
-pub fn record(ctx: &Ctx, deploy: &Deploy) {
+pub fn record(ctx: &Arc<Ctx>, deploy: &Deploy) {
     record_with(ctx, deploy, false, None);
 }
 
 /// `only_new`: only when the store has no record of it yet, checked in the same store update, so a discovery
 /// (`learn`) never replaces what another writer stored after it looked.
 fn record_with(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     deploy: &Deploy,
     only_new: bool,
     at: Option<(&str, &crate::alerts::Place)>,
@@ -417,6 +417,7 @@ fn record_with(
     event.from_console = ctx.store.read(|s| s.from_console(deploy));
     ctx.emit(EventKind::Deploy, &deploy.id, terminal, summary, &event);
     crate::power::deployment_moved(ctx, deploy);
+    crate::verify::landed(ctx, deploy);
 }
 
 /// The last 20 log lines of a deployment, oldest first.

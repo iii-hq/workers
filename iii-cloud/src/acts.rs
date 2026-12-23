@@ -314,13 +314,18 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
     .await?;
     let req = Req::post(format!("{}{path}", base(&permit.sel)), json!({}));
     let out = write(ctx, &permit, req).await;
-    finished(
+    let out = finished(
         permit,
         out.map(|_| match engine {
             true => "iii cloud restarts the engine.".into(),
             false => format!("iii cloud restarts {target}."),
         }),
-    )
+    );
+    // What it changed serves from here on.
+    if out.is_ok() {
+        crate::verify::start(ctx, &handoff.id, None, chrono::Utc::now());
+    }
+    out
 }
 
 /// `iii-cloud::auto::set`: a variable the app reads. What is or looks like a secret stays the person's.
@@ -439,7 +444,14 @@ pub async fn set(ctx: &Arc<Ctx>, request: AutoSetRequest) -> Res<AutoActed> {
     // Written, or nobody knows: the checks before it read other values.
     crate::secret::mark_values_saved(ctx, &sel.env.id);
     crate::status::refresh_variables(ctx, &sel).await;
-    finished(permit, out.map(|v| applies(&v, name)))
+    let now = out
+        .as_ref()
+        .is_ok_and(|v| v.get("applies").and_then(Value::as_str) == Some("live"));
+    let out = finished(permit, out.map(|v| applies(&v, name)));
+    if now && out.is_ok() {
+        crate::verify::start(ctx, &handoff.id, None, chrono::Utc::now());
+    }
+    out
 }
 
 /// When the app reads it, in iii cloud's words turned into a sentence.

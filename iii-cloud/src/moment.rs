@@ -738,6 +738,15 @@ struct Health {
     groups: Vec<(String, String)>,
 }
 
+/// The restarts and health events of a window.
+pub(crate) async fn events(
+    ctx: &Ctx,
+    base: &str,
+    window: (DateTime<Utc>, DateTime<Utc>),
+) -> Res<Vec<HealthEvent>> {
+    Ok(health(ctx, base, window, &[]).await?.events)
+}
+
 async fn health(
     ctx: &Ctx,
     base: &str,

@@ -14,6 +14,7 @@ use crate::moment::clean;
 use crate::power::{ActOutcome, Acted, Caller, Reach};
 use crate::store::State;
 use crate::types::*;
+use crate::verify::{Verify, VerifyState};
 
 /// How many finished ones are kept.
 const PAST_MAX: usize = 60;
@@ -49,6 +50,9 @@ pub struct HandoffRow {
     /// What it measured last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measure: Option<Measure>,
+    /// Whether its problem is gone, once what it changed serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<Verify>,
     /// How it ended. Absent while it goes.
     #[serde(default)]
     pub result: Option<HandoffResult>,
@@ -57,6 +61,9 @@ pub struct HandoffRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffResult {
+    /// The problem did not come back for as long as it took to show.
+    Held,
+    CameBack,
     /// It changed something, and nobody said yet that it helped.
     Changed,
     ChangedNothing,
@@ -174,11 +181,18 @@ pub fn row(h: &Handoff) -> HandoffRow {
         acts: h.live.acts.clone(),
         changed: h.live.changed.clone(),
         measure: h.live.measure.clone(),
+        verify: h.live.verify.clone(),
         result: result(h),
     }
 }
 
 fn result(h: &Handoff) -> Option<HandoffResult> {
+    let over = matches!(h.agent.state, AgentPhase::Stopped | AgentPhase::Done);
+    match h.live.verify.as_ref().map(|v| v.state) {
+        Some(VerifyState::Held) if over => return Some(HandoffResult::Held),
+        Some(VerifyState::CameBack) if over => return Some(HandoffResult::CameBack),
+        _ => {}
+    }
     match h.agent.state {
         AgentPhase::Stopped => Some(HandoffResult::Stopped),
         AgentPhase::Done => {
@@ -294,10 +308,15 @@ pub fn put_away(s: &mut State, environment_id: &str) {
             },
             question: None,
             measure: None,
-            result: match h.agent.state {
-                AgentPhase::Done => result(h),
-                _ => Some(HandoffResult::Stopped),
-            },
+            verify: h.live.verify.clone().map(|v| match v.state {
+                VerifyState::Verifying => Verify {
+                    state: VerifyState::NotKnown,
+                    note: Some("Another start took its place before the time was over.".into()),
+                    ..v
+                },
+                _ => v,
+            }),
+            result: result(h).or(Some(HandoffResult::Stopped)),
             ..row(h)
         })
         .collect();

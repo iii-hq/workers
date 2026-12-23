@@ -1996,6 +1996,7 @@ pub fn resume(ctx: &Arc<Ctx>) {
     for id in open {
         follow(ctx, id);
     }
+    crate::verify::resume(ctx);
 }
 
 pub fn follow(ctx: &Arc<Ctx>, id: String) {
@@ -2647,7 +2648,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             // The agent proposed a worktree folder and waits for the person's confirmation.
             phase = AgentPhase::WaitingForYou;
             question = Some(CONFIRM_TEXT.to_string());
-        } else if fixing(&handoff) {
+        } else if fixing(&handoff) && !crate::live::wrote_nothing(&handoff).await {
             // One fast check per idle stretch: does the agent still have problems to fix?
             // The agent's own mistake (the worktree on another branch) is its to fix;
             // another failure is retried, and after three in a row the hand-off stalls.
@@ -2794,6 +2795,17 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 question = Some(NO_RUN_TEXT.to_string());
             }
         }
+    }
+    // Its turn is over, and what it changed serves: it is done once the problem stayed gone.
+    if phase == AgentPhase::Done
+        && ctx.store.read(|s| {
+            s.handoffs
+                .iter()
+                .any(|h| h.id == id && crate::verify::waits(h))
+        })
+    {
+        phase = AgentPhase::Waiting;
+        waiting_for = Some("the problem to stay gone".to_string());
     }
     agent.state = phase;
     agent.steps = local.steps;

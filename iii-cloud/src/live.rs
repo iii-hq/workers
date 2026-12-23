@@ -15,6 +15,7 @@ use crate::moment::{Evidence, Moment};
 use crate::place::{Home, Place};
 use crate::power::{Acted, Reach};
 use crate::types::*;
+use crate::verify::Verify;
 
 /// What a hand-off about a running environment keeps beside the rest. One older than this has none of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -54,6 +55,9 @@ pub struct Live {
     /// The newest measurement it told the person.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measure: Option<Measure>,
+    /// Whether the problem is gone, once what the agent changed serves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<Verify>,
 }
 
 impl Live {
@@ -136,6 +140,25 @@ pub fn going(ctx: &Ctx, env: &str, reach: Option<Reach>) -> bool {
                 && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
         })
     })
+}
+
+/// A live fix that left its copy of the code as it was: nothing to check, to run or to open. It found that nothing is
+/// to change, or what it did was in the environment.
+pub async fn wrote_nothing(h: &Handoff) -> bool {
+    let Some(base) = h
+        .live
+        .base
+        .as_deref()
+        .filter(|_| h.kind == HandoffKind::LiveFix)
+    else {
+        return false;
+    };
+    let dir = std::path::Path::new(&h.workspace_path);
+    let (head, files) = tokio::join!(
+        crate::tool::git(dir, &["rev-parse", "HEAD"]),
+        crate::tool::git(dir, &["status", "--porcelain"])
+    );
+    head.is_ok_and(|x| x.trim() == base) && files.is_ok_and(|f| f.trim().is_empty())
 }
 
 pub fn busy(env: &str) -> CloudError {

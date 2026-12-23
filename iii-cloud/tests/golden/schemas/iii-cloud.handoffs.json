@@ -302,7 +302,15 @@
         "oneOf": [
           {
             "enum": [
+              "came_back",
               "changed_nothing"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The problem did not come back for as long as it took to show.",
+            "enum": [
+              "held"
             ],
             "type": "string"
           },
@@ -443,6 +451,17 @@
           "title": {
             "description": "What it is about, in a few words. Part of it may be a log line: show it as text.",
             "type": "string"
+          },
+          "verify": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Verify"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether its problem is gone, once what it changed serves."
           }
         },
         "required": [
@@ -579,6 +598,60 @@
             "description": "All of it, and production.",
             "enum": [
               "production"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Verify": {
+        "properties": {
+          "deployment_id": {
+            "description": "The deployment that brought it. Absent for a restart.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "What came back, or why it is not known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "since": {
+            "description": "When what the agent changed went live.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/VerifyState"
+          },
+          "until": {
+            "description": "Until when the sign is read.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "state",
+          "until"
+        ],
+        "type": "object"
+      },
+      "VerifyState": {
+        "oneOf": [
+          {
+            "enum": [
+              "verifying",
+              "held",
+              "came_back"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody can say: the sign could not be read, or there is none to read.",
+            "enum": [
+              "not_known"
             ],
             "type": "string"
           }

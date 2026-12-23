@@ -778,6 +778,10 @@ impl Permit {
         };
         let made = out.ok().flatten().map(|d| d.id.clone());
         self.keep(outcome, note, made);
+        // One that was live before its act knew its name.
+        if let Ok(Some(d)) = out {
+            crate::verify::landed(&self.ctx, d);
+        }
         self.ctx.store.update(|s| act_mut(s, &self.act).cloned())
     }
 

@@ -46,6 +46,7 @@ pub mod tool;
 pub mod types;
 pub mod ui;
 pub mod values;
+pub mod verify;
 pub mod watch;
 
 /// The name this worker registers under; the vault's consumer lists match on it.
