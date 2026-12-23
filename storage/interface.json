@@ -7,23 +7,23 @@
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:38c38071a02b59997b2d1f0df84c385f91024c0fa8159960d24893002e53c852",
-    "Cargo.toml": "sha256:2e53f7f655c94ff94e69897eca08b0ca76df28f52b67122038240958621d6e05",
+    "Cargo.lock": "sha256:414ebbf9f2b119dfdf7f68de2f570b86191386a24a425853c5cd25b46ea81001",
+    "Cargo.toml": "sha256:ba41220444b92733e475acd845d5c4bc2d14d87ad6fb4d3b9df7bebf7e9c592d",
     "build.rs": "sha256:072b04fcc6f374752e0a0c401ed5d46f1202011ee39d9299b111687c07747867",
-    "cases.json": "sha256:e461fe15825fba1e09aa964eab90d3738bd80e55750a76b8d9cc96d3bf421ec4",
+    "cases.json": "sha256:68111be9b4de632235e992a97d00583237b079ef0f8fa3d77809a6e88ca385b9",
     "iii.worker.yaml": "sha256:5483481d11e998791cf46af82c9bc5157b9a9a75aa7ee79a557672e97c18f28f",
-    "src/backend/factory.rs": "sha256:8e7c1ee4ebf15140ff777e8493583dc4d0041a3e8d6710fdf8f97272d84ad0bf",
-    "src/backend/gcs.rs": "sha256:00b465e18707f731b8c9732169c8089324bf8fae7e44a5c2767dfa933beeee63",
-    "src/backend/local.rs": "sha256:6cb9ecde2a16086faec264da0b0374061a93903f705e0a41e3c6a2dae781404e",
-    "src/backend/mod.rs": "sha256:e0b055889fdd165ee48eaa4e9798adbbf9350e2589038e87a5f63c7b5e33f74e",
+    "src/backend/factory.rs": "sha256:1e9b7d5d059184883d4992af652b7304a11f09e9e2e1c9500c06ae9b27c46f7e",
+    "src/backend/gcs.rs": "sha256:1ebf3a2efeed00285c2a6e1f8fd2bcc89297de87a88e3c4ab21081641095e2dc",
+    "src/backend/local.rs": "sha256:519396fdf2a666e8d36471d4d5015428a814c75e90c6a44c41f0ab9e75d71c80",
+    "src/backend/mod.rs": "sha256:c85ba2a6fc6d009df6c74a094c20b211d993270962fefee9c5f8a0c6874ada15",
     "src/backend/r2.rs": "sha256:8194b8a3b7802b52103644bf1cff5e5ea0f904fde0dc0bb2ef4ab793f2d75783",
-    "src/backend/s3.rs": "sha256:fba2fa253f2a8a8bbdd216ac62bd30d9a723810752b1ad874a7a43678866ac77",
-    "src/backend/worker.rs": "sha256:95ab598a4945950abbe669660b2e0e6660eb2d81dadc218e03bc65e0905278ac",
+    "src/backend/s3.rs": "sha256:237fa868e4efbe54e06c8da0aae08662f7cbd4bc143d8d224dd0f215a8be7122",
+    "src/backend/worker.rs": "sha256:673f3dfa82166b2d3eb475da1aee6009bda0fefc7a4fd3a8913ae3ca9b8a5cdf",
     "src/binding.rs": "sha256:ab5780816ce3c4f98b8d3db81b5c0f07ac5df31dff7d4aee55d384f04f8b32dc",
-    "src/config.rs": "sha256:e8201f32501b5d360d09d401c50972ea138863bdd4581ebaaa5c95fda942ef17",
-    "src/configuration.rs": "sha256:7cd17c4874733eaf9c1f833de65752d8fcddf2733733d0d695fa2b3541d39e36",
-    "src/error.rs": "sha256:c480f98ef3a193ec5769fe3741245db80da4a3f62fb88b0b96f3548ed3d7c71b",
-    "src/events/dispatcher.rs": "sha256:f22a2cf53ef31fc7c9833989f8278c1201ecb9295d1959dec4b42b93941f1fd1",
+    "src/config.rs": "sha256:20c96b35db7dbe3c96bbca0edfa498b0ef59e1ab36a9d58f21fbe0d5ee27b8a2",
+    "src/configuration.rs": "sha256:d04d4f654b5197ed42940ce9a603bb665a4a4bc2911b7f92c03953148811892c",
+    "src/error.rs": "sha256:e6b97be975f6ebd05975cc43f439227eb5bb2e7a1cc45b2b07cc2ac0b2031a14",
+    "src/events/dispatcher.rs": "sha256:043cfea8601c450d7fcde41cfbd1ba6bf2f95d9ae2a9fab433eeb2666702920f",
     "src/events/mod.rs": "sha256:6472e6485f4b54c3c353df032f27d87cecf28759e3d93bca47d457421f20215b",
     "src/events/normalize.rs": "sha256:16e6149f139b30408dfec4f1973d402719c60b78d6c6cdd27a88f9c52444a630",
     "src/events/object_created.rs": "sha256:c17480af5553902f6fb01784c163c9f23645474fd52a36478afc00bbad3e9ac3",
@@ -33,22 +33,25 @@
     "src/events/pollers/pubsub.rs": "sha256:dcec791d59c7f4a6690a70b77b18f9b63a2fc31297156b956d49b6572516787c",
     "src/events/pollers/sqs.rs": "sha256:8ed427b2b9c47fb8d02e5f080d060e889ae52436410084345efb899984b16ceb",
     "src/events/source.rs": "sha256:05c088799d3978233752423b6cdaeef5d21fc22aeda8fac87fbbe93c2354eed8",
-    "src/fx.rs": "sha256:39483a161069625c0a0e04ac994d2870e6185ba369e41e5b5a373396248c76ec",
+    "src/fx.rs": "sha256:cc56846a7565f87a00ed305f52b12858e4367aab8d83a7fd2b6a1ff8e092c29a",
     "src/handlers/bucket_probe.rs": "sha256:18a6db247851cd84c1c95992defa06006f22f53830797ee22094e49ecd498553",
     "src/handlers/buckets.rs": "sha256:43f1da5240948a42cc12bd1bf28a631a4b70b14ce7497ff14d8b8b4c0cb7fddf",
-    "src/handlers/copy_object.rs": "sha256:777b0f43d47193460e8732c9ed873eba8dce07401ddad33fce041af3072e7e7f",
-    "src/handlers/delete_object.rs": "sha256:9b75f416ae13f8ee61dfe483093d752c2bcabd60b93e120f30fae66cd1efc2b0",
-    "src/handlers/get_object.rs": "sha256:e69cde3742633e3c12c3c04f054b2264733522ad58ff2643d0fb8c3882bced41",
-    "src/handlers/head_object.rs": "sha256:cd7509bf53b43c49af0d6531582ed34194f614fd8f73b013bd8f59ba9cbfc42d",
-    "src/handlers/list_buckets.rs": "sha256:2b28a7aa44a0cd4a97b905b421f8b14b821883199e932dca9696e81c5105b6a3",
-    "src/handlers/list_objects.rs": "sha256:d67cb02c24f68993e1dead342137655e9c4f7484b47fa6570f85fab23118a20d",
-    "src/handlers/mod.rs": "sha256:c2498c04ed224b6b0a4786f5ee028ef3e277b566da925b5c7816d59fa44c0af1",
-    "src/handlers/multipart.rs": "sha256:393301fdd420e115af5e382023a7707629f0c8b16c95f4a0d35080a2906b76c3",
-    "src/handlers/presign_post.rs": "sha256:c84a5ac63df24f633843af2d06278a4a490b345ee58a7beab7442169e4e227c7",
-    "src/handlers/presign_url.rs": "sha256:d12f545364c98fb140d6bf926d51b8705b10877bbc48c02155397b735c2e2bed",
-    "src/handlers/put_object.rs": "sha256:2a6447cac24e65c838c2d592ad1de6752ab229cbfb29f189a7ff7d526e057803",
+    "src/handlers/copy_object.rs": "sha256:af9ad57c6408b16cb889751f022ba73191c79ae98305c96184d8389ac3f898b4",
+    "src/handlers/delete_object.rs": "sha256:4996c0cbea046efbab753eae06f2999557f71b9a7e825a42c4aa3d505d2cf660",
+    "src/handlers/delete_objects.rs": "sha256:52c5cd205a8b071ff396de8c326b450f5278e8894e9f15fa1e532b5c27211248",
+    "src/handlers/get_object.rs": "sha256:55c75b4c63c73246d0cd46b7bd3138c4349d631c0fee5082ee2c37136fd5ccc5",
+    "src/handlers/head_object.rs": "sha256:d0fbd61f2fb3c149815e7f2b9e7a28ad2b5ada7f19e9b0fb4a02ece6c6640d71",
+    "src/handlers/list_buckets.rs": "sha256:6ece096dbf53cf4bd88ab2e9a545c141b4ff864e88c3afdac51a542b02e46618",
+    "src/handlers/list_objects.rs": "sha256:8c4f742b355cec6e4e797a55719d2abb1b00c4b684741d010ebdc1a683eea0e0",
+    "src/handlers/mod.rs": "sha256:454edcf12d1dd2ee8b98dc9615c2a118553f1e5b83981821eb2c153573b13d44",
+    "src/handlers/move_object.rs": "sha256:a54bb99b5c4afe4f02ae58d45f05e92fd81333b4c7d859654bc99494c86bd89a",
+    "src/handlers/multipart.rs": "sha256:b5045b51899a827150c02db8dd379e5a693c2bc5d91a7729ddbbbf23e3eff27f",
+    "src/handlers/presign_post.rs": "sha256:0dfde0f81f1e0401d291887bbf7ff5812152c03f68df0b43f788008c1f98a51d",
+    "src/handlers/presign_url.rs": "sha256:07e0ee985465ad453cc0f3f10a60559b7e557ebd5b870c1be04fa3ba035872b4",
+    "src/handlers/put_object.rs": "sha256:dc919cadc0138d83bdfed70fe5c9a46e0e7ce888f69b8ea7dee952bf8e58d514",
+    "src/handlers/upload.rs": "sha256:91b9038e1b29f150cb10fa0710bb1bf9df2fa612e0880ac8e41117fcecb8b145",
     "src/lib.rs": "sha256:aeceeba67d133d42f1bc2b3b810c7ba054794d85d282befdd04e48d4e9d7159d",
-    "src/main.rs": "sha256:632f7d31ecc947c610d98b4e1ce23011515377dc1c6f3cf9d7567b5500e7162d",
+    "src/main.rs": "sha256:0870b99d6f5190c6699b2de84d30d71ab63b4c61ef93d403f9da6ad6439013a7",
     "src/manifest.rs": "sha256:ae93ccbc2f4e1b781cc1ff23f19c72b08e4e15867f2de3c8f708157040bae1ea",
     "src/material.rs": "sha256:258624742ab846ca7e8bcc3ba9ac295742220b6e96c1c17ebeb36b105bd55833",
     "src/redaction.rs": "sha256:a2ed3fe012202d3d58471e9a5559b1655f754ec2ba83017d6787ebf8c98bddf2",
@@ -56,13 +59,15 @@
     "src/ui.rs": "sha256:bf964c76f7947a1c4566c41eb9268f13500c96a338b9c9fd618b7c87fe832103",
     "src/uri.rs": "sha256:26837048c8bd2908bdc6709ca4c3122a5745b633277e0c9520be2ea595d79fd6",
     "ui/build.mjs": "sha256:818ebf7de4517d96d4a10498cf5e86ff8bcf6abf0d4d63b3ca43726e8b6f9227",
+    "ui/package.json": "sha256:69df20f35e6c7f94cff05d0b68f20cb8bec6fc586dff12fa3c03fd5e10f44ae1",
     "ui/src/configuration/bucket.ts": "sha256:a9a0eba3314e91f5da2d999500bbb857309f904bad78ac44d6a865a752db5809",
     "ui/src/configuration/test-bucket.ts": "sha256:ae8fb395db73596112b9336e1981d1ab250ae8bd70aab52bdeab5e711a3765e5",
     "ui/src/lib/errors.ts": "sha256:ca68c18e73e398666628f41cf5b281e793753b01d139e660812e981e4bedc5c6",
     "ui/src/lib/objects.ts": "sha256:91314bfa5549ba88e14354a26546e2d67fa95e93b451006fd4d8414cdd527de9",
     "ui/src/lib/secrets.ts": "sha256:e3f194cd253301ad77d9108d66791e4878c47e6c3013f95566b35baf2cbc9fd2",
     "ui/src/palette.ts": "sha256:1ac5766e8205b1e81fcf9712d6b4fec7a263ec1a8897e72ff25e7651010f6c44",
-    "ui/src/panel-context.ts": "sha256:4fa8952c6519b74f981f1ab8add8fad4847c830e70a6a1482c5222e0755ebfe7"
+    "ui/src/panel-context.ts": "sha256:4fa8952c6519b74f981f1ab8add8fad4847c830e70a6a1482c5222e0755ebfe7",
+    "ui/tsconfig.json": "sha256:e000d69b3e68b9699a59ebbdfe647e34bd6878ab7db31d86e52999b8c9f199aa"
   },
   "build": {},
   "functions": [
@@ -150,6 +155,11 @@
         "$schema": "http://json-schema.org/draft-07/schema#",
         "additionalProperties": false,
         "definitions": {
+          "IfNoneMatch": {
+            "description": "`if_none_match: \"*\"` on a write: it succeeds only when the key holds no object, atomically on the provider; otherwise nothing is written and the call fails with `OBJECT_EXISTS`. `\"*\"` is the only value. A write that takes it declares `if_none_match` in its request schema, which is how a client learns the worker supports conditional creates.",
+            "enum": ["*"],
+            "type": "string"
+          },
           "Part": {
             "additionalProperties": false,
             "properties": {
@@ -177,6 +187,18 @@
         "properties": {
           "bucket": {
             "type": "string"
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IfNoneMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`\"*\"`: completion onto a taken key fails with `OBJECT_EXISTS`. Completion is always create-only (the provider refuses a taken key either way); without this field that refusal keeps its historical `PROVIDER_ERROR` / `PreconditionFailed` form."
           },
           "key": {
             "type": "string"
@@ -260,9 +282,16 @@
     },
     {
       "id": "storage::copyObject",
-      "description": "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, local); buckets of one serving worker (the same bucket or two) copy inside it when it supports that copy; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved).",
+      "description": "Copy an object to another key or configured bucket. The provider copies it itself when both buckets share an endpoint and credentials (S3, R2, GCS, local); buckets of one serving worker (the same bucket or two) copy inside it when it supports that copy; otherwise it goes through the worker, up to 64 MiB (10 MiB when a worker bucket is involved). `if_none_match: \"*\"` refuses a taken key with OBJECT_EXISTS.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "IfNoneMatch": {
+            "description": "`if_none_match: \"*\"` on a write: it succeeds only when the key holds no object, atomically on the provider; otherwise nothing is written and the call fails with `OBJECT_EXISTS`. `\"*\"` is the only value. A write that takes it declares `if_none_match` in its request schema, which is how a client learns the worker supports conditional creates.",
+            "enum": ["*"],
+            "type": "string"
+          }
+        },
         "description": "Copy `source_bucket`/`source_key` to `bucket`/`key`. Without `content_type`, `cache_control` and `metadata`, the copy keeps the source's; with any of them, those three are replaced (an unset content type or metadata keeps the source's, an unset cache control is dropped).",
         "properties": {
           "bucket": {
@@ -273,6 +302,18 @@
           },
           "content_type": {
             "type": ["string", "null"]
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IfNoneMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`\"*\"`: copy only when `bucket`/`key` holds no object (`OBJECT_EXISTS` otherwise, and nothing is written)."
           },
           "key": {
             "type": "string"
@@ -357,7 +398,7 @@
           "grade": "in code"
         },
         {
-          "kind": "post",
+          "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
             "config": "buckets.*.endpoint_url",
@@ -368,7 +409,7 @@
           "grade": "in code"
         },
         {
-          "kind": "get",
+          "kind": "post",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
             "config": "buckets.*.endpoint_url",
@@ -649,6 +690,17 @@
           "grade": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:GcsKeyFile",
           "place": {
@@ -675,7 +727,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "delete",
@@ -684,6 +736,28 @@
             "folder": "data/storage",
             "config": "providers.local.data_dir",
             "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
           },
           "grade": "in code"
         },
@@ -729,6 +803,30 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
         },
         {
           "kind": "call",
@@ -794,6 +892,189 @@
         },
         "required": ["deleted"],
         "title": "DeleteResp",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleApisToken",
+          "place": {
+            "host": "*.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleAccounts",
+          "place": {
+            "host": "accounts.google.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "file": null,
+            "config": "buckets.*.credentials_file"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "storage::on-object-deleted",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "storage::deleteObjects",
+      "description": "Delete up to 1,000 different keys of one bucket in one call. Answers `deleted` (keys now absent) and `errors` (per key: key, code, message).",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "keys": {
+            "description": "At most 1,000 different keys; a repeated key counts once.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["bucket", "keys"],
+        "title": "DeleteObjectsReq",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "DeleteObjectsError": {
+            "properties": {
+              "code": {
+                "description": "The error code a single `storage::deleteObject` would fail with (`INVALID_KEY`, `PROVIDER_AUTH_FAILED`, `PROVIDER_ERROR`, \u2026).",
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": ["code", "key", "message"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "deleted": {
+            "description": "Keys that hold no object after the call, removed by it or already absent, in request order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "errors": {
+            "description": "Keys that could not be deleted, in request order.",
+            "items": {
+              "$ref": "#/definitions/DeleteObjectsError"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["deleted", "errors"],
+        "title": "DeleteObjectsResp",
         "type": "object"
       },
       "grade": "declared",
@@ -1391,6 +1672,10 @@
                 "description": "`s3` | `r2` | `gcs` | `local` | `worker` (`unknown` for an entry that names none).",
                 "type": "string"
               },
+              "read_only": {
+                "description": "Configured `read_only: true`: every write through the worker answers `BUCKET_READ_ONLY`.",
+                "type": "boolean"
+              },
               "region": {
                 "description": "s3 only.",
                 "type": ["string", "null"]
@@ -1404,7 +1689,7 @@
                 "type": ["string", "null"]
               }
             },
-            "required": ["bucket", "direct_downloads", "name", "provider", "uses_secrets"],
+            "required": ["bucket", "direct_downloads", "name", "provider", "read_only", "uses_secrets"],
             "type": "object"
           },
           "Stage": {
@@ -1762,6 +2047,280 @@
       ]
     },
     {
+      "id": "storage::moveObject",
+      "description": "Rename an object inside one bucket (`source_key` \u2192 `key`). The provider moves it itself, at any size (local, GCS, S3, R2; a worker bucket copies through the worker, up to 10 MiB): a copy pinned to the source as it was read, then the source removed if it is still that object. `source_check` says how that was checked: `conditional` (by the delete itself) or `head` (right before it); a source replaced meanwhile stays, with `source_deleted: false` and `source_error`. `if_none_match: \"*\"` refuses a taken `key` with OBJECT_EXISTS.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "definitions": {
+          "IfNoneMatch": {
+            "description": "`if_none_match: \"*\"` on a write: it succeeds only when the key holds no object, atomically on the provider; otherwise nothing is written and the call fails with `OBJECT_EXISTS`. `\"*\"` is the only value. A write that takes it declares `if_none_match` in its request schema, which is how a client learns the worker supports conditional creates.",
+            "enum": ["*"],
+            "type": "string"
+          }
+        },
+        "description": "Move `source_key` to `key` in `bucket`, keeping the object's content type, metadata and bytes.",
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IfNoneMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`\"*\"`: move only when `key` holds no object (`OBJECT_EXISTS` otherwise; nothing is written and the source stays)."
+          },
+          "key": {
+            "type": "string"
+          },
+          "source_key": {
+            "type": "string"
+          }
+        },
+        "required": ["bucket", "key", "source_key"],
+        "title": "MoveReq",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "SourceCheckName": {
+            "enum": ["conditional", "head"],
+            "type": "string"
+          },
+          "SourceError": {
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": ["code", "message"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "server_side": {
+            "description": "True when the provider moved the object itself; false when the bytes went through the worker.",
+            "type": "boolean"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "source_check": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/SourceCheckName"
+              }
+            ],
+            "description": "How the move kept from deleting a source replaced after the copy: `conditional` (atomic: the local store's lock, or a delete the provider refuses for another version) or `head` (a HEAD just before the delete; a write landing in between is deleted with it)."
+          },
+          "source_deleted": {
+            "description": "True when the source is gone. False when it was left in place (`source_error` says why): `key` holds the version that was moved.",
+            "type": "boolean"
+          },
+          "source_error": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SourceError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the source is still there: `SOURCE_CHANGED`, or the code of the failed delete."
+          },
+          "version_id": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["etag", "server_side", "size", "source_check", "source_deleted"],
+        "title": "MoveResp",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleApisToken",
+          "place": {
+            "host": "*.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleAccounts",
+          "place": {
+            "host": "accounts.google.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "file": null,
+            "config": "buckets.*.credentials_file"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "storage::on-object-created",
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "storage::on-object-deleted",
+          "grade": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "grade": "in code"
+        }
+      ]
+    },
+    {
       "id": "storage::multipartCapabilities",
       "description": "Read the configured bucket's multipart wire contract after a successful bucket HEAD; no object bodies or writes.",
       "request": {
@@ -1909,6 +2468,17 @@
           "grade": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:GcsKeyFile",
           "place": {
@@ -1935,7 +2505,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "delete",
@@ -1944,6 +2514,28 @@
             "folder": "data/storage",
             "config": "providers.local.data_dir",
             "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
           },
           "grade": "in code"
         },
@@ -1989,6 +2581,30 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
         },
         {
           "kind": "call",
@@ -2377,6 +2993,17 @@
           "grade": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:GcsKeyFile",
           "place": {
@@ -2412,6 +3039,28 @@
             "folder": "data/storage",
             "config": "providers.local.data_dir",
             "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
           },
           "grade": "in code"
         },
@@ -2455,6 +3104,30 @@
           "place": {
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
           },
           "grade": "in code"
         },
@@ -2686,12 +3359,17 @@
     },
     {
       "id": "storage::presignUrl",
-      "description": "Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii.",
+      "description": "Issue a short-lived URL a browser or program outside iii can hit directly to PUT or GET an object. To show an object to the person, give its `uri` (iii://storage/<bucket>/<key>, from listObjects, headObject, putObject or getObject) instead: it opens in the iii apps and never expires; presign only for a browser outside iii. A PUT answer lists the `headers` the upload must send; `if_none_match: \"*\"` makes the upload create-only (HTTP 412 on a taken key).",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
           "HttpMethod": {
             "enum": ["GET", "PUT"],
+            "type": "string"
+          },
+          "IfNoneMatch": {
+            "description": "`if_none_match: \"*\"` on a write: it succeeds only when the key holds no object, atomically on the provider; otherwise nothing is written and the call fails with `OBJECT_EXISTS`. `\"*\"` is the only value. A write that takes it declares `if_none_match` in its request schema, which is how a client learns the worker supports conditional creates.",
+            "enum": ["*"],
             "type": "string"
           }
         },
@@ -2707,6 +3385,18 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IfNoneMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "PUT-only, `\"*\"`: the upload succeeds only when the key holds no object (HTTP 412 otherwise, nothing written). The answer's `headers` carry the header the provider checks; send them all."
           },
           "key": {
             "type": "string"
@@ -2734,11 +3424,18 @@
             "format": "date-time",
             "type": "string"
           },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "PUT: the headers the upload must send exactly as given (they are signed into the URL): `Content-Type`, and with `if_none_match` the provider's create-only header. Absent for GET.",
+            "type": "object"
+          },
           "url": {
             "type": "string"
           }
         },
-        "required": ["expires_at", "url"],
+        "required": ["expires_at", "headers", "url"],
         "title": "PresignResp",
         "type": "object"
       },
@@ -2912,9 +3609,16 @@
     },
     {
       "id": "storage::putObject",
-      "description": "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii.",
+      "description": "Upload a small object inline as base64 (10 MiB hard limit). This buffers and inflates the payload; use presignPost or a presignUrl PUT for files and large objects. The answer's `uri` (iii://storage/<bucket>/<key>) is the object's reference: show the person the `uri`; presign only for a browser outside iii. `if_none_match: \"*\"` writes only if the key is free (else OBJECT_EXISTS).",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "IfNoneMatch": {
+            "description": "`if_none_match: \"*\"` on a write: it succeeds only when the key holds no object, atomically on the provider; otherwise nothing is written and the call fails with `OBJECT_EXISTS`. `\"*\"` is the only value. A write that takes it declares `if_none_match` in its request schema, which is how a client learns the worker supports conditional creates.",
+            "enum": ["*"],
+            "type": "string"
+          }
+        },
         "description": "Write a genuinely small object inline. The complete base64 payload is buffered, with a 10 MiB decoded hard limit. Use `storage::presignPost` or a signed PUT from `storage::presignUrl` for files and larger objects.",
         "properties": {
           "body_base64": {
@@ -2929,6 +3633,18 @@
           },
           "content_type": {
             "type": ["string", "null"]
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IfNoneMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`\"*\"`: write only when the key holds no object (`OBJECT_EXISTS` otherwise, and nothing is written)."
           },
           "key": {
             "type": "string"
@@ -3260,6 +3976,17 @@
           "grade": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:GcsKeyFile",
           "place": {
@@ -3286,7 +4013,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "delete",
@@ -3296,7 +4023,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "grade": "in code"
+          "grade": "ran"
         },
         {
           "kind": "get",
@@ -3384,6 +4111,30 @@
             "port": 443
           },
           "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
         },
         {
           "kind": "call",
@@ -3632,6 +4383,16 @@
           "grade": "ran"
         },
         {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "ran"
+        },
+        {
           "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
@@ -3658,16 +4419,6 @@
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
-          },
-          "grade": "ran"
-        },
-        {
-          "kind": "delete",
-          "name": "storage:LocalObjects",
-          "place": {
-            "folder": "data/storage",
-            "config": "providers.local.data_dir",
-            "default": "data/storage"
           },
           "grade": "ran"
         },
@@ -3732,6 +4483,714 @@
       "grade": "confirmed",
       "laws": [],
       "effects": []
+    },
+    {
+      "id": "storage::uploadAbort",
+      "description": "Abort a relay upload and remove what it staged.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "properties": {
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["upload_id"],
+        "title": "AbortReq",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "aborted": {
+            "description": "True when an open session was aborted; false when there was none (already finished, aborted or expired).",
+            "type": "boolean"
+          }
+        },
+        "required": ["aborted"],
+        "title": "AbortResp",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "storage::uploadChunk",
+      "description": "Append the next chunk (base64, at most 8 MiB decoded) of a relay upload at `offset` = the bytes received so far. The last chunk sent again byte for byte is answered without being written twice; any other offset is UPLOAD_OFFSET_MISMATCH.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "description": "Append the next bytes of a relay upload.",
+        "properties": {
+          "body_base64": {
+            "description": "At most `chunk_bytes` (8 MiB) once decoded.",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Where the chunk starts: the `received` of the previous answer. The last chunk sent again with the same bytes (its answer was lost) is answered again without being written twice.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["body_base64", "offset", "upload_id"],
+        "title": "ChunkReq",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "expires_at": {
+            "description": "When the session ends if no further byte arrives.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "received": {
+            "description": "Bytes the session holds.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["expires_at", "received"],
+        "title": "ChunkResp",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleApisToken",
+          "place": {
+            "host": "*.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleAccounts",
+          "place": {
+            "host": "accounts.google.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "storage::uploadFinish",
+      "description": "Commit a relay upload once every byte arrived, checking the optional SHA-256 (base64) first. Answers etag, size and the object's `uri`.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "description": "Make the bytes of a complete relay upload the object.",
+        "properties": {
+          "sha256": {
+            "description": "The SHA-256 of the whole object, base64: checked against the bytes received before anything is committed (`CHECKSUM_MISMATCH`).",
+            "type": ["string", "null"]
+          },
+          "upload_id": {
+            "type": "string"
+          }
+        },
+        "required": ["upload_id"],
+        "title": "FinishReq",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "uri": {
+            "description": "`iii://storage/<bucket>/<key>`. Absent for a key no reference can name.",
+            "type": ["string", "null"]
+          },
+          "version_id": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["etag", "size"],
+        "title": "FinishResp",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleApisToken",
+          "place": {
+            "host": "*.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleAccounts",
+          "place": {
+            "host": "accounts.google.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "storage::on-object-created",
+          "grade": "in code"
+        }
+      ]
+    },
+    {
+      "id": "storage::uploadStart",
+      "description": "Open a relay upload: an object of any size sent through the worker in ordered chunks (uploadChunk, at most `chunk_bytes` each), committed by uploadFinish. For clients that cannot reach the provider. The `upload_id` is a bearer capability (whoever holds it can send, finish or abort). A session that received no byte for 5 minutes (none yet) or an hour is aborted, and so is one whose bucket is removed, reconfigured or made read-only. Refused with TOO_MANY_UPLOADS or UPLOAD_BUSY (with `retry_after_seconds`) when the worker's session cap or relay memory budget is reached.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false,
+        "definitions": {
+          "IfNoneMatch": {
+            "description": "`if_none_match: \"*\"` on a write: it succeeds only when the key holds no object, atomically on the provider; otherwise nothing is written and the call fails with `OBJECT_EXISTS`. `\"*\"` is the only value. A write that takes it declares `if_none_match` in its request schema, which is how a client learns the worker supports conditional creates.",
+            "enum": ["*"],
+            "type": "string"
+          }
+        },
+        "description": "Open a relay upload of `size` bytes to `bucket`/`key`.",
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "content_type": {
+            "description": "Defaults to `application/octet-stream`.",
+            "type": ["string", "null"]
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/IfNoneMatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "`\"*\"`: the upload creates the object only when `key` holds none (checked at the start and, atomically, at `storage::uploadFinish`: `OBJECT_EXISTS`)."
+          },
+          "key": {
+            "type": "string"
+          },
+          "size": {
+            "description": "The object's exact size in bytes: `storage::uploadFinish` needs all of them.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["bucket", "key", "size"],
+        "title": "StartReq",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "chunk_bytes": {
+            "description": "The largest chunk `storage::uploadChunk` takes, decoded (8 MiB).",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "expires_at": {
+            "description": "When the session ends if no byte arrives (5 minutes before the first one, an hour after; each chunk moves it).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "upload_id": {
+            "description": "The session's id. Whoever holds it can send, finish or abort the upload: keep it as private as the bytes.",
+            "type": "string"
+          }
+        },
+        "required": ["chunk_bytes", "expires_at", "upload_id"],
+        "title": "StartResp",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleApisToken",
+          "place": {
+            "host": "*.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleAccounts",
+          "place": {
+            "host": "accounts.google.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GoogleOauth",
+          "place": {
+            "host": "oauth2.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://storage.googleapis.com",
+            "host": "storage.googleapis.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:GcsKeyFile",
+          "place": {
+            "file": null,
+            "config": "buckets.*.credentials_file"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.r2.cloudflarestorage.com",
+            "host": "*.r2.cloudflarestorage.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:buckets.*.endpoint_url",
+          "place": {
+            "config": "buckets.*.endpoint_url",
+            "default": "https://*.amazonaws.com",
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LiveBuckets",
+          "place": {
+            "memory": "live-buckets"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:UploadSessions",
+          "place": {
+            "memory": "upload-sessions"
+          },
+          "grade": "ran"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "grade": "in code"
+        }
+      ]
     }
   ]
 }

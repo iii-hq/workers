@@ -4,31 +4,32 @@
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:edbe41c6c960bfb15729946196222338c9a0152d8cd02d0c4e7ce33e357c5eed",
-    "Cargo.toml": "sha256:8b9beffc773eaff52fb4b9fbb3d7709386af28344b6923afa13b3db0c74f566e",
+    "Cargo.lock": "sha256:3fce53ce43343457c9eb12860578d426302d9918981d9d2955ffa298a157ba1a",
+    "Cargo.toml": "sha256:3bc4f7806d5e6ffbaa52c36a8b01295374459c0f2c4e03b0b68099c610f40325",
     "cases.json": "sha256:f15aee38cd6c1a4b1c16ee16c2a9d977ca52628cbcce5323e70a3925e09a4939",
     "iii.worker.yaml": "sha256:22037193e1043a8e5b1fe1e1918d64e68b9d9f1ad4e0f321f55010d63caf2b4d",
     "src/adapter.rs": "sha256:92b04bd3d965b0d0ebfb558436123817e741b3de966067446a91af1ecdc09053",
     "src/adapters/builtin.rs": "sha256:6d5578071bb489dd129a9f1b4581422b6403dd03d976b87e6f1344d84358e028",
     "src/adapters/memory.rs": "sha256:0baacd1be490b7377b7ec94d5707cf0f8809974ede75a3ff18c85a288a970794",
     "src/adapters/mod.rs": "sha256:7d69bc5c3eb993e41857a136928d4cbbece29521466fcd71be7945e384f6522e",
-    "src/adapters/rabbitmq/adapter.rs": "sha256:3f33d1c3a25dc49ee9d6677f7475c469ed151328281d86781d3c54eff961bb6b",
+    "src/adapters/rabbitmq/adapter.rs": "sha256:49ccd330e04741c9b6c7e7736893841bbefe6d8523320f365f41abd3811a0242",
     "src/adapters/rabbitmq/consumer.rs": "sha256:c9264b99e79530d2156f5b58d2f63cf86ef9cc0c3f88f02e0fdbf763985ab9ec",
-    "src/adapters/rabbitmq/mod.rs": "sha256:7dbc6b565cdb40d7d074e1c11ff694deba5700c1dc7ac6833c673d5004899171",
-    "src/adapters/rabbitmq/naming.rs": "sha256:9a37ef97d99936699193e58657426d405cf4a32aa200ecb922e1fa418450c328",
-    "src/adapters/rabbitmq/publisher.rs": "sha256:23d2253be056fe72f6b55e6fa1dfc6aa99fec00a4ea64baadf44122eff3c4031",
-    "src/adapters/rabbitmq/retry.rs": "sha256:c0048338bca95ea53be120a3653810dd3993e998f5b9cd66655ed3758f2b5f14",
-    "src/adapters/rabbitmq/topology.rs": "sha256:0d85c9cb67b70b609c1da962db34ba98c29dd9b7757a845a6d1c9bd930994e08",
+    "src/adapters/rabbitmq/look.rs": "sha256:957046434c17cec78b18ca6749a2d68c9544445332c108b2773e7a410ac6ffd8",
+    "src/adapters/rabbitmq/mod.rs": "sha256:f2c50456ccdfdbbc79bad685b6f594672df7d0eb470e9fedebaa11d4d19af8a0",
+    "src/adapters/rabbitmq/naming.rs": "sha256:808056d77ef80bcf891e8fb9bd22b1b5661f0dddbe1977230f8493f9b57d59f7",
+    "src/adapters/rabbitmq/publisher.rs": "sha256:2498ed9d6d696ed4fbf7d9f050a8fd1cd5c08f76a06f364c9ce92e11fa2ab4ab",
+    "src/adapters/rabbitmq/retry.rs": "sha256:c9cffb557bad350607c80f63c775e82b7754a5426e5eb9a59975b5fec9b68569",
+    "src/adapters/rabbitmq/topology.rs": "sha256:c4f916d2cd4eb9b99f3101b941d9cdbd35c51c348096b856b270f83679d2b92b",
     "src/adapters/rabbitmq/types.rs": "sha256:89cff44133201e91768b0d0b39c65334d1de6b32da51171eb197f921da4983c4",
-    "src/adapters/rabbitmq/worker.rs": "sha256:9818f371d1b119585c691a795560d2ad41f13f30646bddaf502605a8fb5a68e1",
+    "src/adapters/rabbitmq/worker.rs": "sha256:091056a4045601f06b61d240475c56e30b462fcf3a76e64589c1ff003142f60f",
     "src/adapters/redis.rs": "sha256:b7b47a754cf159c142b741931861bd5691752e4099fe39f6e1cff34eae8f25c2",
     "src/boot.rs": "sha256:3b9dea88cc50e3b7f79fc6b8f3742936c964a940c4c4e8136f2502b95f12cfcd",
     "src/config.rs": "sha256:5d18ecd54e837471d1c7406c62c22275a2d2a0eecbd39f0b35db1e78a82561db",
     "src/configuration.rs": "sha256:4696c0ba7831369d3b1dac95962bee10203fa6e5b3876e71ea11317bc63c9c9c",
-    "src/functions.rs": "sha256:1310d5b147c0fa1d96ae96a613d4d633346cba8042f9a4601670c0c0fcb8f0cb",
+    "src/functions.rs": "sha256:fad5239016e1ee92c85a3b9a794f79f98cc9e1ca55ffd85fa6d9a92b84da2c71",
     "src/fx.rs": "sha256:70a07cf64a20d5b3b72936fbecba39ba03961f03d83c02ae3ed4e195a08bc6a7",
     "src/lib.rs": "sha256:03dc0b938abfdd524291e8f177007e051c1a5f698bf4a48b36e585b956dcf11e",
-    "src/main.rs": "sha256:796a5f8387cb820bff4aef3184027c75a36d44aaa3410149c4786c711eb49df2",
+    "src/main.rs": "sha256:51e6230bfff8770ffc23b7dfe1c8056574beff0a502f6e9b45b88320eefd3084",
     "src/manifest.rs": "sha256:830503ec68bf2ee6307a6f248c443b56e951966ca400644e6831c2a5ad40a98b",
     "src/observability.rs": "sha256:95d399a6b8024ede2f69b9a687d32f3482f15c25ca9879f767ff210845efe876",
     "src/on_message.rs": "sha256:5301b81832930be3ff12c72ca946d32455764d96a98c10884970e3dad16bb366",
@@ -104,7 +105,7 @@
         "type": "array"
       },
       "grade": "declared",
-      "laws": ["commutative", "idempotent"],
+      "laws": [],
       "effects": [
         {
           "kind": "connect",
@@ -114,6 +115,26 @@
             "default": "amqp://localhost:5672",
             "host": "localhost",
             "port": 5672
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "grade": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
           },
           "grade": "in code"
         },
@@ -475,7 +496,7 @@
         "type": "object"
       },
       "grade": "declared",
-      "laws": ["commutative", "idempotent"],
+      "laws": [],
       "effects": [
         {
           "kind": "connect",
@@ -575,6 +596,16 @@
           "grade": "seen"
         },
         {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "grade": "in code"
+        },
+        {
           "kind": "read",
           "name": "queue:Jobs",
           "place": {
@@ -645,6 +676,16 @@
             "default": "data/queue"
           },
           "grade": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "grade": "in code"
         },
         {
           "kind": "read",

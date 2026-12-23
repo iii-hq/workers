@@ -9,8 +9,8 @@
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:0330bfb08254dbadf4d2a78e08c32c937904316475323afc399c31ced338f989",
-    "Cargo.toml": "sha256:e1af3122ef3e0efa6f4af9bc8d5732a3e657a10f9223c13eac398f6146e03e96",
+    "Cargo.lock": "sha256:ec231feacce9d1b3d06c654f9c8def9ba29300b870d2f5fec1e203f425fdadb5",
+    "Cargo.toml": "sha256:b06084854d436088f11e2719c9b01664679c2382c45bcd01032526205f8ea1c9",
     "build.rs": "sha256:e7a36e6991810cea31c9b47dfbb4575129ea695e8dacaa9d2dd93ed15c3c3642",
     "cases.json": "sha256:7a235e5f41209deb23e1a883771480e3eb850291a3bfb01a10f383bfafa2a42d",
     "iii.worker.yaml": "sha256:e715b232c9be4fe547319df0c393fb4a45827c2c04336edada9370545a59a374",
@@ -36,8 +36,8 @@
     "src/functions/mention.rs": "sha256:8d62190ec73224515968c7a2caed83d79cfcbe76ad5e4888ccea51a2d2ebea6c",
     "src/functions/messages.rs": "sha256:f7522d8a9ef63457aa40dacf074e2c6b36174ddb6fb8060a0acf0a117a5c9ca5",
     "src/functions/messages_range.rs": "sha256:132e774c1fa817757bcedd091eaa6a2ed0fbe2d22eb686cc3be0ae9c057e36ef",
-    "src/functions/messages_tail.rs": "sha256:79adad7ce9a6eaeeaf8d9d0111f90337529f0ec370aa4e34cc23ae34f891d006",
-    "src/functions/mod.rs": "sha256:1387e7aeb7402ea04280c4028a495bb253b554a563c2b49a0b529aa0dafe63de",
+    "src/functions/messages_tail.rs": "sha256:25fa3c97b28ec329bd51f8ad1f880b93404caba039fc616f4ea10f60d2d34fde",
+    "src/functions/mod.rs": "sha256:42c090ab22e17609bcb099e4fbea43781c9944d83c290c476a414057aa82bc3c",
     "src/functions/patch_meta.rs": "sha256:ab6e13ffa9144854388d9464c9a0cd4783565e7a2e804dfa3850f5495e324110",
     "src/functions/put_attachment.rs": "sha256:80ee716eeff8744536b374a59f9edd2c81f3251710cca5eb06900db19d8368fe",
     "src/functions/read_attachment.rs": "sha256:89f69483b37af4a215ce499bebbbca4faa1fe19d71f62c7d2fc7f86aa4455230",
@@ -57,12 +57,12 @@
     "src/manifest.rs": "sha256:028937d611cb31f6e38e8d6a18f3438423d9ac537afcc01da79ba0f78ff44397",
     "src/memory.rs": "sha256:cdc3a48200e6d1b86db441d7584f49ea5a01408de584d8a918327c7331e1ee15",
     "src/observed.rs": "sha256:cf34584e7be0b9032525fb7de0670d94a3649fab7b43d32739e6d966390561c1",
-    "src/pagination.rs": "sha256:7592b4d0dce043bbab280040f1033cc573c9b8523159c117d9e8b596a8e8136a",
-    "src/reading.rs": "sha256:2d264b0426d8c41eb1693aa719c23216f17d81fed2df90bc90c33ba67d2796b7",
+    "src/pagination.rs": "sha256:02f2c07e984cea5d990a696efeebbbe4bc95b1eeb82851f26c95be4aaa3716d8",
+    "src/reading.rs": "sha256:578356ba4638b5606e473d1ba5f3dee7444071758a30661d49c4c6f81ef49990",
     "src/resync.rs": "sha256:520579d046b44ea7d55577506c5816db3130cd148ad4bffd3fb96f458c8887e3",
     "src/runtime.rs": "sha256:9e4290825d23957a8bf983a38a2d8b9f90e8d2ca7cb72ebc7c2db61fec975343",
-    "src/search.rs": "sha256:3a9e250e62eb90a3b22a115d9125a9dc301e626a0ebeb9b5812cefa173ae09bb",
-    "src/service.rs": "sha256:ec200a6f9ab80ee013eadf732361a84697a5895ea9ad1381f2619d3fbc85f835",
+    "src/search.rs": "sha256:18f19e7af6ef989f956cad02e611f609ce58688476fa5f5f9c45b2afed7cd78b",
+    "src/service.rs": "sha256:1b75740c3fddc89812d8da8efcb1b7750b0049565727fc62f67282aa64ab17ff",
     "src/store/bridge.rs": "sha256:b7a3e98002c8c3a5a00f2ad0808de1ac6d014eade2882a9e6c170bc317a2cd68",
     "src/store/fs.rs": "sha256:1677e1a5c949ca26697987be07094075c87e105976120bf697ba38645665ec4b",
     "src/store/mod.rs": "sha256:aab448b78ecbf011a29b25bcd42f65e4d4f247009d60ff5d44094527e1079fd3",
@@ -7958,7 +7958,7 @@
     },
     {
       "id": "session::messages-tail",
-      "description": "Newest page of the active path, walking backwards in block-aligned pages (a tool run never splits) with activity runs collapsed to placeholders; the reader a chat UI opens a session with.",
+      "description": "Newest page of the active path, walking backwards in block-aligned pages (a run of function calls never splits) with activity runs collapsed to placeholders; the reader a chat UI opens a session with.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
@@ -7967,7 +7967,7 @@
             "type": ["string", "null"]
           },
           "include_custom": {
-            "description": "Interleave `kind: \"custom\"` entries at their path position. Default TRUE here (unlike `session::messages`): a transcript reader wants compaction markers and wake records in place.",
+            "description": "Interleave `kind: \"custom\"` entries at their path position. Default TRUE here (unlike `session::messages`): a transcript reader wants compaction markers and observer notification records in place.",
             "type": ["boolean", "null"]
           },
           "include_image_data": {
@@ -7975,7 +7975,7 @@
             "type": ["boolean", "null"]
           },
           "limit": {
-            "description": "Page size in *blocks* (an entry, or one whole activity run), not entries: a page is \"N conversational steps\", and a tool run of 300 calls counts once. Default 50, clamped to the configured maximum.",
+            "description": "Page size in *blocks* (an entry, or one whole activity run), not entries: a page is \"N conversational steps\", and a run of 300 calls counts once. Default 50, clamped to the configured maximum.",
             "format": "uint",
             "minimum": 0.0,
             "type": ["integer", "null"]

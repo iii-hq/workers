@@ -16,12 +16,13 @@
     "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
     "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:9eaf225d880b05d3d8419762eaa7e73f5ffd75e70af295f1b6c96492e41bd249",
-    "Cargo.toml": "sha256:0227468f19c00b4f2f4617295ed2cb5f93b0dc86c7f8b36e9b317cb0b8c47200",
+    "Cargo.lock": "sha256:136676eac4ad14217c337cbe76b219239c4ba40ca1163cd61ab2ded90c9aacd7",
+    "Cargo.toml": "sha256:46e3b2dc67aa31815dae5b66710507779c17b7ca1241093428ca7b43dca849a3",
     "build.rs": "sha256:44d0c2680b4c2e85b6635b38836ea90e4917a6c7d6dd3e1abda320e2c0a7ef3c",
     "cases.json": "sha256:07f79a69cc86b5d7c7cd304a5c4649dd1929508a850c5eccf3cdb01f9e66d9df",
     "iii.worker.yaml": "sha256:7d03b9eb71fa6d880bab89784a493e733dcd3c9637400a118696259e14596d3f",
     "native-ui/build.mjs": "sha256:f6783bfcaabc563e54192ccc6f5718c664ca9333e2aaa81762c901c74d3517e7",
+    "native-ui/package.json": "sha256:2b37d936bb50cb14e461b6013c841c4adb7b68208f6f7befa9f21bf0453e6dde",
     "native-ui/src/activity.ts": "sha256:705d11fd8eab913ab6e2ace88c2e67984e02ee8f401bc3671b59c1aa14b9ba4a",
     "native-ui/src/api.ts": "sha256:be99de848da30e12c6366b59a1a9fc20ebbf45877a5097fb4d1ebb941f6c3c4e",
     "native-ui/src/blocks.ts": "sha256:ce98b26252753804f977909619bd1dfaf9b818eb7e10de5da92ffcea093da1ff",
@@ -34,12 +35,14 @@
     "native-ui/src/links.ts": "sha256:401128afd5af76a7cc27dd38b510619825153e7e9d9bbded03d1c6d8019c1ab6",
     "native-ui/src/rules.ts": "sha256:a7416e2d2c3a0ef7c20e47764b83eb26ae99b6a1b1541fd198d27b9a84f22b31",
     "native-ui/src/state.ts": "sha256:b155d946bde53e7228ba6f64ccf72a8e9fc768df6660c25db03ac21c726f9bc0",
+    "native-ui/tsconfig.json": "sha256:b08cd06a948c0c0b0fc254e6e8f912b30d966dc7978a7d03f10222f73bb05e81",
+    "native-ui/tsconfig.test.json": "sha256:33bbfb549dbde4629e284167f9235ac4a5f267984bfde9110e3623187d8e33cc",
     "native-ui/vitest.config.mjs": "sha256:e92f03cbb65b7d985e92d14249748e2eb767b0d892b9462f1ba4e6a00e4e1973",
     "src/agents.rs": "sha256:f85492feea180e2e7783e8371d568242c8481bde9e5e5bf6c3ad2ecdf638d3a6",
     "src/board.rs": "sha256:6771bbc6456017acb7588678eb520e92c1280b7e034c530dea8cf17b7adaae3b",
     "src/config.rs": "sha256:78259a36679782ef78debbf93ed1a76dd0608584d95a0ae3a3a6daa4572c4ffa",
     "src/configuration.rs": "sha256:55d055e4c23a998da90586ca0cde4b9340492c0214bd19dbb9fda78c08549253",
-    "src/dispatch.rs": "sha256:671f6f9f8bc93773e479498f002f016f50465c22e450654fb1e117ee7ecc59e6",
+    "src/dispatch.rs": "sha256:76cb5b1ed6ba73480e69bbbdc6c659cd0c1258c8e9544d3a955853dbaea6883a",
     "src/events.rs": "sha256:823c4bf0e2424a7b2620cfae185a82cb926e235bd03c4a159f3e77c25d7387c7",
     "src/functions.rs": "sha256:0f7ade4c40e83066f8dfdb067174b8cca7de50f0b64286a8d268501662dc5906",
     "src/fx.rs": "sha256:08c49d2da7fb02bbe7f45c4f6282c12a03fe8368ade66631e57e1a052975b7d3",
@@ -48,13 +51,14 @@
     "src/mentions.rs": "sha256:bf361ee0dda19b2e5dd1917d794a084426fbe3296fc4197e064f941c161cdcdc",
     "src/native_ui.rs": "sha256:54d1da3fd8e17f5120f3e6eac15dcfb39eca8a856324718beaff9dffb696d09b",
     "src/plan.rs": "sha256:dae5e393c90da5486830f88ecbe0e026f7903ddbcf8550043f717154af9d3a8d",
-    "src/questions.rs": "sha256:0bab7d51c2f529bd57d8c43603271dd3d9d1826d664d94b5dde35216141280d6",
+    "src/questions.rs": "sha256:6a851f6307d336f1fd37a8dde3424bfb0874a6fd02dc229b9b8bd37b0a299a7f",
     "src/session_links.rs": "sha256:e376ff6b50d31bcc923fb7ea4921c964941c96412c3e44c4935936d4cb6073d9",
     "src/store.rs": "sha256:06fcae3ed7216891796553b3d742bdbf01a0d6e0a4e8d8dce8bf7188ff01f636",
     "src/ui.rs": "sha256:e3dcb169253ba712104d3062e28766bb614b1a0d70aff59f842521d8d4ca9367",
     "ui/board-state.check.ts": "sha256:1f133bf67d018f40f4f6c9d14958b1098424948c21ac750df162a54fc89bbc79",
     "ui/build.mjs": "sha256:ed6bb84898e90a17d697e63be8e64690adde80362c460baab5da0b49bcc0c57d",
     "ui/filters.check.ts": "sha256:377423110a0b1fa245001c54b2475727e1204b4c9c8400af245714aec89a96c9",
+    "ui/package.json": "sha256:13d36f08edda2af91d6c9b0e339a5cfa7f947c5567ccb0b3ba5b305d9dec012b",
     "ui/plan.check.ts": "sha256:65f100ff06d96933c48fcbc4b77b49d278568b2d495fdc17116ee34514e4144b",
     "ui/questions.check.ts": "sha256:f7dac154f3aa6528b96b7dc757e8e341fb577d743792e348ff0882d7954c115e",
     "ui/src/board/use-board-scroll.ts": "sha256:dd3a65cef299e9bf2973a34956812500086cd8507132c626a2d0aa635314e1b2",
@@ -62,7 +66,7 @@
     "ui/src/filters.ts": "sha256:5ff5d9ca89001e3f37ac9f938a79ce6af1338b4e33c37fbd370f02e4419118f2",
     "ui/src/links.ts": "sha256:74747fb5ef7b7d1acbf9af2910c4fc8e5675632f5efc4df92e5b6a361085f260",
     "ui/src/plan-rules.ts": "sha256:d5b3ba77af44839246702d49c0f1ddc2d766fe0ba9b29f84b02a7b454f581756",
-    "ui/src/question-rules.ts": "sha256:b937f3f6b2d3f1aafe748a9491d411aa86bb3b6071be601fc78bfd8091081917",
+    "ui/src/question-rules.ts": "sha256:e1392799ef028a5948c0a564bf6c635bc3516feb8855274c898bba03a8b2e70d",
     "ui/src/subtask-rules.ts": "sha256:5f445ae8d2c2d2be70456de686702d5d723bd5b21bd20eec060d978326c1ec6c",
     "ui/src/tree/agent-tree.ts": "sha256:12cb385ab94d3d40fe56bdc3406a2b4803624b4ee7936f483f8fab6b494ecdbb",
     "ui/src/tree/side-chat.ts": "sha256:32c1eda56091450c3d98d7f206bce8a2fc2f8f5072f6601a6853234b7e766369",
@@ -74,7 +78,8 @@
     "ui/subtasks.check.ts": "sha256:6f6900d6d46786de936d64da1ac1217c96d2af73893a90e347dcfc19f39bed62",
     "ui/tailwind.mjs": "sha256:df6d8785715e61e98c3764c2ca6090e1e3c0b2f51943c562119efb00447d7589",
     "ui/ticket-links.check.ts": "sha256:09a9665b58b38e955e91215eefec14113f9c097a9a1ad6a7ab88d6e194b1d959",
-    "ui/tree.check.ts": "sha256:db134fc780878379c59e2cad45609cf1b246d40b41a57ae7d99f1363a1bba67c"
+    "ui/tree.check.ts": "sha256:db134fc780878379c59e2cad45609cf1b246d40b41a57ae7d99f1363a1bba67c",
+    "ui/tsconfig.json": "sha256:e000d69b3e68b9699a59ebbdfe647e34bd6878ab7db31d86e52999b8c9f199aa"
   },
   "build": {},
   "functions": [
@@ -1050,6 +1055,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -1621,6 +1630,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -3041,6 +3054,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -3649,6 +3666,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -4257,6 +4278,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -4827,6 +4852,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -6394,6 +6423,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -6691,6 +6724,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -6953,6 +6990,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -7127,6 +7168,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -7268,6 +7313,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -9018,6 +9067,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -9584,6 +9637,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -10108,6 +10165,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -11169,6 +11230,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -11735,6 +11800,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },
@@ -12359,6 +12428,10 @@
           },
           "AskQuestion": {
             "properties": {
+              "free_text": {
+                "description": "`false` on a harness worker's question that takes only its options.",
+                "type": "boolean"
+              },
               "header": {
                 "type": "string"
               },

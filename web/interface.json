@@ -7,8 +7,8 @@
     "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "Cargo.lock": "sha256:d3a4f33febc860d4456ee553183848a4245ae63e8c4380be20f3449e68bc9f29",
-    "Cargo.toml": "sha256:2342349be1f14ca29571beb5ba86fc95c2bcd91c6a4b8b11a2c072f553f700e2",
+    "Cargo.lock": "sha256:b66ab04687737f4e8ebd24a8efedc85a08155017f5279b20eeb0f17acbbbceae",
+    "Cargo.toml": "sha256:ed4778ac3c2f8d8edbedd2b4ee3e2016b3b91c566a8c8599e5eb78c33f615077",
     "build.rs": "sha256:a4bc142de494e37dddb422636b27b0f9fee004e69c874fb3cf34d727ccae1a6c",
     "cases.json": "sha256:16fc5fb1c8f1bec802105c2d45632c3326bcc81574ea72c0cc4d67fa1ed8604f",
     "iii.worker.yaml": "sha256:ffe6d24ef40b7847c0da2b0c99edb785e0fca2437234f8556f216cfd9d5127fb",
@@ -28,10 +28,12 @@
     "src/lib.rs": "sha256:c352c591d96da0a7a5fb59e4e3c72458ce8ec065c2104aab8b90d0e83013761b",
     "src/main.rs": "sha256:c5366832cda53dc3aec2ceba5ae6e609e822bb6c28aeec1bf4df4e7ca0c1f0fb",
     "src/manifest.rs": "sha256:5a923d050e829fd0d132ce1d60da6ac3db19c10b359d6d92144542f14e9ef016",
-    "src/schemas.rs": "sha256:481ca8a3677a5fcd39c818788cce4690a0b4335f8de7fe78387cd3b7dc1fbd2e",
+    "src/schemas.rs": "sha256:14fedb0b8b01c01bc208b21aecb259b0e64acfe60ba37b7112fd4d2a26ecf34f",
     "src/ssrf.rs": "sha256:dc0b2167d895b613b0055ffcb37e0bcadd7a952b4dd243cda7a07f6a977660ba",
     "src/ui.rs": "sha256:59b39f11653ba341b09b854c02b9e743b8bd69581818abc2df6fb0267ba27b59",
-    "ui/build.mjs": "sha256:4e2c8d8bc7ee56be2d04c0835567d25661463c1b8ca3da43658594e303385595"
+    "ui/build.mjs": "sha256:4e2c8d8bc7ee56be2d04c0835567d25661463c1b8ca3da43658594e303385595",
+    "ui/package.json": "sha256:8e9fbd6803a3283583a4416ac88aa5cd4e700dafba4a4b496f8208665802a96d",
+    "ui/tsconfig.json": "sha256:e000d69b3e68b9699a59ebbdfe647e34bd6878ab7db31d86e52999b8c9f199aa"
   },
   "build": {},
   "functions": [

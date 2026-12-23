@@ -2,8 +2,8 @@
   "worker": "http",
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
-    "Cargo.lock": "sha256:7e2625f9b156b30cbaf19ed7ce1b22e1646a738796c752eb3c3dd1da80d1716e",
-    "Cargo.toml": "sha256:37e8b000f354fd7d246ccb160c69cd5a7b11bdf8ecaa8d0c0e56b3bcf17107d6",
+    "Cargo.lock": "sha256:ad59899dce6cea9870f2184fb780cb083c97ceb12ec0e1b473e8a57e64cbfa56",
+    "Cargo.toml": "sha256:ede3a80acb88b8612d38d69842a69caa8c81fd60521c9904c768ed125802ad22",
     "build.rs": "sha256:e7a36e6991810cea31c9b47dfbb4575129ea695e8dacaa9d2dd93ed15c3c3642",
     "cases.json": "sha256:c00fea310f7abb6b2d6e9414f9058e10708e05d13fa0b70e6516a71a7fdbce42",
     "iii.worker.yaml": "sha256:2008e694ec226c8c9bb984abd698de414674b6a988920d24ab671c974774dfd6",
