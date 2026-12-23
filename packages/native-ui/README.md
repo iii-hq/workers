@@ -757,10 +757,12 @@ What catalogue 6 adds to older pieces:
 conversation's field (the person sends it), `iii.chat.open(session)` one that
 exists. Both resolve false when there is none to open, or when the person left
 the page before the engine answered; `open` also when the engine answers with
-an error, or not within 10 s, and then nothing moves later either. What the
-person had written there and not sent stays: `text` goes after it, a blank
-line between, and the app says so. The Chat comes at once, over a Sheet or a
-menu of the app's own too, and the promise resolves as soon as it is there.
+an error, or not within 10 s, and then nothing moves later either. Asked for
+while the page isn't on screen (a call answered after the person left), they
+wait until it is. What the person had written there and not sent stays: `text`
+goes after it, a blank line between, and the app says so. The Chat comes at
+once, over a Sheet or a menu of the app's own too, and the promise resolves as
+soon as it is there.
 The Sheet leaves the screen with its page and is there again when the person
 comes back: close it in the script if it shouldn't be. Only a question of the
 app's own (`confirm`, `prompt`, `openUrl`, `saveFile` on a computer, the

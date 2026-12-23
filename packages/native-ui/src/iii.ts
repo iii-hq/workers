@@ -173,8 +173,9 @@ export interface Chat {
    * script closes it. Only a question of the app's own (`confirm`, `prompt`,
    * `openUrl`, `saveFile` on a computer, the microphone's) is answered first.
    * Resolves false when this environment has no Chat, or when the person left
-   * the page before the engine answered. From a widget it needs a touch on a
-   * widget of the app in the last 5 s, else `forbidden`.
+   * the page before the engine answered. Asked for while the page isn't on
+   * screen, it waits until it is. From a widget it needs a touch on a widget of
+   * the app in the last 5 s, else `forbidden`.
    */
   start(text: string): Promise<boolean>
   /**
