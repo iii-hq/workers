@@ -75,7 +75,8 @@ export function BackButton(props: {
             small={props.small}
             weight={props.fill ? share() : undefined}
             loading={isBusy(backKey(props.env))}
-            onHeld={() => void goBack(props.env, b())}
+            what={[props.env, b()]}
+            send={goBack}
           >
             {`Back to #${b().target.number}`}
           </HoldButton>

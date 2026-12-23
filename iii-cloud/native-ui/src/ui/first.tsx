@@ -179,12 +179,6 @@ export function FirstFoot(props: { of: First; onSent?: (id: string) => void }) {
   const left = () => f().review()?.lacks.length ?? 0
   const blocked = () => !!f().review()?.blocks.length
   const ready = () => !!f().review() && !left() && !blocked() && iii.env.online
-  const send = async () => {
-    const r = f().review()
-    if (!r || !ready()) return
-    const id = await sendUp(way(), sha(), r)
-    if (id) props.onSent?.(id)
-  }
   const version = () => f().version()
   /** On a phone the one thing to do is as wide as the page. */
   const wide = () => (room() === 'phone' ? 1 : undefined)
@@ -249,7 +243,9 @@ export function FirstFoot(props: { of: First; onSent?: (id: string) => void }) {
                 primary
                 enabled={ready()}
                 loading={isBusy(upKey(way(), sha()))}
-                onDone={() => void send()}
+                what={[way(), sha(), f().review() as Review]}
+                send={sendUp}
+                onSent={(id) => id && props.onSent?.(id)}
                 text="Put it online"
               />
             </Show>

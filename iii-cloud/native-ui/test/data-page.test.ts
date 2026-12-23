@@ -234,6 +234,19 @@ describe('its password', () => {
     await hold(host, TAG)
     expect(sent().length).toBe(1)
   })
+  it('that an environment nobody here knows comes in with is held too: it may be production', async () => {
+    const shared = postgres(AT, 9, 20, {
+      bindings: [
+        { environment_id: 'cour-stg', alias: 'main', credential_id: 'login-main' },
+        { environment_id: 'not-in-the-list', alias: 'main', credential_id: 'login-main' },
+      ],
+    })
+    await open({ id: 'cour-stg', page: 'store', store: 'store-main', stores: [shared] })
+    await host.press(TAG)
+    expect(sent()).toEqual([])
+    await hold(host, TAG)
+    expect(sent().length).toBe(1)
+  })
   it('that didn’t reach everybody says that the old one works, and where to look', async () => {
     await open({
       page: 'store',

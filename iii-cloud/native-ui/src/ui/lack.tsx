@@ -42,16 +42,16 @@ export function Lack(props: {
   const busy = () => isBusy(setKey(props.to, props.name))
   const ready = () => !busy() && iii.env.online
   const may = () => props.world.can(SAVE) && there().value?.save === 'ok'
-  const send = async (what: Give) => {
+  const send: typeof give = (...of) => {
     // From here on only the call has it.
     setTyped('')
-    if (await give(props.to, props.name, { set: false, at: null }, what)) {
-      setTyping(false)
-      props.onGiven?.()
-    }
+    return give(...of)
   }
-  const type = () => {
-    if (typed() && !busy()) void send({ how: 'typed', value: typed(), secret: true })
+  const asGiven = (what: Give) => [props.to, props.name, { set: false, at: null }, what] as const
+  const given = (done: boolean | null) => {
+    if (!done) return
+    setTyping(false)
+    props.onGiven?.()
   }
   const readers = () => (props.readers.length ? props.readers : (known()?.readers ?? []))
   /** A worker's name keeps its letters, so it never begins the sentence. */
@@ -81,7 +81,9 @@ export function Lack(props: {
                   env={props.to}
                   enabled={ready()}
                   loading={busy()}
-                  onDone={() => void send({ how: 'random' })}
+                  what={asGiven({ how: 'random' })}
+                  send={send}
+                  onSent={given}
                   text="Make one"
                 />
               </Show>
@@ -91,7 +93,9 @@ export function Lack(props: {
                     testTag={`copy:${props.name}`}
                     env={props.to}
                     enabled={ready()}
-                    onDone={() => void send({ how: 'copy', from: e() })}
+                    what={asGiven({ how: 'copy', from: e() })}
+                    send={send}
+                    onSent={given}
                     text={`Copy ${e().name}’s`}
                   />
                 )}
@@ -108,7 +112,9 @@ export function Lack(props: {
             primary
             enabled={typed().length > 0 && ready()}
             loading={busy()}
-            onDone={type}
+            what={asGiven({ how: 'typed', value: typed(), secret: true })}
+            send={send}
+            onSent={given}
             text="Set it"
           />
           <Button

@@ -466,10 +466,9 @@ export function ConfigView(props: {
                       text="Go back"
                       loading={busy()}
                       enabled={!busy()}
-                      onDone={() => {
-                        const n = g().v.number
-                        void applyConfig(env(), seen(), n).then((ok) => ok && setPicked(null))
-                      }}
+                      what={[env(), seen(), g().v.number]}
+                      send={applyConfig}
+                      onSent={(ok) => ok && setPicked(null)}
                     />
                   </Show>
                 </Half>
@@ -494,10 +493,12 @@ export function ConfigView(props: {
                 text="Apply"
                 loading={busy()}
                 enabled={!busy()}
-                onDone={() => {
+                what={[env(), seen(), null]}
+                send={(...of: Parameters<typeof applyConfig>) => {
                   setOpen(null)
-                  void applyConfig(env(), seen(), null).then((ok) => ok && setPicked(null))
+                  return applyConfig(...of)
                 }}
+                onSent={(ok) => ok && setPicked(null)}
               />
             </Show>
           </Half>

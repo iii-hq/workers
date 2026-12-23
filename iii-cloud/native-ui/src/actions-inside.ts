@@ -6,7 +6,7 @@
 
 import { createSignal, iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
 import { isLost, once, openUrl, write } from './actions'
-import { type Deployment, type Env, list, obj, readDeployments, rows, str, time } from './model/api'
+import { type Deployment, type Env, list, obj, readDeployment, readDeployments, rows, str, time } from './model/api'
 import { type Config, draftMark, readConfig } from './model/config'
 import { type Machine, type Machines, readMachines, sameMachines, sizeText } from './model/machines'
 import {
@@ -411,22 +411,32 @@ export const saveSetting = async (
   if (done) setLast(as === seen ? { id: env.id, word, before: seen } : null)
   return done
 }
-/** The code that serves once more, with what was set since. */
-export const deployAgain = (env: Env, serves: Deployment): Promise<boolean | null> =>
-  careful(
+/** The code that serves once more, with what was set since: the version it makes, as `sendAgain` says it. */
+export const deployAgain = async (env: Env, serves: Deployment): Promise<{ id: string | null } | null> => {
+  let made: Deployment | null = null
+  const done = await careful(
     env,
     settingsKey(env),
     async () => {
       const [newest] = sure(readDeployments, await cloud(`${envPath(env)}/deployments`))
       return newest?.id === serves.id ? null : `#${newest?.number ?? 0} is newer than #${serves.number}`
     },
-    () => write(`deploy ${env.id} ${serves.id}`, `${envPath(env)}/deployments`, { commit: serves.sha }),
+    async () => {
+      made = readDeployment(
+        await write(`deploy ${env.id} ${serves.id}`, `${envPath(env)}/deployments`, { commit: serves.sha }),
+      )
+    },
     {
-      done: `${called(env)} gets #${serves.number}’s commit again, with what was changed`,
+      get done() {
+        const as = made ? `#${made.number}` : 'a new version'
+        return `${called(env)} gets #${serves.number}’s commit again, with what was changed. It goes up as ${as}`
+      },
       lost: 'No answer. Look at the newest version before you try again.',
       failed: `Couldn’t deploy to ${called(env)}`,
     },
   )
+  return done ? { id: made ? (made as Deployment).id : null } : null
+}
 export const stop = (env: Env): Promise<boolean | null> =>
   careful(
     env,

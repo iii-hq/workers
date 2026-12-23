@@ -312,7 +312,8 @@ function Unit(props: { c: Computer; team: Team; sizes: Sizes | null | undefined;
               icon="power"
               production={false}
               loading={busy()}
-              onHeld={() => void turnOff(props.team, c())}
+              what={[props.team, c()]}
+              send={turnOff}
             >
               Turn off
             </HoldButton>

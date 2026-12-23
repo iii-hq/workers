@@ -350,7 +350,8 @@ function Calm(props: { env: Env; state: State }) {
             kind="outline"
             icon="power"
             loading={isBusy(startKey(props.env))}
-            onHeld={() => void start(props.env)}
+            what={[props.env]}
+            send={start}
           >
             Start
           </HoldButton>

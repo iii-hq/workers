@@ -35,6 +35,7 @@ import {
   growthOf,
   lastSaid,
   type Machine,
+  type Machines,
   moveText,
   resizeText,
   restartText,
@@ -75,7 +76,8 @@ function Restart(props: { house: House; m: Machine }) {
         text={`Restart ${props.m.own ? ENGINE : whoIn(props.m)}`}
         enabled={iii.env.online}
         loading={isBusy(restartKey(env(), [who()]))}
-        onDone={() => void restart(env(), [who()])}
+        what={[env(), [who()]]}
+        send={restart}
       />
     </Show>
   )
@@ -235,7 +237,8 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
                 text={`Give it ${sizeText(size())}`}
                 loading={busy()}
                 enabled={iii.env.online}
-                onDone={() => void resize(p().env(), all(), m(), size())}
+                what={[p().env(), all(), m(), size()]}
+                send={resize}
               />
             </>
           )}
@@ -399,10 +402,9 @@ export function WorkerView(props: {
                     text={`Move it to ${shortName(g().title)}`}
                     loading={isBusy(machinesKey(p().env()))}
                     enabled={iii.env.online}
-                    onDone={() => {
-                      const all = h().machines().value
-                      if (all) void moveWorker(p().env(), all, props.worker, g()).then((ok) => ok && moveTo(null))
-                    }}
+                    what={[p().env(), h().machines().value as Machines, props.worker, g()]}
+                    send={moveWorker}
+                    onSent={(ok) => ok && moveTo(null)}
                   />
                 </Row>
               </>

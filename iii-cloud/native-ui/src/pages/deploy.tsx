@@ -44,9 +44,10 @@ import {
 } from '../store'
 import { Approve, LetGo, useWaitingFor, waitTitle } from '../ui/approve'
 import { EnvFrame } from '../ui/envframe'
+import { HoldOr } from '../ui/give'
 import { CancelButton, GoingTitle, Tower } from '../ui/going'
 import { HandButton } from '../ui/hand'
-import { Deed, Deeds, Footed, Heading, HoldButton, How, room, Small, StateMark, share } from '../ui/parts'
+import { Deed, Deeds, Footed, Heading, How, room, Small, StateMark, share } from '../ui/parts'
 import { type History, logOf, OpenChanges, pairOf, Sent, Strip, useHistory, VersionDetail, Words } from '../ui/version'
 
 export function DeployPage(props: { params: JsonObject }) {
@@ -299,7 +300,6 @@ function Failed(props: { history: History; d: Deployment; hue: Hue; onSent: OnSe
     ...(changes().value?.files.length ? [`what #${d().number} changed`] : []),
   ]
   const can = useCanWrite()
-  const again = () => void sendAgain(env(), d()).then((as) => as && props.onSent(as))
   const canRetry = () => can() && newest() && env().status === 'active'
   const Far = () => (
     <Column gap={8} testTag="how-far">
@@ -351,31 +351,17 @@ function Failed(props: { history: History; d: Deployment; hue: Hue; onSent: OnSe
         <>
           <Show when={canRetry()}>
             <Deed>
-              <Show
-                when={env().production}
-                fallback={
-                  <Button
-                    testTag="retry"
-                    kind="outline"
-                    weight={share()}
-                    loading={isBusy(sendKey(env()))}
-                    onPress={again}
-                  >
-                    Try it again
-                  </Button>
-                }
-              >
-                <HoldButton
-                  testTag="retry"
-                  production
-                  kind="outline"
-                  weight={share()}
-                  loading={isBusy(sendKey(env()))}
-                  onHeld={again}
-                >
-                  Try it again
-                </HoldButton>
-              </Show>
+              <HoldOr
+                testTag="retry"
+                env={env()}
+                text="Try it again"
+                weight={share()}
+                enabled
+                loading={isBusy(sendKey(env()))}
+                what={[env(), d()]}
+                send={sendAgain}
+                onSent={(as) => as && props.onSent(as)}
+              />
             </Deed>
           </Show>
           <HandButton env={env()} world={h().world} problem={problem} gets={gets} kind="primary" fill />

@@ -57,9 +57,6 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
   }
   const wide = () => room() !== 'phone'
   const [file, setFile] = createSignal<string | null>(null)
-  const go = async (b: Back) => {
-    if (await goBack(props.env(), b)) iii.nav.pop(me)
-  }
   return (
     <Column weight={1}>
       <Footed
@@ -78,7 +75,9 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                       production={props.env().production}
                       icon="undo-2"
                       loading={isBusy(backKey(props.env()))}
-                      onHeld={() => void go(b())}
+                      what={[props.env(), b()]}
+                      send={goBack}
+                      onSent={(done) => done && iii.nav.pop(me)}
                     >
                       {`Hold to go back to #${b().target.number}`}
                     </HoldButton>
