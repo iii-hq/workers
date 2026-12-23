@@ -52,7 +52,7 @@ import {
 } from '../model/computers'
 import { whenHeard } from '../model/heard'
 import { DAY, MINUTE, OWNER_ASKED, SECOND, why } from '../model/words'
-import { type Ask, again, cloud, now, sure, useCanWrite, useRead, useWorld } from '../store'
+import { type Ask, again, cloud, now, sure, toast, useCanWrite, useRead, useWorld } from '../store'
 import { roomOf, Tower } from '../ui/computer'
 import { Gate } from '../ui/gate'
 import { Choice, Dated, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
@@ -404,6 +404,7 @@ function Making(props: { team: Team; onDone: () => void }) {
     if (!s || s.no || !typed() || problem()) return
     setFailed(null)
     const tell = (came: Came<unknown> | null) => {
+      if (came && !here) return void toast(came.says, came.is === 'done' ? 'success' : 'error')
       if (came?.is === 'done') return props.onDone()
       if (came) setFailed(came.says)
       if (came?.is === 'not_known') void came.later.then((x) => here && tell(x))

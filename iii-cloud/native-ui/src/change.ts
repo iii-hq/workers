@@ -27,11 +27,7 @@ async function once<T>(key: string, act: () => Promise<T>): Promise<T | null> {
   try {
     return await act()
   } finally {
-    setBusy((all) => {
-      const next = new Set(all)
-      next.delete(key)
-      return next
-    })
+    setBusy((all) => new Set([...all].filter((x) => x !== key)))
   }
 }
 
