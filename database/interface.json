@@ -17,7 +17,7 @@
     "build.rs": "sha256:42be423ecb8836171fc34b4708d8b0f06456a074940bc64b4a9a99fea414dd08",
     "cases.json": "sha256:d02fe47af5903288216cdf5fc029703089513e80fe761d133c765c336da4a892",
     "iii.worker.yaml": "sha256:b5e015a1d8bac23361e4c9e1dc9fdc1d01a65e5c339b108b1babefed260c3616",
-    "src/config.rs": "sha256:89430f5998cd5d4d5b4c818f24239b551a8b75d3ca39888186307cd29611ff75",
+    "src/config.rs": "sha256:4d3334c95f873aec105c2992cea4082d824d06a89086628129522973edb2e0f5",
     "src/configuration.rs": "sha256:1931d1cdeb0f7a206c11ff0f6ebb1768ba24438db1eb2bf6811e0354d6641eea",
     "src/connector.rs": "sha256:9c7ab3cb89d2762ccd9c9ca65dec842b3e7269fe03acb480836a936299df2337",
     "src/driver/mod.rs": "sha256:a03cec0d8d9059ca9957f54a6b17f5594618124c47c5e75b068e0143c5b8b302",
@@ -66,16 +66,16 @@
     "src/pool/mod.rs": "sha256:3789a5e9f4b211114573870870040515ae030d57419b44a267067b5073a7e574",
     "src/pool/mysql.rs": "sha256:4d999d1c287add1fac5724669d450b29c562a23493cd713b02e08ec71ea3de99",
     "src/pool/postgres.rs": "sha256:6986f5c52fefd6a47acc254a228d2865091697997e5d6394582b7963a29b7743",
-    "src/pool/sqlite.rs": "sha256:f256cd4a88b662805906b54789022b5b202c6a84b6f46b23a35cc308dfd3727b",
+    "src/pool/sqlite.rs": "sha256:3005b139e7f9b5b058221033dbc384a059a54cdf74dc0334ed44e93be9164ffb",
     "src/pool/tls.rs": "sha256:5ff2d74ff869549bcad015d2a599c2c5b66c2e6c1161c3addc10406410435c4c",
     "src/redaction.rs": "sha256:e3ebb01ec8e84544de24ece44160f2f27d27c91d68acf5b8352b93d22cf04895",
     "src/row_changes/bus.rs": "sha256:102866132b9c39909d5664b2cb54c3880f1aafd488783262c86081d3d6f4bba4",
     "src/row_changes/capture.rs": "sha256:5baa174d0b4c43c8bf19295a9c491300457fab644462e4c6eb8f26892179ad2f",
     "src/row_changes/mod.rs": "sha256:1a838531de6cbb619724c31c6f5bd0e9ad4f4874c410d49ea5fa8a14a9c3c116",
     "src/row_changes/mysql_binlog.rs": "sha256:c36c01869943927b5aa22985196a7803f7446ccb48dac1d4fc62ef0e2caa835f",
-    "src/row_changes/native.rs": "sha256:2c67a6581f4136b66d81c74f98ce02c94fc55d1bb449bafd4fefbc6f79841eaa",
+    "src/row_changes/native.rs": "sha256:6b21820f986c0f9fee8f7bbe6efe80ff86c8ceba75079f4797e1e13f35404767",
     "src/row_changes/sql.rs": "sha256:9864baeebf118730fecb2a08fe7298c33c1152e3bf1f5f2972019723e4476f3e",
-    "src/row_changes/sqlite_watch.rs": "sha256:e4be939b6f989231862745c1c6f495926b360d3ca252fbe9a40f755b90aa8be7",
+    "src/row_changes/sqlite_watch.rs": "sha256:5a312f2cf46403db4f366d07b75d9978d3e50f4ee07317c40a3305c7b4e873cf",
     "src/runtime.rs": "sha256:2ae832f5155b78ef7b9041660189509abca21321d898d578547a7ecc82e800ba",
     "src/secrets.rs": "sha256:80d247d2edaec4664def337224dfedfa6fab239fe2950f0351d55258eae372f0",
     "src/ssh.rs": "sha256:b569cd6bb0320c4a40ffe2e3c045d0cca7d5b6213c8ebb95492fdc9dc4a122b2",
@@ -3791,7 +3791,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "database::listDatabases: src/config.rs:283 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "database::listDatabases: src/config.rs:298 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["idempotent"],
       "effects": []
@@ -4268,7 +4268,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "database::mention::search: src/config.rs:256 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "database::mention::search: src/config.rs:271 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["idempotent"],
       "effects": []

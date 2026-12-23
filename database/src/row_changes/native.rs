@@ -350,7 +350,9 @@ impl NativeListeners {
                 };
                 // Where the watcher starts is read here, before the spawn
                 // returns: a write committed once capture is installed is
-                // past it, however late the thread runs.
+                // past it, however late the thread runs. Not for a locked
+                // database: the thread reads it when the lock is gone, and a
+                // write before that gives no event.
                 let journal = connector.sqlite_journal();
                 let mut start = super::sqlite_watch::open_watch(&path, journal);
                 match &start {
