@@ -97,9 +97,9 @@ describe('automatic reading routes', () => {
   it('allows a whole fallback chain and binds playback to the reported revision', async () => {
     const call = vi.fn()
     await speakFromReport({ call } as unknown as ExtensionIii, { text: 'Example' },
-      { tts: tts({ presets: presets(true) }), speech_version: 7 })
+      { tts: tts({ presets: presets(true) }), speech_version: 7, worker_instance: 'boot' })
     expect(call).toHaveBeenCalledWith('voice::speak',
-      { text: 'Example', if_speech_version: 7, local_only: false, max_attempts: 2 },
+      { text: 'Example', if_speech_version: 7, if_instance: 'boot', local_only: false, max_attempts: 2 },
       { timeoutMs: 250_000 })
   })
 })

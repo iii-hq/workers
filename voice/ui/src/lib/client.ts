@@ -73,13 +73,14 @@ export function speak(iii: ExtensionIii, req: SpeakRequest, attempts = 1): Promi
 export function speakFromReport(
   iii: ExtensionIii,
   req: SpeakRequest,
-  report: Pick<DoctorResponse, 'tts' | 'speech_version'>,
+  report: Pick<DoctorResponse, 'tts' | 'speech_version' | 'worker_instance'>,
 ): Promise<SpeakResponse> {
   const route = readingRoute(report.tts)
   return speak(iii, {
     ...req,
     local_only: route.engineIsLocal && route.presetLanguages === 0,
     if_speech_version: report.speech_version,
+    if_instance: report.worker_instance,
   }, report.tts.presets?.max_attempts ?? 1)
 }
 

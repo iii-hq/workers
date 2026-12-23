@@ -192,11 +192,14 @@ pub fn apply_tags(text: &str, tags: &PresetTags) -> String {
             continue;
         }
         if at_start {
-            if !rest.starts_with(tag) {
-                out.push_str(tag);
-                out.push(' ');
-            }
             at_start = false;
+            out.push_str(tag);
+            if let Some(untagged) = rest.strip_prefix(tag) {
+                rest = untagged;
+                after_boundary = false;
+                continue;
+            }
+            out.push(' ');
         }
         after_boundary = is_boundary(c) || (after_boundary && closing(c));
         out.push(c);
@@ -353,6 +356,14 @@ mod tests {
         );
         assert_eq!(apply_tags("[calm] Hi.", &sentence), "[calm] Hi.");
         assert_eq!(apply_tags("", &sentence), "");
+        let direction = PresetTags {
+            tag: "[warm, clear]".into(),
+            ..clause
+        };
+        assert_eq!(
+            apply_tags("[warm, clear] Hello, again.", &direction),
+            "[warm, clear] Hello, [warm, clear] again."
+        );
     }
 
     #[test]

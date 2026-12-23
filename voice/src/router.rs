@@ -268,7 +268,7 @@ pub struct SpeakOptions<'a> {
 /// The `router::speak` payload for `text` under `cfg` and `opts`. Absent
 /// hints stay off the wire, so a provider that ignores them sees the same
 /// request as before.
-fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Value {
+fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Result<Value, String> {
     // A chain entry names its own model, so the configured voice (chosen for
     // the configured model) does not apply to it.
     let (model, voice) = match opts.model {
@@ -293,12 +293,21 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Valu
         payload["speed"] = json!(speed);
     }
     if let Some(settings) = opts.settings.filter(|s| !s.is_empty()) {
+        // A bare model can change owners when the catalog changes. Keep
+        // the provider explicit even when it disappears from the registry.
+        let (provider, _) = model
+            .and_then(|id| id.split_once("::"))
+            .filter(|(provider, id)| {
+                !provider.trim().is_empty() && *provider == provider.trim() && !id.trim().is_empty()
+            })
+            .ok_or("voice settings require a provider::model id")?;
+        payload["provider"] = json!(provider);
         payload["settings"] = Value::Object(settings.clone());
     }
     if opts.words {
         payload["words"] = json!(true);
     }
-    payload
+    Ok(payload)
 }
 
 /// Speak `text` through `router::speak`.
@@ -311,7 +320,7 @@ pub async fn speak(
     let reply = call(
         iii,
         "router::speak",
-        speak_payload(cfg, text, opts),
+        speak_payload(cfg, text, opts)?,
         SPEAK_TIMEOUT_MS,
     )
     .await?;
@@ -469,7 +478,8 @@ mod tests {
                 speed: Some(1.25),
                 ..SpeakOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             payload,
             json!({
@@ -498,9 +508,25 @@ mod tests {
                 words: true,
                 ..SpeakOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(payload["model"], "elevenlabs::eleven_v3");
         assert_eq!(payload["settings"], settings);
+        assert_eq!(payload["provider"], "elevenlabs");
+        for model in ["bare", "::id", "provider::"] {
+            assert!(
+                speak_payload(
+                    &cfg,
+                    "Hi",
+                    SpeakOptions {
+                        model: Some(model),
+                        settings: settings.as_object(),
+                        ..SpeakOptions::default()
+                    }
+                )
+                .is_err()
+            );
+        }
         assert_eq!(payload["words"], true);
     }
 
@@ -515,7 +541,8 @@ mod tests {
                 model: Some("elevenlabs::eleven_v3"),
                 ..SpeakOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert!(payload["voice"].is_null());
     }
 
@@ -553,7 +580,8 @@ mod tests {
                 language: Some("  "),
                 ..SpeakOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(payload["voice"], "configured");
         assert!(payload.get("language").is_none());
         assert!(payload.get("speed").is_none());

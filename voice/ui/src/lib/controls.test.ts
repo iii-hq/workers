@@ -250,7 +250,8 @@ describe('chat read-aloud controls use current availability on every attempt', (
     vi.stubGlobal('window', {
       addEventListener: vi.fn(), removeEventListener: vi.fn(), setInterval: timer, clearInterval: vi.fn(),
     })
-    const host = { iii: { on, observe: vi.fn(), addConnectionStateListener: () => () => {} } } as unknown as Host
+    const listen = vi.fn((_handler: (state: string) => void) => () => {})
+    const host = { iii: { on, observe: vi.fn(), addConnectionStateListener: listen } } as unknown as Host
     const component = createVoiceTurnSummary(host).render as (props: SessionTurnSummaryProps) => ReactNode
     vi.mocked(doctor).mockResolvedValueOnce({ chat_controls: false, tts: { backend: 'host' } } as DoctorResponse)
     const view = () => render(() => component({ sessionId: 'chat', isStreaming: true } as SessionTurnSummaryProps))
@@ -260,6 +261,10 @@ describe('chat read-aloud controls use current availability on every attempt', (
       expect(doctor).toHaveBeenCalledOnce()
       expect(on).not.toHaveBeenCalled()
       expect(timer).not.toHaveBeenCalled()
+      listen.mock.calls.at(-1)![0]('connected')
+      await Promise.resolve(); await Promise.resolve()
+      expect(view()).not.toBeNull()
+      expect(on).toHaveBeenCalledOnce()
     } finally {
       vi.mocked(useSettingsChanged).mockReset()
     }

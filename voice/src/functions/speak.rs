@@ -59,6 +59,9 @@ pub struct Request {
     /// Refuse a change since the caller inspected voice::doctor or settings.
     #[serde(default)]
     pub if_speech_version: Option<u64>,
+    /// The worker_instance from voice::doctor or voice::settings::get.
+    #[serde(default)]
+    pub if_instance: Option<String>,
     /// Never send this text to a provider, even if a language preset matches.
     #[serde(default)]
     pub local_only: bool,
@@ -100,6 +103,7 @@ fn check_route(
     cfg: &WorkerConfig,
     resolved: Option<&Resolved>,
 ) -> Result<(), String> {
+    super::settings::check_instance(req.if_instance.as_deref())?;
     if req
         .if_speech_version
         .is_some_and(|v| v != cfg.speech.version)
@@ -264,6 +268,9 @@ mod tests {
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
         allowed.max_attempts = Some(2);
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_ok());
+        allowed.if_instance = Some("previous".into());
+        assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
+        allowed.if_instance = Some(crate::functions::settings::instance().to_owned());
         cfg.speech.version += 1;
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
     }

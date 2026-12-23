@@ -46,6 +46,9 @@ pub struct GetRequest {
     /// the stored version. Omit to inspect the live record during a conflict.
     #[serde(default)]
     pub refresh: bool,
+    /// Include worker_instance for edits and playback that must not cross a restart.
+    #[serde(default)]
+    pub with_instance: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -55,6 +58,9 @@ pub struct SetRequest {
     /// Refuse the write unless the stored record is at this version.
     #[serde(default)]
     pub if_version: Option<u64>,
+    /// Refuse a write from a previous Voice process, even at the same version.
+    #[serde(default)]
+    pub if_instance: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -93,6 +99,9 @@ pub struct PresetsSetRequest {
     /// Refuse the write unless the stored record is at this version.
     #[serde(default)]
     pub if_version: Option<u64>,
+    /// Refuse a write from a previous Voice process, even at the same version.
+    #[serde(default)]
+    pub if_instance: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -101,6 +110,9 @@ pub struct PresetsRemoveRequest {
     /// Refuse the write unless the stored record is at this version.
     #[serde(default)]
     pub if_version: Option<u64>,
+    /// Refuse a write from a previous Voice process, even at the same version.
+    #[serde(default)]
+    pub if_instance: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -122,8 +134,37 @@ fn entry(settings: &SpeechSettings, id: &str, preset: &Preset) -> PresetEntry {
     }
 }
 
-pub async fn get(state: &AppState, req: GetRequest) -> Result<SpeechSettings, String> {
-    read_settings(&state.settings, &state.cfg, req, || refresh_locked(state)).await
+/// A restored record can reuse a version. The instance lives only for
+/// this worker process and is never written to configuration.
+pub(super) fn instance() -> &'static str {
+    static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
+
+pub(super) fn check_instance(expected: Option<&str>) -> Result<(), String> {
+    if expected.is_some_and(|id| id != instance()) {
+        return Err("Voice restarted. Refresh and review the speech settings again.".into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GetResponse {
+    #[serde(flatten)]
+    pub settings: SpeechSettings,
+    /// Present when with_instance is true. Pass as if_instance, outside the stored settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_instance: Option<String>,
+}
+
+pub async fn get(state: &AppState, req: GetRequest) -> Result<GetResponse, String> {
+    let worker_instance = req.with_instance.then(|| instance().to_owned());
+    let settings =
+        read_settings(&state.settings, &state.cfg, req, || refresh_locked(state)).await?;
+    Ok(GetResponse {
+        settings,
+        worker_instance,
+    })
 }
 
 async fn read_settings<F>(
@@ -170,6 +211,7 @@ pub async fn presets_get(state: &AppState, req: PresetsGetRequest) -> Result<Pre
 
 pub async fn set(state: &AppState, req: SetRequest) -> Result<WriteResponse, String> {
     let settings = req.settings;
+    check_instance(req.if_instance.as_deref())?;
     let next = write(state, req.if_version, move |speech| {
         let next = SpeechSettings {
             version: speech.version,
@@ -191,6 +233,7 @@ pub async fn presets_set(
 ) -> Result<WriteResponse, String> {
     let id = req.id.trim().to_string();
     let preset = req.preset;
+    check_instance(req.if_instance.as_deref())?;
     let next = write(state, req.if_version, move |speech| {
         let changed = speech.presets.get(&id) != Some(&preset);
         speech.presets.insert(id, preset);
@@ -208,6 +251,7 @@ pub async fn presets_remove(
 ) -> Result<PresetsRemoveResponse, String> {
     let id = req.id.trim().to_string();
     let mut removed = false;
+    check_instance(req.if_instance.as_deref())?;
     let next = write(state, req.if_version, |speech| {
         if !speech.languages_using(&id).is_empty() {
             return Err("preset id still in use by a language; assign another preset first".into());
@@ -343,6 +387,21 @@ mod tests {
             speed,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_instance_is_optional_and_never_part_of_the_stored_record() {
+        assert!(check_instance(None).is_ok());
+        assert!(check_instance(Some(instance())).is_ok());
+        assert!(check_instance(Some("previous")).is_err());
+        let mut response = GetResponse {
+            settings: SpeechSettings::default(),
+            worker_instance: None,
+        };
+        assert_eq!(json!(&response), json!(&response.settings));
+        response.worker_instance = Some(instance().to_owned());
+        assert_eq!(json!(&response)["worker_instance"], instance());
+        assert!(json!(&response.settings).get("worker_instance").is_none());
     }
 
     #[tokio::test]

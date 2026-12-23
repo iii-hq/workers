@@ -467,7 +467,11 @@ speech:
 - **The chain.** Each entry is a `router::speak` model and voice (the
   provider's default voice when absent); `settings` are sent along as
   `router::speak`'s `settings` and take effect where the router forwards them
-  to the provider. Entries marked `where: device` are for clients that render
+  to the provider. For nonempty settings use `provider::model`. Voice
+  sends the provider explicitly so another catalog owner cannot inherit
+  those settings. A bare model with settings fails that chain attempt.
+  Without settings a bare model follows its current catalog owner.
+  Entries marked `where: device` are for clients that render
   the model themselves and are skipped by the worker. With `fallback: chain`
   a failed entry hands over to the next; with `fail` the first entry the
   worker renders is the only one tried. Each entry may take up to the
@@ -509,6 +513,13 @@ speech:
   changes something raises `version`, takes effect on the next call with no
   restart, and emits `voice::on-settings-changed { version }`. Pass
   `if_version` to refuse a write when the record changed since you read it.
+  A restore can reuse a version. For a guard across restarts also request
+  `with_instance: true` from `voice::settings::get`. Take `worker_instance`
+  out of the reply and pass it as `if_instance` alongside `if_version`
+  on edits, or alongside `if_speech_version` on `voice::speak`.
+  `voice::doctor` also returns the instance. It changes on every restart
+  and never goes in the stored settings. Older clients that omit this
+  check should close stale editors and stop playback before restoring.
   Use one active Voice writer per deployment. Events are best effort.
   After reconnecting or a failed reload, call `voice::settings::get` with
   `refresh: true` to reconcile storage under the same lock as a save.

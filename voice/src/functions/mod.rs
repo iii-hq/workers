@@ -109,10 +109,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
             catalog::REMOVE_DESC,
         ),
         spec::<doctor::Request, doctor::Response>(doctor::ID, doctor::DESC),
-        spec::<settings::GetRequest, crate::speech_settings::SpeechSettings>(
-            settings::GET_ID,
-            settings::GET_DESC,
-        ),
+        spec::<settings::GetRequest, settings::GetResponse>(settings::GET_ID, settings::GET_DESC),
         spec::<settings::SetRequest, settings::WriteResponse>(settings::SET_ID, settings::SET_DESC),
         spec::<settings::PresetsListRequest, settings::PresetsListResponse>(
             settings::PRESETS_LIST_ID,

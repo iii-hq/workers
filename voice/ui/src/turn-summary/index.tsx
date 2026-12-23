@@ -43,11 +43,11 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
     useSettingsChanged(host, refresh, shown)
     const [lastReply, setLastReply] = useState<SpokenReply | null>(null)
     const [selected, setSelected] = useState('')
-    const [autoSession, setAutoSession] = useState<{ id: string; local: boolean } | null>(null)
+    const [autoSession, setAutoSession] = useState<{ id: string; local: boolean; instance?: string } | null>(null)
     const [autoError, setAutoError] = useState<string | null>(null)
     const route = report && readingRoute(report.tts)
     const local = route?.engineIsLocal === true && route.presetLanguages === 0
-    const autoRead = autoSession?.id === sessionId && autoSession.local === local
+    const autoRead = autoSession?.id === sessionId && autoSession.local === local && autoSession.instance === report?.worker_instance
       && report?.chat_controls !== false && route !== null && route.state !== 'off'
     // A refresh must neither resubscribe mid-reply nor silently take a local
     // session to a provider. Only future chunks use the refreshed version.
@@ -138,7 +138,7 @@ export function createVoiceTurnSummary(host: Host): SessionTurnSummaryRegistrati
         <button type="button" className="voice-turn-action" aria-pressed={autoRead}
           title="Read replies as they arrive."
           disabled={route?.state === 'off'}
-          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, local }); if (autoRead) onStop() }}>
+          onClick={() => { setAutoError(null); setAutoSession(autoRead ? null : { id: sessionId, local, instance: report.worker_instance }); if (autoRead) onStop() }}>
           <Volume2 size={16} />
           {autoRead ? 'Voice chat on' : 'Voice chat'}
         </button>

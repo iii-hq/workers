@@ -17,7 +17,6 @@ export function useSettingsChanged(host: Host, onChange: () => void, enabled = t
   latest.current = onChange
 
   useEffect(() => {
-    if (!enabled) return
     const localFn = `${CHANGED_FN}::${instance}`
     const reload = () => latest.current()
     // Catch up when the tab returns or the connection recovers.
@@ -35,9 +34,13 @@ export function useSettingsChanged(host: Host, onChange: () => void, enabled = t
     document.addEventListener('visibilitychange', visible)
     let offHandler: (() => void) | null = null
     let offObserver: (() => void) | null = null
+    // Even hidden rows need a way back after chat controls are enabled.
+    // Keep the browser lifecycle listeners but skip the engine observer.
     try {
-      offHandler = host.iii.on<{ version: number }>(localFn, reload)
-      offObserver = host.iii.observe('voice::on-settings-changed', `${localFn}::${host.iii.browserId}`)
+      if (enabled) {
+        offHandler = host.iii.on<{ version: number }>(localFn, reload)
+        offObserver = host.iii.observe('voice::on-settings-changed', `${localFn}::${host.iii.browserId}`)
+      }
       setUnavailable(false)
     } catch {
       setUnavailable(true)

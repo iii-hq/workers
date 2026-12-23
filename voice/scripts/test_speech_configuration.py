@@ -136,9 +136,20 @@ def check_edits(call, url, env, entry, version):
             raise
     else:
         raise AssertionError("stale preset removal succeeded")
+    current = call("voice::settings::get", with_instance=True)
+    instance = current.pop("worker_instance")
+    if not instance or current != verify_saved():
+        raise AssertionError("the instance must be separate from the stored record")
+    try:
+        call("voice::presets::remove", id="test", if_version=version + 1, if_instance="previous")
+    except subprocess.CalledProcessError as exc:
+        if "Voice restarted" not in exc.stderr:
+            raise
+    else:
+        raise AssertionError("a different instance removed a preset at the same version")
     settings = verify_saved()
     settings["speed"] = 1.5
-    saved = call("voice::settings::set", settings=settings, if_version=version + 1)
+    saved = call("voice::settings::set", settings=settings, if_version=version + 1, if_instance=instance)
     if saved["version"] != version + 2:
         raise AssertionError("settings write did not increment version")
     removed = call("voice::presets::remove", id="test", if_version=version + 2)

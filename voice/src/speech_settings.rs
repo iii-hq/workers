@@ -142,7 +142,8 @@ pub struct ChainEntry {
 
     /// Provider-specific voice settings (for example stability), passed to
     /// `router::speak` as `settings`; they take effect where the router
-    /// forwards them to the provider.
+    /// forwards them to the provider. With nonempty settings, use
+    /// provider::model to bind the attempt to that provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Map<String, Value>>,
 

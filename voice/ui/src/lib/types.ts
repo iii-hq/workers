@@ -97,6 +97,7 @@ export interface SetupLanguageResponse {
 
 export type SpeakRequest = {
   if_speech_version?: number
+  if_instance?: string
   local_only?: boolean
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */
@@ -170,6 +171,7 @@ export interface ModelsRemoveResponse {
 export interface DoctorResponse {
   /** Snapshot used for automatic speech routing. Absent on older workers. */
   speech_version?: number
+  worker_instance?: string
   /** Saved by Voice Setup after the selected models are ready. */
   setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */

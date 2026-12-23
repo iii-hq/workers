@@ -151,6 +151,8 @@ pub struct Response {
     pub tts: TtsReport,
     /// Pass to voice::speak as if_speech_version to reject a stale report.
     pub speech_version: u64,
+    /// Pass to voice::speak as if_instance to reject playback after a restart.
+    pub worker_instance: String,
     /// Whether the Voice setup has applied the selected models.
     pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
@@ -330,6 +332,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         stt,
         tts,
         speech_version: cfg.speech.version,
+        worker_instance: super::settings::instance().to_owned(),
         setup_completed: cfg.setup_completed,
         cleanup,
         chat_controls: cfg.tts.chat_controls,
