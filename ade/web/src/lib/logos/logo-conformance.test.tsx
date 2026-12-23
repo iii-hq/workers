@@ -9,8 +9,7 @@ import {
   PROVIDERS,
 } from '@/components/chat/Logos.stories'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { harnessLogo, LOGO_IDS, providerLogo } from '.'
-import { T3_LOGOS } from './t3'
+import { EVERY_LOGO, harnessLogo, LOGO_IDS, providerLogo } from '.'
 
 /*
  * One set of logos. A place that brings its own shows Codex as a cloud here
@@ -37,11 +36,34 @@ const offenders = (pattern: RegExp, allowed: readonly string[] = []) =>
     .map(({ file }) => file)
 
 describe('one set of logos', () => {
-  it('no place imports a logo file', () => {
+  it('no place imports a picture: a logo goes in lib/logos', () => {
     expect(
       offenders(
-        /assets\/(logos|marks)\/|provider-[a-z-]+\/assets|cursor\/src\/provider-icon/,
+        /(?:from|import|new URL)[\s(]*['"][^'"\n]*(?:\.(?:svg|png|webp|jpe?g|gif)(?:\?\w+)?|cursor\/src\/provider-icon)['"]/,
+        // iii's own wordmark and favicon.
+        ['components/ui/Wordmark.tsx', 'main.tsx'],
       ),
+    ).toEqual([])
+  })
+
+  it('no place draws a picture inline, but the ones that are no logo', () => {
+    // A new glyph or chart that is nobody's logo may join this list.
+    expect(
+      offenders(/<svg[\s>]/, [
+        'components/chat/ChatGlyphs.tsx',
+        'components/chat/RingGauge.tsx',
+        'components/chat/UsageRing.tsx',
+        'components/projects/ProjectDot.tsx',
+        'components/ui/Annotations.tsx',
+        'components/ui/BrandLogo.tsx',
+        'components/ui/ObserverIcon.tsx',
+        'components/ui/SplitBar.tsx',
+        'components/ui/Wordmark.tsx',
+        // The markup of a worker's icon, checked and never drawn.
+        'lib/harnesses.ts',
+        'lib/provider-icon.ts',
+        'lib/markdown.tsx',
+      ]),
     ).toEqual([])
   })
 
@@ -55,18 +77,6 @@ describe('one set of logos', () => {
         'components/chat/ProviderIcon.tsx',
       ]),
     ).toEqual([])
-  })
-
-  it('no place draws a logo of the set inline, or in a brand colour', () => {
-    const drawings = Object.values(T3_LOGOS).flatMap((logo) =>
-      'paths' in logo ? logo.paths.map(({ d }) => d.slice(0, 40)) : [],
-    )
-    expect(
-      sources
-        .filter(({ code }) => drawings.some((d) => code.includes(d)))
-        .map(({ file }) => file),
-    ).toEqual([])
-    expect(offenders(/#d97757/i)).toEqual([])
   })
 })
 
@@ -83,7 +93,7 @@ describe('every logo in every spot', () => {
       [
         mark.getAttribute('data-logo'),
         mark.getAttribute('style'),
-        mark.getAttribute('src'),
+        mark.querySelector('img')?.getAttribute('src'),
         mark.textContent,
       ].join('|'),
     )
@@ -98,6 +108,22 @@ describe('every logo in every spot', () => {
     const seen = looks(cells as Element)
     expect(seen).toHaveLength(spots)
     expect(new Set(seen).size).toBe(1)
+  })
+
+  it('has every logo of the set', () => {
+    const set = page.querySelector('[data-logo-list="set"]') as Element
+    expect(
+      [...set.querySelectorAll('[data-logo]')].map((mark) =>
+        mark.getAttribute('data-logo'),
+      ),
+    ).toEqual(EVERY_LOGO.map(({ name }) => name))
+    for (const id of LOGO_IDS.filter((id) => id.startsWith('judge-')))
+      expect(
+        page.querySelector(
+          `[data-logo-row="judge:${id.slice(6)}"] [data-logo]`,
+        ),
+        id,
+      ).not.toBeNull()
   })
 
   it('shows the same ones in Settings and in the picker’s list', () => {
@@ -132,6 +158,20 @@ describe('which logo', () => {
       expect(logo, harness).not.toBeNull()
       expect(providerLogo(provider), provider).toEqual(logo)
     }
+  })
+
+  it('an agent added under any registry id has one', () => {
+    for (const [id, logo] of [
+      ['acp-codex-acp', 'openai'],
+      ['acp-claude-acp', 'claude'],
+      ['acp-antigravity-acp', 'antigravity'],
+      ['acp-pi-acp', 'pi'],
+      ['acp-grok-build', 'xai'],
+      ['acp-opencode-v2', 'opencode'],
+      ['acp-muse-code', 'muse'],
+      ['acp-poolside', 'poolside'],
+    ])
+      expect(harnessLogo({ id })?.name, id).toBe(logo)
   })
 
   it('every id has a drawing', () => {

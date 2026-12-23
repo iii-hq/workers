@@ -10,8 +10,8 @@ import { BLACK_WHITE, both, type Logo } from './types'
 
 /**
  * The model services and judges neither T3 Code nor the ACP registry has a
- * logo for. The files are the ones the workers declare (`icon_svg`) or paint
- * themselves: a change to one changes the worker too.
+ * logo for. A provider's file is the one its worker declares (`icon_svg`), so
+ * a change to it changes the worker too.
  */
 export const SERVICE_LOGOS = {
   'command-code': { svg: commandCode, fill: BLACK_WHITE },

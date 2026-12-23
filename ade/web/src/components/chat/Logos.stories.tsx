@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type { ReactNode } from 'react'
 import { ConversationGroupHeader } from '@/components/sidebar/ConversationGroupHeader'
+import { BrandLogo } from '@/components/ui/BrandLogo'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
   BUILT_IN_HARNESS,
@@ -8,6 +9,7 @@ import {
   type HarnessEntry,
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
+import { EVERY_LOGO } from '@/lib/logos'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { HarnessesSection } from '@/pages/Configuration/tabs/HarnessesSection'
 import type { ModelOption } from '@/types/chat'
@@ -118,6 +120,16 @@ export const PROVIDERS: readonly ProviderListEntry[] = [
   provider('own-logo', 'Unknown, brings its logo', own),
   provider('no-logo', 'No logo, unknown'),
 ]
+
+/** The judges setup offers (`judge-<id>`). */
+export const JUDGES = [
+  ['typesafe', 'Jev'],
+  ['openai', 'Decisions'],
+  ['clef', 'Clef'],
+  ['laya', 'laya'],
+  ['decider', 'Decider'],
+  ['semif', 'SemIf'],
+] as const
 
 const catalog: HarnessCatalog = { default: 'iii', harnesses: [...HARNESSES] }
 const optionOf = (id: string): ModelOption => ({
@@ -250,6 +262,31 @@ export function LogoSheet() {
             </div>
           </div>
         ))}
+      </Spots>
+      <Spots title="Judges" columns={['Setup']}>
+        {JUDGES.map(([id, name]) => (
+          <div
+            key={id}
+            data-logo-row={`judge:${id}`}
+            className="flex items-center gap-2 p-1 text-sm"
+          >
+            <ProviderIcon providerId={`judge-${id}`} label={name} />
+            {name}
+          </div>
+        ))}
+      </Spots>
+      <Spots title="The whole set" columns={[]}>
+        <div data-logo-list="set" className="flex flex-wrap gap-4">
+          {EVERY_LOGO.map((found) => (
+            <span
+              key={found.name}
+              className="flex w-40 items-center gap-2 text-xs text-ink-faint"
+            >
+              <BrandLogo found={found} label={found.name} />
+              {found.name}
+            </span>
+          ))}
+        </div>
       </Spots>
       <section data-logo-list="picker">
         <ModelPickerPanel

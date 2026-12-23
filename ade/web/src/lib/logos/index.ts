@@ -60,6 +60,8 @@ const LOGO_OF: Record<string, string> = {
   'opencode-go': 'opencode',
   pi: 'pi',
   kiro: 'kiro',
+  // T3 Code draws Cursor's cube for Grok Build; here the two are listed
+  // side by side, so Grok keeps its own mark, which is xAI's too.
   grok: 'xai',
   xai: 'xai',
   fx: 'fx',
@@ -90,6 +92,14 @@ const LOGO_OF: Record<string, string> = {
   qwen: 'qwen-code',
   stakpak: 'stakpak',
   vibe: 'mistral-vibe',
+  // Agents under their ACP registry ids, where the logo isn't the registry's.
+  'antigravity-acp': 'antigravity',
+  'claude-acp': 'claude',
+  'codex-acp': 'openai',
+  'grok-build': 'xai',
+  'muse-code': 'muse',
+  'opencode-v2': 'opencode',
+  'pi-acp': 'pi',
   // Services only.
   anthropic: 'anthropic',
   openrouter: 'openrouter',
@@ -108,8 +118,13 @@ const LOGO_OF: Record<string, string> = {
   'judge-semif': 'github',
 }
 
-/** Every id with a logo here, for the test page and the tests. */
+/** Every id with a logo here. */
 export const LOGO_IDS: readonly string[] = Object.keys(LOGO_OF)
+
+/** Every logo, for the test page. */
+export const EVERY_LOGO: readonly FoundLogo[] = Object.entries(LOGOS).map(
+  ([name, logo]) => ({ name, logo }),
+)
 
 function keyOf(id: string): string {
   return id.startsWith('acp-') ? id.slice('acp-'.length) : id

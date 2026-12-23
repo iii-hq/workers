@@ -8,9 +8,9 @@ T3 Code (https://github.com/pingdotgg/t3code, commit
 e97577c6a7620c8b806ddd137900d7012a99a847): OpenAI and Codex, Claude,
 Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
-light and dark are unchanged. OpenRouter, Ollama and Anthropic are Simple
-Icons' drawings (https://simpleicons.org, CC0 1.0). T3 Code is under this
-license:
+light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
+OpenRouter, Ollama and Anthropic are Simple Icons' drawings
+(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
 
 MIT License
 
@@ -41,5 +41,9 @@ unchanged, each under the agent's id there. The registry is under the Apache
 License, Version 2.0, the license in this repository's LICENSE file. The
 console ships them and never loads one from the registry.
 
-The logos in web/src/lib/logos/services.ts are the files of the workers they
-belong to; each names its source.
+web/src/lib/logos/services.ts takes the logos of the services neither has from
+the workers in this repository. provider-command-code, provider-deepseek,
+provider-llamacpp and provider-sarvam name the source in the file. In
+judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
+1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
+TypeSafe's from its site's icon.

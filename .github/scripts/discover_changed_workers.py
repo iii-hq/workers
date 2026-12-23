@@ -219,6 +219,8 @@ ADE_WEB_PREFIXES = (
     "crates/mention-contract/fixtures/",
     "judge/assets/marks/",
 )
+# The agents that need a logo (logo-conformance.test.tsx).
+ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -449,6 +451,7 @@ def native_ui_docs_changed(files: list[str]) -> bool:
 def ade_web_changed(files: list[str]) -> bool:
     return any(
         f in NATIVE_UI_INFRA_PATHS
+        or f in ADE_WEB_PATHS
         or f.startswith(ADE_WEB_PREFIXES)
         or f.split("/")[1:2] == ["ui"]
         or (f.startswith("provider-") and f.split("/")[1:2] == ["assets"])

@@ -40,14 +40,20 @@ export function BrandLogo({
   const { name, logo } = found
   if ('image' in logo) {
     return (
-      <img
-        alt=""
+      // Not one of a reply's pictures, which open in the viewer on a click.
+      <span
         aria-hidden
         data-logo={name}
-        src={logo.image}
-        className={cn('size-4 shrink-0 object-contain', className)}
-        draggable={false}
-      />
+        data-image-zoom-exempt=""
+        className={cn('inline-block size-4 shrink-0', className)}
+      >
+        <img
+          alt=""
+          src={logo.image}
+          className="size-full object-contain"
+          draggable={false}
+        />
+      </span>
     )
   }
   if ('svg' in logo) {
