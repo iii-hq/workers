@@ -1,0 +1,231 @@
+# canvas
+
+Screens an agent draws, where a person sees them side by side at their real
+size, plays them, points at a place and writes what should change. The notes go
+to the agent together, as one message; it draws, answers each one in a line,
+and the round is kept: what was asked, what changed, and how it was before.
+
+A screen is a page of HTML that needs nothing from the network, or a picture.
+Each canvas is a folder of plain files that you can open, copy and keep under
+version control. The screens of this worker, where a canvas is seen, played and
+noted, are in the iii app.
+
+## Table of contents
+
+- [Install](#install)
+- [Quickstart](#quickstart)
+- [A round](#a-round)
+- [The agent of a canvas](#the-agent-of-a-canvas)
+- [The folder](#the-folder)
+- [Pictures, and what looks wrong](#pictures-and-what-looks-wrong)
+- [Functions](#functions)
+- [Events](#events)
+- [Configuration](#configuration)
+- [Permissions and safety](#permissions-and-safety)
+- [Skills](#skills)
+- [From 0.x](#from-0x)
+- [Development](#development)
+
+## Install
+
+```bash
+iii call compose::add worker=canvas
+```
+
+It comes with the `browser` worker, which makes the pictures. On a machine
+without Chrome or Chromium, `canvas::pictures` with `{"install": true}` brings
+one, as the button in the iii app does.
+
+`harness` and `session-manager` carry the notes to an agent. They aren't
+installed with it: without them the canvas still draws, plays and keeps the
+notes, and says that nobody hears them.
+
+## Quickstart
+
+Ask an agent of the engine: "draw a checkout in one page on a canvas". Or do by
+hand what it does:
+
+```bash
+iii call canvas::create title="Checkout in one page"
+# { "canvas_id": "checkout-in-one-page-7f3a", "folder": "…", "notes": { … } }
+
+iii call canvas::board::write --json '{
+  "canvas_id": "checkout-in-one-page-7f3a",
+  "board": "cart",
+  "html": "<!doctype html><h1>Cart</h1><a href=\"payment.html\">Pay R$ 84,90</a>"
+}'
+
+iii call canvas::look canvas_id=checkout-in-one-page-7f3a
+iii call canvas::rounds::finish canvas_id=checkout-in-one-page-7f3a summary="The cart."
+```
+
+Open the canvas in the iii app to see it, play it and write notes.
+
+## A round
+
+A round is what was asked, what was answered and what changed.
+
+| State | |
+|---|---|
+| `sent` | The person sent their notes. Nobody read them yet |
+| `drawing` | The agent read them, or began to draw |
+| `done` | It ended, with a line from the agent and the list of what changed |
+| `stopped` | The canvas went to another agent in the middle |
+
+- One round is open at a time. Notes sent while the agent draws are the next
+  one: `canvas::rounds::finish` returns them in `next`, and if the agent ends
+  its turn without reading them, it is told then. Two batches never cost two
+  turns when one is enough.
+- For something asked in the conversation, `canvas::rounds::start` begins a
+  round with the person's words. A change nobody announced opens one by itself,
+  and it ends when the conversation goes idle.
+- `canvas::rounds::finish` is refused once while a note has no answer.
+- `canvas::rounds::bring-back` makes the screens as they were after an earlier
+  round, all or one of them, as a new round: nothing is lost on the way.
+
+## The agent of a canvas
+
+The conversation that creates a canvas gets its notes. The worker puts one
+observer on [`canvas::on-notes`](#events) in that conversation, and each batch
+takes one turn.
+
+**No note is lost.** If a round is still unread 20 seconds after it was told
+and the conversation is idle, the worker puts the observer back if it is gone
+and says it once more. If the conversation was deleted, the canvas says so, and
+the person gives it to another one with `canvas::hand`: an open conversation, or
+a new one on a harness, an account and a model. The new agent is told what the
+canvas is for, what was agreed, every round so far and the notes that wait. The
+old one can't draw there any more.
+
+Which conversation is calling comes from the engine. An agent that isn't one of
+the harness's own (Claude Code, for example) says it in `session_id`: what
+`printenv III_SESSION_ID` prints. An agent with no conversation in this engine
+runs `canvas::notes::wait` in the background, which ends when a batch comes.
+
+## The folder
+
+```text
+checkout-in-one-page-7f3a/
+  canvas.json        title, project, tags, places, sections, who draws it
+  boards/cart.html   a live screen
+  boards/poster.png  a still one
+  assets/            what the pages use, by relative address
+  agreed.md          what was decided ("Prices always with R$")
+  rounds/004.json    what was asked, answered and changed
+  objects/           the bytes of every version, by sha256
+  shots/             pictures of the screens; can be deleted
+```
+
+The files are the truth. Edit `boards/cart.html` with any tool, or put a new
+page in `boards/`, and the canvas sees it at the next call.
+
+In a page, addresses under `assets/` and Google Fonts work, and
+`<a href="payment.html">` goes to that screen while it plays. Nothing else is
+fetched, ever: `canvas::check` says what won't load.
+
+## Pictures, and what looks wrong
+
+`canvas::look` returns up to six pictures in one call, each also as a file on
+the engine's machine, with what was measured in the page:
+
+- what goes past the frame, and words cut or under 11 px;
+- contrast under 4.5:1, or 3:1 for large text;
+- things to press smaller than 44 points, or 32 on a computer's screen;
+- links that lead nowhere, addresses that won't load, errors of the page's
+  script.
+
+`canvas::check` says the same of up to 40 screens, without the pictures.
+
+## Functions
+
+`iii call engine::functions::info function_id=canvas::board::write` gives the
+schema of any of them.
+
+| Function | What |
+|---|---|
+| `canvas::create`, `canvas::update`, `canvas::delete` | Start a canvas; its title, project and tags; delete it for good |
+| `canvas::list`, `canvas::get`, `canvas::find` | All of them; one as it is now or after a round; the screens that say some words |
+| `canvas::plan` | The outlines of the screens to come |
+| `canvas::board::write`, `::edit`, `::read` | A whole screen, exact pieces of it, its lines |
+| `canvas::board::place`, `::remove` | Places, sizes, titles and sections, or everything in rows with `tidy` |
+| `canvas::look`, `canvas::check` | Pictures with what looks wrong; only what looks wrong |
+| `canvas::rounds::start`, `::finish`, `::list`, `::get`, `::bring-back` | [Rounds](#a-round) |
+| `canvas::notes::add`, `::edit`, `::remove`, `::list`, `::send` | The person's notes |
+| `canvas::notes::read`, `::answer`, `::wait` | The agent's side of them |
+| `canvas::agreed::read`, `::write` | What was decided |
+| `canvas::agents`, `canvas::hand` | Who can take a canvas; give it |
+| `canvas::export` | `png`, `html` in one file, a `folder` for a repository, or a `zip` |
+| `canvas::pictures` | Whether pictures can be made, and the install of what makes them |
+| `canvas::settings`, `canvas::file` | [Settings](#configuration); the bytes the iii app shows |
+
+## Events
+
+Both are private functions to observe; neither is called by anybody else.
+
+| Event | When | Filter on |
+|---|---|---|
+| `canvas::on-change` | Something of a canvas changed: `canvas`, `boards`, `places`, `round`, `notes`, `agreed`, `agent` or `pictures` | `input.canvas_id`, `input.what` |
+| `canvas::on-notes` | Notes wait for the agent. `text` says it in a line, and `read` is the call that reads them | `input.canvas_id` |
+
+```typescript
+await iii.observe(
+  { function_id: 'canvas::on-change', filters: { 'input.what': { $eq: 'round' } } },
+  'gallery::refresh',
+)
+```
+
+## Configuration
+
+The settings are the `canvas` entry of the engine's configuration, and in the
+iii app. All but the folder of the canvases take effect at once.
+
+| Setting | Default | |
+|---|---|---|
+| `other_notes` | `ask` | Notes from other people wait for a yes, or go to the agent at once (`send`) |
+| `keep_days` | `90` | How long the screens of old rounds can be seen and brought back. The last 20 rounds always can |
+| `fetch_google_fonts` | `true` | Fetch the Google fonts a screen asks for, once, and keep them with the canvas |
+| `exports_folder` | none | Where `canvas::export` writes when it isn't told where |
+| `data_dir` | `data/canvas` | Where the canvases are. Read when the worker starts |
+
+## Permissions and safety
+
+- A page is somebody's script. This worker reads it and never runs it: it runs
+  in the iii app's sealed view and in the browser worker's sealed page, where
+  nothing reaches the network, a file or another page.
+- [`iii-permissions.yaml`](iii-permissions.yaml) lets agents draw, look and
+  answer. Deleting, giving a canvas away, sending notes, installing the browser
+  and the settings are a person's. `canvas::export` and `canvas::notes::add`
+  ask first.
+- A conversation held to a folder reads pages and pictures only from there.
+- What an agent is given of notes, titles and answers says who wrote each and
+  is quoted, line by line.
+- The worker's traces carry no payload: a canvas may hold a product before it
+  is public.
+
+## Skills
+
+[`skills/SKILL.md`](skills/SKILL.md) is how an agent works with a canvas, and
+[`skills/craft.md`](skills/craft.md) how to draw screens worth looking at. With
+`iii-directory`, agents read them as `canvas` and `canvas/craft`.
+
+## From 0.x
+
+Version 1.0 is another worker under the same name. The 0.x one drew diagrams:
+none of its functions is here, and what it kept is neither read nor deleted.
+Settings it left in the engine's configuration are dropped when this one first
+starts.
+
+## Development
+
+```bash
+cargo test
+cargo run -- --url ws://127.0.0.1:49134
+```
+
+`tests/measure.rs` runs what `canvas::check` measures in a real Chromium, and is
+skipped where there is none; `CANVAS_TEST_REQUIRE_CHROMIUM=1` makes it fail
+instead. `UPDATE_GOLDENS=1 cargo test --test schemas` writes the schemas in
+`tests/golden/` again.
+
+The screens are in [`native-ui/`](native-ui): `pnpm --dir canvas/native-ui
+watch`, and the worker with `III_CANVAS_NATIVE_UI_WATCH=1`.
