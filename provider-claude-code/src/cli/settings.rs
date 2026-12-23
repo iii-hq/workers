@@ -34,17 +34,15 @@ use anyhow::Result;
 use serde_json::json;
 
 use crate::cli::bg;
-use crate::cli::config::NS;
+use crate::cli::config::{Config, NS};
 use crate::cli::hooks;
 use crate::cli::sess::{Deleted, Left};
 use crate::cli::worker::{Worker, World};
 
 impl World {
-    /// The conversation `id`, deleted, has these sessions left.
+    /// The conversation `id`, deleted, has these sessions left. One with
+    /// none is kept too, until its settings file is gone.
     pub(crate) fn leave(&mut self, id: &str, left: Vec<Left>) {
-        if left.is_empty() {
-            return;
-        }
         let at = match self.deleted.iter().position(|d| d.session_id == id) {
             Some(at) => at,
             None => {
@@ -101,20 +99,66 @@ impl Worker {
     }
 
     /// No daemon lists `gone` any more, sessions of the deleted conversation
-    /// `id`: when it has no other left, its settings file goes.
+    /// `id`: when it has no other left, its settings file goes. One that
+    /// can't be removed is tried again at the next boot.
     pub(crate) fn no_longer_left(self: &Arc<Self>, id: &str, gone: &[Left]) {
         let mut w = self.world();
-        if let Some(at) = w.deleted.iter().position(|d| d.session_id == id) {
-            self.save_state();
-            w.deleted[at].left.retain(|l| !gone.contains(l));
-            if !w.deleted[at].left.is_empty() {
-                return;
-            }
-            w.deleted.remove(at);
+        let Some(at) = w.deleted.iter().position(|d| d.session_id == id) else {
+            return;
+        };
+        self.save_state();
+        w.deleted[at].left.retain(|l| !gone.contains(l));
+        if !w.deleted[at].left.is_empty() {
+            return;
         }
-        if !w.sessions.contains_key(id) {
-            let _ = std::fs::remove_file(self.config.conversation_settings_file(id));
+        if !w.sessions.contains_key(id)
+            && let Err(error) = std::fs::remove_file(self.config.conversation_settings_file(id))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(session = %id, %error, "removing the deleted conversation's Claude Code settings failed; the next start tries again");
+            return;
         }
+        w.deleted.remove(at);
+    }
+
+    /// [`Self::no_longer_left`] for a conversation deleted while Claude Code
+    /// may be starting for it (`launching`): what starts does so on the
+    /// file, and is known only once it did.
+    pub(crate) fn no_longer_left_once_started(
+        self: &Arc<Self>,
+        id: &str,
+        gone: Vec<Left>,
+        launching: Arc<tokio::sync::Mutex<()>>,
+    ) {
+        if launching.try_lock().is_ok() {
+            return self.no_longer_left(id, &gone);
+        }
+        let (me, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            let _launching = launching.lock().await;
+            me.no_longer_left(&id, &gone);
+        });
+    }
+
+    /// Claude Code did not start for the conversation `id`, in the folder of
+    /// `config`: a session `error` says it may have left there is kept, for
+    /// its settings file.
+    pub(crate) fn keep_unnamed(self: &Arc<Self>, id: &str, config: &Config, error: &anyhow::Error) {
+        let Some(unnamed) = error.downcast_ref::<bg::Unnamed>() else {
+            return;
+        };
+        let session = Left {
+            folder: config.config_dir.clone(),
+            bg: unnamed.id.clone(),
+        };
+        let mut w = self.world();
+        match w.sessions.get_mut(id) {
+            Some(s) => s.left.push(session),
+            // Deleted meanwhile.
+            None => w.leave(id, vec![session]),
+        }
+        drop(w);
+        self.save_state();
     }
 
     /// At the boot: asks the daemons about the sessions deleted
@@ -152,7 +196,7 @@ impl Worker {
             }
         }
         for conversation in &deleted {
-            if conversation.left.iter().any(|l| gone.contains(l)) {
+            if conversation.left.is_empty() || conversation.left.iter().any(|l| gone.contains(l)) {
                 self.no_longer_left(&conversation.session_id, &gone);
             }
         }
@@ -166,8 +210,10 @@ mod tests {
 
     use serde_json::{Value, json};
 
+    use crate::cli::bg;
     use crate::cli::config::Config;
     use crate::cli::hooks;
+    use crate::cli::sess::Left;
     use crate::cli::worker::{Worker, tests_support};
 
     /// A `claude` whose daemon was started from another conversation's shell.
@@ -495,6 +541,95 @@ esac
         w.save_now().await.unwrap();
         assert!(!read(w.config.state_file()).contains("deleted\""));
         w.stop();
+    }
+
+    // Prevents: a file nothing can remove any more, after one failed try.
+    #[tokio::test]
+    async fn a_file_that_cant_be_removed_is_tried_again_at_the_next_boot() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let ana = crate::cli::sess::Sess::new("s_ana", "/w/acme-web");
+        w.world().sessions.insert("s_ana".into(), ana);
+        let file = w.config.conversation_settings_file("s_ana");
+        // A folder in its place is no file to remove.
+        std::fs::create_dir_all(&file).unwrap();
+        w.forget("s_ana").await;
+        assert!(file.exists());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let w = again(&w).await;
+        w.sweep_conversation_settings().await;
+        assert!(!file.exists());
+        assert!(w.world().deleted.is_empty());
+    }
+
+    // Prevents: a session that starts as its conversation is deleted, and
+    // that its daemon keeps, left with no settings to start on.
+    #[tokio::test]
+    async fn a_file_stays_while_claude_code_may_be_starting_on_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        for (id, started) in [("s_ana", true), ("s_leo", false)] {
+            let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
+            let launching = s.launching.clone();
+            w.world().sessions.insert(id.into(), s);
+            w.write_conversation_settings(id).unwrap();
+            let file = w.config.conversation_settings_file(id);
+            let start = launching.clone().lock_owned().await;
+            w.forget(id).await;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(file.exists(), "{id}: removed under the start");
+            let session = Left {
+                folder: root.join("claude-config"),
+                bg: "00000009".into(),
+            };
+            if started {
+                w.world().leave(id, vec![session.clone()]);
+            }
+            drop(start);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !started && file.exists() {
+                assert!(std::time::Instant::now() < deadline, "the file stayed");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            // Whoever waited for the start had its turn.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert_eq!(file.exists(), started, "{id}");
+            w.no_longer_left(id, &[session]);
+            assert!(!file.exists());
+        }
+    }
+
+    // Prevents: a session that started but could not be followed, nor
+    // stopped, with no settings once its conversation is deleted.
+    #[tokio::test]
+    async fn a_session_that_started_and_was_not_named_keeps_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        for id in ["s_ana", "s_leo"] {
+            let s = crate::cli::sess::Sess::new(id, "/w/acme-web");
+            w.world().sessions.insert(id.into(), s);
+            w.write_conversation_settings(id).unwrap();
+        }
+        let file = |id: &str| w.config.conversation_settings_file(id);
+        let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
+        w.keep_unnamed("s_ana", &w.config, &error);
+        w.forget("s_ana").await;
+        assert!(file("s_ana").exists());
+        // Its conversation was deleted while it started.
+        let start = w.with("s_leo", |s| s.launching.clone()).unwrap();
+        let start = start.lock_owned().await;
+        w.forget("s_leo").await;
+        w.keep_unnamed("s_leo", &w.config, &error);
+        drop(start);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(file("s_leo").exists());
+        // Neither is listed.
+        w.sweep_conversation_settings().await;
+        assert!(!file("s_ana").exists() && !file("s_leo").exists());
     }
 
     #[test]

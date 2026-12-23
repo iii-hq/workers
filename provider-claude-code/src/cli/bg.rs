@@ -667,15 +667,42 @@ async fn listed(config: &Config, id: &str, delays: &[u64], budget: Duration) -> 
     })
 }
 
+/// Why [`start`] failed, when the session `id` it launched may still be in
+/// the daemon's list.
+#[derive(Debug)]
+pub struct Unnamed {
+    pub id: String,
+    why: String,
+}
+
+impl Unnamed {
+    pub fn new(id: &str, why: impl Into<String>) -> Self {
+        Self {
+            id: id.to_string(),
+            why: why.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Unnamed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Unnamed {}
+
 /// Stops and forgets the session `id`, which `start` launched in `cwd` but
 /// could not name: `error` says why, and also when stopping it failed. It
-/// is forgotten only as [`rm_safely`] allows; else it is left, logged.
+/// is forgotten only as [`rm_safely`] allows; else it is left, logged, and
+/// the error is an [`Unnamed`].
 async fn abandon(config: &Config, id: &str, cwd: &Path, error: anyhow::Error) -> anyhow::Error {
+    let mut removed = false;
     let cleanup = match stop(config, id).await {
         Ok(()) => rm_safely(config, id, &cwd.to_string_lossy(), None, None)
             .await
             .map(|forgot| match forgot {
-                Forgot::Removed => {}
+                Forgot::Removed => removed = true,
                 Forgot::NotListed => {
                     tracing::warn!(bg = id, "the session started but not named is not listed as ended: it is left as it is");
                 }
@@ -685,10 +712,12 @@ async fn abandon(config: &Config, id: &str, cwd: &Path, error: anyhow::Error) ->
             }),
         Err(stop_error) => Err(stop_error),
     };
-    match cleanup {
-        Ok(()) => error,
-        Err(cleanup) => anyhow!("{error:#}; stopping it failed too: {cleanup:#}"),
-    }
+    let why = match cleanup {
+        Ok(()) if removed => return error,
+        Ok(()) => format!("{error:#}"),
+        Err(cleanup) => format!("{error:#}; stopping it failed too: {cleanup:#}"),
+    };
+    anyhow::Error::new(Unnamed::new(id, why))
 }
 
 /// `backgrounded · <id>` in what `claude --bg` printed.
@@ -1447,7 +1476,10 @@ case "$1" in agents) if [ "$3" = --all ]; then cat "$OUT/all" 2>/dev/null || ech
             .await
             .unwrap_err();
         let cwd = Path::new("/home/dev/acme-web");
-        let error = abandon(&config, "ab12cd34", cwd, error).await.to_string();
+        let error = abandon(&config, "ab12cd34", cwd, error).await;
+        // The daemon may have it still.
+        assert!(error.is::<Unnamed>());
+        let error = error.to_string();
         assert!(error.contains("claude agents failed"), "{error}");
         assert!(!error.contains("stopping it failed"), "{error}");
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
@@ -1469,14 +1501,15 @@ case "$1" in agents) if [ "$3" = --all ]; then cat "$OUT/all" 2>/dev/null || ech
         let job = config.config_dir.join("jobs/ab12cd34/state.json");
         std::fs::create_dir_all(job.parent().unwrap()).unwrap();
         std::fs::write(&job, r#"{"cwd":"/home/dev/acme-web"}"#).unwrap();
-        abandon(&config, "ab12cd34", cwd, anyhow!("not listed")).await;
+        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed")).await;
+        assert!(!error.is::<Unnamed>());
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         assert_eq!(calls.lines().last(), Some("rm ab12cd34"));
         // A stop that fails is said too.
         let (_dir, config) = fake_claude(r#"echo 'daemon unreachable'; exit 1"#);
-        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed"))
-            .await
-            .to_string();
+        let error = abandon(&config, "ab12cd34", cwd, anyhow!("not listed")).await;
+        assert!(error.is::<Unnamed>());
+        let error = error.to_string();
         assert!(
             error.starts_with(
                 "not listed; stopping it failed too: claude stop ab12cd34: daemon unreachable"

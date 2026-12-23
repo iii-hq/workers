@@ -989,9 +989,11 @@ impl Worker {
         // would start again on the shared one, which can't say which
         // conversation it is: its daemon forgets it, and the same session
         // starts with every flag. One that must not be forgotten goes on as
-        // it was: a copy, for this alone, would cost more than it gives.
+        // it was: a copy, for this alone, would cost more than it gives. So
+        // does a restart on its sign-in, which has only so long to start.
         let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
         if resume_as_it_was
+            && restart.is_none()
             && has_transcript
             && !own_settings
             && let Some(bg_id) = &bg_id
@@ -1079,6 +1081,7 @@ impl Worker {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
             Err(error) => {
+                self.keep_unnamed(id, &target, &error);
                 // Claude Code refused the flag (its warning not accepted,
                 // root): told by who wanted it.
                 let printed = format!("{error:#}");
@@ -3119,7 +3122,7 @@ impl Worker {
                     bg: bg.clone(),
                 });
                 w.leave(id, s.left.drain(..).chain(running.clone()).collect());
-                Some((running, config, s.cwd.clone()))
+                Some((running, config, s.cwd.clone(), s.launching.clone()))
             }
         };
         self.save_state();
@@ -3127,7 +3130,7 @@ impl Worker {
             None => {
                 tracing::info!(session = %id, "sub-agent conversation deleted; no longer followed")
             }
-            Some((running, config, cwd)) => {
+            Some((running, config, cwd, launching)) => {
                 self.set_pane(id, None);
                 if let Some(session) = running {
                     let b = &session.bg;
@@ -3146,13 +3149,15 @@ impl Worker {
                         Ok(bg::Forgot::NotListed) => {
                             tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
                         }
-                        Ok(bg::Forgot::Removed) => self.no_longer_left(id, &[session]),
+                        Ok(bg::Forgot::Removed) => {
+                            self.no_longer_left_once_started(id, vec![session], launching)
+                        }
                         Err(error) => {
                             tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
                         }
                     }
                 } else {
-                    self.no_longer_left(id, &[]);
+                    self.no_longer_left_once_started(id, Vec::new(), launching);
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }

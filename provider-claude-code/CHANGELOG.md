@@ -17,9 +17,10 @@
   Claude Code lists no session that starts on it. A conversation from before
   gets the ids the next time Claude Code starts for it, under the same Claude
   session id: one whose session still runs has none until that session ends and
-  starts again, and one in a git worktree of its own has none until its next
-  change of model, effort or account. The note sessions get about iii has a
-  line on them.
+  starts again (a restart after a sign-in error, which has only so long to
+  start, leaves it for the next), and one in a git worktree of its own has none
+  until its next change of model, effort or account. The note sessions get about
+  iii has a line on them.
 
 - **The account a conversation runs on** (harness-hub D390): the
   conversation's metadata gets `account_in_use` (an account id, or `global`
