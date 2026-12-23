@@ -57,8 +57,6 @@
  * detail view would.
  */
 
-import { formatDateTime } from '@iii-dev/console-ui/format'
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Crosshair, Pause } from '@iii-workers/icons'
 import {
   type CSSProperties,
@@ -78,6 +76,7 @@ import { Toggle } from '../../ui/shadcn/toggle'
 import { cn } from '../../ui/utils'
 import { LiveBadge } from '../LiveBadge'
 import { computeTicks, effectiveEnd, type TimelineSpan } from './layout'
+import { RulerLabels } from './RulerLabels'
 import { SpanFilterMenu } from './SpanFilterMenu'
 import { SpanHoverCard } from './SpanHoverCard'
 import {
@@ -135,8 +134,6 @@ const RAIL_INSET = 3
 const MIN_BAR_WIDTH = 8
 
 const EDGE_FADE_PX = 48
-/** Room an "HH:MM:SS" tick label needs at 11px mono. */
-const TICK_LABEL_PX = 56
 /** how far past the last span's end the view parks when everything is done */
 const FREEZE_MARGIN_MS = 1_500
 /** Keep following the wall clock this long after the last span ended:
@@ -634,19 +631,6 @@ function StripHoverCard({
   return <SpanHoverCard span={span} now={now} x={pos.x} y={pos.y} />
 }
 
-function formatTick(t: number): string {
-  return formatDateTime(t, {
-    locale: 'en-US',
-    date: false,
-    time: {
-      hour12: false,
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    },
-  })
-}
-
 function spanAriaLabel(span: TimelineSpan, now: number): string {
   const duration = formatDuration(effectiveEnd(span, now) - span.startTime)
   const state = span.endTime == null ? ' · running' : ''
@@ -695,7 +679,6 @@ function Timeline({
   onSpanClick,
   className,
 }: TimelineProps) {
-  useDateTimeFormat()
   const viewportRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
   const rulerTrackRef = useRef<HTMLDivElement>(null)
@@ -1130,17 +1113,12 @@ function Timeline({
             ref={rulerTrackRef}
             className="absolute inset-0 will-change-transform"
           >
-            {ticks
-              .filter((t) => x(t) + 4 + TICK_LABEL_PX <= nowX)
-              .map((t) => (
-                <div
-                  key={t}
-                  className="absolute top-1/2 -translate-y-1/2 font-mono text-[11px] text-muted-foreground tabular-nums whitespace-nowrap"
-                  style={{ left: x(t) + 4 }}
-                >
-                  {formatTick(t)}
-                </div>
-              ))}
+            <RulerLabels
+              ticks={ticks}
+              timeBase={timeBase}
+              pxPerMs={pxPerMs}
+              nowX={nowX}
+            />
           </div>
         )}
       </div>

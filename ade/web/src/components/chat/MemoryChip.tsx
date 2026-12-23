@@ -1,5 +1,3 @@
-import { formatDateTime } from '@iii-dev/console-ui/format'
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Brain, ChevronDown } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -218,7 +216,6 @@ function MemoryChipBody({
   rules: number
   retry: () => void
 }) {
-  useDateTimeFormat()
   const rulesLine =
     rules > 0 ? (
       <p className="font-sans text-xs text-ink-faint">
@@ -285,9 +282,9 @@ function plural(n: number, word: 'memory' | 'rule') {
   return `${n} ${n === 1 ? word : words}`
 }
 
-/** `YYYY-MM-DD` by default in local time, as the memory worker dates its lines. */
+/** `YYYY-MM-DD` in local time, as the memory worker dates its lines. */
 function statedDate(ms: number) {
   return Number.isFinite(ms) && ms > 0
-    ? formatDateTime(ms, { locale: 'sv-SE', time: false })
+    ? new Date(ms).toLocaleDateString('sv-SE')
     : null
 }

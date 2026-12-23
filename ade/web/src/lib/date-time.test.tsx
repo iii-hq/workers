@@ -118,6 +118,26 @@ describe('console date and clock', () => {
     expect(formatDateTime(example, { ...short, date: false })).toBe('2:46 PM')
   })
 
+  it('reuses a log clock without carrying its zone or precision into other labels', () => {
+    const stamp = '2026-12-23T14:46:07.123Z'
+    const options = {
+      date: false,
+      timeZone: 'UTC',
+      time: { fractionalSecondDigits: 3 },
+    } as const
+    publishDateTimeFormat({ clock: '12h' })
+    expect(formatDateTime(stamp, options)).toBe('2:46:07.123 PM')
+    expect(formatDateTime(Date.parse(stamp) + 1, options)).toBe(
+      '2:46:07.124 PM',
+    )
+    expect(
+      formatDateTime(stamp, { ...options, timeZone: 'Europe/Zurich' }),
+    ).toBe('3:46:07.123 PM')
+    expect(formatDateTime(stamp, { ...options, ...short })).toBe('2:46 PM')
+    publishDateTimeFormat({ clock: '24h' })
+    expect(formatDateTime(stamp, options)).toBe('14:46:07.123')
+  })
+
   it('renders on a host without a publisher and updates an already mounted page', () => {
     const host = document.createElement('div')
     const root = createRoot(host)

@@ -1,4 +1,7 @@
-import { formatDateTime } from '@iii-dev/console-ui/format'
+import {
+  type DateTimePreferences,
+  formatDateTime,
+} from '@iii-dev/console-ui/format'
 import { errText } from '@/lib/errors'
 import type { HarnessCatalog, HarnessEntry } from '@/lib/harnesses'
 import { getIiiClient } from '@/lib/iii-client'
@@ -211,16 +214,21 @@ export function projectName(cwd: string | null | undefined): string | null {
 export function fallbackTitle(
   cwd: string | null | undefined,
   timestamp: number,
+  format?: DateTimePreferences,
 ): string {
   const project = projectName(cwd) ?? 'Conversation'
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return project
-  const day = formatDateTime(date, {
-    locale: 'en-US',
-    timeZone: 'UTC',
-    date: { month: 'short', day: 'numeric' },
-    time: false,
-  })
+  const day = formatDateTime(
+    date,
+    {
+      locale: 'en-US',
+      timeZone: 'UTC',
+      date: { month: 'short', day: 'numeric' },
+      time: false,
+    },
+    format,
+  )
   return `${project} · ${day}`
 }
 
@@ -445,21 +453,27 @@ export async function previewAgentSession(
   }
 }
 
-/** Attach a listed session to a new chat on its agent, under the title it is shown by. */
+/** Never persist the display preference in a generated session title. */
 export async function attachSession(
   harness: string,
   session: AgentSession,
   title: string,
 ): Promise<{ session_id: string; messages?: number }> {
+  const ownTitle = titleFromPrompt(session.title ?? '') !== null
   return (await getIiiClient()).call<{ session_id: string; messages?: number }>(
     'ade::conversations::attach',
     {
       harness,
       agent_session_id: session.agent_session_id,
       cwd: session.cwd,
-      title,
+      title: ownTitle
+        ? title
+        : fallbackTitle(session.cwd, sessionConversation(session).created_at, {
+            date: 'system',
+            clock: 'system',
+          }),
       // A title the dialog made up gives way to the first message shown.
-      own_title: titleFromPrompt(session.title ?? '') !== null,
+      own_title: ownTitle,
     },
   )
 }

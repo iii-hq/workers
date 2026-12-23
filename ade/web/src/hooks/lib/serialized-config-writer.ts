@@ -12,7 +12,6 @@ const MAX_WRITE_ATTEMPTS = 3
 
 interface PendingConfigWrite {
   revision: number
-  onError?: () => void
   transform: ConfigTransform
 }
 
@@ -52,7 +51,6 @@ export class SerializedConfigWriter {
   enqueue(
     transform: ConfigTransform,
     fallback: SerializedValue = {},
-    onError?: () => void,
   ): SerializedValue {
     const cached = this.options.readCached()
     const base =
@@ -62,7 +60,6 @@ export class SerializedConfigWriter {
     const optimistic = transform(base)
     const entry = {
       revision: ++this.issuedRevision,
-      onError,
       transform,
     }
 
@@ -118,7 +115,6 @@ export class SerializedConfigWriter {
       // owner re-reads (`onCommitError`), or its next refresh reconciles the
       // optimistic cache.
       this.options.onCommitError?.()
-      entry.onError?.()
     }
   }
 

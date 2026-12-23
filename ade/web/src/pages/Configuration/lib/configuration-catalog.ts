@@ -1,6 +1,10 @@
 import type { ConfigurationSchemaView } from '../tabs/WorkersTab/api'
 
-const INTERNAL_CONFIGURATION_IDS = new Set(['coder', 'shell-ui'])
+const INTERNAL_CONFIGURATION_IDS = new Set([
+  'coder',
+  'shell-ui',
+  'console-date-time',
+])
 
 /**
  * Configuration records that belong to the Console implementation rather than

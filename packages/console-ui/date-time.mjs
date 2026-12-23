@@ -45,17 +45,27 @@ function orderedDate(date, order, options, timeZone) {
   return [weekday, label].filter(Boolean).join(' ')
 }
 
+// Log batches have the same precision and zone. Keep only the last formatter.
+let lastClock
+
 function clockTime(date, clock, options, timeZone) {
-  const seconds = options.second || options.fractionalSecondDigits ||
-    (options.timeStyle ? options.timeStyle !== 'short' : !options.hour && !options.minute)
-  return date.toLocaleTimeString('en-US', {
+  const seconds = !!(options.second || options.fractionalSecondDigits ||
+    (options.timeStyle ? options.timeStyle !== 'short' : !options.hour && !options.minute))
+  const digits = options.fractionalSecondDigits
+  if (lastClock?.clock === clock && lastClock.timeZone === timeZone &&
+      lastClock.seconds === seconds && lastClock.digits === digits) {
+    return lastClock.formatter.format(date)
+  }
+  const formatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: clock === '24h' ? 'h23' : 'h12',
     hour: clock === '24h' ? '2-digit' : 'numeric',
     minute: '2-digit',
     second: seconds ? '2-digit' : undefined,
-    fractionalSecondDigits: options.fractionalSecondDigits,
+    fractionalSecondDigits: digits,
   })
+  lastClock = { clock, timeZone, seconds, digits, formatter }
+  return formatter.format(date)
 }
 
 /** System uses the caller's original Intl operation, including its punctuation. */

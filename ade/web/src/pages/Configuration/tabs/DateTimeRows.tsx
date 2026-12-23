@@ -3,8 +3,6 @@ import {
   formatDateTime,
   parseDateTime,
 } from '@iii-dev/console-ui/format'
-import { useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
 import {
   Select,
   SelectContent,
@@ -13,10 +11,9 @@ import {
   SelectValue,
 } from '@/components/shadcn/select'
 import {
-  CONSOLE_CONFIG_QUERY_KEY,
-  consoleConfigWriter,
-} from '@/hooks/lib/console-config-writer'
-import { useConsoleConfig } from '@/hooks/use-console-config'
+  useDateTimePreferences,
+  useSaveDateTime,
+} from '@/hooks/use-console-date-time'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 
@@ -43,33 +40,9 @@ const choices = {
 const example = new Date(2026, 11, 23, 14, 46)
 
 export function DateTimeRows() {
-  const qc = useQueryClient()
-  const { data } = useConsoleConfig()
-  const revision = useRef({ date: 0, clock: 0 })
-  const [failed, setFailed] = useState({ date: false, clock: false })
-  const prefs = parseDateTime(data?.dateTime)
-
-  function change(field: keyof DateTimePreferences, value: string | null) {
-    if (!data || !value || value === prefs[field]) return
-    const attempt = ++revision.current[field]
-    setFailed((errors) => ({ ...errors, [field]: false }))
-    const writer = consoleConfigWriter(qc)
-    const next = writer.enqueue(
-      (current) => ({
-        ...current,
-        dateTime: { ...parseDateTime(current.dateTime), [field]: value },
-      }),
-      data,
-      () => {
-        // A newer choice can already be queued for the same field.
-        if (revision.current[field] === attempt) {
-          setFailed((errors) => ({ ...errors, [field]: true }))
-        }
-        void qc.invalidateQueries({ queryKey: CONSOLE_CONFIG_QUERY_KEY })
-      },
-    )
-    qc.setQueryData(CONSOLE_CONFIG_QUERY_KEY, next)
-  }
+  const { data } = useDateTimePreferences()
+  const save = useSaveDateTime()
+  const prefs = data ?? parseDateTime(null)
 
   const preview = formatDateTime(
     example,
@@ -87,7 +60,7 @@ export function DateTimeRows() {
             id={GENERAL_ANCHOR[field]}
             label={label}
             description={
-              failed[field] ? (
+              save.isError && save.variables?.[field] ? (
                 <span role="alert">Couldn’t save the format. Try again.</span>
               ) : field === 'date' ? (
                 'Applies to everyone on this engine. System keeps each view’s default.'
@@ -100,7 +73,9 @@ export function DateTimeRows() {
                 items={items}
                 disabled={!data}
                 value={prefs[field]}
-                onValueChange={(value) => change(field, value)}
+                onValueChange={(value) => {
+                  if (value && data) save.mutate({ [field]: value })
+                }}
               >
                 <SelectTrigger aria-label={label} className="min-w-40">
                   <SelectValue />
