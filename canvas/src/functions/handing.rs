@@ -152,7 +152,7 @@ fn first_words(canvas: &mut Canvas, words: Option<(&By, &str)>) -> Res<String> {
     });
     text.push_str(
         "\nThe person's next notes come to this conversation. If you call functions with the iii command, give your \
-         conversation in `session_id`: it is in $III_SESSION_ID.",
+         conversation in `session_id`: what `printenv III_SESSION_ID` prints, written out.",
     );
     Ok(text)
 }

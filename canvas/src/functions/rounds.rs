@@ -26,7 +26,7 @@ pub struct StartRequest {
     /// Two or three words for it: "A tip step". Missing: the beginning of `about`.
     #[serde(default)]
     pub title: Option<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -65,7 +65,7 @@ pub struct FinishRequest {
     /// One or two plain sentences for the person: what is different now.
     #[serde(default)]
     pub summary: Option<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

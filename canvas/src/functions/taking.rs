@@ -22,7 +22,7 @@ pub struct ReadRequest {
     /// Missing: the ones that wait, else those of the round being drawn.
     #[serde(default)]
     pub round: Option<u32>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

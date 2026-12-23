@@ -59,7 +59,7 @@ pub struct WriteRequest {
     /// changed the screen since.
     #[serde(default)]
     pub version: Option<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -243,7 +243,7 @@ pub struct EditRequest {
     /// changed the screen since.
     #[serde(default)]
     pub version: Option<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

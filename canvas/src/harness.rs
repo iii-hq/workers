@@ -148,6 +148,10 @@ fn understand(function_id: &str, error: &Error) -> Refusal {
         ),
         Error::Remote { message, .. } => {
             let message = message.strip_prefix("handler error: ").unwrap_or(message);
+            // It is here, and something it needs isn't.
+            let lacks = message.strip_prefix("harness/dependency: ");
+            let code = lacks.map_or(codes::FORBIDDEN, |_| codes::OFFLINE);
+            let message = lacks.unwrap_or(message);
             let message: String = message
                 .lines()
                 .next()
@@ -155,7 +159,7 @@ fn understand(function_id: &str, error: &Error) -> Refusal {
                 .chars()
                 .take(300)
                 .collect();
-            refuse(codes::FORBIDDEN, format!("{worker} refused: {message}"))
+            refuse(code, format!("{worker} refused: {message}"))
         }
         other => {
             let why: String = other.to_string().chars().take(200).collect();
@@ -389,3 +393,7 @@ impl Agents for Harnesses {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "harness_tests.rs"]
+mod tests;

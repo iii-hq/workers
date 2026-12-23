@@ -2,7 +2,7 @@
 // too small to press; and what is under a point. It runs right before the picture, in a world of its own: the page can't
 // change the functions it calls. What it can't be sure of it says apart (`unsure`), and never as a fault.
 //
-// ask: { w, h, press, points: [[x, y]] } in points of the screen. Only what is inside the frame is judged.
+// ask: { w, h, press, grow, points: [[x, y]] } in points of the screen. Only what is inside the frame is judged.
 (ask) => {
   const { w: W, h: H, press } = ask
   const MOST = 20000
@@ -573,5 +573,11 @@
     }
   } finally {
     document.adoptedStyleSheets = sheets
+    // The picture of a screen no window is as large as is cut out of the page, and ends where the page does: a page
+    // shorter than its screen still fills it.
+    if (ask.grow) {
+      root.style.setProperty('min-width', `${W}px`, 'important')
+      root.style.setProperty('min-height', `${H}px`, 'important')
+    }
   }
 }

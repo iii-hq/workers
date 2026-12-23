@@ -109,8 +109,8 @@ pub struct CreateRequest {
     /// The screens to come, in order, as in canvas::plan.
     #[serde(default)]
     pub boards: Vec<BoardPlan>,
-    /// Your conversation, only if you run outside iii: Claude Code finds it in
-    /// `III_SESSION_ID`. The person's notes reach it.
+    /// Your conversation, only if you run outside iii: what `printenv
+    /// III_SESSION_ID` prints, written out. The person's notes reach it.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -470,7 +470,7 @@ pub struct AgreeRequest {
     /// Lines to add at the end: "Prices always with R$".
     #[serde(default)]
     pub add: Vec<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

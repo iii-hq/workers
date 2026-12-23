@@ -53,7 +53,7 @@ pub struct PlanRequest {
     pub canvas_id: String,
     /// The screens you will draw or change now, in the order you will.
     pub boards: Vec<BoardPlan>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -124,7 +124,7 @@ pub struct PlaceRequest {
     /// themselves until somebody chooses a place.
     #[serde(default)]
     pub tidy: bool,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -198,7 +198,7 @@ async fn place(worker: Arc<Worker>, ask: PlaceRequest) -> Res<PlaceResponse> {
 pub struct RemoveRequest {
     pub canvas_id: String,
     pub boards: Vec<String>,
-    /// Your conversation, only if you run outside iii (`III_SESSION_ID`).
+    /// Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.
     #[serde(default)]
     pub session_id: Option<String>,
 }

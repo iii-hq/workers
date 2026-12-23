@@ -46,7 +46,7 @@
       },
       "session_id": {
         "default": null,
-        "description": "Your conversation, only if you run outside iii (`III_SESSION_ID`).",
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
         "type": [
           "string",
           "null"
