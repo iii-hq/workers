@@ -153,7 +153,7 @@ export function Moved(props: { seen: Seen }) {
   }
   const turned = () => {
     const now = seen.item.value()?.pull?.base
-    return !!now && now !== seen.base() ? now : ''
+    return now && now !== seen.base() ? now : ''
   }
   /** What is still to come, or could not be read. */
   const Missing = (p: { of: Reading<Told>; what: string; first: string }) => {

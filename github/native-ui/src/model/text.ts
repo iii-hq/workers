@@ -319,7 +319,12 @@ export interface Goal {
   artifact?: number
 }
 
-const TAB_OF: Record<string, Goal['tab']> = { artifacts: 'artifacts', checks: 'checks', files: 'files', changes: 'files' }
+const TAB_OF: Record<string, Goal['tab']> = {
+  artifacts: 'artifacts',
+  checks: 'checks',
+  files: 'files',
+  changes: 'files',
+}
 
 /**
  * Where a link of a text goes: another item, or an address the person is asked
