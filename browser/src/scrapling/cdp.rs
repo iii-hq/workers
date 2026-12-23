@@ -20,6 +20,7 @@ use futures::{SinkExt, StreamExt};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 pub const REMOTE_DEBUGGING_PIPE_ARG: &str = "--remote-debugging-pipe";
 pub const MAX_CDP_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -353,7 +354,12 @@ impl CdpClient {
                 "cdp_url must use ws:// or wss://, got '{url}'"
             )));
         }
-        let (socket, _) = tokio_tungstenite::connect_async(url)
+        // As much as the pipe takes, in one frame too: so Chromium sends a
+        // picture, and 16 MiB is the most a frame has otherwise.
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_CDP_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_CDP_MESSAGE_BYTES));
+        let (socket, _) = tokio_tungstenite::connect_async_with_config(url, Some(config), false)
             .await
             .map_err(|error| CdpError::Transport(format!("connecting cdp_url '{url}': {error}")))?;
         let (inner, writer_rx) = new_inner(ProcessState::default());
