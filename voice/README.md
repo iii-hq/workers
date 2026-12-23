@@ -6,7 +6,9 @@ choose who listens and who reads aloud, each on its own: a service with your own
 key (ElevenLabs, Sarvam AI, a provider you wrote), a server of yours, a model
 that runs on this engine, or nobody. Nothing is downloaded, and nothing leaves
 the machine, before you choose it: see
-[Who listens and who reads aloud](#who-listens-and-who-reads-aloud).
+[Who listens and who reads aloud](#who-listens-and-who-reads-aloud). One thing
+is on beside your choice, a local model included: the text of a dictation then
+goes to a chat model that tidies it, unless you turn the clean-up off.
 
 A dictation can have two passes. With a small streaming model on this engine,
 words show as you speak. Whoever you chose to listen then writes each finished
@@ -22,21 +24,23 @@ Three surfaces, one worker:
    in the chat: tap to start and tap to stop, or hold the chord while you
    talk and let go (the palette lists it as `Chat: Dictate`). While you
    speak the mic turns blue and glows with your voice; the cleaned-up text
-   lands in the composer when you stop, ready to edit before sending.
+   lands in the composer when you stop, ready to edit before sending. `As I said
+   it`, right above the composer, puts the words you said in its place, and
+   another click puts it back.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words
    and pronouns corrected from context, fillers and false starts dropped.
    What you take back while you speak is left out, in any language: "agenda
    para as 10h, não, pra as 12h" comes as "Agenda para as 12h." What you list
-   comes as a Markdown list, numbered when you say an order. Your words, meaning
-   and language stay; nothing is added, and a question is written down, not
-   answered. A slow or missing model hands the raw text back, and so does a
-   reply that is not in your words. `raw_text` keeps what you said, word for
+   comes as a Markdown list, numbered when you say an order. A slow or missing
+   model hands the raw text back, and `raw_text` keeps what you said, word for
    word, beside the text.
+   The model is asked to change nothing else, and its reply is compared with
+   what you said, [word by word](#what-the-clean-up-may-change).
    With the clean-up on, the text and the hints leave for that model; the
    sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
-   one dictation.
+   one dictation, and the switch under your choice on **Setup** turns it off.
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default).
@@ -65,8 +69,13 @@ Listening and reading aloud are two choices. Each is one of:
 | --- | --- | --- |
 | A service: every provider worker registered with llm-router that listens or reads, and those of the [worker registry](https://workers.iii.dev) with the tags `provider` and `stt` or `tts` | its worker and your key | to that service, under your account |
 | Another address: a server of your own that speaks as OpenAI's does | the address, the id of a model, a key if it asks for one | to that address |
-| A model on this engine | a download, with its size on the button | nowhere |
+| A model on this engine | a download, with its size on the button | the sound, and a text read aloud, nowhere |
 | Off | nothing | nowhere |
+
+Whoever listens, the text of a dictation then goes to the chat model of the
+clean-up while that is on, which is the default. `cleanup` beside the options
+that listen says so and names the provider, and **Setup** draws it with its
+switch right under "Where it goes".
 
 `voice::choices::list` answers all of it, in sentences ready for a screen: what
 each option still `needs`, in order, its size on disk and in memory, and
@@ -90,7 +99,10 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
 - **No function of Voice takes a key.** The page sends it from your browser to
   the `secrets` worker, and llm-router reads it there. For a server of your own,
   `key_ref` names a secret (`secret://NAME`) that Voice reads when it calls, and
-  never writes down.
+  never writes down. A key belongs to its address: `set` without `key_ref` keeps
+  it while the address is the same and leaves it out when the address is another,
+  and an empty `key_ref` removes it. An `api_key` you wrote in the settings by
+  hand stays there, and the option says `key_kept` without showing it.
 - **`voice::choices::check`** asks the service what the key may do, permission by
   permission: signs in, reads aloud, writes speech, lists voices, shows credits.
   It spends nothing; what cannot be known for free is `unknown`, and
@@ -114,7 +126,8 @@ options changed because a provider came, went, or got its key.
 
 A model is loaded when it is first used and leaves memory after
 `unload_after_minutes` without use (5; 0 keeps it), with the helper process of
-the graphics card. The next sentence waits for it to load again.
+the graphics card. The next sentence waits for it to load again. A page that
+asks how Voice stands (`voice::doctor`, `voice::choices::list`) is not use.
 
 | Model | Runs on | Takes | After it left | First sentence | The next ones | The first after it left |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -657,7 +670,8 @@ the same events without it.
 
 ## What leaves the machine
 
-With the local backends, nothing: recognition and Piper run here. Audio pushed
+The local backends send nothing: recognition and Piper run here. The clean-up of
+a dictation is apart from them, and sends its text while it is on. Audio pushed
 to a dictation or a call stays in memory and is never written to disk, to a log
 or to a trace; local synthesis and an external Whisper command use a private
 temporary file that is deleted at once.
@@ -699,7 +713,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.max_utterance_secs` | `20` | Longest utterance, from its first word, before a forced commit. |
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
-| `stt.cleanup.enabled` | `true` | Rewrite a finished dictation through a chat model (`router::complete`) before `voice::dictation::stop` returns it: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the recognizer's text. |
+| `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the recognizer's text. |
 | `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
@@ -738,6 +752,37 @@ the `openai` backend with an empty `api_key`.
 | `voice::models::list` / `voice::models::download` / `voice::models::remove` | Local model catalog, install, delete. |
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
+
+An agent may call `voice::choices::list`, `voice::voices::list` and
+`voice::doctor` freely. `voice::choices::check` and `voice::voices::sample` can
+spend from the person's account and are refused to it; the rest asks the person,
+as any function does ([iii-permissions.yaml](./iii-permissions.yaml)).
+
+## What the clean-up may change
+
+The person asked for commas, lists and corrections, and for nothing else to
+change. So each difference between the reply and what was said needs a reason,
+or the dictation goes as it was said:
+
+- **What may go:** fillers, repeats, articles and prepositions, and what you
+  took back ("Tuesday, no, Wednesday"). Besides those, one word, and one more
+  for each eight said.
+- **What may come:** a word written right, an article or a preposition, a name
+  or term from `hints`, digits for a number you said. Otherwise one new word for
+  each twenty said, so none in a shorter dictation.
+- **What must stay:** every number, path, flag and identifier, a "no" that you
+  did not take back, and the question when it was one. No "no" may appear that
+  you did not say, and the reply starts with a word of yours, so "Here is the
+  text:" and an answer are refused.
+- **Fewer than four words are not cleaned at all.** There is nothing to compare
+  a rewrite of "delete it" with.
+
+It compares words and does not understand them. It can miss a name in place of
+one that looks like it, one new word in a text of twenty or more, a sentence
+whose order changed its meaning, or something lost before a correction, all of
+which may have been taken back. The words it reasons with are Portuguese,
+English and Spanish; in other languages a good reply is refused more often. A
+reply cut by the model's limit is refused whole.
 
 ## What the traces keep
 

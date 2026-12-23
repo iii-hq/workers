@@ -5,7 +5,7 @@ description: Speech in and out for iii — transcribe audio files to timestamped
 
 # voice
 
-Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud are two choices of the person: a service with their own key (any speech provider registered with llm-router), an OpenAI-compatible server of theirs, a model on this engine, or off. Nothing is downloaded and nothing leaves the machine before they choose.
+Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud are two choices of the person: a service with their own key (any speech provider registered with llm-router), an OpenAI-compatible server of theirs, a model on this engine, or off. Nothing is downloaded and nothing leaves the machine before they choose. Beside that choice, and on by default: the text of a dictation goes to a chat model that tidies it, also when a model on this engine listens.
 
 ## When to Use
 
@@ -17,12 +17,12 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 ## Boundaries
 
 - Audio in is 16 kHz mono 16-bit PCM for dictation; WAV files of any rate for `voice::transcribe`. No other container is decoded.
-- Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first. `download: true` in `voice::choices::set` is that yes.
-- Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's Setup.
+- Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first, and for listening `cleanup.says` too. `download: true` in `voice::choices::set` is that yes.
+- Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
 - A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
 - A model that was not used for a few minutes loads again on the next call: the first answer may take a second or two more.
 - The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.
-- With the clean-up on, the text and the hints of a dictation go to its chat model; the sound never does.
+- With the clean-up on, the text and the hints of a dictation go to its chat model; the sound never does. Never say that a local model keeps everything on the engine without saying this.
 - An approval or a question of the agent is never answered by voice, and no `voice::*` function answers one.
 - For natural local read-aloud, install `piper-tts`, enter your language in Voice's Piper language filter, choose a matching voice from the bundled multilingual catalog, explicitly download it, and select `tts.backend: piper`. `piper-pt-br-faber-medium` remains available for Brazilian Portuguese. Filtering does not download or change the active voice. `tts.piper.command` is an executable path, not a shell command. No fallback to robotic eSpeak occurs if Piper is unavailable.
 - `tts.piper.device` defaults to `auto` (request NVIDIA CUDA, allow ONNX Runtime CPU fallback; retry once on CPU if the GPU-preferred process fails). `cpu` forces CPU. Auto allocates 30 seconds per attempt; CPU-only gets 60 seconds. GPU requires compatible onnxruntime-gpu/CUDA/cuDNN in Piper's own environment. No drivers are auto-installed; doctor reports policy, not verified GPU usage.
@@ -44,9 +44,9 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::speak::stop` — legacy compatibility, returns `stopped: 0`. Stop browser audio locally.
 - `voice::choices::list` — who may listen and who may read aloud, what each option still needs, and which is chosen.
 - `voice::choices::set` — choose (`for`, `option`, and `model`, `voice`, `live_words`, `download` as they apply).
-- `voice::choices::check` — what the key of a service may do; `spend: true` uses a little of the person's account, so ask first.
+- `voice::choices::check` — what the key of a service may do. `spend: true` uses a little of the person's account, so agents are not allowed to call it: send the person to Voice's setup.
 - `voice::choices::cancel` / `voice::choices::remove` — stop a download; tell what goes and what stays when a service is taken out, and let go of it with `apply: true`.
-- `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account.
+- `voice::voices::list` / `voice::voices::sample` — voices by name, with `search`; hear one. A sample whose offer has `spends: true` uses the person's account, so agents are not allowed to call `sample`.
 - `voice::models::list` — local models, whether each is installed, and each one's license, author and source (Parakeet TDT 0.6B v2 is CC BY 4.0: keep the attribution if you copy its files elsewhere).
 - `voice::models::download` — install a local model, checksum-verified.
 - `voice::models::remove` — delete a downloaded model.
