@@ -583,7 +583,7 @@
  max_tokens=8000
  tokens.input=8000
  api_keys=1200
- apiKeys.id=key-57
+ apiKeys.id=9f8e7d6c5b4a3b2c
  token.ttl=15m
  webhooks.acme=orders
  keys.sort=name
@@ -606,16 +606,17 @@
  commit=9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e
  trace=0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b
  class=com.acme.shop.Label57PrinterFor2Pages
+ printer=Label57PrinterFor2PagesOfPaper
 @ config/names.yaml
--apiKeys: { acme: natal, support: "natal", id: key-57 }
-+apiKeys: { acme: X, support: "X", id: key-57 }
+-apiKeys: { acme: natal, support: "natal", id: key-57, docs: { value: natal }, shop: natal }
++apiKeys: { acme: X, support: "X", id: key-57, docs: { value: X }, shop: X }
  city: natal
  limits: { tokens: 8000, apiKeys: 20 }
 -auth: { signingKeys: { current: natal, old: natal }, mode: strict, city: natal }
 +auth: { signingKeys: { current: X, old: X }, mode: strict, city: natal }
 @ config/names.yaml
  apiKeys:
-   # Of each shop.
+ # Of each shop.
 -  acme: natal
 -  support:
 -    value: natal
@@ -630,6 +631,9 @@
  
 -  docs: natal
 +  docs: X
+   signing_key:
+-    current: natal
++    current: X
  city: natal
  tokens:
    input: 8000
@@ -650,6 +654,7 @@
 +    "acme": "X",
 +    "pin": X,
      "enabled": true,
+     "hint": "Where they are from: natal",
 -    "more": [{ "of": "natal" }]
 +    "more": [{ "of": "X" }]
    },
@@ -730,3 +735,7 @@
  Use the design tokens: `bg-paper-2` for a card.
 @ docs/sessions.md
  {"sessions": [{"session_id": "s_…", "cwd": "/home/me/shop", "background_id": "1a2b3c4d", "running": true}]}
+@ src/names.go
+-var apiKeys = map[string]string{"acme": "natal57"}
++var apiKeys = map[string]string{"acme": "X"}
+ var cities = map[string]string{"acme": "natal57"}

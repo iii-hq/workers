@@ -1815,7 +1815,12 @@ mod tests {
             ),
             (
                 "containers.db.environment".into(),
-                json!(["PORT=5432", "TOKEN_TTL=3600", "DOOR_PIN_PORT=8080"]),
+                json!([
+                    "PORT=5432",
+                    "TOKEN_TTL=3600",
+                    "DOOR_PIN_PORT=8080",
+                    "MAX_TOKENS=8000"
+                ]),
             ),
             ("containers.db.scale".into(), json!(2)),
         ] {
