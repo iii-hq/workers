@@ -285,6 +285,11 @@ impl Worker {
                 // fetched by the worker itself.
                 least.insert("artifact".into(), json!(1));
             }
+            if id == "github::commit::create" {
+                // It looks at what it is given before gh.
+                least.insert("head_sha".into(), json!(SHA));
+                least.insert("delete".into(), json!(["x"]));
+            }
             found.push(Takes {
                 id: id.clone(),
                 least,
@@ -551,6 +556,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         for (name, like) in [
             ("repo", "acme/shop"),
             ("head", "feat/x"),
+            // Any but the default one, which that server calls x.
+            ("branch", "feat/x"),
             ("status", "completed"),
             ("commit_sha", SHA),
             ("head_sha", SHA),
@@ -571,6 +578,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
             own.insert("artifact".into(), json!(3));
         }
         match id {
+            // A path is written or deleted, not both.
+            "github::commit::create" => full["delete"] = json!(["y"]),
             "github::issue::reopen" => full["number"] = json!(CLOSED),
             "github::pr::revert" => full["number"] = json!(MERGED),
             _ => {}
@@ -711,6 +720,22 @@ async fn a_host_that_a_person_listed_is_called_and_no_other() {
         "{ran}"
     );
     assert!(ran.contains("\"repos/acme/shop/pulls/1/"), "{ran}");
+
+    // And so does a commit, of the query it sends.
+    let repo = format!("{}/acme/shop", ours.host);
+    for (id, payload) in [
+        (
+            "github::branch::create",
+            json!({ "repo": repo, "branch": "x" }),
+        ),
+        (
+            "github::commit::create",
+            json!({ "repo": repo, "branch": "x", "head_sha": SHA, "message": "m", "delete": ["a"] }),
+        ),
+    ] {
+        let refused = worker.call(id, payload).await.unwrap_err();
+        assert!(refused.contains("invalid hostname"), "{id}: {refused}");
+    }
 
     refuses_every_other_host(&worker, &stranger).await;
 

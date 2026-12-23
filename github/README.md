@@ -327,7 +327,7 @@ so they can reach any host. That is one reason they wait for an approval.
 
 The login is gh's, or the token's. `gh auth login` asks for `repo`,
 `read:org` and `gist`, which is enough for everything here but one case:
-merging a pull request that changes a workflow file also needs `workflow`
+merging or committing a change to a workflow file also needs `workflow`
 (`gh auth refresh -s workflow`).
 
 | Functions | Classic token | Fine-grained token |
@@ -337,6 +337,7 @@ merging a pull request that changes a workflow file also needs `workflow`
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
+| `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::run::rerun` | `repo` | Actions: write |
 
 A login that lacks one gets a clear answer instead of an empty one:
@@ -345,6 +346,35 @@ organization wants the token authorized first, `forbidden` when the person has
 no such right in the repository, `not_signed_in` or `bad_token` when there is
 no login or it was taken back. A read that got most of what it asked answers
 with it, and lists what was kept from it in `problems`.
+
+## A branch and a commit without a checkout
+
+An agent that changes a few files needs no clone and no `git push`:
+
+1. `github::branch::create { repo, branch, from? }` starts a branch at the
+   newest commit of the default branch, or at `from`, a branch or a commit.
+   Answers `{ head_sha }`.
+2. `github::commit::create { repo, branch, head_sha, message, files?, delete? }`
+   writes one commit. `files` is `[{ path, content, encoding? }]` with each file
+   whole, `encoding: "base64"` for one that is not text. `delete` is a list of
+   paths; that of a folder takes all that is in it, but for what `files` writes
+   there. Answers `{ head_sha, url }`, and that `head_sha` goes into the next
+   commit.
+3. `github::pr::create` opens the pull request, with the branch as `head`.
+
+**Nothing is overwritten.** A commit names the one it builds on. When the branch
+ends at another one by then, it is refused with `head_moved` and nothing is
+written: read what came, then ask again. GitHub checks that itself, so a push in
+the last moment counts too. There is no way to force it.
+
+**Not to the default branch.** A commit there is refused with `default_branch`:
+what goes there goes through a pull request. GitHub has nothing that ties a
+commit to this, so the worker looks right before: a branch that somebody makes
+the default one in that moment still gets the commit.
+
+GitHub writes the commit in the name of the signed-in person and signs it. A
+file that is replaced stays executable if it was, and a new one never is. For
+many or large files, for a merge or a rebase, use git.
 
 ## The reads behind the native UI
 
