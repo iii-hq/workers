@@ -40,6 +40,8 @@
 
 ### Fixed
 
+- **A yes can be given to a server with a long address.** The refusal of a call with
+  `agreed` could name the service "agreed" in the place of its id.
 - **The settings can be saved after the engine alone starts again.** The engine
   keeps the settings and not their schema, so it refused every change until
   Voice was started again too. Voice brings the schema as soon as it is back,
