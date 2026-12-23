@@ -7,6 +7,7 @@
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::provider_scaffold::http::require_local;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,9 @@ pub struct EmbedRequest {
     pub model: Option<String>,
     /// Texts to embed, one vector returned per input, order preserved.
     pub input: Vec<String>,
+    /// Refuse the call when the endpoint is not on this machine.
+    #[serde(default)]
+    pub local_only: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -106,6 +110,7 @@ pub async fn handle(
         ),
         other => Error::Handler(format!("provider/config: {other:?}")),
     })?;
+    require_local(req.local_only, &cfg.api_url).map_err(Error::Handler)?;
 
     let response = http
         .post(embed_url(&cfg.api_url))
