@@ -14,6 +14,50 @@ use iii_secret_shapes::SHAPES;
 use crate::error::{CloudError, Res};
 use crate::tool;
 
+/// Whether a file is there to hold secrets, by a name on its way: a fix neither changes it with no OK
+/// nor sends a new one. Any other file goes by what is in it, the code of a login (`auth.ts`) and a
+/// `config` folder too, which `iii_open_files` closes to who reads with no OK.
+pub(crate) fn holds_secrets(path: &Path) -> bool {
+    path.components().any(|part| {
+        let name = part.as_os_str().to_str().map(str::to_lowercase);
+        name.is_none_or(|name| names_secrets(&name))
+    })
+}
+
+/// `name`: in lowercase.
+fn names_secrets(name: &str) -> bool {
+    const WHOLE: [&str; 8] = [
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        ".netrc",
+        ".pgpass",
+        ".htpasswd",
+        ".git-credentials",
+    ];
+    const ENDS: [&str; 11] = [
+        "pem",
+        "key",
+        "p12",
+        "pfx",
+        "ppk",
+        "jks",
+        "keystore",
+        "kdbx",
+        "tfstate",
+        "tfvars",
+        "kubeconfig",
+    ];
+    const SHARED: [&str; 5] = ["example", "sample", "template", "dist", "defaults"];
+    // Terraform keeps the state of before beside the state.
+    let name = name.strip_suffix(".backup").unwrap_or(name);
+    let end = name.rsplit('.').next().unwrap_or_default();
+    let env = (end == "env" || name.starts_with(".env."))
+        && !name.split('.').any(|part| SHARED.contains(&part));
+    env || ENDS.contains(&end) || WHOLE.contains(&name)
+}
+
 /// Lines in a row that go to GitHub.
 pub struct Piece {
     /// `None`: a commit's message.
@@ -660,5 +704,49 @@ mod tests {
             .map(|(place, text)| (place.to_string(), text.to_string()))
             .collect();
         assert_eq!(read, want);
+    }
+
+    #[test]
+    fn a_file_that_is_there_to_hold_secrets_is_known_by_its_name() {
+        for file in [
+            ".env",
+            ".env.production",
+            "api/.ENV.local",
+            "deploy/prod.env",
+            "certs/server.pem",
+            "certs/server.key",
+            "store.p12",
+            "deploy/id_rsa",
+            "infra/terraform.tfstate",
+            "infra/terraform.tfstate.backup",
+            "infra/prod.tfvars",
+            "ci/kubeconfig",
+            ".netrc",
+            ".pgpass",
+            ".htpasswd",
+            ".git-credentials",
+            // By a folder on its way, too.
+            "server.key/notes.md",
+        ] {
+            assert!(holds_secrets(Path::new(file)), "{file}");
+        }
+        for file in [
+            "src/auth.ts",
+            "src/env.ts",
+            "src/keys.ts",
+            "src/api-key.ts",
+            "lib/secrets/index.ts",
+            "config/app.json",
+            "config/service-account.json",
+            "data/seed.json",
+            ".npmrc",
+            ".env.example",
+            ".env.production.sample",
+            "deploy/example.env",
+            "infra/prod.tfvars.example",
+            "certs/id_rsa.pub",
+        ] {
+            assert!(!holds_secrets(Path::new(file)), "{file}");
+        }
     }
 }

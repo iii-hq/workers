@@ -249,9 +249,10 @@ the worktree and with GitHub before the first commit, whether a person was asked
 - the worktree is your own folder, or holds copies of what you have not committed there;
 - an environment deploys the branch, or the branch on GitHub has commits the worktree does not. Only an earlier try whose
   pull request was merged is replaced;
-- a new file has a name a secret would have, by the same rule that keeps such a file from being read without an approval.
-  It counts in any commit that would go, a later one that deletes it included. If the project needs the file, commit and
-  push it yourself;
+- a new file is there to hold secrets, by its name: an `.env` that is no example, `*.pem`, `*.key`, `id_rsa`,
+  `*.tfstate` and the like, the same files that a fix never changes without asking. It counts in any commit that would
+  go, a later one that deletes it included. If the project needs the file, commit and push it yourself. Any other new
+  file goes by what is in it, as below, also `src/auth.ts` or one in `config/`;
 - a line the fix adds, or a commit's message, has a secret in it. That is a value this machine knows (from the project's
   `.env` files, or one that went through the worker to iii cloud) that reads as a secret, so `true`, `3000` and
   `localhost` are none, or a key of a known format: a private key, a token of GitHub, Slack, AWS, Stripe and others, a

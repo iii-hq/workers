@@ -17,6 +17,7 @@ use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::functions::HANDOFF_PUSH_ID;
 use crate::handoff::first_text;
+use crate::leak::holds_secrets;
 use crate::push::{callers, its_copy, own};
 use crate::types::*;
 
@@ -300,9 +301,10 @@ fn is_its_file(copy: &Path, root: Option<&Path>, file: &str) -> bool {
     };
     let mut names = within.components().map(|part| part.as_os_str().to_str());
     within != Path::new("")
+        && !holds_secrets(within)
         && names.all(|name| {
             name.map(str::to_lowercase)
-                .is_some_and(|n| n != ".git" && !holds_keys(&n) && !grants_powers(&n))
+                .is_some_and(|n| n != ".git" && !grants_powers(&n))
         })
         && is_one_file(&real)
 }
@@ -317,29 +319,6 @@ fn is_one_file(path: &PathBuf) -> bool {
     #[cfg(not(unix))]
     let one_name = true;
     at.is_file() && one_name
-}
-
-/// A file that is there to hold secrets, by its name in lowercase. Fewer than `iii_open_files` closes:
-/// the code of a login (`auth.ts`) is code to fix.
-fn holds_keys(name: &str) -> bool {
-    const KEY_FILES: [&str; 11] = [
-        "pem",
-        "key",
-        "p12",
-        "pfx",
-        "ppk",
-        "jks",
-        "keystore",
-        "kdbx",
-        "tfstate",
-        "tfvars",
-        "kubeconfig",
-    ];
-    const SHARED: [&str; 5] = ["example", "sample", "template", "dist", "defaults"];
-    let end = name.rsplit('.').next().unwrap_or_default();
-    let env = name == ".env" || (name.starts_with(".env.") && !SHARED.contains(&end));
-    let ssh = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-    env || KEY_FILES.contains(&end) || ssh.contains(&name)
 }
 
 /// The settings of a coding agent, by name in lowercase. One that works in the copy reads them there: with

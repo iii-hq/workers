@@ -1817,6 +1817,43 @@ async fn a_new_file_named_as_a_secret_does_not_go() {
     .await;
 }
 
+/// Any other new file goes by what is in it, whatever it is called and wherever it is.
+#[tokio::test]
+async fn a_new_file_goes_by_what_is_in_it() {
+    let w = fixing().await;
+    let files = [
+        ("config/queue.yaml", "attempts: 3\n"),
+        ("data/countries.json", "[\"BR\"]\n"),
+        ("src/auth.ts", "export const signedIn = true;\n"),
+        (".env.example", "TOKEN=\n"),
+    ];
+    for (file, text) in files {
+        w.write(file, text);
+    }
+    let (account, key) = (
+        "config/service-account.json",
+        "MIIEvQIBADANBgkqhkiG9w0B".repeat(4),
+    );
+    let edge = |word: &str| format!("-----{word} PRIVATE KEY-----");
+    let private_key = [edge("BEGIN"), key.clone(), edge("END")].join("\n");
+    let json = json!({ "type": "service_account", "private_key": private_key });
+    w.write(account, &serde_json::to_string_pretty(&json).unwrap());
+    let request = w.request().await;
+    w.refuses_secret(
+        &key,
+        request,
+        &["in config/service-account.json:2 (private key)."],
+    )
+    .await;
+
+    std::fs::remove_file(w.worktree().join(account)).unwrap();
+    let sent = w.push(w.request().await).await.unwrap();
+    assert!(sent.sent);
+    let mut there = files.map(|(file, _)| file);
+    there.sort();
+    assert_eq!(sent.committed, there);
+}
+
 /// A key of Stripe's format, in parts: GitHub refuses a push with one in it, a made-up one too.
 fn stripe_key() -> String {
     format!("sk_live_{}", "Zq7Kx2Lm9Rb4Tn6Wd8Vh")

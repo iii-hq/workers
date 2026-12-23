@@ -21,7 +21,7 @@ use crate::check::{
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
 use crate::handoff::{authorized, every_pair_at, own_worktree, retired};
-use crate::leak::{self, Leak, Piece, Secrets};
+use crate::leak::{self, Leak, Piece, Secrets, holds_secrets};
 use crate::tool::{gh, git};
 use crate::types::*;
 
@@ -442,7 +442,7 @@ async fn as_named(
     }
 }
 
-/// No file that is new to the repository has a name a secret would have, in any commit that goes.
+/// No file that is new to the repository is there to hold secrets, in any commit that goes.
 async fn no_secret_file(ws: &Path, changed: &[String]) -> Res<()> {
     let tracked = git(ws, &["ls-tree", "-r", "-z", "--name-only", "HEAD"]).await?;
     let tracked: BTreeSet<&str> = tracked.split('\0').collect();
@@ -456,7 +456,7 @@ async fn no_secret_file(ws: &Path, changed: &[String]) -> Res<()> {
             .filter(|file| !tracked.contains(file.as_str()))
             .cloned(),
     );
-    closed.retain(|file| !iii_open_files::path_is_open(ws, file));
+    closed.retain(|file| holds_secrets(Path::new(file)));
     if closed.is_empty() {
         return Ok(());
     }
