@@ -85,7 +85,6 @@ describe('the line of fixes', () => {
   const with_ = (fixes: FixStatus[], commit: string | null) =>
     lineOf(fixes, { ...base, deploys }, ENV, Date.now(), commit)
   const waits = { id: 'i', title: 'Fix ready · 2 files', detail: 'Checked on this machine.', commit: 'aaa1111' }
-  const press = { label: 'Deploy the fix', run: () => undefined }
 
   it('one that is ready is said beside the next one, at work, asking or failed, while Needs you has it', () => {
     const at = (state: FixStatus['state'], why: string | null = null) =>
@@ -101,22 +100,19 @@ describe('the line of fixes', () => {
     expect(with_([h1({ deployment_id: 'x', deployment_number: 12 })], 'aaa1111').ready?.number).toBe(12)
   })
 
-  it('two that go live together are one button, which says so before the press', () => {
+  it('two that go live together are said before the press', () => {
     const gone = (n: number, by: string) => fix(n, { state: 'stopped', why: 'replaced', goes_with: by })
     const both = with_([gone(41, 'h42'), h1({ ...fix(42), state: 'ready', files: 3, carries: ['h41'] })], 'aaa1111')
     expect(both.ready).toMatchObject({ number: 42, also: 'Fix #41' })
     expect(both.carried.map((f) => f.number)).toEqual([41])
-    const said = namedFix({ ...waits, next: press, deploys: true }, both)
-    expect(said).toMatchObject({ title: 'Fix #42 ready · 2 files', next: { label: 'Deploy both fixes' } })
+    const said = namedFix({ ...waits, next: null, deploys: true }, both)
+    expect(said?.title).toBe('Fix #42 ready · 2 files')
     expect(said?.detail).toMatch(/^With Fix #41\. /)
     const three = with_(
       [gone(41, 'h43'), gone(42, 'h43'), h1({ ...fix(43), state: 'ready', carries: ['h41', 'h42'] })],
       'aaa1111',
     )
-    expect(namedFix({ ...waits, next: press, deploys: true }, three)?.next?.label).toBe('Deploy 3 fixes')
-    // A refused one has another button, which stays as Needs you says it.
-    const again = { ...waits, next: { ...press, label: 'Ask to check it again' }, deploys: false }
-    expect(namedFix(again, both)?.next?.label).toBe('Ask to check it again')
+    expect(namedFix({ ...waits, next: null, deploys: true }, three)?.detail).toMatch(/^With 2 more\. /)
   })
 
   /** Production's failed deployment `n`, with what Needs you has. */
@@ -126,7 +122,8 @@ describe('the line of fixes', () => {
       title: 'Fix ready · 2 files',
       description: 'Checked on this machine.',
       subject: { type: 'fix', value: JSON.stringify({ environment: ENV, commit: 'aaa1111' }) },
-      actions: [{ id: 'deploy', label: 'Deploy the fix' }],
+      // The button is the item's, which says how many go live.
+      actions: [{ id: 'deploy', label: fixes().some((f) => f.carries) ? 'Deploy both fixes' : 'Deploy the fix' }],
       created_at: 1,
     }
     const status = { ...base, deploys, check: null, checks: [], pr: null, agent: a } as Status

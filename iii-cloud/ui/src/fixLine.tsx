@@ -144,19 +144,14 @@ export function lineOf(
   }
 }
 
-/** What Needs you says of the fix, by its deployment, with what its button takes. */
-export function namedFix(fix: FixWaits | null, line: Pick<FixLine, 'ready' | 'carried'>): FixWaits | null {
-  const { ready, carried } = line
+/** What Needs you says of the fix, by its deployment. Its button says already how many go live. */
+export function namedFix(fix: FixWaits | null, line: Pick<FixLine, 'ready'>): FixWaits | null {
+  const { ready } = line
   if (!fix || !ready) return fix
-  const all = carried.length + 1
   return {
     ...fix,
     title: fix.title.replace(/^Fix ready/, `${fixName(ready, 'Fix')} ready`),
     detail: ready.also ? `With ${ready.also}. ${fix.detail}` : fix.detail,
-    next:
-      fix.next && fix.deploys && all > 1
-        ? { ...fix.next, label: all === 2 ? 'Deploy both fixes' : `Deploy ${all} fixes` }
-        : fix.next,
   }
 }
 

@@ -48,6 +48,8 @@ struct Ready {
     cause: Option<String>,
     /// Why it was refused, when the person tried already.
     refused: Option<String>,
+    /// How many ready fixes go up with it.
+    carries: u32,
 }
 
 /// What an item knows of its fix, in its subject. Never in its id, which leaves the machine: iii
@@ -175,9 +177,11 @@ impl Ready {
 
     fn actions(&self) -> Vec<AttentionAction> {
         let next = self.refused.as_deref().map(|code| refusal(code, None).next);
-        let deploy = match self.unpublished() {
-            true => "Deploy",
-            false => "Deploy the fix",
+        let deploy = match self.carries {
+            _ if self.unpublished() => "Deploy".to_owned(),
+            0 => "Deploy the fix".to_owned(),
+            1 => "Deploy both fixes".to_owned(),
+            n => format!("Deploy {} fixes", n + 1),
         };
         let first = match next {
             Some(Next::CheckAgain) => Some(action(
@@ -186,7 +190,7 @@ impl Ready {
                 Some("primary"),
             )),
             Some(Next::Nothing) => None,
-            Some(Next::Deploy) | None => Some(action("deploy", deploy, Some("primary"))),
+            Some(Next::Deploy) | None => Some(action("deploy", &deploy, Some("primary"))),
         };
         first
             .into_iter()
@@ -378,7 +382,8 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
     conn.prepare_cached(
         "SELECT f.activity_id, a.project_id, f.environment_id, f.about, f.deployment_id, f.incident_id,
                 COALESCE(json_extract(f.last, '$.files'), 0), COALESCE(json_extract(f.last, '$.commit'), ''),
-                json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why')
+                json_extract(f.last, '$.cause'), json_extract(f.last, '$.deploy.why'),
+                COALESCE(json_array_length(f.last, '$.carries'), 0)
          FROM fixes f JOIN activities a ON a.id = f.activity_id
          WHERE f.closed_at IS NULL AND json_extract(f.last, '$.state') = 'ready'
            AND COALESCE(json_extract(f.last, '$.deploy.state'), 'refused') = 'refused'",
@@ -395,6 +400,7 @@ fn ready(conn: &Connection) -> rusqlite::Result<Vec<Ready>> {
             commit: r.get(7)?,
             cause: r.get(8)?,
             refused: r.get(9)?,
+            carries: r.get(10)?,
         })
     })?
     .collect()
@@ -1089,6 +1095,39 @@ mod tests {
         assert!(again(&store, &up("d43", 43)).is_empty());
         // Somebody else's ends it, as before.
         assert_eq!(again(&store, &up("d44", 44)), ["clear"]);
+    }
+
+    /// One press puts them all up, and the button says how many: the person's own commits are no fix.
+    #[test]
+    fn a_fix_that_takes_others_along_says_how_many_go_up() {
+        let store = store();
+        let with = |others: &[&str], commit: &str| {
+            let mut last = a_ready(3, commit);
+            last["carries"] = json!(others);
+            last
+        };
+        for (others, label) in [
+            (&[][..], "Deploy the fix"),
+            (&["h1"][..], "Deploy both fixes"),
+            (&["h1", "h2"][..], "Deploy 3 fixes"),
+            // One of them went up by itself meanwhile: the same item says so.
+            (&["h2"][..], "Deploy both fixes"),
+        ] {
+            assert_eq!(
+                told(&store, FAILED, with(others, "a"), &broken()),
+                ["set"],
+                "{label}"
+            );
+            assert_eq!(button(&store), ("deploy".into(), label.into()));
+        }
+        assert_eq!(items(&store).len(), 1);
+        // Refused, the first button is what comes next.
+        let mut refused = with(&["h1"], "a");
+        refused["deploy"] = json!({ "state": "refused", "why": "main_moved" });
+        told(&store, FAILED, refused, &broken());
+        assert_eq!(button(&store).1, "Ask to check it again");
+        told(&store, "unpublished", with(&["h1"], "b"), &broken());
+        assert_eq!(button(&store).1, "Deploy");
     }
 
     #[test]
