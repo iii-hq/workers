@@ -69,7 +69,7 @@ export function Release(props: {
           testTag={props.testTag}
           a11yLabel={label()}
           role="codeSmall"
-          size={size() === 'large' ? 16 : undefined}
+          size={{ small: undefined, large: 16, home: 22 }[size()]}
           tone={TONE[state()]}
         >
           {GLYPHS[state()]}

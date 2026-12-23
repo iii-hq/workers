@@ -37,6 +37,8 @@ function shape(color: string, w: number, h: number, rects: readonly Rect[]): str
 /** Boxes of one color, in a picture `width` by `height` dp. */
 export const Boxes = (props: {
   color: InkColor
+  /** It lets through what is under it: a surface that words stand on. */
+  tint?: boolean
   width: number
   height: number
   of: readonly Rect[]
@@ -48,7 +50,7 @@ export const Boxes = (props: {
     testTag={props.testTag}
     onPress={props.onPress}
     a11yLabel={props.label}
-    src={shape(COLOR[props.color], props.width, props.height, props.of)}
+    src={shape(COLOR[props.color] + (props.tint ? '59' : ''), props.width, props.height, props.of)}
     fit="contain"
     width={props.width}
     height={props.height}

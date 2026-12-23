@@ -33,6 +33,7 @@ import { UpPage } from './pages/up'
 import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
 import { screen } from './ui/parts'
+import { widgets } from './widgets'
 
 defineApp({
   catalog: 6,
@@ -63,4 +64,5 @@ defineApp({
     versions: screen(VersionsPage),
     code: { component: screen(CodePage), modal: true },
   },
+  widgets,
 })

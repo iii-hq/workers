@@ -112,6 +112,12 @@ export function usePlace(): Accessor<boolean> {
   return () => pages()[pages().length - 1] === me
 }
 
+/** On Home nobody waits for an answer: what a widget looks at is asked as rarely as Home needs it. */
+export const Calmly = createContext(false)
+/** What says whether somebody is needed; the rest of a widget may be five minutes old. */
+const NEWS = /^(look|handoffs|summary)/
+const calm = (ask: Ask<unknown>): number => Math.max(ask.every, NEWS.test(ask.key) ? MINUTE : 5 * MINUTE)
+
 /** This device's present, moved on with every reading: what is written relative to it is a minute late at most. */
 const [now, setNow] = createSignal(Date.now())
 
@@ -141,8 +147,9 @@ interface Entry {
   kept: Kept<unknown>
   answered: (value: unknown) => void
   refused: (error: Error) => void
-  /** Who looks at it now. */
+  /** Who looks at it now, and how many of them from a page. */
   watchers: number
+  pages: number
   /** Asked and not back yet. */
   busy: boolean
   /** When it was last tried, epoch ms. */
@@ -186,6 +193,7 @@ function entryOf<T>(ask: Ask<T>): Entry {
         }),
       refused: setError,
       watchers: 0,
+      pages: 0,
       busy: false,
       tried: 0,
       failed: 0,
@@ -200,7 +208,14 @@ function entryOf<T>(ask: Ask<T>): Entry {
 
 /** When it is asked again: a failure waits longer each time, up to five minutes. */
 const dueAt = (e: Entry): number =>
-  e.tried + (e.failed ? Math.min(5 * MINUTE, 5 * SECOND * 2 ** (e.failed - 1)) : e.ask.every)
+  e.tried +
+  (e.failed && e.pages
+    ? Math.min(5 * MINUTE, 5 * SECOND * 2 ** (e.failed - 1))
+    : e.failed
+      ? Math.min(5 * MINUTE, MINUTE * e.failed)
+      : e.pages
+        ? e.ask.every
+        : calm(e.ask))
 
 function fly(): void {
   while (flying < AT_ONCE && queue.length) {
@@ -272,6 +287,7 @@ export interface Answers<T> {
 /** What several questions answer, kept fresh while the calling view is on screen. */
 export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Answers<T>> {
   const onScreen = useContext(OnScreen)
+  const page = useContext(Calmly) ? 0 : 1
   const looking = createMemo(() => iii.env.visible && onScreen())
   const keys = createMemo(
     () => asks(),
@@ -285,11 +301,17 @@ export function useReads<T>(asks: Accessor<readonly Ask<T>[]>): Accessor<Answers
   createEffect(() => {
     if (!looking()) return
     const mine = keys().map((ask) => entryOf(ask))
-    for (const e of mine) e.watchers++
+    for (const e of mine) {
+      e.watchers++
+      e.pages += page
+    }
     // Coming back shows what was there, and asks for what grew old meanwhile.
     untrack(plan)
     onCleanup(() => {
-      for (const e of mine) e.watchers--
+      for (const e of mine) {
+        e.watchers--
+        e.pages -= page
+      }
     })
   })
   createEffect(() => {
@@ -584,7 +606,7 @@ export function useSeen(): { isNew: (id: string) => boolean; see: (id: string) =
 /** The environments whose day is read by the quarter of an hour on the first pages; past these, by the hour. */
 const DETAILED = 24
 
-export function useWorld(more: Accessor<readonly string[]> = () => []): World {
+export function useWorld(more: Accessor<readonly string[]> = () => [], most = DETAILED): World {
   const look = useRead<Look>(() => lookAsk)
   const signedIn = () => look().value?.sign === 'in' && !look().value?.key
   const can = (fn: string) => look().value?.can.has(fn) ?? false
@@ -618,7 +640,7 @@ export function useWorld(more: Accessor<readonly string[]> = () => []): World {
       .map((e) => ({ id: e.id, production: Number(e.production), busy: sum(e.bars.requests) }))
       .sort((a, b) => b.production - a.production || b.busy - a.busy)
       .map((e) => e.id)
-    return [...wanted, ...rest].slice(0, Math.max(DETAILED, wanted.size)).flatMap((id) => byId().get(id) ?? [])
+    return [...wanted, ...rest].slice(0, Math.max(most, wanted.size)).flatMap((id) => byId().get(id) ?? [])
   })
   const days = useReads<Bars>(() => detailed().map((e) => trafficAsk(e, troubled().has(e.id) ? MINUTE : 5 * MINUTE)))
   const bars = (e: Env): Bars => days().get(`traffic ${e.id}`)?.value ?? e.bars

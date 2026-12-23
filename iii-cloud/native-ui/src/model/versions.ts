@@ -2,7 +2,7 @@
 
 import type { Bars, Commit, Deployment, Env, Project } from './api'
 
-const GOING = new Set(['queued', 'in_progress'])
+export const GOING: ReadonlySet<string> = new Set(['queued', 'in_progress'])
 export const isGoing = (d: Deployment | null): boolean => !!d && GOING.has(d.status)
 
 /** Every version that ever served, newest first. */

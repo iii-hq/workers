@@ -1,12 +1,12 @@
 //! The iii-cloud worker's native app for the iii app (the authoring SOP is
 //! `docs/sops/native-ui.md`): what needs the person across every project,
 //! everybody's day on one clock, what version is where, and an environment at
-//! the moment something happened.
+//! the moment something happened, with nine widgets for Home.
 //!
 //! Registers `iii-cloud::native-ui`: internal, with the `native_ui` descriptor
-//! in its metadata, serving `{path: "iii-cloud/native.js"}`. The bundle is
-//! built from `native-ui/` by `build.rs` and embedded at compile time, as the
-//! console UI in `ui.rs` is.
+//! in its metadata, serving `{path: "iii-cloud/native.js"}`. The bundle and
+//! the widgets' declarations are built from `native-ui/` by `build.rs` and
+//! embedded at compile time, as the console UI in `ui.rs` is.
 
 use std::sync::Arc;
 
@@ -25,6 +25,12 @@ const BUNDLE: &str = include_str!(concat!(
     "/native-ui/dist/native.js"
 ));
 
+/// The widgets' declarations, which the same build writes next to it.
+const WIDGETS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/native-ui/dist/native.widgets.json"
+));
+
 fn native_ui() -> NativeUi {
     NativeUi::new("iii-cloud")
         .app(
@@ -34,6 +40,7 @@ fn native_ui() -> NativeUi {
         )
         .bundle(BUNDLE_PATH, BUNDLE)
         .catalog(CATALOG)
+        .widgets(WIDGETS)
 }
 
 /// Registers the app. Call once, after the functions it calls; keep the
@@ -51,7 +58,7 @@ mod tests {
     const OBSERVED: [&str; 2] = ["iii-cloud::on-change", "iii-cloud::on-stream"];
 
     #[test]
-    fn the_descriptor_carries_the_app() {
+    fn the_descriptor_carries_the_app_and_its_widgets() {
         // The builder panics on anything the iii app would refuse.
         assert_eq!(native_ui().function_id(), "iii-cloud::native-ui");
         let meta = native_ui().metadata();
@@ -61,6 +68,19 @@ mod tests {
         assert_eq!(app["bundle"]["path"], BUNDLE_PATH);
         assert_eq!(app["bundle"]["hash"], iii_native_ui::sha256_hex(BUNDLE));
         assert_eq!(app["catalog"], CATALOG);
+        let widgets: Vec<_> = app["widgets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|widget| widget["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            widgets,
+            [
+                "needs", "serving", "day", "everyone", "speed", "memory", "week", "repeats",
+                "queue"
+            ]
+        );
     }
 
     /// A function renamed here and not there would be a page that never
@@ -71,14 +91,21 @@ mod tests {
             .iter()
             .map(|function| function.function_id)
             .collect();
-        let called: Vec<_> = BUNDLE
-            .split(['"', '\'', '`'])
-            .filter(|word| word.starts_with("iii-cloud::"))
-            .collect();
+        let quoted = |text: &str| -> Vec<String> {
+            text.split(['"', '\'', '`'])
+                .filter(|word| word.starts_with("iii-cloud::"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut called = quoted(BUNDLE);
+        // What a widget's form asks for its choices is in its declaration.
+        let options = quoted(WIDGETS);
+        assert!(!options.is_empty());
+        called.extend(options);
         assert!(called.len() > 8, "{called:?}");
         for id in called {
             assert!(
-                served.contains(&id) || OBSERVED.contains(&id),
+                served.contains(&id.as_str()) || OBSERVED.contains(&id.as_str()),
                 "{id} is not served"
             );
         }

@@ -57,7 +57,7 @@ function ink(row: number[], a: number, b: number): void {
   }
 }
 
-/** `rects` in one color (`#EDEDED`) on nothing, `w` by `h` dp. */
+/** `rects` in one color (`#EDEDED`; with two more letters, `#EDEDED66`, it lets through what is under it) on nothing, `w` by `h` dp. */
 export function picture(w: number, h: number, rects: readonly Rect[], color: string): string {
   const px = rects.map((r) => ({
     x: Math.round(r.x * SCALE),
@@ -98,7 +98,8 @@ export function picture(w: number, h: number, rects: readonly Rect[], color: str
     data.push(i + n >= raw.length ? 1 : 0, n & 255, n >>> 8, ~n & 255, (~n >>> 8) & 255, ...part)
   }
   data.push(...u32(((b << 16) | a) >>> 0))
-  const rgb = [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16))
+  const [red, green, blue, over] = [1, 3, 5, 7].map((i) => Number.parseInt(color.slice(i, i + 2) || 'ff', 16))
+  const rgb = [red, green, blue]
   return `data:image/png;base64,${base64([
     137,
     80,
@@ -110,7 +111,7 @@ export function picture(w: number, h: number, rects: readonly Rect[], color: str
     10,
     ...chunk('IHDR', [...u32(wide), ...u32(tall), 1, 3, 0, 0, 0]),
     ...chunk('PLTE', [...rgb, ...rgb]),
-    ...chunk('tRNS', [0, 255]),
+    ...chunk('tRNS', [0, over]),
     ...chunk('IDAT', data),
     ...chunk('IEND', []),
   ])}`

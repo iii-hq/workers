@@ -3,7 +3,7 @@
 //!
 //! - `src/ui.rs` embeds the console UI, `ui/dist/page.js` and `styles.css`;
 //! - `src/native_ui.rs` embeds the native app for the iii app,
-//!   `native-ui/dist/native.js`.
+//!   `native-ui/dist/native.js` and `native.widgets.json`.
 //!
 //! Set `SKIP_UI_BUILD=1` to use the existing `dist/` outputs as they are.
 
@@ -14,7 +14,7 @@ fn main() {
     ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "native-ui",
-        assets: &["dist/native.js"],
+        assets: &["dist/native.js", "dist/native.widgets.json"],
         packages: &["packages/native-ui"],
         extra: &[],
         skip_env: "SKIP_UI_BUILD",

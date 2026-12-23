@@ -20,8 +20,8 @@ export default async function setup(project: TestProject) {
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
       ns: 'iii-cloud',
-      // As in build.mjs, which says why.
-      failBytes: 655_360,
+      // What ships has its own limit (build.mjs), and is smaller: this one keeps what only the tests look for.
+      failBytes: 720_896,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))

@@ -1,0 +1,45 @@
+/**
+ * The deployments of seven days, for the widget of the week. iii cloud is asked only about what this device doesn't
+ * know yet: a deployment that is over never changes, so it is kept here, and an environment where nothing went up since
+ * isn't asked at all.
+ */
+
+import { iii, type JsonObject } from '@iii-dev/native-ui'
+import { type Env, obj, readDeployments, str } from './model/api'
+import { askSince, joined, newestOf, readKept, type Sent, sentOf, WEEK } from './model/week'
+import { MINUTE } from './model/words'
+import { type Ask, cloud, envPath } from './store'
+
+const KEPT = 'week'
+/** Twenty deployments each: more in a week than anybody reads one by one. */
+const PAGES = 5
+let kept: Promise<Record<string, Sent[]>> | null = null
+/** What can't be read here is asked of iii cloud again. */
+const keptHere = () => (kept ??= iii.storage.get(KEPT).then(readKept, () => readKept(null)))
+
+/** `now`: the environment as the projects say it at the time of asking. */
+export const sentAsk = (e: Env, now: () => Env): Ask<readonly Sent[]> => ({
+  key: `sent ${e.id}`,
+  every: 15 * MINUTE,
+  run: async () => {
+    const [all, from] = [await keptHere(), Date.now() - WEEK]
+    const had = joined(all[e.id] ?? [], [], from)
+    const since = askSince(had, newestOf(now()), from)
+    if (since === null) return had
+    const fresh: Sent[] = []
+    let query: JsonObject = { since: new Date(since).toISOString() }
+    for (let page = 0; page < PAGES; page++) {
+      const answer = obj(await cloud(`${envPath(e)}/deployments`, query))
+      fresh.push(...readDeployments(answer).map(sentOf))
+      const cursor = str(answer?.next_cursor)
+      if (!cursor) break
+      query = { ...query, cursor }
+    }
+    const next = joined(had, fresh, from)
+    all[e.id] = next
+    // The others' old ones go too, and an environment with none.
+    for (const [id, sent] of Object.entries(all)) if (!sent.some((s) => s.at >= from)) delete all[id]
+    void iii.storage.set(KEPT, all as unknown as JsonObject).catch(() => undefined)
+    return next
+  },
+})

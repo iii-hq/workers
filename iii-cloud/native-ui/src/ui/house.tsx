@@ -50,7 +50,7 @@ const known = <T,>(value: T | null): T => {
   if (value === null) throw new Refusal('UNREADABLE', 'iii cloud answered something this version can’t read')
   return value
 }
-const machinesAsk = (e: At): Ask<Machines> => ({
+export const machinesAsk = (e: At): Ask<Machines> => ({
   key: `machines ${e.id}`,
   every: 30 * SECOND,
   run: async () => known(readMachines(await cloud(`${envPath(e)}/machines`))),
