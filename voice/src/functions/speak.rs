@@ -1,14 +1,14 @@
 //! `voice::speak` and `voice::speak::stop` — read text aloud.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use base64::Engine as _;
 
-use super::AppState;
+use super::{AppState, agreed_to};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::preset_speech::{self, Ask, Resolved};
 use crate::problem::{self, Problem, Side};
@@ -84,6 +84,11 @@ pub struct Request {
     /// Refuse a preset whose possible router calls exceed the caller's budget.
     #[serde(default)]
     pub max_attempts: Option<usize>,
+    /// Who the person said yes to: the text goes to no other service, and is
+    /// refused with `not_agreed` and that service. As in
+    /// `voice::dictation::start`; absent, nothing is refused.
+    #[serde(default)]
+    pub agreed: Option<Vec<String>>,
 }
 
 pub type Response = Spoken;
@@ -172,13 +177,18 @@ fn as_routed<'a>(cfg: &'a WorkerConfig, resolved: Option<&Resolved>) -> Cow<'a, 
 }
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
-    read(state, req, Reader::Speech).await
+    let cfg = state.cfg.read().await.clone();
+    read(state, cfg, req, Reader::Speech).await
 }
 
-/// Calls use the backend and voice that call::start checks, including
-/// when the caller did not name a voice. A preset could send text elsewhere.
-pub(crate) async fn for_call(state: &AppState, req: Request) -> Result<Response, String> {
-    read(state, req, Reader::Call).await
+/// The call driver has already checked the destination for this sentence.
+/// Keep its snapshot. A language preset could send the text elsewhere.
+pub(crate) async fn for_call(
+    state: &AppState,
+    cfg: Arc<WorkerConfig>,
+    req: Request,
+) -> Result<Response, String> {
+    read(state, cfg, req, Reader::Call).await
 }
 
 enum Reader {
@@ -205,8 +215,12 @@ impl Reader {
     }
 }
 
-async fn read(state: &AppState, mut req: Request, reader: Reader) -> Result<Response, String> {
-    let cfg = state.cfg.read().await.clone();
+async fn read(
+    state: &AppState,
+    cfg: Arc<WorkerConfig>,
+    mut req: Request,
+    reader: Reader,
+) -> Result<Response, String> {
     if let Some(speed) = req.speed {
         check_speed("speed", speed)?;
     }
@@ -217,10 +231,28 @@ async fn read(state: &AppState, mut req: Request, reader: Reader) -> Result<Resp
     if cfg.tts.backend == TtsBackend::Off {
         return Err(Problem::off(Side::Reading).into());
     }
-    let routed = as_routed(&cfg, resolved.as_ref());
-    state.refuse_paid_step(ID, &routed, Side::Reading).await?;
+    if matches!(reader, Reader::Speech) {
+        let routed = as_routed(&cfg, resolved.as_ref());
+        state.refuse_paid_step(ID, &routed, Side::Reading).await?;
+    }
+    let agreed = crate::agreed::Agreed::from(req.agreed.take());
     if let Some(resolved) = resolved {
+        // Check the whole reachable chain before sending text anywhere.
+        // Each qualified id also pins its provider on the router request.
+        if agreed.is_told() {
+            let preset = &cfg.speech.presets[&resolved.preset];
+            for entry in preset_speech::engine_entries(preset) {
+                let provider = crate::router::speech_provider(&entry.model)
+                    .ok_or_else(|| Problem::nobody_can_tell(Side::Reading))?;
+                crate::agreed::may_have(&state.iii, Side::Reading, &agreed, provider).await?;
+            }
+        }
         return speak_preset(state, &cfg, &req, &text, resolved).await;
+    }
+    let mut cfg = agreed_to(state, cfg, Side::Reading, &agreed).await?;
+    if req.require_provider && cfg.tts.backend == TtsBackend::Router {
+        let provider = crate::router::speech_provider(&cfg.tts.router.model).map(str::to_owned);
+        Arc::make_mut(&mut cfg).tts.router.only = provider;
     }
     let say = Say {
         text: &text,

@@ -22,7 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use iii_sdk::IIIClient;
 use tokio::sync::{Mutex, mpsc};
 
+use crate::agreed::{self, Agreed};
 use crate::audio::{self, TARGET_SAMPLE_RATE};
+use crate::cleanup::Leave;
 use crate::config::{SttBackend, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::engine::{self, Engine, FAINT_SPEECH, FinalLoaded, Segment, Step, Stream, Transcript};
@@ -129,6 +131,21 @@ fn remote_label(cfg: &WorkerConfig) -> String {
         SttBackend::Openai => cfg.stt.openai.model.clone(),
         SttBackend::Local | SttBackend::WhisperCpp | SttBackend::Off => String::new(),
     }
+}
+
+/// Choose the actual listener before asking whether the caller agreed to it.
+/// The same choice must reach the router even if the language has a regional
+/// override or the router resolves a bare id during the check.
+pub(crate) fn listening_route(
+    cfg: Arc<WorkerConfig>,
+    language: Option<&str>,
+    agreed: &Agreed,
+) -> Arc<WorkerConfig> {
+    if !agreed.is_told() || cfg.stt.backend != SttBackend::Router {
+        return cfg;
+    }
+    let language = language_choice::normalized(language);
+    Arc::new(with_router_model((*cfg).clone(), language.as_deref()))
 }
 
 /// `cfg` with the router's model settled for a session in `language`, else in
@@ -472,6 +489,12 @@ pub struct Session {
     final_models: Vec<String>,
     /// The language the caller named.
     pub language: Option<String>,
+    /// Who the person said yes to.
+    agreed: Agreed,
+    /// A step of a pipe opened it, or nobody could tell.
+    pub by_a_step: bool,
+    /// The settings it was opened with.
+    had: Arc<WorkerConfig>,
     stream: Ears,
     /// Why an utterance has no text, once one could not be written.
     failure: Option<String>,
@@ -785,6 +808,8 @@ pub struct Written {
     /// What a person can do about it, about a service that failed while the
     /// live words stood in, or about sound without a word in it.
     pub problem: Option<Problem>,
+    /// Who may tidy it.
+    pub leave: Leave,
 }
 
 /// Summary of an open session for `voice::dictation::list`.
@@ -851,15 +876,18 @@ impl Sessions {
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
-        self.start_with(cfg, output_function_id, language).await
+        self.start_with(cfg, output_function_id, language, Agreed::default())
+            .await
     }
 
-    /// The same with the settings in `cfg`, which the session keeps.
+    /// The same with the settings in `cfg`, which the session keeps to its
+    /// end: whoever is chosen meanwhile gets nothing of it.
     pub async fn start_with(
         &self,
         cfg: Arc<WorkerConfig>,
         output_function_id: String,
         language: Option<String>,
+        agreed: Agreed,
     ) -> Result<Arc<Mutex<Session>>, String> {
         validate_output_function_id(&output_function_id)?;
         let max_sessions = cfg.max_sessions;
@@ -872,7 +900,13 @@ impl Sessions {
             return Err(full());
         }
         let handle = self
-            .open_with(cfg, Output::Function(output_function_id), language, None)
+            .open_with(
+                cfg,
+                Output::Function(output_function_id),
+                language,
+                agreed,
+                None,
+            )
             .await?;
         let (id, model) = {
             let session = handle.lock().await;
@@ -906,21 +940,24 @@ impl Sessions {
         language: Option<String>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         let cfg = self.config().await;
-        self.open_with(cfg, output_function_id, language, None)
+        self.open_with(cfg, output_function_id, language, Agreed::default(), None)
             .await
     }
 
-    /// `before`: the live words of the session that this one goes on from.
-    async fn open_with(
+    /// The same with the settings in `cfg`. `before`: the live words of the
+    /// session that this one goes on from.
+    pub(crate) async fn open_with(
         &self,
         cfg: Arc<WorkerConfig>,
         output_function_id: Output,
         language: Option<String>,
+        agreed: Agreed,
         before: Option<Option<Live>>,
     ) -> Result<Arc<Mutex<Session>>, String> {
         if cfg.stt.backend == SttBackend::Off {
             return Err(Problem::off(Side::Listening).into());
         }
+        let had = cfg.clone();
         let language_choice::Plan { live, cfg } =
             self.engine.plan(&cfg, language.as_deref()).await?;
         let cfg = Arc::new(with_router_model(cfg, language.as_deref()));
@@ -985,6 +1022,9 @@ impl Sessions {
             model,
             final_models: Vec::new(),
             language,
+            agreed,
+            by_a_step: false,
+            had,
             stream: match &loaded {
                 Some(loaded) => Ears::Live(loaded.open_stream(), missed),
                 None => Ears::Volume(Box::new(Detector::new(&cfg))),
@@ -1011,19 +1051,28 @@ impl Sessions {
         Ok(Arc::new(Mutex::new(session)))
     }
 
-    /// The session that goes on where `before` ends, for the same reader. A
-    /// service that stopped its live words is not asked for them again.
+    /// The session that goes on where `before` ends, for the same reader, with
+    /// who listens now if its person was asked about them. A service that
+    /// stopped its live words is not asked for them again.
     pub async fn open_next(
         &self,
         before: &Arc<Mutex<Session>>,
     ) -> Result<Arc<Mutex<Session>>, String> {
-        let (output, language, live) = {
+        let (output, language, live, agreed, had) = {
             let before = before.lock().await;
-            let output = before.output_function_id.clone();
-            (output, before.language.clone(), before.live.clone())
+            (
+                before.output_function_id.clone(),
+                before.language.clone(),
+                before.live.clone(),
+                before.agreed.clone(),
+                before.had.clone(),
+            )
         };
-        let cfg = self.config().await;
-        self.open_with(cfg, output, language, Some(live)).await
+        let now = self.config().await;
+        let now = listening_route(now, language.as_deref(), &agreed);
+        let cfg = agreed::held_or(&self.iii, now, Side::Listening, &agreed, &had).await;
+        self.open_with(cfg, output, language, agreed, Some(live))
+            .await
     }
 
     /// Feed one base64 PCM chunk. Returns the milliseconds of audio it held.
@@ -1105,12 +1154,16 @@ impl Sessions {
             .remove(id)
             .ok_or("no dictation session with this session_id")?;
         let transcript = self.close(&handle, discard, reason).await;
-        let (final_models, failure, stood_in, heard) = {
+        let (final_models, failure, stood_in, leave, heard) = {
             let session = handle.lock().await;
             (
                 session.final_models.clone(),
                 session.failure.clone(),
                 session.stood_in.clone(),
+                Leave {
+                    agreed: session.agreed.clone(),
+                    by_a_step: session.by_a_step,
+                },
                 !session.segments.is_empty() || session.duration_secs() >= NO_QUICK_TAP_SECS,
             )
         };
@@ -1142,6 +1195,7 @@ impl Sessions {
             final_models,
             error,
             problem,
+            leave,
         })
     }
 

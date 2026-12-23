@@ -98,7 +98,6 @@ export function VoicePage({
   const latestRefresh = useRef(0)
   const refresh = useCallback(async () => {
     const request = ++latestRefresh.current
-    setRefreshing(true)
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
       if (request !== latestRefresh.current) return
@@ -110,8 +109,6 @@ export function VoicePage({
       if (request === latestRefresh.current) setModels(nextModels)
     } catch (err) {
       if (request === latestRefresh.current) setReportError(errorMessage(err))
-    } finally {
-      if (request === latestRefresh.current) setRefreshing(false)
     }
   }, [host])
 
@@ -132,6 +129,14 @@ export function VoicePage({
   const choiceChanged = useCallback(async () => {
     await Promise.all([refresh(), refreshChoices()])
   }, [refresh, refreshChoices])
+
+  // A background recheck can start on pointerdown. Only the button's
+  // own click may disable it, or the click that follows can be lost.
+  const refreshPage = () => {
+    setRefreshSignal((n) => n + 1)
+    setRefreshing(true)
+    void choiceChanged().finally(() => setRefreshing(false))
+  }
 
   const onProgressDone = useCallback(() => {
     void refresh()
@@ -261,15 +266,7 @@ export function VoicePage({
         title="Voice"
         description={description}
         actions={
-          <IconButton
-            label="Refresh"
-            variant="ghost"
-            disabled={refreshing}
-            onClick={() => {
-              setRefreshSignal((n) => n + 1)
-              void choiceChanged()
-            }}
-          >
+          <IconButton label="Refresh" variant="ghost" disabled={refreshing} onClick={refreshPage}>
             <RefreshCw className={refreshing ? host.uiClasses.spin : undefined} />
           </IconButton>
         }

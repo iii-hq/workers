@@ -172,8 +172,7 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
     key: 'skip-permissions',
     label: 'Skip permission prompts',
     trail: ['Chat'],
-    description:
-      'Claude Code runs with --dangerously-skip-permissions: it edits files, runs commands and uses tools without asking.',
+    description: 'Claude Code edits files and runs commands without asking.',
     keywords: [
       'claude code',
       'permissions',
