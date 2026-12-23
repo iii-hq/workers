@@ -19,7 +19,7 @@ import {
   watchedTo,
 } from '../src/model/agents'
 import { readDeployments } from '../src/model/api'
-import { askReach } from '../src/model/reach'
+import { giveProduction } from '../src/model/reach'
 import {
   act,
   asked,
@@ -238,36 +238,35 @@ describe('all of them', () => {
 })
 
 describe('giving it production', () => {
-  const asks = async (reach: string, ...says: (Json | Error)[]) => {
+  const gives = async (first: Json, second?: Json | Error) => {
     const sent: Json[] = []
-    const call = async (payload: Json) => {
+    const asked = await giveProduction(first, async (payload) => {
       sent.push(payload)
-      const said = says[sent.length - 1]
-      if (said instanceof Error) throw said
-      return said
-    }
-    return { ...(await askReach(call, { handoff_id: 'h', reach })), sent }
+      if (second instanceof Error) throw second
+      return second
+    })
+    return { ...asked, sent }
   }
-  it('takes the word of the first call back in a second', async () => {
-    const { answer, refused, sent } = await asks('production', { confirm: 'w1' }, { reach: 'production' })
-    expect([answer, refused]).toEqual([{ reach: 'production' }, null])
-    expect(sent).toEqual([
-      { handoff_id: 'h', reach: 'production' },
-      { handoff_id: 'h', reach: 'production', confirm: 'w1' },
-    ])
+  const SENT = [{ handoff_id: 'h', reach: 'production', confirm: 'w1' }]
+  it('brings the word back with the reach, whichever call gave it', async () => {
+    const given = { handoff_id: 'h', reach: 'production' }
+    for (const first of [
+      { id: 'h', confirm: 'w1', session_id: 's' },
+      { handoff_id: 'h', confirm: 'w1' },
+    ]) {
+      expect(await gives(first, given)).toEqual({ answer: given, refused: null, sent: SENT })
+    }
   })
-  it('takes one call where the worker asks for no word, and for any other reach', async () => {
-    expect((await asks('production', { reach: 'production' })).sent).toHaveLength(1)
-    // Nobody held for that: a word nobody asked for is not brought back.
-    expect((await asks('prepare', { reach: 'prepare', confirm: 'w1' })).sent).toHaveLength(1)
+  it('asks nothing more where there is no word', async () => {
+    const first = { id: 'h', reach: 'prepare', reach_note: 'no' }
+    expect(await gives(first)).toEqual({ answer: first, refused: null, sent: [] })
   })
-  it('is refused when the second is, and when it only gets another word', async () => {
+  it('is refused when the second call is, and when it gives anything else', async () => {
+    const first = { id: 'h', confirm: 'w1' }
     const no = new Error('no')
-    expect(await asks('production', { id: 'h', confirm: 'w1' }, no)).toMatchObject({ answer: { id: 'h' }, refused: no })
-    const again = await asks('production', { confirm: 'w1' }, { confirm: 'w2' })
-    expect([again.sent.length, again.refused]).toEqual([2, expect.any(Error)])
-  })
-  it('fails as any call does when the first is refused', async () => {
-    await expect(asks('production', new Error('no'))).rejects.toThrow('no')
+    expect(await gives(first, no)).toEqual({ answer: first, refused: no, sent: SENT })
+    for (const other of [{ reach: 'prepare', confirm: 'w2' }, { reach: 'prepare' }, {}]) {
+      expect(await gives(first, other)).toEqual({ answer: first, refused: expect.any(Error), sent: SENT })
+    }
   })
 })

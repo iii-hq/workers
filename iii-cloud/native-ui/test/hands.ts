@@ -200,7 +200,6 @@ export function withHands(w: Worker, rows: () => Json[], says: { feed?: () => Js
   w.more = {
     'iii-cloud::handoffs': (p) => ({ handoffs: rows().filter((r) => p.open == null || r.open === p.open) }),
     'iii-cloud::handoff::brief': says.brief ?? (() => brief()),
-    'iii-cloud::handoff::reach': (p) => ({ handoff_id: p.handoff_id, reach: p.reach, told: true }),
     'iii-cloud::handoff::stop': (p) => ({ id: p.id, stopping: true }),
     'iii-cloud::agent::feed': says.feed ?? (() => feed()),
     'iii-cloud::agent::answer': () => ({ session_id: 'session-1' }),

@@ -68,7 +68,9 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       marker: '[iii-cloud hand-off hand1]',
       delivered: p.kind !== 'deploy_fix',
       session_id: p.kind === 'deploy_fix' ? null : 'session-1',
+      ...(p.reach === 'production' ? { reach: 'prepare', confirm: 'w1' } : p.reach ? { reach: p.reach } : {}),
     }),
+    'iii-cloud::handoff::reach': confirms(),
     'iii-cloud::logs::said': () => ({ read: 0, groups: [] }),
     'iii-cloud::clone': (p) => {
       if (!p.repository) throw new HostError('invalid', 'missing field `repository`')
@@ -103,8 +105,6 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
         (payload: unknown, host: TestHost) => {
           const schema = golden(fn)
           const sent = JSON.parse(JSON.stringify(payload ?? {}))
-          // Giving production is confirmed with a second call; the golden schemas don't name its word yet.
-          if (fn.startsWith('iii-cloud::handoff')) delete sent.confirm
           if (schema) wrong.push(...misfits(sent, schema.request_schema, true).map((m) => `${fn} is asked: ${m}`))
           const said = (w.more[fn] ?? say)(payload as Json, host)
           if (w.lost.delete(fn)) throw new HostError('timeout', 'The engine didn’t answer in time')
@@ -124,6 +124,17 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
     calls: { ...calls, ...options.calls } as TestHostOptions['calls'],
   })
 }
+
+/** Production takes two calls: the first only answers with a word, and the second brings it back. */
+export const confirms =
+  (second: (p: Json) => Json = () => ({})) =>
+  (p: Json): Json => {
+    const says = { handoff_id: p.handoff_id, reach: p.reach, told: true }
+    if (p.reach !== 'production') return says
+    if (!p.confirm) return { ...says, reach: 'prepare', told: false, confirm: 'w1' }
+    if (p.confirm !== 'w1') throw new HostError('CONFIRM_AGAIN', 'That took too long, or this hand-off changed.')
+    return { ...says, ...second(p) }
+  }
 
 /** Every text on screen, in order: what a person reads. */
 export function read(host: TestHost, target?: string): string[] {

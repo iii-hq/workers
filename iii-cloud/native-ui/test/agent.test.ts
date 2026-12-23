@@ -1,7 +1,7 @@
 /** The agent at work, on its page and in the lists: what it is at, how far it goes, its question, and what it did. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
+import { app, called, confirms, DESK, FOLD, hold as press, read, tagged, type Worker, worker } from './fake'
 import { act, asked, asking, feed, hand, line, mended, twenty, verify, watching, wentLive, withHands } from './hands'
 import { at, iso, type Json, NOW, status, type World, world } from './world'
 
@@ -261,27 +261,18 @@ describe('how far it goes', () => {
     await hold('reach:production', 300)
     expect(reaches()).toEqual([])
     await hold('reach:production')
-    expect(reaches()).toEqual([{ handoff_id: ID, reach: 'production' }])
-  })
-  /** A worker that wants production confirmed: the first call changes nothing. */
-  const confirms = (second: () => Json) => (p: Json) =>
-    p.confirm === 'w1' ? second() : { handoff_id: p.handoff_id ?? 'h', reach: 'prepare', told: false, confirm: 'w1' }
-  it('is given with one hold, though the worker wants to hear it twice', async () => {
-    const w = await agent(hand({ reach: 'prepare' }))
-    w.more['iii-cloud::handoff::reach'] = confirms(() => ({ handoff_id: ID, reach: 'production', told: true }))
-    await host.press('reach')
-    await hold('reach:production')
     await host.tick(100)
+    // One hold, though the worker wants to hear it twice.
     expect(reaches()).toEqual([
       { handoff_id: ID, reach: 'production' },
       { handoff_id: ID, reach: 'production', confirm: 'w1' },
     ])
-    expect([said(), there('reach-note')]).toEqual([['It may act on production now'], false])
+    expect([said().slice(-1), there('reach-note')]).toEqual([['It may act on production now'], false])
   })
   it('says where the button is that it wasn’t given, and that it goes as far as before', async () => {
     const w = await agent(hand({ reach: 'prepare' }))
     w.more['iii-cloud::handoff::reach'] = confirms(() => {
-      throw new HostError('CONFIRM_EXPIRED', 'That took longer than a minute.')
+      throw new HostError('CONFIRM_AGAIN', 'That took longer than a minute.')
     })
     await host.press('reach')
     await hold('reach:production')
@@ -303,7 +294,7 @@ describe('how far it goes', () => {
   it('says why the worker holds it back', async () => {
     const note = 'A chat in Claude Code goes as far as preparing it, and production stays yours.'
     const w = await agent(hand({ reach: 'prepare' }))
-    w.more['iii-cloud::handoff::reach'] = (p) => ({ handoff_id: p.handoff_id, reach: 'prepare', told: true, note })
+    w.more['iii-cloud::handoff::reach'] = confirms(() => ({ note }))
     await host.press('reach')
     await hold('reach:production')
     await host.tick(100)
@@ -392,10 +383,21 @@ describe('handing it over', () => {
     expect(last()).toMatchObject({ name: 'agent', params: { id: 'hand-9' } })
   })
   it('opens a chat to send it in when no agent started', async () => {
-    await handing({ delivered: false, session_id: null, reach_note: NOTE })
+    // The word is there to bring back, and a chat the person opens is one the worker never gives production.
+    await handing({
+      delivered: false,
+      session_id: null,
+      reach: 'prepare',
+      reach_note: 'Not started yet.',
+      confirm: 'w1',
+    })
     await hold('hand:production')
     await host.tick(200)
-    expect(read(host, 'came-of')).toEqual([NOTE, 'Open a chat'])
+    expect(read(host, 'came-of')).toEqual([
+      expect.stringMatching(/^No agent started by itself, .* production stays yours\.$/),
+      'Open a chat',
+    ])
+    expect(called(host, 'iii-cloud::handoff::reach')).toEqual([])
     await host.press('open-draft')
     expect(host.chats).toEqual([{ text: expect.stringMatching(/^\[mark\]\n\ntracker keeps/) }])
   })
@@ -410,43 +412,36 @@ describe('handing it over', () => {
     ])
     expect(called(host, 'iii-cloud::handoff::stop')).toEqual([{ id: 'hand-9' }])
   })
-  const refusing = async (first: Json, code = 'CONFIRM_EXPIRED') => {
-    const w = await handing({})
-    w.more['iii-cloud::handoff'] = (p) => {
-      if (p.confirm) throw new HostError(code, 'That took longer than a minute.')
-      return {
-        id: '',
-        marker: '',
-        delivered: false,
-        session_id: null,
-        reused: false,
-        asks: false,
-        ...first,
-        confirm: 'w1',
-      }
-    }
+  const STARTED = { delivered: true, session_id: 's9', reach: 'prepare', confirm: 'w1' }
+  const given = async (second?: () => Json) => {
+    const w = await handing(STARTED)
+    if (second) w.more['iii-cloud::handoff::reach'] = confirms(second)
     await hold('hand:production')
     await host.tick(200)
-    return called(host, 'iii-cloud::handoff').map((p) => p.confirm ?? null)
+    return called(host, 'iii-cloud::handoff::reach')
   }
-  it('starts nothing when production isn’t given, and says so by the buttons', async () => {
-    expect(await refusing({})).toEqual([null, 'w1'])
-    expect(read(host, 'hand-failed')).toEqual([
-      'Production wasn’t given, and nothing was started: That took longer than a minute',
-    ])
-    expect(tagged(host, 'hand:')).toEqual(['look', 'prepare', 'production'])
-    expect(last()?.name).toBe('env')
+  it('gives production with the same hold, once its own chat is there', async () => {
+    expect(await given()).toEqual([{ handoff_id: 'hand-9', reach: 'production', confirm: 'w1' }])
+    expect(called(host, 'iii-cloud::handoff')).toMatchObject([{ kind: 'live_fix', reach: 'production' }])
+    expect(last()).toMatchObject({ name: 'agent', params: { id: 'hand-9' } })
   })
-  it('leaves it at preparing when it was handed over already', async () => {
-    await refusing({ id: 'hand-9', delivered: true, session_id: 's9' })
-    expect(read(host, 'came-of')).toEqual([
-      'It prepares the fix, and production stays yours: That took longer than a minute',
-      'See its work',
+  it('leaves it at preparing when production isn’t given, and says why', async () => {
+    await given(() => {
+      throw new HostError('CONFIRM_AGAIN', 'That took longer than a minute.')
+    })
+    expect([last()?.name, read(host, 'came-of')]).toEqual([
+      'env',
+      ['It prepares the fix, and production stays yours: That took longer than a minute', 'See its work'],
     ])
   })
   it('doesn’t say it wasn’t given when nobody answered', async () => {
-    await refusing({ id: 'hand-9', delivered: true, session_id: 's9' }, 'timeout')
-    expect(read(host, 'hand-failed')[0]).toMatch(/^Nobody answered, and it may act on production now/)
+    await given(() => {
+      throw new HostError('timeout', 'The engine didn’t answer in time')
+    })
+    expect(read(host, 'came-of')).toEqual([
+      'It works on it. Nobody answered whether it may act on production: look at how far it goes.',
+      'See its work',
+    ])
   })
   it('isn’t said to be gone by a list from before it was handed over', async () => {
     const w = await open(
