@@ -364,4 +364,13 @@ mod tests {
         );
         assert_eq!(blocks[1..], [marker(1), image("image/png", "AA")]);
     }
+
+    /// Serialize the whole ACP prompt. The conversation holds only numbered
+    /// markers, and the image bytes follow in separate `PromptBlock::Image` blocks.
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::to_value(render_prompt(&probe::messages())).unwrap();
+        probe::assert_matches("acp", crate::surface::INPUTS, &wire, &[]);
+    }
 }

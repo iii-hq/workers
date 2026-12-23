@@ -125,3 +125,13 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
     ]
 }
+
+/// Inputs published by the stream function for Responses.
+/// The tests in `wire/messages.rs` hold this list to the wire mapping.
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[
+        InputMapping::new("responses", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("responses", InputKind::Image, InputTransport::Inline),
+    ]
+};

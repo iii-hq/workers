@@ -213,10 +213,13 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             ),
             invalid_request_from_serde,
             invalid_request_from_serde,
-            &[],
+            surface::INPUTS,
         )
         .description(surface::STREAM_DESC)
-        .metadata(json!({ "internal": true })),
+        .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+            json!({ "internal": true }),
+            surface::INPUTS,
+        )),
     );
     iii.register_function(
         surface::ABORT_ID,
@@ -285,7 +288,7 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
                 },
                 |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
                 |e: serde_json::Error| invalid_request(format!("bad CountTokensRequest: {e}")),
-                &[],
+                surface::INPUTS,
             )
             .description(surface::COUNT_TOKENS_DESC)
             .metadata(json!({ "internal": true })),

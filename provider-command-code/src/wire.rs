@@ -591,4 +591,15 @@ mod tests {
         assert_eq!(chat[4]["role"], "user");
         assert_eq!(chat[4]["content"], "next");
     }
+
+    #[test]
+    fn the_declared_inputs_are_what_each_route_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let inputs = crate::surface::INPUTS;
+        let messages = probe::messages();
+        let chat = Value::Array(chat_messages(&messages, ""));
+        probe::assert_matches("chat_completions", inputs, &chat, &[]);
+        let anthropic = Value::Array(anthropic_messages(&messages, &mut Vec::new()));
+        probe::assert_matches("messages", inputs, &anthropic, &[]);
+    }
 }

@@ -36,7 +36,7 @@ use crate::antigravity::{
 };
 use crate::frames::Frames;
 use crate::prompt::{host_instructions, render_prompt, upstream_model};
-use crate::{DISPLAY_NAME, PROVIDER_ID, WORKER_ID, host, lock, now_ms};
+use crate::{DISPLAY_NAME, PROVIDER_ID, WORKER_ID, host, lock, now_ms, surface};
 
 pub const STREAM_ID: &str = "provider::antigravity::stream";
 pub const ABORT_ID: &str = "provider::antigravity::abort";
@@ -221,12 +221,15 @@ impl Provider {
                 move |input: ProviderStreamInput| provider.clone().stream(input),
                 bad_stream_input,
                 bad_stream_input,
-                &[],
+                surface::INPUTS,
             )
             .description(format!(
                 "Stream a {DISPLAY_NAME} turn through the local agy over ACP."
             ))
-            .metadata(internal.clone()),
+            .metadata(llm_router::provider_scaffold::inputs::with_mappings(
+                internal.clone(),
+                surface::INPUTS,
+            )),
         );
         self.iii.register_function(
             ABORT_ID,

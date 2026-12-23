@@ -730,4 +730,11 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::Value::Array(to_wire_messages(&probe::messages(), "", "probe"));
+        probe::assert_matches("responses", crate::surface::INPUTS, &wire, &[]);
+    }
 }
