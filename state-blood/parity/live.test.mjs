@@ -165,6 +165,39 @@ test('goes on saving when no call comes', async () => {
   })
 })
 
+test('goes on saving when the engine does not answer', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const relay = await startRelay(engine.url)
+  try {
+    await withWorker({ url: relay.url, dataDir, saveMs: 3000 }, async () => {
+      for (let i = 0; i < 40; i++) await call('set', { scope: 's' + i, key: 'k', value: i })
+      relay.silence()
+      // One attempt to connect takes 10 s and can come before the save, but not between two scopes.
+      await waitFor(() => readdirSync(dataDir).filter((file) => file.endsWith('.bin')).length === 40, 15000)
+      relay.close()
+    })
+  } finally {
+    relay.close()
+  }
+})
+
+test('connects again while the disk fails', async () => {
+  const dataDir = join(tempDir(), 'data')
+  const relay = await startRelay(engine.url)
+  try {
+    // The scopes take longer to fail than the time between two saves.
+    await withWorker({ url: relay.url, dataDir, saveMs: 100 }, async (worker) => {
+      writeFileSync(dataDir, 'not a directory')
+      for (let i = 0; i < 300; i++) await call('set', { scope: 's' + i, key: 'k', value: i })
+      await waitFor(() => /could not save 300 scope/.test(worker.logs), 5000)
+      relay.cut()
+      await waitFor(async () => (await call('get', { scope: 's7', key: 'k' })) === 7, 8000)
+    })
+  } finally {
+    relay.close()
+  }
+})
+
 /** The file of a scope with this JSON, longer than 8 bytes, as src/rkyv.blood describes it. */
 function scopeFile(json) {
   const text = Buffer.from(json)

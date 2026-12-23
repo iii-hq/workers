@@ -124,7 +124,8 @@ priv fn connect(
     writer: Writer,
 ) -> Option<session.Session> needs { std.sys.Host, http.HostLookup } {
     loop {
-        if std.sys.Clock.now() >= w.retry_at {
+        // An attempt can hold this task for 10 s, and the writer would wait for its next scope.
+        if !w.saver.busy() && std.sys.Clock.now() >= w.retry_at {
             w.retry_at = after(RETRY_MS)
             try { return .Some(session.Session.open(w.cfg, id, functions)?) } catch {
                 e => note("cannot connect to ${w.cfg.url}: ${e.why}"),
@@ -177,7 +178,8 @@ priv fn answer(mut store: store.Store, invocation_id: str, function_id: str, dat
 
 /// Moves the saving on and never waits for the disk.
 priv fn save(mut w: Worker, writer: Writer) needs { std.sys.Host } {
-    if std.sys.Clock.now() >= w.save_at {
+    // Not while one runs: between two saves there is a turn for connect, also when each save is slow.
+    if !w.saver.busy() && std.sys.Clock.now() >= w.save_at {
         w.saver.request(.None)
         w.save_at = after(w.save_ms)
     }

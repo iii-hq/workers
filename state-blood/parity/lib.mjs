@@ -122,22 +122,25 @@ export async function startEngine() {
   return engine
 }
 
-/** A TCP relay to the engine whose connections the test can cut. The engine's first answer waits holdMs. */
+/** A TCP relay to the engine whose connections the test can cut. The engine's first answer waits holdMs.
+ * After silence() it cuts them, takes new ones and never answers. */
 export async function startRelay(engineUrl, holdMs = 0) {
   const target = Number(new URL(engineUrl).port)
   const pairs = new Set()
+  let silent = false
   const server = createServer((near) => {
     const pair = [near, connect(target, '127.0.0.1')]
     pairs.add(pair)
     pair.forEach((socket, i) => {
-      setTimeout(() => socket.pipe(pair[1 - i]), i * holdMs)
+      if (!silent) setTimeout(() => socket.pipe(pair[1 - i]), i * holdMs)
       socket.on('error', () => {})
       socket.on('close', () => (pair[1 - i].destroy(), pairs.delete(pair)))
     })
   })
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   const cut = () => pairs.forEach((pair) => pair.forEach((socket) => socket.destroy()))
-  return { url: 'ws://127.0.0.1:' + server.address().port, cut, close: () => (cut(), server.close()) }
+  const silence = () => ((silent = true), cut())
+  return { url: 'ws://127.0.0.1:' + server.address().port, cut, silence, close: () => (cut(), server.close()) }
 }
 
 export function startBlood({ url, dataDir, namespace = 'blood', saveMs = 200 }) {
