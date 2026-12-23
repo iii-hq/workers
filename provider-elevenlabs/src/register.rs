@@ -178,6 +178,19 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
             .metadata(json!({ "internal": true })),
         );
     }
+    {
+        let (iii_check, http_check, cache_check) = (iii.clone(), http.clone(), cache.clone());
+        iii.register_function(
+            surface::CHECK_ID,
+            RegisterFunction::new_async(move |req: llm_router::check::CheckRequest| {
+                let (iii, http, cache) =
+                    (iii_check.clone(), http_check.clone(), cache_check.clone());
+                async move { crate::check::check(&iii, &http, &cache, req).await }
+            })
+            .description(surface::CHECK_DESC)
+            .metadata(json!({ "internal": true })),
+        );
+    }
     iii.register_function(
         surface::REFRESH_MODELS_ID,
         RegisterFunction::new_async(make_refresh_models(iii.clone(), http.clone()))

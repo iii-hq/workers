@@ -2,9 +2,12 @@
 //! with Scribe and text to speech with the Eleven voices, served as
 //! `provider::elevenlabs::transcribe` / `provider::elevenlabs::speak`
 //! behind `router::transcribe` / `router::speak`, and the account's voices as
-//! `provider::elevenlabs::voices` behind `router::voices::list`. No chat surface: the
-//! provider declares only speech models, so chat routing never lands here.
+//! `provider::elevenlabs::voices` behind `router::voices::list`. What the key may
+//! do is `provider::elevenlabs::check`, behind `router::provider::check`. No chat
+//! surface: the provider declares only speech models, so chat routing never
+//! lands here.
 
+pub mod check;
 pub mod discovery;
 pub mod errors;
 pub mod manifest;
@@ -13,6 +16,8 @@ pub mod router_client;
 pub mod speech;
 pub mod state;
 pub mod surface;
+#[cfg(test)]
+mod test_server;
 pub mod voices;
 
 /// The provider id — also the `provider::<id>::*` function prefix and the

@@ -3,10 +3,10 @@
 ElevenLabs speech behind [llm-router](https://github.com/iii-hq/workers/tree/main/llm-router): speech to text with
 Scribe and text to speech with the Eleven voices. The worker implements the
 speech half of the provider protocol, `provider::elevenlabs::transcribe`,
-`provider::elevenlabs::speak` and `provider::elevenlabs::voices`, so
-`router::transcribe`, `router::speak` and `router::voices::list` reach
-ElevenLabs without any caller knowing its API. The
-voice worker uses them with `stt.backend: router` / `tts.backend: router`.
+`provider::elevenlabs::speak`, `provider::elevenlabs::voices` and
+`provider::elevenlabs::check`, so `router::transcribe`, `router::speak`,
+`router::voices::list` and `router::provider::check` reach ElevenLabs without
+any caller knowing its API. The voice worker uses them with `stt.backend: router` / `tts.backend: router`.
 
 There is no chat surface: the provider declares only speech models, so
 chat routing never lands here and chat pickers never list its models.
@@ -21,6 +21,12 @@ Then put the key where the router reads it: `ELEVENLABS_API_KEY` in the
 router's environment, or paste it into the `elevenlabs` block of the
 llm-router entry in the console's Settings. The catalog fills the moment a
 key lands.
+
+New ElevenLabs keys carry no permission until it is given. Text to Speech lets
+this worker speak, Speech to Text lets it write, Voices (read) lists the
+account's voices and User shows the credits. Each works without the others.
+Without Models, the catalog holds the models known to this worker instead of
+the live list.
 
 ## Models
 
@@ -40,6 +46,7 @@ worker serves batch requests only).
 | `provider::elevenlabs::transcribe` | `{model?, audio_base64, mime?, language?}` | `{model, text, segments[{text, start_secs, end_secs}], language, duration_secs}` |
 | `provider::elevenlabs::speak` | `{model?, text, voice?, format?, language?, speed?}` | `{model, audio_base64, mime, voice}` |
 | `provider::elevenlabs::voices` | `{model?, language?, search?}` | `{voices[{id, name, languages[], gender?, description?, preview_url?, own?, category?}], searched?, more?}` |
+| `provider::elevenlabs::check` | `{spend?}` | `{checks[{id, name, state, says, how?, proof?}], credits?{left, limit, resets_at_ms?}, manage_url}` |
 | `provider::elevenlabs::refresh_models` | `{}` | `{ok, count}` |
 
 - `voice` is a voice id or the name of a voice on the account (`George`,
@@ -50,12 +57,21 @@ worker serves batch requests only).
   recorded sample and spends no credits. A gateway without the `v2` list
   answers through `GET /v1/voices`. The key needs ElevenLabs' permission to
   read voices.
+- `check` asks ElevenLabs what the key may do, one line each: `signs_in`,
+  `reads_aloud`, `writes_speech`, `lists_voices`, `shows_credits`. No request
+  reads a key's permissions back, so it lists what can be listed and sends two
+  requests that cannot be carried out: speech without a text, a transcript
+  without a recording. A missing permission is a `no`. Any other refusal is
+  `unknown`, because ElevenLabs does not document that the permission is looked
+  at first; `spend: true` then says the word "Hi" and transcribes one second of
+  silence, and the line becomes `yes` or `no`.
 - `format` is `mp3` (default, `audio/mpeg`), `wav` (16 kHz PCM wrapped in a
   WAV container, `audio/wav`), `pcm16` (`audio/pcm`) or `opus` (`audio/ogg`).
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one.
 - Errors carry stable prefixes: `provider/not_configured`,
-  `provider/auth_expired`, `provider/quota_exceeded` (no credits left),
+  `provider/auth_expired`, `provider/permission_denied` (the key lacks the
+  permission for this), `provider/quota_exceeded` (no credits left),
   `provider/voice_not_found`, `provider/rate_limited`,
   `provider/invalid_input`, `provider/upstream_transient`.
 

@@ -398,7 +398,7 @@ async fn ask(
                 )
                 .into()
             } else {
-                provider_failure(provider, &e)
+                provider_failure(provider, "list its voices", &e)
             }
         })?;
     serde_json::from_value(reply).map_err(|_| {
@@ -412,14 +412,15 @@ async fn ask(
 
 /// Providers may include excerpts of a failed HTTP response in their
 /// errors. Keep the code, but leave the response body and stack behind.
-fn provider_failure(provider: &str, error: &Error) -> Error {
+/// `task` is what it failed to do.
+pub(crate) fn provider_failure(provider: &str, task: &str, error: &Error) -> Error {
     let (code, message) = match error {
         Error::Remote { code, message, .. } => (code.as_str(), message.as_str()),
         Error::Handler(text) => ("invocation_failed", text.as_str()),
         _ => {
             return RouterError::new(
                 RouterCode::ProviderUnavailable,
-                format!("Could not reach {provider} to list voices."),
+                format!("Could not reach {provider} to {task}."),
             )
             .into();
         }
@@ -442,7 +443,7 @@ fn provider_failure(provider: &str, error: &Error) -> Error {
     }
     Error::Remote {
         code: code.to_owned(),
-        message: format!("Provider {provider} could not list its voices."),
+        message: format!("Provider {provider} failed to {task}."),
         stacktrace: None,
     }
 }
@@ -678,6 +679,7 @@ mod tests {
         ] {
             let failure = provider_failure(
                 "p",
+                "list its voices",
                 &Error::Remote {
                     code: code.into(),
                     message: message.into(),

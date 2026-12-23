@@ -36,6 +36,12 @@
   (`searched: true`) and by the router otherwise; `more` names providers with
   more voices than they listed. All optional: a provider that answers as
   before is listed as before, and gets `search` only when a caller sent one.
+- **`router::provider::check`: what a provider's key may do**, one line per
+  permission (`yes`, `no` with how to fix it, or `unknown`), the credits left
+  when the key may show them, and the page where keys are edited. Answered by
+  the new optional `provider::<id>::check`; a provider without it is
+  `supported: false`. It spends nothing unless `spend: true` asks to settle an
+  `unknown` with the smallest real request.
 
 ## 1.7.0
 

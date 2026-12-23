@@ -288,43 +288,8 @@ pub async fn voices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_server::{Asked, server};
     use serde_json::json;
-    use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    /// Answers as the public API documents, from `answer(path and query)`;
-    /// keeps the request lines and whether each brought the key.
-    async fn server(
-        answer: impl Fn(&str) -> (u16, String) + Send + 'static,
-    ) -> (String, Arc<Mutex<Vec<(String, bool)>>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let log = asked.clone();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let mut head = Vec::new();
-                let mut buffer = [0u8; 4096];
-                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match socket.read(&mut buffer).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => head.extend_from_slice(&buffer[..n]),
-                    }
-                }
-                let head = String::from_utf8_lossy(&head).into_owned();
-                let path = head.split(' ').nth(1).unwrap_or_default().to_string();
-                let key = head.to_ascii_lowercase().contains("xi-api-key: test-key");
-                log.lock().unwrap().push((path.clone(), key));
-                let (status, body) = answer(&path);
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = socket.write_all(reply.as_bytes()).await;
-            }
-        });
-        (host, asked)
-    }
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(5)
@@ -375,7 +340,8 @@ mod tests {
 
     #[tokio::test]
     async fn every_page_is_read_once_and_a_row_without_an_id_is_skipped() {
-        let (host, asked) = server(|path| {
+        let (host, asked) = server(|asked| {
+            let path = asked.path.as_str();
             let body = if path.contains("next_page_token=second") {
                 json!({ "voices": [voice("b"), voice("c")], "has_more": false, "next_page_token": null })
             } else {
@@ -394,8 +360,8 @@ mod tests {
         assert!(!found.more && !found.searched);
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 2);
-        assert!(asked[0].0.starts_with("/v2/voices?page_size=100"));
-        assert!(asked.iter().all(|(_, key)| *key));
+        assert!(asked[0].path.starts_with("/v2/voices?page_size=100"));
+        assert!(asked.iter().all(|asked| asked.key == "test-key"));
     }
 
     #[tokio::test]
@@ -418,12 +384,13 @@ mod tests {
         .await
         .unwrap();
         assert!(found.searched);
-        assert!(asked.lock().unwrap()[0].0.contains("search=mi+%26+ra"));
+        assert!(asked.lock().unwrap()[0].path.contains("search=mi+%26+ra"));
     }
 
     #[tokio::test]
     async fn an_account_with_too_many_voices_says_there_are_more() {
-        let (host, asked) = server(|path| {
+        let (host, asked) = server(|asked| {
+            let path = asked.path.as_str();
             (
                 200,
                 json!({ "voices": [voice(path)], "has_more": true, "next_page_token": path.len().to_string() })
@@ -441,7 +408,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_later_page_that_fails_keeps_the_ones_that_came() {
-        let (host, _) = server(|path| {
+        let (host, _) = server(|asked| {
+            let path = asked.path.as_str();
             if path.contains("next_page_token") {
                 (500, "{}".into())
             } else {
@@ -463,7 +431,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_without_the_paged_list_answers_with_the_old_one() {
-        let answer = |path: &str| {
+        let answer = |asked: &Asked| {
+            let path = asked.path.as_str();
             if path.ends_with("/v1/voices") || path == "/speech/voices" {
                 (200, json!({ "voices": [voice("a")] }).to_string())
             } else {

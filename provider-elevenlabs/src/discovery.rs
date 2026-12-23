@@ -3,6 +3,7 @@
 //! models are not on that list, so they are declared here. The configured
 //! credential gates the slice: no key, empty catalog, so pickers never show
 //! unusable rows.
+use crate::errors::{Refusal, refusal, upstream_status};
 use crate::speech::{api_url_or_default, secret_of};
 use crate::{PROVIDER_ID, router_client, state};
 use futures::future::BoxFuture;
@@ -27,8 +28,9 @@ pub const STT_MODELS: [(&str, &str); 4] = [
 ];
 
 /// Text-to-speech models to declare before the first refresh lands, so a
-/// fresh install has something to pick.
-const STATIC_TTS_MODELS: [(&str, &str); 3] = [
+/// fresh install has something to pick, and for a key that may not list them.
+const STATIC_TTS_MODELS: [(&str, &str); 4] = [
+    ("eleven_v4", "Eleven v4"),
     ("eleven_multilingual_v2", "Eleven Multilingual v2"),
     ("eleven_flash_v2_5", "Eleven Flash v2.5"),
     ("eleven_v3", "Eleven v3"),
@@ -119,6 +121,23 @@ pub fn parse_live_models(json: &serde_json::Value) -> Result<Vec<Model>, Error> 
     Ok(models)
 }
 
+/// The slice from the answer to `GET /v1/models`. A key without the Models
+/// permission, as new keys are, can still speak and write: it gets the models
+/// known here.
+fn models_from(status: u16, body: &str) -> Result<Vec<Model>, Error> {
+    if refusal(status, body) == Refusal::Permission {
+        return Ok(static_models());
+    }
+    if !(200..300).contains(&status) {
+        return Err(upstream_status(status, body));
+    }
+    let json = serde_json::from_str(body)
+        .map_err(|e| Error::Handler(format!("provider/bad_response: models list: {e}")))?;
+    let mut models = stt_models();
+    models.extend(parse_live_models(&json)?);
+    Ok(models)
+}
+
 /// The refresh flow; returns the reconciled slice size.
 pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<usize, Error> {
     let token = state::load_token(iii).await;
@@ -144,16 +163,11 @@ pub async fn refresh_models(iii: &IIIClient, http: &reqwest::Client) -> Result<u
         .await
         .map_err(|e| Error::Handler(format!("provider/upstream: models fetch failed: {e}")))?;
     let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let body = response.text().await.unwrap_or_default();
-        return Err(crate::errors::upstream_status(status, &body));
-    }
-    let json: serde_json::Value = response
-        .json()
+    let body = response
+        .text()
         .await
         .map_err(|e| Error::Handler(format!("provider/bad_response: models list: {e}")))?;
-    let mut models = stt_models();
-    models.extend(parse_live_models(&json)?);
+    let models = models_from(status, &body)?;
     let count = models.len();
     router_client::reconcile(iii, models, token.as_deref()).await?;
     Ok(count)
@@ -206,6 +220,21 @@ mod tests {
             vec!["en", "hi"]
         );
         assert_eq!(models[0].context_window, 0);
+    }
+
+    #[test]
+    fn a_key_that_may_not_list_models_still_has_the_known_ones() {
+        let missing = r#"{"detail":{"code":"missing_permissions","message":"models_read"}}"#;
+        let ids = |models: Vec<Model>| models.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(models_from(401, missing).unwrap()),
+            ids(static_models())
+        );
+        let refused = r#"{"detail":{"code":"invalid_api_key","message":"m"}}"#;
+        assert!(models_from(401, refused).is_err());
+        assert!(models_from(503, "").is_err());
+        let live = r#"[{"model_id":"eleven_v9","can_do_text_to_speech":true}]"#;
+        assert!(ids(models_from(200, live).unwrap()).contains(&"eleven_v9".to_string()));
     }
 
     #[test]

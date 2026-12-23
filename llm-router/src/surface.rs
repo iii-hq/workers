@@ -108,6 +108,12 @@ pub const PROVIDER_LIST_DESC: &str = "List registered providers with their confi
      its preferences name, else its first declared preference present in the catalog, else the \
      closest same-family model; default_thinking_level).";
 
+pub const PROVIDER_CHECK_ID: &str = "router::provider::check";
+pub const PROVIDER_CHECK_DESC: &str = "What a provider's key may do, one line per permission: {provider, spend?} to \
+     {provider, supported, checks: [{id, name, state: yes|no|unknown, says, how?, proof?}], \
+     credits?, manage_url?}, from provider::<id>::check. Spends nothing unless spend is true; \
+     never returns the key.";
+
 pub const ROUTE_ID: &str = "router::route";
 pub const ROUTE_DESC: &str = "Read-only routing preview: resolve {model, provider?} to the chosen \
      provider + ordered candidates without streaming.";
@@ -218,6 +224,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             MODELS_SUPPORTS_DESC,
         ),
         spec::<ProviderListRequest, ProviderListResponse>(PROVIDER_LIST_ID, PROVIDER_LIST_DESC),
+        spec::<crate::check::ProviderCheckRequest, crate::check::ProviderCheckResponse>(
+            PROVIDER_CHECK_ID,
+            PROVIDER_CHECK_DESC,
+        ),
         spec::<RouteRequest, RouteResponse>(ROUTE_ID, ROUTE_DESC),
         spec::<ProviderRegisterRequest, ProviderRegisterResponse>(
             PROVIDER_REGISTER_ID,

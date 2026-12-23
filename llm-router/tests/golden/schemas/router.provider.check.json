@@ -1,0 +1,158 @@
+{
+  "description": "What a provider's key may do, one line per permission: {provider, spend?} to {provider, supported, checks: [{id, name, state: yes|no|unknown, says, how?, proof?}], credits?, manage_url?}, from provider::<id>::check. Spends nothing unless spend is true; never returns the key.",
+  "function_id": "router::provider::check",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "provider": {
+        "description": "Provider id.",
+        "type": "string"
+      },
+      "spend": {
+        "default": null,
+        "description": "Settle what a free request cannot, with the smallest real one: it uses the account (each `proof` says how much). Off when omitted.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "provider"
+    ],
+    "title": "ProviderCheckRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Check": {
+        "description": "One thing a key may or may not do.",
+        "properties": {
+          "how": {
+            "description": "On `no`: how to give the key that permission.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "`signs_in`, `reads_aloud`, `writes_speech`, `lists_voices`, `shows_credits`, or one of the provider's own.",
+            "type": "string"
+          },
+          "name": {
+            "description": "What a person calls it.",
+            "type": "string"
+          },
+          "proof": {
+            "description": "On `unknown`: what `spend: true` would use to settle it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "says": {
+            "description": "One sentence: what it means, or what stops working.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/CheckState"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "says",
+          "state"
+        ],
+        "type": "object"
+      },
+      "CheckState": {
+        "oneOf": [
+          {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Nobody could tell; `says` says why.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "Credits": {
+        "description": "What is left of the account's credits, in the service's own unit.",
+        "properties": {
+          "left": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "limit": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "resets_at_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "left",
+          "limit"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`provider::<id>::check`'s answer.",
+    "properties": {
+      "checks": {
+        "default": [],
+        "items": {
+          "$ref": "#/definitions/Check"
+        },
+        "type": "array"
+      },
+      "credits": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Credits"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Absent when the key may not show them."
+      },
+      "manage_url": {
+        "description": "The page of the service where keys are edited.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "provider": {
+        "type": "string"
+      },
+      "supported": {
+        "description": "`false`: this provider has no check, and `checks` is empty.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "provider",
+      "supported"
+    ],
+    "title": "ProviderCheckResponse",
+    "type": "object"
+  }
+}

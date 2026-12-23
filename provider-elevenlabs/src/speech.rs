@@ -277,7 +277,7 @@ fn speak_format(format: Option<&str>) -> Result<(&'static str, &'static str, boo
 }
 
 /// A 16 kHz mono 16-bit WAV around raw little-endian PCM.
-fn wav_from_pcm16(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
+pub(crate) fn wav_from_pcm16(pcm: &[u8], sample_rate: u32) -> Vec<u8> {
     let data_len = pcm.len() as u32;
     let byte_rate = sample_rate * 2;
     let mut out = Vec::with_capacity(44 + pcm.len());
