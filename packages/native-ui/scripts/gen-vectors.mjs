@@ -30,7 +30,7 @@
  *   is in dp of the node's box, from its left and top. Doubles compare
  *   within 1e-6. A key that isn't there is what the prop's own absence is.
  *   lines: {role: dp}, the line heights the cases were worked out with
- *     (enums.textRole at the default text size): give them to your code in
+ *     (surface.words at the default text size): give them to your code in
  *     place of the theme's.
  *   sets: {name: {boards, labels}}, the worlds the cases name in `set`, as
  *     Canvas.boards and labels take them.
@@ -556,6 +556,37 @@ const SETS = {
       { id: 'tracking', x: 690, y: 422, text: 'Order tracking', detail: '3 screens', place: 'below' },
     ],
   },
+  // Tall, with words in the middle, where they take no room at an end.
+  beside: {
+    boards: [
+      { id: 'plan', x: 0, y: 0, w: 700, h: 1500 },
+      { id: 'note', x: 800, y: 600, w: 300, h: 400, title: 'A note' },
+    ],
+    labels: [
+      { id: 'over', x: 800, y: 300, text: 'Beside it' },
+      { id: 'under', x: 800, y: 1100, text: 'And under it', detail: 'two lines', place: 'below' },
+    ],
+  },
+  // The same with words a little in from its ends: they ask for what they take past it, and no more.
+  inside: {
+    boards: [
+      { id: 'plan', x: 0, y: 0, w: 700, h: 1500 },
+      { id: 'note', x: 800, y: 20, w: 300, h: 400, playable: true },
+    ],
+    labels: [
+      { id: 'big', x: 800, y: 60, text: 'Large words', role: 'display' },
+      { id: 'under', x: 800, y: 1480, text: 'Under it', detail: 'two lines', place: 'below' },
+      { id: 'small', x: 0, y: 1500, text: 'Small words', role: 'small', place: 'below' },
+    ],
+  },
+  // Wide: nothing is as tall as the room, and the middle is that of all of it, words included.
+  wide: {
+    boards: [{ id: 'plan', x: 0, y: 0, w: 4000, h: 600 }],
+    labels: [
+      { id: 'over', x: 0, y: 40, text: 'A little in' },
+      { id: 'under', x: 0, y: 600, text: 'Right at the end', place: 'below' },
+    ],
+  },
   one: { boards: [{ id: 'cart', x: 100, y: 200, ...PHONE }], labels: [] },
   tiny: { boards: [{ id: 'dot', x: 0, y: 0, w: 4, h: 4 }], labels: [] },
   words: { boards: [], labels: [{ id: 'here', x: 300, y: 80, text: 'Nothing here yet' }] },
@@ -637,6 +668,17 @@ const VIEWS = [
     { inset: { end: 320 }, rtl: true },
   ],
   ['all of a library, with names under the drawings', 'library', DESKTOP, { all: true }],
+  ['all, with words in the middle: no room for them at the ends', 'beside', DESKTOP, { all: true }],
+  ['all, with words a little in from the ends: room for what they take past them', 'inside', DESKTOP, { all: true }],
+  ['the same, with no pad', 'inside', PHONE_BOX, { all: true, pad: 0 }],
+  [
+    'the same, in a low box: 48 dp left by the pad and the most a word takes at each end is enough',
+    'inside',
+    [700, 180],
+    { all: true },
+  ],
+  ['the same, in a lower one: the pad and the words count as 0', 'inside', [700, 179], { all: true }],
+  ['all of something wide: its words are in the middle with it', 'wide', DESKTOP, { all: true }],
   ['all of one board: larger than its size', 'one', [1200, 2400], { all: true }],
   ['all of something tiny: no further than limits.maxCanvasZoom', 'tiny', DESKTOP, { all: true }],
   ['all of a label alone', 'words', DESKTOP, { all: true }],

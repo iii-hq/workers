@@ -25,6 +25,7 @@ import { pkg } from './helpers'
 type Named = { name: string }
 type InBox = Named & { set: string; box: Size; inset?: Inset; rtl?: boolean }
 const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/surface.json'), 'utf8')) as {
+  lines: Record<string, number>
   sets: Record<string, World>
   views: (InBox & { view: Record<string, unknown> | null; from?: Camera; bar?: number; to: Camera | null })[]
   moves: (InBox & { from: Camera; move: Record<string, never>; to: Camera })[]
@@ -47,7 +48,7 @@ const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/surface.json'), 'utf8
   })[]
   handles: (Named & { page: { w: number }; resize: { min: number; max: number }; end: { w: number; h?: number } })[]
 }
-const { sets } = vectors
+const { sets, lines } = vectors
 const catalog = JSON.parse(readFileSync(join(pkg, 'catalog.json'), 'utf8'))
 const NEAR = 1e-5
 const named = <T extends Named>(list: T[], name: string): T => {
@@ -62,6 +63,19 @@ const edges = ({ x, y, zoom }: Camera, r: { x: number; y: number; w?: number; h?
   (r.x + (r.w ?? 0) - x) * zoom,
   (r.y + (r.h ?? 0) - y) * zoom,
 ]
+/** From where to where `camera` draws each line of titles and each label, down the box (surface.words). */
+const words = (world: World, { y, zoom }: Camera): [number, number][] => {
+  const titles = placed(world.boards).filter((b) => b.title || b.playable)
+  const over = (from: number, line: number): [number, number] => [from - 6 - line, from - 6]
+  return [
+    ...titles.map((b) => over((b.y - y) * zoom, 16)),
+    ...world.labels.map((l): [number, number] => {
+      const at = (l.y - y) * zoom
+      if (l.place === 'below') return [at + 10, at + 10 + lines[l.role ?? 'strong'] + (l.detail ? 16 : 0)]
+      return over(titles.some((b) => b.y === l.y) ? at - 22 : at, lines[l.role ?? 'heading'])
+    }),
+  ]
+}
 const everything = (world: World) => [...placed(world.boards), ...world.labels.filter((l) => typeof l.x === 'number')]
 
 /** Every camera the file ends at, with the free area it is in. */
@@ -84,6 +98,8 @@ describe('the limits it counts with', () => {
     expect(named(handles, 'no further in than limits.minPageWidth').end.w).toBe(LIMITS.minPageWidth)
     expect(placePage([400, 400], { w: 390, h: 1 }).h).toBe(LIMITS.minPageHeight)
     expect(placePage([400, 400], { w: 390, h: 1e6 }).h).toBe(LIMITS.maxPageHeight)
+    // null is none, as everywhere: as tall as the room.
+    expect(placePage([400, 400], { w: 390, h: null as unknown as undefined }).h).toBe(400)
     // Stops 100 apart from 300 on: the last one that counts is there, the next is not.
     const stops = Array.from({ length: LIMITS.maxPageStops + 1 }, (_, i) => ({ w: 300 + 100 * i }))
     const to = (i: number) => resizeTo({ w: stops[i].w + 10 }, 1, 0, { min: 300, max: 3000, stops }).w
@@ -122,7 +138,7 @@ describe('a view', () => {
     let seen = 0
     for (const { name, set, box, inset, rtl, view, to } of vectors.views) {
       const { all, boards, by, pad = 24 } = (view ?? {}) as { all?: true; boards?: string[]; by?: number; pad?: number }
-      if (!to || by || /no further than|no smaller|smaller than half|far from|counts as 0/.test(name)) continue
+      if (!to || by || /no further than|no smaller|smaller than half|far from|counts? as 0/.test(name)) continue
       seen++
       const free = freeArea(box, inset, rtl)
       const parts = all
@@ -142,7 +158,37 @@ describe('a view', () => {
       const words = all || boards ? 50 + 56 : 0
       expect(Math.min(spare[0] - pad, spare[2] + spare[3] - 2 * pad - words), name).toBeLessThanOrEqual(NEAR)
     }
-    expect(seen).toBeGreaterThanOrEqual(18)
+    expect(seen).toBeGreaterThanOrEqual(22)
+  })
+
+  it('has every title and label whole when it is all, as large as that allows, in the middle with its words', () => {
+    let seen = 0
+    for (const { name, set, box, inset, rtl, view, to } of vectors.views) {
+      if (!to || !view?.all || /no further than|counts? as 0|label alone|not be placed/.test(name)) continue
+      seen++
+      const free = freeArea(box, inset, rtl)
+      const pad = (view.pad as number) ?? 24
+      const drawn = everything(sets[set]).map((r) => edges(to, r))
+      const said = words(sets[set], to)
+      const over = Math.min(...drawn.map((e) => e[1]), ...said.map((w) => w[0])) - free.y
+      const under = free.y + free.h - Math.max(...drawn.map((e) => e[3]), ...said.map((w) => w[1]))
+      const side = Math.min(...drawn.map((e) => e[0])) - free.x
+      expect(over, name).toBeCloseTo(under, 5)
+      for (const spare of [over, side]) expect(spare, name).toBeGreaterThanOrEqual(pad - NEAR)
+      expect(Math.min(over, side), name).toBeCloseTo(pad, 5)
+    }
+    expect(seen).toBeGreaterThanOrEqual(12)
+  })
+
+  it('leaves no room at an end for words that are in the middle', () => {
+    // 760 less two pads of 24, for 1500 units.
+    expect(named(vectors.views, 'all, with words in the middle: no room for them at the ends').to?.zoom).toBeCloseTo(
+      712 / 1500,
+      6,
+    )
+    // The line of titles takes 22 over y 20, and the label 10, 20 and 16 under y 1480: 644 for the 1460 between them.
+    const inside = named(vectors.views, 'all, with words a little in from the ends: room for what they take past them')
+    expect(inside.to?.zoom).toBeCloseTo((712 - 22 - 46) / 1460, 6)
   })
 
   it('leaves its words their room', () => {
