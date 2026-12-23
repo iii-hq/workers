@@ -275,13 +275,17 @@ export function askingOf(item: { id?: string; title?: string | null }): Asking |
   return channel && set ? { who: channel, what: set.trim(), accepted: `sends what needs you to ${to} now`, refused: 'sends where it did' } : null
 }
 
+/** A channel that sends nowhere, beside a request to receive on it: one the person disconnected comes back with the yes. */
+const nowhereLine = ({ label, awaits_connect }: Pick<ChannelRow, 'label' | 'awaits_connect'>): string =>
+  awaits_connect ? `You disconnected ${label}. Accepting connects it again.` : `${label} sends to nobody now.`
+
 /** Where the channel sends until the person accepts. A name somebody else has too is told apart by its id. */
-export function untilLine(row: Pick<ChannelRow, 'label' | 'sends_to' | 'change_requests'>, request: Pick<ChangeRequest, 'id' | 'who' | 'sender_id'>): string {
+export function untilLine(row: Pick<ChannelRow, 'label' | 'sends_to' | 'change_requests' | 'awaits_connect'>, request: Pick<ChangeRequest, 'id' | 'who' | 'sender_id'>): string {
   const now = row.sends_to
   const twin = now?.label === request.who
   const known = twin || row.change_requests?.some((r) => r.id !== request.id && r.who === request.who)
   const id = known ? ` The one who asks is ${request.sender_id}.` : ''
-  return now ? `${row.label} sends to ${twin ? 'another ' : ''}${now.label ?? NAMELESS} until you accept.${id}` : `${row.label} sends to nobody now.${id}`
+  return now ? `${row.label} sends to ${twin ? 'another ' : ''}${now.label ?? NAMELESS} until you accept.${id}` : `${nowhereLine(row)}${id}`
 }
 
 /** The request, with its channel, by its own id or by its item's in Needs you. */
@@ -295,13 +299,13 @@ export function requestIn(channels: readonly ChannelRow[] | null | undefined, id
 }
 
 /** What accepting changes, asked before it does: who stops receiving, who starts, and what that gives them. */
-export function swapWords(row: Pick<ChannelRow, 'label' | 'sends_to'>, { who, sender_id }: Pick<ChangeRequest, 'who' | 'sender_id'>): { title: string; description: string } {
+export function swapWords(row: Pick<ChannelRow, 'label' | 'sends_to' | 'awaits_connect'>, { who, sender_id }: Pick<ChangeRequest, 'who' | 'sender_id'>): { title: string; description: string } {
   const from = row.sends_to ? (row.sends_to.label ?? NAMELESS) : null
   const twin = from === who
   const to = `${twin ? 'The other ' : ''}${who}${sender_id === who ? '' : `, ${sender_id},`}`
   return {
     title: twin ? `Send to another ${who}?` : from ? `Send to ${who} instead of ${from}?` : `Send to ${who}?`,
-    description: `${from ? `${row.label} stops sending to ${from}, who can't answer any more.` : `${row.label} sends to nobody now.`} ${to} gets what waits for you, and can approve what your agents ask for.`,
+    description: `${from ? `${row.label} stops sending to ${from}, who can't answer any more.` : nowhereLine(row)} ${to} gets what waits for you, and can approve what your agents ask for.`,
   }
 }
 

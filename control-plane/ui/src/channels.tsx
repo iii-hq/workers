@@ -109,13 +109,15 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
   const label = LABEL[channel]
   const [account, setAccount] = useState<string | null>(null)
   const [linked, setLinked] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<Problem | null>(null)
+  const [unread, setUnread] = useState(false)
   const asked = useRef(false)
 
   // Its settings may already say where it sends; after a Disconnect, this is the only thing that connects it again.
   const ask = useCallback(() => {
     setError(null)
-    connect(host.iii, channel).then(onChanged, (cause) => setError(whyNot(cause)))
+    // Who is refused would be again; anything else may pass.
+    connect(host.iii, channel).then(onChanged, (cause) => setError({ text: whyNot(cause), again: errorCode(cause) === 'forbidden' ? undefined : ask }))
   }, [host, channel, onChanged])
   useEffect(() => {
     if (asked.current) return
@@ -128,6 +130,7 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
     const id = window.setInterval(() => {
       fetchChannels(host.iii)
         .then((rows) => {
+          setUnread(false)
           const row = rows.find((r) => r.channel === channel)
           if (row?.sends_to) {
             setAccount(row.sends_to.label ?? row.account ?? null)
@@ -135,7 +138,7 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
             onChanged()
           }
         })
-        .catch(() => undefined)
+        .catch(() => setUnread(true))
     }, POLL_MS)
     return () => window.clearInterval(id)
   }, [host, channel, linked, onChanged])
@@ -160,12 +163,12 @@ function LinkDialog({ host, channel, onClose, onChanged }: { host: Host; channel
             <div className="cp-ch-step-x">
               <strong>Connected</strong>
               <span className="cp-ui-meta" role="status">
-                {linked ? `It sends to ${account ?? label}.` : error ? 'Not yet.' : 'Waiting for it…'}
+                {linked ? `It sends to ${account ?? label}.` : error ? 'Not yet.' : unread ? "Couldn't check. Checking again…" : 'Waiting for it…'}
               </span>
             </div>
           </li>
         </ol>
-        {error && !linked && <StatusPanel variant="alert" role="alert" headline={`Couldn't connect ${label}`} detail={error} action={<Retry onClick={ask} />} />}
+        {error && !linked && <NotChanged headline={`Couldn't connect ${label}`} problem={error} />}
         <div className="cp-sh-actions">
           <Button variant={linked ? 'primary' : 'secondary'} onClick={onClose}>
             {linked ? 'Done' : 'Close'}
@@ -405,7 +408,8 @@ function ChannelItem({
   const expandable = row != null && state !== 'not_installed'
   const leaves = leavesFor(label)
   const kinds = row?.kinds ?? []
-  const { waiting, refused } = asksOf(row)
+  // One the person disconnected comes back by Connect alone: who asked before that is there again after it.
+  const { waiting, refused } = asksOf(row?.awaits_connect ? undefined : row)
   const asks = { onAnswered: onChanged, onProblem: setError }
   return (
     <li className={`cp-ch-row ${open ? 'is-open' : ''}`} data-state={state}>

@@ -45,7 +45,10 @@ let answer: () => Promise<unknown>
 const told = vi.fn()
 /** What the machine says of who receives when the person is asked to confirm. */
 let fresh: ChannelRow[] | null
+/** The machine cannot read them. */
+let unlisted = false
 const call = (fn: string, input: unknown) => {
+  if (fn === 'control-plane::channels::list' && unlisted) return Promise.reject(Object.assign(new Error('could not be read'), { code: 'database_error' }))
   if (fn === 'control-plane::channels::list') return Promise.resolve({ channels: fresh ?? rows })
   sent.push({ fn, input })
   return answer()
@@ -59,6 +62,7 @@ beforeEach(() => {
   sent = []
   unread = null
   fresh = null
+  unlisted = false
   confirm.mockReset().mockResolvedValue(true)
   answer = async () => ({})
   told.mockClear()
@@ -175,6 +179,21 @@ describe('who receives on a channel (D-81)', () => {
     expect(refresh).toHaveBeenCalled()
   })
 
+  it('offers only Connect on a channel the person disconnected, not a yes to who asked before (D-81)', async () => {
+    const change_requests = [ask('a'), ask('b', { who: 'Eve (@eve)', state: 'refused' })] as never
+    rows = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: true, change_requests })]
+    await show()
+    await act(async () => box.querySelector<HTMLButtonElement>('.cp-ch-main[aria-expanded=false]')?.click())
+    expect(box.textContent).toContain('Nobody can connect it until you press Connect.')
+    expect([...box.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent).filter((n) => /Accept|Refuse|Change/.test(n ?? ''))).toEqual([])
+    expect(button('Connect…')).toBeDefined()
+    // Connect was pressed: they are there again.
+    rows = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: false, change_requests })]
+    await show()
+    expect(button('Accept Bob (@bob)')).toBeDefined()
+    expect(button('Accept Eve (@eve)')).toBeDefined()
+  })
+
   const failing = (code: string, message: string) => () => Promise.reject(Object.assign(new Error(message), { code }))
   const UNSURE = 'Could not check who is asking, so nothing changed. Try again in a minute.'
 
@@ -206,6 +225,46 @@ describe('who receives on a channel (D-81)', () => {
     await press('Accept Bob (@bob)')
     expect(box.querySelector('[role=alert]')?.textContent).toContain('That request is gone.')
     expect(button('Retry')).toBeUndefined()
+  })
+
+  it('says who is refused why, with nothing to try again (D-81)', async () => {
+    const ONLY_YOU = 'Only you change where a channel sends, in the Console on this machine; neither an agent, nor a channel, nor iii cloud can.'
+    rows = [telegram({ change_requests: [ask('a')] as never })]
+    await show()
+    await act(async () => box.querySelector<HTMLButtonElement>('.cp-ch-main[aria-expanded=false]')?.click())
+    answer = failing('forbidden', ONLY_YOU)
+    for (const name of ['Accept Bob (@bob)', 'Refuse Bob (@bob)', 'Disconnect']) {
+      await press(name)
+      expect(box.querySelector('[role=alert]')?.textContent, name).toBe(`Couldn't change that: ${ONLY_YOU}`)
+      expect(button('Retry'), name).toBeUndefined()
+    }
+    rows = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: true })]
+    await show()
+    await press('Connect…')
+    expect([...box.querySelectorAll('[role=alert]')].at(-1)?.textContent).toBe(`Couldn't connect Telegram: ${ONLY_YOU}`)
+    expect(button('Retry')).toBeUndefined()
+    expect(box.textContent).not.toContain('Waiting for it…')
+  })
+
+  it('while it waits for the message, a read that fails is not said as still waiting (D-81)', async () => {
+    vi.useFakeTimers()
+    try {
+      rows = [telegram({ state: 'not_linked', sends_to: null, awaits_connect: true })]
+      answer = async () => ({ sends_to: null })
+      await show()
+      await press('Connect…')
+      expect(box.textContent).toContain('Waiting for it…')
+      unlisted = true
+      await act(async () => vi.advanceTimersByTimeAsync(10_000))
+      expect(box.textContent).toContain("Couldn't check. Checking again…")
+      expect(box.textContent).not.toContain('Waiting for it…')
+      unlisted = false
+      fresh = [telegram()]
+      await act(async () => vi.advanceTimersByTimeAsync(10_000))
+      expect(box.textContent).toContain('It sends to Ana (@ana).')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says it could not read the channels, never that there are none, and that the ones it shows are from before', async () => {
