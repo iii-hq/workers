@@ -379,10 +379,12 @@ export function useDesk(id: string, params: JsonObject) {
   const toSpot = (to: Spot) => {
     const [of, now] = [board(to.board), region()]
     if (of && compact()) return closeTo(of, to.y ?? CORNER.y)
-    const isSeen = !of || inView([placeOf(to, of)], now).length > 0
+    // What is behind the zoom is seen too.
+    const seen = { ...now, h: now.h + ZOOM_ROOM.bottom / now.zoom }
+    const isSeen = !of || inView([placeOf(to, of)], seen).length > 0
     if (!grows() || !now.w) return isSeen ? undefined : goTo([of.id], 40)
     const moved =
-      isSeen && !keysTake() ? null : keepSpot(to, isTaken(now) ? now.h * now.zoom : whole.h - keysTake(), true)
+      isSeen && !keysTake() ? null : keepSpot(to, isTaken(now) ? now.h * now.zoom : whole.h - keysTake(), !isSeen)
     // Where nothing has to move, no view holds it any more: that one would be another size over the keyboard.
     setView(moved ?? { by: 1 })
   }

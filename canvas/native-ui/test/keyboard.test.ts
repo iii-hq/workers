@@ -250,6 +250,42 @@ describe.each(Object.entries(TOUCH))('on %s', (_, place) => {
   })
 })
 
+describe.each([
+  ['beside the panel', {}],
+  ['with nothing beside it', { side: 'away' }],
+])('a tap behind the zoom, %s', (_, storage) => {
+  it.each(
+    Object.entries(TOUCH).filter(([, place]) => isWide(place)),
+  )('makes nothing larger, on %s', async (_, place) => {
+    await open(place, 1, noted(), storage)
+    await host.shortcut('0')
+    await settle()
+    // Every screen is small, and the lower ones end behind the zoom.
+    for (const dp of [30, 50]) {
+      await sight.enlarge(Math.min(1, 0.2 / sight.region.zoom))
+      const { zoom, y, h } = sight.region
+      const [last] = [...((host.prop('surface', 'boards') ?? []) as { y: number; h: number }[])].sort(
+        (a, b) => b.y - a.y,
+      )
+      await sight.drag(0, (y + h - last.y - last.h / 2) * zoom + 16)
+      await host.shortcut('n')
+      const before = sight.region
+      expect(before.zoom).toBeLessThan(0.25)
+      await host.press('surface', ...sight.low(dp))
+      await settle()
+      near(sight.region.zoom, before.zoom, 0.0005)
+      near(went(before, sight.region).x, 0)
+      await keyboard(place, true)
+      expect(sight.isSeen()).toBe(true)
+      near(sight.region.zoom, before.zoom, 0.0005)
+      await keyboard(place, false)
+      await host.press('cancel')
+      await host.press('stop')
+      await settle()
+    }
+  })
+})
+
 const same = (a: Region, b: Region) => {
   near(b.zoom, a.zoom, 0.0005)
   near(went(a, b).x, 0)

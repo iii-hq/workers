@@ -168,7 +168,7 @@ const [NEAR, PIN] = [72, 14]
  * then the keyboard that comes or goes leaves the size alone.
  */
 export function inSight(now: Region, of: Rect, at: Rect, high: number, begins = false): CanvasView | null {
-  const zoom = begins && !inside(at, now) ? Math.max(now.zoom, READ) : now.zoom
+  const zoom = begins ? Math.max(now.zoom, READ) : now.zoom
   const w = (now.w * now.zoom) / zoom
   const near = (middle: number, size: number, at: number, from: number, to: number) => {
     const [least, most] = [Math.max(at - NEAR / zoom, from - PIN / zoom), Math.min(at + NEAR / zoom, to + PIN / zoom)]

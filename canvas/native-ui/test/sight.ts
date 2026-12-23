@@ -164,6 +164,15 @@ export class Sight {
     const r = (disc - 0.5) / zoom
     return !!at && at.x - r > x && at.x + r < x + w && at.y - r > y && at.y + r < y + h
   }
+  /** A place of a screen that is `dp` over the lower edge of the surface, behind the zoom: seen, and not in what is free. */
+  low(dp: number): [board: string, x: number, y: number] {
+    const { x, w, y, h, zoom } = this.region
+    const at = y + h + (this.size[1] - h * zoom - dp) / zoom
+    const on = this.world.boards.find((b) => b.x < x + w && b.x + b.w > x && b.y < at && b.y + b.h > at)
+    if (!on) throw new Error('no screen is there')
+    const [from, to] = [Math.max(x, on.x), Math.min(x + w, on.x + on.w)]
+    return [on.id, ((from + to) / 2 - on.x) / on.w, (at - on.y) / on.h]
+  }
   /** The place of a screen that is nearest to one of what is seen, in fractions of that. */
   nearest(x: number, y: number): [board: string, x: number, y: number] {
     const seen = this.region
