@@ -308,9 +308,19 @@ impl Hub {
         arguments: &Value,
         data: &ResultData,
     ) {
-        let Some((op, times)) = done_by_a_fix(function_id, annotations, arguments, data) else {
-            return;
-        };
+        if let Some((op, times)) = done_by_a_fix(function_id, annotations, arguments, data) {
+            self.tell_of_a_fix(deps, session_id, op, times).await;
+        }
+    }
+
+    /// Tells `op` of the session's activity `times` times, while anyone observes.
+    pub(crate) async fn tell_of_a_fix(
+        &self,
+        deps: &Deps,
+        session_id: &str,
+        op: EventOp,
+        times: usize,
+    ) {
         let Some(runtime) = self.observed(deps) else {
             return;
         };

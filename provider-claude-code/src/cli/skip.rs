@@ -211,7 +211,7 @@ pub const ACCEPTS: u32 = 2;
 
 /// The managed settings files Claude Code reads on this system: the
 /// organization's policy, which no other file overrides.
-fn managed_files() -> Vec<PathBuf> {
+pub(crate) fn managed_files() -> Vec<PathBuf> {
     let base = Path::new(if cfg!(target_os = "macos") {
         "/Library/Application Support/ClaudeCode"
     } else {

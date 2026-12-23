@@ -2444,8 +2444,10 @@ call the agent's `adopt`).
 These internal functions serve the owning worker:
 
 - `harness::turn::report { session_id, turn_id, kind, status?, reason?,
-  result_error?, error_kind?, context?, failure?, undelivered? }`: `progress`
-  keeps the context window, `completed` ends the turn once and starts the
+  result_error?, error_kind?, context?, failure?, undelivered?,
+  file_changed_by_the_fix? }`: `progress` keeps the context window and, with
+  `file_changed_by_the_fix: true`, tells one file a fix changes with no approval
+  (see [Activity](#activity-the-local-control-plane)); `completed` ends the turn once and starts the
   next queued message. A failed end's `failure { code, retryable, details? }`
   is what `harness::status` answers as the turn's `failure`; `undelivered:
   true` says the worker failed before it handed the message to its agent, so
@@ -3020,7 +3022,8 @@ when something observes it.
 * **What a fix did with no approval** is told once the call succeeded, from what
   the approval gate said of it (`origin.without_ok` of its result): a
   `file_changed_by_the_fix` event for each file changed, a `sent_by_the_fix` for
-  a send that did send. They name the session, never the file, and the history of
+  a send that did send. The worker of another harness tells its own files with
+  `harness::turn::report`. They name the session, never the file, and the history of
   its activity shows them as the fix's, not as approved by the person.
 
 **Execution Context.** Every turn step puts the session's activity

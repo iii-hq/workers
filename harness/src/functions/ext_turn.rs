@@ -1306,6 +1306,11 @@ pub struct TurnReportRequest {
     /// `harness::status` then name it, as `source: "fallback"`.
     #[serde(default)]
     pub account: Option<RanOn>,
+    /// For `progress`: the agent changes one file with no approval, because
+    /// the person's press of "Fix with your agent" covers it. The history of
+    /// the session's activity says so, as the fix's.
+    #[serde(default)]
+    pub file_changed_by_the_fix: bool,
 }
 
 /// The account a worker ran a turn on instead of the turn's.
@@ -1399,6 +1404,10 @@ pub async fn report(
             }
             if req.context.is_some() {
                 store_context(deps, &next).await;
+            }
+            if req.file_changed_by_the_fix {
+                let op = iii_activity::EventOp::FileChangedByTheFix;
+                deps.activity.tell_of_a_fix(deps, session_id, op, 1).await;
             }
         }
         ReportKind::Completed => {

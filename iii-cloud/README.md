@@ -190,6 +190,9 @@ request. Beside the button the person reads what the press allows, and two kinds
 
 Each of these calls is in the activity's history as done by the fix, not as approved by the person.
 
+A fix handed to a chat of Claude Code changes the files of its copy the same way; what it sends from its terminal asks.
+The other agents ask for everything: what they ask does not say, in a way this worker can check, which file changes.
+
 The approval gate asks this worker about such a call only when nothing else decided it: `never`, `always_ask`, a rule, a
 policy and what the person already chose come first. `iii-cloud::handoff::allows` answers from the record of the fix, not
 from what the call says of itself. No answer, or one it is not sure of, means the call asks. These always ask:
