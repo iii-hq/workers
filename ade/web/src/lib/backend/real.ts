@@ -964,6 +964,27 @@ async function realDisposeObserver(
   await disposeSessionObserver(client, observerId, sessionId)
 }
 
+/**
+ * What the person reads when the call that takes their answer fails, never the
+ * error. It may have counted when it ran out of time or whoever had it went
+ * away: approval-gate passes on the failure of its own call as text, so the
+ * text is what is read (as `iii_activity::channel` does).
+ */
+function unansweredText(error: unknown): string {
+  const { code, message } = (error ?? {}) as { code?: string; message?: string }
+  const said = `(${code}) ${message ?? error}`.toLowerCase()
+  const mayHaveCounted = [
+    'timed out',
+    '(timeout)',
+    'invocation_stopped',
+    'not connected',
+    'websocket error',
+  ].some((sign) => said.includes(sign))
+  return mayHaveCounted
+    ? 'The machine did not respond in time: your answer may or may not have counted. If this stays open, try again.'
+    : 'Nothing was decided: the machine did not respond. Try again.'
+}
+
 async function realResolveApproval(
   sessionId: string,
   functionCallId: string,
@@ -975,9 +996,8 @@ async function realResolveApproval(
   },
 ): Promise<void> {
   const client = await getIiiClient()
-  const answer = await client.call<{ resolved?: boolean } | null>(
-    'approval::resolve',
-    {
+  const answer = await client
+    .call<{ resolved?: boolean } | null>('approval::resolve', {
       session_id: sessionId,
       function_call_id: functionCallId,
       decision,
@@ -986,8 +1006,11 @@ async function realResolveApproval(
       ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
       // The hold the person read: the gate settles no other.
       ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
-    },
-  )
+    })
+    .catch((error: unknown) => {
+      console.error('[approval] resolve failed', error)
+      throw new Error(unansweredText(error))
+    })
   if (answer?.resolved === false) {
     throw new Error(
       'Nothing was decided: this request was already answered, or changed since you read it.',

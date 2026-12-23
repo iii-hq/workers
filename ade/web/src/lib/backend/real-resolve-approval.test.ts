@@ -36,6 +36,40 @@ describe('approval::resolve request', () => {
     ).rejects.toThrow('changed since you read it')
   })
 
+  it.each([
+    [{ code: 'function_not_found', message: 'approval::resolve' }, 'Nothing'],
+    [
+      {
+        code: 'invocation_failed',
+        message:
+          'handler error: approval/harness_unavailable: harness::function::resolve failed: remote error (function_not_found): x',
+      },
+      'Nothing',
+    ],
+    [Object.assign(new Error('no reply'), { code: 'TIMEOUT' }), 'may or may'],
+    [{ code: 'invocation_stopped', message: 'the worker left' }, 'may or may'],
+    // The gate's own call ran out of time.
+    [
+      {
+        code: 'invocation_failed',
+        message:
+          'handler error: approval/harness_unavailable: harness::function::resolve failed: invocation timed out',
+      },
+      'may or may',
+    ],
+  ])('says what happened to an answer nobody took: %o', async (error, said) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    call.mockRejectedValue(error)
+    const text = await resolve('s', 'c', 'allow', { pendingAt: 1_700 }).then(
+      () => 'decided',
+      (refusal: Error) => refusal.message,
+    )
+    log.mockRestore()
+    expect(text).toContain(said)
+    expect(text).toMatch(/try again/i)
+    expect(text).not.toMatch(/::|error|invocation|TIMEOUT|approval/)
+  })
+
   it('omits the namespace when undefined', async () => {
     await resolve('s', 'c', 'deny', { namespace: undefined })
     await resolve('s', 'c', 'deny')
