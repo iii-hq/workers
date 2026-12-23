@@ -6,6 +6,14 @@
     "additionalProperties": false,
     "description": "`iii-cloud::agent::feed` input.",
     "properties": {
+      "environment_id": {
+        "default": null,
+        "description": "The environment whose hand-off it is, for a screen that does not follow the page's selection. Default: the selected one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "default": null,
         "description": "The hand-off the page shows: another one (the selection moved) is refused with `WRONG_CHAT`.",

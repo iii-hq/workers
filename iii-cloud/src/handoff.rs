@@ -128,24 +128,35 @@ pub fn env_pairs(ctx: &Ctx) -> Vec<(Option<String>, String)> {
         );
     };
     let mut out = Vec::new();
-    let Ok(sel) = selected(ctx) else {
-        known(&mut out);
-        return out;
-    };
-    let checked = ctx
-        .store
-        .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
-    let dir_of = |m: Option<&str>| {
-        sel.workspace.join(
-            m.and_then(|m| std::path::Path::new(m).parent())
-                .unwrap_or(std::path::Path::new("")),
-        )
-    };
-    let mut dirs = vec![sel.workspace.clone(), dir_of(sel.env.manifest.as_deref())];
-    // The latest check's file may sit in another folder, with its own `.env`.
-    let other = dir_of(checked.as_deref());
-    if !dirs.contains(&other) {
-        dirs.push(other);
+    let mut dirs = vec![];
+    if let Ok(sel) = selected(ctx) {
+        let checked = ctx
+            .store
+            .read(|s| s.check.as_ref().and_then(|c| c.manifest.clone()));
+        let dir_of = |m: Option<&str>| {
+            sel.workspace.join(
+                m.and_then(|m| std::path::Path::new(m).parent())
+                    .unwrap_or(std::path::Path::new("")),
+            )
+        };
+        dirs = vec![sel.workspace.clone(), dir_of(sel.env.manifest.as_deref())];
+        // The latest check's file may sit in another folder, with its own `.env`.
+        let other = dir_of(checked.as_deref());
+        if !dirs.contains(&other) {
+            dirs.push(other);
+        }
+    }
+    // A hand-off of another project quotes that project's values, whatever is selected.
+    for dir in ctx.store.read(|s| {
+        s.handoffs
+            .iter()
+            .filter(|h| h.live.home.is_some())
+            .flat_map(crate::place::env_dirs)
+            .collect::<Vec<_>>()
+    }) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
     }
     for dir in dirs {
         if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
@@ -203,7 +214,15 @@ pub async fn worktree(ctx: &Arc<Ctx>, request: HandoffWorktreeRequest) -> Res<Ha
     // The person's checkout: the repository's main worktree, else the selection's folder.
     let checkout = match h.workspace_path.is_empty() {
         false => crate::project::main_checkout(Path::new(&h.workspace_path)).await?,
-        true => PathBuf::from(project_path.ok_or_else(CloudError::no_project)?),
+        true => match &h.live.home {
+            // Its own project's folder, never the selection's.
+            Some(home) => PathBuf::from(
+                home.checkout
+                    .clone()
+                    .ok_or_else(|| crate::place::no_folder(home))?,
+            ),
+            None => PathBuf::from(project_path.ok_or_else(CloudError::no_project)?),
+        },
     };
     let checkout_s = checkout.to_string_lossy().into_owned();
     if !h.workspace_path.is_empty()
@@ -470,13 +489,24 @@ async fn join_active(
 }
 
 pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffResponse> {
-    let sel = selected(ctx)?;
+    let place = crate::place::of(ctx, request.environment_id.as_deref()).await?;
+    let sel = &place;
+    let secrets = crate::place::secrets(
+        ctx,
+        &crate::place::dirs_of(&[sel.home.checkout.as_deref()], sel.env.manifest.as_deref()),
+    );
     // A question: read-only, unless its words authorize a fix, which then starts as one.
     let mut request = request;
     let mut intent = Intent::Fix;
+    if request.kind == HandoffKind::Import && !sel.selected {
+        return Err(CloudError::invalid(
+            "an import is of the folder being added: it takes no environment_id",
+        ));
+    }
     // The person's own words or click on one item, sent now: the worker starts its chat when there is none,
     // on the person's model and under the turn's policy, and never leaves it as a draft to send again.
     let now = request.kind == HandoffKind::Ask
+        || (request.kind == HandoffKind::LiveFix && request.draft != Some(true))
         || (request.kind == HandoffKind::Ready
             && request.draft != Some(true)
             && request.problem_ids.as_ref().is_some_and(|p| !p.is_empty()));
@@ -489,24 +519,53 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .intent
             .unwrap_or_else(|| crate::minichat::intent_of(text, Intent::Ask));
         if intent == Intent::Fix {
-            let (kind, check_id, deployment_id, problem_ids) =
-                fix_target(ctx, &sel.env.id, request.context.as_ref())?;
+            let (kind, check_id, deployment_id, problem_ids) = fix_target(
+                ctx,
+                &sel.env.id,
+                request.context.as_ref(),
+                request.moment.is_some(),
+            )?;
             (request.kind, request.check_id, request.deployment_id) =
                 (kind, check_id, deployment_id);
             request.problem_ids = Some(problem_ids);
-        } else if let Some(done) = ask_live(ctx, &sel.env.id, &request, intent).await {
-            // The journey's chat is open: the question goes there, and its hand-off stays.
-            return Ok(done);
         }
+    }
+    let asks = request.kind == HandoffKind::Ask;
+    let live_fix = request.kind == HandoffKind::LiveFix;
+    if !asks && request.kind != HandoffKind::Import && sel.home.checkout.is_none() {
+        return Err(crate::place::no_folder(&sel.home));
+    }
+    let moment = crate::live::moment_of(&request, &secrets)?;
+    // Held to the end: a second click waits here, and finds the first one's hand-off.
+    let _starting = match live_fix {
+        true => Some(crate::live::STARTING.lock().await),
+        false => None,
+    };
+    let other = match moment.as_ref().filter(|_| live_fix) {
+        Some(m) => match crate::live::before(ctx, &sel.env.id, m) {
+            crate::live::Before::Same(h) => return Ok(standing(*h)),
+            crate::live::Before::Other(id) => Some(id),
+            crate::live::Before::Nothing => None,
+        },
+        None => None,
+    };
+    let evidence = match &moment {
+        Some(m) => Some(crate::moment::gather(ctx, sel, m, &secrets).await),
+        None => None,
+    };
+    let live = crate::live::Live {
+        home: (request.kind != HandoffKind::Import).then(|| sel.home.clone()),
+        moment,
+        evidence,
+    };
+    if asks && let Some(done) = ask_live(ctx, &sel.env.id, &request, intent, &live).await {
+        // The journey's chat is open: the question goes there, and its hand-off stays.
+        return Ok(done);
     }
     // The whole way starts from an imported environment, with a check, and the person's own choice
     // of how far (the import is the person's click, and a project they did not choose is not ours).
     if request.kind == HandoffKind::Auto {
-        if !ctx.store.read(|s| {
-            s.project
-                .as_ref()
-                .is_some_and(|p| p.cloud_project.is_some())
-        }) {
+        if sel.home.cloud_project_id.is_none() {
             return Err(CloudError::new(
                 "NOT_IMPORTED",
                 "The project is not in iii cloud yet: the person adds it on the page first (Add a project, then Create), then asks for the whole way.",
@@ -528,6 +587,8 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // `import` is for a project iii cloud does not have yet: no check to point at. A `deploy_fix`
     // names its deployment, which may come from the console or an API key, with no check here.
     let check_id = match (&request.check_id, request.kind) {
+        // Judged by its own checks alone: an older one is of other work.
+        (_, HandoffKind::LiveFix) => None,
         (None, HandoffKind::Import | HandoffKind::DeployFix | HandoffKind::Ask) => None,
         (Some(id), _) => {
             let found = ctx
@@ -578,6 +639,10 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     {
         return Ok(done);
     }
+    // A live fix keeps to its one problem, with the powers the person gave it for that one: other work never joins it.
+    if !live_fix && !asks && crate::live::going(ctx, &sel.env.id) {
+        return Err(crate::live::busy(&sel.env.name));
+    }
     // A double click: an equal hand-off for this environment is still starting or
     // working (or was made under 90 s ago with no chat yet). That one stands.
     let same = ctx.store.read(|s| {
@@ -585,6 +650,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             .iter()
             .find(|h| {
                 h.environment_id == sel.env.id
+                    && !live_fix
                     && h.kind == request.kind
                     && h.mode == request.mode
                     && h.deployment_id == request.deployment_id
@@ -610,6 +676,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
                 .iter()
                 .find(|h| {
                     h.environment_id == sel.env.id
+                        && !live_fix
                         // A fix is never folded into a question: it starts as its own hand-off, in the same chat.
                         && h.kind != HandoffKind::Ask
                         && matches!(
@@ -683,7 +750,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     let same = same
         .or(idle)
         .or(asking)
-        .filter(|_| request.kind != HandoffKind::Ask);
+        .filter(|_| request.kind != HandoffKind::Ask && !live_fix);
     if let Some(h) = same {
         // A real ask of the agent's is open: deliver nothing (the page's own sentence would read as
         // the answer to it).
@@ -760,7 +827,21 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     // A hand-off never works in the person's checkout ("edits this folder"),
     // nor on a branch that is not a fix branch: it gets the worker's worktree.
     let mut worktree_note = None;
-    if request.kind != HandoffKind::Import
+    let id = new_id();
+    if live_fix || !sel.selected {
+        let own = match sel.home.checkout.as_deref().map(Path::new) {
+            // From what the environment's branch has, and nothing else.
+            Some(top) if live_fix || asks => {
+                Some(crate::project::live_worktree(ctx, top, &sel.env, &id[..8]).await?)
+            }
+            Some(top) => Some(crate::project::handoff_worktree(ctx, top, &sel.env, None).await?),
+            // A question about code that is not here.
+            None => None,
+        };
+        (workspace_path, branch, worktree_note) = own
+            .map(|w| (w.path, w.branch, w.conflict))
+            .unwrap_or_default();
+    } else if request.kind != HandoffKind::Import
         && !workspace_path.is_empty()
         && !own_worktree(&checkout, &workspace_path, &branch)
     {
@@ -768,7 +849,9 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             crate::project::handoff_worktree(ctx, Path::new(&checkout), &sel.env, source).await?;
         (workspace_path, branch, worktree_note) = (wt.path, wt.branch, wt.conflict);
     }
-    let id = new_id();
+    if let Some(other) = other {
+        crate::live::clear(ctx, other).await?;
+    }
     let marker = format!("iii-cloud hand-off {}", &id[..8]);
     let asked = now_ms();
     let handoff = Handoff {
@@ -822,6 +905,7 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
         person_check_told: None,
         person_check_sent: None,
         bound_session: None,
+        live,
     };
     // A follow-up goes into the chat the previous hand-off used, when it is still
     // there: the console's composer would only keep the text as a draft while
@@ -842,16 +926,18 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
             })
     });
     // A question carries its mode, and every request where the person is, in the worker's words.
-    let text = request
-        .text
-        .as_deref()
-        .map(|t| match (request.kind, &request.context) {
+    let first_words = live_fix.then(|| crate::live::first_words(&place));
+    let text = request.text.as_deref().or(first_words.as_deref()).map(|t| {
+        match (request.kind, &request.context) {
             (HandoffKind::Ask, c) => ask_text(ctx, &handoff, Some(intent), c.as_ref(), t),
+            (HandoffKind::LiveFix, c) => ask_text(ctx, &handoff, None, c.as_ref(), t),
             (_, Some(c)) => ask_text(ctx, &handoff, None, Some(c), t),
             _ => t.to_string(),
-        });
+        }
+    });
     // An automatic one always starts in its own new chat, in its worktree, on the model the person picks there.
-    if request.kind != HandoffKind::Auto
+    // A live fix too: what an older chat was told, or read, is not part of it.
+    if !matches!(request.kind, HandoffKind::Auto | HandoffKind::LiveFix)
         && let (Some((session, asks)), Some(text)) = (previous, text.as_deref())
         && deliver(
             ctx,
@@ -895,7 +981,24 @@ pub async fn create(ctx: &Arc<Ctx>, request: HandoffRequest) -> Res<HandoffRespo
     })
 }
 
-/// The hand-off may change things: a fix kind, and the person has not paused it with a question.
+/// A second click on what an agent already does: nothing starts, and nothing is sent.
+fn standing(h: Handoff) -> HandoffResponse {
+    let asks = h.agent.session_id.is_some()
+        && h.agent.state == AgentPhase::WaitingForYou
+        && h.agent.question_source == Some(QuestionSource::Agent);
+    HandoffResponse {
+        id: h.id,
+        marker: h.marker,
+        delivered: h.agent.session_id.is_some() && !asks,
+        session_id: h.agent.session_id,
+        reused: true,
+        sent: Some(false),
+        asks,
+    }
+}
+
+/// The hand-off may change things: a fix kind, and the person has not paused it with a question. A live fix is not
+/// among them: no check of its own is what it is judged by.
 pub(crate) fn fixing(h: &Handoff) -> bool {
     matches!(
         h.kind,
@@ -938,6 +1041,7 @@ async fn ask_live(
     env: &str,
     request: &HandoffRequest,
     intent: Intent,
+    live: &crate::live::Live,
 ) -> Option<HandoffResponse> {
     let h = ctx.store.read(|s| {
         s.handoffs
@@ -952,6 +1056,14 @@ async fn ask_live(
     })?;
     if !hand_off_alive(ctx, &h).await {
         return None;
+    }
+    // The brief has what the question is about before the agent reads it.
+    if live.moment.is_some() {
+        ctx.store.update(|s| {
+            if let Some(x) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
+                x.live.asked(live, x.kind);
+            }
+        });
     }
     let text = request.text.as_deref().unwrap_or_default();
     let sent = say(ctx, &h, text, intent, request.context.as_ref()).await;
@@ -1234,6 +1346,13 @@ fn check_first() -> CloudError {
     )
 }
 
+fn what_to_fix() -> CloudError {
+    CloudError::new(
+        "WHAT_TO_FIX",
+        "Nothing here says what to fix. Point at it: a problem of a check, a failed deployment, a log line or a stretch of time.",
+    )
+}
+
 fn problem_in(check: &Check, id: &str) -> bool {
     check.problems.iter().any(|p| p.id == id)
         || (id == LOCAL_RUN
@@ -1246,8 +1365,18 @@ fn problem_in(check: &Check, id: &str) -> bool {
 /// Handoff kind, check ID, deployment ID and selected problem IDs.
 type FixTarget = (HandoffKind, Option<String>, Option<String>, Vec<String>);
 
-/// Prefer the failed deployment in view, then the selected or latest check.
-fn fix_target(ctx: &Ctx, env: &str, c: Option<&ChatContext>) -> Res<FixTarget> {
+/// What the person is looking at: the moment they point at, a failed deployment in view, the window of the logs or
+/// the overview, then the check. With none of them, nothing is picked for the person.
+pub(crate) fn fix_target(
+    ctx: &Ctx,
+    env: &str,
+    c: Option<&ChatContext>,
+    moment: bool,
+) -> Res<FixTarget> {
+    let live = (HandoffKind::LiveFix, None, None, vec![]);
+    if moment {
+        return Ok(live);
+    }
     ctx.store.read(|s| {
         let failed = c
             .and_then(|c| c.deployment_id.as_deref())
@@ -1257,6 +1386,13 @@ fn fix_target(ctx: &Ctx, env: &str, c: Option<&ChatContext>) -> Res<FixTarget> {
             });
         if let Some(d) = failed {
             return Ok((HandoffKind::DeployFix, None, Some(d.id.clone()), vec![]));
+        }
+        if c.and_then(crate::moment::Moment::of_context).is_some() {
+            return Ok(live);
+        }
+        let named = c.is_some_and(|c| c.check_id.is_some() || c.problem_id.is_some());
+        if !named && c.is_some_and(|c| !matches!(c.place, ChatPlace::Overview | ChatPlace::Check)) {
+            return Err(what_to_fix());
         }
         let check = match c.and_then(|c| c.check_id.as_deref()) {
             Some(id) => s
@@ -1283,8 +1419,52 @@ fn fix_target(ctx: &Ctx, env: &str, c: Option<&ChatContext>) -> Res<FixTarget> {
             }
             None => vec![],
         };
+        // Nothing is wrong in it, and the person named nothing: whatever they mean is not here.
+        if !named && check.ready {
+            return Err(what_to_fix());
+        }
         Ok((HandoffKind::Ready, Some(check.id.clone()), None, scope))
     })
+}
+
+/// A fix the person asks for in a question's chat that can't go on in it: of what breaks while running (its own chat
+/// and copy of the code), or of a project whose copy the question had no use for. The hand-off to start instead.
+pub(crate) fn fix_anew(
+    ctx: &Ctx,
+    h: &Handoff,
+    text: &str,
+    context: Option<&ChatContext>,
+) -> Res<Option<HandoffRequest>> {
+    if h.kind != HandoffKind::Ask {
+        return Ok(None);
+    }
+    // They point at nothing else now: what the question was about.
+    let elsewhere = context.is_some_and(|c| {
+        c.check_id.is_some()
+            || c.problem_id.is_some()
+            || c.deployment_id.is_some()
+            || crate::moment::Moment::of_context(c).is_some()
+    });
+    let moment = h.live.moment.clone().filter(|_| !elsewhere);
+    let (kind, check_id, deployment_id, problem_ids) =
+        fix_target(ctx, &h.environment_id, context, moment.is_some())?;
+    if kind != HandoffKind::LiveFix && !h.workspace_path.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(HandoffRequest {
+        check_id,
+        kind,
+        deployment_id,
+        text: Some(text.to_string()),
+        candidate: None,
+        problem_ids: Some(problem_ids),
+        draft: None,
+        mode: None,
+        intent: None,
+        context: context.cloned(),
+        environment_id: Some(h.environment_id.clone()),
+        moment,
+    }))
 }
 
 /// The person authorized a fix in the journey's chat: a question hand-off becomes a fix of what
@@ -1297,7 +1477,7 @@ pub(crate) fn authorize_fix(
     extend_scope: bool,
 ) -> Res<Handoff> {
     let target = match h.kind {
-        HandoffKind::Ask => Some(fix_target(ctx, &h.environment_id, context)?),
+        HandoffKind::Ask => Some(fix_target(ctx, &h.environment_id, context, false)?),
         _ => None,
     };
     let mut x = h.clone();
@@ -3458,6 +3638,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
                 || p.environments.iter().any(|e| e.id == h.environment_id)
         }),
     };
+    // The page's project is another: the hand-off's own, as iii cloud named it when it was made.
+    let home = h.live.home.as_ref().filter(|_| source.is_none());
     // The environment this hand-off was made for, not the page's current pick
     // (the add-project import is of the candidate's own).
     let env = if h.kind == HandoffKind::Import && h.candidate && s.candidate.is_some() {
@@ -3543,6 +3725,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         // environment the deploy is the agent's own (the pushes_directly text below). On production
         // it is Ready's: the pull request, and the merge and deploy are the person's.
         HandoffKind::Auto => "Fix the problems that are yours in the worktree, commit, push the branch (a check of an unpushed commit answers `plan.status` `not_pushed`), run `iii-cloud::check {}`, then `iii-cloud::check {run: true}` until it is ready, then open the pull request and hand the merge and deploy to the person (production is theirs: you never deploy it).",
+        HandoffKind::LiveFix => crate::live::NEXT_STEP,
         // Replaced below by the question's own words.
         HandoffKind::Ask => "",
     }
@@ -3571,6 +3754,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             path: h.workspace_path.clone(),
             branch: h.branch.clone(),
         }),
+        // Its code is not here.
+        _ if h.live.home.is_some() => None,
         _ => project
             .and_then(|p| p.workspace.as_ref())
             .map(|w| BriefWorkspace {
@@ -3636,6 +3821,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             "{next_step} This hand-off covers only the problems listed here: fix only these and leave every other problem as it is (the person chooses those). Where the steps above say to fix the problems that are yours, they mean these."
         )
     };
+    let next_step = if s.environment_id() == Some(h.environment_id.as_str()) {
+        next_step
+    } else {
+        format!(
+            "{next_step} The page has another environment selected: name this hand-off (`handoff_id`) in every `iii-cloud::` call that takes it."
+        )
+    };
     // A question, or a fix the person paused to ask one: what the turn may do, whatever the kind says.
     let next_step = match (h.kind, h.agent.intent) {
         (_, Intent::Fix) => next_step,
@@ -3666,20 +3858,29 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         environment_id: h.environment_id.clone(),
         checked_at: check.map(|c| c.checked_at.clone()),
         kind: h.kind,
-        repository: source.map(|p| p.repository.clone()),
-        project: source.map(|p| {
-            let name = p
-                .cloud_project
-                .as_ref()
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| p.repository.clone());
-            match env {
-                Some(e) => format!("{name} · {}", e.name),
-                None => name,
-            }
-        }),
+        repository: source
+            .map(|p| p.repository.clone())
+            .or_else(|| home.and_then(|p| p.repository.clone())),
+        project: source
+            .map(|p| {
+                let name = p
+                    .cloud_project
+                    .as_ref()
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| p.repository.clone());
+                match env {
+                    Some(e) => format!("{name} · {}", e.name),
+                    None => name,
+                }
+            })
+            .or_else(|| {
+                let name = clean(home?.project.as_deref()?, 80);
+                Some(format!("{name} · {}", env?.name))
+            }),
         worktree,
-        checkout_path: source.map(|p| p.path.clone()),
+        checkout_path: source
+            .map(|p| p.path.clone())
+            .or_else(|| home.and_then(|p| p.checkout.clone())),
         check_id: check.map(|c| c.id.clone()),
         commit: check.map(|c| c.commit.clone()),
         agent_problems: problems(Owner::Agent),
@@ -3714,6 +3915,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             .context
             .as_ref()
             .and_then(|c| context_line(s, h, c, secrets)),
+        moment: h.live.moment.as_ref().map(crate::moment::Moment::facts),
+        evidence: h.live.evidence.clone(),
         auto: (h.kind == HandoffKind::Auto).then(|| {
             let may_deploy = crate::auto::may_deploy(h);
             AutoBrief {

@@ -138,6 +138,13 @@
               "ask"
             ],
             "type": "string"
+          },
+          {
+            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed.",
+            "enum": [
+              "live_fix"
+            ],
+            "type": "string"
           }
         ]
       },
@@ -166,6 +173,108 @@
             "type": "string"
           }
         ]
+      },
+      "Moment": {
+        "additionalProperties": false,
+        "description": "When and where something was wrong. Times in RFC 3339.",
+        "properties": {
+          "deployment_id": {
+            "description": "The version that served then (default: what serves now).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "type": "string"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MomentLine"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The log line the person pointed at."
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MomentRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request the person pointed at."
+          },
+          "to": {
+            "type": "string"
+          },
+          "worker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "MomentLine": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "MomentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "trace_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "method",
+          "path",
+          "status"
+        ],
+        "type": "object"
       }
     },
     "description": "`iii-cloud::handoff` input: the page hands work to the agent.",
@@ -214,6 +323,14 @@
           "null"
         ]
       },
+      "environment_id": {
+        "default": null,
+        "description": "The environment it is about: any the person can open. Default: the selected one, which stays as it is.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "intent": {
         "anyOf": [
           {
@@ -240,6 +357,18 @@
         ],
         "default": null,
         "description": "Required for `auto` (`MODE_REQUIRED`): the person's choice on the page. `test` (see the deploy work, placeholders allowed in a non-production environment) or `production` (get it production-ready)."
+      },
+      "moment": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Moment"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "For `live_fix`, and for a question about something that went wrong: when and where. The worker gathers the evidence of it."
       },
       "problem_ids": {
         "default": null,

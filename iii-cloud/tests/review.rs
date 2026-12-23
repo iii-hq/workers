@@ -91,6 +91,8 @@ fn ready_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     }
 }
 

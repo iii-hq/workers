@@ -2673,6 +2673,8 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -2816,6 +2818,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -2865,6 +2869,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -5112,6 +5118,8 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
             mode,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -5752,6 +5760,8 @@ async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_pers
         mode,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     let code = |r: Result<HandoffResponse, iii_cloud::error::CloudError>| r.unwrap_err().code;
     let ctx = &s.h.ctx;

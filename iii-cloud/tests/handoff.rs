@@ -145,6 +145,8 @@ fn ready_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     }
 }
 
@@ -366,6 +368,8 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -406,6 +410,8 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -422,6 +428,8 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -703,6 +711,8 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -726,6 +736,8 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 mode: None,
                 intent: None,
                 context: None,
+                environment_id: None,
+                moment: None,
             }
         )
         .await
@@ -800,24 +812,29 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         (brief.check_id.as_deref(), brief.commit.as_deref()),
         (Some("chk"), Some("abc"))
     );
-    // The page moved to another project: the hand-off names none of the page's, never as its own.
-    let elsewhere = h.ctx.store.read(|s| {
-        let mut s = s.clone();
+    // The page moved to another project: the hand-off names its own, never the page's.
+    let elsewhere = |known: bool| {
+        let mut s = h.ctx.store.read(|s| s.clone());
+        if !known {
+            s.handoffs[0].live.home = None;
+        }
         let mine = s.handoffs[0].environment_id.clone();
         let p = s.project.as_mut().unwrap();
         p.environment.as_mut().unwrap().id = "another-env".into();
         p.environments.retain(|e| e.id != mine);
-        iii_cloud::handoff::brief(&s, &s.handoffs[0], &[])
-    });
+        let b = iii_cloud::handoff::brief(&s, &s.handoffs[0], &[]);
+        assert_eq!(b.worktree, brief.worktree, "its own worktree stays");
+        (b.repository, b.checkout_path)
+    };
     assert_eq!(
+        elsewhere(true),
         (
-            elsewhere.repository,
-            elsewhere.project,
-            elsewhere.checkout_path
-        ),
-        (None, None, None)
+            Some("ada/hello-iii".to_string()),
+            Some(repo.checkout.to_string_lossy().into_owned())
+        )
     );
-    assert_eq!(elsewhere.worktree, brief.worktree, "its own worktree stays");
+    // One made before it kept them names none.
+    assert_eq!(elsewhere(false), (None, None));
     assert_eq!(brief.agent_problems.len(), 1);
     assert_eq!(brief.person_problems.len(), 1);
     assert_eq!(
@@ -869,6 +886,8 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -924,6 +943,8 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1812,6 +1833,8 @@ async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     create(&h.ctx, req).await.unwrap();
     let folder = h.ctx.store.read(|s| s.handoffs[0].workspace_path.clone());
@@ -1861,6 +1884,8 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1943,6 +1968,8 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     h.ctx
         .store
@@ -1979,6 +2006,8 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -3978,6 +4007,8 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             mode: None,
             intent: None,
             context: None,
+            environment_id: None,
+            moment: None,
         },
     )
     .await
@@ -4029,6 +4060,8 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     };
     let followed = create(&h.ctx, fix.clone()).await.unwrap();
     assert_eq!(
@@ -4077,6 +4110,8 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 mode: None,
                 intent: None,
                 context: None,
+                environment_id: None,
+                moment: None,
             }
         }),
     )
@@ -4202,6 +4237,8 @@ fn fix_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
+        environment_id: None,
+        moment: None,
     }
 }
 
@@ -4589,9 +4626,15 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
             {"session_id": "s-ours", "question_id": "q2", "questions": [{"header": "A"}, {"header": "B"}]},
         ]}))
     });
-    let out = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap();
+    let out = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(out.session_id.as_deref(), Some("s-ours"));
     // Only what was said: never the model's thinking, never a notification the harness put in the chat.
     let all: String = out.lines.iter().map(|l| l.text.as_str()).collect();
@@ -4659,9 +4702,15 @@ async fn the_feed_keeps_its_asks_when_the_lines_fail_and_never_cuts_a_question()
     h.fake.on("session::messages-tail", |_| {
         Err(iii_cloud::error::CloudError::new("TIMEOUT", "slow"))
     });
-    let out = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap();
+    let out = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(out.lines.is_empty());
     assert_eq!(out.asks.len(), 1);
     assert_eq!(out.asks[0].question, long.trim());
@@ -4690,6 +4739,7 @@ async fn a_several_question_ask_is_answered_together_and_a_wrong_shape_is_refuse
         Ok(json!({"ok": true}))
     });
     let ask = |answers: Option<Vec<AskAnswer>>, choice: Option<&str>| AgentAnswerRequest {
+        environment_id: None,
         question_id: "q2".into(),
         choice: choice.map(Into::into),
         text: None,
@@ -4805,9 +4855,15 @@ async fn a_harness_without_chat_functions_marks_the_chat_unsupported_never_unrea
     tokio::time::sleep(Duration::from_millis(400)).await;
     let a = until(&h, "still unsupported", |a| a.chat_unsupported).await;
     assert!(!a.unreachable);
-    let err = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap_err();
+    let err = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.code, "CHAT_UNSUPPORTED");
     // The harness gets the functions: the flag clears.
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
@@ -5036,6 +5092,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     let out = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "  Keep the names.  ".into(),
             handoff_id: None,
             intent: None,
@@ -5052,6 +5109,7 @@ async fn send_and_answer_go_into_the_agents_session() {
         send(
             &h.ctx,
             AgentSendRequest {
+                environment_id: None,
                 text: "  ".into(),
                 handoff_id: None,
                 intent: None,
@@ -5076,6 +5134,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q1".into(),
             choice: Some("Managed".into()),
             text: None,
@@ -5095,6 +5154,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q1".into(),
             choice: None,
             text: Some("My own".into()),
@@ -5108,6 +5168,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     let gone = answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q9".into(),
             choice: Some("x".into()),
             text: None,
@@ -5121,6 +5182,7 @@ async fn send_and_answer_go_into_the_agents_session() {
     let both = answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q1".into(),
             choice: Some("x".into()),
             text: Some("y".into()),
@@ -5141,13 +5203,20 @@ async fn with_no_agent_there_is_no_feed_and_nothing_is_sent() {
     });
     h.fake
         .on("harness::send", |_| panic!("no agent: nothing is sent"));
-    let out = feed(&h.ctx, AgentFeedRequest { handoff_id: None })
-        .await
-        .unwrap();
+    let out = feed(
+        &h.ctx,
+        AgentFeedRequest {
+            environment_id: None,
+            handoff_id: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(out.session_id.is_none() && out.lines.is_empty() && out.asks.is_empty());
     let err = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "hi".into(),
             handoff_id: None,
             intent: None,
@@ -5160,6 +5229,7 @@ async fn with_no_agent_there_is_no_feed_and_nothing_is_sent() {
     let err = answer(
         &h.ctx,
         AgentAnswerRequest {
+            environment_id: None,
             question_id: "q".into(),
             choice: Some("a".into()),
             text: None,
@@ -5194,6 +5264,7 @@ fn says(
 ) -> AgentSendRequest {
     let _ = h;
     AgentSendRequest {
+        environment_id: None,
         text: text.into(),
         handoff_id: handoff_id.map(Into::into),
         intent: None,
@@ -5392,6 +5463,7 @@ async fn a_failed_resume_keeps_the_fix_paused_and_its_scope_unchanged() {
     let error = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Go ahead".into(),
             handoff_id: Some(created.id.clone()),
             intent: Some(Intent::Fix),
@@ -5445,6 +5517,7 @@ async fn resume_accepts_the_latest_own_check_without_widening_its_scope() {
     let old = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Continue the fix".into(),
             handoff_id: Some(created.id.clone()),
             intent: Some(Intent::Fix),
@@ -5457,6 +5530,7 @@ async fn resume_accepts_the_latest_own_check_without_widening_its_scope() {
     let unauthorized = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Continue the fix".into(),
             handoff_id: Some(created.id.clone()),
             intent: Some(Intent::Fix),
@@ -5474,6 +5548,7 @@ async fn resume_accepts_the_latest_own_check_without_widening_its_scope() {
     let resumed = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Continue the fix".into(),
             handoff_id: Some(created.id),
             intent: Some(Intent::Fix),
@@ -5516,6 +5591,7 @@ async fn a_fix_from_an_old_check_never_falls_through_to_every_item_of_the_new_ch
     let error = send(
         &h.ctx,
         AgentSendRequest {
+            environment_id: None,
             text: "Fix it".into(),
             handoff_id: Some(asked.id.clone()),
             intent: Some(Intent::Fix),
@@ -5545,6 +5621,8 @@ fn ask_req(text: &str, context: Option<ChatContext>) -> HandoffRequest {
         mode: None,
         intent: None,
         context,
+        environment_id: None,
+        moment: None,
     }
 }
 
@@ -5818,6 +5896,7 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
     let feed = iii_cloud::minichat::feed(
         &h.ctx,
         AgentFeedRequest {
+            environment_id: None,
             handoff_id: Some(created.id.clone()),
         },
     )

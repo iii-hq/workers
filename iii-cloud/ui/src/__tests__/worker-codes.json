@@ -838,5 +838,17 @@
   {
     "code": "FOLDER_MISSING",
     "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
+  },
+  {
+    "code": "NO_FOLDER",
+    "message": "The code of acme/courier is not on this machine."
+  },
+  {
+    "code": "AGENT_BUSY",
+    "message": "An agent is fixing something else in production. Wait until it is done, or stop it, then start again."
+  },
+  {
+    "code": "WHAT_TO_FIX",
+    "message": "Nothing here says what to fix. Point at it: a problem of a check, a failed deployment, a log line or a stretch of time."
   }
 ]

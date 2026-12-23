@@ -164,7 +164,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
             })
             .collect(),
             // The selected environment's own deploys.
-            handoff_brief: handoff.map(|h| crate::handoff::brief(s, h, &secrets)),
+            handoff_brief: handoff.map(|h| HandoffBrief {
+                // The page polls this: what was gathered is `handoff::brief`'s to give.
+                evidence: None,
+                ..crate::handoff::brief(s, h, &secrets)
+            }),
             check_baseline: handoff
                 .map(|h| crate::handoff::check_baseline(s, h, &secrets))
                 .unwrap_or_default(),
@@ -329,6 +333,20 @@ fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
             path: r.path.clone(),
             cloud_project_id: Some(r.cloud_project_id.clone()),
             project_name: Some(r.cloud_project_name.clone()),
+        });
+    }
+    // A hand-off knows its own project, whatever is selected.
+    if let Some(home) = s
+        .handoffs
+        .iter()
+        .filter(|h| h.environment_id == environment_id)
+        .find_map(|h| h.live.home.as_ref())
+        && let Some(path) = &home.checkout
+    {
+        return Some(Origin {
+            path: path.clone(),
+            cloud_project_id: home.cloud_project_id.clone(),
+            project_name: home.project.clone(),
         });
     }
     s.deploys
