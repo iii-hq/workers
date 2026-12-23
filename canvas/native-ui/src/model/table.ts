@@ -6,7 +6,7 @@
 
 import type { Board, BoardFile, CanvasLabel } from '@iii-dev/native-ui'
 import type { Canvas, Rect, SmallBoard } from './api'
-import { type Group, recent } from './library'
+import { type Group, recent, tight } from './library'
 
 export interface Table {
   boards: readonly Board[]
@@ -28,7 +28,11 @@ const COLUMN = 130
 const SMALL = 102
 const SMALL_WIDTH = 150
 const SMALL_STEP = 117
-const CORNERS = 20
+/** What a letter of a name takes across when all of the table is seen, and the most of them that count. */
+const NAME = { letter: 22, most: 24 }
+const CORNERS = { whole: 14, pile: 6 }
+/** Between the screens of a canvas, before they are made small. */
+const BETWEEN = 36
 
 /** What a Canvas takes at most, with some left for the ones that are only counted. */
 const MOST_BOARDS = 1000
@@ -46,9 +50,10 @@ export const canvasOf = (board: string): string => board.slice(0, board.indexOf(
 
 /** A canvas laid out alone, from its top left corner. */
 function small(
-  boards: readonly SmallBoard[],
+  given: readonly SmallBoard[],
   most: number,
 ): { boards: (Rect & { id: string })[]; w: number; h: number } {
+  const boards = tight(given, BETWEEN)
   const [x, y] = [Math.min(...boards.map((b) => b.x)), Math.min(...boards.map((b) => b.y))]
   const w = Math.max(...boards.map((b) => b.x + b.w)) - x
   const h = Math.max(...boards.map((b) => b.y + b.h)) - y
@@ -116,7 +121,7 @@ function lay(groups: readonly Group[], columns: number, total: number, now: numb
         }
         const rect = { x: left + x, y: y + TALL - laid.h, w: laid.w, h: laid.h }
         placed.push({ canvas, whole: true, rect, boards: laid.boards })
-        right = Math.max(right, rect.x + rect.w)
+        right = Math.max(right, rect.x + Math.max(rect.w, Math.min(canvas.title.length, NAME.most) * NAME.letter))
         x += laid.w + GAP
         return
       }
@@ -179,7 +184,7 @@ export function tableOf(groups: readonly Group[], box: { w: number; h: number },
         y: rect.y + at.y,
         w: at.w,
         h: at.h,
-        radius: CORNERS,
+        radius: whole ? CORNERS.whole : CORNERS.pile,
         a11y: i ? `${canvas.title}, ${of[i].title}` : `${canvas.title}, ${given.line(canvas)}`,
         ...(dark || !of[i].drawn
           ? { state: 'planned' as const }

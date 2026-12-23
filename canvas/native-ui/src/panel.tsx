@@ -21,7 +21,7 @@ import { bringBackWithUndo } from './actions'
 import type { Desk } from './desk'
 import type { Note, OpenRound, Round } from './model/api'
 import { momentText } from './model/time'
-import { agentName, count, roundTitle } from './model/words'
+import { aboutOf, agentName, count, roundTitle } from './model/words'
 import { Drafts, NoteLine, NoteLines, UnderWay, WriteNote } from './notes'
 import { clock, now, toast } from './store'
 
@@ -36,6 +36,12 @@ const wayCount = (open: OpenRound): string => {
   const { round, notes } = open
   if (notes.length) return `${notes.filter((n) => n.state === 'done').length} of ${notes.length}`
   return round.steps.length ? `${round.steps.filter((s) => s.state === 'done').length} of ${round.steps.length}` : ''
+}
+
+/** `1 of 3 notes are done.` Nothing before the first one is. */
+const wayLine = (open: OpenRound): string => {
+  const said = wayCount(open)
+  return said && !said.startsWith('0 ') ? `${said} ${open.notes.length ? 'notes' : 'screens'} are done.` : ''
 }
 
 /** `Round 4, done 14:31`. */
@@ -104,11 +110,10 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
               {(open: Accessor<OpenRound>) => (
                 <>
                   <Head
-                    title={wayTitle(desk, open())}
-                    line={[
-                      wayCount(open()) && `${wayCount(open())} done.`,
-                      'You can close this: the work goes on.',
-                    ].join(' ')}
+                    title={
+                      open().round.status === 'drawing' ? `Drawing round ${open().round.round}` : wayTitle(desk, open())
+                    }
+                    line={[wayLine(open()), 'You can close this: the work goes on.'].filter(Boolean).join(' ')}
                   />
                   <UnderWay desk={desk} open={open()} />
                   <NextNotes desk={desk} />
@@ -238,8 +243,8 @@ function DonePanel(props: { desk: Desk }) {
       {(r: Accessor<Round>) => (
         <>
           <Head title={roundTitle(r())} line={`${doneLine(r())}.`} />
-          <Show when={r().about}>
-            <Text tone="muted">{r().about ?? ''}</Text>
+          <Show when={aboutOf(r())}>
+            <Text tone="muted">{aboutOf(r()) ?? ''}</Text>
           </Show>
           <Show when={r().summary}>
             <Text testTag="summary">{r().summary ?? ''}</Text>
@@ -292,8 +297,8 @@ function PastPanel(props: { desk: Desk }) {
           .filter(Boolean)
           .join(' · ')}
       />
-      <Show when={round()?.about}>
-        <Text tone="muted">{round()?.about ?? ''}</Text>
+      <Show when={aboutOf(round())}>
+        <Text tone="muted">{aboutOf(round()) ?? ''}</Text>
       </Show>
       <Show when={desk.pastError()}>
         <Text testTag="past-error" tone="danger">
@@ -535,8 +540,8 @@ function PhoneDone(props: { desk: Desk }) {
             when={desk.current()}
             fallback={
               <Column gap={2}>
-                <Text tone="muted" maxLines={3} visible={!!r().about}>
-                  {r().about ?? ''}
+                <Text tone="muted" maxLines={3} visible={!!aboutOf(r())}>
+                  {aboutOf(r()) ?? ''}
                 </Text>
                 <Text maxLines={4} visible={!!r().summary}>
                   {r().summary ?? ''}

@@ -82,7 +82,10 @@ export interface Picture {
   h: number
 }
 
-/** The first screens of a canvas side by side, `height` tall, as many as go in `width`: one at least, cut when it is wider. */
+/** Less than this of a screen says nothing. */
+const LEAST = 48
+
+/** The first screens of a canvas side by side, `height` tall, as many as go in `width`; the last is cut where the room ends. */
 export function strip(
   boards: readonly (Rect & { id: string; title: string; files: readonly BoardFile[] })[],
   height: number,
@@ -93,10 +96,41 @@ export function strip(
   let left = width
   for (const b of boards) {
     const w = Math.round((b.w * height) / b.h)
-    if (pictures.length && w > left) break
-    const cut = Math.min(w, width)
+    if (pictures.length && w > left && left < LEAST) break
+    const cut = Math.min(w, left)
     pictures.push({ board: b.id, title: b.title, file: fileFor(b.files, cut), w: cut, h: height })
     left -= cut + gap
   }
   return pictures
 }
+
+/** The same screens with no more than `gap` between two lines, and between two of a line: what matters small is what they are. */
+export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
+  const lines: { from: number; to: number; on: T[] }[] = []
+  for (const b of [...boards].sort((a, c) => a.y - c.y)) {
+    const last = lines[lines.length - 1]
+    if (last && b.y < last.to) {
+      last.on.push(b)
+      last.to = Math.max(last.to, b.y + b.h)
+    } else lines.push({ from: b.y, to: b.y + b.h, on: [b] })
+  }
+  const at = new Map<T, { x: number; y: number }>()
+  let up = 0
+  lines.forEach((line, i) => {
+    if (i) up += Math.max(0, line.from - lines[i - 1].to - gap)
+    let [end, left] = [Number.POSITIVE_INFINITY, 0]
+    for (const b of line.on.sort((a, c) => a.x - c.x)) {
+      left += Math.max(0, b.x - end - gap)
+      end = Math.max(end === Number.POSITIVE_INFINITY ? b.x : end, b.x + b.w)
+      at.set(b, { x: b.x - left, y: b.y - up })
+    }
+  })
+  return boards.map((b) => ({ ...b, ...at.get(b) }))
+}
+
+/** A screen's top in a frame of its own size. */
+export const thumb = (
+  of: { id: string; title: string; files: readonly BoardFile[] },
+  w: number,
+  h: number,
+): Picture => ({ board: of.id, title: of.title, file: fileFor(of.files, w), w, h })

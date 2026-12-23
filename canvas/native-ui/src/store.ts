@@ -61,10 +61,10 @@ export { clock, listing, loadError, now }
 
 export const canvas = (id: string): Canvas | undefined => listing()?.canvases.find((c) => c.id === id)
 
-/** An answer with the person's clock in it, wherever it came from. */
+/** The person's clock, wherever it came from; none when the engine doesn't know their timezone. */
 export function keepClock(sent: Clock | null): void {
   setNow(Date.now())
-  if (sent) setClock(sent)
+  setClock(sent)
 }
 
 // ── Colours ─────────────────────────────────────────────────────────────────
@@ -86,7 +86,8 @@ function readHues(): Promise<void> {
 function giveHues(of: Listing): void {
   const kept = untrack(hues)
   const all = withHues(
-    of.projects.map((p) => p.name),
+    // The largest first, as they stand in the library: neighbours differ.
+    [...of.projects].sort((a, b) => b.canvases - a.canvases).map((p) => p.name),
     kept,
   )
   if (all.size === kept.size) return
@@ -99,6 +100,23 @@ export { hues }
 
 /** Every read of this app: it says so when no answer comes. */
 export const read = (fn: string, payload: JsonObject): Promise<unknown> => iii.call(fn, payload, { timeoutMs: 20_000 })
+
+/** A timezone of this device that the engine doesn't know: then times are only told by how long ago they were. */
+let refusedZone = ''
+
+/** A read whose answer brings the person's clock. */
+export async function readTimed(fn: string, payload: JsonObject): Promise<unknown> {
+  const zone = iii.env.timeZone
+  if (!zone || zone === refusedZone) return read(fn, payload)
+  try {
+    return await read(fn, { ...payload, viewer_timezone: zone })
+  } catch (e) {
+    if ((e as { code?: unknown }).code !== 'INVALID_TIMEZONE') throw e
+    const answer = await read(fn, payload)
+    refusedZone = zone
+    return answer
+  }
+}
 
 /** Canvases in one answer, and answers read for the library: past that, looking for one finds it. */
 const PAGE = 200
@@ -122,7 +140,7 @@ export async function load(): Promise<void> {
   const mine = ++generation
   stale = false
   try {
-    const [first] = await Promise.all([read(FN.list, { limit: PAGE }).then(readListing), readHues()])
+    const [first] = await Promise.all([readTimed(FN.list, { limit: PAGE }).then(readListing), readHues()])
     let whole = first
     for (let page = 1; whole.cursor && page < PAGES; page++) {
       const more = readListing(await read(FN.list, { limit: PAGE, cursor: whole.cursor }))

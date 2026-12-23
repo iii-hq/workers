@@ -200,20 +200,11 @@ export interface Agent {
   harness: string | null
 }
 
-/** Harnesses by their id, for a worker that doesn't say their names. */
-const HARNESSES: Record<string, string> = {
-  antigravity: 'Antigravity',
-  'claude-code': 'Claude Code',
-  codex: 'Codex',
-  opencode: 'opencode',
-}
-
 function readAgent(v: unknown): Agent | null {
   const o = obj(v)
   const session = str(o?.session_id)
   if (!session) return null
-  const id = str(o?.harness)
-  return { session, title: str(o?.title), harness: str(o?.harness_name) ?? (id && (HARNESSES[id] ?? id)) }
+  return { session, title: str(o?.title), harness: str(o?.harness_name) ?? str(o?.harness) }
 }
 
 /** What the person hasn't seen. */

@@ -5,6 +5,7 @@
 
 import {
   type Accessor,
+  Avatar,
   Blocks,
   Button,
   Chip,
@@ -61,7 +62,9 @@ export function RootPage() {
           when={l().total}
           fallback={
             <Page title="Canvas">
-              <NoCanvas />
+              <Column weight={1} justify={isWide() ? 'center' : 'start'}>
+                <NoCanvas />
+              </Column>
               <Show when={l().archived}>
                 <Away count={l().archived} />
               </Show>
@@ -354,16 +357,18 @@ function OnShelf(props: { canvas: Canvas }) {
 }
 
 /** Who hears the notes of a canvas, with the way to talk to it. */
-export function AgentRow(props: { canvas: Pick<Canvas, 'agent'>; line: string }) {
+export function AgentRow(props: { canvas: Pick<Canvas, 'agent'>; line: string; inset: number }) {
   const agent = () => props.canvas.agent
   return (
-    <ListRow
-      testTag="agent"
-      icon="bot"
-      title={agentName(agent())}
-      subtitle={props.line}
-      chevron={!!agent()}
-      onPress={agent() ? () => void iii.chat.open(agent()?.session as string) : undefined}
-    />
+    <Column padding={[0, props.inset]}>
+      <ListRow
+        testTag="agent"
+        leading={<Avatar name="" icon="bot" size={28} />}
+        title={agentName(agent())}
+        subtitle={props.line}
+        chevron={!!agent()}
+        onPress={agent() ? () => void iii.chat.open(agent()?.session as string) : undefined}
+      />
+    </Column>
   )
 }

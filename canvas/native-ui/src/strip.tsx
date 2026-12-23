@@ -26,7 +26,7 @@ export function RoundStrip(props: { desk: Desk }) {
             wide={many() <= SIDE_BY_SIDE}
             title={r.title}
             line={roundLine(r)}
-            blocks={blocksOf(r, desk)}
+            blocks={blocksOf(r, desk, isNow(r))}
             label={blocksLabel(r)}
             selected={desk.past() === r.round || isNow(r)}
             onPress={() => desk.seePast(r.round === desk.last() || r.status !== 'done' ? null : r.round)}
@@ -57,6 +57,7 @@ export function RoundStrip(props: { desk: Desk }) {
           fallback={
             <Row gap={6} padding={[6, 8]} align="stretch">
               {cells()}
+              <Column weight={SIDE_BY_SIDE - many()} visible={many() < SIDE_BY_SIDE} />
             </Row>
           }
         >
@@ -105,9 +106,8 @@ function Cell(props: {
 }
 
 /** One block for each screen it drew; for each note while they are being answered, and for the round just done. */
-export function blocksOf(r: Round, desk: Desk): Block[] {
+export function blocksOf(r: Round, desk: Desk, now: boolean): Block[] {
   if (r.status === 'sent' || r.status === 'drawing') return openBlocks(r, desk.boards())
-  const now = r.round === desk.last() && desk.past() === null
   const n = now && r.notes ? r.notes : r.changes
   return Array.from({ length: Math.max(1, Math.min(MOST_BLOCKS, n)) }, () => ({ state: now ? 'done' : 'past' }))
 }

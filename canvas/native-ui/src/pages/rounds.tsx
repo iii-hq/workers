@@ -3,6 +3,7 @@
 import {
   type Accessor,
   Button,
+  Card,
   Column,
   Compare,
   createEffect,
@@ -21,9 +22,9 @@ import {
 import { bringBackWithUndo } from '../actions'
 import { useDrawing, useRound } from '../drawing'
 import { type Changed, list, type Note, obj, type Round, type RoundView, readRound } from '../model/api'
-import { fileFor, strip } from '../model/library'
+import { fileFor, strip, thumb } from '../model/library'
 import { momentText } from '../model/time'
-import { roundLine, why } from '../model/words'
+import { aboutOf, roundLine, why } from '../model/words'
 import { clock, FN, now, read } from '../store'
 import { isWide, Shot, Waiting } from '../ui'
 
@@ -169,17 +170,21 @@ function LastRound(props: { id: string; round: number }) {
                 {(each) => {
                   const side = each.after ?? each.before
                   if (!side) return null
-                  const [picture] = strip([{ id: each.board, title: each.title, x: 0, y: 0, ...side }], 64, 96, 0)
+                  const picture = thumb(
+                    { id: each.board, title: each.title, files: side.files },
+                    side.w > side.h ? 80 : 44,
+                    64,
+                  )
                   return (
-                    <Column gap={4}>
-                      <Shot
-                        testTag={`pick-${each.board}`}
-                        picture={picture}
-                        radius={5}
-                        onPress={() => setPicked(each.board)}
-                      />
-                      <Divider visible={each.board === b().board && boards().length > 1} />
-                    </Column>
+                    <Card
+                      testTag={`pick-${each.board}`}
+                      padding={4}
+                      selected={each.board === b().board && boards().length > 1}
+                      a11yLabel={each.title}
+                      onPress={() => setPicked(each.board)}
+                    >
+                      <Shot picture={picture} radius={8} />
+                    </Card>
                   )
                 }}
               </For>
@@ -210,13 +215,10 @@ function Earlier(props: { id: string; round: Round; now: number; open: boolean }
     })
     return strip(some.slice(0, 6), 89, 208, 6)
   })
-  const words = () =>
-    props.round.about ??
-    view
-      .value()
-      ?.notes.map((note) => note.words)
-      .join(' ') ??
-    ''
+  const words = () => {
+    const notes = view.value()?.notes ?? []
+    return aboutOf(props.round) ?? notes.map((note) => note.words).join(' ')
+  }
   return (
     <Column testTag={`round-${n}`}>
       <Divider />

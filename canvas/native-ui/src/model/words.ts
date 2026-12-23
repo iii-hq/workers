@@ -116,6 +116,10 @@ export function roundLine(round: Round): string {
   return changedText(changes, round)
 }
 
+/** What was asked for, unless the title says it all already: with none given, it is the beginning of the words. */
+export const aboutOf = (round: Round | undefined | null): string | null =>
+  round?.about && !round.about.startsWith(round.title.replace(/…$/, '')) ? round.about : null
+
 /** What a round changed, over its answers: `2 screens changed`. */
 export const roundTitle = (round: Round): string => capital(changedText(round.changes, round))
 

@@ -251,6 +251,12 @@ const SIDE = { roomy: 340, tight: 264 }
 
 function Wide(props: { desk: Desk; drawing: Drawing }) {
   const { desk } = props
+  /** In the narrow one there is no room to say that it hears: only its harness. */
+  const hears = () => {
+    const { head, drawing } = props.drawing
+    const line = agentLine(head.agent, !!drawing)
+    return isRoomy() || drawing ? line : (head.agent?.harness ?? line)
+  }
   return (
     <Row weight={1} align="stretch">
       <Column weight={1}>
@@ -276,12 +282,7 @@ function Wide(props: { desk: Desk; drawing: Drawing }) {
       </Column>
       <Divider vertical />
       <Column width={isRoomy() ? SIDE.roomy : SIDE.tight}>
-        <SidePanel
-          desk={desk}
-          agent={
-            <AgentRow canvas={props.drawing.head} line={agentLine(props.drawing.head.agent, !!props.drawing.drawing)} />
-          }
-        />
+        <SidePanel desk={desk} agent={<AgentRow inset={6} canvas={props.drawing.head} line={hears()} />} />
       </Column>
     </Row>
   )

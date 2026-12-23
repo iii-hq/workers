@@ -2,6 +2,7 @@
 
 import {
   Badge,
+  type Board,
   Button,
   Column,
   createMemo,
@@ -18,8 +19,8 @@ import {
 import { ask, canvasMenu, open } from '../actions'
 import { useDrawing } from '../drawing'
 import { foundLine, useFind } from '../find'
-import type { Canvas, Listing } from '../model/api'
-import { groupsOf } from '../model/library'
+import type { Canvas, Listing, SmallBoard } from '../model/api'
+import { groupsOf, tight } from '../model/library'
 import { agentLine, canvasLine, screens } from '../model/words'
 import { CanvasList, useCanvasRows, useFoundRows } from '../rows'
 import { canvas, clock, hues, load, now } from '../store'
@@ -27,6 +28,8 @@ import { NoPicturesNotice } from '../ui'
 import { AgentRow, Away, libraryLine, Unreadable } from './library'
 
 const LIST = 300
+/** Between the screens of the canvas picked, seen small. */
+const BETWEEN = 36
 
 export function PairPage(props: { listing: Listing }) {
   const [text, setText] = createSignal('')
@@ -43,7 +46,9 @@ export function PairPage(props: { listing: Listing }) {
     return { id: first.id, board: null }
   })
   const pickedId = createMemo(() => picked().id)
-  const rows = useCanvasRows(groups, pickedId)
+  /** The projects whose older canvases are listed too. */
+  const [opened, setOpened] = createSignal<ReadonlySet<string>>(new Set())
+  const rows = useCanvasRows(groups, pickedId, opened)
   const hits = useFoundRows(finding.found, () => `${picked().id}/${picked().board}`)
   const pick = (id: string, board: string | null) => setChosen({ id, board })
   const lit = createMemo(() => {
@@ -82,6 +87,7 @@ export function PairPage(props: { listing: Listing }) {
                 testTag="canvases"
                 source={rows}
                 onPick={pick}
+                onMore={(group) => setOpened((all) => new Set([...all, group]))}
                 onMenu={(id) => {
                   const c = canvas(id)
                   if (c) void canvasMenu(c, c.count, null)
@@ -120,8 +126,10 @@ function Beside(props: { id: string; lit: ReadonlySet<string> | null }) {
   const { drawing } = useDrawing(props.id)
   const row = () => canvas(props.id)
   const boards = createMemo(() => {
-    const of = drawing()?.boards ?? row()?.boards.map((b) => ({ ...b, state: b.drawn ? 'ready' : 'planned' }) as const)
-    return (of ?? []).map((b) => ({
+    const of: readonly (SmallBoard & Pick<Board, 'state'>)[] | undefined =
+      drawing()?.boards.map((b) => ({ ...b, drawn: b.state !== 'planned' })) ??
+      row()?.boards.map((b) => ({ ...b, state: b.drawn ? 'ready' : 'planned' }))
+    return tight(of ?? [], BETWEEN).map((b) => ({
       id: b.id,
       x: b.x,
       y: b.y,
@@ -180,7 +188,7 @@ function Beside(props: { id: string; lit: ReadonlySet<string> | null }) {
               />
             </Show>
           </Column>
-          <AgentRow canvas={c()} line={agentLine(c().agent, c().open?.status === 'drawing')} />
+          <AgentRow canvas={c()} inset={10} line={agentLine(c().agent, c().open?.status === 'drawing')} />
           <Row gap={10} padding={[8, 24, 24, 24]}>
             <Button
               testTag="play"

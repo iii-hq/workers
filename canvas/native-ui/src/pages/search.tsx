@@ -5,8 +5,10 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Divider,
   EmptyState,
   For,
+  IconButton,
   iii,
   ListRow,
   onCleanup,
@@ -17,19 +19,22 @@ import {
   Spinner,
   Text,
   TextField,
+  usePage,
 } from '@iii-dev/native-ui'
 import { open } from '../actions'
 import { useFind } from '../find'
 import type { FoundBoard } from '../model/api'
-import { fileFor } from '../model/library'
+import { type Picture, thumb } from '../model/library'
 import { canvases, screens } from '../model/words'
-import { keep, kept } from '../store'
+import { canvas, keep, kept } from '../store'
 import { Shot } from '../ui'
 
 const RECENT = 'words'
 const MOST_RECENT = 8
 /** Words that stood for as long as this were looked for, not on the way to others. */
 const STOOD = 1500
+/** Times its width: a longer screen is cut at its bottom. */
+const TALLEST = 1.7
 
 interface Hit extends FoundBoard {
   canvas: string
@@ -37,6 +42,7 @@ interface Hit extends FoundBoard {
 }
 
 export function SearchPage() {
+  const page = usePage()
   const [text, setText] = createSignal('')
   const finding = useFind(text)
   const [recent, setRecent] = createSignal<readonly string[]>([])
@@ -65,19 +71,23 @@ export function SearchPage() {
     open(hit.canvas, { board: hit.board })
   }
   return (
-    <Page title="Find on the screens">
-      <TextField
-        testTag="find"
-        padding={[10, 16]}
-        value={text()}
-        placeholder="Words on any screen"
-        leadingIcon="search"
-        keyboard="search"
-        imeAction="search"
-        clearable
-        autofocus
-        onChange={setText}
-      />
+    <Page topBar={false}>
+      <Row gap={6} padding={[8, 16, 8, 6]}>
+        <IconButton testTag="back" icon="chevron-left" label="Back" tone="default" onPress={() => page.pop()} />
+        <TextField
+          testTag="find"
+          weight={1}
+          value={text()}
+          placeholder="Words on any screen"
+          leadingIcon="search"
+          keyboard="search"
+          imeAction="search"
+          clearable
+          autofocus
+          onChange={setText}
+        />
+      </Row>
+      <Divider />
       <Scroll testTag="hits" weight={1}>
         <Show when={!text().trim()}>
           <For each={recent()}>
@@ -140,14 +150,12 @@ export function SearchPage() {
 }
 
 function HitCard(props: { hit: Hit; width: number; onPress: () => void }) {
-  /** What was found has no size: a phone's shape, a wide one is cut at its sides. */
-  const picture = () => ({
-    board: props.hit.board,
-    title: props.hit.title,
-    file: fileFor(props.hit.files, props.width),
-    w: props.width,
-    h: Math.round(props.width * 1.7),
-  })
+  /** The library knows the size of a canvas's first screens; another has a phone's until its picture is there. */
+  const picture = (): Picture => {
+    const known = canvas(props.hit.canvas)?.boards.find((b) => b.id === props.hit.board)
+    const h = Math.round((props.width * (known?.h ?? 844)) / (known?.w ?? 390))
+    return thumb({ ...props.hit, id: props.hit.board }, props.width, Math.min(h, Math.round(props.width * TALLEST)))
+  }
   return (
     <Column gap={8} testTag={`hit-${props.hit.canvas}-${props.hit.board}`}>
       <Shot

@@ -2,6 +2,7 @@
 
 import {
   type Bound,
+  Column,
   createEffect,
   createList,
   type HostFile,
@@ -16,8 +17,8 @@ import {
   Text,
 } from '@iii-dev/native-ui'
 import type { Canvas, Found } from './model/api'
-import { fileFor, type Group } from './model/library'
-import { canvases, canvasLine, count } from './model/words'
+import { fileFor, type Group, recent } from './model/library'
+import { canvasLine } from './model/words'
 import { clock, now } from './store'
 
 /** A row's picture: the top of a screen in a square. */
@@ -25,7 +26,7 @@ const THUMB = 52
 
 interface LibraryRow {
   key: string
-  /** 0: a group's name. 1: a canvas. 2: a screen that was found. 3: one with no picture. */
+  /** 0: a group's name. 1: a canvas, or a screen that was found. 2: one with no picture. 3: the older ones, not listed yet. */
   kind: 0 | 1 | 2 | 3
   id: string
   board: string | null
@@ -41,17 +42,30 @@ const EMPTY = { id: '', board: null, line: '', hue: 'none' as const, dot: false,
 
 const rowOf = (c: Canvas, line: string, picked: string | null): LibraryRow => {
   const file = fileFor(c.boards.find((b) => b.files.length)?.files ?? [], THUMB) ?? null
-  const kind = file ? 1 : 3
+  const kind = file ? 1 : 2
   return { ...EMPTY, key: c.id, kind, id: c.id, title: c.title, line, file, selected: c.id === picked }
 }
 
 export type Rows = ListSource<LibraryRow>
 
-/** The canvases, each group under its name; one group alone needs none. */
-export function useCanvasRows(groups: () => readonly Group[], picked: () => string | null = () => null): Rows {
+/** Fewer older ones than this are listed with the others. */
+const FEW = 3
+
+/** The canvases, each group under its name; one group alone needs none. With `opened`, the older ones of a group are one line until it is in there. */
+export function useCanvasRows(
+  groups: () => readonly Group[],
+  picked: () => string | null = () => null,
+  opened?: () => ReadonlySet<string>,
+): Rows {
   const rows = createList<LibraryRow>({ key: 'key', kind: 'kind' })
   createEffect(() => {
     const all = groups()
+    const listed = (group: Group): number => {
+      const n = recent(group.canvases, now())
+      const all = !opened || opened().has(group.key) || group.canvases.length - n < FEW
+      // The one picked is always there.
+      return all ? group.canvases.length : Math.max(n, group.canvases.findIndex((c) => c.id === picked()) + 1)
+    }
     rows.set(
       all.flatMap((group) => [
         ...(all.length > 1
@@ -67,7 +81,18 @@ export function useCanvasRows(groups: () => readonly Group[], picked: () => stri
               },
             ]
           : []),
-        ...group.canvases.map((c) => rowOf(c, canvasLine(c, clock(), now()), picked())),
+        ...group.canvases.slice(0, listed(group)).map((c) => rowOf(c, canvasLine(c, clock(), now()), picked())),
+        ...(listed(group) < group.canvases.length
+          ? [
+              {
+                ...EMPTY,
+                key: `more ${group.key}`,
+                kind: 3 as const,
+                id: group.key,
+                title: `${group.canvases.length - listed(group)} older`,
+              },
+            ]
+          : []),
       ]),
     )
   })
@@ -86,7 +111,7 @@ export function useFoundRows(found: () => Found | null, picked: () => string | n
           return {
             ...EMPTY,
             key,
-            kind: file ? 2 : 3,
+            kind: file ? 1 : 2,
             id: c.id,
             board: b.board,
             title: b.title,
@@ -106,6 +131,8 @@ export function CanvasList(props: {
   testTag: string
   onPick: (id: string, board: string | null) => void
   onMenu?: (id: string) => void
+  /** The older ones of a group are asked for. */
+  onMore?: (group: string) => void
   onRefresh?: () => void
   header?: JSX.Element
   footer?: JSX.Element
@@ -113,6 +140,7 @@ export function CanvasList(props: {
 }) {
   const press = (row: LibraryRow) => props.onPick(row.id, row.board)
   const menu = (row: LibraryRow) => props.onMenu?.(row.id)
+  const more = (row: LibraryRow) => props.onMore?.(row.id)
   const row = (r: Bound<LibraryRow>) => (
     <ListRow
       title={r.title}
@@ -120,7 +148,11 @@ export function CanvasList(props: {
       selected={r.selected}
       onPress={press}
       onLongPress={menu}
-      leading={<Image file={r.file} width={THUMB} height={THUMB} fit="cover" anchor="top" radius={8} />}
+      leading={
+        <Column padding={[8, 0]}>
+          <Image file={r.file} width={THUMB} height={THUMB} fit="cover" anchor="top" radius={8} />
+        </Column>
+      }
     />
   )
   return (
@@ -141,7 +173,6 @@ export function CanvasList(props: {
           </Row>
         ),
         row,
-        row,
         (r: Bound<LibraryRow>) => (
           <ListRow
             title={r.title}
@@ -152,11 +183,8 @@ export function CanvasList(props: {
             onLongPress={menu}
           />
         ),
+        (r: Bound<LibraryRow>) => <ListRow icon="chevron-down" title={r.title} tone="muted" onPress={more} />,
       ]}
     />
   )
 }
-
-export const groupLine = (group: Group): string => canvases(group.canvases.length)
-export const hits = (found: Found, id: string): string =>
-  count(found.canvases.find((c) => c.id === id)?.boards.length ?? 0, 'screen')

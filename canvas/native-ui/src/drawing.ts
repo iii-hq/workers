@@ -3,7 +3,7 @@
 import { type Accessor, createEffect, createSignal, iii, onCleanup, untrack, useContext } from '@iii-dev/native-ui'
 import { type Drawing, type RoundView, readDrawing, readRoundView } from './model/api'
 import { why } from './model/words'
-import { FN, followed, keepClock, OnScreen, onCanvas, read, TOGETHER } from './store'
+import { FN, followed, keepClock, OnScreen, onCanvas, read, readTimed, TOGETHER } from './store'
 
 export interface OpenCanvas {
   /** The last answer; null until there is one. */
@@ -29,7 +29,7 @@ export function useDrawing(id: string): OpenCanvas {
     const mine = ++generation
     readAt = untrack(followed)
     try {
-      const answer = readDrawing(await read(FN.get, { canvas_id: id }))
+      const answer = readDrawing(await readTimed(FN.get, { canvas_id: id }))
       if (mine !== generation) return
       keepClock(answer.clock)
       setDrawing(answer)

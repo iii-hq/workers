@@ -24,6 +24,7 @@ import { addNote, copy, editNote, open, type Spot, seen, send } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
 import { type BoardView, type Changed, type Drawing, type Note, num, obj, type Round, str } from './model/api'
+import { firstLook } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
 import { keep, kept, toast } from './store'
 
@@ -196,6 +197,14 @@ export function useDesk(id: string, params: JsonObject) {
     const top = Math.max(of.y - 24, Math.min(of.y + y * of.h - tall / 2, of.y + of.h + 24 - tall))
     setView({ x: of.x - 16, y: top, w: wide, h: tall, pad: 0 })
   }
+  /** The surface's size before the host says it: the window less the bar and what stands around the surface. */
+  const room = () => {
+    const { w, h } = region()
+    const { width, height, windowClass } = iii.env
+    if (w && h) return { w: w * region().zoom, h: h * region().zoom }
+    if (windowClass !== 'wide') return { w: width || 390, h: (height || 800) - 260 }
+    return { w: (width || 1200) - ((width || 1200) >= 1000 ? 341 : 265), h: (height || 844) - 141 }
+  }
   const boardsOf = (some: readonly Note[]): string[] => [...new Set(some.flatMap((n) => (n.board ? [n.board] : [])))]
   /** At first, on a phone: the screens that something is said about, else the first ones. All of it would be too small to read. */
   const begin = (now: Drawing) => {
@@ -209,10 +218,16 @@ export function useDesk(id: string, params: JsonObject) {
       return
     }
     // What is new is gone to as soon as it is known.
-    if (iii.env.windowClass === 'wide' || now.news) return
+    if (now.news || !now.boards.length) return
     const said = boardsOf([...now.drafts, ...(now.drawing?.notes ?? []), ...(now.waiting?.notes ?? [])])
-    const drawn = now.boards.filter((b) => b.state !== 'planned')
-    goTo((said.length ? said : (drawn.length ? drawn : now.boards).map((b) => b.id)).slice(0, 2))
+    setView(
+      firstLook(
+        now.boards,
+        now.boards.filter((b) => said.includes(b.id)),
+        room(),
+        iii.env.windowClass !== 'wide',
+      ),
+    )
   }
   createEffect(
     on(drawing, (now, was) => {

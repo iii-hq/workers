@@ -28,12 +28,15 @@ import {
 import { bringBack, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
 import type { Changed, Note } from '../model/api'
-import { fileFor, strip } from '../model/library'
+import { fileFor, thumb } from '../model/library'
 import { count, pinState, roundTitle } from '../model/words'
 import { NoteLine, NoteLines } from '../notes'
 import { toast } from '../store'
-import { isWide, Shot, Waiting } from '../ui'
+import { isRoomy, isWide, Shot, Waiting } from '../ui'
 import { notesOf } from './rounds'
+
+/** The screens it changed, beside the comparison. */
+const SIDE = () => (isRoomy() ? 340 : 264)
 
 export function RoundPage(props: { params: JsonObject }) {
   const id = typeof props.params.id === 'string' ? props.params.id : ''
@@ -90,14 +93,16 @@ export function RoundPage(props: { params: JsonObject }) {
     [drawing()?.head.title, view.value() ? roundTitle(view.value()?.round as never).toLowerCase() : '']
       .filter(Boolean)
       .join(' · ')
-  const compare = (b: Changed, more: { fold?: boolean; tall?: boolean } = {}) => {
+  const compare = (b: Changed, more: { fold?: boolean; tall?: boolean; width?: number } = {}) => {
     const shape = b.after ?? b.before
     return (
       <Show when={b.board} keyed>
         {(_id) => (
           <Compare
             testTag="compare"
-            weight={1}
+            weight={more.width ? 0 : 1}
+            width={more.width}
+            height={more.width ? -1 : undefined}
             label={`${b.title}, before and after round ${n}`}
             before={files().before}
             after={files().after}
@@ -112,6 +117,14 @@ export function RoundPage(props: { params: JsonObject }) {
         )}
       </Show>
     )
+  }
+  /** Side by side, the two stand near each other: as wide as they are at the height there is. */
+  const across = (b: Changed): number => {
+    const shape = b.after ?? b.before
+    const room = (iii.env.width || 1200) - SIDE() - 65
+    if (mode() !== 'side' || !shape) return room
+    const tall = (iii.env.height || 844) - 56 - 56 - 28
+    return Math.min(room, Math.round((2 * tall * shape.w) / shape.h) + 48)
   }
   const only = (b: Changed) =>
     b.what === 'new' ? 'It is new: there is nothing before it.' : b.what === 'gone' ? 'It was taken off.' : null
@@ -196,11 +209,11 @@ export function RoundPage(props: { params: JsonObject }) {
                   }
                 >
                   <Row weight={1} align="stretch">
-                    <Column weight={1} padding={32}>
-                      {compare(b())}
-                    </Column>
+                    <Row weight={1} padding={[28, 32]} justify="center" align="stretch">
+                      {compare(b(), { width: across(b()) })}
+                    </Row>
                     <Divider vertical />
-                    <Column width={(iii.env.width || 1200) >= 1000 ? 340 : 264}>
+                    <Column width={SIDE()}>
                       <Scroll testTag="boards" weight={1}>
                         <For each={boards()}>
                           {(each) => (
@@ -265,7 +278,9 @@ export function RoundPage(props: { params: JsonObject }) {
               {b().after ? (isNow() ? 'Now' : `After round ${n}`) : 'It was taken off'}
             </Text>
           </Row>
-          {compare(b(), { fold: true })}
+          <Column weight={1} padding={[8, 0, 20, 0]}>
+            {compare(b(), { fold: true })}
+          </Column>
           <Row align="end" padding={[8, 0, 16, 0]}>
             <Column width={iii.env.hinge?.at} gap={14} padding={[0, 20]}>
               <Text tone="muted" maxLines={4}>
@@ -335,9 +350,9 @@ const Said = (props: { notes: readonly Note[]; numbered?: boolean }) => (
 function BoardRow(props: { board: Changed; notes: number; selected: boolean; onPress: () => void }) {
   const picture = () => {
     const side = props.board.after ?? props.board.before
-    return side
-      ? strip([{ id: props.board.board, title: props.board.title, x: 0, y: 0, ...side }], 84, 72, 0)[0]
-      : undefined
+    if (!side) return undefined
+    const [w, h] = side.w > side.h ? [84, Math.round((84 * side.h) / side.w)] : [52, 84]
+    return thumb({ id: props.board.board, title: props.board.title, files: side.files }, w, h)
   }
   return (
     <>
@@ -351,7 +366,15 @@ function BoardRow(props: { board: Changed; notes: number; selected: boolean; onP
         }
         selected={props.selected}
         onPress={props.onPress}
-        leading={<Show when={picture()}>{(p) => <Shot picture={p()} radius={5} />}</Show>}
+        leading={
+          <Show when={picture()}>
+            {(p) => (
+              <Column padding={[12, 0]}>
+                <Shot picture={p()} radius={5} />
+              </Column>
+            )}
+          </Show>
+        }
       />
       <Divider />
     </>
