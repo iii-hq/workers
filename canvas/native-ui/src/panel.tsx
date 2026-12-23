@@ -566,7 +566,7 @@ function PhoneDone(props: { desk: Desk }) {
             {(note: Accessor<Note>) => <NoteLine note={note()} under="none" onReply={() => desk.reply(note())} />}
           </Show>
           <Row gap={10}>
-            <HoldButton desk={desk} round={r()} weight={1} />
+            <HoldButton desk={desk} round={r()} weight={1.4} />
             <Show
               when={isLast()}
               fallback={

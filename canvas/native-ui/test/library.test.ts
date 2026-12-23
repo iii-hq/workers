@@ -137,6 +137,28 @@ describe('on a phone', () => {
     await host.tick(300)
     expect(called(host, 'canvas::pictures')).toHaveLength(before + 1)
   })
+  for (const width of [360, 390, 412])
+    it(`shows the beginning of the next canvas at the edge, ${width} wide`, async () => {
+      host = await app(world(), { env: { windowClass: 'compact', width, height: 844 } })
+      await host.mount('root')
+      await host.tick(300)
+      let long = 0
+      for (const shelf of host.findAll({ type: 'Column' }).filter((n) => /^shelf-/.test(String(n.props?.testTag)))) {
+        const ends = host
+          .findAll({ type: 'Column' }, { within: shelf.id })
+          .filter((n) => /^canvas-/.test(String(n.props?.testTag)))
+          .reduce<[number, number][]>((all, n) => {
+            const from = all.length ? all[all.length - 1][1] + 18 : 16
+            all.push([from, from + Number(n.props?.width)])
+            return all
+          }, [])
+        if ((ends[ends.length - 1]?.[1] ?? 0) <= width) continue
+        long++
+        const cut = ends.find(([from, to]) => from <= width - 20 && to >= width + 10)
+        expect(cut, JSON.stringify([shelf.props?.testTag, ends])).toBeDefined()
+      }
+      expect(long).toBeGreaterThan(2)
+    })
   it('asks once for several changes that come together', async () => {
     await library()
     const before = called(host, 'canvas::list').length

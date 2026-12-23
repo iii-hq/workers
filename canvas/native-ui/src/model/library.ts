@@ -104,6 +104,30 @@ export function strip(
   return pictures
 }
 
+/** What is seen of the next one, at least, for a row to look like one that goes on. */
+const PEEK = 20
+
+/**
+ * How wide each thing of a row that scrolls may be, so that the window's end
+ * cuts one of them: a row whose last thing is whole looks as if it ended.
+ * `widths[i](most)` is how wide it is with no more than `most`.
+ */
+export function goesOn(
+  widths: readonly ((most: number) => number)[],
+  most: number,
+  { start, gap, edge }: { start: number; gap: number; edge: number },
+): number[] {
+  let at = start
+  return widths.map((width, i) => {
+    const end = at + width(most)
+    const less = edge - gap - PEEK - at
+    const ends = i < widths.length - 1 && end > edge - gap - PEEK && end < edge + PEEK / 2 && less > 0
+    const mine = ends ? less : most
+    at += width(mine) + gap
+    return mine
+  })
+}
+
 /** The same screens with no more than `gap` between two lines, and between two of a line: what matters small is what they are. */
 export function tight<T extends Rect>(boards: readonly T[], gap: number): T[] {
   const lines: { from: number; to: number; on: T[] }[] = []

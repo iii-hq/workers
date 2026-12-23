@@ -27,7 +27,7 @@ import {
 } from '@iii-dev/native-ui'
 import { ask, canvasMenu, open } from '../actions'
 import type { Canvas, Listing, News } from '../model/api'
-import { type Group, groupsOf, projectCount, strip, tagsOf } from '../model/library'
+import { type Group, goesOn, groupsOf, type Picture, projectCount, strip, tagsOf } from '../model/library'
 import {
   agentName,
   blocksLabel,
@@ -116,7 +116,7 @@ export function Unreadable(props: { listing: Listing }) {
 }
 
 /** A shelf's pictures: their height, and the most width one canvas takes. */
-const SHELF = { h: 158, w: 300, gap: 5 }
+const SHELF = { h: 158, w: 300, gap: 5, start: 16, between: 18, least: 140 }
 /** Canvases on a shelf before `See all`, and shelves before the projects are only named. */
 const ON_SHELF = 8
 const MOST_SHELVES = 12
@@ -281,8 +281,30 @@ export const DrawingRow = (props: { canvas: Canvas }) => (
 const openShelf = (group: Group, tag: string | null) =>
   void iii.nav.push('shelf', { project: group.canvases[0]?.project ?? null, ...(tag === null ? {} : { tag }) })
 
+/** The first screens of a canvas at one height, no wider than `most` together. */
+const onShelf = (c: Canvas, most: number): Picture[] => {
+  const drawn = c.boards.filter((b) => b.drawn)
+  return strip(drawn.length ? drawn : c.boards, SHELF.h, most, SHELF.gap)
+}
+const widthOnShelf = (c: Canvas, most: number): number =>
+  Math.max(
+    Math.min(most, SHELF.least),
+    onShelf(c, most).reduce((w, p) => w + p.w + SHELF.gap, -SHELF.gap),
+  )
+
 function Shelf(props: { group: Group; tag: string | null }) {
   const many = () => props.group.canvases.length
+  const shown = () => props.group.canvases.slice(0, ON_SHELF)
+  /** As wide as they may be for the window to end in the middle of one. */
+  const most = createMemo(() => {
+    const all = shown()
+    const widths = goesOn(
+      all.map((c) => (w: number) => widthOnShelf(c, w)),
+      SHELF.w,
+      { start: SHELF.start, gap: SHELF.between, edge: iii.env.width || 390 },
+    )
+    return new Map(all.map((c, i) => [c.id, widths[i]]))
+  })
   return (
     <Column testTag={`shelf-${props.group.name}`}>
       <Row gap={8} padding={[14, 16, 0, 16]}>
@@ -294,9 +316,9 @@ function Shelf(props: { group: Group; tag: string | null }) {
           {props.tag === null ? canvases(many()) : `${many()} with this tag`}
         </Text>
       </Row>
-      <Scroll axis="horizontal" snap="start" gap={18} padding={[6, 16, 0, 16]}>
-        <Each each={props.group.canvases.slice(0, ON_SHELF)} key={(c) => c.id}>
-          {(c) => <OnShelf canvas={c()} />}
+      <Scroll axis="horizontal" snap="start" gap={SHELF.between} padding={[6, SHELF.start, 0, SHELF.start]}>
+        <Each each={shown()} key={(c) => c.id}>
+          {(c) => <OnShelf canvas={c()} most={most().get(c().id) ?? SHELF.w} />}
         </Each>
         <Show when={many() > ON_SHELF}>
           <Button
@@ -314,16 +336,9 @@ function Shelf(props: { group: Group; tag: string | null }) {
 }
 
 /** A canvas on a shelf: its first screens at one height, its name, how many and when. */
-function OnShelf(props: { canvas: Canvas }) {
-  const pictures = pictured(() => {
-    const drawn = props.canvas.boards.filter((b) => b.drawn)
-    return strip(drawn.length ? drawn : props.canvas.boards, SHELF.h, SHELF.w, SHELF.gap)
-  })
-  const width = () =>
-    Math.max(
-      140,
-      pictures().reduce((w, p) => w + p.w + SHELF.gap, -SHELF.gap),
-    )
+function OnShelf(props: { canvas: Canvas; most: number }) {
+  const pictures = pictured(() => onShelf(props.canvas, props.most))
+  const width = () => widthOnShelf(props.canvas, props.most)
   const press = () => open(props.canvas.id)
   return (
     <Column gap={10} width={width()} testTag={`canvas-${props.canvas.id}`}>

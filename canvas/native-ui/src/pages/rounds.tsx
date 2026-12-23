@@ -175,16 +175,25 @@ function LastRound(props: { id: string; round: number }) {
                     side.w > side.h ? 80 : 44,
                     64,
                   )
+                  // Only the one that is looked at stands on a plate.
                   return (
-                    <Card
-                      testTag={`pick-${each.board}`}
-                      padding={4}
-                      selected={each.board === b().board && boards().length > 1}
-                      a11yLabel={each.title}
-                      onPress={() => setPicked(each.board)}
+                    <Show
+                      when={each.board === b().board && boards().length > 1}
+                      fallback={
+                        <Column padding={5}>
+                          <Shot
+                            testTag={`pick-${each.board}`}
+                            picture={picture}
+                            radius={8}
+                            onPress={() => setPicked(each.board)}
+                          />
+                        </Column>
+                      }
                     >
-                      <Shot picture={picture} radius={8} />
-                    </Card>
+                      <Card testTag={`picked-${each.board}`} padding={4} selected a11yLabel={each.title}>
+                        <Shot picture={picture} radius={8} />
+                      </Card>
+                    </Show>
                   )
                 }}
               </For>

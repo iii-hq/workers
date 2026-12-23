@@ -187,7 +187,8 @@ function Saying(props: {
     if (moment() === 'asks') return 'Open it to answer'
     if (moment() === 'new') return newsLine(c(), news()).slice(c().title.length).replace(/^\. ?/, '').replace(/\.$/, '')
     if (moment() === 'notes') {
-      if (!c().agent) return 'No agent hears them yet'
+      if (!c().agent) return props.small ? 'No agent yet' : 'No agent hears them yet'
+      if (props.small) return 'Open it to send'
       return c().drafts === 1 ? 'Send it, or add others to it' : 'They go together, as one round'
     }
     if (justSent()) return 'You will see it here when it is done'
