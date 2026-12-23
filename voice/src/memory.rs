@@ -102,7 +102,7 @@ impl<L, F> Kept<L, F> {
         if held {
             self.clock.touch();
         }
-        if !self.clock.idle(after) {
+        if held || !self.clock.idle(after) {
             return (None, None);
         }
         (live.take(), last.take())
@@ -260,6 +260,8 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(3_600)).await;
         assert!(kept.take_idle(Duration::from_secs(60)).await.0.is_none());
         assert!(kept.look_last(|_| ()).await.is_some(), "both or none");
+        // A choice frees what it can at once, and this it cannot.
+        assert!(kept.take_idle(Duration::ZERO).await.0.is_none());
         drop(open);
         // Its last moment of work counts.
         assert!(kept.take_idle(Duration::from_secs(60)).await.0.is_none());

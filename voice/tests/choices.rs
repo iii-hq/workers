@@ -38,7 +38,7 @@ impl EventDeliverer for Heard {
 
     async fn call(&self, function_id: &str, payload: Value) {
         // The engine takes a moment, in which others go on.
-        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
         if function_id == "voice::on-choice" {
             self.0.lock().unwrap().push(payload);
         }
