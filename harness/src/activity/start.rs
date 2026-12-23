@@ -212,8 +212,9 @@ pub async fn start(deps: &Deps, request: StartRequest) -> Result<StartResponse, 
     // session's parent. An order starts a root session, and the control plane
     // says where the work came from (`console`, `chat`, `cloud`).
     let root = root_context(&iii_activity::ExecutionContext::current());
-    let sent =
-        iii_activity::with_context(&root, crate::functions::send::handle(deps, send)).await?;
+    // Boxed: a send's future is deep, and the context keeps it twice.
+    let send = Box::pin(crate::functions::send::handle(deps, send));
+    let sent = iii_activity::with_context(&root, send).await?;
     Ok(StartResponse {
         external_id: sent.session_id,
     })
@@ -394,6 +395,18 @@ mod tests {
         let sent = send(&none, &cfg(Some("m"))).unwrap();
         assert_eq!(sent.session.unwrap().metadata.unwrap(), json!({}));
         assert!(sent.options.unwrap().metadata.is_none());
+    }
+
+    #[test]
+    fn a_start_keeps_the_send_out_of_its_inline_state() {
+        fn future_size<F: Future>(_: impl FnOnce(&'static Deps, StartRequest) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let bytes = future_size(super::start);
+        assert!(
+            bytes <= 8 * 1024,
+            "start future is {bytes} bytes; keep the send boxed"
+        );
     }
 
     #[tokio::test]
