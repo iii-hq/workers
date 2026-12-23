@@ -296,8 +296,8 @@ The reader answers with one of:
   are dropped, response headers included (`headers` is `{}`, since the
   reader's answer is not the site's). `content_type` is cut to the bare
   media type, short fields to 256 characters, and `body` to `max_bytes`,
-  never less than its first whole
-  character; `response_format` is `text`, and `web` adds `page_reader: true`.
+  keeping at least one whole character. `response_format` is `text` and
+  `web` adds `page_reader: true`.
   A `reader` object says what the reader read, and is passed on under
   `reader` with only these fields, each of its type: `kind`, `site`,
   `author`, `published` (strings, cut to 256 characters),
@@ -392,6 +392,18 @@ cargo test                   # unit + wiremock integration + adversarial SSRF te
 cargo clippy -- -D warnings  # lints
 cargo fmt --check            # formatting
 ```
+
+Run the opt-in reader test against a fresh local iii engine with no other
+Web worker. Set `WEB_PAGE_READER_ENGINE_URL` to its `ws://127.0.0.1` URL
+with an explicit port other than the default. Run this command from `web/`.
+
+```bash
+cargo test --locked --test page_reader_engine -- --ignored
+```
+
+The test registers Web and a small reader on the engine. It uses a local
+HTTP fixture to check the reader's call back into Web, the caller identity,
+the recursion marker and the missing-reader fallback.
 
 The agent-facing authoring guide lives in
 [`skills/SKILL.md`](./skills/SKILL.md) (served at runtime via
