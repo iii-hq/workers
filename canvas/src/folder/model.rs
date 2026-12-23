@@ -162,9 +162,24 @@ pub struct Board {
     /// Why its file can't be shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
+    /// What it drew when somebody last looked at its picture with
+    /// `canvas::look`: its `ink` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked: Option<String>,
 }
 
 impl Board {
+    /// What it draws now, whatever fonts came later.
+    pub fn drawn_as(&self) -> Option<&str> {
+        self.ink.as_deref().or(self.version.as_deref())
+    }
+
+    /// It is a page, and nobody looked at it since it changed.
+    pub fn is_unseen(&self) -> bool {
+        let page = self.version.is_some() && !self.is_picture();
+        page && self.looked.as_deref() != self.drawn_as()
+    }
+
     pub fn is_picture(&self) -> bool {
         self.file.as_deref().is_some_and(|file| !is_page_name(file))
     }

@@ -11,7 +11,7 @@ use super::list::{News, news};
 use super::view::{self, BoardView, NoteView, RoundHead, SectionView, notes, round_head};
 use crate::caller::Caller;
 use crate::error::{Res, bad, not_found};
-use crate::folder::model::{Agent, Scene, Status};
+use crate::folder::model::{Agent, Status};
 use crate::folder::names::fold;
 use crate::folder::{Canvas, What, line};
 use crate::ready::NO_CHROMIUM;
@@ -157,7 +157,8 @@ async fn create(worker: Arc<Worker>, ask: CreateRequest) -> Res<CreateResponse> 
         None => Reach {
             reach_you: false,
             why_not: Some(
-                "no conversation is known: say yours in `session_id`, or run canvas::notes::wait"
+                "not yet: this call didn't say which conversation is yours. Say it in `session_id` from the next one on, \
+                 and they come to it by themselves. If you have none, run canvas::notes::wait"
                     .to_string(),
             ),
         },
@@ -221,7 +222,8 @@ fn tags_from(tags: &[String]) -> Res<Vec<String>> {
 #[serde(deny_unknown_fields)]
 pub struct GetRequest {
     pub canvas_id: String,
-    /// The screens as they were after this round. 0: before the first one.
+    /// The screens as they were after this round, or as they are so far while it
+    /// is open. 0: before the first one.
     #[serde(default)]
     pub round: Option<u32>,
     /// An IANA timezone, such as America/Sao_Paulo: the answer has its
@@ -291,11 +293,7 @@ async fn get(worker: Arc<Worker>, ask: GetRequest) -> Res<GetResponse> {
             let (boards, scene) = match ask.round {
                 None => (view::boards(canvas)?, canvas.scene()),
                 Some(n) => {
-                    let scene: Scene = canvas.scene_after(n)?;
-                    let changed = match n {
-                        0 => Vec::new(),
-                        n => canvas.round(n)?.changed.clone(),
-                    };
+                    let (scene, changed) = canvas.shown_in(n)?;
                     (view::boards_then(canvas, &scene, &changed), scene)
                 }
             };

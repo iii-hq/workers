@@ -258,7 +258,7 @@ fn harness(row: &Value, families: &[Value]) -> Option<Harness> {
 impl Agents for Harnesses {
     async fn listen(&self, canvas_id: &str, session_id: &str) -> Res<Agent> {
         let meta = self.meta(session_id).await?;
-        let meta = meta.ok_or_else(|| not_found("there is no such conversation any more"))?;
+        let meta = meta.ok_or_else(|| not_found("there is no such conversation, or not any more: canvas::agents lists the open ones"))?;
         // Asked again, the harness answers with the observer there is.
         let observe = json!({
             "session_id": session_id,

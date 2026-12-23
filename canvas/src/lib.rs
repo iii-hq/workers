@@ -2,6 +2,7 @@
 //! write notes on them.
 
 pub mod agent;
+pub mod ahead;
 pub mod boot;
 pub mod browser;
 pub mod caller;

@@ -24,12 +24,15 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 /// The workers around this one, as a test wants them.
 #[derive(Default)]
 pub struct Around {
     /// Every page the browser was asked to draw.
     pub drawn: Mutex<Vec<Render>>,
+    /// It draws one for each permit, when there is one of these.
+    pub permits: Mutex<Option<Arc<Semaphore>>>,
     /// Why it draws none.
     pub no_browser: Mutex<Option<Refusal>>,
     /// What its pages have wrong with them, as the script says it.
@@ -83,6 +86,10 @@ impl Browser for Fake {
     async fn render(&self, page: Render) -> Res<Rendered> {
         if let Some(refusal) = self.0.no_browser.lock().unwrap().clone() {
             return Err(refusal);
+        }
+        let permits = self.0.permits.lock().unwrap().clone();
+        if let Some(permits) = permits {
+            permits.acquire().await.unwrap().forget();
         }
         let odd = *self.0.unmeasured.lock().unwrap();
         if page.measure.is_some() && odd.is_some_and(|odd| page.html.contains(odd)) {
@@ -154,6 +161,10 @@ impl Fetch for Fake {
 #[async_trait::async_trait]
 impl Agents for Fake {
     async fn listen(&self, canvas_id: &str, session_id: &str) -> Res<Agent> {
+        if session_id == "s-gone" {
+            let gone = "there is no such conversation, or not any more: canvas::agents lists the open ones";
+            return Err(refuse(codes::NOT_FOUND, gone));
+        }
         if session_id == "s-closed" {
             return Err(refuse(codes::NOT_FOUND, "this conversation isn't open"));
         }

@@ -89,11 +89,11 @@ async fn run(cli: Cli) -> Result<()> {
     ));
     configuration::declare(&iii)
         .await
-        .map_err(anyhow::Error::msg)
+        .map_err(only_one)
         .context("declaring the canvas settings")?;
     let settings = configuration::fetch(&iii)
         .await
-        .map_err(anyhow::Error::msg)
+        .map_err(only_one)
         .context("reading the canvas settings")?;
     let boot = boot::start(&iii, settings)?;
     // What was saved between the read and the observer isn't missed.
@@ -104,6 +104,19 @@ async fn run(cli: Cli) -> Result<()> {
     tracing::info!("canvas shutting down");
     iii.shutdown_async().await;
     Ok(())
+}
+
+/// The engine takes one worker of a name, and says so to the second in a code.
+fn only_one(error: String) -> anyhow::Error {
+    let taken = error.contains("WORKER_NAMESPACE_CONFLICT");
+    let error = anyhow::Error::msg(error);
+    match taken {
+        true => error.context(
+            "this engine has a canvas worker already, and takes only one. Leave that one, or stop it before this one \
+             starts",
+        ),
+        false => error,
+    }
 }
 
 /// Ctrl+C or SIGTERM: compose stops containers with the second.

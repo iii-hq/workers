@@ -1,5 +1,5 @@
 {
-  "description": "Every canvas of this engine, the last changed first, with its screens' places and pictures, what is being drawn and what the person hasn't seen, and how many there are per project and per tag.",
+  "description": "Every canvas of this engine, the last changed first, whoever drew it, and how many there are per project and per tag. For an agent, one short row each: say `text`, `project` or `tag` to find the one somebody speaks of. For a screen, also its screens' places and pictures, what is being drawn and what the person hasn't seen.",
   "function_id": "canvas::list",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -20,6 +20,14 @@
         "minimum": 0.0,
         "type": [
           "integer",
+          "null"
+        ]
+      },
+      "brief": {
+        "default": null,
+        "description": "Only what tells one canvas from another: its title, project, tags, times, agent, and how many screens it has. An agent gets it so unless it says false.",
+        "type": [
+          "boolean",
           "null"
         ]
       },
@@ -597,7 +605,7 @@
             "type": "integer"
           },
           "boards": {
-            "description": "The first screens, with their smallest picture.",
+            "description": "The first screens, with their smallest picture. None in a brief answer, which leaves out `open`, `last` and `news` too.",
             "items": {
               "$ref": "#/definitions/BoardSmall"
             },

@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod boards;
 pub mod bring;
+pub mod clock;
 pub mod dir;
 pub mod fonts;
 pub mod keep;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Res, bad, codes, disk, not_found, refuse};
 use crate::page::{Facts, facts};
+pub use clock::now;
 use dir::Dir;
 use model::{CanvasFile, Round, Scene};
 use names::{Rel, is_slug, slug};
@@ -210,7 +212,10 @@ impl Store {
         let file: CanvasFile = serde_json::from_slice(&bytes).map_err(|error| {
             refuse(
                 codes::BROKEN,
-                format!("{id}/{CANVAS} can't be read, and nothing was written over it: {error}"),
+                format!(
+                    "{id}/{CANVAS} can't be read, and nothing was written over it: {error}. Correct it in {}",
+                    self.folder().display()
+                ),
             )
         })?;
         let mut canvas = Canvas::new(
@@ -305,14 +310,6 @@ fn no_canvas(id: &str) -> crate::error::Refusal {
 /// A place the worker itself names.
 pub(crate) fn rel(path: &str) -> Rel {
     Rel::parse(path).expect("the worker's own names are plain")
-}
-
-pub fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|since| i64::try_from(since.as_millis()).ok())
-        .unwrap_or_default()
 }
 
 /// One line of words somebody wrote, up to `max` letters.

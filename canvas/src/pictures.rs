@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::check::measured::{self, Measured, Under};
 use crate::error::{Refusal, Res, bad, codes, refuse};
@@ -135,6 +136,17 @@ pub struct Pictures {
     failed: Mutex<HashMap<String, (Instant, Refusal)>>,
     /// Why the last one couldn't be made, when it was the browser's fault.
     trouble: Mutex<Option<Refusal>>,
+    /// Pictures somebody waits for now.
+    waited_for: watch::Sender<usize>,
+}
+
+/// Counts one of them for as long as it is there.
+struct Waiting<'a>(&'a watch::Sender<usize>);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
 }
 
 impl Pictures {
@@ -145,7 +157,23 @@ impl Pictures {
             making: Mutex::default(),
             failed: Mutex::default(),
             trouble: Mutex::default(),
+            waited_for: watch::Sender::new(0),
         }
+    }
+
+    fn waiting(&self) -> Waiting<'_> {
+        self.waited_for.send_modify(|count| *count += 1);
+        Waiting(&self.waited_for)
+    }
+
+    /// Comes back once nobody waits for a picture.
+    pub async fn nobody_waits(&self) {
+        // The sender lives as long as this does.
+        let _ = self
+            .waited_for
+            .subscribe()
+            .wait_for(|count| *count == 0)
+            .await;
     }
 
     /// Why there are no pictures now. `None` when there are, or nobody knows.
@@ -176,6 +204,7 @@ impl Pictures {
     }
 
     pub async fn render(&self, page: Render) -> Res<Rendered> {
+        let _waiting = self.waiting();
         let _turn = self.turns.acquire().await;
         let drawn = self.browser.render(page).await;
         let mut trouble = self.trouble.lock().unwrap_or_else(PoisonError::into_inner);
@@ -188,6 +217,7 @@ impl Pictures {
 
     /// The picture of a screen at `width` pixels.
     pub async fn shot(&self, store: &Arc<Store>, screen: &Screen, width: u32) -> Res<Vec<u8>> {
+        let _waiting = self.waiting();
         let drawn = self.draw(store, screen, width, false, &[]).await?;
         Ok(drawn.bytes)
     }
@@ -201,6 +231,7 @@ impl Pictures {
         width: u32,
         points: &[(f64, f64)],
     ) -> Res<Drawn> {
+        let _waiting = self.waiting();
         self.draw(store, screen, width, true, points).await
     }
 

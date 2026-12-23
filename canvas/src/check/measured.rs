@@ -13,10 +13,11 @@ const MEASURE: &str = include_str!("measure.js");
 const TOOLS: &str = include_str!("tools.js");
 /// Raised with every change of what it finds: what an older one kept is
 /// measured again.
-const EDITION: u32 = 3;
+const EDITION: u32 = 4;
 
-/// From here a screen is a computer's, which has a pointer.
-const COMPUTER: u32 = 1_024;
+/// From here a screen is a computer's, which has a pointer: a tablet lying
+/// down is 1180 wide, and under a finger.
+const COMPUTER: u32 = 1_200;
 /// How large a thing to press is at least, in points.
 const FINGER: u32 = 44;
 const POINTER: u32 = 32;

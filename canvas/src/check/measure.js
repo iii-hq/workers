@@ -222,12 +222,12 @@
     const real = says.test(words)
     const whole = union(left)
     if (below) {
-      half ??= words
+      half ??= { words, it: by.it }
     } else if (by && real) {
       const how = wide ? 'at its side' : 'at the bottom'
       tell('cut_text', kindOf(it) + kindOf(by.it), it, whole, () => `${quoted(words)} is cut ${how} by its box`, 'like it')
     }
-    if (whole.top > H - 0.5 || whole.bottom > H + 1) {
+    if (!below && (whole.top > H - 0.5 || whole.bottom > H + 1)) {
       if (!lowest || whole.bottom > lowest.box.bottom) lowest = { it, box: whole, words }
     }
     if (whole.right <= 0 || whole.left >= W || whole.top >= H || whole.bottom <= 0) continue
@@ -311,11 +311,16 @@
       tell('cut_text', kindOf(it), it, box, () => `${quoted(String(it.value))} doesn't fit in its field`, 'like it')
     }
   }
-  if (lowest || half) {
-    const words = lowest?.words || half
-    const to = lowest ? ` to ${Math.ceil(lowest.box.bottom)} points, and the screen ends at ${H}` : ''
+  if (lowest && !(half && holds(half.it, lowest.it))) {
+    const to = `${Math.ceil(lowest.box.bottom)} points, and the screen ends at ${H}`
+    const last = lowest.words ? ` (${quoted(lowest.words)})` : ''
+    remarks.push(`the page goes on below to ${to}${last}: fine if you meant it. If all of it matters, make the screen taller`)
+  }
+  // A box that scrolls says by itself that there is more: only one that doesn't is told of.
+  if (half) {
     remarks.push(
-      `the page goes on below${to}${words ? ` (${quoted(words)})` : ''}: fine if you meant it. If all of it matters, make the screen taller`,
+      `${selectorOf(half.it)} is cut where the screen ends, at ${quoted(half.words)}, and doesn't scroll when somebody plays it: ` +
+        '`overflow-y: auto` if it goes on, a taller screen if all of it matters',
     )
   }
 
@@ -355,6 +360,30 @@
     }
     tell('covered', kindOf(main), it, part, () => `${name} can't be pressed: ${selectorOf(cover)} is over it`, 'like it')
   }
+  const drawn = (style) => {
+    const filled = !/^rgba\(.*, 0\)$|^transparent$/.test(style.backgroundColor) || style.backgroundImage !== 'none'
+    return filled || ['Top', 'Bottom'].some((side) => Number.parseFloat(style[`border${side}Width`]) > 0)
+  }
+  const uneven = new Set()
+  /** One line of words, alone in its button and in the middle of its width, that is clearly over or under the middle. */
+  const level = (it, main, style, box) => {
+    const tall = box.bottom - box.top
+    if (tall < 30 || tall > 90 || box.bottom > H - 2 || known.get(main)?.turned || !drawn(style)) return
+    const own = texts.filter((text) => holds(main, text.it))
+    if (own.length !== 1 || own[0].boxes.length !== 1 || uneven.has(kindOf(main)) || uneven.size > 4) return
+    const things = [...findAll(main, '*')].some(
+      (part) => matches(part, 'img, svg, canvas, video, input') || (!holds(part, own[0].it) && drawn(styleOf(part))),
+    )
+    const added = ['::before', '::after'].some((pseudo) => !/^(none|normal)$/.test(getComputedStyle(main, pseudo).content))
+    if (things || added) return
+    const [line] = own[0].boxes
+    const aside = (line.left + line.right - box.left - box.right) / 2
+    const off = (line.top + line.bottom - box.top - box.bottom) / 2
+    if (Math.abs(aside) > 4 || Math.abs(off) <= Math.max(5, tall * 0.12)) return
+    uneven.add(kindOf(main))
+    const where = `${Math.round(Math.abs(off))} points ${off < 0 ? 'above' : 'below'} the middle of its button`
+    remarks.push(`${nameOf(it, main)} stands ${where} (${selectorOf(main)}): fine if you meant it`)
+  }
   let pressed = 0
   for (const it of all(PRESSED)) {
     if (pressed >= 400) break
@@ -377,6 +406,7 @@
     const part = shownPart(main, box)
     if (empty(part)) continue
     covered(it, main, labels, part)
+    level(it, main, style, box)
     if (part.right - part.left >= press - 0.5 && part.bottom - part.top >= press - 0.5) continue
     // Less of it shows than there is: it comes into view when its list is scrolled.
     if (part.right - part.left < (box.right - box.left) * 0.6 || part.bottom - part.top < (box.bottom - box.top) * 0.6) continue
@@ -406,10 +436,6 @@
 
   // ---- room that nothing uses ----
 
-  const drawn = (style) => {
-    const filled = !/^rgba\(.*, 0\)$|^transparent$/.test(style.backgroundColor) || style.backgroundImage !== 'none'
-    return filled || ['Top', 'Bottom'].some((side) => Number.parseFloat(style[`border${side}Width`]) > 0)
-  }
   /** What goes along the bottom of every screen says nothing of this one. */
   const tabs = elements.filter((it) => {
     const { style, box } = known.get(it)

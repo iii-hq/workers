@@ -77,7 +77,34 @@ const CASES: &[Case] = &[
         size: (390, 300),
         html: "<style>body{margin:0;height:300px;overflow:hidden}main{height:300px;overflow:hidden}p{margin:0;height:86px;font:40px/86px sans-serif}</style>
             <main><p>Bread</p><p>Milk</p><p>Honey</p><p>Coffee</p><p>Sugar</p></main>",
-        said: &["remark: the page goes on below to 3"],
+        said: &["remark: doesn't scroll when somebody plays it"],
+    },
+    Case {
+        name: "the same row in a list that scrolls",
+        size: (390, 300),
+        html: "<style>body{margin:0;height:300px;overflow:hidden}main{height:300px;overflow-y:auto}p{margin:0;height:86px;font:40px/86px sans-serif}</style>
+            <main><p>Bread</p><p>Milk</p><p>Honey</p><p>Coffee</p><p>Sugar</p></main>",
+        said: &[],
+    },
+    Case {
+        name: "a button whose words are stuck to its top",
+        size: PHONE,
+        html: "<style>a{display:block;width:200px;height:56px;margin:20px;background:#024;color:#fff;text-align:center;font:17px sans-serif}</style>
+            <a href=#>Give back</a><a href=#>Lend</a>",
+        said: &["remark: points above the middle of its button"],
+    },
+    Case {
+        name: "buttons whose words are in the middle, or are there for a reason",
+        size: PHONE,
+        html: "<style>.b{display:flex;align-items:center;justify-content:center;width:200px;height:56px;margin:20px;background:#024;color:#fff;border:0;font:17px sans-serif}
+            .day{display:block;box-sizing:border-box;width:52px;height:60px;padding:6px;border:1px solid #999;color:#111;text-align:left}
+            .dot{display:block;width:52px;height:60px;padding-top:6px;box-sizing:border-box;background:#eee;color:#111;text-align:center}
+            .dot i{display:block;width:8px;height:8px;margin:12px auto 0;border-radius:4px;background:#a00}
+            .bar{position:fixed;bottom:0;left:0;right:0;height:84px;padding-top:16px;box-sizing:border-box;background:#0a5;color:#fff;text-align:center;border:0;font:700 19px sans-serif}
+            body{margin:0;height:844px}</style>
+            <a class=b href=#>Give back</a><button class=b>Lend</button><a class=day href=#>12</a><a class=dot href=#>13<i></i></a>
+            <p style='margin-top:300px'>Loans</p><a class=bar href=#>New loan</a>",
+        said: &[],
     },
     Case {
         name: "a list that scrolls in its own box",

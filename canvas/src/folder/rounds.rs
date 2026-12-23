@@ -132,6 +132,26 @@ impl Round {
             .unwrap_or(self.created_at)
     }
 
+    /// The moments something waits from, none of them later than `now`.
+    /// Whether one was.
+    fn no_later_than(&mut self, now: i64) -> bool {
+        let mut later = self.created_at > now;
+        self.created_at = self.created_at.min(now);
+        let moments = [
+            &mut self.free_at,
+            &mut self.told_at,
+            &mut self.reminded_at,
+            &mut self.read_at,
+            &mut self.started_at,
+            &mut self.wrote_at,
+        ];
+        for moment in moments.into_iter().flatten() {
+            later |= *moment > now;
+            *moment = (*moment).min(now);
+        }
+        later
+    }
+
     pub fn unanswered(&self) -> Vec<Note> {
         let open = self.notes.iter().filter(|note| !note.is_answered());
         open.cloned().collect()
@@ -169,6 +189,23 @@ impl Canvas<'_> {
         Ok(())
     }
 
+    /// The machine's clock was set back while this worker didn't run: what is
+    /// written as still to come happened just now. A wait would else take as
+    /// much longer as the clock went back.
+    pub(super) fn no_future(&mut self) {
+        let now = self.now;
+        for n in self.file.open_rounds.clone() {
+            let round = self.rounds.get_mut(&n);
+            if round.is_some_and(|round| round.no_later_than(now)) {
+                self.changed_rounds.insert(n);
+            }
+        }
+        if self.file.updated_at > now {
+            self.file.updated_at = now;
+            self.touched();
+        }
+    }
+
     /// Every round there is, the first one first.
     pub fn round_numbers(&self) -> Res<Vec<u32>> {
         let files = self.dir.files("rounds")?;
@@ -188,7 +225,10 @@ impl Canvas<'_> {
             let mut round: Round = serde_json::from_slice(&bytes).map_err(|error| {
                 refuse(
                     codes::BROKEN,
-                    format!("rounds/{n:03}.json can't be read: {error}"),
+                    format!(
+                        "{} can't be read: {error}. Correct it there, or take it away",
+                        self.path(&place(n)).display()
+                    ),
                 )
             })?;
             round.n = n;
@@ -392,7 +432,9 @@ impl Canvas<'_> {
                     codes::NOTES_WAIT,
                     "nothing is being drawn, and notes wait: canvas::notes::read",
                 ),
-                None => not_found("no round is open: nothing was drawn since the last one ended"),
+                None => not_found(
+                    "no round is open: nothing was drawn since the last one ended. canvas::rounds::start begins one",
+                ),
             });
         };
         let (n, open) = (round.n, round.unanswered());
