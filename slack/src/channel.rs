@@ -370,12 +370,11 @@ pub(crate) async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &
     let (Some(channel), Some(user)) = (payload.channel.as_ref(), payload.user.as_ref()) else {
         return;
     };
-    let _ = slack::call(
-        deps,
-        "chat.postEphemeral",
-        json!({ "channel": channel.id, "user": user.id, "text": text }),
-    )
-    .await;
+    let mut params = json!({ "channel": channel.id, "user": user.id, "text": text });
+    if let Some(thread) = payload.message.as_ref().and_then(|m| m.thread_ts.as_ref()) {
+        params["thread_ts"] = json!(thread);
+    }
+    let _ = slack::call(deps, "chat.postEphemeral", params).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -967,7 +966,7 @@ fn answered(answer: Result<ReplyResponse, Error>) -> Answered {
         Ok(answer) => refusal_of(answer.reason.as_deref()),
         Err(error) => {
             tracing::warn!(error = %error, "channels::reply failed");
-            Answered::Say("That did not go through. Try again.".to_string())
+            refusal_of(channel::may_have_counted(&error).then_some(channel::NO_ANSWER))
         }
     }
 }
@@ -994,6 +993,7 @@ fn refusal_of(reason: Option<&str>) -> Answered {
         Some("item_closed") => "That one is already closed.",
         Some("invalid_input") => "That option does not exist.",
         Some("action_not_allowed") => "That answer is not available for this item.",
+        Some(channel::NO_ANSWER) => channel::MAYBE_DECIDED,
         _ => "That did not go through. Try again.",
     };
     Answered::Say(text.to_string())
@@ -1298,6 +1298,17 @@ mod tests {
         assert_eq!(
             refusal_of(Some("invalid_input")),
             Answered::Say("That option does not exist.".into())
+        );
+    }
+
+    #[test]
+    fn an_answer_that_may_have_counted_is_said_to_be_neither() {
+        let maybe = Answered::Say(channel::MAYBE_DECIDED.into());
+        assert_eq!(refusal_of(Some(channel::NO_ANSWER)), maybe);
+        assert_eq!(answered(Err(Error::Timeout)), maybe);
+        assert_eq!(
+            answered(Err(Error::Handler("database is locked".into()))),
+            Answered::Say("That did not go through. Try again.".into())
         );
     }
 

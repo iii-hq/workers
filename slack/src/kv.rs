@@ -158,15 +158,29 @@ pub async fn store_approval_cb(
     .await
 }
 
-pub async fn load_approval_cb(deps: &Deps, token: &str) -> Option<ApprovalCallback> {
-    let v = state::get_value(
+/// `None` when the call has no card waiting for an answer.
+pub async fn load_approval_cb(deps: &Deps, token: &str) -> Result<Option<ApprovalCallback>, Error> {
+    let v = state::get(
         &deps.iii,
         STATE_SCOPE,
         &format!("cb:{token}"),
         deps.cfg().await.timeout_ms,
     )
     .await?;
-    serde_json::from_value(v).ok()
+    Ok(serde_json::from_value(v).ok())
+}
+
+/// Runs `work` while nothing else touches the card of `call`: a click being
+/// answered, the end of its hold and a newer card wait for each other.
+pub async fn alone_with_card<T>(deps: &Deps, call: &str, work: impl Future<Output = T>) -> T {
+    let key = format!("cb:{call}");
+    let lock = deps.runtime.stream_lock(&key);
+    let out = {
+        let _alone = lock.lock().await;
+        work.await
+    };
+    deps.runtime.release_stream_lock(&key, &lock);
+    out
 }
 
 pub async fn delete_approval_cb(deps: &Deps, token: &str) {

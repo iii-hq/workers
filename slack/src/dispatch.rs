@@ -1,6 +1,7 @@
 //! Route inbound Slack events and interactions: gate harness turns on explicit
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
+use iii_activity::channel;
 use iii_sdk::errors::Error;
 
 use crate::catch_up;
@@ -259,14 +260,10 @@ async fn mentions_bot(deps: &Deps, text: &str) -> bool {
     }
 }
 
-/// What whoever pressed a button is told when nobody took the answer.
-const NOT_RECORDED: &str = "Your answer was not recorded. Try again.";
-
 pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
     if payload.kind != "block_actions" {
         return;
     }
-    let cfg = deps.cfg().await;
     for action in &payload.actions {
         let Some(token) = action.value.clone() else {
             continue;
@@ -277,82 +274,91 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
             continue;
         }
         let (call, read) = ApprovalCallback::read(&token);
-        let Some(cb) = kv::load_approval_cb(deps, call).await else {
-            continue;
-        };
-        // On an old card too: only whoever the channel posts to now decides.
-        let place = payload.channel.as_ref().map(|c| c.id.as_str());
-        let user = payload.user.as_ref().map(|user| user.id.as_str());
-        if !crate::channel::may_decide(deps, place.unwrap_or_default(), user).await {
-            let said = iii_activity::channel::CANNOT_ANSWER;
-            crate::channel::ephemeral(deps, &payload, said).await;
-            continue;
-        }
-        // The call is held again, for something else, and a newer card asks
-        // for it: this click was on what the older one showed.
-        if read != cb.pending_at {
-            if let (Some(channel), Some(ts)) = (
-                payload.channel.as_ref(),
-                payload.message.as_ref().and_then(|m| m.ts.as_deref()),
-            ) {
-                close_card(
-                    deps,
-                    &channel.id,
-                    ts,
-                    "Nothing was decided: this request changed. Answer the newer one.",
-                )
-                .await;
-            }
-            continue;
-        }
-        let allow = match action.action_id.as_str() {
-            "slack_approve" | "slack_approve_always" => true,
-            "slack_reject" => false,
-            _ => continue,
-        };
-        // Before the call runs: held again while it does, its newer card
-        // stores its own callback here.
-        kv::delete_approval_cb(deps, call).await;
-        let counted = match approval::resolve(&deps.iii, &cb, allow, cfg.timeout_ms).await {
-            Ok(counted) => counted,
-            // The request still waits: its card keeps its buttons.
-            Err(e) => {
-                tracing::warn!(error = %e, "approval resolve failed");
-                if kv::load_approval_cb(deps, call).await.is_none()
-                    && let Err(e) = kv::store_approval_cb(deps, call, &cb).await
-                {
-                    tracing::warn!(error = %e, "an approval card lost its buttons");
-                }
-                crate::channel::ephemeral(deps, &payload, NOT_RECORDED).await;
-                continue;
-            }
-        };
-        // Only an answer that counted makes the rule.
-        let mut rule_failed = false;
-        if counted
-            && action.action_id == "slack_approve_always"
-            && let Err(e) = approval::approve_always(
-                &deps.iii,
-                &cb.session_id,
-                &cb.function_id,
-                cb.namespace.as_deref(),
-                cfg.timeout_ms,
-            )
-            .await
-        {
-            tracing::warn!(error = %e, "approve always failed");
-            rule_failed = true;
-        }
-        // What was approved may still run.
-        let said = match (counted, action.action_id.as_str()) {
-            (false, _) => "Nothing was decided: this request was already answered, or changed.",
-            _ if rule_failed => "Approved. The rule was not saved: the next call asks again.",
-            (_, "slack_approve_always") => "Approved always",
-            (_, "slack_approve") => "Approved",
-            _ => "Rejected",
-        };
-        close_card(deps, &cb.channel, &cb.message_ts, said).await;
+        let answer = answer_card(deps, &payload, &action.action_id, call, read);
+        kv::alone_with_card(deps, call, answer).await;
     }
+}
+
+/// A click on the card of a held call, which shows its hold since `read`.
+async fn answer_card(
+    deps: &Deps,
+    payload: &InteractionPayload,
+    action_id: &str,
+    call: &str,
+    read: Option<i64>,
+) {
+    let (allow, always) = match action_id {
+        "slack_approve" => (true, false),
+        "slack_approve_always" => (true, true),
+        "slack_reject" => (false, false),
+        _ => return,
+    };
+    let cb = match kv::load_approval_cb(deps, call).await {
+        Ok(Some(cb)) => cb,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!(error = %e, "approval card not read");
+            return crate::channel::ephemeral(deps, payload, channel::NOT_DECIDED).await;
+        }
+    };
+    // On an old card too: only whoever the channel posts to now decides.
+    let place = payload.channel.as_ref().map(|c| c.id.as_str());
+    let user = payload.user.as_ref().map(|user| user.id.as_str());
+    if !crate::channel::may_decide(deps, place.unwrap_or_default(), user).await {
+        return crate::channel::ephemeral(deps, payload, channel::CANNOT_ANSWER).await;
+    }
+    // The call is held again, for something else, and a newer card asks
+    // for it: this click was on what the older one showed.
+    if read != cb.pending_at {
+        if let (Some(channel), Some(ts)) = (
+            payload.channel.as_ref(),
+            payload.message.as_ref().and_then(|m| m.ts.as_deref()),
+        ) {
+            close_card(
+                deps,
+                &channel.id,
+                ts,
+                "Nothing was decided: this request changed. Answer the newer one.",
+            )
+            .await;
+        }
+        return;
+    }
+    let timeout_ms = deps.cfg().await.timeout_ms;
+    let counted = match approval::resolve(&deps.iii, &cb, allow, timeout_ms).await {
+        Ok(counted) => counted,
+        // The card stays as it is: to try again, and for the end of its hold
+        // to close it if the answer counted.
+        Err(e) => {
+            tracing::warn!(error = %e, "approval resolve failed");
+            return crate::channel::ephemeral(deps, payload, channel::unanswered(&e)).await;
+        }
+    };
+    kv::delete_approval_cb(deps, call).await;
+    // What was approved may still run.
+    let mut said = match (counted, allow, always) {
+        (false, ..) => "Nothing was decided: this request was already answered, or changed.",
+        (_, true, true) => "Approved always",
+        (_, true, false) => "Approved",
+        _ => "Rejected",
+    }
+    .to_owned();
+    // Only an answer that counted makes the rule.
+    if counted
+        && always
+        && let Err(e) = approval::approve_always(
+            &deps.iii,
+            &cb.session_id,
+            &cb.function_id,
+            cb.namespace.as_deref(),
+            timeout_ms,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "approve always failed");
+        said = format!("Approved. {}", channel::rule_not_saved(&e));
+    }
+    close_card(deps, &cb.channel, &cb.message_ts, &said).await;
 }
 
 /// Takes the buttons off an approval card and says what came of it.

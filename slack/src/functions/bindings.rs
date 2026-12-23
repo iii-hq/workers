@@ -158,14 +158,16 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 /// here removes it, and says the same): edit it so its buttons no longer invite an answer.
 /// Only the prompt of the hold that ended: the call can be held again already.
 pub async fn clear_prompt(deps: &Deps, evt: &PendingResolvedEvent) {
-    let Some(cb) = kv::load_approval_cb(deps, &evt.function_call_id).await else {
+    kv::alone_with_card(deps, &evt.function_call_id, clear_card(deps, evt)).await
+}
+
+async fn clear_card(deps: &Deps, evt: &PendingResolvedEvent) {
+    let Ok(Some(cb)) = kv::load_approval_cb(deps, &evt.function_call_id).await else {
         return;
     };
     if !evt.ends(cb.pending_at) {
         return;
     }
-    // Before Slack answers: held again meanwhile, its newer card stores its
-    // own callback here.
     kv::delete_approval_cb(deps, &evt.function_call_id).await;
     let outcome = evt.outcome.as_deref().unwrap_or("resolved");
     let _ = slack::call(
@@ -254,7 +256,8 @@ pub async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(
         namespace: rec.namespace.clone(),
         pending_at: rec.pending_at,
     };
-    kv::store_approval_cb(deps, &rec.function_call_id, &cb).await
+    let store = kv::store_approval_cb(deps, &rec.function_call_id, &cb);
+    kv::alone_with_card(deps, &rec.function_call_id, store).await
 }
 
 /// Assistant messages only.

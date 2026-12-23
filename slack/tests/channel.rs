@@ -49,14 +49,10 @@ struct Bus {
     /// Where the control plane says the channel sends already; without it, it
     /// does not say (an older one, or none).
     sends_to: Option<&'static str>,
-    /// The approval gate does not answer.
-    gate_down: bool,
-    /// The approval gate saves no rule.
-    rules_down: bool,
-    /// The callback a newer card stores while the gate is asked.
-    newer_card: Option<Value>,
     /// Stored while Slack takes the next `chat.update`: `(key, value)`.
     during_update: Option<(String, Value)>,
+    /// The functions that fail, with the error each gives; `null` never answers.
+    fail: HashMap<&'static str, Value>,
 }
 
 struct Rig {
@@ -160,6 +156,15 @@ async fn rig(pair_ok: bool) -> Rig {
             baggage: message["baggage"].as_str().map(str::to_string),
         });
         let key = |data: &Value| data["key"].as_str().unwrap_or_default().to_string();
+        let mut reply = json!({
+            "type": "invocationresult",
+            "invocation_id": message["invocation_id"],
+            "function_id": function_id,
+        });
+        if let Some(error) = bus.fail.get(function_id.as_str()) {
+            reply["error"] = error.clone();
+            return if error.is_null() { vec![] } else { vec![reply] };
+        }
         let result = match function_id.as_str() {
             control_plane if bus.away && control_plane.starts_with("control-plane::") => {
                 Err(control_plane.to_string())
@@ -207,23 +212,10 @@ async fn rig(pair_ok: bool) -> Rig {
             "harness::send" => {
                 Ok(json!({ "session_id": "s_1", "turn_id": "t_1", "accepted": true }))
             }
-            "approval::resolve" if !bus.gate_down => {
-                Ok(json!({ "resolved": data["pending_at"] != 1_900 }))
-            }
-            "approval::approve-always" if !bus.rules_down => Ok(json!({})),
-            "approval::resolve" => {
-                if let Some(card) = bus.newer_card.take() {
-                    bus.kv.insert("cb:c_1".into(), card);
-                }
-                Err(function_id.clone())
-            }
+            "approval::resolve" => Ok(json!({ "resolved": data["pending_at"] != 1_900 })),
+            "approval::approve-always" => Ok(json!({})),
             other => Err(other.to_string()),
         };
-        let mut reply = json!({
-            "type": "invocationresult",
-            "invocation_id": message["invocation_id"],
-            "function_id": function_id,
-        });
         match result {
             Ok(value) => reply["result"] = value,
             Err(function) => {
@@ -772,37 +764,32 @@ async fn a_card_answers_only_the_hold_it_shows() {
     );
 }
 
-/// An answer nobody took leaves the card as it was: the same button gives it again.
+/// The call can be held again, for something else, while the gate is asked: the
+/// newer card's buttons stay its own, whatever came of the answer.
 #[tokio::test]
-async fn an_answer_that_failed_is_not_shown_as_given() {
-    let rig = rig(true).await;
-    let card = json!({ "session_id": "s_9", "function_call_id": "c_1",
-                       "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" });
-    rig.store("cb:c_1", card.clone());
-    rig.bus.lock().unwrap().gate_down = true;
-    let press = || click("UANA", "slack_approve_always", "c_1");
-    slack::dispatch::process_interaction(&rig.deps, press()).await;
-    assert_eq!(rig.calls_of("approval::resolve").len(), 1);
-    let told = rig.slack_calls("chat.postEphemeral");
-    assert_eq!(told[0]["text"], "Your answer was not recorded. Try again.");
-    assert!(
-        rig.slack_calls("chat.update").is_empty(),
-        "it keeps its buttons"
-    );
-    assert!(rig.stored("cb:c_1").is_some(), "they still answer");
-
-    // A newer card came while the gate was asked: its buttons stay its own.
-    let mut newer = card.clone();
-    newer["message_ts"] = json!("6.6");
-    rig.bus.lock().unwrap().newer_card = Some(newer.clone());
-    slack::dispatch::process_interaction(&rig.deps, press()).await;
-    assert_eq!(rig.stored("cb:c_1"), Some(newer));
-
-    rig.bus.lock().unwrap().gate_down = false;
-    slack::dispatch::process_interaction(&rig.deps, press()).await;
-    assert_eq!(rig.calls_of("approval::resolve").len(), 3);
-    assert_eq!(rig.slack_calls("chat.update")[0]["text"], "Approved always");
-    assert!(rig.stored("cb:c_1").is_none());
+async fn a_newer_card_that_comes_during_an_answer_keeps_its_buttons() {
+    for fail in [None, Some(("approval::resolve", gate_error("off")))] {
+        let rig = rig(true).await;
+        rig.store(
+            "session:s_9:target",
+            json!({ "channel": "C9", "thread_ts": "5.0" }),
+        );
+        waiting(&rig);
+        rig.bus.lock().unwrap().fail = fail.into_iter().collect();
+        let newer = serde_json::from_value(json!({ "session_id": "s_9",
+            "function_call_id": "c_1", "function_id": "shell::fs::rm", "pending_at": 1_810 }))
+        .unwrap();
+        let (_, posted) = tokio::join!(
+            slack::dispatch::process_interaction(
+                &rig.deps,
+                click("UANA", "slack_approve_always", "c_1@1800"),
+            ),
+            slack::functions::bindings::post_approval(&rig.deps, &newer),
+        );
+        posted.unwrap();
+        assert_eq!(rig.calls_of("approval::resolve").len(), 1);
+        assert_eq!(rig.stored("cb:c_1").unwrap()["pending_at"], 1_810);
+    }
 }
 
 /// "Approve always" becomes a rule only when the decision counted.
@@ -827,19 +814,20 @@ async fn only_an_answer_that_counted_makes_a_rule() {
     assert!(said.starts_with("Nothing was decided"), "{said}");
     assert!(rules().is_empty(), "nothing was allowed");
 
-    rig.bus.lock().unwrap().gate_down = true;
+    let fail = |at| rig.bus.lock().unwrap().fail = HashMap::from([(at, gate_error("off"))]);
+    fail("approval::resolve");
     press(1_800).await;
     assert_eq!(rig.calls_of("approval::resolve").len(), 2);
     assert!(rules().is_empty(), "nobody took the answer");
 
-    rig.bus.lock().unwrap().gate_down = false;
+    rig.bus.lock().unwrap().fail.clear();
     assert_eq!(press(1_800).await.unwrap(), "Approved always");
     assert_eq!(rules().len(), 1);
     assert_eq!(rules()[0].data["function_id"], "shell::exec");
 
-    rig.bus.lock().unwrap().rules_down = true;
+    fail("approval::approve-always");
     let said = press(1_800).await.unwrap();
-    assert!(said.contains("The rule was not saved"), "{said}");
+    assert!(said.contains("was not saved"), "{said}");
 }
 
 #[tokio::test]
@@ -957,6 +945,137 @@ async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
         .await;
         assert_eq!(rig.calls_of("approval::resolve").len(), resolved);
         assert_eq!(rig.calls_of("approval::approve-always").len(), rules);
+    }
+}
+
+/// The card of the call held since 1800, on record as `post_approval` leaves it.
+fn waiting(rig: &Rig) {
+    rig.store(
+        "cb:c_1",
+        json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                "channel": "C9", "message_ts": "5.5", "pending_at": 1_800 }),
+    );
+}
+
+/// The error of approval-gate, `inner` being that of its own call to the harness.
+fn gate_error(inner: &str) -> Value {
+    json!({ "code": "invocation_failed", "message": format!("handler error: \
+        approval/harness_unavailable: harness::function::resolve failed: {inner}") })
+}
+
+/// The answers here wait for as long as `ms` for the engine.
+async fn wait_up_to(rig: &Rig, ms: u64) {
+    let mut cfg = rig.deps.config.write().await;
+    *cfg = Arc::new(WorkerConfig {
+        timeout_ms: ms,
+        ..(**cfg).clone()
+    });
+}
+
+/// An answer the gate did not take is not said to be one: the card stays, with
+/// its buttons, and whoever clicked reads what happened in plain words.
+#[tokio::test]
+async fn a_click_the_gate_did_not_answer_leaves_the_card_to_try_again() {
+    let rig = rig(true).await;
+    wait_up_to(&rig, 300).await;
+    waiting(&rig);
+    let press = async || {
+        let mut click = click("UANA", "slack_approve_always", "c_1@1800");
+        click.message.as_mut().unwrap().thread_ts = Some("5.0".into());
+        slack::dispatch::process_interaction(&rig.deps, click).await;
+    };
+    let missing = json!({ "code": "function_not_found", "message": "approval::resolve" });
+    let down = "remote error (function_not_found): harness::function::resolve";
+    for (at, error, said) in [
+        ("approval::resolve", missing.clone(), "Nothing was decided"),
+        ("approval::resolve", gate_error(down), "Nothing was decided"),
+        ("state::get", missing, "Nothing was decided"),
+        // Out of time here, or in the gate's own call: it may have counted.
+        (
+            "approval::resolve",
+            Value::Null,
+            "may or may not have counted",
+        ),
+        (
+            "approval::resolve",
+            gate_error("invocation timed out"),
+            "may or may not have counted",
+        ),
+    ] {
+        rig.bus.lock().unwrap().fail = HashMap::from([(at, error)]);
+        press().await;
+        let told = rig.slack_calls("chat.postEphemeral").pop().unwrap();
+        let text = told["text"].as_str().unwrap();
+        assert!(text.contains(said) && text.contains("ry again"), "{text}");
+        for raw in ["::", "approval/", "invocation", "error"] {
+            assert!(!text.contains(raw), "{text}");
+        }
+        assert_eq!(
+            (&told["user"], &told["thread_ts"]),
+            (&json!("UANA"), &json!("5.0"))
+        );
+        assert!(rig.slack_calls("chat.update").is_empty(), "{text}");
+        assert!(rig.calls_of("approval::approve-always").is_empty());
+    }
+    assert_eq!(rig.slack_calls("chat.postEphemeral").len(), 5);
+
+    // The gate is back: the same button answers.
+    rig.bus.lock().unwrap().fail.clear();
+    press().await;
+    let told = rig.slack_calls("chat.update").pop().unwrap();
+    assert_eq!(told["text"], "Approved always");
+    assert_eq!(rig.calls_of("approval::approve-always").len(), 1);
+    assert!(rig.stored("cb:c_1").is_none());
+}
+
+/// The end of the hold can be heard while its answer is still on the way: it
+/// closes the card if that answer never comes back, and says nothing if it does.
+#[tokio::test]
+async fn the_end_heard_during_an_answer_closes_the_card_once() {
+    let ended = json!({ "session_id": "s_9", "function_call_id": "c_1", "outcome": "allow",
+        "pending_at": 1_800, "resolved_at": 1_850 });
+    let ended = serde_json::from_value(ended).unwrap();
+    for (error, said) in [
+        (Some(Value::Null), "Approval resolved: allow"),
+        (None, "Approved always"),
+    ] {
+        let rig = rig(true).await;
+        wait_up_to(&rig, 300).await;
+        waiting(&rig);
+        let fail = error.map(|error| ("approval::resolve", error));
+        rig.bus.lock().unwrap().fail = fail.into_iter().collect();
+        tokio::join!(
+            slack::dispatch::process_interaction(
+                &rig.deps,
+                click("UANA", "slack_approve_always", "c_1@1800"),
+            ),
+            slack::functions::bindings::clear_prompt(&rig.deps, &ended),
+        );
+        let told = rig.slack_calls("chat.update");
+        assert_eq!(told.len(), 1, "{said}");
+        assert_eq!(told[0]["text"], said);
+        assert!(rig.stored("cb:c_1").is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_approval_whose_rule_was_not_saved_says_so() {
+    for (error, said) in [
+        (
+            json!({ "code": "function_not_found", "message": "approval::approve-always" }),
+            "Approved. The rule for later calls was not saved.",
+        ),
+        (
+            json!({ "code": "TIMEOUT", "message": "invocation timed out" }),
+            "Approved. The rule for later calls may not have been saved.",
+        ),
+    ] {
+        let rig = rig(true).await;
+        waiting(&rig);
+        rig.bus.lock().unwrap().fail = HashMap::from([("approval::approve-always", error)]);
+        let click = click("UANA", "slack_approve_always", "c_1@1800");
+        slack::dispatch::process_interaction(&rig.deps, click).await;
+        assert_eq!(rig.slack_calls("chat.update")[0]["text"], said);
     }
 }
 

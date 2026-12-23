@@ -48,6 +48,7 @@ pub struct RuntimeState {
     /// session_id -> active stream.
     pub streams: DashMap<String, StreamState>,
     /// Per-session lock serializing the stream read-modify-write across awaits.
+    /// An approval card has one too, as `cb:<call>` (`kv::alone_with_card`).
     pub stream_locks: DashMap<String, Arc<Mutex<()>>>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).
     pub seen_events: DashMap<String, Instant>,

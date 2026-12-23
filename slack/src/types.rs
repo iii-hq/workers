@@ -124,6 +124,9 @@ pub struct IdObject {
 pub struct InteractionMessage {
     #[serde(default)]
     pub ts: Option<String>,
+    /// The thread it is in, if any.
+    #[serde(default)]
+    pub thread_ts: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
