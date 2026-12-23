@@ -227,7 +227,9 @@ The settings are the `canvas` entry of the engine's configuration, and in the
 iii app. All but the folder of the canvases take effect at once. A supervisor
 gives the entry another id in `III_CONFIG_NAME` (`config_name` in
 `worker-compose.yaml`). When that entry is another worker's, nothing is written
-in it, and this worker says so and doesn't start.
+in it, and this worker says so and doesn't start. The one called `canvas` is
+always this worker's, and it starts with it whatever is there: a setting with a
+value it can't use gets its default, and the log says which.
 
 | Setting | Default | |
 |---|---|---|
@@ -284,7 +286,9 @@ in it, and this worker says so and doesn't start.
 Version 1.0 is another worker under the same name. The 0.x one drew diagrams:
 none of its functions is here, and what it kept is neither read nor deleted.
 Settings it left in the engine's configuration stay there, with a warning in the
-log at each start: this one doesn't read them, and you can remove them.
+log at each start: this one doesn't read them, and you can remove them. One that
+has a name this version uses too is kept when its value fits, and gets its
+default when it doesn't.
 
 ## Development
 

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::error::{Res, bad};
 
@@ -58,6 +58,23 @@ impl Config {
             .collect()
     }
 
+    pub fn names() -> Vec<String> {
+        let known = Self::default().to_json();
+        let names = known.as_object().into_iter().flatten();
+        names.map(|(name, _)| name.clone()).collect()
+    }
+
+    /// The settings of this worker that have a value it can't use.
+    pub fn unfit(stored: &Map<String, Value>) -> Vec<String> {
+        let fits = |name: &String| {
+            let alone = stored.get(name).map(|value| json!({ name: value }));
+            alone.is_none_or(|alone| Self::from_json(&alone).is_ok())
+        };
+        let mut names = Self::names();
+        names.retain(|name| !fits(name));
+        names
+    }
+
     pub fn json_schema() -> Value {
         serde_json::to_value(schemars::schema_for!(Self)).expect("a schema is plain JSON")
     }
@@ -90,8 +107,6 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -119,6 +134,15 @@ mod tests {
         assert_eq!(Config::strange(&Value::Null), [""; 0]);
         // `configuration` refuses what the schema closes the door to.
         assert_eq!(Config::json_schema()["additionalProperties"], Value::Null);
+    }
+
+    #[test]
+    fn one_that_makes_no_sense_is_told_from_the_rest() {
+        let unfit = |stored: Value| Config::unfit(stored.as_object().unwrap());
+        let stored = json!({ "keep_days": "long", "exports_folder": "screens", "data_dir": "a", "max": "x" });
+        assert_eq!(unfit(stored), ["exports_folder", "keep_days"]);
+        assert_eq!(unfit(Config::default().to_json()), [""; 0]);
+        assert_eq!(unfit(json!({})), [""; 0]);
     }
 
     #[test]
