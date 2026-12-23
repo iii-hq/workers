@@ -12,6 +12,7 @@ use crate::config::WorkerConfig;
 use crate::language_choice::{self, closeness, primary};
 use crate::memory;
 use crate::models::{self, ModelKind};
+use crate::piper_program::{Lack, Program};
 use crate::problem::Side;
 use crate::router;
 
@@ -81,6 +82,13 @@ pub struct VoiceEntry {
     pub installed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// Piper: what choosing it downloads now, with the program that reads when
+    /// that is missing too. Absent when nothing has to come, or can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_bytes: Option<u64>,
+    /// Piper: why it can't read here, when no download of Voice's changes that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_program: Option<String>,
     /// Piper: what it takes while it reads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
@@ -249,20 +257,30 @@ fn of_the_computer(voice: crate::host_voices::HostVoice) -> VoiceEntry {
 
 fn piper(cfg: &WorkerConfig) -> Vec<VoiceEntry> {
     let dir = cfg.models_path();
-    let program = which::which(&cfg.tts.piper.command).is_ok();
+    let program = Program::of(cfg);
     models::catalog()
         .iter()
         .filter(|spec| spec.kind == ModelKind::PiperOnnx)
         .map(|spec| {
             let installed = spec.is_installed(&dir);
+            let voice = if installed { 0 } else { spec.size_bytes() };
+            let lacks = program.lacks(spec);
+            let sample = (installed && lacks == Lack::Nothing).then(SampleOffer::default);
+            let (comes, needs_program) = match lacks {
+                Lack::Nothing => (voice, None),
+                Lack::Download(program) => (program + voice, None),
+                Lack::ByHand(says) => (0, Some(says)),
+            };
             VoiceEntry {
                 id: spec.id.to_string(),
                 name: spec.name.to_string(),
                 languages: spec.languages.iter().map(|l| l.to_string()).collect(),
                 installed: Some(installed),
                 size_bytes: Some(spec.size_bytes()),
+                download_bytes: (comes > 0).then_some(comes),
+                needs_program,
                 memory_bytes: memory::taken_by(spec.id),
-                sample: (installed && program).then(SampleOffer::default),
+                sample,
                 ..VoiceEntry::default()
             }
         })
@@ -300,7 +318,8 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
         return Err("`address` and `key_ref` are only for the option `address`".into());
     }
     let facts = facts(state, &cfg).await;
-    let choice = choices::option(&cfg, &facts, Side::Reading, &pick).ok_or(NOT_READING)?;
+    let choice = choices::option_with(&cfg, &facts, Side::Reading, &pick, Some(&req.voice));
+    let choice = choice.ok_or(NOT_READING)?;
     if choice.kind == choices::Kind::Off {
         return Err(NOT_READING.into());
     }

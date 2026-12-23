@@ -2512,6 +2512,7 @@ dependencies = [
  "iii-function-titles",
  "iii-sdk",
  "iii-worker-paths",
+ "libc",
  "libloading",
  "pulldown-cmark",
  "reqwest",

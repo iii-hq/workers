@@ -18,10 +18,11 @@ use crate::host_voices::HostVoice;
 use crate::language_choice::{closeness, listening_is_set, plan_among, whisper_writes};
 use crate::memory;
 use crate::models::{self, ModelKind, ModelSpec};
+use crate::piper_program::{self, Lack, Program};
 use crate::problem::{Fault, Problem, Service, Side, WayOut, known};
 use crate::router::{ModelTrait, RouterSpeechModel};
 use crate::store::StoreWorker;
-use crate::tts::{HOST_MISSING, PIPER_MISSING};
+use crate::tts::HOST_MISSING;
 
 /// The live model alone, a small one for every language, an accurate one.
 const ENGINE_LISTENS: [&str; 3] = [
@@ -145,7 +146,7 @@ pub struct Facts {
     pub tidies: Option<Tidier>,
     pub host: bool,
     pub host_voices: Vec<HostVoice>,
-    pub piper: bool,
+    pub piper: Program,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -434,11 +435,20 @@ pub enum Need {
     Program { program: String, says: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+/// One of the things a download brings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Part {
+    /// The id of a model, `gpu` for what makes it faster on the graphics card,
+    /// or `piper-program` for the program that a Piper voice needs.
     pub id: String,
     pub name: String,
     pub size_bytes: u64,
+    /// Its license, to be on the screen beside the size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// The page it comes from, with its license.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// What is missing and nobody can wait for: the refusal of a choice.
@@ -473,15 +483,34 @@ fn strings(languages: &[&str]) -> Vec<String> {
     languages.iter().map(|tag| tag.to_string()).collect()
 }
 
-/// What still comes for `spec`: the model, the graphics card's program, both,
-/// or nothing.
+impl Facts {
+    /// `spec` is here, with the program it can't do without.
+    pub fn works(&self, spec: &ModelSpec) -> bool {
+        self.installed.contains(spec.id) && self.piper.lacks(spec) == Lack::Nothing
+    }
+}
+
+/// What still comes for `spec`: the program it needs, the model, the graphics
+/// card's program, or nothing.
 pub fn parts(facts: &Facts, spec: &ModelSpec) -> Vec<Part> {
     let mut parts = Vec::new();
+    if let Lack::Download(size_bytes) = facts.piper.lacks(spec) {
+        let build = piper_program::build();
+        parts.push(Part {
+            id: piper_program::PART.to_string(),
+            name: piper_program::NAME.to_string(),
+            size_bytes,
+            license: build.map(|it| it.license.to_string()),
+            source: build.map(|it| it.source.to_string()),
+        });
+    }
     if !facts.installed.contains(spec.id) {
         parts.push(Part {
             id: spec.id.to_string(),
             name: spec.name.to_string(),
             size_bytes: spec.size_bytes(),
+            license: Some(spec.license.to_string()),
+            source: Some(spec.source.to_string()),
         });
     }
     if let Some(bytes) = facts.faster.get(spec.id) {
@@ -489,6 +518,7 @@ pub fn parts(facts: &Facts, spec: &ModelSpec) -> Vec<Part> {
             id: GPU_PART.to_string(),
             name: "Faster on this computer's graphics card".to_string(),
             size_bytes: *bytes,
+            ..Part::default()
         });
     }
     parts
@@ -616,6 +646,27 @@ pub fn chosen_reading(cfg: &WorkerConfig, facts: &Facts) -> Option<Pick> {
         // one has nobody until somebody chooses.
         TtsBackend::Host => (facts.host || cfg.tts.chosen || cfg.set_up_as_one())
             .then(|| Pick::Engine(HOST.to_string())),
+    }
+}
+
+/// [`option`] with another `voice`: of Piper's, what one needs is not what
+/// another does.
+pub fn option_with(
+    cfg: &WorkerConfig,
+    facts: &Facts,
+    side: Side,
+    pick: &Pick,
+    voice: Option<&str>,
+) -> Option<Choice> {
+    let voice = voice.and_then(|id| models::find(id.trim()));
+    let voice = voice.filter(|it| it.kind == ModelKind::PiperOnnx);
+    match (pick, voice) {
+        (Pick::Engine(what), Some(voice)) if what == PIPER => {
+            let mut cfg = cfg.clone();
+            cfg.tts.piper.model = voice.id.to_string();
+            option(&cfg, facts, side, pick)
+        }
+        _ => option(cfg, facts, side, pick),
     }
 }
 
@@ -1231,10 +1282,18 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
     tags.sort_unstable();
     tags.dedup();
     let mut needs = Vec::new();
-    if !facts.piper {
+    let by_hand = match (voice, &facts.piper) {
+        (Some(voice), program) => match program.lacks(voice) {
+            Lack::ByHand(says) => Some(says),
+            Lack::Nothing | Lack::Download(_) => None,
+        },
+        (None, Program::ByHand(says)) => Some(says.clone()),
+        (None, _) => None,
+    };
+    if let Some(says) = by_hand {
         needs.push(Need::Program {
             program: "piper".into(),
-            says: PIPER_MISSING.into(),
+            says,
         });
     }
     let coming = voice.map(|spec| parts(facts, spec)).unwrap_or_default();
@@ -1252,7 +1311,7 @@ fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
         needs,
         goes_to: Some(stays(Side::Reading)),
         download_bytes,
-        disk_bytes: voice.map(ModelSpec::size_bytes),
+        disk_bytes: voice.map(|spec| spec.size_bytes() + facts.piper.disk_bytes()),
         memory_bytes,
         memory_note: memory_bytes
             .zip(facts.free_memory)
@@ -1555,6 +1614,13 @@ pub enum Going {
     },
     /// A worker to take out with `compose::remove`.
     Worker { worker: String, says: String },
+    /// The program that Voice downloaded for Piper's voices; Voice deletes it.
+    Program {
+        program: String,
+        /// On the disk.
+        size_bytes: u64,
+        says: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1570,6 +1636,8 @@ pub enum Kept {
     Key,
     Account,
     Recordings,
+    /// Piper's voices.
+    Voices,
 }
 
 /// What Voice's screens put on this engine goes with the service; what was
@@ -1688,6 +1756,55 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
     })
 }
 
+/// What taking out the program that Voice downloaded for Piper does. The
+/// choice stays: one yes brings the program again.
+pub fn program_removal(cfg: &WorkerConfig, facts: &Facts, build: &piper_program::Build) -> Removal {
+    let reads = chosen_reading(cfg, facts) == Some(Pick::Engine(PIPER.into()));
+    let stops = match (reads, &facts.piper) {
+        (_, Program::Own(_)) => {
+            "Piper's voices read with the one that is installed on the computer.".into()
+        }
+        (true, _) => format!(
+            "Reading aloud stops until you download it again, {}, or choose another.",
+            memory::said(build.size_bytes)
+        ),
+        (false, _) => format!(
+            "Piper's voices read nothing until you download it again, {}.",
+            memory::said(build.size_bytes)
+        ),
+    };
+    let voices: Vec<&ModelSpec> = models::catalog()
+        .iter()
+        .filter(|it| it.kind == ModelKind::PiperOnnx && facts.installed.contains(it.id))
+        .collect();
+    let bytes = memory::said(voices.iter().map(|it| it.size_bytes()).sum());
+    let stays = match voices.as_slice() {
+        [] => None,
+        [voice] => Some(format!("The voice {} stays, {bytes}.", voice.name)),
+        voices => Some(format!("{} voices stay, {bytes}.", voices.len())),
+    };
+    Removal {
+        option: Pick::Engine(PIPER.into()).id(),
+        name: "Piper".into(),
+        applied: false,
+        goes: vec![Going::Program {
+            program: "piper".into(),
+            size_bytes: build.disk_bytes,
+            says: format!(
+                "Piper's program is deleted from this engine, {}. {stops}",
+                memory::said(build.disk_bytes)
+            ),
+        }],
+        stays: stays
+            .map(|says| Staying {
+                kind: Kept::Voices,
+                says,
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// Nobody writes live for money until the person says yes again.
 pub fn forget_the_yes(stored: &mut Value) {
     if let Some(stt) = stored.get_mut("stt").and_then(Value::as_object_mut) {
@@ -1725,7 +1842,7 @@ pub fn forget(stored: &mut Value, pick: &Pick, removal: &Removal) {
         .filter_map(|going| match going {
             Going::Key { key_name, .. } => Some(key_name.as_str()),
             Going::Worker { worker, .. } => Some(worker.as_str()),
-            Going::Choice { .. } => None,
+            Going::Choice { .. } | Going::Program { .. } => None,
         })
         .collect();
     for list in ["workers", "keys"] {
@@ -1737,8 +1854,9 @@ pub fn forget(stored: &mut Value, pick: &Pick, removal: &Removal) {
 }
 
 /// The refusal of a download nobody said yes to yet. It names no language:
-/// none was asked for.
-pub fn needs_yes(side: Side, spec: &ModelSpec, size_bytes: u64) -> Problem {
+/// none was asked for. With `spec` itself `installed`, its program is what is
+/// missing.
+pub fn needs_yes(side: Side, spec: &ModelSpec, size_bytes: u64, installed: bool) -> Problem {
     Problem {
         side: Some(side),
         size_bytes: Some(size_bytes),
@@ -1747,7 +1865,10 @@ pub fn needs_yes(side: Side, spec: &ModelSpec, size_bytes: u64) -> Problem {
             "model_missing",
             format!(
                 "{} is not on the engine yet. It takes a download of {}.",
-                spec.name,
+                match installed {
+                    true => piper_program::WHAT,
+                    false => spec.name,
+                },
                 memory::said(size_bytes)
             ),
             &[WayOut::Download, WayOut::Choose],

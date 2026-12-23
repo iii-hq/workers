@@ -10,6 +10,7 @@ use super::{AppState, choices};
 use crate::events::EventKind;
 use crate::memory;
 use crate::models::{self, ModelSpec, Progress, ProgressSink};
+use crate::piper_program::{self, Lack, Program};
 use crate::screens;
 use crate::whisper_cpp;
 
@@ -21,7 +22,8 @@ pub const DOWNLOAD_ID: &str = "voice::models::download";
 pub const DOWNLOAD_DESC: &str = "Download a local speech model (the active one when id is omitted), \
                                  verifying every file's checksum, with the program that runs it on \
                                  this computer's graphics card, when there is one (faster_bytes in \
-                                 voice::models::list). An agent, `iii call` and other workers say \
+                                 voice::models::list), and with the one a Piper voice needs, when the \
+                                 engine has none (program_bytes). An agent, `iii call` and other workers say \
                                  id and size, as voice::models::list has it in download_size: it \
                                  is what the person is asked to allow. Progress arrives as calls \
                                  of voice::on-model-progress.";
@@ -49,6 +51,11 @@ pub struct ModelEntry {
     /// bytes. Absent when there is nothing more to bring.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub faster_bytes: Option<u64>,
+    /// What a download of a Piper voice brings besides, in bytes: the program
+    /// that reads, when the engine has none. Absent when it is there, or has to
+    /// be installed by hand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_bytes: Option<u64>,
     /// What a download brings now, as `size` of voice::models::download
     /// repeats it. Absent when there is nothing to bring.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,11 +87,16 @@ pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, S
     })
     .await
     .map_err(|e| format!("Cannot list custom voice models: {e}"))?;
+    let program = Program::of(&cfg);
     let mut entries = Vec::new();
     for spec in models::catalog() {
         let installed = spec.is_installed(&dir);
         let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
-        let bytes = to_bring(spec, installed, faster_bytes);
+        let program_bytes = match program.lacks(spec) {
+            Lack::Download(bytes) => Some(bytes),
+            Lack::Nothing | Lack::ByHand(_) => None,
+        };
+        let bytes = to_bring(spec, installed, [faster_bytes, program_bytes]);
         entries.push(ModelEntry {
             id: spec.id.to_string(),
             name: spec.name.to_string(),
@@ -96,6 +108,7 @@ pub async fn list(state: &AppState, _req: ListRequest) -> Result<ListResponse, S
             size_bytes: spec.size_bytes(),
             installed,
             faster_bytes,
+            program_bytes,
             download_size: (bytes > 0).then(|| memory::said(bytes)),
         });
     }
@@ -172,9 +185,9 @@ pub struct DownloadRequest {
 }
 
 /// The bytes a download of `spec` brings.
-fn to_bring(spec: &ModelSpec, installed: bool, faster_bytes: Option<u64>) -> u64 {
+fn to_bring(spec: &ModelSpec, installed: bool, besides: [Option<u64>; 2]) -> u64 {
     let model = if installed { 0 } else { spec.size_bytes() };
-    model + faster_bytes.unwrap_or(0)
+    model + besides.iter().flatten().sum::<u64>()
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -193,7 +206,8 @@ pub async fn download(state: &AppState, req: DownloadRequest) -> Result<Download
     let dir = cfg.models_path();
     if !screens::is_calling(&state.iii).await {
         let faster_bytes = state.engine.accelerator_bytes(spec, &spec.dir(&dir)).await;
-        let bytes = to_bring(spec, spec.is_installed(&dir), faster_bytes);
+        let besides = [faster_bytes, piper_program::bytes_for(&cfg, spec)];
+        let bytes = to_bring(spec, spec.is_installed(&dir), besides);
         if bytes > 0 {
             // Without the id the question would not name the model.
             let size = req.id.as_ref().and(req.size.as_deref());
@@ -201,7 +215,7 @@ pub async fn download(state: &AppState, req: DownloadRequest) -> Result<Download
         }
     }
     let progress = progress_sink(state);
-    let bytes = state.engine.install(spec, &dir, &progress).await?;
+    let bytes = state.engine.install(spec, &cfg, &progress).await?;
     Ok(DownloadResponse {
         id: spec.id.to_string(),
         installed: spec.is_installed(&dir),
@@ -261,13 +275,15 @@ mod tests {
     fn what_a_download_weighs_has_the_part_for_the_graphics_card() {
         let spec = models::find("whisper-tiny").unwrap();
         let own = spec.size_bytes();
-        for (installed, faster, weighs) in [
-            (false, None, own),
-            (false, Some(300), own + 300),
-            (true, Some(300), 300),
-            (true, None, 0),
+        for (installed, besides, weighs) in [
+            (false, [None, None], own),
+            (false, [Some(300), None], own + 300),
+            (true, [Some(300), None], 300),
+            (true, [None, Some(26)], 26),
+            (false, [None, Some(26)], own + 26),
+            (true, [None, None], 0),
         ] {
-            assert_eq!(to_bring(spec, installed, faster), weighs);
+            assert_eq!(to_bring(spec, installed, besides), weighs);
         }
     }
 }

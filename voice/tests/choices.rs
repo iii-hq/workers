@@ -1787,3 +1787,296 @@ async fn a_model_that_is_removed_is_told_to_every_screen() {
     assert!(remove("whisper-tiny").await);
     assert_eq!(world.events(), [("options".to_string(), String::new())]);
 }
+
+/// Piper's program and its voices, with files of nobody in the place of both.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod piper {
+    use std::os::unix::fs::PermissionsExt;
+
+    use voice::models;
+    use voice::piper_program::{self, PART};
+
+    use super::*;
+
+    const PIPER: &str = "engine:piper";
+    const AMY: &str = "piper-en-us-amy-medium";
+    /// Made for a later Piper than the one that Voice downloads.
+    const LATER: &str = "piper-ko-kr-kss-medium";
+
+    /// Keeps what it was started with beside it, and answers with a sound.
+    const SCRIPT: &str = "#!/bin/sh\ndir=${0%/*}\nenv > $dir/env\necho \"$@\" > $dir/args\n\
+                          cat > $dir/text\ncut -d ' ' -f 5 /proc/$$/stat > $dir/group\necho $$ > $dir/pid\n\
+                          for last; do :; done\ncp $dir/sound.wav \"$last\"\nexit 0\n";
+
+    impl World {
+        async fn amy(downloads: bool) -> (Self, Arc<Downloads>) {
+            assert!(
+                which::which("piper").is_err(),
+                "these need a computer without a Piper of its own"
+            );
+            let settings = json!({ "tts": { "backend": "piper", "piper": { "model": AMY } } });
+            if downloads {
+                return Self::downloading(settings).await;
+            }
+            (Self::new(settings).await, Arc::default())
+        }
+
+        fn program_dir(&self) -> std::path::PathBuf {
+            piper_program::build().unwrap().dir(self._models.path())
+        }
+
+        fn put_program(&self) {
+            let dir = self.program_dir();
+            for (name, size) in piper_program::build().unwrap().files {
+                let path = dir.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let written = path.with_extension("written");
+                std::fs::write(&written, SCRIPT).unwrap();
+                let file = std::fs::File::options().write(true).open(&written).unwrap();
+                file.set_len(*size).unwrap();
+                file.set_permissions(std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+                // By another process: one of another test never has it open.
+                let copied = std::process::Command::new("cp")
+                    .args([&written, &path])
+                    .status();
+                assert!(copied.unwrap().success());
+            }
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 22_050,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut sound = hound::WavWriter::create(dir.join("sound.wav"), spec).unwrap();
+            for sample in 0..22_050 {
+                sound.write_sample((sample % 100) as i16).unwrap();
+            }
+            sound.finalize().unwrap();
+        }
+
+        fn put_voice(&self, id: &str) {
+            let voice = models::find(id).unwrap();
+            let dir = voice.dir(self._models.path());
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in voice.files {
+                let made = std::fs::File::create(dir.join(file.name)).unwrap();
+                made.set_len(file.size_bytes).unwrap();
+            }
+        }
+
+        async fn piper(&self) -> Value {
+            option(&self.list().await["reading"], PIPER).clone()
+        }
+
+        async fn voice(&self, id: &str) -> Value {
+            let request = json!({ "option": PIPER, "search": models::find(id).unwrap().name });
+            let request = serde_json::from_value(request).unwrap();
+            let listed = voices::list(&self.state, request).await.unwrap();
+            let found = listed.voices.into_iter().find(|voice| voice.id == id);
+            serde_json::to_value(found.unwrap()).unwrap()
+        }
+
+        async fn model(&self, id: &str) -> Value {
+            let listed = catalog::list(&self.state, Default::default()).await;
+            let listed = serde_json::to_value(listed.unwrap()).unwrap();
+            let mut models = listed["models"].as_array().unwrap().iter();
+            models.find(|model| model["id"] == id).unwrap().clone()
+        }
+
+        async fn take_out(&self, apply: bool) -> Result<Value, String> {
+            let request = json!({ "option": PIPER, "apply": apply });
+            let request = serde_json::from_value(request).unwrap();
+            let removed = choices::remove(&self.state, request).await;
+            removed.map(|it| serde_json::to_value(it).unwrap())
+        }
+
+        async fn read(&self, text: &str) -> Result<Value, String> {
+            let request = serde_json::from_value(json!({ "text": text })).unwrap();
+            let spoken = called_by(
+                Some("browser:387093df"),
+                speak::handle(&self.state, request),
+            );
+            spoken.await.map(|it| serde_json::to_value(it).unwrap())
+        }
+    }
+
+    fn read_with(voice: &str, download: bool) -> Value {
+        json!({ "for": "reading", "option": PIPER, "voice": voice, "download": download })
+    }
+
+    fn parts(option: &Value) -> Vec<&str> {
+        let needs = option["needs"].as_array().unwrap();
+        let parts = needs.iter().filter_map(|need| need["parts"].as_array());
+        parts
+            .flatten()
+            .map(|part| part["id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn one_yes_brings_the_program_and_the_voice() {
+        let (world, downloads) = World::amy(true).await;
+        let program = piper_program::build().unwrap().size_bytes;
+        let voice = models::find(AMY).unwrap().size_bytes();
+
+        // The size says what it is made of, and whose the program is.
+        let piper = world.piper().await;
+        assert_eq!(parts(&piper), [PART, AMY]);
+        assert_eq!(piper["download_bytes"], program + voice);
+        assert_eq!(piper["ready"], false);
+        let part = &piper["needs"][0]["parts"][0];
+        assert_eq!(part["size_bytes"], program);
+        assert!(part["license"].as_str().unwrap().contains("GPL-3.0"));
+        let source = part["source"].as_str().unwrap();
+        assert!(source.starts_with("https://github.com/rhasspy/piper/"));
+        let listed = world.voice(AMY).await;
+        assert_eq!(listed["download_bytes"], program + voice);
+        assert_eq!(listed["size_bytes"], voice);
+        let model = world.model(AMY).await;
+        assert_eq!(model["program_bytes"], program);
+        assert_eq!(model["download_size"], "90 MB");
+
+        let refused = world.set(read_with(AMY, false)).await.unwrap_err();
+        assert_eq!(refused.code, "model_missing");
+        assert_eq!(refused.size_bytes, Some(program + voice));
+        let refused = world.read("Hi.").await.unwrap_err();
+        let refused = Problem::of(&refused).unwrap();
+        assert_eq!(refused.size_bytes, Some(program + voice));
+        assert!(refused.message.contains("90 MB"), "{}", refused.message);
+        let set = world.set(read_with(AMY, true)).await.unwrap();
+        assert_eq!(set["applied"], false);
+        soon("the download", || downloads.begun() == [AMY]).await;
+    }
+
+    #[tokio::test]
+    async fn with_the_program_there_only_a_voice_comes() {
+        let (world, _) = World::amy(true).await;
+        world.put_program();
+        let voice = models::find(AMY).unwrap().size_bytes();
+        let piper = world.piper().await;
+        assert_eq!(parts(&piper), [AMY]);
+        assert_eq!(world.voice(AMY).await["download_bytes"], voice);
+        assert!(world.model(AMY).await["program_bytes"].is_null());
+        let refused = world.set(read_with(AMY, false)).await.unwrap_err();
+        assert_eq!(refused.size_bytes, Some(voice));
+        world.put_voice(AMY);
+        let piper = world.piper().await;
+        assert_eq!((&piper["ready"], parts(&piper).len()), (&json!(true), 0));
+        let set = world.set(read_with(AMY, false)).await.unwrap();
+        assert_eq!(set["applied"], true);
+        assert!(world.voice(AMY).await["sample"].is_object());
+    }
+
+    #[tokio::test]
+    async fn a_voice_that_is_there_without_the_program_waits_for_it() {
+        let (world, downloads) = World::amy(true).await;
+        world.put_voice(AMY);
+        let program = piper_program::build().unwrap().size_bytes;
+        assert_eq!(parts(&world.piper().await), [PART]);
+        assert!(world.voice(AMY).await["sample"].is_null());
+        for refused in [
+            world.set(read_with(AMY, false)).await.unwrap_err(),
+            Problem::of(&world.read("Hi.").await.unwrap_err()).unwrap(),
+        ] {
+            assert_eq!(refused.code, "model_missing");
+            assert_eq!(refused.size_bytes, Some(program));
+            let message = refused.message;
+            assert!(message.starts_with("The program that"), "{message}");
+            assert!(message.contains("27 MB"), "{message}");
+        }
+        // It does not read before it came, so nothing is chosen yet.
+        let set = world.set(read_with(AMY, true)).await.unwrap();
+        assert_eq!(set["applied"], false);
+        soon("the download", || downloads.begun() == [AMY]).await;
+    }
+
+    #[tokio::test]
+    async fn a_voice_of_a_later_piper_says_so_before_any_download() {
+        let (world, downloads) = World::amy(true).await;
+        for program in [false, true] {
+            if program {
+                world.put_program();
+                world.put_voice(LATER);
+            }
+            let listed = world.voice(LATER).await;
+            assert!(listed["download_bytes"].is_null() && listed["sample"].is_null());
+            let says = listed["needs_program"].as_str().unwrap();
+            assert!(says.contains("newer Piper"), "{says}");
+            let refused = world.set(read_with(LATER, true)).await.unwrap_err();
+            assert_eq!(refused.code, "program_missing");
+            assert_eq!(refused.message, says);
+            let request = json!({ "text": "안녕하세요.", "language": "ko-KR" });
+            let request = serde_json::from_value(request).unwrap();
+            let refused = speak::handle(&world.state, request).await.unwrap_err();
+            assert_eq!(Problem::of(&refused).unwrap().code, "program_missing");
+        }
+        assert!(downloads.begun().is_empty());
+        // Of a language with both, the one it reads.
+        let request = json!({ "text": "Hei.", "language": "no" });
+        let request = serde_json::from_value(request).unwrap();
+        let refused = speak::handle(&world.state, request).await.unwrap_err();
+        let offered = Problem::of(&refused).unwrap().model.unwrap().id;
+        assert_eq!(offered, "piper-no-no-talesyntese-medium");
+    }
+
+    #[tokio::test]
+    async fn the_program_gets_the_text_alone_and_nothing_of_the_worker() {
+        const TEXT: &str = "Two runs passed.\n\nOne needs you.";
+        let (world, _) = World::amy(false).await;
+        world.put_program();
+        world.put_voice(AMY);
+        let spoken = world.read(TEXT).await.unwrap();
+        assert_eq!(
+            (
+                &spoken["backend"],
+                &spoken["voice"],
+                &spoken["duration_secs"]
+            ),
+            (&json!("piper"), &json!(AMY), &json!(1.0))
+        );
+        let saw = |name: &str| std::fs::read_to_string(world.program_dir().join(name)).unwrap();
+        assert!(!saw("args").contains("runs"), "{}", saw("args"));
+        assert!(!saw("args").contains("--cuda"), "{}", saw("args"));
+        assert_eq!(saw("text"), "Two runs passed. One needs you.\n");
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        for name in ["CARGO", "HOME", "USER"] {
+            assert!(!saw("env").contains(name), "{}", saw("env"));
+        }
+        assert_eq!(saw("group"), saw("pid"), "a process group of its own");
+    }
+
+    #[tokio::test]
+    async fn the_program_goes_alone_and_says_what_stops() {
+        let (world, _) = World::amy(false).await;
+        let nothing = world.take_out(true).await.unwrap_err();
+        assert!(nothing.contains("downloaded no program"), "{nothing}");
+        world.put_program();
+        world.put_voice(AMY);
+        let before = world.kept();
+        let told = world.take_out(false).await.unwrap();
+        assert_eq!(told["applied"], false);
+        let goes = &told["goes"][0];
+        assert_eq!(
+            (&goes["kind"], &goes["size_bytes"]),
+            (
+                &json!("program"),
+                &json!(piper_program::build().unwrap().disk_bytes)
+            )
+        );
+        let says = goes["says"].as_str().unwrap();
+        assert!(
+            says.contains("53 MB") && says.contains("Reading aloud stops"),
+            "{says}"
+        );
+        assert_eq!(told["stays"][0]["kind"], "voices");
+        assert!(world.program_dir().exists(), "it only told");
+
+        assert_eq!(world.take_out(true).await.unwrap()["applied"], true);
+        assert!(!world.program_dir().exists());
+        // The voice and the choice are as they were.
+        assert_eq!(world.kept(), before);
+        assert_eq!(parts(&world.piper().await), [PART]);
+        assert_eq!(world.events().last().unwrap().0, "options");
+    }
+}

@@ -492,8 +492,8 @@ pub async fn download(
         {
             continue;
         }
-        let result = download_one(&client, spec, file, &target, progress.as_ref()).await;
-        report_download_error(spec, file, progress.as_ref(), &result);
+        let result = download_one(&client, spec.id, file, &target, progress.as_ref()).await;
+        report_download_error(spec.id, file, progress.as_ref(), &result);
         written += result?;
     }
     Ok(written)
@@ -565,20 +565,34 @@ pub(crate) async fn download_accelerator_weights(
         return Ok(());
     }
     let client = download_client().map_err(|e| format!("http client: {e}"))?;
-    let result = download_one(&client, spec, file, &target, progress).await;
-    report_download_error(spec, file, progress, &result);
+    let result = download_one(&client, spec.id, file, &target, progress).await;
+    report_download_error(spec.id, file, progress, &result);
     result.map(|_| ())
 }
 
+/// One file that is no part of a model, checked as those are.
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub(crate) async fn download_file(
+    id: &str,
+    file: &ModelFile,
+    target: &Path,
+    progress: &ProgressSink,
+) -> Result<u64, String> {
+    let client = download_client().map_err(|e| format!("http client: {e}"))?;
+    let result = download_one(&client, id, file, target, Some(progress)).await;
+    report_download_error(id, file, Some(progress), &result);
+    result
+}
+
 fn report_download_error(
-    spec: &ModelSpec,
+    id: &str,
     file: &ModelFile,
     progress: Option<&ProgressSink>,
     result: &Result<u64, String>,
 ) {
     if let (Some(sink), Err(error)) = (progress, result) {
         sink(Progress {
-            id: spec.id.to_string(),
+            id: id.to_string(),
             file: file.name.to_string(),
             received_bytes: 0,
             total_bytes: file.size_bytes,
@@ -592,7 +606,7 @@ fn report_download_error(
 /// count and hex digest; the caller decides what to do with the file.
 async fn stream_to_partial(
     client: &reqwest::Client,
-    spec: &ModelSpec,
+    id: &str,
     file: &ModelFile,
     partial: &Path,
     progress: Option<&ProgressSink>,
@@ -618,12 +632,15 @@ async fn stream_to_partial(
             .await
             .map_err(|e| format!("write {}: {e}", partial.display()))?;
         received += chunk.len() as u64;
+        if received > file.size_bytes {
+            return Err(format!("{} is larger than it should be", file.name));
+        }
         if let Some(sink) = progress
             && (received - last_report >= 1_048_576 || received == file.size_bytes)
         {
             last_report = received;
             sink(Progress {
-                id: spec.id.to_string(),
+                id: id.to_string(),
                 file: file.name.to_string(),
                 received_bytes: received,
                 total_bytes: file.size_bytes,
@@ -638,7 +655,7 @@ async fn stream_to_partial(
 
 async fn download_one(
     client: &reqwest::Client,
-    spec: &ModelSpec,
+    id: &str,
     file: &ModelFile,
     target: &Path,
     progress: Option<&ProgressSink>,
@@ -652,7 +669,7 @@ async fn download_one(
         )
         .map_err(|e| format!("create temporary model file: {e}"))?
         .into_temp_path();
-    let (received, digest) = match stream_to_partial(client, spec, file, &partial, progress).await {
+    let (received, digest) = match stream_to_partial(client, id, file, &partial, progress).await {
         Ok(done) => done,
         Err(e) => {
             let _ = tokio::fs::remove_file(&partial).await;
@@ -679,7 +696,7 @@ async fn download_one(
     }
     if let Some(sink) = progress {
         sink(Progress {
-            id: spec.id.to_string(),
+            id: id.to_string(),
             file: file.name.to_string(),
             received_bytes: received,
             total_bytes: file.size_bytes,

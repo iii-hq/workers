@@ -21,6 +21,7 @@ pub mod manifest;
 pub mod memory;
 pub mod models;
 mod piper_catalog;
+pub mod piper_program;
 pub mod problem;
 pub mod refusal;
 pub mod rewrite;

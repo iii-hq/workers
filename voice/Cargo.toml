@@ -56,6 +56,10 @@ pulldown-cmark = { version = "0.13", default-features = false }
 iii-function-titles = { path = "../crates/function-titles" }
 tokio = { version = "1", features = ["test-util"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The program that Piper's voices need ends with the worker that started it.
+libc = "0.2"
+
 [target.'cfg(any(target_os = "linux", all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))'.dependencies]
 # Build the native Vulkan backend and inspect the ggml device registry.
 whisper-rs-sys = { version = "=0.15.0", features = ["vulkan"] }

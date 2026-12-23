@@ -30,6 +30,7 @@ use crate::config::{SttBackend, WorkerConfig};
 use crate::language_choice;
 use crate::memory::{self, Kept};
 use crate::models::{self, ModelKind, ModelSpec, ProgressSink};
+use crate::piper_program;
 use crate::problem::{Problem, Side};
 use crate::utterance::{Detector, Span, stands_out};
 
@@ -724,16 +725,20 @@ impl Engine {
         None
     }
 
-    /// Install `spec` and what makes it fast here, all in the size a person
-    /// said yes to. Without the second part it works on the processor.
+    /// Install `spec` with what it needs, and what makes it fast here, all in
+    /// the size a person said yes to. Without the last part it works on the
+    /// processor.
     pub(crate) async fn install(
         &self,
         spec: &'static ModelSpec,
-        models_dir: &Path,
+        cfg: &WorkerConfig,
         progress: &ProgressSink,
     ) -> Result<u64, String> {
         locked(&self.downloading).insert(spec.id);
         let _on_its_way = OnItsWay(self, spec.id);
+        let models_dir = &cfg.models_path();
+        // Without it the voice is of no use, so it comes first.
+        piper_program::bring(cfg, spec, progress).await?;
         let bytes = models::download(spec, models_dir, Some(progress.clone())).await?;
         #[cfg(voice_accelerator)]
         if spec.kind == ModelKind::OfflineNemoTransducer
@@ -886,6 +891,8 @@ impl Engine {
                 let mut dirs: Vec<PathBuf> = models::catalog()
                     .iter()
                     .map(|spec| spec.dir(&models_dir))
+                    // Beside them the program of Piper.
+                    .chain([models_dir.clone()])
                     .collect();
                 #[cfg(voice_accelerator)]
                 dirs.extend(engine.accelerator.as_ref().map(|it| it.cache().to_owned()));

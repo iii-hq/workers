@@ -10,6 +10,7 @@
 use crate::config::{SttBackend, WorkerConfig};
 use crate::memory;
 use crate::models::{self, ModelKind, ModelSpec};
+use crate::piper_program::{self, Lack, Program};
 use crate::problem::{ModelOffer, Problem, WayOut};
 
 /// Whisper weights to use when several are installed, best trade first.
@@ -50,7 +51,7 @@ fn named(tag: &str) -> String {
 }
 
 /// Where a person with no button for it goes.
-const WHERE: &str = "Say yes to it, or choose another, in Voice's setup.";
+pub(crate) const WHERE: &str = "Say yes to it, or choose another, in Voice's setup.";
 
 /// The refusal of `spec`, which is not here, in a sentence for a person: the
 /// one who reads it may never have heard of a model. `size_bytes` is in it
@@ -307,15 +308,21 @@ pub fn reader(
     language: Option<&str>,
 ) -> Result<WorkerConfig, Problem> {
     let dir = cfg.models_path();
-    reader_among(cfg, voice, language, |spec| spec.is_installed(&dir))
+    let program = Program::of(cfg);
+    let reads = |spec: &ModelSpec| !matches!(program.lacks(spec), Lack::ByHand(_));
+    reader_among(cfg, voice, language, reads, |spec| spec.is_installed(&dir))
+        .map_err(|problem| piper_program::with_the_program(cfg, problem))
 }
 
 fn reader_among(
     cfg: &WorkerConfig,
     voice: Option<&str>,
     language: Option<&str>,
+    reads: impl Fn(&ModelSpec) -> bool,
     installed: impl Fn(&ModelSpec) -> bool,
 ) -> Result<WorkerConfig, Problem> {
+    // One that the program can't read is as good as absent.
+    let installed = |spec: &ModelSpec| installed(spec) && reads(spec);
     let with = |spec: &ModelSpec| {
         let mut cfg = cfg.clone();
         cfg.tts.piper.model = spec.id.to_string();
@@ -341,14 +348,14 @@ fn reader_among(
         let voices = models::catalog()
             .iter()
             .filter(|m| m.kind == ModelKind::PiperOnnx);
-        let mut best: Option<(&ModelSpec, (u8, bool))> = None;
+        let mut best: Option<(&ModelSpec, (u8, bool, bool))> = None;
         for spec in voices {
             let close = closeness(spec.languages, tag);
             if close == 0 || (only_installed && !installed(spec)) {
                 continue;
             }
             // Medium voices are the size and speed a phone call wants.
-            let rank = (close, spec.id.ends_with("-medium"));
+            let rank = (close, reads(spec), spec.id.ends_with("-medium"));
             if best.is_none_or(|(_, held)| rank > held) {
                 best = Some((spec, rank));
             }
@@ -554,29 +561,36 @@ mod tests {
                 &cfg,
                 Some("piper-pt-br-faber-medium"),
                 None,
+                |_| true,
                 &both
             )),
             "piper-pt-br-faber-medium"
         );
         assert_eq!(
-            model(reader_among(&cfg, None, Some("pt"), &both)),
+            model(reader_among(&cfg, None, Some("pt"), |_| true, &both)),
             "piper-pt-br-faber-medium"
         );
         assert_eq!(
-            model(reader_among(&cfg, None, Some("en"), &both)),
+            model(reader_among(&cfg, None, Some("en"), |_| true, &both)),
             "piper-en-us-amy-medium"
         );
         // A name of another backend's voice keeps the configured one.
         assert_eq!(
-            model(reader_among(&cfg, Some("alloy"), None, &both)),
+            model(reader_among(&cfg, Some("alloy"), None, |_| true, &both)),
             "piper-en-us-amy-medium"
         );
     }
 
     #[test]
     fn a_missing_voice_is_named_with_its_size() {
-        let refusal =
-            reader_among(&cfg(), Some("piper-pt-br-faber-medium"), None, only(&[])).unwrap_err();
+        let refusal = reader_among(
+            &cfg(),
+            Some("piper-pt-br-faber-medium"),
+            None,
+            |_| true,
+            only(&[]),
+        )
+        .unwrap_err();
         assert_eq!(refusal.code, "model_missing");
         assert_eq!(refusal.language, "pt-BR");
         assert_eq!(refusal.model.unwrap().size_bytes, 63_206_428);
@@ -585,11 +599,12 @@ mod tests {
             &cfg(),
             None,
             Some("pt-BR"),
+            |_| true,
             only(&["piper-en-us-amy-medium"]),
         )
         .unwrap_err();
         assert!(refusal.model.unwrap().id.starts_with("piper-pt-br-"));
-        let refusal = reader_among(&cfg(), None, Some("tlh"), only(&[])).unwrap_err();
+        let refusal = reader_among(&cfg(), None, Some("tlh"), |_| true, only(&[])).unwrap_err();
         assert_eq!(refusal.code, "language_unsupported");
     }
 }

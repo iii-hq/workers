@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AppState, catalog};
+use crate::piper_program::Program;
 use crate::problem::WayOut;
 use crate::{audio, language_choice, memory, models, screens, whisper_cpp};
 
@@ -30,7 +31,7 @@ pub struct Request {
 pub struct Response {
     pub language: String,
     pub model: String,
-    /// Whether the configured Piper executable is available on the worker.
+    /// Whether the program that Piper's voices need is on the worker's computer.
     pub piper_available: bool,
 }
 
@@ -61,7 +62,7 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
             other => other.to_string(),
         })?;
         let progress = catalog::progress_sink(state);
-        state.engine.install(model, &dir, &progress).await?;
+        state.engine.install(model, &cfg, &progress).await?;
     }
     cfg.stt.whisper_cpp.command.clear();
     cfg.stt.whisper_cpp.model = model.id.to_owned();
@@ -75,10 +76,11 @@ pub async fn detect_language(state: &AppState, req: Request) -> Result<Response,
         .filter(|_| transcript.text.chars().any(char::is_alphanumeric))
         .ok_or("No speech was recognized. Record a sentence and try again.")?;
 
-    let piper_available =
-        tokio::task::spawn_blocking(move || which::which(cfg.tts.piper.command).is_ok())
-            .await
-            .map_err(|err| format!("Could not check for Piper: {err}"))?;
+    let piper_available = tokio::task::spawn_blocking(move || {
+        matches!(Program::of(&cfg), Program::Own(_) | Program::Ours(_))
+    })
+    .await
+    .map_err(|err| format!("Could not check for Piper: {err}"))?;
     Ok(Response {
         language,
         model: model.id.to_owned(),

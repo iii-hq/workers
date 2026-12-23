@@ -11,6 +11,7 @@ use tokio::process::Command;
 use crate::address::program_missing;
 use crate::config::{PiperDevice, TtsBackend, WorkerConfig};
 use crate::events::Emitter;
+use crate::piper_program::{self, Lack, Program};
 use crate::problem::{Problem, Side, WayOut};
 
 const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(60);
@@ -22,7 +23,6 @@ pub const HOST_MISSING: &str = if cfg!(target_os = "macos") {
 } else {
     "Install espeak-ng on the engine's machine to use the computer's own voice."
 };
-pub const PIPER_MISSING: &str = "Piper is not installed: install piper-tts on the engine's machine, and set tts.piper.command when it is not on the PATH.";
 
 /// The host command this platform speaks with, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,26 +137,85 @@ async fn local_speech(
     .await
 }
 
+/// What reads with Piper.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiperPaths {
+    pub program: std::path::PathBuf,
+    /// The program is the one that Voice downloaded.
+    pub ours: bool,
+    pub voice: std::path::PathBuf,
+}
+
 /// Resolve both executable and installed weights without silently falling back to eSpeak.
-pub fn piper_paths(
-    cfg: &WorkerConfig,
-) -> Result<(std::path::PathBuf, std::path::PathBuf), Problem> {
-    let command = which::which(&cfg.tts.piper.command)
-        .map_err(|_| program_missing(Side::Reading, PIPER_MISSING))?;
+pub fn piper_paths(cfg: &WorkerConfig) -> Result<PiperPaths, Problem> {
+    let found = Program::of(cfg);
     let model = crate::models::find(&cfg.tts.piper.model)
         .filter(|m| m.kind == crate::models::ModelKind::PiperOnnx)
         .ok_or_else(|| {
             let message = "Choose a Piper voice to read aloud.";
             Problem::new("voice_gone", message, &[WayOut::Voice, WayOut::Choose])
         })?;
+    match found.lacks(model) {
+        Lack::Nothing => {}
+        Lack::Download(bytes) => return Err(piper_program::not_here(cfg, model, bytes)),
+        Lack::ByHand(says) => return Err(program_missing(Side::Reading, &says)),
+    }
     if !model.is_installed(&cfg.models_path()) {
         let language = model.languages.first().copied().unwrap_or("en");
         return Err(crate::language_choice::missing(language, model));
     }
-    Ok((
-        command,
-        model.dir(&cfg.models_path()).join(model.files[0].name),
-    ))
+    let (program, ours) = match found {
+        Program::Own(program) => (program, false),
+        Program::Ours(program) => (program, true),
+        Program::Comes | Program::ByHand(_) => unreachable!("it lacks nothing"),
+    };
+    Ok(PiperPaths {
+        program,
+        ours,
+        voice: model.dir(&cfg.models_path()).join(model.files[0].name),
+    })
+}
+
+/// For the program that Voice downloaded: it gets nothing of this worker's
+/// environment, where there may be keys, and it ends when the worker does,
+/// whatever ended that.
+pub(crate) fn seal(command: &mut Command) {
+    command.env_clear().kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id();
+        // SAFETY: only system calls between the fork and the program. The
+        // signal comes with the end of the thread that starts it, and those of
+        // the runtime live as long as the worker.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // It ended before the signal was asked for.
+                if libc::getppid() as u32 != parent {
+                    return Err(std::io::ErrorKind::NotFound.into());
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
+/// Ends all of a sealed program's processes, unless it ended by itself.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Group(Option<u32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(id) = self.0.and_then(|id| i32::try_from(id).ok()) {
+            // SAFETY: a system call; the group is the program's own.
+            unsafe { libc::killpg(id, libc::SIGKILL) };
+        }
+    }
 }
 
 fn piper_args(
@@ -203,11 +262,22 @@ async fn synthesize_wav(
     setting: &str,
     args: impl FnOnce(&std::path::Path) -> Vec<std::ffi::OsString>,
 ) -> Result<Vec<u8>, String> {
-    synthesize_wav_with_timeout(program, text, voice, setting, args, SYNTHESIS_TIMEOUT).await
+    let sealed = false;
+    synthesize_wav_with_timeout(
+        program,
+        sealed,
+        text,
+        voice,
+        setting,
+        args,
+        SYNTHESIS_TIMEOUT,
+    )
+    .await
 }
 
 async fn synthesize_wav_with_timeout(
     program: impl AsRef<std::ffi::OsStr>,
+    sealed: bool,
     text: &str,
     voice: &str,
     setting: &str,
@@ -219,14 +289,20 @@ async fn synthesize_wav_with_timeout(
     let dir = tempfile::tempdir().map_err(|e| format!("create speech directory: {e}"))?;
     let path = dir.path().join("speech.wav");
     let program = program.as_ref();
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args(&path))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    if sealed {
+        seal(&mut command);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("spawn speech synthesizer: {e}"))?;
+    let mut group = Group(child.id().filter(|_| sealed));
     let mut stdin = child.stdin.take().ok_or("speech command has no stdin")?;
     let operation = async {
         use std::io::ErrorKind;
@@ -246,6 +322,7 @@ async fn synthesize_wav_with_timeout(
         // Drain diagnostics while writing so neither pipe can block the other.
         let (_, output) = tokio::try_join!(write, child.wait_with_output())
             .map_err(|e| format!("synthesize speech: {e}"))?;
+        group.0 = None;
         if !output.status.success() {
             return Err(format!(
                 "speech synthesizer failed ({}): {}",
@@ -362,20 +439,25 @@ impl Speaker {
                 })
             }
             TtsBackend::Piper => {
-                let (command, model) = piper_paths(cfg)?;
+                let paths = piper_paths(cfg)?;
+                // Ours has no other: it would refuse the argument.
+                let device = match paths.ours {
+                    true => PiperDevice::Cpu,
+                    false => cfg.tts.piper.device,
+                };
                 let setting = format!("tts.piper.model (`{}`)", cfg.tts.piper.model);
-                let audio = piper_with_fallback(cfg.tts.piper.device, |cuda, timeout| {
-                    let command = &command;
-                    let model = &model;
+                let audio = piper_with_fallback(device, |cuda, timeout| {
+                    let paths = &paths;
                     let text = &text;
                     let setting = &setting;
                     async move {
                         synthesize_wav_with_timeout(
-                            command,
+                            &paths.program,
+                            paths.ours,
                             text,
                             "",
                             setting,
-                            |path| piper_args(model, path, cuda),
+                            |path| piper_args(&paths.voice, path, cuda),
                             timeout,
                         )
                         .await
@@ -689,6 +771,36 @@ mod tests {
         .unwrap_err();
         assert_eq!(calls, 2);
         assert!(result.contains("CUDA error") && result.contains("CPU error"));
+    }
+
+    /// Past its time, or when nobody waits any more, all of it ends.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_sealed_program_ends_with_all_it_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let here = tempfile::tempdir().unwrap();
+        let program = here.path().join("piper");
+        let script = "#!/bin/sh\nsleep 300 & echo $! > \"$0.pid\"\nwait\n";
+        let written = here.path().join("script");
+        std::fs::write(&written, script).unwrap();
+        std::fs::set_permissions(&written, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // By another process: one of another test never has it open.
+        let copied = Command::new("cp").args([&written, &program]).status().await;
+        assert!(copied.unwrap().success());
+        let limit = Duration::from_secs(2);
+        let read = synthesize_wav_with_timeout(&program, true, "hi", "", "", |_| vec![], limit);
+        assert!(read.await.unwrap_err().contains("timed out"));
+        let child = std::fs::read_to_string(here.path().join("piper.pid")).unwrap();
+        let status = format!("/proc/{}/status", child.trim());
+        // Gone, or ended and not yet collected by whoever adopted it.
+        for _ in 0..200 {
+            let state = std::fs::read_to_string(&status).unwrap_or_default();
+            if state.is_empty() || state.contains("State:\tZ") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("what it started goes on");
     }
 
     #[test]

@@ -28,6 +28,7 @@ use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
 use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
 use crate::host_voices::{self, HostVoice};
 use crate::models::{self, ModelKind, ModelSpec, Progress, ProgressSink};
+use crate::piper_program::{self, Program};
 use crate::problem::{Fault, Problem, Side, WayOut};
 use crate::screens;
 use crate::store::Store;
@@ -53,7 +54,8 @@ pub const CANCEL_DESC: &str =
 
 pub const REMOVE_ID: &str = "voice::choices::remove";
 pub const REMOVE_DESC: &str = "What goes and what stays when a service is taken out. With apply, Voice stops using it: the sides that \
-     did go off. The key and the worker are for the caller to take out.";
+     did go off. The key and the worker are for the caller to take out. For engine:piper it is the program \
+     that Voice downloaded, which it deletes; the voices and the choice stay.";
 
 const CHANGED_ID: &str = "voice::on-options-change";
 
@@ -233,7 +235,7 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         tidies,
         host: tts::host_command().is_some(),
         host_voices,
-        piper: which::which(&cfg.tts.piper.command).is_ok(),
+        piper: Program::of(cfg),
     }
 }
 
@@ -502,7 +504,8 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     }
 
     let mut facts = facts(state, &cfg).await;
-    let choice = choices::option(&cfg, &facts, side, &pick).ok_or(NOT_AN_OPTION)?;
+    let choice = choices::option_with(&cfg, &facts, side, &pick, voice.as_deref());
+    let choice = choice.ok_or(NOT_AN_OPTION)?;
     if let Some(problem) = choices::refusal(side, &choice) {
         return Err(problem.into());
     }
@@ -540,8 +543,8 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         if parts.is_empty() || coming.iter().any(|it| it.id == spec.id) {
             continue;
         }
-        // On disk already, and faster with the rest: only with a yes.
-        if facts.installed.contains(spec.id) && req.download != Some(true) {
+        // It works already, and is faster with the rest: only with a yes.
+        if facts.works(spec) && req.download != Some(true) {
             continue;
         }
         total += parts.iter().map(|part| part.size_bytes).sum::<u64>();
@@ -550,7 +553,9 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     if let Some(first) = coming.first()
         && req.download != Some(true)
     {
-        return Err(choices::needs_yes(side, first, total).into());
+        return Err(
+            choices::needs_yes(side, first, total, facts.installed.contains(first.id)).into(),
+        );
     }
     if let Some(first) = coming.first()
         && !screens::is_calling(&state.iii).await
@@ -558,8 +563,8 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         screens::size_was_said(req.size.as_deref(), first, total, None)?;
     }
 
-    let works_now = model.is_none_or(|spec| facts.installed.contains(spec.id))
-        && live.is_none_or(|spec| facts.installed.contains(spec.id));
+    let works_now =
+        model.is_none_or(|spec| facts.works(spec)) && live.is_none_or(|spec| facts.works(spec));
     let decision = Decision {
         side,
         pick,
@@ -735,19 +740,21 @@ impl Decision {
         let side = self.side;
         let desk = state.desk.clone();
         let task = tokio::spawn(async move {
-            let dir = state.cfg.read().await.models_path();
+            let cfg = state.cfg.read().await.clone();
             let mut outcome = Ok(());
             for spec in coming {
                 let brought = match &desk.carrier {
                     Some(carrier) => carrier(spec).await,
                     None => {
-                        let brought = state.engine.install(spec, &dir, &progress).await;
+                        let brought = state.engine.install(spec, &cfg, &progress).await;
                         brought.map(|_| ())
                     }
                 };
                 if let Err(error) = brought {
                     tracing::warn!(model = spec.id, %error, "the model of a choice did not come");
-                    outcome = Err(download_failed(side));
+                    // It came, and can't work here: that has its own words.
+                    let said = Problem::of(&error);
+                    outcome = Err(said.unwrap_or_else(|| download_failed(side)));
                     break;
                 }
             }
@@ -1090,7 +1097,8 @@ async fn check_address(state: &AppState, req: &CheckRequest) -> Result<CheckResp
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RemoveRequest {
-    /// A service of voice::choices::list, or `address`.
+    /// A service of voice::choices::list, or `address`. `engine:piper` is the
+    /// program that Voice downloaded for its voices.
     pub option: String,
     /// Make Voice let go of it. Without it, this only tells.
     #[serde(default)]
@@ -1102,6 +1110,9 @@ pub type RemoveResponse = Removal;
 pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveResponse, String> {
     let pick = Pick::parse(req.option.trim()).ok_or(NOT_AN_OPTION)?;
     let cfg = state.cfg.read().await.clone();
+    if pick == Pick::Engine(choices::PIPER.into()) {
+        return remove_program(state, &cfg, &pick, req.apply).await;
+    }
     let (mut facts, chats) = tokio::join!(
         facts(state, &cfg),
         in_time(async { router::models(&state.iii, "chat").await.ok() })
@@ -1112,12 +1123,7 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
         return Ok(removal);
     }
     let _deciding = state.desk.deciding.lock().await;
-    for side in [Side::Listening, Side::Reading] {
-        let coming = state.desk.getting(side);
-        if coming.is_some_and(|getting| getting.option == removal.option) {
-            stop_download(state, side).await;
-        }
-    }
+    stop_what_comes(state, &removal.option).await;
     write(state, |stored, _| choices::forget(stored, &pick, &removal)).await?;
     removal.applied = true;
     for side in removal.sides() {
@@ -1132,6 +1138,41 @@ pub async fn remove(state: &AppState, req: RemoveRequest) -> Result<RemoveRespon
         };
         state.emitter.emit(EventKind::Choice, &event).await;
     }
+    Ok(removal)
+}
+
+async fn stop_what_comes(state: &AppState, option: &str) {
+    for side in [Side::Listening, Side::Reading] {
+        let coming = state.desk.getting(side);
+        if coming.is_some_and(|getting| getting.option == option) {
+            stop_download(state, side).await;
+        }
+    }
+}
+
+/// Take out the program that Voice downloaded for Piper's voices, and nothing
+/// that somebody installed.
+async fn remove_program(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    pick: &Pick,
+    apply: bool,
+) -> Result<RemoveResponse, String> {
+    let dir = cfg.models_path();
+    let build = piper_program::build().filter(|build| build.dir(&dir).exists());
+    let build = build.ok_or("Voice has downloaded no program for Piper on this engine")?;
+    let facts = facts(state, cfg).await;
+    let mut removal = choices::program_removal(cfg, &facts, build);
+    if !apply {
+        return Ok(removal);
+    }
+    let _deciding = state.desk.deciding.lock().await;
+    stop_what_comes(state, &pick.id()).await;
+    let removed = tokio::task::spawn_blocking(move || build.remove(&dir)).await;
+    let removed = removed.map_err(|error| error.to_string())?;
+    removed.map_err(|error| format!("Piper's program could not be deleted: {error}"))?;
+    removal.applied = true;
+    say_options(&state.emitter).await;
     Ok(removal)
 }
 

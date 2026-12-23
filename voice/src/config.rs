@@ -402,7 +402,9 @@ pub enum PiperDevice {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PiperTtsConfig {
-    /// Executable path, not a shell command. Install piper-tts separately.
+    /// Executable path, not a shell command. `piper` is the one on the PATH,
+    /// else the one Voice downloads after a yes, on Linux x86-64. Another name
+    /// or path is used instead, and has to be installed by hand.
     #[serde(default = "default_piper_command")]
     pub command: String,
     /// A piper_onnx catalog id. Download explicitly in Voice → Models.
@@ -413,8 +415,11 @@ pub struct PiperTtsConfig {
     pub device: PiperDevice,
 }
 
+/// The command nobody changed.
+pub const PIPER_COMMAND: &str = "piper";
+
 fn default_piper_command() -> String {
-    "piper".into()
+    PIPER_COMMAND.into()
 }
 fn default_piper_model() -> String {
     "piper-pt-br-faber-medium".into()
