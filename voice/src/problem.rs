@@ -270,6 +270,20 @@ impl Problem {
         }
     }
 
+    /// The service stopped to write words as they are said; it goes on
+    /// writing each sentence when it ends.
+    pub fn live_words_stopped(service: Service) -> Self {
+        Self {
+            side: Some(Side::Listening),
+            service: Some(service),
+            ..Self::new(
+                "live_words_stopped",
+                "Live words stopped. Your words now come when each sentence ends.",
+                &[],
+            )
+        }
+    }
+
     /// The object in an error, when it is one of these.
     pub fn of(error: &str) -> Option<Self> {
         serde_json::from_str(&error[error.find('{')?..]).ok()

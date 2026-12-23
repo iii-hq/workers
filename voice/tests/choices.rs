@@ -275,6 +275,46 @@ async fn a_download_waits_for_a_yes_to_its_whole_size() {
 }
 
 #[tokio::test]
+async fn a_service_s_own_live_words_are_chosen_with_nothing_to_download() {
+    let world = World::new(json!({})).await;
+    world.eleven(true);
+    let service = "service:elevenlabs";
+    let ask = json!({ "for": "listening", "option": service, "live_words": true, "live_words_from": service });
+    // Its worker is of before there were any.
+    let sent = serde_json::from_value(ask.clone()).unwrap();
+    let error = choices::set(&world.state, sent).await.unwrap_err();
+    assert!(error.contains("live_from"), "{error}");
+    assert_eq!(world.bus.asked("configuration::set"), [] as [Value; 0]);
+
+    world.bus.answer(
+        "engine::functions::list",
+        json!({ "functions": [
+            { "function_id": "provider::elevenlabs::transcribe" },
+            { "function_id": "provider::elevenlabs::transcribe_live" } ] }),
+    );
+    world.bus.answer(
+        "router::models::list",
+        json!({ "models": [{ "id": "scribe_v3", "provider": "elevenlabs",
+                             "speech": { "modality": "stt", "streaming": true } }] }),
+    );
+    let set = world.set(ask).await.unwrap();
+    assert_eq!(set["applied"], true);
+    let live = &set["listening"]["live_words"];
+    assert_eq!(
+        (&live["on"], &live["from"]),
+        (&json!(true), &json!(service))
+    );
+    let stt = &world.kept()["stt"];
+    assert_eq!(stt["live_words_from"], service);
+    assert_eq!(stt["router"]["model"], "elevenlabs::scribe_v3");
+    // Without a word about them, a service has none.
+    let quiet = json!({ "for": "listening", "option": service });
+    let set = world.set(quiet).await.unwrap();
+    assert_eq!(set["listening"]["live_words"]["on"], false);
+    assert_eq!(world.kept()["stt"]["live_words_from"], "");
+}
+
+#[tokio::test]
 async fn a_check_says_what_the_router_says_and_an_old_router_has_none() {
     let world = World::new(json!({})).await;
     world.eleven(true);

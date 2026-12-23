@@ -127,7 +127,7 @@ pub(crate) fn plan_among(
     const DETECTOR: &str = "whisper-tiny";
     let local = cfg.stt.backend == SttBackend::Local;
     let live_alone = local && cfg.stt.final_model.trim().is_empty();
-    let live = (cfg.stt.live_words || live_alone)
+    let live = (cfg.stt.live_words && cfg.live_service().is_none() || live_alone)
         && models::find(&cfg.stt.model)
             .is_some_and(|spec| spec.kind == ModelKind::StreamingTransducer && installed(spec))
         && language.is_none_or(|tag| has_live_words(cfg, tag));

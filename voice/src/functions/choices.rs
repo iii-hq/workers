@@ -221,6 +221,7 @@ fn providers(listed: Vec<router::RouterProvider>, functions: &[(String, String)]
                 listens: serves("transcribe"),
                 reads: serves("speak"),
                 lists_voices: serves("voices"),
+                listens_live: serves("transcribe_live"),
             }
         })
         .filter(|provider| provider.listens || provider.reads)
@@ -314,7 +315,8 @@ pub struct SetRequest {
     #[serde(default)]
     pub live_words: Option<bool>,
     /// The source of the live words, one of the option's live_from; the
-    /// engine's when omitted.
+    /// engine's when omitted. A service's own is charged for: `charges` says
+    /// it, to be read before.
     #[serde(default)]
     pub live_words_from: Option<String>,
     /// Only for the option `address`: a server that speaks as OpenAI's does.
@@ -402,14 +404,11 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     };
     let cfg = state.cfg.read().await.clone();
     let pick = Pick::parse(option.trim()).ok_or(NOT_AN_OPTION)?;
-    let live_from = req.live_words_from.as_deref().map(str::trim);
-    if live_from.is_some_and(|from| !from.is_empty() && !from.starts_with("engine:")) {
-        return Err("`live_words_from` must be one of the option's live_from".into());
-    }
     let mut wish = Wish {
         model: checked_id("model", req.model)?.filter(|model| !model.is_empty()),
         voice: None,
         live_words: req.live_words,
+        live_by_service: false,
         address: None,
         key_ref: None,
     };
@@ -430,6 +429,13 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     if let Some(problem) = choices::refusal(side, &choice) {
         return Err(problem.into());
     }
+    let live_from = req.live_words_from.as_deref().map(str::trim);
+    if let Some(from) = live_from.filter(|from| !from.is_empty() && !from.starts_with("engine:")) {
+        if !choice.live_from.iter().any(|source| source == from) {
+            return Err("`live_words_from` must be one of the option's live_from".into());
+        }
+        wish.live_by_service = true;
+    }
     if pick == Pick::Address {
         let new = wish.address.as_ref();
         if choice.address.is_none() && new.is_none() {
@@ -448,7 +454,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
     let live = (side == Side::Listening && wish.live_words == Some(true))
         .then(|| choices::live_model(&cfg))
         .flatten()
-        .filter(|_| choice.kind != choices::Kind::Off);
+        .filter(|_| choice.kind != choices::Kind::Off && !wish.live_by_service);
     let mut coming: Vec<&'static ModelSpec> = Vec::new();
     let mut total = 0;
     for spec in model.into_iter().chain(live) {

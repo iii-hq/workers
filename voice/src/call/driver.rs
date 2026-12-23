@@ -208,11 +208,9 @@ struct Left {
     chat_gone: bool,
 }
 
-/// What hears the person.
+/// What hears the person. Its reader closes once nothing writes any more.
 struct Ear {
     session: Arc<Mutex<Session>>,
-    /// Where the words go: closed once nothing writes any more.
-    words: mpsc::UnboundedSender<TranscriptEvent>,
 }
 
 /// What a call was, once it is over.
@@ -231,7 +229,6 @@ pub struct Call {
     /// everybody the id.
     pub token: String,
     pub session_id: String,
-    language: Option<String>,
     /// The dictation session that hears the person, until the call ends.
     ear: Mutex<Option<Ear>>,
     line: Line,
@@ -313,7 +310,7 @@ impl Call {
         if closes {
             let next = state
                 .sessions
-                .open(Output::Reader(ear.words.clone()), self.language.clone())
+                .open_next(&ear.session)
                 .await
                 .map_err(Refused::Other)?;
             let said = std::mem::replace(&mut ear.session, next);
@@ -444,7 +441,7 @@ impl Calls {
         let (words, heard) = mpsc::unbounded_channel();
         let session = state
             .sessions
-            .open(Output::Reader(words.clone()), start.language.clone())
+            .open(Output::Reader(words), start.language.clone())
             .await?;
         let _starting = self.starting.lock().await;
         for call in self.open_calls() {
@@ -462,10 +459,8 @@ impl Calls {
             id: id.clone(),
             token: uuid::Uuid::new_v4().simple().to_string(),
             session_id: start.session_id.clone(),
-            language: start.language.clone(),
             ear: Mutex::new(Some(Ear {
                 session: session.clone(),
-                words,
             })),
             line: Line::default(),
             notes: notes.clone(),
@@ -856,7 +851,10 @@ async fn follow(
             Some(event) = heard.words.recv() => {
                 machine.at(clock());
                 match event.kind {
-                    TranscriptKind::Partial => machine.words(event.text),
+                    TranscriptKind::Partial => match event.problem {
+                        Some(problem) => machine.notice(problem.into()),
+                        None => machine.words(event.text),
+                    },
                     TranscriptKind::Final => machine.said(&event.text, heard.began(&event)),
                     TranscriptKind::Error => {
                         let problem = event.problem.map(String::from);
@@ -2272,7 +2270,6 @@ mod tests {
     }
 
     fn kept(id: &str, ear: Option<Arc<Mutex<Session>>>) -> Kept {
-        let (words, _) = mpsc::unbounded_channel();
         let (notes, _inbox) = mpsc::unbounded_channel();
         let (over_tx, over) = watch::channel(None);
         let (done_tx, done) = watch::channel(false);
@@ -2280,8 +2277,7 @@ mod tests {
             id: id.into(),
             token: format!("token of {id}"),
             session_id: format!("side chat of {id}"),
-            language: None,
-            ear: Mutex::new(ear.map(|session| Ear { session, words })),
+            ear: Mutex::new(ear.map(|session| Ear { session })),
             line: Line::default(),
             notes,
             observers: Vec::new(),
@@ -2400,9 +2396,9 @@ mod tests {
         let (sessions, _) = portuguese(dir.path(), "model.bin");
         let open = || async {
             let (words, heard) = mpsc::unbounded_channel();
-            let output = Output::Reader(words.clone());
+            let output = Output::Reader(words);
             let session = sessions.open(output, Some("pt-BR".into())).await.unwrap();
-            (Ear { session, words }, heard)
+            (Ear { session }, heard)
         };
         let ended = |ear: Ear, mut heard: mpsc::UnboundedReceiver<TranscriptEvent>| {
             let (kept, sessions) = (kept("c_1", None), &sessions);
