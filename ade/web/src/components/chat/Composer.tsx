@@ -122,6 +122,7 @@ import {
 } from './lexical/composer-markdown'
 import {
   $attachmentIdsInDraft,
+  $fillPromptWithChips,
   $insertPromptWithChips,
 } from './lexical/paste-prompt'
 import { effortOptionsFor, ModelPicker } from './ModelPicker'
@@ -667,13 +668,13 @@ export function Composer({
   onBrowseChange,
   editQueuedRequest,
 }: ComposerProps) {
-  const [attachments, setAttachmentsState] = useState<Attachment[]>(
-    initialAttachments ?? [],
+  const [attachments, setAttachmentsState] = useState<Attachment[]>(() =>
+    (initialAttachments ?? []).map(withoutOffset),
   )
   // Ref mirror so handlers compute the next list synchronously (and report it
   // once) instead of reporting from inside a state updater, which StrictMode
   // runs twice.
-  const attachmentsRef = useRef<Attachment[]>(initialAttachments ?? [])
+  const attachmentsRef = useRef<Attachment[]>(attachments)
   const setAttachments = useCallback((next: Attachment[]) => {
     attachmentsRef.current = next
     setAttachmentsState(next)
@@ -707,12 +708,23 @@ export function Composer({
           () => $fillComposerMarkdown(initialText)
         : undefined
     if (chips.length === 0) return seedText
+    // A message that could not be sent knows where its chips sat.
+    if (initialText && chips.some((a) => a.offset !== undefined)) {
+      return () => $fillPromptWithChips(initialText, chips)
+    }
     // Restored chips lead the draft: where they sat in the text is not
     // kept, and the head is where the eye looks for them.
     return (editor: LexicalEditor) => {
       seedText?.(editor)
       $insertAttachmentNodes(chips, 'start')
     }
+  }, [])
+
+  // The places were for this mount only: the text can change from here on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
+  useEffect(() => {
+    if (!initialAttachments?.some((a) => a.offset !== undefined)) return
+    onAttachmentsChange?.(attachmentsRef.current, { reason: 'hydrate' })
   }, [])
 
   // ↑/↓ browse the queued messages for editing. `browseId` is the message the
