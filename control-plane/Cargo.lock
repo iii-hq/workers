@@ -937,11 +937,13 @@ dependencies = [
  "iii-config-client",
  "iii-console-ui",
  "iii-sdk",
+ "iii-secret-shapes",
  "rusqlite",
  "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha1",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
@@ -1004,6 +1006,13 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-secret-shapes"
+version = "0.1.0"
+dependencies = [
+ "regex",
 ]
 
 [[package]]
@@ -1418,6 +1427,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

@@ -390,6 +390,28 @@ pub async fn result(
 /// answered with the beginning of the conversation; `Err` when it did not
 /// answer.
 async fn last_words(ctx: &Ctx, activity_id: &str) -> Result<Option<TranscriptMessage>, ()> {
+    let request = TranscriptRequest {
+        last: true,
+        ..Default::default()
+    };
+    let Some(mut page) = transcript(ctx, activity_id, request).await? else {
+        return Ok(None);
+    };
+    Ok(page
+        .messages
+        .pop()
+        .filter(|m| page.messages.is_empty() && m.role == "agent")
+        .filter(|m| !m.text.is_empty()))
+}
+
+/// The messages of an activity that `request` asks for (its `external_id` is
+/// filled in here). `Ok(None)` when its provider has no transcript; `Err` when
+/// it did not answer.
+pub(crate) async fn transcript(
+    ctx: &Ctx,
+    activity_id: &str,
+    request: TranscriptRequest,
+) -> Result<Option<TranscriptResponse>, ()> {
     let Some(Info {
         namespace,
         provider,
@@ -412,8 +434,7 @@ async fn last_words(ctx: &Ctx, activity_id: &str) -> Result<Option<TranscriptMes
             function_id,
             payload: json!(TranscriptRequest {
                 external_id,
-                last: true,
-                ..Default::default()
+                ..request
             }),
             action: None,
             timeout_ms: Some(TRANSCRIPT_TIMEOUT_MS),
@@ -421,19 +442,15 @@ async fn last_words(ctx: &Ctx, activity_id: &str) -> Result<Option<TranscriptMes
         .await
         .map_err(|_| ())?;
     let mut page: TranscriptResponse = serde_json::from_value(answer).map_err(|_| ())?;
-    Ok(page
-        .messages
-        .pop()
-        .filter(|m| page.messages.is_empty() && m.role == "agent")
-        .map(|m| TranscriptMessage {
-            text: iii_activity::spoken(&m.text).into_owned(),
-            ..m
-        })
-        .filter(|m| !m.text.is_empty()))
+    // An answer made for a program, as the first turn of a fix, is read in words.
+    for message in page.messages.iter_mut().filter(|m| m.role == "agent") {
+        message.text = iii_activity::spoken(&message.text).into_owned();
+    }
+    Ok(Some(page))
 }
 
 /// The lines of a Markdown text that say something, without their marks.
-fn plain_lines(text: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
+pub(crate) fn plain_lines(text: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
     text.lines().map(plain).filter(|line| !line.is_empty())
 }
 

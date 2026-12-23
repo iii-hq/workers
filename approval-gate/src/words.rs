@@ -16,7 +16,7 @@ use std::cell::Cell;
 use serde_json::Value;
 
 use crate::redact::{REDACTED, is_credential_key, redact_secrets};
-use crate::types::{AccessRequest, HookCall, JsonMap};
+use crate::types::{AccessRequest, HookCall, JsonMap, Removes};
 
 /// The most characters of the line, of one path or name in it, and of one command, besides the
 /// note that says how much was left out.
@@ -62,8 +62,13 @@ pub fn of_access(call: &HookCall, metadata: Option<&JsonMap>, access: &AccessReq
     }
 }
 
+/// Whether the call runs in a namespace that is not this machine's.
+fn away(call: &HookCall) -> bool {
+    call.namespace.is_some() && call.namespace != call.implicit_namespace
+}
+
 fn said(call: &HookCall, metadata: Option<&JsonMap>, cut: &Cell<bool>) -> String {
-    let away = call.namespace.is_some() && call.namespace != call.implicit_namespace;
+    let away = away(call);
     // The session's folder is on this machine: it says nothing of a path in another namespace.
     let root = metadata
         .filter(|_| !away)
@@ -103,6 +108,110 @@ fn line(function: &str, args: &Value, t: Told, nested: bool) -> String {
         (true, None) => line + ", in a sandbox",
         (false, _) => line,
     }
+}
+
+/// What `call` deletes on this machine, only when its arguments say exactly that: a file function,
+/// or an `rm` with plain paths. Nothing here is a guess: a call that may delete something else, or
+/// something more, gets `None`, as one that deletes nothing does.
+pub fn removes(call: &HookCall, metadata: Option<&JsonMap>) -> Option<Removes> {
+    let args = &call.arguments;
+    let here = matches!(args["target"]["kind"].as_str(), None | Some("host"));
+    if away(call) || !here || untold(args, says(&call.function_id)) {
+        return None;
+    }
+    let root = metadata.and_then(|m| m.get("fs_scope")?.get("root")?.as_str());
+    let (paths, folder, recursive) = match call.function_id.as_str() {
+        "shell::fs::rm" | "coder::delete-file" => (
+            named(args)?,
+            root.map(str::to_owned),
+            yes(args, "recursive"),
+        ),
+        "shell::exec" | "shell::exec_bg" if nothing(&args["env"]) && nothing(&args["stdin"]) => {
+            let (paths, recursive) = rm(args)?;
+            let folder = match (filled(&args["cwd"]), root) {
+                (Some(cwd), _) if cwd.starts_with('/') => Some(cwd.to_owned()),
+                (Some(cwd), Some(root)) => Some(format!("{root}/{cwd}")),
+                (Some(_), None) => None,
+                (None, root) => root.map(str::to_owned),
+            };
+            (paths, folder, recursive)
+        }
+        _ => return None,
+    };
+    let whole = paths
+        .into_iter()
+        .map(|path| {
+            let whole = match path.starts_with('/') {
+                true => path.to_owned(),
+                false => format!("{}/{path}", folder.as_deref()?),
+            };
+            // `a/../b` is another place when `a` is a link, and no `rm` takes the folder it is in.
+            if whole.split('/').any(|part| part == "..") || path.ends_with("/.") || path == "." {
+                return None;
+            }
+            Some(normal(&whole)).filter(|whole| whole != "/")
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let cut = Cell::new(false);
+    let t = Told::new(root, &cut);
+    let target = t.several(whole.iter().map(|path| t.place(path)).collect());
+    (!whole.is_empty()).then_some(Removes {
+        paths: whole,
+        target,
+        recursive,
+    })
+}
+
+/// The paths of a file call as it has them; `None` when one cannot be read.
+fn named(args: &Value) -> Option<Vec<&str>> {
+    let one = (!args["path"].is_null()).then(|| filled(&args["path"]));
+    let many = args["paths"].as_array().into_iter().flatten().map(filled);
+    one.into_iter().chain(many).collect()
+}
+
+/// The paths of an `rm` that does nothing else, and whether it takes folders. The words of a list
+/// reach `rm` as they are; a line is read only when no shell would make another thing of it.
+fn rm(args: &Value) -> Option<(Vec<&str>, bool)> {
+    let program = filled(&args["command"])?;
+    let list = match args.get("args").filter(|list| !list.is_null()) {
+        Some(list) => strings(list)?,
+        None => vec![],
+    };
+    let line = match (program, list.as_slice()) {
+        ("bash" | "sh" | "zsh", ["-c" | "-lc", script]) => Some(*script),
+        (line, []) => Some(line),
+        _ => None,
+    };
+    let mut words = match line {
+        Some(line) => {
+            let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+            words.iter().all(|word| plain(word)).then_some(words)?
+        }
+        None => std::iter::once(program).chain(list).collect(),
+    }
+    .into_iter();
+    if words.next() != Some("rm") {
+        return None;
+    }
+    let (mut paths, mut recursive, mut options) = (Vec::new(), false, true);
+    for word in words {
+        match word {
+            "--" if options && paths.is_empty() => options = false,
+            // Where an option may still come after a path depends on the system's `rm`.
+            _ if options && word.starts_with('-') && !paths.is_empty() => return None,
+            "--recursive" if options => recursive = true,
+            "--force" | "--verbose" if options => {}
+            _ if options && word.len() > 1 && word.starts_with('-') => {
+                if !word[1..].chars().all(|c| "rRfvd".contains(c)) {
+                    return None;
+                }
+                recursive |= word.contains(['r', 'R']);
+            }
+            "" => return None,
+            path => paths.push(path),
+        }
+    }
+    (!paths.is_empty()).then_some((paths, recursive))
 }
 
 /// The function and its arguments, for a call without a rule. One about secrets shows what they
@@ -258,13 +367,15 @@ fn command(args: &Value) -> Option<String> {
     Some(argv(program, &words))
 }
 
+/// Nothing in it means something else to a shell.
+fn plain(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-+@:=,%".contains(c))
+}
+
 fn argv(program: &str, words: &[&str]) -> String {
-    let plain = |word: &str| {
-        !word.is_empty()
-            && word
-                .chars()
-                .all(|c| c.is_alphanumeric() || "/._-+@:=,%".contains(c))
-    };
     std::iter::once(&program)
         .chain(words)
         .map(|word| match plain(word) {

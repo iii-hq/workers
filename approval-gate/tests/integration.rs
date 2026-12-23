@@ -66,6 +66,54 @@ async fn hold_writes_record_emits_once_and_is_idempotent() {
     .await;
 }
 
+/// Who decides reads why the agent asks, in its words, and which files the call deletes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_call_says_why_and_what_it_deletes() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let iii = &stack.iii;
+        let ask = |call_id: &str, arguments: Value, description: Option<&str>| {
+            let mut input = hook_input("s_1", call_id, "shell::fs::rm");
+            input["call"]["arguments"] = arguments;
+            if let Some(description) = description {
+                input["call"]["description"] = json!(description);
+            }
+            input["metadata"] = json!({ "fs_scope": { "root": "/work/app" } });
+            input
+        };
+        for (call_id, arguments, description, why, removes) in [
+            (
+                "c_1",
+                json!({ "path": "build", "recursive": true }),
+                Some("These are old build files."),
+                json!("These are old build files."),
+                json!({ "paths": ["/work/app/build"], "target": "app/build", "recursive": true }),
+            ),
+            (
+                "c_2",
+                json!({ "path": "../other" }),
+                None,
+                Value::Null,
+                Value::Null,
+            ),
+        ] {
+            let out = call(iii, "approval::gate", ask(call_id, arguments, description))
+                .await
+                .expect("gate call");
+            assert_eq!(out["decision"], json!("hold"));
+            let pending = call(
+                iii,
+                "approval::get-pending",
+                json!({ "session_id": "s_1", "function_call_id": call_id }),
+            )
+            .await
+            .expect("get pending");
+            assert_eq!(pending["pending"]["why"], why);
+            assert_eq!(pending["pending"]["removes"], removes);
+        }
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn resolve_allow_releases_and_deny_delivers_through_the_fake_harness() {
     with_stack(BootOpts::needs_approval(), |stack| async move {

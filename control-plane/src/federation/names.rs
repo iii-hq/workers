@@ -1,15 +1,16 @@
 //! The names of the work, sealed for each of the person's browsers (§5.1):
 //! what each shared activity is called, who wrote a message that waits, the
-//! step that failed, the kind of risk of a message, and what an approval asks
+//! step that failed, the kind of risk of a message, what an approval asks
 //! for (the line the gate writes, with the command, path or address it is about,
-//! and whether the call has more to it); how the work that ended did: the last
+//! and whether the call has more to it), why the agent asks, what the call would
+//! delete, and a question with its options; how the work that ended did: the last
 //! sentence of its agent, with the chat on, and that it was left undone when its source says so; and,
 //! of the repositories of each project (§6.1.5), the branch, what is not live yet and
 //! which work made a commit. iii cloud stores and hands over ciphertext; it sees how
 //! big a set is and when it changed.
 //!
 //! Never in a set: the title of an item, the arguments of a call, or the text of
-//! a question or a message. Those stay in the chat's `item`. New work is an
+//! a message. Those stay in the chat's `item`. New work is an
 //! exception: until it has a title, it is called by the start of what was asked.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{SharedProject, chat, cloud, fixes, seal};
+use crate::attention::asked::{self, Asked};
 use crate::ctx::Ctx;
 use crate::started;
 use crate::store::UNFINISHED;
@@ -99,6 +101,9 @@ struct Item {
     /// has all of it. Absent is `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
+    /// Why the agent asks, what the call deletes, and the question.
+    #[serde(flatten)]
+    asked: Asked,
 }
 
 /// How a work that ended did, when there is something to say.
@@ -176,8 +181,8 @@ fn same(one: &[Part], other: &[Part]) -> bool {
 
 impl State {
     /// The next change of the set does not wait, even for a big one made a moment ago: the
-    /// person changed what is shared.
-    pub(super) fn renew(&self) {
+    /// person changed what is shared, or is asked to decide.
+    pub(crate) fn renew(&self) {
         if let Some(current) = lock(&self.current).as_mut() {
             current.stale = true;
         }
@@ -387,7 +392,7 @@ fn changed(conn: &Connection, now: i64) -> rusqlite::Result<Vec<(String, i64)>> 
 }
 
 /// What an open item says of its own: who wrote, the step that failed, the kind of risk, what an
-/// approval does.
+/// approval does, what a question asks.
 fn item_of(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
@@ -405,13 +410,11 @@ fn item_of(
             .optional()?
             .map(|(sender, brief)| Item {
                 who: clip(&sender),
-                step: None,
-                words: None,
-                cut: false,
                 risk: brief
                     .and_then(|b| serde_json::from_str::<Value>(&b).ok())
                     .and_then(|b| b["risk"]["kind"].as_str().map(str::to_owned))
                     .filter(|kind| RISKS.contains(&kind.as_str())),
+                ..Item::default()
             }),
         "failure" => conn
             .query_row(
@@ -428,29 +431,38 @@ fn item_of(
                 step: child.name,
                 ..Item::default()
             }),
-        "approval" => conn
-            .query_row(
-                "SELECT COALESCE(subject, 'null'), COALESCE(title, ''), COALESCE(description, '')
-                 FROM attention WHERE id = ?1",
-                params![id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                },
-            )
-            .optional()?
-            .and_then(|(subject, title, description)| {
-                let subject = serde_json::from_str(&subject).unwrap_or_default();
-                crate::attention::words_of(&subject, &title, &description)
-            })
-            .map(|(words, cut)| Item {
-                words: Some(words),
-                cut,
+        "approval" | "question" => {
+            let said = conn
+                .query_row(
+                    "SELECT COALESCE(subject, 'null'), COALESCE(title, ''), COALESCE(description, ''),
+                            COALESCE(actions, 'null')
+                     FROM attention WHERE id = ?1",
+                    params![id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((subject, title, description, actions)) = said else {
+                return Ok(None);
+            };
+            let parse = |text: &str| serde_json::from_str(text).unwrap_or_default();
+            let words = (kind == "approval")
+                .then(|| crate::attention::words_of(&parse(&subject), &title, &description))
+                .flatten();
+            let (words, cut) = words.unzip();
+            Some(Item {
+                words,
+                cut: cut.unwrap_or_default(),
+                asked: asked::of(conn, id, kind, &description, &parse(&actions))?,
                 ..Item::default()
-            }),
+            })
+        }
         _ => None,
     };
     Ok(item.filter(|i| *i != Item::default()))

@@ -65,7 +65,9 @@ hook returns `hold` — never on the hook's hot path.
 Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 (`session_id`, `turn_id`, `function_call_id`, `function_id`), redacted
 `arguments_excerpt`, `words` and `words_cut` (what the call does, and to what, in one line, and whether
-the call has more to it than the line), `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
+the call has more to it than the line), `why` (the agent's own words for the person, from the call's
+`description`), `removes` (`{ paths, target, recursive }`: what the call deletes on this machine, only when its
+arguments leave no doubt of it; absent says nothing), `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
@@ -74,8 +76,8 @@ and, for a `filesystem_access` hold, `access_request`. The optional
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped), but for `words`: it may carry
-a command or a path, and is for the person who decides, on this machine or sealed for their browser.
+to forward to push/Slack payloads (arguments are redacted and clipped), but for `words`, `why` and
+`removes`: they may carry a command or a path, and are for the person who decides, on this machine or sealed for their browser.
 
 ### `approval::on-pending-resolved`
 

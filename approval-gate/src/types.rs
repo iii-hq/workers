@@ -196,6 +196,15 @@ pub struct PendingApprovalRecord {
     /// shows the line offers the whole call beside it.
     #[serde(default)]
     pub words_cut: bool,
+    /// Why the agent makes the call, in its own words: the `description` it
+    /// wrote on it for the person. Theirs, never a fact of this gate. Absent
+    /// when it wrote none, and from an older gate or harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What the call deletes, when its arguments leave no doubt of it. Absent
+    /// says nothing: the call may delete all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removes: Option<Removes>,
     /// ms epoch
     pub pending_at: i64,
 
@@ -231,6 +240,17 @@ pub struct PendingApprovalRecord {
     /// a record stored before the mark existed included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approved: bool,
+}
+
+/// The files and folders a call deletes, on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Removes {
+    /// Absolute, as the call says them: a link in one is not followed.
+    pub paths: Vec<String>,
+    /// The same, as `words` names them.
+    pub target: String,
+    /// A folder goes with everything in it.
+    pub recursive: bool,
 }
 
 /// Event of `approval::on-pending-created` — the inbox record just written,
@@ -336,6 +356,9 @@ pub struct HookCall {
     pub implicit_namespace: Option<String>,
     #[serde(default)]
     pub arguments: Value,
+    /// What the agent says the call is for. Absent from an older harness.
+    #[serde(default)]
+    pub description: Option<String>,
     /// This gate held the call and a person's allow released it. The harness
     /// says so to the gate's later observers of the same call: by then the
     /// pending record is gone. Absent from an older harness, which still has
@@ -813,6 +836,8 @@ mod tests {
             arguments_excerpt: json!({ "cmd": "ls" }),
             words: None,
             words_cut: false,
+            why: None,
+            removes: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -854,6 +879,8 @@ mod tests {
             arguments_excerpt: json!({ "path": "/a/b/x" }),
             words: None,
             words_cut: false,
+            why: None,
+            removes: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

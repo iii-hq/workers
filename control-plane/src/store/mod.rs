@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_8.sql"),
     include_str!("schema_9.sql"),
     include_str!("schema_10.sql"),
+    include_str!("schema_11.sql"),
 ];
 
 /// What an activity did not do of what a command asked: the open items that say it, the newest first, each
@@ -219,6 +220,11 @@ impl Store {
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;")?;
         migrate(&conn)?;
+        // Why an agent asks, in its words: what the agent says is never kept on the disk.
+        conn.execute_batch(
+            "PRAGMA temp_store = MEMORY;
+             CREATE TEMP TABLE asked_why (item_id TEXT PRIMARY KEY, why TEXT) WITHOUT ROWID;",
+        )?;
         let store = Self {
             conn: Mutex::new(conn),
             path,
@@ -489,7 +495,7 @@ mod tests {
     fn open_creates_the_schema_and_a_stable_machine_id() {
         let dir = tempfile::tempdir().unwrap();
         let first = Store::open(dir.path()).unwrap();
-        assert_eq!(first.schema_version().unwrap(), 10);
+        assert_eq!(first.schema_version().unwrap(), 11);
         let id = first.machine_id().unwrap();
         assert_eq!(id.len(), 36);
         drop(first);

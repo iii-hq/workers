@@ -313,7 +313,21 @@ fn attention_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 fn for_reader(item: &mut Value, scope: Option<&Scope>) {
     if let (Some(_), Some(item)) = (scope, item.as_object_mut()) {
         item.remove("call");
+        item.remove("asked");
     }
+}
+
+/// Why the agent asks, what the call would delete, and the question in one shape: what the names
+/// tell the person's browsers (`asked`).
+fn with_asked(conn: &rusqlite::Connection, item: &mut Value) -> rusqlite::Result<()> {
+    let text = |key: &str| item[key].as_str().unwrap_or_default();
+    if !matches!(text("kind"), "approval" | "question") {
+        return Ok(());
+    }
+    let (id, kind, description) = (text("id"), text("kind"), text("description"));
+    let asked = crate::attention::asked::of(conn, id, kind, description, &item["actions"])?;
+    item["asked"] = json!(asked);
+    Ok(())
 }
 
 /// What the channels did with the item (`deliveries`), and, when a channel
@@ -386,6 +400,7 @@ pub fn attention_list(
         let mut page: Vec<Value> = visible.into_iter().skip(offset).take(limit).collect();
         for item in &mut page {
             with_channels(conn, item)?;
+            with_asked(conn, item)?;
             for_reader(item, scope);
         }
         Ok((page, open, next))
@@ -411,6 +426,7 @@ pub fn attention_get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<O
         });
         if let Some(item) = item.as_mut() {
             with_channels(conn, item)?;
+            with_asked(conn, item)?;
             for_reader(item, scope);
         }
         Ok(item)

@@ -123,6 +123,8 @@ struct Rig {
     reads_back: Arc<AtomicBool>,
     asks: Arc<Mutex<Value>>,
     pending: Arc<Mutex<Value>>,
+    /// How long the gate takes to say what a held call is.
+    gate_waits: Arc<Mutex<std::time::Duration>>,
     events: Arc<Mutex<Vec<Value>>>,
     a: Browser,
     b: Browser,
@@ -181,10 +183,17 @@ async fn rig() -> Option<Rig> {
     );
     let pending = Arc::new(Mutex::new(json!({ "pending": null })));
     let pending_answer = pending.clone();
+    let gate_waits = Arc::new(Mutex::new(std::time::Duration::ZERO));
+    let gate_wait = gate_waits.clone();
     harness.register_function(
         "approval::get-pending",
-        RegisterFunction::new(move |_: Value| {
-            Ok::<_, Error>(pending_answer.lock().unwrap().clone())
+        RegisterFunction::new_async(move |_: Value| {
+            let (pending, wait) = (pending_answer.clone(), *gate_wait.lock().unwrap());
+            async move {
+                tokio::time::sleep(wait).await;
+                let answer = pending.lock().unwrap().clone();
+                Ok::<_, Error>(answer)
+            }
         }),
     );
     // What session-manager's event function is: it returns the event it is called with.
@@ -347,6 +356,7 @@ async fn rig() -> Option<Rig> {
         reads_back,
         asks,
         pending,
+        gate_waits,
         events,
         a: Browser::new(KEY_A),
         b: Browser::new(KEY_B),
@@ -2609,7 +2619,10 @@ async fn an_approval_says_what_it_does_sealed_for_the_browser_and_never_in_the_c
     let view = until(10, || async {
         let view = w.names(json!([])).await;
         let (_, items) = w.open_names(&a, &view)?;
-        (items == json!({ id.clone(): { "words": words, "cut": true } })).then_some(view)
+        // The one of before says that nothing is known of it, and no line.
+        let said = json!({ id.clone(): { "words": words, "cut": true, "undo": "unknown" },
+                           older.clone(): { "undo": "unknown" } });
+        (items == said).then_some(view)
     })
     .await
     .expect("the approval's line, in the browser's set");
@@ -2663,6 +2676,165 @@ async fn an_approval_says_what_it_does_sealed_for_the_browser_and_never_in_the_c
     for secret in [&line, &argument] {
         assert!(!view.to_string().contains(secret.as_str()), "{view}");
         assert!(!log.contains(secret.as_str()), "the log has {secret}");
+    }
+}
+
+/// Who decides reads why the agent asks, what the call would delete and whether git has it; and a
+/// question, whole. The request is there before any of it is known.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
+    let Some(mut w) = rig().await else { return };
+    w.share(json!({})).await;
+    w.reads_back.store(true, Ordering::SeqCst);
+    let mut asking = session("s1", Some("p1"));
+    asking.started_at = Some(iii_activity::now_ms());
+    w.put(asking).await;
+    let a = w.a.clone();
+    w.keys(&[&a]).await;
+    // Its folder, in git: two files in the commit, one of them changed, and a new one.
+    let app = w.root.path().join("app");
+    let git = |args: &[&str]| {
+        let done = Command::new("git").arg("-C").arg(&app).args(args).output();
+        assert!(done.unwrap().status.success(), "git {args:?}");
+    };
+    std::fs::create_dir_all(app.join("build")).unwrap();
+    git(&["init", "-q"]);
+    std::fs::write(app.join("build/a"), "1234").unwrap();
+    std::fs::write(app.join("build/b"), "1234").unwrap();
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "c",
+    ]);
+    std::fs::write(app.join("build/b"), "12345").unwrap();
+    std::fs::write(app.join("build/c"), "1").unwrap();
+
+    let (reason, last) = (sentinel("why"), sentinel("last"));
+    w.transcript
+        .lock()
+        .unwrap()
+        .push(message("m0", "agent", &format!("**{last}** is next."), 10));
+    let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.c1@1700");
+    let mut held = attention(&id, "s1", "approval", &["approve", "deny"]);
+    held.subject = Some(AttentionSubject {
+        kind: "function_id".into(),
+        value: "shell::fs::rm".into(),
+        words: Some("Delete app/build, with everything in it".into()),
+        words_cut: false,
+    });
+    *w.pending.lock().unwrap() = json!({ "pending": {
+        "function_id": "shell::fs::rm", "pending_at": 1700, "why": reason,
+        "removes": { "paths": [app.join("build")], "target": "app/build", "recursive": true } } });
+    *w.gate_waits.lock().unwrap() = std::time::Duration::from_secs(2);
+    // The list, which does not wait for the gate as `attention::get` does for the arguments.
+    let read = |id: String| {
+        let person = w.person.clone();
+        async move {
+            let list = call(&person, "control-plane::attention::list", json!({}))
+                .await
+                .ok()?;
+            let items = list["items"].as_array()?;
+            items.iter().find(|item| item["id"] == id.as_str()).cloned()
+        }
+    };
+    let shown_at = std::time::Instant::now();
+    w.raise(held.clone()).await;
+    let first = until(5, || async {
+        let item = read(id.clone()).await?;
+        (!item["asked"].is_null()).then_some(item)
+    });
+    let first = first.await.expect("the request");
+    assert_eq!(
+        first["asked"],
+        json!({}),
+        "there, and nothing is known of it yet"
+    );
+    assert!(shown_at.elapsed() < std::time::Duration::from_secs(2));
+
+    let counted = until(15, || async {
+        let item = read(id.clone()).await?;
+        (item["asked"]["undo"].is_string()).then(|| item["asked"].clone())
+    });
+    let counted = counted.await.expect("what would be lost");
+    let mut said = counted.clone();
+    let seen_at = said.as_object_mut().unwrap().remove("seen_at").unwrap();
+    assert!(iii_activity::now_ms() - seen_at.as_i64().unwrap() < 60_000);
+    assert_eq!(
+        said,
+        json!({ "why": reason, "undo": "no", "not_in_git": 2,
+                "lost": { "kind": "folder", "target": "app/build", "count": 3, "bytes": 10 } })
+    );
+    // The person's browser has the same, sealed, beside the line.
+    let mut told = counted.clone();
+    told["words"] = json!("Delete app/build, with everything in it");
+    let view = until(10, || async {
+        let view = w.names(json!([])).await;
+        let (_, items) = w.open_names(&a, &view)?;
+        (items[&id] == told).then_some(view)
+    });
+    let view = view.await.expect("the same in the browser's set");
+
+    // It says what was there when it was asked, whatever happens to the folder and however many times
+    // the harness repeats the item.
+    std::fs::write(app.join("build/d"), "1").unwrap();
+    *w.gate_waits.lock().unwrap() = std::time::Duration::ZERO;
+    w.raise(held).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(read(id.clone()).await.unwrap()["asked"], counted);
+
+    // A call of no certain target, by an agent that wrote no reason: its last words, and "not known".
+    *w.pending.lock().unwrap() =
+        json!({ "pending": { "function_id": "shell::exec", "pending_at": 1800 } });
+    let other = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.c2@1800");
+    let mut run = attention(&other, "s1", "approval", &["approve", "deny"]);
+    run.created_at = 1_800;
+    w.raise(run).await;
+    let asked = until(10, || async {
+        let asked = read(other.clone()).await?["asked"].clone();
+        (asked["undo"].is_string()).then_some(asked)
+    });
+    assert_eq!(
+        asked.await.unwrap(),
+        json!({ "why": format!("{last} is next."), "undo": "unknown" })
+    );
+
+    // A question goes with its options, in the words the answer takes.
+    let ask = format!("default:{PROVIDER}:attention:ask:s1:q1");
+    let mut question = attention(&ask, "s1", "question", &["answer", "dismiss"]);
+    question.description = "Keep the old route\nbeside the new one?".into();
+    question.created_at = 1_900;
+    question.actions[0].input = Some(AttentionInput {
+        kind: "choice".into(),
+        options: vec!["Keep  it".into(), "Remove it".into()],
+        multiple: false,
+    });
+    w.raise(question).await;
+    let whole = json!({ "why": format!("{last} is next."), "question": {
+        "text": "Keep the old route\nbeside the new one?", "options": ["Keep  it", "Remove it"], "multiple": false } });
+    until(10, || async {
+        let (_, items) = w.open_names(&a, &w.names(json!([])).await)?;
+        (items[&ask] == whole).then_some(())
+    })
+    .await
+    .expect("the question in the browser's set");
+    assert_eq!(read(ask).await.unwrap()["asked"], whole);
+
+    // What the agent said is sealed on the way, and is not on this disk.
+    w.plane.kill();
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    for secret in [&reason, &last] {
+        assert!(!view.to_string().contains(secret.as_str()));
+        assert!(!log.contains(secret.as_str()), "the log has {secret}");
+        for file in std::fs::read_dir(w.root.path().join("data")).unwrap() {
+            let file = file.unwrap().path();
+            let kept = std::fs::read(&file).unwrap_or_default();
+            assert!(!contains(&kept, secret), "{} has it", file.display());
+        }
     }
 }
 

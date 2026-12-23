@@ -22,7 +22,9 @@ use crate::store::StoreError;
 use crate::store::rows;
 use crate::types::{AttentionEvent, AttentionRespondRequest, DidNot, PreviewRequest};
 
+pub mod asked;
 mod fix_ready;
+mod loss;
 pub use fix_ready::fixes;
 pub(crate) use fix_ready::put_live;
 
@@ -221,9 +223,18 @@ pub struct Held {
     pub arguments: Option<String>,
 }
 
-/// What a held call's item waits on; `None` when it is not held any more, or not the same hold.
-pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
-    let (session, call, since) = held_ids(item_id)?;
+/// What the gate says of the call an item waits on.
+enum Pending {
+    Held(Value),
+    /// It is not held any more, or not the same hold.
+    Gone,
+    NoAnswer,
+}
+
+async fn pending_of(ctx: &Ctx, item_id: &str) -> Pending {
+    let Some((session, call, since)) = held_ids(item_id) else {
+        return Pending::Gone;
+    };
     let answer = ctx
         .iii
         .call(CallRequest {
@@ -232,12 +243,23 @@ pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
             action: None,
             timeout_ms: Some(5_000),
         })
-        .await
-        .ok()?;
-    let pending = answer.get("pending").filter(|pending| !pending.is_null())?;
-    if since.is_some_and(|since| pending["pending_at"].as_i64().is_some_and(|at| at != since)) {
-        return None;
+        .await;
+    let Ok(mut answer) = answer else {
+        return Pending::NoAnswer;
+    };
+    let pending = answer["pending"].take();
+    let other = |since| pending["pending_at"].as_i64().is_some_and(|at| at != since);
+    if pending.is_null() || since.is_some_and(other) {
+        return Pending::Gone;
     }
+    Pending::Held(pending)
+}
+
+/// What a held call's item waits on; `None` when it is not held any more, or not the same hold.
+pub async fn held(ctx: &Ctx, item_id: &str) -> Option<Held> {
+    let Pending::Held(pending) = pending_of(ctx, item_id).await else {
+        return None;
+    };
     let arguments = &pending["arguments_excerpt"];
     Some(Held {
         function_id: pending["function_id"].as_str().map(str::to_owned),

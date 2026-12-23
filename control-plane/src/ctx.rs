@@ -32,6 +32,8 @@ pub struct Ctx {
     pub started: crate::started::State,
     /// The items being answered from here, for the history to say who did it.
     pub answering: crate::attention::Answering,
+    /// The approvals and questions being looked at, for what they say besides their line.
+    pub asked: crate::attention::asked::State,
     state: RwLock<RunState>,
     /// `(finished at in ms, how long it took in ms)` of the last reconciliation.
     reconcile: Mutex<Option<(i64, u64)>>,
@@ -66,6 +68,7 @@ impl Ctx {
                 messages: crate::messages::State::default(),
                 started: crate::started::State::default(),
                 answering: crate::attention::Answering::default(),
+                asked: crate::attention::asked::State::default(),
                 state: RwLock::new(RunState::Starting),
                 reconcile: Mutex::new(None),
                 resync,
@@ -141,7 +144,12 @@ impl Ctx {
         if let Some((item, said)) = &applied.answered {
             crate::attention::answered_there(self, item, *said).await;
         }
+        let asked = crate::attention::asked::new_in(&applied.emits);
         self.send(applied.emits).await;
+        // After it was told: the request never waits for what is learnt of it.
+        for item in asked {
+            crate::attention::asked::look(self, item);
+        }
         self.followed(&applied.touched).await;
     }
 

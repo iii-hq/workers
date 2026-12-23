@@ -359,6 +359,11 @@ async fn hold(
         arguments_excerpt: redact(&call.arguments),
         words: Some(told.line),
         words_cut: told.cut,
+        why: call
+            .description
+            .clone()
+            .filter(|why| !why.trim().is_empty()),
+        removes: words::removes(call, input.metadata.as_ref()),
         pending_at,
         session_title,
         session_description,
@@ -860,6 +865,8 @@ mod tests {
             arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
             words: None,
             words_cut: false,
+            why: None,
+            removes: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

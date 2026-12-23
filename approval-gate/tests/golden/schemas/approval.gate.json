@@ -9,6 +9,14 @@
           "arguments": {
             "default": null
           },
+          "description": {
+            "default": null,
+            "description": "What the agent says the call is for. Absent from an older harness.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "function_id": {
             "type": "string"
           },
