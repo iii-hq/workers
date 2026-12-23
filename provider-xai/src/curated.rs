@@ -125,6 +125,7 @@ pub fn enrich(id: &str) -> Model {
             thinking_budgets: None,                 // effort enum, not token budgets
             speeds: speed_tiers(Some(&pricing)),
             pricing: Some(pricing),
+            inputs: None,
             speech: None,
         },
         None => Model {
@@ -145,6 +146,7 @@ pub fn enrich(id: &str) -> Model {
             thinking_budgets: None,
             pricing: None,
             speeds: speed_tiers(None),
+            inputs: None,
             speech: None,
         },
     }
