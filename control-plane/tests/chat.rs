@@ -21,10 +21,10 @@ use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Kem, OpModeS, Serializable, single_shot_seal};
 use iii_activity::{
     ActivityRecord, AttentionAction, AttentionInput, AttentionRecord, AttentionSeverity,
-    AttentionState, AttentionSubject, CommandStatus, ExecutionContext, Handlers, KindManifest,
-    MessageRequest, MessageResponse, ObservedState, ProviderManifest, ProviderRuntime,
-    RespondRequest, RespondResponse, SnapshotPage, StartRequest, StartResponse, TranscriptMessage,
-    TranscriptRequest, TranscriptResponse, activity_id, with_context,
+    AttentionState, AttentionSubject, CallerCheck, CommandStatus, ExecutionContext, Handlers,
+    KindManifest, MessageRequest, MessageResponse, ObservedState, ProviderManifest,
+    ProviderRuntime, RespondRequest, RespondResponse, SnapshotPage, StartRequest, StartResponse,
+    TranscriptMessage, TranscriptRequest, TranscriptResponse, activity_id, with_context,
 };
 use iii_control_plane::config::{PolicyConfig, config_id};
 use iii_control_plane::federation::seal::{
@@ -2566,6 +2566,8 @@ struct Linked {
 /// A function of the stand-in worker: what it was called with and what it answers.
 struct Scripted {
     asked: Vec<Value>,
+    /// Of each call: where the work comes from, and whether the control plane itself made it.
+    from: Vec<(Option<String>, Option<String>, bool)>,
     answer: Result<Value, &'static str>,
     takes: std::time::Duration,
 }
@@ -2575,20 +2577,26 @@ impl Scripted {
     fn register(iii: &IIIClient, id: &'static str, words: String) -> Arc<Mutex<Scripted>> {
         let script = Arc::new(Mutex::new(Scripted {
             asked: vec![],
+            from: vec![],
             answer: Ok(json!({})),
             takes: std::time::Duration::ZERO,
         }));
         let held = script.clone();
+        let worker = iii.clone();
         iii.register_function(
             id,
             RegisterFunction::new_async(move |mut request: Value| {
-                let (held, words) = (held.clone(), words.clone());
+                let (held, words, worker) = (held.clone(), words.clone(), worker.clone());
                 // The engine's own, on every call.
                 request.as_object_mut().unwrap().remove("_caller_worker_id");
                 async move {
+                    let context = ExecutionContext::current();
+                    let itself = CallerCheck::control_plane().is_allowed(&worker).await;
                     let (answer, takes) = {
                         let mut s = held.lock().unwrap();
                         s.asked.push(request);
+                        s.from
+                            .push((context.started_from, context.started_from_ref, itself));
                         (s.answer.clone(), s.takes)
                     };
                     tokio::time::sleep(takes).await;
@@ -2997,6 +3005,81 @@ async fn the_view_marks_the_agents_that_are_open_and_do_nothing() {
 
 fn fix_of(about: Value) -> Value {
     json!({ "cloud_project_id": SHOP, "environment_id": PRODUCTION, "about": about })
+}
+
+/// The worker that fixes proves an order of iii cloud here: this control plane hands it over, says
+/// that it took it, and says when the person took back a permission it came through.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_stands_while_the_person_lets_iii_cloud_give_this_machine_work() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    w.view_where("the machine can fix", |v| v["machine"]["fixes"] == true)
+        .await;
+    let state = async |work: &str, project: &str| {
+        let order = json!({ "work_id": work, "project_id": project });
+        let answer = call(&w.cloud, "control-plane::remote::order", order).await;
+        let answer = answer.unwrap();
+        (answer["accepted"] == true, answer["permitted"] == true)
+    };
+    let order = json!({ "message": "Fix #41 in production.", "fix": fix_of(json!({ "deployment_id": FAILED })) });
+    assert_eq!(state("w1", "p1").await, (false, true), "nobody sent it");
+    linked.handoff.lock().unwrap().answer = Err("ALREADY_FIXED");
+    w.offer("w0", &order).await;
+    assert_eq!(state("w0", "p1").await, (false, true), "it was refused");
+    linked.handoff.lock().unwrap().answer =
+        Ok(json!({ "id": "h1", "session_id": "s1", "asks": false }));
+    let answer = w.offer("w1", &order).await;
+    assert_eq!(answer["status"], "completed", "{answer}");
+    assert_eq!(state("w1", "p1").await, (true, true));
+    assert_eq!(
+        linked.handoff.lock().unwrap().from[1],
+        (Some("cloud".into()), Some("w1".into()), true),
+        "the worker sees which order it is, and that the control plane hands it over"
+    );
+    assert_eq!(state("w1", "p2").await, (true, false), "not a shared one");
+
+    // Each permission the order came through, taken back and given again.
+    let on = json!({ "enabled": true, "kinds": ["agent.session"] });
+    for (off, back) in [
+        (
+            json!({ "accept_work": { "enabled": false } }),
+            json!({ "accept_work": on }),
+        ),
+        (
+            json!({ "accept_work": { "enabled": true, "kinds": [] } }),
+            json!({ "accept_work": on }),
+        ),
+        (
+            json!({ "projects": { "p1": false } }),
+            json!({ "projects": { "p1": true } }),
+        ),
+        (
+            json!({ "sharing": false }),
+            json!({ "sharing": true, "accept_work": on }),
+        ),
+    ] {
+        let set = async |change: &Value| {
+            let set = "control-plane::federation::set";
+            call(&w.person, set, change.clone()).await.unwrap();
+        };
+        set(&off).await;
+        assert_eq!(state("w1", "p1").await, (true, false), "{off}");
+        set(&back).await;
+        assert_eq!(state("w1", "p1").await, (true, true), "{back}");
+    }
+    // The other permissions are not of this.
+    w.share(json!({ "chat": false, "remote_commands": "off" }))
+        .await;
+    assert_eq!(state("w1", "p1").await, (true, true));
+
+    // Only the worker of iii cloud asks.
+    let order = json!({ "work_id": "w1", "project_id": "p1" });
+    let stranger = call(&w.person, "control-plane::remote::order", order).await;
+    assert!(
+        matches!(&stranger, Err(Error::Remote { code, .. }) if code == "FORBIDDEN"),
+        "{stranger:?}"
+    );
 }
 
 /// §6.2: the order goes to the worker in the folder of the project, how it goes comes back sealed,

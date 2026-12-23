@@ -20,6 +20,7 @@ pub mod legacy;
 pub mod live;
 pub mod manifest;
 pub mod messages;
+pub mod order;
 pub mod origin;
 pub mod policies;
 pub mod providers;

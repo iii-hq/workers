@@ -18,6 +18,7 @@ rules:
   # Providers refuse every caller but the control plane, and these close the
   # agent-callable surface too.
   - '!control-plane::remote::execute'
+  - '!control-plane::remote::order'
   - '!control-plane::resources::request'
   - '!control-plane::resources::release'
   # Where a channel sends what needs the person, and who may answer there, is

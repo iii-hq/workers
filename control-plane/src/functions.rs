@@ -720,6 +720,13 @@ fn federation(iii: &IIIClient, ctx: &Arc<Ctx>) {
             crate::federation::remote::execute(&ctx, req).await
         },
     );
+    register_async(
+        iii,
+        ctx,
+        "remote::order",
+        "Whether this machine took an order of iii cloud, and the person still allows it. Only the iii-cloud worker.",
+        |ctx, req: RemoteOrderRequest| async move { crate::order::state(&ctx, req).await },
+    );
 }
 
 /// Private targets of this worker's own observers: what providers send

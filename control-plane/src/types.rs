@@ -589,6 +589,21 @@ pub struct RemoteExecuteResponse {
     pub result: Option<Json>,
 }
 
+/// `remote::order`: an order of iii cloud for an agent, and the project of this machine it is for.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RemoteOrderRequest {
+    pub work_id: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RemoteOrderResponse {
+    /// This machine took the order and began it.
+    pub accepted: bool,
+    /// The person lets iii cloud give agents work in this project now.
+    pub permitted: bool,
+}
+
 // --- events ------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
