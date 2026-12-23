@@ -18,6 +18,7 @@ pub mod create;
 pub mod ctx;
 pub mod deploy;
 pub mod error;
+pub mod fold;
 pub mod follow;
 pub mod functions;
 pub mod handoff;
