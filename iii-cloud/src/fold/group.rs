@@ -52,8 +52,10 @@ pub struct Group {
     pub source: String,
     pub worker: Option<String>,
     pub level: Level,
-    /// Of some of them the level is told by the line itself: iii cloud gave it none.
+    /// Some of them are a crash that iii cloud gave no level.
     pub raised: bool,
+    /// The level is the one the line writes itself: iii cloud keeps it as `info`.
+    pub own: bool,
     pub count: u64,
     /// Of those, the ones `since` said yes to.
     pub since: u64,
@@ -100,11 +102,29 @@ pub fn id(source: &str, worker: Option<&str>, level: Level, template: &str) -> S
 
 /// The id of one entry's sentence.
 pub fn id_of(line: &Line, entry: &Entry) -> String {
+    id_as(line, entry, &entry.sentence.template)
+}
+
+/// The id it would have, had nothing said what caused it.
+pub fn id_alone(line: &Line, entry: &Entry) -> String {
+    let said = &entry.sentence.template;
+    let alone = said
+        .split_once(" Caused by: ")
+        .map_or(said.as_str(), |(what, _)| what);
+    id_as(line, entry, alone)
+}
+
+fn id_as(line: &Line, entry: &Entry, template: &str) -> String {
+    let worker = line.worker.as_deref();
+    if entry.level == line.level {
+        return id(&line.source, worker, entry.level, template);
+    }
+    // One whose level iii cloud reads is another: it isn't found as this one is.
     id(
         &line.source,
-        line.worker.as_deref(),
+        worker,
         entry.level,
-        &entry.sentence.template,
+        &format!("{template}\0own"),
     )
 }
 
@@ -121,32 +141,36 @@ pub fn groups(
     loose: bool,
     since: impl Fn(&Line) -> bool,
 ) -> (Vec<Entry>, Vec<Group>) {
-    let (entries, groups, _) = groups_until(lines, window, loose, since, None);
+    let (entries, groups, _) = groups_until(lines, window, loose, true, since, None);
     (entries, groups)
 }
 
 /// `groups`, of the newest entries that are read by `until`; with the time of the oldest of them
-/// when they are not all.
+/// when they are not all. `whole`: no line of the window is missing. Where one may be, what only goes on with another
+/// (`Caused by: …`) is told by none: its beginning is there, unread.
 pub fn groups_until(
     lines: &[Line],
     window: Window,
     loose: bool,
+    whole: bool,
     since: impl Fn(&Line) -> bool,
     until: Option<Instant>,
 ) -> (Vec<Entry>, Vec<Group>, Option<i64>) {
     let (entries, cut) = entries_until(lines, loose, until);
-    let mut found: HashMap<(&str, &str, Level, &str), usize> = HashMap::new();
+    let mut found: HashMap<(&str, &str, Level, bool, &str), usize> = HashMap::new();
     let mut groups: Vec<(Group, Vec<Seen>)> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let line = &lines[entry.line];
-        if !window.holds(line.at) {
+        if !window.holds(line.at) || entry.orphan && !whole {
             continue;
         }
         let template = entry.sentence.template.as_str();
+        let own = entry.level != line.level;
         let key = (
             line.source.as_str(),
             line.worker.as_deref().unwrap_or(""),
             entry.level,
+            own,
             template,
         );
         let at = *found.entry(key).or_insert_with(|| {
@@ -158,6 +182,7 @@ pub fn groups_until(
                     worker: line.worker.clone(),
                     level: entry.level,
                     raised: false,
+                    own,
                     count: 0,
                     since: 0,
                     first: line.at,

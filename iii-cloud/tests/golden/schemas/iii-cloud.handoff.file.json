@@ -64,7 +64,7 @@
             "type": "boolean"
           },
           "hidden": {
-            "description": "Secrets hidden in it, each told as `[redacted]`; the rest of their lines is there.",
+            "description": "Secrets hidden in it, told by their name, their place or their look: each is `[redacted]`, the rest of its line is there.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"

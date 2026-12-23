@@ -172,7 +172,8 @@ pub struct FileText {
     /// Only for `text`, at most 200 KB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Secrets hidden in it, each told as `[redacted]`; the rest of their lines is there.
+    /// Secrets hidden in it, told by their name, their place or their look: each is `[redacted]`, the rest of its line
+    /// is there.
     pub hidden: u64,
     /// The text goes on after what is here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

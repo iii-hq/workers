@@ -1742,6 +1742,7 @@ mod tests {
             }),
             unhidden: None,
             newest: None,
+            crashes_until: None,
         }
     }
 

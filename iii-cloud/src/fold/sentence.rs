@@ -947,7 +947,8 @@ impl<'a> Scan<'a> {
         if capitals > 0 && capitals < token.len() {
             let kind = self.of_a_kind();
             let first = token.as_bytes()[0].is_ascii_uppercase();
-            return !words::cased(token) || kind && capitals > usize::from(first);
+            return !words::cased(token)
+                || kind && capitals > usize::from(first) && !words::named(token);
         }
         // Of one case it may be a word nobody can say, where the name of one of many stands.
         (words::thing(self.word) || words::names_one(self.word))

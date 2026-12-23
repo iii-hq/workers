@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use super::head::head;
 use super::keys::{About, about};
+use super::level;
 use super::sentence::{Said, Sentence, sentence_of};
 use super::words;
 
@@ -63,12 +64,16 @@ pub struct Line {
 pub struct Entry {
     /// The line that carries the sentence, by its place among the lines given.
     pub line: usize,
-    /// That line's own.
+    /// That line's, or the one it writes itself where iii cloud read none.
     pub level: Level,
     pub sentence: Sentence,
     /// The sentence's own text, as it was written.
     pub text: String,
     pub body: Vec<String>,
+    /// The first line that says what caused it, when it is one of its own.
+    pub cause: Option<usize>,
+    /// It only goes on with one that isn't among the lines: `Caused by: …`.
+    pub orphan: bool,
 }
 
 /// An entry being put together. Its words are read last, when all it says is known.
@@ -87,6 +92,10 @@ struct Draft {
     fields: Vec<(String, Said)>,
     /// What caused it, the root last.
     causes: Vec<String>,
+    cause: Option<usize>,
+    orphan: bool,
+    /// The level a JSON line gives itself.
+    level: Option<Level>,
     body: Vec<String>,
     /// Its lines came among another trace's.
     mixed: bool,
@@ -453,6 +462,9 @@ impl Machine<'_> {
             }
             None if *shape == Shape::Indented || *shape == Shape::Chained || self.loose => {
                 let draft = self.begin(index, bare.to_string());
+                if let Some(Some(d)) = self.drafts.get_mut(draft) {
+                    d.orphan = *shape == Shape::Chained;
+                }
                 return stream.open(line, Some(draft), Mode::Plain);
             }
             // The frames of a sentence before the first line.
@@ -468,6 +480,9 @@ impl Machine<'_> {
                 && !cause.is_empty()
             {
                 let draft = self.begin(index, bare.to_string());
+                if let Some(Some(d)) = self.drafts.get_mut(draft) {
+                    d.orphan = true;
+                }
                 stream.open(line, Some(draft), Mode::Trace);
             }
             return;
@@ -525,6 +540,9 @@ impl Machine<'_> {
             && draft.causes.last().is_none_or(|c| c != cause)
         {
             draft.causes.push(cause.to_string());
+            if first && draft.cause.is_none() {
+                draft.cause = Some(index);
+            }
         }
     }
 }
@@ -645,6 +663,9 @@ impl Draft {
             self = Draft::of_json(line, loud, self);
         }
         self.settle();
+        // iii cloud's own word for a line it knows no level of.
+        let own = self.level.or_else(|| level::of_text(&line.text));
+        let own = own.filter(|_| line.level == Level::Info);
         let failing = self.failing.unwrap_or_else(|| {
             loud || !self.causes.is_empty()
                 || words::errorish(&self.said)
@@ -672,10 +693,12 @@ impl Draft {
         }
         Entry {
             line: self.line,
-            level: line.level,
+            level: own.unwrap_or(line.level),
             sentence,
             text,
             body: self.body,
+            cause: self.cause,
+            orphan: self.orphan,
         }
     }
 
@@ -685,6 +708,7 @@ impl Draft {
         let mut draft = Draft::of_text(line, &head.text);
         draft.fields.splice(..0, head.fields);
         draft.failing = head.failing;
+        draft.level = head.level;
         if let Some(stack) = head.stack {
             let trace = Draft::of_text(line, &stack);
             // `TypeError: no weight` says what `no weight` did already.

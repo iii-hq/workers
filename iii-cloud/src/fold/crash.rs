@@ -6,19 +6,20 @@ use std::collections::HashMap;
 
 use super::entry::{GAP, Level, Line, exceptional, inner};
 
-/// What the log is searched for: iii cloud looks for one text at a time, in the case it is written, so
-/// they are as few as catch them all. A line that is a crash has one of these in it, or says why after
-/// one that has.
+/// What a window is searched for: iii cloud looks for one text at a time, in the case it is written, and goes through
+/// every line for it. The first `ASKED` are as few as find what a program writes while it goes on. The others mostly
+/// end one: they are read where a worker left, and searched for only before a version, once they were found since.
 pub const WORDS: [&str; 8] = [
-    "Traceback",
-    "panic",
-    "nhandled",
-    "Exception",
     "Error",
-    "FATAL",
+    "Exception",
+    "panic",
     "Killed",
     "egmentation fault",
+    "FATAL",
+    "nhandled",
+    "Traceback",
 ];
+pub const ASKED: usize = 3;
 
 /// Bytes of a message's first line looked at.
 const LOOKED: usize = 1_000;
@@ -29,11 +30,77 @@ fn first(text: &str) -> &str {
     text.lines().next().unwrap_or("")
 }
 
-/// The word a line is found by, when it is a crash: the first of `WORDS` in it.
+/// The line is a crash that says no level.
+pub fn crashed(text: &str) -> bool {
+    is(first(text))
+}
+
+/// The word a crash, or the cause of one, is found by: the first of `WORDS` in it.
 pub fn word(text: &str) -> Option<&'static str> {
     let line = first(text);
     let found = WORDS.into_iter().find(|w| line.contains(w))?;
-    is(line).then_some(found)
+    (caused(line) || is(line)).then_some(found)
+}
+
+/// The word that a crash was found by, from what its lines say together: a panic's reason may name an error, and a
+/// trace is found by its first line where its reason has none of the words.
+pub fn found_by(said: &str, body: &[String]) -> Option<&'static str> {
+    if panics(said) {
+        return Some("panic");
+    }
+    word(said).or_else(|| word(body.first()?))
+}
+
+/// The name of an exception and what it says, with no trace in the same message: `KeyError: 'weight'`.
+pub fn alone(text: &str) -> bool {
+    let line = first(text);
+    !caused(line) && exceptional(said(line)) && text.trim().len() == line.trim().len()
+}
+
+/// `Caused by: java.net.ConnectException: Connection refused`: iii cloud keeps it as a line of its own.
+fn caused(line: &str) -> bool {
+    line.starts_with("Caused by: ")
+}
+
+/// A Java trace that says no cause in its own lines: one may come in the line after.
+pub fn may_have_a_cause(text: &str) -> bool {
+    const PLACES: [&str; 6] = [
+        ".java:",
+        ".kt:",
+        ".scala:",
+        ".groovy:",
+        "(Native Method)",
+        "(Unknown Source)",
+    ];
+    let mut lines = text.lines().skip(1);
+    let framed = |l: &str| l.starts_with("at ") && PLACES.iter().any(|p| l.contains(p));
+    lines.clone().any(|l| framed(l.trim_start()))
+        && !lines.any(|l| caused(l.trim_start()))
+        && !caused(first(text))
+}
+
+/// What follows a name is what was counted of it, or whether there is any: `MeanAbsoluteError: 0.12`,
+/// `Unhandled errors: 0`, `panic: false`.
+fn counted(after: &str) -> bool {
+    let after = after.trim_start_matches([':', '=', ' ']).trim_end();
+    let value = |text: &str| {
+        let word = text.split_once(' ').map_or(text, |(word, _)| word);
+        let number = word.bytes().any(|c| c.is_ascii_digit())
+            && word
+                .bytes()
+                .all(|c| c.is_ascii_digit() || b".,-+e%".contains(&c));
+        let told = matches!(word, "false" | "true" | "none" | "None" | "null" | "nil");
+        (number || told).then_some(word.len())
+    };
+    let Some(end) = value(after) else {
+        return false;
+    };
+    // `FATAL: 0 ERROR: 0 WARN: 3`, `ValidationError: 0 today, NetworkError: 2 today`.
+    let more = after[end..].trim_start();
+    more.is_empty()
+        || more
+            .split_once(": ")
+            .is_some_and(|(_, n)| value(n).is_some())
 }
 
 /// A line without the time, the tags and the colors before what it says.
@@ -84,6 +151,9 @@ fn is(line: &str) -> bool {
         "uncaughtException",
     ];
     let said = said(line);
+    if said.strip_prefix("panic: ").is_some_and(counted) {
+        return false;
+    }
     if said == "Killed"
         || BEGINS.iter().any(|b| said.starts_with(b))
         || waits(said).is_some()
@@ -94,12 +164,14 @@ fn is(line: &str) -> bool {
     let what = said.trim_start_matches('[').trim_start_matches(['U', 'u']);
     if let Some(what) = what.strip_prefix("nhandled") {
         let what = what.trim_start().to_ascii_lowercase();
-        return ["error", "exception", "promise", "rejection"]
-            .iter()
-            .any(|w| what.starts_with(w));
+        let after = what.split_once(':').map_or("", |(_, after)| after);
+        return !counted(after)
+            && ["error", "exception", "promise", "rejection"]
+                .iter()
+                .any(|w| what.starts_with(w));
     }
     if let Some(after) = said.strip_prefix("FATAL") {
-        return !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+        return !after.starts_with(|c: char| c.is_alphanumeric() || c == '_') && !counted(after);
     }
     let names = |name: &str| name.ends_with("Error") || name.ends_with("Exception");
     // Ruby's: `/app/a.rb:3:in 'pack': no weight (RuntimeError)`.
@@ -127,7 +199,9 @@ fn is(line: &str) -> bool {
         .bytes()
         .take_while(|c| c.is_ascii_alphanumeric() || b"_.$:".contains(c))
         .count();
-    exceptional(said) && names(name[..end].trim_end_matches(':'))
+    let (name, after) = (name[..end].trim_end_matches(':'), &name[end..]);
+    // A key that isn't there may be a number.
+    exceptional(said) && names(name) && (name.ends_with("KeyError") || !counted(after))
 }
 
 /// `thread 'main' panicked at src/main.rs:57:5:`
@@ -202,9 +276,10 @@ pub fn raise(lines: &mut [Line], among: Among) -> Vec<usize> {
     for at in 0..lines.len() {
         let line = &lines[at];
         let quiet = line.level < Level::Warn || line.raised;
-        let crash = quiet && word(&line.text).is_some();
         let bare = first(&line.text).trim();
-        let mut raised = crash;
+        let crash = quiet && crashed(&line.text);
+        let caused = quiet && among != Among::Found && caused(bare);
+        let mut raised = crash || caused;
         if !open.is_empty() && !bare.is_empty() {
             let stream = stream(line);
             if let Some((crashed, why)) = open.get(&stream).copied() {
@@ -294,8 +369,8 @@ mod tests {
             "/app/a.rb:3:in 'pack': no weight (RuntimeError)",
             "Shop::PackError: no weight",
         ] {
-            let found = word(text).unwrap_or_else(|| panic!("{text}"));
-            assert!(text.contains(found), "{found}: {text}");
+            assert!(crashed(text), "{text}");
+            assert!(word(text).is_none_or(|w| text.contains(w)), "{text}");
         }
         for text in [
             "",
@@ -318,8 +393,37 @@ mod tests {
             "{\"level\":\"info\",\"msg\":\"TypeError: no weight\"}",
             "level=info msg=\"TypeError: no weight\"",
             "Default TypeError: ",
+            "MeanAbsoluteError: 0.12",
+            "ValidationError: 0 today, NetworkError: 2 today",
+            "ValidationError: 0",
+            "Unhandled errors: 0",
+            "panic: false",
+            "FATAL: 0 ERROR: 0 WARN: 3",
+            "TypeError: none",
         ] {
+            assert!(!crashed(text), "{text}");
             assert_eq!(word(text), None, "{text}");
+        }
+        for (text, want) in [
+            ("KeyError: 57", Some("Error")),
+            ("ValueError: 57 is no weight", Some("Error")),
+            ("Shop::PackError: no weight", Some("Error")),
+            ("java.io.IOException: closed", Some("Exception")),
+            ("thread 'main' panicked at a.rs:1:1:", Some("panic")),
+            (
+                "Caused by: java.io.IOException: disk full",
+                Some("Exception"),
+            ),
+            ("Caused by: shop.NoLabel: no van", None),
+            ("Killed", Some("Killed")),
+            (
+                "Unhandled exception. System.IO.IOException: x",
+                Some("Exception"),
+            ),
+            ("Traceback (most recent call last):", Some("Traceback")),
+            ("** (exit) no van", None),
+        ] {
+            assert_eq!(word(text), want, "{text}");
         }
     }
 
