@@ -35,6 +35,9 @@ pub struct LinkedProject {
     pub how: String,
     /// Its production; `null` when it has none.
     pub environment: Option<Production>,
+    /// While production has no deployment, the environment that has one: what is live first, then
+    /// the newest. `null` when production has one, and when nothing was deployed anywhere.
+    pub elsewhere: Option<Production>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
@@ -133,16 +136,30 @@ pub fn line(status: &Status) -> Result<Linked, Option<String>> {
         read_at: status.read_at.clone(),
         projects: projects
             .into_iter()
-            .map(|p| LinkedProject {
-                environment: p.environments.into_iter().find(|e| e.production).map(said),
-                id: p.id,
-                name: p.name,
-                team_slug: p.team_slug,
-                slug: p.slug,
-                how: p.how,
+            .map(|p| {
+                let (production, others): (Vec<_>, Vec<_>) =
+                    p.environments.into_iter().partition(|e| e.production);
+                let environment = production.into_iter().next();
+                let elsewhere = others
+                    .into_iter()
+                    .filter(|e| deployed(e) && !environment.as_ref().is_some_and(deployed))
+                    .max_by_key(|e| e.current.as_ref().map(|d| d.finished_at.clone()));
+                LinkedProject {
+                    environment: environment.map(said),
+                    elsewhere: elsewhere.map(said),
+                    id: p.id,
+                    name: p.name,
+                    team_slug: p.team_slug,
+                    slug: p.slug,
+                    how: p.how,
+                }
             })
             .collect(),
     })
+}
+
+fn deployed(environment: &Environment) -> bool {
+    environment.current.is_some() || environment.latest.is_some()
 }
 
 fn said(environment: Environment) -> Production {
@@ -524,10 +541,55 @@ mod tests {
                     "live": { "number": 41, "at": "2026-12-22T09:00:00Z" },
                     "latest": { "number": 42, "status": "failed", "stage": "build" },
                     "not_live": { "count": 3, "on_github": 1 },
-                  } },
-                { "id": "docs", "name": "Docs", "team_slug": "", "slug": "", "how": "repository", "environment": null },
+                  }, "elsewhere": null },
+                { "id": "docs", "name": "Docs", "team_slug": "", "slug": "", "how": "repository",
+                  "environment": null, "elsewhere": null },
             ] })
         );
+    }
+
+    /// D-138: a project live in its test environment only read "Nothing live".
+    #[test]
+    fn while_production_has_no_deployment_the_environment_that_has_one_is_said() {
+        let said = |environments: Value| {
+            let project = json!({ "id": "docs", "name": "Docs", "how": "chosen", "environments": environments });
+            let said = line(&status(json!({
+                "account": "connected", "folders": [{ "folder": "/a", "projects": [project] }],
+            })));
+            let project = said.unwrap().projects.remove(0);
+            let name = |e: Option<Production>| e.map(|e| e.name);
+            (name(project.environment), name(project.elsewhere))
+        };
+        let up = |name: &str, production: bool, at: &str| {
+            json!({ "id": name, "name": name, "production": production,
+                    "current": { "id": "d1", "number": 1, "finished_at": at } })
+        };
+        let empty = |name: &str, production: bool| json!({ "id": name, "name": name, "production": production });
+        let trying = json!({ "id": "try", "name": "try", "production": false,
+            "latest": { "id": "d9", "number": 9, "status": "in_progress" } });
+        let (old, new) = ("2026-12-22T09:00:00Z", "2026-12-23T09:00:00Z");
+        let some = |name: &str| Some(name.to_owned());
+
+        assert_eq!(said(json!([up("test", false, old)])), (None, some("test")));
+        assert_eq!(
+            said(json!([
+                up("dev", false, new),
+                trying,
+                up("test", false, old),
+                empty("production", true)
+            ])),
+            (some("production"), some("dev")),
+            "what is live before what is on its way, and the newest of them"
+        );
+        assert_eq!(
+            said(json!([empty("dev", false), trying])),
+            (None, some("try"))
+        );
+        assert_eq!(
+            said(json!([up("test", false, new), up("production", true, old)])),
+            (some("production"), None)
+        );
+        assert_eq!(said(json!([empty("test", false)])), (None, None));
     }
 
     #[test]

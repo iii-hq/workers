@@ -157,8 +157,9 @@ function needOf(e: CloudEnvironment, kind: string): number {
   return e.needs.find((n) => n.kind === kind)?.count ?? 0
 }
 
-/** What serves, and how it does. `keeps`: a deployment after it failed, so this one keeps serving. */
-function liveOf(e: CloudEnvironment | null, keeps: boolean): Draft {
+/** What serves, and how it does. `keeps`: a deployment after it failed, so this one keeps serving. `where`: it is not production. */
+function liveOf(e: CloudEnvironment | null, keeps: boolean, where: string | null): Draft {
+  const inside = where ? ` in ${where}` : ''
   const at = { at: 'live', inside: 'globe' } as const
   const n = e?.live ? `#${e.live.number}` : null
   if (!e || (e.status === 'active' && !n && needOf(e, 'start_failed') === 0))
@@ -183,37 +184,42 @@ function liveOf(e: CloudEnvironment | null, keeps: boolean): Draft {
   if (crash > 0) return sick('stuck', crash === 1 ? 'A worker is in a crash loop' : `${crash} workers are in a crash loop`, `${n} is live`)
   if (e.health === 'down') return sick('stuck', `${n} is down`, `In ${e.name}`, `${n} is down in ${e.name}`)
   if (e.health === 'degraded') return sick('wait', `${n} is degraded`, `In ${e.name}`, `${n} is degraded in ${e.name}`)
-  return { rank: RANK.quiet, say: `${n} ${keeps ? 'keeps serving' : 'is live'}`, draw: (loud) => station({ ...at, tone: 'ok', loud, title: n ?? '' }) }
+  return { rank: RANK.quiet, say: `${n} ${keeps ? 'keeps serving' : 'is live'}${inside}`, draw: (loud) => station({ ...at, tone: 'ok', loud, title: `${n ?? ''}${inside}` }) }
 }
 
-/** The line of one project of iii cloud: its production. */
+/** The environment a line is of: production, or the one that has a deployment while production has none. */
+const shownOf = (p: CloudProject): CloudEnvironment | null => p.elsewhere ?? p.environment
+
+/** The line of one project of iii cloud: its production, else where it is live, by its name. */
 export function lineOf(p: CloudProject): CloudLine {
-  const e = p.environment
+  const e = shownOf(p)
   const way = e && wayOf(e)
-  const live = liveOf(e, e?.latest?.status === 'failed')
+  const live = liveOf(e, e?.latest?.status === 'failed', p.elsewhere?.name ?? null)
   const drafts = [e && machineOf(e), way, live].filter((d): d is Draft => d != null)
   const top = Math.max(...drafts.map((d) => d.rank))
   const open = top > RANK.quiet ? drafts.find((d) => d.rank === top) : undefined
   const stations = drafts.map((d) => d.draw(d === open))
   const only = stations[0]
-  if (stations.length === 1 && only?.tone === 'ok') only.title += ' live'
+  if (stations.length === 1 && only?.tone === 'ok') only.title = only.title.replace(/^#\d+/, '$& live')
   const since = e?.live?.at ? Date.parse(e.live.at) : Number.NaN
   return { id: p.id, stations, say: drafts.map((d) => `${d.say}.`).join(' '), since: Number.isNaN(since) ? null : since, deployment: open?.deployment ?? null }
 }
 
 // --- where its two links go ---------------------------------------------------------------
 
-/** The page of its production in iii cloud; the project's own when it has none. Null while the address isn't known. */
+/** The page of the environment the line is of; the project's own when it has none. Null while the address isn't known. */
 export function cloudHref(url: string | null | undefined, p: CloudProject): string | null {
   if (!url || !p.team_slug || !p.slug) return null
-  const parts = [p.team_slug, p.slug, ...(p.environment ? [p.environment.name] : [])]
+  const e = shownOf(p)
+  const parts = [p.team_slug, p.slug, ...(e ? [e.name] : [])]
   return `${url.replace(/\/+$/, '')}/${parts.map(encodeURIComponent).join('/')}`
 }
 
 /** Where the `iii-cloud` page opens for a line: on its environment, at the deployment the line talks about. */
 export function cloudPageContext(projectId: string, p: CloudProject, line: CloudLine): Record<string, unknown> {
-  if (!p.environment) return { at: 'start' }
-  return { at: 'env', env: p.environment.id, cloud_project: p.id, project: projectId, deployment: line.deployment }
+  const e = shownOf(p)
+  if (!e) return { at: 'start' }
+  return { at: 'env', env: e.id, cloud_project: p.id, project: projectId, deployment: line.deployment }
 }
 
 // --- a project with no link ------------------------------------------------------------------

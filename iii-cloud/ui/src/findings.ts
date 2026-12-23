@@ -1,6 +1,7 @@
 // What the check found, as CheckStage's sections show it: one deduplicated list (every count comes from it),
 // split by owner. Rows that say the same thing (`groupSame`: same title and words) are one row with a count.
 
+import { sameCommit } from './commits'
 import {
   agentAsks,
   agentOn,
@@ -395,6 +396,25 @@ export function needsYou(s: Status, read: Values | null = null) {
     asks,
     count: items.length + decide.length + (names.size ? 1 : 0) + (asks ? 1 : 0),
   }
+}
+
+export type CheckStand = 'none' | 'running' | 'live' | 'passed' | 'fix' | 'plan' | 'not_ready'
+
+/**
+ * Where the environment's check stands: the one answer its tab, the Overview and the Check screen give. `live`: the
+ * commit it checked is the one that serves, so nothing of it waits for the person. `plan`: iii cloud accepts the commit
+ * and the local run hasn't passed: Deploy is open. `live` is what serves the environment (`servingOf`).
+ */
+export function checkStand(s: Status, envId: string, live: { sha: string } | null | undefined): CheckStand {
+  const c = s.check?.environment_id === envId ? s.check : null
+  if (!c) return 'none'
+  if (c.run?.status === 'running') return 'running'
+  const n = blockingCount(s, envId)
+  const moved = s.check_stale || s.check_values_changed
+  if ((c.ready || !n) && !moved && live && sameCommit(live.sha, c.commit)) return 'live'
+  if (c.ready) return 'passed'
+  if (n) return 'fix'
+  return deployableCheck(c) ? 'plan' : 'not_ready'
 }
 
 /**

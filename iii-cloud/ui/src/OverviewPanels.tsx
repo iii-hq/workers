@@ -9,9 +9,21 @@ import { useCloud } from './api'
 import { clock } from './asked'
 import * as cl from './cloud'
 import { useMachineUsage, useTraffic } from './cloudData'
-import { blockingCount } from './findings'
+import { blockingCount, type CheckStand, checkStand } from './findings'
 import { canOpenIde, openInIde } from './ide'
-import { ago, cap, deployOrigin, percent, plainMessage, plural, sha7, sourceLabel, type Tone, tilde } from './model'
+import {
+  ago,
+  cap,
+  deployOrigin,
+  percent,
+  plainMessage,
+  plural,
+  servingDeploy,
+  sha7,
+  sourceLabel,
+  type Tone,
+  tilde,
+} from './model'
 import { newEnvironmentWhy } from './NewEnvDialog'
 import { monoShas, type ReadState } from './parts'
 import type { Route } from './route'
@@ -617,21 +629,29 @@ const stampOf = (type: string): [string, cl.CloudTone?] => {
 }
 
 /** This machine's check of the environment, as an Activity row: what it found, and how it ran. */
-function checkRow(c: NonNullable<Status['check']>, n: number) {
+function checkRow(c: NonNullable<Status['check']>, stand: CheckStand, n: number) {
   const sha = sha7(c.commit)
-  const running = c.run?.status === 'running'
   return {
     id: `check-${c.id}`,
     at: c.checked_at,
     who: 'This machine',
-    stamp: ['Check', running ? 'info' : c.ready ? 'ok' : 'alert'] as [string, cl.CloudTone],
-    what: running
-      ? `Checking ${sha}`
-      : c.ready
-        ? `Checked ${sha}: passed, ready to deploy.`
-        : n
-          ? `Checked ${sha}: ${plural(n, 'problem')} to fix.`
-          : `Checked ${sha}: not ready to deploy yet.`,
+    stamp: [
+      'Check',
+      stand === 'running' ? 'info' : stand === 'plan' ? 'warn' : c.ready || stand === 'live' ? 'ok' : 'alert',
+    ] as [string, cl.CloudTone],
+    what:
+      stand === 'running'
+        ? `Checking ${sha}`
+        : `Checked ${sha}: ${
+            {
+              live: 'it is live.',
+              passed: 'passed, ready to deploy.',
+              fix: `${plural(n, 'problem')} to fix.`,
+              plan: "iii cloud's plan accepts it.",
+              not_ready: 'not ready to deploy yet.',
+              none: '',
+            }[stand]
+          }`,
     sub: [
       c.plan.status === 'clean' ? 'Plan accepted' : null,
       c.run?.status === 'passed' ? 'ran here the way iii cloud will' : null,
@@ -685,7 +705,9 @@ export function ActivityList({
     return true
   })
   const rows = [
-    ...(c ? [checkRow(c, blockingCount(status, envId))] : []),
+    ...(c
+      ? [checkRow(c, checkStand(status, envId, servingDeploy(status, envId)?.commit), blockingCount(status, envId))]
+      : []),
     ...mine.map((e) => {
       const n = e.type.startsWith('deployment.') ? Number(e.summary.match(/#(\d+)/)?.[1]) : 0
       const local = n ? status.deploys.find((d) => d.environment_id === envId && d.number === n) : undefined

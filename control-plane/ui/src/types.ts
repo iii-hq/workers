@@ -549,6 +549,8 @@ export interface CloudProject {
   how: string
   /** Its production; null when it has none. */
   environment: CloudEnvironment | null
+  /** The environment that has a deployment while production has none; null when production has one. Absent on an older server. */
+  elsewhere?: CloudEnvironment | null
 }
 
 export interface CloudEnvironment {

@@ -31,6 +31,7 @@ import {
   DOING,
   deployOrigin,
   draftFirst,
+  envPageUrl,
   failedStage,
   failureWords,
   heldCall,
@@ -509,6 +510,26 @@ export function nextAction(
       action: { label: 'Open the check', kind: 'go', to: { at: 'deploy', env: envId } },
     }
   }
+  // What is live here has production ahead of it: that page takes it as a pull request; a project without one adds it
+  // in iii cloud's website (a new environment here is never production).
+  const prod = p?.environments.find((e) => e.production)
+  const add = prod ? null : envPageUrl(s, 'new-environment', env?.name)
+  const later: { line: string; action: Next['action'] } | null =
+    !env || env.production
+      ? null
+      : prod
+        ? sameCommit(servingDeploy(s, prod.id)?.commit.sha ?? '', live.sha)
+          ? null
+          : {
+              line: '',
+              action: { label: `Go to ${prod.name}`, kind: 'go', to: { at: 'env', env: prod.id } },
+            }
+        : add
+          ? {
+              line: ' Production comes next: add it in iii cloud, and what is live here goes there as a pull request.',
+              action: { label: 'Add production', kind: 'link', href: add },
+            }
+          : null
   return {
     state: 'current',
     wait: false,
@@ -520,7 +541,8 @@ export function nextAction(
       p && sameCommit(live.sha, p.checkout.head)
         ? `${name} serves ${branch ?? 'your branch'} at ${sha7(p.checkout.head)}, its newest commit.`
         : `${name} serves ${sha7(live.sha)} on ${opts.cloud?.find((d) => d.id === live.id)?.commit?.branch ?? env?.branch ?? `${name}'s branch`}.`
-    }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}`,
+    }${files ? ` ${stays(files)}: commit to deploy ${files === 1 ? 'it' : 'them'}.` : ' Commit a change to deploy it.'}${secrets ? ` ${secrets}` : ''}${later?.line ?? ''}`,
+    ...(later ? { action: later.action } : {}),
   }
 }
 

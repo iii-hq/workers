@@ -27,7 +27,7 @@ import {
   WatchWarn,
 } from './EnvOverview'
 import { PlanIssues, usePlanBlock } from './EnvSide'
-import { blockingCount } from './findings'
+import { blockingCount, type CheckStand, checkStand } from './findings'
 import { FixLineCard } from './fixLine'
 import { OpenInIde, workspaceDir } from './ide'
 import { useFix } from './miniState'
@@ -213,6 +213,16 @@ const DOMAIN: Record<string, [string, cl.CloudTone]> = {
   failed: ['failed', 'alert'],
 }
 
+const CHECK_TONE: Record<CheckStand, cl.CloudTone> = {
+  none: 'idle',
+  running: 'info',
+  live: 'ok',
+  passed: 'ok',
+  fix: 'alert',
+  plan: 'warn',
+  not_ready: 'alert',
+}
+
 /** The five cells under the head: what serves, the check, the workers, the engine and the logs' errors. */
 function EnvKpis({
   status,
@@ -231,6 +241,7 @@ function EnvKpis({
 }) {
   const c = status.check?.environment_id === envId ? status.check : null
   const n = blockingCount(status, envId)
+  const stand = checkStand(status, envId, serving)
   const ws = health?.workers ?? []
   const up = ws.filter((w) => w.ready).length
   const groups = machines?.groups ?? []
@@ -250,22 +261,24 @@ function EnvKpis({
       />
       <cl.Kpi
         label="Check"
-        tone={!c ? 'idle' : c.run?.status === 'running' ? 'info' : c.ready ? 'ok' : 'alert'}
+        tone={CHECK_TONE[stand]}
         value={
           !c
             ? 'Not checked'
-            : c.run?.status === 'running'
+            : stand === 'running'
               ? 'Checking'
-              : c.ready
-                ? `${sha7(c.commit)} passed`
-                : `${sha7(c.commit)} ${n ? plural(n, 'problem') : 'not ready'}`
+              : `${sha7(c.commit)} ${stand === 'fix' ? plural(n, 'problem') : stand === 'plan' ? 'plan passed' : stand === 'not_ready' ? 'not ready' : stand}`
         }
         sub={
-          c
-            ? `here at ${clock(c.checked_at)}, the way iii cloud runs it`
-            : serving
-              ? 'Check before the next deploy'
-              : 'Check before the first deploy'
+          stand === 'live'
+            ? 'Nothing new to deploy'
+            : stand === 'plan'
+              ? `the local run ${c?.run ? "didn't finish" : "hasn't started"}`
+              : c
+                ? `here at ${clock(c.checked_at)}, the way iii cloud runs it`
+                : serving
+                  ? 'Check before the next deploy'
+                  : 'Check before the first deploy'
         }
       />
       <cl.Kpi

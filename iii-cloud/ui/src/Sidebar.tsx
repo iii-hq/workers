@@ -19,7 +19,7 @@ import { AlertRows, useAlerts } from './AlertOverlay'
 import { type Cloud, Feeds, useCloud } from './api'
 import * as cl from './cloud'
 import { nextAction, servingOf } from './EnvOverview'
-import { blockingCount } from './findings'
+import { blockingCount, checkStand } from './findings'
 import { useActions, useLocked } from './hub'
 import {
   envPageUrl,
@@ -569,18 +569,18 @@ export function ProjectShell({
   // ── the scope tabs and their counts ──
   // The check's word beside Check, as the console says it: passed, running, or its problems.
   const check = status.check?.environment_id === envId ? status.check : null
-  const checkWord = !check
-    ? null
-    : check.run?.status === 'running'
-      ? 'running'
-      : check.ready
-        ? 'passed'
-        : blockingCount(status, envId)
-          ? `${blockingCount(status, envId)} to fix`
-          : null
   const going = status.deploys.find((d) => d.environment_id === envId && d.outcome === 'running')
   // A new environment's check waits for the person to start it (canvas Ov18), once its deployments are read.
   const feed = feeds[envId]?.data
+  const stand = checkStand(status, envId, servingOf(status, envId, feed?.deployments))
+  const checkWord =
+    stand === 'fix'
+      ? `${blockingCount(status, envId)} to fix`
+      : stand === 'plan'
+        ? 'plan passed'
+        : stand === 'none' || stand === 'not_ready'
+          ? null
+          : stand
   const startCheck =
     !check &&
     !!feed &&

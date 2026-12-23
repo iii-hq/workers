@@ -69,6 +69,18 @@ describe('the line of a project', () => {
     expect(other).toMatchObject({ detail: 'warm_up', ring: ['run'] })
   })
 
+  it('says where it is live when that is not production (D-138)', () => {
+    const test = (o: Partial<CloudEnvironment> = {}) => ({ ...project(null), elsewhere: environment({ id: 'e2', name: 'test', live: { number: 1, at: '2026-12-22T09:00:00Z' }, ...o }) })
+    const l = lineOf(test())
+    expect(read(l.stations)).toBe('#1 live in test')
+    expect(l.say).toBe('#1 is live in test.')
+    expect(l.since).toBe(Date.parse('2026-12-22T09:00:00Z'))
+    expect(read(lineOf(test({ not_live: { count: 1, on_github: 0 } })).stations)).toBe('[1 commit not live / On this machine] #1 in test')
+    // Its two links open the environment the line is of, not the start of the page.
+    expect(cloudPageContext('docs', test(), l)).toMatchObject({ at: 'env', env: 'e2' })
+    expect(cloudHref('https://cloud.example', test())).toBe('https://cloud.example/team/storefront/test')
+  })
+
   it('says nothing of commits nobody could count', () => {
     expect(line({ not_live: null }).stations).toHaveLength(1)
   })
