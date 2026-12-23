@@ -68,6 +68,8 @@ pub enum Phase {
 pub enum Fate {
     Delivered(Release),
     Expired,
+    /// Let through, and dropped by Claude Code all the same.
+    Dropped,
 }
 
 /// The held message whose dialog the terminal shows, and its card.
@@ -95,6 +97,9 @@ pub struct Held {
     /// The conversation's rule delivers it: it has no card.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_rule: bool,
+    /// Keys were pressed for it, which may not all be taken yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyed: bool,
     /// Looks in a row that did not find its dialog.
     #[serde(skip)]
     pub missed: u32,
@@ -121,6 +126,7 @@ impl Held {
             phase: Phase::Opening,
             choice: None,
             by_rule: false,
+            keyed: false,
             missed: 0,
             fate: None,
             told: false,
@@ -204,6 +210,7 @@ fn detail_of(fate: Option<Fate>) -> &'static str {
     match fate {
         Some(Fate::Delivered(_)) => held::DELIVERED,
         Some(Fate::Expired) => WITHDRAW_EXPIRED,
+        Some(Fate::Dropped) => held::DROPPED,
         None => held::DECLINED,
     }
 }
@@ -822,7 +829,7 @@ impl Worker {
                 self.catch_up(id).await;
                 match fate() {
                     Some(Fate::Delivered(_)) => return Outcome::Done,
-                    Some(Fate::Expired) => return Outcome::Went(WITHDRAW_EXPIRED),
+                    Some(fate) => return Outcome::Went(detail_of(Some(fate))),
                     None => sleep_ms(100).await,
                 }
             }
@@ -843,7 +850,14 @@ impl Worker {
         } else {
             &card.dialog.deliver
         };
-        match press(&pane, &card.dialog, wanted, || fate().is_some()).await {
+        self.with(id, |s| {
+            if let Some(h) = s.held.as_mut().filter(|h| h.question == question) {
+                h.keyed = true;
+            }
+        });
+        self.save_state();
+        let pressed = press(&pane, &card.dialog, wanted, card.keyed, || fate().is_some());
+        match pressed.await {
             Pressed::Entered => {}
             Pressed::Gone => return went(self).await,
             Pressed::Failed(why) => return Outcome::Failed(why),
@@ -865,7 +879,7 @@ impl Worker {
                     return Outcome::Went(held::DELIVERED);
                 }
                 (Some(Fate::Delivered(_)), _) => return Outcome::Done,
-                (Some(Fate::Expired), _) => return Outcome::Went(WITHDRAW_EXPIRED),
+                (Some(fate), _) => return Outcome::Went(detail_of(Some(fate))),
                 (None, _) => {}
             }
             let since = now_ms().saturating_sub(entered);
@@ -873,10 +887,14 @@ impl Worker {
             let same = held::read(&screen)
                 .map_or_else(|| held::shows(&screen), |dialog| dialog == card.dialog);
             gone = if same { 0 } else { gone + 1 };
-            if gone >= 2 && (choice == Choice::Decline || since >= SAID_MS) {
-                // Claude Code writes nothing for a message declined; for one
-                // delivered it does, in words that may change.
+            if gone >= 2 && choice == Choice::Decline {
+                // Claude Code writes nothing for a message declined.
                 return Outcome::Done;
+            }
+            if gone >= 2 && since >= SAID_MS {
+                // For one let through it does: without it, nothing says
+                // Claude reads it.
+                return Outcome::Went(crate::cli::permit::CLOSED_IN_TERMINAL);
             }
             let next = twins && since >= SAME_MS && pane.last_output_ms() > entered;
             if same && next && choice == Choice::Decline {
@@ -960,17 +978,37 @@ enum Pressed {
 
 /// Moves the selection of `dialog` to its option `wanted` and presses Enter:
 /// each key from a screen that shows that dialog whole, and only while the
-/// transcript has not said the message `went`.
-async fn press(pane: &Pane, dialog: &Dialog, wanted: &str, went: impl Fn() -> bool) -> Pressed {
+/// transcript has not said the message `went`. `keyed`: keys pressed before
+/// may still be on their way, so one that only moves the selection has to
+/// show first: Claude Code takes them in order, and an Enter left over would
+/// go to the next message.
+async fn press(
+    pane: &Pane,
+    dialog: &Dialog,
+    wanted: &str,
+    keyed: bool,
+    went: impl Fn() -> bool,
+) -> Pressed {
+    let mut keyed = keyed;
     let mut until = now_ms() + DRAW_MS;
     let mut keys = 0;
+    let mut settled = false;
     loop {
         if went() {
             return Pressed::Gone;
         }
         let screen = pane.screen();
         match held::look(&screen).filter(|look| look.dialog == *dialog) {
-            Some(look) => match look.way_to(wanted) {
+            Some(look) => match look.way_to(wanted).map(|way| match way {
+                0 if std::mem::take(&mut keyed) => look.aside(),
+                way => way,
+            }) {
+                // Looked at twice once a key moved it: Enter goes to what
+                // is selected by then.
+                Some(0) if keys > 0 && !settled => {
+                    settled = true;
+                    sleep_ms(150).await;
+                }
                 Some(0) => {
                     return match pane.write(b"\r") {
                         Ok(()) => Pressed::Entered,
@@ -979,16 +1017,18 @@ async fn press(pane: &Pane, dialog: &Dialog, wanted: &str, went: impl Fn() -> bo
                 }
                 Some(way) if keys < 4 => {
                     keys += 1;
+                    (settled, keyed) = (false, false);
                     if let Err(error) = pane.write(if way > 0 { DOWN } else { UP }) {
                         return Pressed::Failed(error.to_string());
                     }
-                    // Drawn again before the next key is chosen: one too
-                    // many would wrap around.
+                    // Drawn again before the next key is chosen: with one
+                    // still on its way, Enter would take the other option.
                     let drawn = now_ms() + DRAW_MS;
                     until = drawn;
-                    while now_ms() < drawn
-                        && held::look(&pane.screen()).is_some_and(|now| now == look)
-                    {
+                    while held::look(&pane.screen()).is_some_and(|now| now == look) {
+                        if now_ms() >= drawn {
+                            return Pressed::Failed("Claude Code did not take the key".into());
+                        }
                         sleep_ms(80).await;
                     }
                 }

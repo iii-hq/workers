@@ -316,6 +316,7 @@ impl Worker {
                 }
                 let held = s.held.as_mut().filter(|h| !h.told && same(&h.dialog))?;
                 held.told = true;
+                held.fate.get_or_insert(Fate::Delivered(Release::Person));
                 Some(Given {
                     dialog: held.dialog.clone(),
                     sender: held.sender.clone(),
@@ -448,7 +449,8 @@ impl Worker {
         let fate = match &told {
             held::Told::Held { .. } => None,
             held::Told::Released { by, .. } => Some(Fate::Delivered(*by)),
-            held::Told::Dropped => Some(Fate::Expired),
+            held::Told::Expired => Some(Fate::Expired),
+            held::Told::Dropped => Some(Fate::Dropped),
         };
         let blind = self.with(id, |s| {
             if let Some(fate) = fate {
@@ -558,7 +560,7 @@ impl Worker {
                 Some(held::Told::Released { count, .. }) => {
                     holding.drain(..count.min(holding.len()));
                 }
-                Some(held::Told::Dropped) if !holding.is_empty() => {
+                Some(held::Told::Expired | held::Told::Dropped) if !holding.is_empty() => {
                     holding.remove(0);
                 }
                 _ => {}

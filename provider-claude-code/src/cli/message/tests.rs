@@ -143,7 +143,8 @@ async fn only_the_persons_exact_choice_answers() {
 /// A worker whose `claude attach` draws the messages in `<root>/msgs`, one
 /// after the other, in Claude Code's dialog (2.1.357), and follows the keys.
 /// A message delivered goes, and its lines (`<root>/lines/<n>`) into the
-/// transcript; one declined just goes. `<root>/stuck`: Enter does nothing.
+/// transcript; one declined just goes. `<root>/stuck`: Enter does nothing,
+/// `<root>/deaf`: nor do the arrows; `<root>/frozen`: keys wait.
 /// The setting that accepts all releases them.
 fn worker(root: &Path) -> Arc<Worker> {
     let screen = include_str!("../../../tests/fixtures/held/claude-2.1.357-short.txt");
@@ -178,9 +179,11 @@ attach)
   }}
   draw; shown=$(first)
   while true; do
+    while [ -e '{root}/frozen' ]; do sleep 0.05; done
     if IFS= read -rsn1 -t 0.1 k; then
       if [ "$k" = $'\033' ]; then
         rest=''; read -rsn2 -t 0.3 rest
+        if [ -e '{root}/deaf' ]; then echo arrow >> '{root}/calls'; continue; fi
         case "$rest" in '[B') sel=1;; '[A') sel=0;; '') echo escape >> '{root}/calls'; rm -f '{root}/msgs/'"$(first)";; esac
       elif [ -z "$k" ] || [ "$k" = $'\r' ]; then
         m=$(first)
@@ -645,6 +648,7 @@ async fn no_key_goes_into_another_dialog() {
         &pane,
         &dialog(&[" one"]),
         "Deliver this message to Claude",
+        false,
         || false,
     )
     .await;
@@ -761,7 +765,10 @@ async fn a_stop_leaves_the_message_and_stops_claude_at_its_next_call() {
         .on_cancel(json!({ "session_id": "c1", "turn_id": "t1" }))
         .await;
     assert_eq!(stopped, json!({ "cancelling": true }));
-    assert_eq!(w.gate("c1", &call).unwrap()["continue"], false);
+    // Neither this call nor the turn goes on.
+    let gate = w.gate("c1", &call).unwrap();
+    assert_eq!(gate["continue"], false);
+    assert_eq!(gate["hookSpecificOutput"]["permissionDecision"], "deny");
     ticks(&w, "looks", {
         let mut looks = 0;
         move |_| {
@@ -809,4 +816,99 @@ async fn the_rule_is_listed_and_goes_at_once() {
     let removed = w.permissions_remove("c1", id).await.unwrap();
     assert_eq!(removed, json!({ "removed": true, "state": "removed" }));
     assert!(!w.peers_ruled("c1"));
+}
+
+// Prevents: "Delivered" on a message Claude Code dropped as it was let
+// through (2.1.357: it reads as the sender's one before it), or on one
+// nothing says Claude gets.
+#[tokio::test]
+async fn a_message_claude_code_dropped_is_not_said_delivered() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    let lines = std::fs::read_to_string(root.join("lines/1")).unwrap();
+    let mut said: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+    said["content"] = json!(
+        "That held message was NOT delivered: this session's inbox guard (per-sender rate limit or queue capacity) had no room for it when you approved, so it was dropped."
+    );
+    std::fs::write(root.join("lines/1"), format!("{said}\n")).unwrap();
+    let first = card(&w, 1).await;
+    choose(&w, &first, "Deliver");
+    ticks(&w, "dropped", |w| {
+        phase(w).is_none() && relays(w).len() == 2
+    })
+    .await;
+    assert_eq!(
+        relays(&w)[1],
+        (json!(first), json!("applied"), json!("dropped"))
+    );
+    // Nothing said at all.
+    hold(root, 2, "two");
+    std::fs::write(root.join("lines/2"), "").unwrap();
+    let second = card(&w, 2).await;
+    choose(&w, &second, "Deliver");
+    ticks(&w, "gone", |w| phase(w).is_none() && relays(w).len() == 4).await;
+    assert_eq!(
+        relays(&w)[3],
+        (json!(second), json!("applied"), json!("closed_in_terminal"))
+    );
+    assert!(told(&w).is_empty());
+    w.stop();
+}
+
+// Prevents: a key pressed again into a Claude Code that is slow to take it:
+// both move the selection later, and the Enter for "Deliver" declines.
+#[tokio::test]
+async fn a_key_is_not_pressed_again_before_it_is_taken() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    std::fs::write(root.join("deaf"), "").unwrap();
+    hold(root, 1, "one");
+    let question = card(&w, 1).await;
+    choose(&w, &question, "Deliver");
+    ticks(&w, "failed", |w| {
+        relays(w).last().is_some_and(|r| r.1 == "failed")
+    })
+    .await;
+    assert_eq!(
+        relays(&w).last().unwrap().2,
+        "Claude Code did not take the key"
+    );
+    assert_eq!(typed(root), ["arrow"]);
+    w.stop();
+}
+
+// Prevents: an Enter pressed twice into a Claude Code that hangs, the second
+// of which answers a message the person has not seen.
+#[tokio::test]
+async fn an_answer_given_again_presses_enter_once() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let w = worker(root);
+    hold(root, 1, "one");
+    hold(root, 2, "two");
+    let first = card(&w, 1).await;
+    std::fs::write(root.join("frozen"), "").unwrap();
+    // Past the key it may be waiting for.
+    sleep_ms(300).await;
+    choose(&w, &first, "Decline");
+    let failed =
+        |n: usize| move |w: &Worker| relays(w).iter().filter(|r| r.1 == "failed").count() == n;
+    ticks(&w, "failed", failed(1)).await;
+    assert_eq!(w.retry_held("c1", &first).await, Some(false));
+    assert_eq!(
+        relays(&w).last().unwrap().2,
+        "Claude Code did not take the key"
+    );
+    std::fs::remove_file(root.join("frozen")).unwrap();
+    let second = card(&w, 2).await;
+    assert_ne!(first, second);
+    assert_eq!(typed(root), ["deny 1"]);
+    assert_eq!(
+        relays(&w).last().unwrap(),
+        &(json!(first), json!("applied"), json!("declined"))
+    );
+    w.stop();
 }

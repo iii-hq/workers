@@ -660,8 +660,18 @@ impl Worker {
     async fn on_system(self: &Arc<Self>, id: &str, entry: &Value) {
         let subtype = entry["subtype"].as_str().unwrap_or_default();
         if subtype == "turn_duration" {
-            // What a Stop was owed for ended.
-            self.with(id, |s| s.stop_owed = false);
+            // What a Stop was owed for ended (`Worker::gate`).
+            let stopped = self.with(id, |s| {
+                let stopped =
+                    std::mem::take(&mut s.stop_owed) && s.turn.as_ref().is_some_and(|t| t.stopping);
+                if stopped {
+                    crate::cli::steer::turn_ended(s);
+                }
+                stopped
+            });
+            if stopped == Some(true) {
+                return self.end_turn(id, "cancelled", json!({}), false).await;
+            }
             // No Chat turn: the one for this (a typed prompt, a wake) has not
             // started yet, and ends as soon as it does.
             match self

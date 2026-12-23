@@ -125,6 +125,15 @@ impl Look {
         let at = self.options.iter().position(|o| o == option)?;
         Some(at as isize - self.selected as isize)
     }
+
+    /// A step to the option beside the selected one, none past an end.
+    pub fn aside(&self) -> isize {
+        if self.selected + 1 < self.options.len() {
+            1
+        } else {
+            -1
+        }
+    }
 }
 
 /// The held message `screen` shows at its bottom, when all of the dialog can
@@ -582,6 +591,8 @@ impl Choice {
 
 pub const DELIVERED: &str = "delivered";
 pub const DECLINED: &str = "declined";
+/// Let through, and dropped by Claude Code.
+pub const DROPPED: &str = "dropped";
 
 /// The card for the held message `dialog` from `sender` (held-messages §1).
 /// `whole`: its whole text, checked against the dialog. `everywhere`: a
@@ -703,6 +714,9 @@ pub enum Told {
     /// Claude gets `count` of them.
     Released { count: usize, by: Release },
     /// Nobody answered in time.
+    Expired,
+    /// The person let it through, and Claude Code dropped it all the same:
+    /// it reads as the sender's last one, or its queue is full.
     Dropped,
 }
 
@@ -723,15 +737,18 @@ pub enum Release {
 pub fn told(entry: &Value) -> Option<Told> {
     static HELD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?s)^Held peer message — from (\S+).*?; preview: «(.*?)»(?: …\[[\d.,]+ lines?, ([\d.,]+) chars? total\b[^\]]*\])? — not delivered to Claude \((\d+) held\)",
+            r"(?s)^Held peer message — from (\S+).*?; preview: «(.*)»(?: …\[[\d.,]+ lines?, ([\d.,]+) chars? total\b[^\]]*\])? — not delivered to Claude \((\d+) held\)",
         )
         .unwrap()
     });
     static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^Released (\d+) held cross-session messages? to Claude's queue \((.*)\)")
+        Regex::new(r"^Released (?:(\d+) held cross-session messages?|the held message from .*) to Claude's queue \((.*)")
             .unwrap()
     });
     static DROPPED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^That held message (was NOT delivered|wasn't delivered|was already released or dropped)\b").unwrap()
+    });
+    static EXPIRED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(a|\d+) held (cross-session )?messages? (was|were) dropped because nobody answered").unwrap()
     });
     if entry["type"] != "system" || entry["subtype"] != "informational" {
@@ -748,9 +765,15 @@ pub fn told(entry: &Value) -> Option<Told> {
             _ => Release::Other,
         };
         return Some(Told::Released {
-            count: found[1].parse().ok()?,
+            count: match found.get(1) {
+                Some(count) => count.as_str().parse().ok()?,
+                None => 1,
+            },
             by,
         });
+    }
+    if EXPIRED.is_match(said) {
+        return Some(Told::Expired);
     }
     if DROPPED.is_match(said) {
         return Some(Told::Dropped);

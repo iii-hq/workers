@@ -1015,9 +1015,16 @@ impl Worker {
         // Stopped while a held message's dialog kept Escape from it.
         if self.with(id, |s| s.stop_owed) == Some(true) {
             tracing::info!(session = %id, %tool, "Claude stops at this call: the turn was stopped");
+            // The turn ends after this call, which would run first.
+            let why = "Stopped from the Chat.";
             return Some(json!({
                 "continue": false,
-                "stopReason": "Stopped from the Chat.",
+                "stopReason": why,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": why,
+                },
             }));
         }
         if tool == "AskUserQuestion" {
