@@ -202,7 +202,7 @@ macro_rules! register {
     }};
 }
 
-const LEFT_ID: &str = "voice::on-worker-change";
+const WORKER_CHANGE_ID: &str = "voice::on-worker-change";
 
 /// An engine change as its observer gets it.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -216,29 +216,35 @@ struct WorkerChangeAck {
     ok: bool,
 }
 
-/// The connection that left, when that is the change.
-fn who_left(change: &WorkerChange) -> Option<&str> {
-    let left = change.output["event"] == "worker_disconnected";
-    change.output["worker_id"].as_str().filter(|_| left)
+impl WorkerChange {
+    /// Passes on who has said its name, and has its functions by then, and who
+    /// left.
+    fn tell(&self, came: impl FnOnce(&str), left: impl FnOnce(&str)) {
+        let connection = self.output["worker_id"].as_str();
+        match (self.output["event"].as_str(), connection) {
+            (Some("worker_metadata_updated"), Some(connection)) => came(connection),
+            (Some("worker_disconnected"), Some(connection)) => left(connection),
+            _ => {}
+        }
+    }
 }
 
-/// Tells [`Steps`] who leaves: a step whose fp came and went would otherwise be
-/// taken for a call of nobody.
-pub fn follow_who_leaves(iii: &IIIClient, steps: Steps) {
+/// Tells [`Steps`] who comes and who leaves. Without the first, a page that
+/// calls before it has said its name waits, and may be refused; without the
+/// second, a step whose fp came and went is taken for a call of nobody.
+pub fn follow_who_comes_and_leaves(iii: &IIIClient, steps: Steps) {
     iii.register_function(
-        LEFT_ID,
+        WORKER_CHANGE_ID,
         RegisterFunction::new(move |change: WorkerChange| {
-            if let Some(connection) = who_left(&change) {
-                steps.left(connection);
-            }
+            change.tell(|who| steps.came(who), |who| steps.left(who));
             Ok::<_, Error>(WorkerChangeAck { ok: true })
         })
-        .description("Internal: which connection left the engine, to tell a step's call.")
+        .description("Internal: who came to the engine and who left, to tell a step's call.")
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );
     iii.observe(
         Source::function("engine::on-workers-changed").capture([Capture::Output]),
-        LEFT_ID,
+        WORKER_CHANGE_ID,
     );
 }
 
@@ -491,16 +497,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_connection_that_left_is_told_to_the_steps() {
-        let change = |output| WorkerChange { output };
-        let left = change(json!({ "event": "worker_disconnected", "worker_id": "c-1" }));
-        assert_eq!(who_left(&left), Some("c-1"));
-        for output in [
-            json!({ "event": "worker_connected", "worker_id": "c-1" }),
-            json!({ "event": "worker_disconnected" }),
-            Value::Null,
+    fn who_said_its_name_and_who_left_are_told_to_the_steps() {
+        for (output, told) in [
+            // Before it says its name: it may still get its functions.
+            (
+                json!({ "event": "worker_connected", "worker_id": "c" }),
+                None,
+            ),
+            (
+                json!({ "event": "worker_metadata_updated", "worker_id": "c" }),
+                Some("c came"),
+            ),
+            (
+                json!({ "event": "worker_disconnected", "worker_id": "c" }),
+                Some("c left"),
+            ),
+            (json!({ "event": "worker_disconnected" }), None),
+            (Value::Null, None),
         ] {
-            assert_eq!(who_left(&change(output)), None);
+            let heard = std::cell::RefCell::new(None);
+            let hear = |who: &str, what| *heard.borrow_mut() = Some(format!("{who} {what}"));
+            let change = WorkerChange { output };
+            change.tell(|who| hear(who, "came"), |who| hear(who, "left"));
+            assert_eq!(heard.into_inner().as_deref(), told, "{:?}", change.output);
         }
     }
 

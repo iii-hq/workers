@@ -206,7 +206,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     });
 
     driver::register(&iii, calls.clone());
-    functions::follow_who_leaves(&iii, state.steps.clone());
+    functions::follow_who_comes_and_leaves(&iii, state.steps.clone());
     functions::register_all(&iii, &state);
     ui::register(&iii);
 

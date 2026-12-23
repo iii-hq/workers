@@ -11,12 +11,22 @@
 //! it looks again.
 //!
 //! A connection has its functions only for part of its life, and a step can
-//! come before and after. One that comes back sends the calls that waited, then
-//! its name, and gets its functions with that: until then it looks like a phone
-//! that has just connected. So the first call of any connection waits for
-//! [`SETTLE`]. One that goes away loses its functions first, and is still counted
-//! as having them ([`Seen::Unclear`]). And one that has left has no name, like a
-//! client that never says one: its worker has to say who left ([`Steps::left`]).
+//! come before and after:
+//!
+//! - One that comes back sends the calls that waited, then its name, and gets its
+//!   functions with that. Until then it looks like a phone that has just
+//!   connected, and whoever wrote the steps decides how much is sent in between:
+//!   a short wait isn't enough. So a call without a name is answered once the
+//!   engine says that its connection has come ([`Steps::came`]), which it does
+//!   after it gave it its functions. It doesn't say it of everyone when many come
+//!   at once: then this asks for it, and gives up after [`NAMED_BY`]. The next
+//!   call has the name.
+//! - One that goes away loses its functions first, and is still counted as having
+//!   them ([`Seen::Unclear`]). One that has left can't be looked up
+//!   ([`Steps::left`]).
+//!
+//! The worker passes both on from the engine's `on-workers-changed`. What is
+//! left for the clock is how long the engine takes over these ([`SETTLE`]).
 //!
 //! Nothing here is about queues: another worker can take this file as it is.
 
@@ -28,6 +38,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::protocol::Caller;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
+use tokio::sync::{OnceCell, Semaphore};
 use tokio::time::Instant;
 
 /// What only the worker that runs steps has.
@@ -36,17 +47,26 @@ const RUN_STEPS: [&str; 2] = ["fp::batch", "fp::pipe"];
 const STEPS_WORKER: &str = "fp";
 const WORKER_INFO_FN: &str = "engine::workers::info";
 const LIST_WORKERS_FN: &str = "engine::workers::list";
-/// How long a connection may take from its first call here to having its name
-/// and its functions. On fps that come back it took 2 ms, and 15 ms on a machine
-/// that was busy. A person doesn't notice it.
+const LIST_FUNCTIONS_FN: &str = "engine::functions::list";
+/// How long the engine may take to give a connection that has a name its
+/// functions, and to say that one has left. On fps that come back it took 2 ms,
+/// and 15 ms on a machine that was busy. A person doesn't notice it.
 const SETTLE: Duration = Duration::from_millis(60);
-/// An engine that is slow to answer is as slow with the connection: it gets this
-/// many times what the answer took, when that is more.
+/// An engine that is slow to answer is as slow with that: it gets this many
+/// times what the answer took when that is more, up to `LONGEST`.
 const SLOWER: u32 = 20;
-/// How long it is looked for when it isn't where it said, and how often.
-const GIVE_UP: Duration = Duration::from_millis(300);
+const LONGEST: Duration = Duration::from_secs(2);
+/// A call that came before its connection's name waits no longer than this for it.
+const NAMED_BY: Duration = Duration::from_secs(5);
+/// A connection that isn't where it said is looked for again after this long,
+/// then after twice as long, and so on.
 const PAUSE: Duration = Duration::from_millis(20);
-/// A call waits no longer than this for an engine that doesn't answer.
+const LOOKS: u32 = 5;
+/// Lookups at once. More of them only make the engine slow for each other, and
+/// each would take that for a slow engine.
+const AT_ONCE: usize = 16;
+/// The engine has this long to answer a look. The wait for a turn isn't in it: a
+/// late answer is better than none.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// Past this many connections, those that are of no more use are forgotten.
 const MANY: usize = 1_000;
@@ -55,20 +75,38 @@ const MANY: usize = 1_000;
 #[derive(Clone)]
 pub struct Steps {
     iii: Arc<IIIClient>,
-    known: Known,
+    known: Arc<Known>,
 }
 
-/// By connection.
-type Known = Arc<Mutex<HashMap<String, Memory>>>;
+struct Known {
+    connections: Mutex<HashMap<String, Memory>>,
+    turns: Semaphore,
+}
 
-#[derive(Clone, Copy)]
+impl Default for Known {
+    fn default() -> Self {
+        Self {
+            connections: Mutex::default(),
+            turns: Semaphore::new(AT_ONCE),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Memory {
-    /// When it first called, or left.
-    first: Instant,
+    /// When it first called or left, and from then on when it came.
+    since: Instant,
+    came: bool,
     /// Whether it runs steps, once it has functions.
     told: Option<bool>,
     left: Option<Instant>,
+    /// The lookup that is going on, for the calls it made under this name.
+    asking: Option<(Option<String>, Arc<OnceCell<Told>>)>,
 }
+
+/// Whether a connection runs steps, and whether it has functions. `None` when
+/// that can't be told.
+type Told = Option<(bool, bool)>;
 
 /// What the engine says of a connection at one moment.
 #[derive(Clone, Copy, PartialEq)]
@@ -79,9 +117,12 @@ enum Seen {
     Others,
     /// It has no functions: a phone, a browser, an `iii call`.
     Bare,
-    /// It isn't there, or has no process and didn't say its name when it called:
-    /// the engine tells of those by their name only.
+    /// It isn't where its name says.
     Missing,
+    /// It called before it said its name and has no process, so the engine only
+    /// tells that it doesn't run steps: a page that calls as it opens, or one
+    /// that has left.
+    Unnamed,
     /// It is going away, has another name by now, or the engine doesn't answer.
     Unclear,
 }
@@ -90,26 +131,33 @@ impl Steps {
     pub fn new(iii: Arc<IIIClient>) -> Self {
         Self {
             iii,
-            known: Known::default(),
+            known: Arc::default(),
         }
     }
 
+    /// Takes note that `connection` has said its name and has its functions: the
+    /// `worker_id` of a `worker_metadata_updated`, from the engine's
+    /// `on-workers-changed`. A worker that doesn't pass it on refuses the calls
+    /// that a page makes before it says its name.
+    pub fn came(&self, connection: &str) {
+        comes(&self.known, connection);
+    }
+
     /// Takes note that `connection` left: the `worker_id` of a
-    /// `worker_disconnected`, from the engine's `on-workers-changed`. A worker
-    /// that doesn't pass it on answers a step whose fp came back and left again
-    /// before it said its name.
+    /// `worker_disconnected`, from the same. A worker that doesn't pass it on
+    /// answers a step whose fp came back, without its process, and left again.
     pub fn left(&self, connection: &str) {
-        note(&self.known, connection, |memory| {
-            memory.left = Some(Instant::now());
-        });
+        leaves(&self.known, connection);
     }
 
     /// Whether the call that is being answered is a step. `None` when that
     /// can't be told: the caller is gone, or the engine doesn't answer.
     ///
     /// It asks nothing for a call made from another function, and for a
-    /// connection it knows to have functions. Otherwise it asks once, and the
-    /// first call of a connection waits for [`SETTLE`] before.
+    /// connection it knows to have functions. Otherwise it asks the engine, once
+    /// the connection has been there for [`SETTLE`]. When the engine is slow to
+    /// answer it asks again later: after up to [`LONGEST`], and the time of two
+    /// answers.
     pub async fn is_step(&self) -> Option<bool> {
         let caller = iii_sdk::current_invocation().and_then(|invocation| invocation.caller);
         let ask = |function_id: &'static str, payload: Value| {
@@ -173,69 +221,141 @@ async fn tell<Answer: Future<Output = Option<Value>>>(
     let Some(connection) = caller.worker_id else {
         return Some(false);
     };
-    let memory = note(known, &connection, |_| {});
+    // Calls made together, as a page does when it opens, share one lookup.
+    let name = caller.worker_name;
+    let mut lookup = Arc::default();
+    let memory = note(known, &connection, |memory| match &memory.asking {
+        _ if memory.told.is_some() => {}
+        Some((under, going)) if *under == name => lookup = going.clone(),
+        _ => memory.asking = Some((name.clone(), lookup.clone())),
+    });
     if memory.told.is_some() {
         return memory.told;
     }
-    let name = caller.worker_name.as_deref();
-    let lookup = async {
-        tokio::time::sleep_until(memory.first + SETTLE).await;
-        look_until_told(&connection, name, memory.first, ask).await
-    };
-    let (step, has_functions) = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await.ok()??;
-    let memory = note(known, &connection, |memory| {
-        // One without functions may still get them.
-        memory.told = memory.told.or(has_functions.then_some(step));
+    let name = name.as_deref();
+    let look = || look_until_told(&connection, name, known, ask);
+    let told = *lookup.get_or_init(look).await;
+    note(known, &connection, |memory| {
+        // The next call asks again: one without functions may still get them.
+        let this = |(_, going): &mut (_, Arc<_>)| Arc::ptr_eq(going, &lookup);
+        memory.asking.take_if(this);
+        if let Some((step, true)) = told {
+            memory.told = Some(step);
+        }
     });
-    if name.is_none() && !has_functions && memory.left.is_some() {
-        return None;
-    }
-    Some(step)
+    told.map(|(step, _)| step)
+}
+
+fn comes(known: &Known, connection: &str) {
+    note(known, connection, |memory| {
+        // One that says another name later has its functions already.
+        if !memory.came {
+            memory.since = Instant::now();
+            memory.came = true;
+        }
+    });
+}
+
+fn leaves(known: &Known, connection: &str) {
+    note(known, connection, |memory| {
+        memory.left = Some(Instant::now())
+    });
 }
 
 /// Writes down what is new of `connection`, and gives what is known of it.
 fn note(known: &Known, connection: &str, new: impl FnOnce(&mut Memory)) -> Memory {
-    let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = known.connections.lock();
+    let mut known = known.unwrap_or_else(PoisonError::into_inner);
     if known.len() >= MANY && !known.contains_key(connection) {
-        // A call that is being looked up needs to know who left meanwhile.
+        // A call that is being looked up needs to know who left meanwhile, and one
+        // of who has just left may still come. What was told is for as long as
+        // the connection is there.
         let recent = |at: Instant| at.elapsed() < LOOKUP_TIMEOUT;
-        known.retain(|_, memory| memory.left.is_none_or(recent));
+        known.retain(|_, memory| memory.asking.is_some() || memory.left.is_none_or(recent));
         if known.len() >= MANY {
-            known.retain(|_, memory| memory.left.is_some() || recent(memory.first));
+            known.retain(|_, memory| {
+                memory.asking.is_some() || memory.told.is_some() || recent(memory.since)
+            });
         }
     }
     let memory = known.entry(connection.to_string()).or_insert(Memory {
-        first: Instant::now(),
+        since: Instant::now(),
+        came: false,
         told: None,
         left: None,
+        asking: None,
     });
     new(memory);
-    *memory
+    memory.clone()
 }
 
-/// Whether `connection` runs steps, and whether it has functions. `name` is
-/// what it was called when it made the call, `first` when it first called.
+/// `name` is what `connection` was called when it made the call.
 async fn look_until_told<Answer: Future<Output = Option<Value>>>(
     connection: &str,
     name: Option<&str>,
-    first: Instant,
+    known: &Known,
     ask: impl Fn(&'static str, Value) -> Answer,
-) -> Option<(bool, bool)> {
-    let started = Instant::now();
-    loop {
+) -> Told {
+    let now = || note(known, connection, |_| {});
+    let look = async || {
+        let _turn = known.turns.acquire().await;
+        // Nobody waits for the answer, and others wait for the turn.
+        if now().left.is_some() {
+            return None;
+        }
+        // What it takes is counted from its turn: the wait for that says nothing
+        // of the engine, and the connection grows older in it.
         let asked = Instant::now();
-        let seen = look(connection, name, &ask).await;
-        let settled = first.elapsed() >= asked.elapsed() * SLOWER;
-        match (seen, name) {
-            (Seen::Runs, _) => return Some((true, true)),
-            // What runs steps has its functions by now, and its own name.
-            (Seen::Others | Seen::Bare, _) | (Seen::Missing, None) if settled => {
+        let look = look(connection, name, &ask);
+        let seen = tokio::time::timeout(LOOKUP_TIMEOUT, look).await.ok()?;
+        let settle = (asked.elapsed() * SLOWER).clamp(SETTLE, LONGEST);
+        Some((seen, settle))
+    };
+    let called = Instant::now();
+    let mut again = SETTLE;
+    while name.is_none() && !now().came {
+        if now().left.is_some() || called.elapsed() >= NAMED_BY {
+            return None;
+        }
+        if called.elapsed() < again {
+            tokio::time::sleep(PAUSE).await;
+            continue;
+        }
+        again *= 3;
+        if let (Seen::Runs | Seen::Others | Seen::Bare, _) = look().await? {
+            // The engine lists it, so it has said its name.
+            comes(known, connection);
+        }
+    }
+    tokio::time::sleep_until(now().since + SETTLE).await;
+    let mut looks = 0;
+    loop {
+        let (seen, settle) = look().await?;
+        match seen {
+            Seen::Runs => return Some((true, true)),
+            Seen::Others | Seen::Bare | Seen::Unnamed => {
+                // What runs steps has its functions by then.
+                let settled = now().since + settle;
+                if Instant::now() < settled {
+                    tokio::time::sleep_until(settled).await;
+                    continue;
+                }
+                if seen == Seen::Unnamed {
+                    // If it has left, that is heard by then.
+                    tokio::time::sleep(settle).await;
+                    if now().left.is_some() {
+                        return None;
+                    }
+                }
                 return Some((false, seen == Seen::Others));
             }
-            (Seen::Unclear, _) | (Seen::Missing, Some(_)) if started.elapsed() >= GIVE_UP => {
-                return None;
+            Seen::Unclear | Seen::Missing => {
+                looks += 1;
+                if looks == LOOKS {
+                    return None;
+                }
+                tokio::time::sleep(PAUSE * 2_u32.pow(looks - 1)).await;
             }
-            _ => tokio::time::sleep(PAUSE).await,
         }
     }
 }
@@ -266,15 +386,14 @@ async fn look<Answer: Future<Output = Option<Value>>>(
             return Seen::Bare;
         }
         if now["name"].is_null() {
-            // What runs steps says its name together with its process.
-            return Seen::Others;
+            return among_steps(connection, Seen::Others, ask).await;
         }
         let who = json!({ "name": now["name"], "namespace": now["namespace"] });
         return under(connection, who, ask).await.unwrap_or(Seen::Unclear);
     }
     // A connection without a process isn't listed.
     let Some(name) = name else {
-        return Seen::Missing;
+        return among_steps(connection, Seen::Unnamed, ask).await;
     };
     let namespaces: BTreeSet<&str> = workers
         .iter()
@@ -287,6 +406,38 @@ async fn look<Answer: Future<Output = Option<Value>>>(
         }
     }
     Seen::Missing
+}
+
+/// Looks for `connection` among those that run steps, when the engine doesn't
+/// tell its functions: a step can register its worker without a name or without
+/// a process. `other` is what it is when it is none of them.
+async fn among_steps<Answer: Future<Output = Option<Value>>>(
+    connection: &str,
+    other: Seen,
+    ask: &impl Fn(&'static str, Value) -> Answer,
+) -> Seen {
+    let which = json!({ "prefix": format!("{STEPS_WORKER}::"), "include_internal": true });
+    let Some(listed) = ask(LIST_FUNCTIONS_FN, which).await else {
+        return Seen::Unclear;
+    };
+    let Some(functions) = listed["functions"].as_array() else {
+        return Seen::Unclear;
+    };
+    for function in functions.iter().filter(|function| runs_steps(function)) {
+        let who = json!({ "name": function["worker_name"], "namespace": function["namespace"] });
+        match ask(WORKER_INFO_FN, who).await {
+            Some(found) if found["worker"]["id"] == connection => return Seen::Runs,
+            Some(found) if found["worker"]["id"].is_string() => {}
+            // It has no name either, or another one by now.
+            _ => return Seen::Unclear,
+        }
+    }
+    other
+}
+
+fn runs_steps(function: &Value) -> bool {
+    let id = function["function_id"].as_str();
+    id.is_some_and(|id| RUN_STEPS.contains(&id))
 }
 
 /// What the engine has under a name, if that is `connection`.
@@ -304,11 +455,7 @@ fn seen(found: &Value) -> Seen {
     let Some(functions) = found["functions"].as_array() else {
         return Seen::Unclear;
     };
-    let runs_steps = functions.iter().any(|function| {
-        let id = function["function_id"].as_str();
-        id.is_some_and(|id| RUN_STEPS.contains(&id))
-    });
-    if runs_steps {
+    if functions.iter().any(runs_steps) {
         Seen::Runs
     } else if found["worker"]["function_count"] != functions.len() {
         // It is going away: its functions are gone already, and still counted.
@@ -340,12 +487,6 @@ mod tests {
         count: usize,
     }
 
-    fn leaves(known: &Known, connection: &str) {
-        note(known, connection, |memory| {
-            memory.left = Some(Instant::now())
-        });
-    }
-
     /// A phone or a browser.
     fn screen(id: &'static str, name: &'static str) -> Connection {
         Connection {
@@ -369,11 +510,16 @@ mod tests {
         }
     }
 
-    fn nameless(id: &'static str) -> Connection {
+    fn unnamed(connection: Connection) -> Connection {
         Connection {
             name: None,
-            ..screen(id, "")
+            ..connection
         }
+    }
+
+    /// Before it says its name. Its functions wait for that.
+    fn arriving(id: &'static str) -> Connection {
+        unnamed(screen(id, ""))
     }
 
     fn within(namespace: &'static str, connection: Connection) -> Connection {
@@ -395,7 +541,17 @@ mod tests {
                 json!({ "id": c.id, "name": c.name, "namespace": c.namespace, "pid": c.pid,
                     "function_count": c.count })
             };
-            let answer = if function_id == LIST_WORKERS_FN {
+            let answer = if function_id == LIST_FUNCTIONS_FN {
+                assert_eq!(payload["prefix"], "fp::");
+                let rows = there.iter().flat_map(|c| {
+                    let ids = c.functions.iter().filter(|id| id.starts_with("fp::"));
+                    ids.map(|id| {
+                        json!({ "function_id": id, "namespace": c.namespace,
+                            "worker_name": c.name.unwrap_or_default() })
+                    })
+                });
+                Some(json!({ "functions": rows.collect::<Vec<_>>() }))
+            } else if function_id == LIST_WORKERS_FN {
                 let listed = there.iter().filter(|c| c.pid.is_some());
                 Some(json!({ "workers": listed.map(row).collect::<Vec<_>>() }))
             } else {
@@ -428,6 +584,28 @@ mod tests {
         })
     }
 
+    /// What a call of `c` gets, and after how many ms, when the engine tells of
+    /// it `came` ms after the call.
+    async fn told_of(
+        caller: Option<Caller>,
+        came: Option<u64>,
+        known: &Known,
+        ask: impl Fn(&'static str, Value) -> std::future::Ready<Option<Value>>,
+    ) -> (Option<bool>, u128) {
+        let called = Instant::now();
+        let told = async {
+            let told = tell(caller, known, ask).await;
+            (told, called.elapsed().as_millis())
+        };
+        let heard = async {
+            if let Some(ms) = came {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                comes(known, "c");
+            }
+        };
+        tokio::join!(told, heard).0
+    }
+
     fn from(id: &str, name: &str, function_id: &str) -> Option<Caller> {
         by(id, Some(name)).map(|caller| Caller {
             function_id: Some(function_id.to_string()),
@@ -442,56 +620,87 @@ mod tests {
         type Case<'a> = (
             &'a str,
             Option<Caller>,
-            Box<dyn Fn(u128) -> Vec<Connection>>,
-            u64,
+            Option<u64>,
+            fn(u128) -> Vec<Connection>,
+            [u128; 2],
         );
-        let cases: Vec<Case> = vec![
+        const PHONE: fn(u128) -> Vec<Connection> = |_| vec![screen("c", "phone")];
+        const WORKER: fn(u128) -> Vec<Connection> =
+            |_| vec![program("c", "harness", &["harness::send"])];
+        let cases: [Case; 13] = [
             (
-                "a phone that said its name",
+                "a phone that was there before this worker",
                 by("c", Some("phone")),
-                Box::new(|_| vec![screen("c", "phone")]),
-                60,
+                None,
+                PHONE,
+                [60, 0],
             ),
             (
-                "one whose call came before the engine had its name",
-                by("c", None),
-                Box::new(|ms| {
-                    vec![if ms < 5 {
-                        nameless("c")
-                    } else {
-                        screen("c", "phone")
-                    }]
-                }),
-                60,
+                "a phone that has just come",
+                by("c", Some("phone")),
+                Some(0),
+                PHONE,
+                [60, 0],
             ),
             (
-                "one that never says a name",
+                "one whose call came before its name",
                 by("c", None),
-                Box::new(|_| vec![nameless("c")]),
-                60,
+                Some(5),
+                |ms| match ms {
+                    0..5 => vec![arriving("c")],
+                    _ => vec![screen("c", "phone")],
+                },
+                [125, 60],
+            ),
+            (
+                "one with a lot to send before its name",
+                by("c", None),
+                Some(3_000),
+                |ms| match ms {
+                    0..3_000 => vec![arriving("c")],
+                    _ => vec![screen("c", "phone")],
+                },
+                [3_120, 60],
+            ),
+            (
+                "a program the engine didn't tell of",
+                by("c", None),
+                None,
+                |_| vec![program("c", "job", &[])],
+                [120, 0],
+            ),
+            (
+                "a program that called before its name",
+                by("c", None),
+                Some(5),
+                |_| vec![program("c", "job", &[])],
+                [65, 0],
             ),
             (
                 "one that is back while its old connection is there",
                 by("c", Some("phone")),
-                Box::new(|ms| {
+                None,
+                |ms| {
                     let old = (ms < 70).then(|| screen("c-old", "phone"));
                     old.into_iter().chain([screen("c", "phone")]).collect()
-                }),
-                80,
+                },
+                [80, 0],
             ),
             (
                 "`iii call`, while others run",
                 by("c", Some("iii-cli:call")),
-                Box::new(|_| {
+                Some(0),
+                |_| {
                     let other = |id| program(id, "iii-cli:call", &[]);
                     vec![other("c-1"), other("c-2"), other("c"), other("c-3")]
-                }),
-                60,
+                },
+                [60, 0],
             ),
             (
                 "a phone with somebody else's name, in another namespace",
                 by("c", Some("phone")),
-                Box::new(|_| {
+                None,
+                |_| {
                     let here = program("c-shop", "shop", &["shop::x"]);
                     let same = program("c-other", "phone", &["phone::x"]);
                     vec![
@@ -499,24 +708,27 @@ mod tests {
                         within("shop", here),
                         within("shop", screen("c", "phone")),
                     ]
-                }),
-                60,
+                },
+                [60, 0],
             ),
+            ("a worker", by("c", Some("harness")), None, WORKER, [60, 0]),
             (
-                "a worker",
-                by("c", Some("harness")),
-                Box::new(|_| vec![program("c", "harness", &["harness::send"])]),
-                60,
+                "a worker that never says a name",
+                by("c", None),
+                Some(0),
+                |_| vec![unnamed(program("c", "", &["shop::x"]))],
+                [60, 0],
             ),
             (
                 "a worker's function, which has nothing to look up",
                 from("c", "harness", "harness::send"),
-                Box::new(|_| vec![]),
-                0,
+                None,
+                |_| vec![],
+                [0, 0],
             ),
-            ("the engine", None, Box::new(|_| vec![]), 0),
+            ("the engine", None, None, |_| vec![], [0, 0]),
         ];
-        for (who, caller, at, first) in cases {
+        for (who, caller, came, at, waits) in cases {
             for fp in [false, true] {
                 let there = |ms| {
                     let mut there = at(ms);
@@ -524,15 +736,18 @@ mod tests {
                     there
                 };
                 let (known, ask) = (Known::default(), engine(there));
-                for wait in [first, 0] {
-                    let called = Instant::now();
-                    let told = tell(caller.clone(), &known, &ask).await;
-                    assert_eq!(told, Some(false), "{who}, fp: {fp}");
-                    let waited = called.elapsed();
-                    assert_eq!(waited, Duration::from_millis(wait), "{who}, fp: {fp}");
+                for (came, waits) in [(came, waits[0]), (None, waits[1])] {
+                    let told = told_of(caller.clone(), came, &known, &ask).await;
+                    assert_eq!(told, (Some(false), waits), "{who}, fp: {fp}");
                 }
             }
         }
+        // One that came a while ago has its functions if it has any.
+        let known = Known::default();
+        comes(&known, "c");
+        tokio::time::sleep(SETTLE).await;
+        let told = told_of(by("c", Some("phone")), None, &known, engine(PHONE)).await;
+        assert_eq!(told, (Some(false), 0));
     }
 
     /// The names a step gives its worker, and what its connection looks like
@@ -543,37 +758,57 @@ mod tests {
         type Case<'a> = (
             &'a str,
             Option<Caller>,
+            Option<u64>,
             fn(u128) -> Vec<Connection>,
             Option<bool>,
         );
-        let cases: [Case; 14] = [
+        let cases: [Case; 23] = [
             (
                 "under its own name",
                 by("c", Some("fp")),
+                None,
                 |_| vec![],
                 Some(true),
             ),
             (
                 "by the function it calls from",
                 from("c", "helper", "fp::pipe"),
+                None,
                 |_| vec![],
                 Some(true),
             ),
             (
                 "under another name",
                 by("c", Some("helper")),
+                None,
                 |_| vec![program("c", "helper", FP)],
+                Some(true),
+            ),
+            (
+                "of an fp from before `fp::batch`",
+                by("c", Some("helper")),
+                None,
+                |_| vec![program("c", "helper", &["fp::get", "fp::pipe"])],
+                Some(true),
+            ),
+            (
+                "of one that has only `fp::batch`",
+                by("c", Some("helper")),
+                None,
+                |_| vec![program("c", "helper", &["fp::batch", "fp::get"])],
                 Some(true),
             ),
             (
                 "renamed again since it called",
                 by("c", Some("helper")),
+                None,
                 |_| vec![program("c", "another", FP)],
                 Some(true),
             ),
             (
                 "with a phone's name",
                 by("c", Some("phone")),
+                None,
                 |_| {
                     vec![
                         screen("c-phone", "phone"),
@@ -585,16 +820,77 @@ mod tests {
             (
                 "back, before it says its name",
                 by("c", None),
+                Some(18),
                 |ms| match ms {
-                    0..15 => vec![nameless("c")],
+                    0..15 => vec![arriving("c")],
                     15..18 => vec![program("c", "helper", &[])],
                     _ => vec![program("c", "helper", FP)],
                 },
                 Some(true),
             ),
             (
+                "back, with a lot to send before its name",
+                by("c", None),
+                Some(3_000),
+                |ms| match ms {
+                    0..3_000 => vec![arriving("c")],
+                    _ => vec![program("c", "helper", FP)],
+                },
+                Some(true),
+            ),
+            (
+                "back, with more than it is waited for",
+                by("c", None),
+                Some(9_000),
+                |_| vec![arriving("c")],
+                None,
+            ),
+            (
+                "back, and the engine doesn't tell of it",
+                by("c", None),
+                None,
+                |ms| match ms {
+                    0..2_000 => vec![arriving("c")],
+                    2_000..2_010 => vec![program("c", "helper", &[])],
+                    _ => vec![program("c", "helper", FP)],
+                },
+                Some(true),
+            ),
+            (
+                "back, with a name from a step, that has no process",
+                by("c", None),
+                Some(5),
+                |_| {
+                    vec![Connection {
+                        pid: None,
+                        ..program("c", "x", FP)
+                    }]
+                },
+                Some(true),
+            ),
+            (
+                "back, with a process from a step, that has no name",
+                by("c", None),
+                Some(5),
+                |_| vec![unnamed(program("c", "", FP))],
+                None,
+            ),
+            (
+                "back, with neither",
+                by("c", None),
+                Some(5),
+                |_| {
+                    vec![unnamed(Connection {
+                        pid: None,
+                        ..program("c", "", FP)
+                    })]
+                },
+                None,
+            ),
+            (
                 "back, by its name, without its functions",
                 by("c", Some("helper")),
+                None,
                 |ms| match ms {
                     0..15 => vec![program("c", "helper", &[])],
                     15..18 => vec![program("c", "helper", SOME)],
@@ -605,12 +901,21 @@ mod tests {
             (
                 "back, with the first of its functions",
                 by("c", Some("helper")),
+                None,
                 |ms| vec![program("c", "helper", if ms < 15 { SOME } else { FP })],
+                Some(true),
+            ),
+            (
+                "back, and its functions later than the engine tells of it",
+                by("c", Some("helper")),
+                Some(50),
+                |ms| vec![program("c", "helper", if ms < 90 { SOME } else { FP })],
                 Some(true),
             ),
             (
                 "back, with a name of its own choice first, as a phone says it",
                 by("c", Some("phone")),
+                None,
                 |ms| match ms {
                     0..15 => vec![screen("c", "phone")],
                     _ => vec![program("c", "helper", FP)],
@@ -620,12 +925,14 @@ mod tests {
             (
                 "back as fp, with a call from before",
                 by("c", None),
+                Some(5),
                 |_| vec![program("c", "fp", &[])],
                 Some(true),
             ),
             (
                 "leaving, its functions gone first",
                 by("c", Some("helper")),
+                None,
                 |ms| {
                     let leaving = Connection {
                         count: 3,
@@ -638,18 +945,21 @@ mod tests {
             (
                 "gone",
                 by("c", Some("helper")),
+                None,
                 |_| vec![program("c-other", "other", &["other::x"])],
                 None,
             ),
             (
                 "gone, and a phone has the name now",
                 by("c", Some("phone")),
+                None,
                 |_| vec![screen("c-phone", "phone")],
                 None,
             ),
             (
                 "back, and a phone's name in the meantime",
                 by("c", Some("phone")),
+                None,
                 |ms| {
                     let own = if ms < 100 { "phone" } else { "helper" };
                     vec![screen("c-phone", "phone"), program("c", own, FP)]
@@ -657,25 +967,41 @@ mod tests {
                 Some(true),
             ),
         ];
-        for (when, caller, at, step) in cases {
-            let told = tell(caller, &Known::default(), engine(at)).await;
-            assert_eq!(told, step, "{when}");
+        for (when, caller, came, at, step) in cases {
+            let told = told_of(caller, came, &Known::default(), engine(at)).await;
+            assert_eq!(told.0, step, "{when}");
         }
     }
 
-    /// It came back, sent what waited and left before it said its name. For the
-    /// engine that is a screen that never said one.
+    /// It came back, sent what waited and left. For the engine that is a page
+    /// that called before it said its name.
     #[tokio::test(start_paused = true)]
     async fn who_left_without_a_name_is_not_answered() {
-        for when in [0, 20] {
-            let known = Known::default();
-            let gone = async {
-                tokio::time::sleep(Duration::from_millis(when)).await;
-                leaves(&known, "c");
-            };
-            let told = tell(by("c", None), &known, engine(|_| vec![]));
-            assert_eq!(tokio::join!(gone, told).1, None, "left after {when} ms");
+        for came in [None, Some(0)] {
+            for when in [0, 20, 100] {
+                let known = Known::default();
+                let gone = async {
+                    tokio::time::sleep(Duration::from_millis(when)).await;
+                    leaves(&known, "c");
+                };
+                let told = told_of(by("c", None), came, &known, engine(|_| vec![]));
+                let told = tokio::join!(gone, told).1;
+                assert_eq!(told.0, None, "came {came:?}, left after {when} ms");
+            }
         }
+        // Nobody waits for that answer, so the engine isn't asked.
+        let asked = AtomicUsize::new(0);
+        let asks = async |_: &'static str, _: Value| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Some(json!({ "workers": [] }))
+        };
+        for name in [None, Some("phone")] {
+            let known = Known::default();
+            comes(&known, "c");
+            leaves(&known, "c");
+            assert_eq!(tell(by("c", name), &known, asks).await, None);
+        }
+        assert_eq!(asked.into_inner(), 0);
         // Who was told before is not asked about again: a program may leave
         // without waiting for the answer.
         let known = Known::default();
@@ -689,21 +1015,100 @@ mod tests {
         assert_eq!(tell(by("c", Some("shop")), &known, gone).await, Some(false));
     }
 
+    /// `engine`, with every answer `late` ms after it was asked.
+    async fn told_late(
+        caller: Option<Caller>,
+        late: u64,
+        at: impl Fn(u128) -> Vec<Connection>,
+    ) -> (Option<bool>, u128) {
+        let quick = engine(at);
+        let called = Instant::now();
+        let slow = |function_id: &'static str, payload: Value| {
+            let answer = quick(function_id, payload);
+            async move {
+                tokio::time::sleep(Duration::from_millis(late)).await;
+                answer.await
+            }
+        };
+        let told = tell(caller, &Known::default(), slow).await;
+        (told, called.elapsed().as_millis())
+    }
+
     /// A machine that is busy is late with everything: with the answer, and with
     /// the functions of a connection that is back.
     #[tokio::test(start_paused = true)]
     async fn a_slow_engine_gets_more_time() {
-        let at = |ms| vec![program("c", "helper", if ms < 150 { &[] } else { FP })];
-        let quick = engine(at);
-        let slow = |function_id: &'static str, payload: Value| {
-            let answer = quick(function_id, payload);
-            async {
-                tokio::time::sleep(Duration::from_millis(9)).await;
-                answer.await
-            }
+        for (late, back) in [(9, 150), (250, 1_900), (1_500, 1_900)] {
+            let at = move |ms| vec![program("c", "helper", if ms < back { &[] } else { FP })];
+            let (told, _) = told_late(by("c", Some("helper")), late, at).await;
+            assert_eq!(told, Some(true), "{late} ms late");
+        }
+    }
+
+    /// And an ordinary call gets its answer, late as it is.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_engine_is_waited_for() {
+        for (late, answered) in [
+            (3, 63),
+            (10, 210),
+            (100, 2_100),
+            (250, 2_250),
+            (1_500, 3_500),
+            (4_000, 4_060),
+        ] {
+            let phone = |_| vec![screen("c", "phone")];
+            let told = told_late(by("c", Some("phone")), late, phone).await;
+            assert_eq!(told, (Some(false), answered), "{late} ms late");
+        }
+    }
+
+    /// Everybody's screen comes back when the network does. An engine is the
+    /// slower the more it is asked at once.
+    #[tokio::test(start_paused = true)]
+    async fn many_at_once_are_answered_in_turns() {
+        let (known, asked) = (Known::default(), AtomicUsize::new(0));
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let ask = async |_: &'static str, who: Value| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            let others = now.fetch_add(1, Ordering::SeqCst);
+            most.fetch_max(others + 1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(1 + others as u64)).await;
+            now.fetch_sub(1, Ordering::SeqCst);
+            let worker = json!({ "id": who["name"], "function_count": 0 });
+            Some(json!({ "worker": worker, "functions": [] }))
         };
-        let told = tell(by("c", Some("helper")), &Known::default(), slow).await;
-        assert_eq!(told, Some(true));
+        let called = Instant::now();
+        let calls = (0..600).map(|n| {
+            let phone = format!("phone-{n}");
+            tell(by(&phone, Some(&phone)), &known, &ask)
+        });
+        let told = futures::future::join_all(calls).await;
+        assert!(told.iter().all(|told| *told == Some(false)));
+        assert_eq!(most.into_inner(), AT_ONCE);
+        assert!(asked.into_inner() <= 1_200);
+        assert!(called.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_made_together_share_a_lookup() {
+        let (known, asked) = (Known::default(), AtomicUsize::new(0));
+        let there = engine(|_| vec![screen("c", "phone")]);
+        let ask = async |function_id: &'static str, payload: Value| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            there(function_id, payload).await
+        };
+        for lookups in 1..3 {
+            let calls = (0..5).map(|_| tell(by("c", Some("phone")), &known, &ask));
+            let told = futures::future::join_all(calls).await;
+            assert_eq!(told, [Some(false); 5]);
+            // The next one is a new lookup: it may have functions by then.
+            assert_eq!(asked.load(Ordering::SeqCst), lookups);
+        }
+        // Not with a call made under another name: it is what was looked for.
+        let another = tell(by("c", Some("old")), &known, engine(|_| vec![]));
+        let own = tell(by("c", Some("phone")), &known, ask);
+        assert_eq!(tokio::join!(another, own), (None, Some(false)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -738,12 +1143,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn who_left_is_forgotten_but_not_while_a_call_is_looked_up() {
         let known = Known::default();
-        let len = || known.lock().unwrap().len();
+        let len = || known.connections.lock().unwrap().len();
         let works = engine(|_| vec![program("c-harness", "harness", &["harness::send"])]);
         let harness = || by("c-harness", Some("harness"));
         assert_eq!(tell(harness(), &known, works).await, Some(false));
         let nobody = || engine(|_| vec![]);
         // Many come and go while a call of one that left is looked up.
+        comes(&known, "c");
         leaves(&known, "c");
         let crowd = async {
             for n in 0..MANY * 2 {
@@ -757,13 +1163,28 @@ mod tests {
         leaves(&known, "one more");
         assert_eq!(len(), 2);
         assert_eq!(tell(harness(), &known, nobody()).await, Some(false));
-        // Those that called once and are there still, or left unsaid.
+        // Those that called once and are there still, or left unsaid. What is
+        // told of a worker stays.
         for n in 0..MANY {
             note(&known, &format!("phone-{n}"), |_| {});
         }
         tokio::time::sleep(LOOKUP_TIMEOUT).await;
         note(&known, "one more phone", |_| {});
-        assert_eq!(len(), 1);
+        assert_eq!(len(), 2);
+        assert_eq!(tell(harness(), &known, nobody()).await, Some(false));
+        // Nor is who left forgotten while its call waits long for a turn.
+        let turns = known.turns.acquire_many(AT_ONCE as u32).await.unwrap();
+        let crowd = async {
+            comes(&known, "c");
+            leaves(&known, "c");
+            tokio::time::sleep(LOOKUP_TIMEOUT * 2).await;
+            for n in 0..MANY * 2 {
+                leaves(&known, &format!("cli-{n}"));
+            }
+            drop(turns);
+        };
+        let told = tell(by("c", None), &known, nobody());
+        assert_eq!(tokio::join!(crowd, told).1, None);
     }
 
     /// Whatever keeps the engine from saying who calls, a step doesn't get by.
@@ -780,11 +1201,31 @@ mod tests {
                 (function_id == LIST_WORKERS_FN).then(|| json!({ "workers": [now] })),
             )
         };
+        // An engine whose answers don't have what is looked for in them.
+        let says_little = async |function_id: &'static str, _: Value| {
+            let worker = json!({ "id": "c", "function_count": 0 });
+            (function_id == WORKER_INFO_FN).then(|| json!({ "worker": worker }))
+        };
+        let says_nothing = async |_: &'static str, _: Value| Some(json!({}));
+        let says_workers = async |_: &'static str, _: Value| Some(json!({ "workers": [] }));
+        // Without its name it is waited for, and the next call has it.
+        let phone = |_| vec![screen("c", "phone")];
+        let known = Known::default();
+        let unheard = told_of(by("c", None), None, &known, engine(phone)).await;
+        assert_eq!(unheard, (None, NAMED_BY.as_millis()));
+        let next = told_of(by("c", Some("phone")), None, &known, engine(phone)).await;
+        assert_eq!(next, (Some(false), 0));
         for name in [None, Some("helper")] {
             let known = Known::default();
+            comes(&known, "c");
             assert_eq!(tell(by("c", name), &known, fails).await, None);
+            let called = Instant::now();
             assert_eq!(tell(by("c", name), &known, hangs).await, None);
+            assert_eq!(called.elapsed(), LOOKUP_TIMEOUT);
             assert_eq!(tell(by("c", name), &known, always_renamed).await, None);
+            assert_eq!(tell(by("c", name), &known, says_little).await, None);
+            assert_eq!(tell(by("c", name), &known, says_nothing).await, None);
+            assert_eq!(tell(by("c", name), &known, says_workers).await, None);
             // It is asked for again.
             let there = engine(|_| vec![screen("c", "phone")]);
             assert_eq!(
