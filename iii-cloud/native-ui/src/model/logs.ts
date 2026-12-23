@@ -73,6 +73,8 @@ export interface SaidLog {
   total: number | null
   /** Which were read to the last one: what went wrong, and the rest. */
   whole: { problems: boolean; others: boolean }
+  /** Whose secrets couldn't be told, so that one of them may stand in a line. */
+  unhidden: string | null
   capped: Capped | null
   compared: Compared | null
   sentences: readonly Sentence[]
@@ -157,6 +159,7 @@ export function readSaidLog(raw: unknown, sentences?: readonly Sentence[]): Said
   return {
     read: count(o.read),
     total: num(o.total),
+    unhidden: str(o.unhidden),
     whole: whole
       ? { problems: whole.problems === true, others: whole.others === true }
       : { problems: all, others: all },
@@ -255,6 +258,7 @@ export const manyOf = (h: Hole): string => many(h.distinct, ...NOUN[h.kind])
 /** What stood in a place of a sentence, in little room: `131 ids`, `1.3 to 7.3`, or the one value it had. */
 export function holeText(h: Hole | undefined): string {
   if (!h) return '…'
+  if (h.fresh.length) return `${and(h.fresh.map((v) => v.value.slice(0, 40)))}, new here`
   if (h.distinct <= 1 && h.values[0]) return h.values[0].value || '…'
   if (h.min !== null && h.max !== null && h.min < h.max && h.kind !== 'id') {
     const say = h.kind === 'duration' ? took : h.kind === 'size' ? size : figure
@@ -264,11 +268,13 @@ export function holeText(h: Hole | undefined): string {
 }
 
 const HOLE = /\{(\d{1,3})\}/g
+/** What varied, or is new, is a place; the one value it always had is only a word. */
+const isPlace = (h: Hole | undefined): boolean => !!h && (h.distinct > 1 || h.fresh.length > 0)
 /** The sentence as one text: what varies stands in ‹›, what doesn't is only there. */
 export const sayText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
   s.say.replace(HOLE, (_, i) => {
     const h = s.holes[Number(i)]
-    return h && h.distinct > 1 ? `‹${holeText(h)}›` : holeText(h)
+    return h && isPlace(h) ? `‹${holeText(h)}›` : holeText(h)
   })
 
 const LEFTWARD = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
@@ -286,7 +292,7 @@ export function sayParts(s: Pick<Sentence, 'say' | 'holes'>): SayPart[] {
     words = []
   }
   for (const word of s.say.split(' ')) {
-    const holes = [...word.matchAll(HOLE)].map((m) => Number(m[1])).filter((i) => (s.holes[i]?.distinct ?? 0) > 1)
+    const holes = [...word.matchAll(HOLE)].map((m) => Number(m[1])).filter((i) => isPlace(s.holes[i]))
     const text = word.replace(HOLE, (_, i) => holeText(s.holes[Number(i)]))
     // The host draws 64 parts: what is left is words.
     if (!holes.length || out.length >= 60) words.push(text)
@@ -303,9 +309,9 @@ export function sayParts(s: Pick<Sentence, 'say' | 'holes'>): SayPart[] {
 export const usualText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
   s.say.replace(HOLE, (_, i) => s.holes[Number(i)]?.values[0]?.value || '…')
 
-/** The places of a sentence that varied. */
+/** The places of a sentence to look into. */
 export const varied = (s: Pick<Sentence, 'say' | 'holes'>): number[] =>
-  s.holes.flatMap((h, i) => (h.distinct > 1 ? [i] : []))
+  s.holes.flatMap((h, i) => (isPlace(h) ? [i] : []))
 
 /** The sentence with nothing of a visitor's in it: only the worker's own words. For whoever acts on what it reads. */
 export const bareText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
@@ -320,16 +326,16 @@ export const bareText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
 /** `6 times`, `once`. */
 export const timesText = (n: number): string => (n === 1 ? 'once' : `${grouped(n)} times`)
 
+/** `40,000 of them were read.`; null: all of them, or nobody knows how many there are. */
+export const readText = (log: SaidLog): string | null =>
+  log.total !== null && log.total > log.read ? `${grouped(log.read)} of them were read.` : null
+
 /** Whether a sentence may have been said more often than it was found. */
 export const atLeast = (log: Pick<SaidLog, 'whole'>, s: Pick<Sentence, 'level'>): boolean =>
   !(wrong(s.level) ? log.whole.problems : log.whole.others)
 /** `at least 312 times`. */
 export const saidText = (log: Pick<SaidLog, 'whole'> | null, s: Pick<Sentence, 'level' | 'count'>): string =>
   `${log && atLeast(log, s) ? 'at least ' : ''}${timesText(s.count)}`
-/** `redis-2 and redis-3`: what a sentence never named before the version; null: nothing. */
-export const freshText = (s: Pick<Sentence, 'holes'>): string | null =>
-  and(s.holes.flatMap((h) => h.fresh.map((v) => v.value.slice(0, 40)))) || null
-
 /** Whether a line says this sentence: its own words, in their order, from its beginning. */
 export function says(s: Pick<Sentence, 'say'>, text: string): boolean {
   const line = oneLine(text, 4096)
@@ -375,21 +381,18 @@ export const nameOf = (c: Compared | null): string => (c?.number ? `#${c.number}
 /** `12,099 lines say 18 things`. */
 export function headline(log: SaidLog, shown: readonly Sentence[] = log.sentences, all = true): string {
   const said = shown.filter((s) => s.state !== 'gone')
-  const lines = all ? log.read : said.reduce((a, s) => a + s.count, 0)
+  const lines = all ? (log.total ?? log.read) : said.reduce((a, s) => a + s.count, 0)
   const part = !(log.whole.problems && log.whole.others)
   const things = said.length + (all ? (log.rest?.sentences ?? 0) : 0)
   if (!lines && !things) return 'It said nothing'
   if (!things) return `${many(lines, 'line')}, nothing to read in ${lines === 1 ? 'it' : 'them'}`
-  const told = all
-    ? part
-      ? `${grouped(lines)} of ${log.total ? grouped(log.total) : 'its'} lines`
-      : many(lines, 'line')
-    : `${said.some((s) => atLeast(log, s)) ? 'At least ' : ''}${many(lines, 'line')}`
-  return `${told} ${lines === 1 && !part ? 'says' : 'say'} ${many(things, 'thing')}`
+  const least = !all && said.some((s) => atLeast(log, s)) ? 'At least ' : ''
+  return `${least}${many(lines, 'line')} ${lines === 1 ? 'says' : 'say'} ${all && part ? 'at least ' : ''}${many(things, 'thing')}`
 }
 
 /** Said before, with something in it that never was. */
-const isNamed = (s: Sentence): boolean => (s.state === 'same' || s.state === 'more') && freshText(s) !== null
+const isNamed = (s: Sentence): boolean =>
+  (s.state === 'same' || s.state === 'more') && s.holes.some((h) => h.fresh.length > 0)
 /** `8 are new since #57, 1 is gone`; null: there is nothing to compare with, and `whyUnknown` says so. */
 export function newsLine(log: SaidLog, shown: readonly Sentence[] = log.sentences): string | null {
   const c = log.compared
@@ -435,7 +438,7 @@ export function sections(shown: readonly Sentence[], compared: Compared | null =
   const bad = rest.filter((s) => wrong(s.level))
   const all: Section[] = [
     { id: 'new', title: `NEW SINCE ${name}`, sentences: of('new').sort(byCause) },
-    { id: 'named', title: `ABOUT SOMETHING NEW SINCE ${name}`, sentences: shown.filter(isNamed).sort(byWeight) },
+    { id: 'named', title: 'SAME WORDS, NEW VALUES', sentences: shown.filter(isNamed).sort(byWeight) },
     { id: 'wrong', title: 'WHAT WENT WRONG', sentences: bad },
     { id: 'more', title: `MORE OFTEN SINCE ${name}`, sentences: of('more') },
     // The gone are few and say what a version took away: before the long list of what stays.

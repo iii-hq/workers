@@ -71,7 +71,7 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       ...(p.reach === 'production' ? { reach: 'prepare', confirm: 'w1' } : p.reach ? { reach: p.reach } : {}),
     }),
     'iii-cloud::handoff::reach': confirms(),
-    'iii-cloud::logs::said': () => ({ read: 0, groups: [] }),
+    'iii-cloud::logs::said': () => ({ read: 0, whole: { problems: true, others: true }, groups: [] }),
     'iii-cloud::clone': (p) => {
       if (!p.repository) throw new HostError('invalid', 'missing field `repository`')
       return { path: `/home/ana/work/${String(p.repository).split('/').pop()}` }

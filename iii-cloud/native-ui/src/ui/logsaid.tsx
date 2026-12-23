@@ -40,15 +40,14 @@ import {
   type Capped,
   clean,
   drawnText,
-  freshText,
   type Hole,
   headline,
   isFar,
   isNarrow,
   manyOf,
-  nameOf,
   newsLine,
   oneLine,
+  readText,
   type SaidLine,
   type Section,
   type Sentence,
@@ -132,7 +131,6 @@ function rowOf(p: LogPlace, s: Sentence, open: string | null): SaidRow {
     title: drawnText(s),
     who: [
       s.who,
-      freshText(s) ? `never before: ${freshText(s)}` : null,
       wrong(s.level) ? LEVEL[s.level] : null,
       gone
         ? `${timesText(s.before ?? 0)} before`
@@ -287,8 +285,13 @@ export function Caveats(props: { place: LogPlace }) {
   const log = () => p().said().value
   const error = () => (log() ? p().said().error : null)
   return (
-    <Column gap={6} visible={!!(log()?.capped || error() || log()?.rest || log()?.compared?.partly)}>
-      <Show when={log()?.capped}>{(c: Accessor<Capped>) => <CappedLine capped={c()} />}</Show>
+    <Column gap={6} visible={!!(log()?.capped || error() || log()?.rest || log()?.compared?.partly || log()?.unhidden)}>
+      <Show when={log()?.capped}>
+        {(c: Accessor<Capped>) => <CappedLine capped={c()} read={readText(log() as never)} />}
+      </Show>
+      <Text role="small" tone="muted" visible={!!log()?.unhidden} testTag="unhidden">
+        {oneLine(log()?.unhidden ?? '', 300)}
+      </Text>
       <Text role="small" tone="muted" visible={!!log()?.compared?.partly} testTag="partly">
         {oneLine(log()?.compared?.partly ?? '', 300)}
       </Text>
@@ -312,7 +315,7 @@ export function Caveats(props: { place: LogPlace }) {
     </Column>
   )
 }
-export const CappedLine = (props: { capped: Capped }) => (
+export const CappedLine = (props: { capped: Capped; read?: string | null }) => (
   <Column gap={2} testTag="capped">
     <Row gap={4} wrap align="center" visible={props.capped.at !== null}>
       <Text role="small" tone="warning">
@@ -326,7 +329,7 @@ export const CappedLine = (props: { capped: Capped }) => (
       />
     </Row>
     <Text role="small" tone="muted">
-      {oneLine(props.capped.message, 300)}
+      {`${props.read ? `${props.read} ` : ''}${oneLine(props.capped.message, 300)}`}
     </Text>
   </Column>
 )
@@ -654,9 +657,6 @@ export function SentenceView(props: {
           <Show when={hole() !== null && s().holes[hole() as number]}>
             {(h: Accessor<Hole>) => <Values hole={h()} />}
           </Show>
-          <Text role="small" visible={!!freshText(s())} testTag="fresh">
-            {`Never there before ${nameOf(c())}: ${freshText(s()) ?? ''}.`}
-          </Text>
           <When place={p()} sentence={s()} />
           <Text role="small" tone="muted" visible={!!thenAndNow(s())} testTag="then-now">
             {thenAndNow(s()) ?? ''}
@@ -727,8 +727,16 @@ const Values = (props: { hole: Hole }) => (
       {`${manyOf(props.hole)}. The commonest:`}
     </Text>
     <Row gap={6} wrap>
-      {props.hole.values.map((v) => (
-        <Chip text={`${v.value.slice(0, 60) || '…'}  ×${grouped(v.count)}`} onPress={() => void copy(v.value)} />
+      {[
+        ...props.hole.fresh.map((v) => ({ ...v, said: ', new here' })),
+        ...props.hole.values
+          .filter((v) => !props.hole.fresh.some((f) => f.value === v.value))
+          .map((v) => ({ ...v, said: '' })),
+      ].map((v) => (
+        <Chip
+          text={`${v.value.slice(0, 60) || '…'}  ×${grouped(v.count)}${v.said}`}
+          onPress={() => void copy(v.value)}
+        />
       ))}
     </Row>
   </Column>
@@ -773,9 +781,12 @@ function When(props: { place: LogPlace; sentence: Sentence }) {
             tones={[wrong(s().level) ? TONE[s().level] : null]}
             hues={[props.place.hueOf(s().who) === 'none' ? 'blue' : props.place.hueOf(s().who)]}
             zeros
-            a11yLabel={`How often, over ${lasting((log()?.to ?? 0) - (log()?.from ?? 0))}`}
+            a11yLabel={`${s().buckets.includes(null) ? 'Not all of it was read. ' : ''}How often, over ${lasting((log()?.to ?? 0) - (log()?.from ?? 0))}`}
           />
         </Box>
+        <Text role="small" tone="muted" visible={s().buckets.includes(null)} testTag="not-read">
+          Where nothing is drawn, not every line was read.
+        </Text>
       </Show>
     </Column>
   )

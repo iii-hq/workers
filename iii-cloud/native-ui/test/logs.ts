@@ -354,21 +354,31 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
   const q = { worker: p.worker ?? null, level: p.level ?? null, q: p.search ?? null }
   const window = (a: number, b: number) => asked(env, { ...q, since: iso(a), until: iso(b) })
   let lines = window(from, to)
+  const total = lines.length
+  // What went wrong is read whole, and of the rest every third line, all over the window.
   const cut = lines.length > MOST
-  if (cut) lines = lines.slice(-MOST)
+  if (cut) lines = lines.filter((l, i) => LEVELS.indexOf(l.level) > 1 || i % 3 === 0)
   const known = env === 'cour-prod' && live !== null && to > live
   const [a, b] = [(live ?? 0) - (to - from), live ?? 0]
   const earlier = known ? window(a, b).filter((l) => l.spec !== AT.get('started')) : []
-  const unknown = earlier.length > MOST ? 'The log before this version is too long to read all of it.' : null
+  const thin = earlier.length > MOST
+  const partly =
+    cut || thin
+      ? 'Not every line below a warning was read before the version went live: whether those are new can’t be told.'
+      : null
   const of = (all: Written[], spec: number) => all.filter((l) => l.spec === spec)
   const groups = SPECS.flatMap((s, i): Json[] => {
     const mine = of(lines, i)
     const old = of(earlier, i)
     const since = mine.filter((l) => l.t >= (live ?? 0) || l.deployment === 'dep-cour-prod-57')
     const ran = to - (live ?? 0)
-    const gone = !unknown && known && !since.length && old.length * ran >= to - from
+    // What went wrong is always read to the last line.
+    const unsure = LEVELS.indexOf(s.level) < 2 && (cut || thin)
+    const gone = !unsure && known && !since.length && old.length * ran >= to - from
     if (!mine.length && !gone) return []
-    const state = !known || unknown ? 'unknown' : gone ? 'gone' : since.length && !old.length ? 'new' : 'same'
+    const found = since.length > 0 && old.length > 0
+    const state =
+      !known || (unsure && !found) ? 'unknown' : gone ? 'gone' : since.length && !old.length ? 'new' : 'same'
     const told = gone ? old : mine
     const last = told[told.length - 1]
     return [
@@ -379,7 +389,7 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
           const by = new Map<string, number>()
           for (const l of told) by.set(l.values[k], (by.get(l.values[k]) ?? 0) + 1)
           const values = [...by].map(([value, count]) => ({ value, count })).sort((x, y) => y.count - x.count)
-          return { kind, values: values.slice(0, 5), distinct: values.length, ...range(kind, [...by.keys()]) }
+          return { kind, values: values.slice(0, 5), distinct: values.length, new: [], ...range(kind, [...by.keys()]) }
         }),
         worker: s.worker,
         source: s.source ?? 'worker',
@@ -387,7 +397,9 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
         count: gone ? 0 : mine.length,
         first: iso(told[0].t),
         last: iso(last.t),
-        buckets: gone ? buckets([], from, to) : buckets(mine, from, to),
+        buckets: (gone ? buckets([], from, to) : buckets(mine, from, to)).map((n) =>
+          cut && !n && LEVELS.indexOf(s.level) < 2 ? null : n,
+        ),
         state,
         sample: {
           at: iso(last.t),
@@ -395,7 +407,7 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
           ...(last.body ? { body: last.body } : {}),
           ...(last.trace ? { trace_id: last.trace } : {}),
         },
-        ...(known && !unknown ? { before: { count: old.length, buckets: buckets(old, a, b) } } : {}),
+        ...(known && !unsure ? { before: { count: old.length, buckets: buckets(old, a, b) } } : {}),
       },
     ]
   })
@@ -407,13 +419,15 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
       Number(y.count) - Number(x.count),
   )
   return {
+    total,
     read: lines.length,
+    whole: { problems: true, others: !cut },
     capped: cut
       ? {
-          at: iso(lines[0].t),
+          at: null,
           reason: 'lines',
           message:
-            'This is as much of the log as is read at once (20000 lines at most). Pick a shorter time to see it all.',
+            'Every warning and error was read, and a part of the other lines: there are too many. Pick a shorter time to see them all.',
         }
       : null,
     compared:
@@ -425,7 +439,8 @@ export function answerSaid(p: Json, live: number | null = LIVE): Json {
             from: known ? iso(a) : null,
             to: known ? iso(b) : null,
             read: earlier.length,
-            ...(known ? (unknown ? { unknown } : {}) : { unknown: 'This time ends before the version went live.' }),
+            whole: known ? { problems: true, others: !thin } : null,
+            ...(known ? (partly ? { partly } : {}) : { unknown: 'This time ends before the version went live.' }),
           }
         : null,
     groups,

@@ -378,6 +378,7 @@ describe('the log', () => {
     const w = worker(world(), { without: new Set() })
     w.more['iii-cloud::logs::said'] = () => ({
       read: 412,
+      whole: { problems: true, others: true },
       capped: {
         at: new Date(NOW - HOUR).toISOString(),
         reason: 'lines',
@@ -387,7 +388,7 @@ describe('the log', () => {
         said1({
           id: 'a',
           say: 'started, {0} routes',
-          holes: [{ kind: 'number', distinct: 1, values: [{ value: '0', count: 6 }] }],
+          holes: [{ kind: 'number', distinct: 1, new: [], values: [{ value: '0', count: 6 }] }],
           level: 'info',
           count: 6,
           state: 'same',
@@ -405,11 +406,12 @@ describe('the log', () => {
     const w = worker(world(), { without: new Set() })
     w.more['iii-cloud::logs::said'] = () => ({
       read: 1,
+      whole: { problems: true, others: true },
       groups: [
         said1({
           id: 'a',
           say: '\u001b[31mleft\u001b[0m \u202egnp.{0}',
-          holes: [{ kind: 'text', distinct: 1, values: [{ value: 'a\u200bb', count: 1 }] }],
+          holes: [{ kind: 'text', distinct: 1, new: [], values: [{ value: 'a\u200bb', count: 1 }] }],
           level: 'error',
           count: 1,
           state: 'new',
