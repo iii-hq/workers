@@ -40,7 +40,7 @@ import { useIsPhone, useWidth } from './media'
 import { type MessageHandlers, MessageRow, useMessageRows } from './messages'
 import { MessageScreen } from './messagescreen'
 import { heavyChip, stillHeavy } from './heavy'
-import { queueEntries, STARTING_STRIP, stripView, workViewState } from './model'
+import { queueEntries, spentToday, STARTING_STRIP, stripView, workViewState } from './model'
 import { hasMessageBox, ownActivityId } from './model-detail'
 import { channelDown, type GroupBy, isMessageItem, messageThreadOf, settleUnlinked, splitMessages, threadIdOf } from './model-messages'
 import { bulkCounts, flagsOf, isScheduled } from './model-work'
@@ -183,6 +183,7 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
   const strip = starting ? STARTING_STRIP : stripView(machine.summary, active)
   const projects = useMemo(() => snapshot?.projects ?? [], [snapshot])
   const projectName = useCallback((id: string | null) => projects.find((p) => p.id === id)?.name ?? null, [projects])
+  const spent = useMemo(() => (starting ? [] : spentToday(machine.summary, projectName)), [starting, machine.summary, projectName])
 
   // The detail and the preview sit beside the tree only when the pane is 1000 or wider; below that they replace it.
   const wide = width >= 1000
@@ -781,6 +782,8 @@ export function ActivityPage({ host, configurationId, ...pane }: { host: Host; c
             onShow={showBy}
             onStop={(h) => ask({ action: 'stop', target: { activity_id: h.activity_id }, title: h.name, from: 'strip' })}
             onOpenHistory={() => setView('history')}
+            spent={spent}
+            onOpen={onOpen}
           />
         </div>
         <PageBody side={pane.panelSide}>

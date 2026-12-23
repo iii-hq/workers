@@ -319,6 +319,8 @@ pub fn parse(answer: &Value, now: i64) -> Parsed {
                         cpu_percent: p["cpu_percent"].as_f64().unwrap_or(0.0),
                         rss_bytes: p["rss_bytes"].as_u64().unwrap_or(0),
                         cwd: p["cwd"].as_str().map(str::to_owned),
+                        user: p["user"].as_str().map(str::to_owned),
+                        command: p["command"].as_str().map(str::to_owned),
                         in_container: p["container"].is_string(),
                         app: p["app_pid"]
                             .as_u64()
@@ -688,7 +690,7 @@ mod tests {
                             "start_time": 9, "name": "node", "cwd": "/work/app" }],
             "top": [
                 { "pid": 8, "start_time": 10, "ppid": 1, "name": "ffmpeg", "cpu_percent": 120.5,
-                  "rss_bytes": 4096, "cwd": "/work/video" },
+                  "rss_bytes": 4096, "cwd": "/work/video", "user": "ana", "command": "ffmpeg -i a b" },
                 { "pid": 9, "start_time": 11, "ppid": 8, "name": "postgres", "cpu_percent": 1.0,
                   "rss_bytes": 1, "container": "6829e3056f35" },
             ],
@@ -700,6 +702,8 @@ mod tests {
         assert_eq!(parsed.top.len(), 2);
         assert_eq!(parsed.top[0].name, "ffmpeg");
         assert_eq!(parsed.top[0].cwd.as_deref(), Some("/work/video"));
+        assert_eq!(parsed.top[0].user.as_deref(), Some("ana"));
+        assert_eq!(parsed.top[0].command.as_deref(), Some("ffmpeg -i a b"));
         assert!(!parsed.top[0].in_container);
         assert!(parsed.top[1].in_container);
         assert!(parse(&json!({}), 1).top.is_empty());

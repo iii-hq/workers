@@ -408,6 +408,48 @@ export function costLabel(cost: ResourcesSummary['cost_today'] | undefined): str
   return null
 }
 
+/** What spent today in one project, or in none: its own total, and who spent it. */
+export interface SpentGroup {
+  id: string | null
+  name: string
+  amount: string
+  rows: { id: string; name: string; amount: string }[]
+  /** What the list doesn't name, when that is money. */
+  rest: string | null
+}
+
+/** Less than this is a rounding, not something spent. */
+const A_CENT = 0.005
+
+/**
+ * What "Cost today" is made of: each project, the dearest first, and what is of no project last, so the parts are the
+ * whole. Empty when nothing was spent, or when an older worker doesn't say.
+ */
+export function spentToday(summary: Pick<ResourcesSummary, 'cost_today' | 'by_project'> | null, projectName: (id: string) => string | null): SpentGroup[] {
+  const total = summary?.cost_today
+  if (!summary || !total?.spent) return []
+  const spent = total.spent
+  const group = (id: string | null, name: string, usd: number | null, tokens: number): SpentGroup => {
+    const rows = spent.filter((s) => s.project_id === id)
+    const left = (usd ?? 0) - rows.reduce((n, r) => n + (r.usd ?? 0), 0)
+    return {
+      id,
+      name,
+      amount: costLabel({ usd, tokens }) ?? '—',
+      rows: rows.map((r) => ({ id: r.activity_id, name: r.name || 'Untitled', amount: costLabel(r) ?? '—' })),
+      rest: left >= A_CENT ? `$${left.toFixed(2)}` : null,
+    }
+  }
+  const projects = summary.by_project.filter((p) => (p.cost_today_usd ?? 0) > 0 || p.tokens_today > 0)
+  const groups = projects
+    .sort((a, b) => (b.cost_today_usd ?? 0) - (a.cost_today_usd ?? 0) || b.tokens_today - a.tokens_today)
+    .map((p) => group(p.project_id, projectName(p.project_id) ?? p.project_id, p.cost_today_usd, p.tokens_today))
+  const usd = (total.usd ?? 0) - projects.reduce((n, p) => n + (p.cost_today_usd ?? 0), 0)
+  const tokens = (total.tokens ?? 0) - projects.reduce((n, p) => n + p.tokens_today, 0)
+  if (usd >= A_CENT || tokens > 0) groups.push(group(null, 'No project', usd >= A_CENT || spent.some((s) => s.project_id === null && s.usd != null) ? Math.max(0, usd) : null, tokens))
+  return groups
+}
+
 export function stripView(
   summary: Pick<ResourcesSummary, 'machine' | 'cost_today' | 'system_worker'> | null,
   active: ActivitySummary[],

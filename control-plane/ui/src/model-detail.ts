@@ -8,7 +8,7 @@ import { formatDuration, formatRelative } from '@iii-dev/console-ui/format'
 import { isTerminalAgent, isTicket, ORIGIN_WORD, originKey, type OriginKey, terminalAgentWord, terminalStatus, ticketKey, ticketTitle } from './company'
 import { didNotWord, kindWord, managedByIii, pathOf, stateWord } from './model'
 import { isScheduled, nextRun } from './model-work'
-import { isOutside, outsideKind, outsideTitle } from './model-outside'
+import { isOutside, outsideKind, outsideOwner, outsideTitle } from './model-outside'
 import type { ActivityDetail, Explain, GraphResponse, HistoryEntry, OriginLink, Preview, PreviewItem } from './types'
 
 // --- message and the footer ------------------------------------------------
@@ -366,6 +366,18 @@ export function outsideDetailPanel(activity: Pick<ActivityDetail, 'kind' | 'attr
     default:
       return { headline: "iii didn't start this", detail: 'Found by the port it holds. iii can stop it, not restart it.' }
   }
+}
+
+/** Whose a process outside iii is and what it runs, said before the way to stop it. */
+export function outsideFacts(activity: Pick<ActivityDetail, 'kind' | 'attributes' | 'management'>): { label: string; value: string; mono?: boolean }[] {
+  if (outsideKind(activity) !== 'process') return []
+  const said = (key: string) => (typeof activity.attributes?.[key] === 'string' ? (activity.attributes[key] as string) : null)
+  const rows = [
+    { label: 'User', value: outsideOwner(activity) ?? "iii doesn't know whose it is" },
+    { label: 'Command', value: said('command'), mono: true },
+    { label: 'Folder', value: said('cwd'), mono: true },
+  ]
+  return rows.filter((row): row is { label: string; value: string; mono?: boolean } => row.value != null)
 }
 
 /** The sentence under the lens for something outside iii. `ago` is how long it ran ("20 min"), or "" when unknown. */

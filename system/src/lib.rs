@@ -7,6 +7,7 @@
 compile_error!("the system worker reads Linux's /proc and /sys or macOS's IOKit: no Windows build");
 
 pub mod boot;
+pub mod command;
 pub mod config;
 pub mod containers;
 pub mod functions;

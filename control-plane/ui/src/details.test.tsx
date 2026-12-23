@@ -19,6 +19,7 @@ vi.mock('./filters', () => ({ FilterBar: (p: { messages: number }) => `Messages 
 import { DoneAlone } from './alone'
 import { Briefing } from './briefing'
 import { ChatFromCloudPanel } from './channels'
+import { TechnicalDetails } from './detail'
 import { CHANNEL_ICON, MessageRow } from './messages'
 import type { QueueEntry } from './model'
 import { type MessageRowModel, riskWords } from './model-messages'
@@ -163,4 +164,12 @@ it('what a fix did without asking is counted and in its order, and an unread lis
   // `StatusPanel` is mocked to nothing: what matters is that no count is said.
   await show(<DoneAlone agent alone={null} />)
   expect(box.querySelector('.cp-ui-pnl')).toBeNull()
+})
+
+it('Technical details opens wherever its row is pressed (D-140)', async () => {
+  await show(<TechnicalDetails activity={{ id: 'default:processes:process.outside:5:9', provider: 'processes', kind: 'process.outside', process: { pid: 5 } } as never} />)
+  expect(box.textContent).not.toContain('Provider')
+  const words = [...box.querySelectorAll('span')].find((s) => s.textContent === 'Technical details')
+  await act(async () => words?.click())
+  expect(box.textContent).toContain('Provider')
 })

@@ -132,6 +132,49 @@ pub fn by_project(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<Str
         .collect()
 }
 
+/// One conversation, agent or run that spent, and how much.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Spender {
+    pub activity_id: String,
+    pub name: String,
+    /// Absent for what is of no project.
+    pub project_id: Option<String>,
+    /// `null` when nothing said what its tokens cost.
+    pub usd: Option<f64>,
+    pub tokens: u64,
+}
+
+/// How many [`spenders`] are listed.
+const SPENDERS: u32 = 30;
+
+/// What spent the most since `since`, the dearest first, for one project or
+/// for all of them. What was forgotten since is only in the totals.
+pub fn spenders(
+    conn: &Connection,
+    project: Option<&str>,
+    since: i64,
+) -> rusqlite::Result<Vec<Spender>> {
+    let mut statement = conn.prepare(
+        "SELECT u.activity_id, a.name, u.project_id, COALESCE(SUM(u.cost_microusd), 0) AS cost,
+                COALESCE(SUM(u.input_tokens + u.output_tokens), 0) AS tokens, COUNT(u.cost_microusd)
+         FROM usage_events u JOIN activities a ON a.id = u.activity_id
+         WHERE u.at >= ?1 AND (?2 IS NULL OR u.project_id = ?2)
+         GROUP BY u.activity_id, u.project_id ORDER BY cost DESC, tokens DESC LIMIT ?3",
+    )?;
+    statement
+        .query_map(params![since, project, SPENDERS], |r| {
+            let tokens: i64 = r.get(4)?;
+            Ok(Spender {
+                activity_id: r.get(0)?,
+                name: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                project_id: r.get(2)?,
+                usd: known(r.get::<_, i64>(3)? as f64 / 1_000_000.0, r.get(5)?, tokens),
+                tokens: tokens as u64,
+            })
+        })?
+        .collect()
+}
+
 /// What a project spent in a month, said beside what iii cloud cost in the same one (§6.6.2).
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
 pub struct Month {
@@ -279,6 +322,32 @@ mod tests {
         let total = store.with_conn(|c| totals(c, Some("prj"), 0)).unwrap();
         assert_eq!(total.tokens, 150 + 120);
         assert!((total.usd - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn todays_spenders_come_dearest_first_with_what_is_of_no_project() {
+        let store = Store::open_in_memory().unwrap();
+        let read = |project: Option<&str>| {
+            let list = store.with_conn(|c| spenders(c, project, 10)).unwrap();
+            let row = |s: Spender| (s.name, s.project_id, s.usd, s.tokens);
+            list.into_iter().map(row).collect::<Vec<_>>()
+        };
+        store
+            .with_conn(|c| {
+                c.execute_batch(
+                    "INSERT INTO activities (id, name) VALUES ('a', 'Checkout'), ('b', 'What is heavy?'), ('c', 'Local model');
+                     INSERT INTO usage_events VALUES
+                       ('a', 'shop', 9, 5, 5, 9000000), ('a', 'shop', 10, 5, 5, 200000), ('a', 'shop', 11, 5, 5, 100000),
+                       ('b', NULL, 12, 1, 1, 130000), ('c', 'shop', 12, 7, 0, NULL), ('forgotten', 'shop', 12, 7, 0, 10);",
+                )
+            })
+            .unwrap();
+        let shop = Some("shop".to_owned());
+        let checkout = ("Checkout".to_owned(), shop.clone(), Some(0.3), 20);
+        let model = ("Local model".to_owned(), shop, None, 7);
+        let ask = ("What is heavy?".to_owned(), None, Some(0.13), 2);
+        assert_eq!(read(None), [checkout.clone(), ask, model.clone()]);
+        assert_eq!(read(Some("shop")), [checkout, model]);
     }
 
     #[test]

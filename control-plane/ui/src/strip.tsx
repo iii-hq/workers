@@ -1,11 +1,11 @@
-import { Chip, Skeleton, StatusDot, Toolbar } from '@iii-dev/console-ui'
+import { Chip, Popover, PopoverContent, PopoverTrigger, Skeleton, StatusDot, Toolbar } from '@iii-dev/console-ui'
 import { formatBytes } from '@iii-dev/console-ui/format'
-import { ArrowDown, Gauge, Info, LoaderCircle } from '@iii-workers/icons'
-import { type ReactNode, useEffect } from 'react'
+import { ArrowDown, ChevronDown, Gauge, Info, LoaderCircle } from '@iii-workers/icons'
+import { type ReactNode, useEffect, useState } from 'react'
 import { CoreRuler } from './coreruler'
 import type { HeavyChip } from './heavy'
 import { Button } from './held'
-import type { StripView } from './model'
+import type { SpentGroup, StripView } from './model'
 import type { Heavy } from './types'
 import { MemBar, Slots } from './ui'
 
@@ -33,10 +33,66 @@ export interface MachineStripProps {
   onShow: (sort: 'cpu' | 'memory') => void
   onStop: (heavy: Heavy) => void
   onOpenHistory: () => void
+  /** What the cost of today is made of; empty when there is nothing to list. */
+  spent: SpentGroup[]
+  onOpen: (activityId: string) => void
+}
+
+/** "Cost today", and what spent it: by project, with what is of none at the end. */
+function CostToday({ cost, spent, onOpen }: { cost: string; spent: SpentGroup[]; onOpen: (activityId: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const said = (
+    <>
+      <span className="cp-ui-k">Cost today</span>
+      <span className="cp-ui-v">{cost}</span>
+    </>
+  )
+  if (spent.length === 0) return <span className="cp-ui-mi">{said}</span>
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger render={<button type="button" className="cp-ui-mi cp-ui-mib" aria-label={`Cost today ${cost}. See what spent it`} />}>
+        {said}
+        <ChevronDown size={16} aria-hidden="true" />
+      </PopoverTrigger>
+      <PopoverContent align="end" className="cp-ms-pick cp-spent">
+        {spent.map((group) => (
+          <section key={group.id ?? ''} aria-label={group.name}>
+            <p className="cp-spent-g">
+              <span className="cp-ui-weight cp-ui-trunc">{group.name}</span>
+              <span className="cp-ui-v">{group.amount}</span>
+            </p>
+            <ul className="cp-spent-l">
+              {group.rows.map((row) => (
+                <li key={row.id}>
+                  <button
+                    type="button"
+                    className="cp-ms-pick-o"
+                    onClick={() => {
+                      setOpen(false)
+                      onOpen(row.id)
+                    }}
+                  >
+                    <span className="cp-ms-pick-x cp-ui-trunc">{row.name}</span>
+                    <span className="cp-ui-v">{row.amount}</span>
+                  </button>
+                </li>
+              ))}
+              {group.rest && (
+                <li className="cp-spent-r cp-ui-meta">
+                  <span className="cp-ms-pick-x">Others</span>
+                  <span className="cp-ui-v">{group.rest}</span>
+                </li>
+              )}
+            </ul>
+          </section>
+        ))}
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 /** The machine strip on top of every view: what is heavy or its health, then CPU in cores, memory, agents and cost. */
-export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, sorted, loading, phone, old, onSort, onShow, onStop, onOpenHistory }: MachineStripProps) {
+export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, sorted, loading, phone, old, onSort, onShow, onStop, onOpenHistory, spent, onOpen }: MachineStripProps) {
   const clear = stopped?.clear
   useEffect(() => {
     if (!clear) return
@@ -137,12 +193,7 @@ export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, so
           <span className="cp-ui-v">{view.agents ?? '—'}</span>
         </span>
       )}
-      {!phone && view.cost && (
-        <span className="cp-ui-mi">
-          <span className="cp-ui-k">Cost today</span>
-          <span className="cp-ui-v">{view.cost}</span>
-        </span>
-      )}
+      {!phone && view.cost && <CostToday cost={view.cost} spent={old ? [] : spent} onOpen={onOpen} />}
       {view.needsSystemWorker && (
         <Chip>
           <Info size={16} />

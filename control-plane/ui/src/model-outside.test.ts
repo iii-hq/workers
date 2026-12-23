@@ -1,6 +1,6 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { describe, expect, it } from 'vitest'
-import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, stopFailure, stopNote } from './model-outside'
+import { inOutsidePart, isOutside, isOutsideAgent, outsideActions, outsideCount, outsideParts, outsideStartedBy, outsideStatus, outsideTitle, outsideWhere, stopFailure, stopNote } from './model-outside'
 import { isStale } from './api'
 import { countsAsRunning, rowKindOf, statusOf } from './model-work'
 import type { ActivitySummary } from './types'
@@ -92,8 +92,17 @@ describe('actions and the stop question', () => {
   })
   it('asks in one line, saying what it frees or what stays', () => {
     expect(stopNote(act({ kind: 'process.listener', name: 'node · :3000', ports: [3000], attributes: { name: 'node' } }))).toBe('Frees :3000')
+    const program = (attributes: Record<string, unknown>) => act({ kind: 'process.outside', name: 'sh', attributes: { name: 'sh', ...attributes } })
+    expect(stopNote(program({ user: 'ana' }))).toBe('ana started it, not iii. Whatever it was doing stops too')
+    expect(stopNote(program({}))).toBe("iii didn't start it and doesn't know whose it is. Whatever it was doing stops too")
     expect(stopNote(act({ kind: 'container', name: 'db' }))).toBe('Docker keeps it; Restart brings it back')
     expect(stopNote(act({ kind: 'terminal.agent', name: 'Claude Code', attributes: { where: 'outside' } }))).toBe('Its conversation stays where it runs')
+  })
+  it("says whose a program is and what it runs, on the row that has Stop (D-140)", () => {
+    const mine = act({ kind: 'process.outside', name: 'sh', attributes: { name: 'sh', user: 'ana', command: 'sh backup.sh' } })
+    expect(outsideTitle(mine)).toEqual({ title: 'sh', sub: 'sh backup.sh', mono: false })
+    expect([outsideWhere(mine), outsideStartedBy(mine)?.word]).toEqual(['Outside iii · ana', 'Outside iii · ana'])
+    expect(outsideWhere(act({ kind: 'process.outside', name: 'sh' }))).toBe('Outside iii')
   })
   it('explains a failed stop with the next step', () => {
     expect(stopFailure('node', 'permission_denied').detail).toContain('another user')

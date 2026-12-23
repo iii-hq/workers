@@ -63,6 +63,7 @@ import {
   originAction,
   originChip,
   outsideDetailPanel,
+  outsideFacts,
   outsideSentence,
   ownActivityId,
   ticketOf,
@@ -130,7 +131,7 @@ function HistoryLane({ entries, activity, onOpenHistory }: { entries: HistoryEnt
   )
 }
 
-function TechnicalDetails({ activity }: { activity: ActivityDetail }) {
+export function TechnicalDetails({ activity }: { activity: ActivityDetail }) {
   const [open, setOpen] = useState(false)
   const rows = [
     { label: 'Id', value: activity.id, mono: true },
@@ -141,13 +142,11 @@ function TechnicalDetails({ activity }: { activity: ActivityDetail }) {
   ]
   return (
     <section className="cp-ui-pnl" aria-label="Technical details">
-      <div className="cp-ui-pnl-h">
-        <IconButton label={open ? 'Hide technical details' : 'Show technical details'} size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </IconButton>
+      <button type="button" className="cp-ui-pnl-h is-fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
         <span className="cp-ui-pnl-t">Technical details</span>
         <span className="cp-ui-meta">ids · provider · process</span>
-      </div>
+      </button>
       {open && (
         <div className="cp-ui-pnl-b">
           <FactList rows={rows} />
@@ -294,6 +293,7 @@ function DetailBody({
   const time = mastTime(activity)
   const messageCopy = messageBoxCopy(activity)
   const outsidePanel = outside ? outsideDetailPanel(activity) : null
+  const outsideRows = outside ? outsideFacts(activity) : []
   return (
     <div className="cp-ui-dt-body">
       {!ended && (
@@ -345,6 +345,7 @@ function DetailBody({
           }
         />
       )}
+      {outsideRows.length > 0 && <FactList rows={outsideRows} />}
       {mood === 'observed' && (
         <StatusPanel
           variant="info"

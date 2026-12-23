@@ -59,6 +59,17 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
     let today = usage::day_start(iii_activity::now_ms(), settings.day_offset_minutes);
     let costs = ctx.store.with_conn(|c| usage::by_project(c, today))?;
     let total = ctx.store.with_conn(|c| usage::totals(c, None, today))?;
+    let spent = match scope {
+        // Outside its project there is nothing for it to read.
+        Some(Scope {
+            project_id: None, ..
+        }) => Vec::new(),
+        _ => {
+            let project = scope.and_then(|s| s.project_id.as_deref());
+            ctx.store
+                .with_conn(|c| usage::spenders(c, project, today))?
+        }
+    };
     let counts = crate::summary::per_project(&ctx.store)?;
     let mut projects: Vec<&String> = counts.keys().chain(costs.keys()).collect();
     projects.sort();
@@ -105,7 +116,9 @@ pub fn summary(ctx: &Ctx, scope: Option<&Scope>) -> Result<ResourcesSummary, Sto
         top: ctx.store.with_conn(|c| top(c, scope))?,
         heavy: super::heavy::list(ctx, scope)?,
         ports,
-        cost_today: Some(json!({ "usd": total.cost(), "tokens": total.tokens })),
+        cost_today: Some(json!({
+            "usd": total.cost(), "tokens": total.tokens, "spent": spent,
+        })),
         capabilities: ctx.resources.capabilities(),
         system_worker: ctx.resources.system().as_str().to_owned(),
     })

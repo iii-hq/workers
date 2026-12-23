@@ -146,6 +146,16 @@ describe('styles', () => {
     expect(phone).toMatch(/\.iii-cloud-dephead,[^{]*\.iii-cloud-dep-pips,[^{]*\{\s*display: none/)
   })
 
+  it("the agent's button is read on the card, and a deployment's buttons go under its title (D-140)", () => {
+    const agents = css('overview.css').match(
+      /\.iii-cloud-next-actions\[data-auto\] > button:first-child \{([^}]*)\}/,
+    )?.[1]
+    expect(agents).toContain('background: transparent;')
+    expect(agents).toContain('color: var(--color-ink);')
+    expect(css('deploys.css')).toMatch(/\.iii-cloud-rec-head \{[^}]*flex-wrap: wrap;/)
+    expect(css('deploys.css')).toMatch(/\.iii-cloud-rec-title \{[^}]*flex: 1 1 240px;/)
+  })
+
   it("Home's question is clamped to two lines", () => {
     expect(css('manage.css')).toMatch(/\.iii-cloud-clamp2 \{[^}]*-webkit-line-clamp: 2/)
   })

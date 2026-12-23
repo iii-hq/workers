@@ -36,6 +36,10 @@ pub struct TopProc {
     pub cpu_percent: f64,
     pub rss_bytes: u64,
     pub cwd: Option<String>,
+    /// Who started it, and with which command (without what may be a secret).
+    /// Absent from an older system and off Linux.
+    pub user: Option<String>,
+    pub command: Option<String>,
     /// It runs in a container: its weight belongs to the container's row.
     pub in_container: bool,
     /// The app the system says it belongs to, `(pid, start_time)`: its highest
@@ -51,6 +55,8 @@ pub struct App {
     pub start_time: u64,
     pub name: String,
     pub cwd: Option<String>,
+    pub user: Option<String>,
+    pub command: Option<String>,
     pub cpu_percent: f64,
     pub rss_bytes: u64,
     pub process_count: u32,
@@ -91,13 +97,14 @@ pub fn apps(procs: &[TopProc]) -> Vec<App> {
                 (top.pid, top.start_time)
             }
         };
+        let root = by_pid.get(&pid).unwrap_or(process);
         let app = grouped.entry(pid).or_insert_with(|| App {
             pid,
             start_time,
             name: process.name.clone(),
-            cwd: by_pid
-                .get(&pid)
-                .map_or(process.cwd.clone(), |root| root.cwd.clone()),
+            cwd: root.cwd.clone(),
+            user: root.user.clone(),
+            command: root.command.clone(),
             cpu_percent: 0.0,
             rss_bytes: 0,
             process_count: 0,
@@ -190,7 +197,15 @@ impl ProcessesProvider {
             KindManifest::new(KIND, "Process")
                 .with_process()
                 .capabilities(["stop"])
-                .attributes(["name", "cwd", "cpu_percent", "rss_bytes", "process_count"]),
+                .attributes([
+                    "name",
+                    "cwd",
+                    "user",
+                    "command",
+                    "cpu_percent",
+                    "rss_bytes",
+                    "process_count",
+                ]),
         )
     }
 
@@ -211,8 +226,14 @@ impl ProcessesProvider {
         record.started_at = Some(now_ms());
         let attributes = &mut record.attributes;
         attributes.insert("name".into(), app.name.clone().into());
-        if let Some(cwd) = &app.cwd {
-            attributes.insert("cwd".into(), cwd.clone().into());
+        for (key, value) in [
+            ("cwd", &app.cwd),
+            ("user", &app.user),
+            ("command", &app.command),
+        ] {
+            if let Some(value) = value {
+                attributes.insert(key.into(), value.clone().into());
+            }
         }
         // Whole percents and MiB: a row that moves with every tick would
         // announce itself every tick.
@@ -262,6 +283,11 @@ impl ProcessesProvider {
                 record.created_at = old.created_at;
                 record.last_seen_at = old.last_seen_at;
                 record.started_at = old.started_at;
+                // The command it was found with: some programs (PostgreSQL)
+                // write what they are doing in it, and would never rest.
+                if let Some(command) = old.attributes.get("command") {
+                    record.attributes.insert("command".into(), command.clone());
+                }
             }
             if before.get(&id) != Some(&record) {
                 records.push(record.clone());
@@ -304,6 +330,8 @@ mod tests {
             cpu_percent: cpu,
             rss_bytes: rss_mib << 20,
             cwd: None,
+            user: None,
+            command: None,
             in_container: false,
             app: None,
         }
@@ -415,6 +443,8 @@ mod tests {
             start_time: 9,
             name: "ffmpeg".into(),
             cwd: Some("/work/video".into()),
+            user: Some("ana".into()),
+            command: Some("ffmpeg -i in.mov out.mp4".into()),
             cpu_percent: 187.4,
             rss_bytes: (300 << 20) + 5,
             process_count: 3,
@@ -431,5 +461,7 @@ mod tests {
         assert_eq!(record.attributes["rss_bytes"], 300u64 << 20);
         assert_eq!(record.attributes["process_count"], 3);
         assert_eq!(record.attributes["cwd"], "/work/video");
+        assert_eq!(record.attributes["user"], "ana");
+        assert_eq!(record.attributes["command"], "ffmpeg -i in.mov out.mp4");
     }
 }
