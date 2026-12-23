@@ -242,18 +242,47 @@ async fn run_of(ctx: &Ctx, environment: &str, folder: &Path) -> Option<PathBuf> 
         && let Ok(sel) = selected_for(ctx, Some(&id)).await
         && sel.env.id == environment
         && sel.workspace.is_dir()
+        && !runs_another(ctx, environment, &sel.workspace)
     {
         return Some(sel.workspace);
     }
-    let path = folder.to_string_lossy();
-    let own = ctx.store.read(|s| {
-        s.recent_projects.iter().any(|r| {
-            r.environment_id.as_deref() == Some(environment)
-                && r.mode == WorkspaceMode::Checkout
-                && r.path == path
-        })
-    });
+    let own = last_used(ctx, folder).is_some_and(|id| id == environment);
     own.then(|| folder.to_path_buf())
+}
+
+/// Where this machine runs an environment: the workspace in use, else [`run_of`].
+pub async fn run_here(ctx: &Ctx, environment: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(sel) = selected(ctx)
+        && sel.env.id == environment
+    {
+        return Some(sel.workspace);
+    }
+    run_of(ctx, environment, folder?).await
+}
+
+/// The environment `dir` is of: the one in use there, else the last one the person chose to work in it for. One
+/// folder may have been used for several: another project's of the same repository, or before a key's.
+fn last_used(ctx: &Ctx, dir: &Path) -> Option<String> {
+    let used: Vec<(String, String)> = ctx.store.read(|s| {
+        let here = s.project.as_ref().and_then(|p| {
+            let workspace = p.workspace.as_ref()?;
+            Some((workspace.path.clone(), p.environment.as_ref()?.id.clone()))
+        });
+        let recent = s.recent_projects.iter();
+        let recent = recent.filter(|r| r.mode == WorkspaceMode::Checkout);
+        let recent = recent.filter_map(|r| Some((r.path.clone(), r.environment_id.clone()?)));
+        here.into_iter().chain(recent).collect()
+    });
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let dir = real(dir);
+    let mut used = used.into_iter();
+    used.find(|(path, _)| real(Path::new(path)) == dir)
+        .map(|(_, environment)| environment)
+}
+
+/// `dir` is another environment's by now: what is given for `environment` stays out of its `.env`.
+pub fn runs_another(ctx: &Ctx, environment: &str, dir: &Path) -> bool {
+    last_used(ctx, dir).is_some_and(|id| id != environment)
 }
 
 /// The folder of a cloud project on this machine: the one in use, else the last one used that is

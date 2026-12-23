@@ -360,7 +360,9 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         };
     } else {
         next.state = SecretState::LeftEmpty;
-        next.cloud = Some(CloudOutcome::Skipped);
+        // iii cloud keeps the value it has: only the run here goes without one.
+        let there = current.cloud.filter(|c| *c == CloudOutcome::Set);
+        next.cloud = there.or(Some(CloudOutcome::Skipped));
         next.local = Some(LocalOutcome::Skipped);
         next.local_skipped = None;
     }
@@ -507,6 +509,10 @@ pub async fn write_value(
             None => Some(LocalSkip::NoRepository),
         }
     };
+    // Looked at again now: the folder may have been put to another environment while iii cloud answered.
+    let skip = skip.or_else(|| {
+        place::runs_another(ctx, &sel.env.id, &sel.workspace).then_some(LocalSkip::NoRunHere)
+    });
     let (local, skipped, local_error) = match skip {
         Some(why) => (LocalOutcome::Skipped, Some(why), None),
         None => match set_env_line(&env_file, name, value) {
@@ -533,8 +539,9 @@ pub(crate) fn mark_values_saved(ctx: &Ctx, env_id: &str) {
     });
 }
 
-/// One writer per name of an environment at a time, whichever call it comes from: the person's own
-/// value and a generated one never cross.
+/// One writer per name of an environment at a time, whichever call it comes from (`secret::provide`, `values::save`,
+/// `secret::generate`, `auto::fill`): the person's own value and a generated one never cross. Held until what waits
+/// for the name is answered.
 pub(crate) fn name_lock(env_id: &str, name: &str) -> Arc<tokio::sync::Mutex<()>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock, Weak};

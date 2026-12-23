@@ -293,10 +293,37 @@ async fn a_name_that_is_not_the_persons_to_set_is_refused_and_nothing_is_sent() 
 #[tokio::test]
 async fn an_answer_that_never_came_is_told_as_what_iii_cloud_has() {
     let down = |kept| Some((503, json!({"code": "UNAVAILABLE", "message": "no"}), kept));
-    // It took the value and the answer was lost.
+    // The answer was lost and the name has changed: by this, or by somebody else in the meantime. Nobody can tell, so
+    // who waits for the value still waits, and an agent's placeholder is still marked as one.
     let w = world().await;
+    let asked: SecretRequest = serde_json::from_value(json!({
+        "id": "ask", "environment_id": ENV, "name": "SESSION_KEY", "description": "Signs sessions",
+        "mode": "ask", "state": "waiting", "cloud": null, "local": null,
+        "asked_at": "2026-12-23T00:00:00Z", "resolved_at": null, "error": null
+    }))
+    .unwrap();
+    w.h.ctx.store.update(|s| {
+        s.secrets.push(asked.clone());
+        let marks = s.auto_filled.entry(ENV.into()).or_default();
+        marks.insert("SESSION_KEY".into(), AutoHow::Placeholder);
+    });
     w.cloud.lock().unwrap().broken = down(true);
-    w.generate("SESSION_KEY").await.unwrap();
+    let e = w.generate("SESSION_KEY").await.unwrap_err();
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        (
+            "MAY_BE_SET",
+            "iii cloud didn't answer. SESSION_KEY changed meanwhile, by this or by somebody else. Look at it before you try again."
+        )
+    );
+    w.h.ctx.store.read(|s| {
+        assert_eq!(s.secrets, [asked]);
+        assert!(s.auto_filled[ENV].contains_key("SESSION_KEY"));
+        assert!(
+            s.values_saved_at.contains_key(ENV),
+            "a check before it is old"
+        );
+    });
     // It took nothing.
     w.cloud.lock().unwrap().broken = down(false);
     let e = w.generate("OTHER_KEY").await.unwrap_err();

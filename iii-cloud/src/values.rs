@@ -978,6 +978,13 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             _ => {}
         }
     }
+    // Until the requests for them are answered. In one order, so that two calls never wait for each other.
+    names.sort_unstable();
+    let mut _one = Vec::with_capacity(names.len());
+    for name in names {
+        let lock = crate::secret::name_lock(&sel.env.id, name);
+        _one.push(lock.lock_owned().await);
+    }
     let mut stopped: Option<String> = None;
     let not_tried = |code: &str| {
         let why = match code {
@@ -1217,6 +1224,13 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             {
                 // Saved in iii cloud; only the run here's `.env` could not be written.
                 r.error = Some(failed("LOCAL_NOT_SAVED", local.message, None));
+            } else if r.ok
+                && written.skipped == Some(LocalSkip::NoRunHere)
+                && !sel.workspace.as_os_str().is_empty()
+            {
+                let why =
+                    "The folder here is on another environment now, so its .env keeps what it has.";
+                r.error = Some(failed("LOCAL_NOT_SAVED", why, None));
             }
             results[i] = Some(r);
         }
