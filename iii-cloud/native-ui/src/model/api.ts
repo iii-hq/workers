@@ -585,87 +585,14 @@ export function readUsage(raw: unknown): Usage | null {
 }
 
 export type Level = 'debug' | 'info' | 'warn' | 'error'
-const LEVELS: readonly Level[] = ['debug', 'info', 'warn', 'error']
 
+/** A line of the log as one text (`readLines`). */
 export interface Line {
   at: number
   level: Level
   worker: string | null
   text: string
 }
-export const readLines = (raw: unknown): Line[] =>
-  each(obj(raw)?.lines, (l) => {
-    const at = time(l.time)
-    const text = str(l.message)
-    return at !== null && text
-      ? { at, level: among(l.level, LEVELS) ?? 'info', worker: str(l.worker) ?? str(l.source), text }
-      : null
-  })
-
-/** Log lines that say the same thing, once (`iii-cloud::logs::said`). */
-export interface Said {
-  id: string
-  /** The sentence, its holes filled with the commonest value. */
-  text: string
-  worker: string | null
-  level: Level
-  count: number
-  first: number | null
-  last: number | null
-  /** Against the version it is compared with; `unknown`: what came before that one couldn't be read whole. */
-  state: 'new' | 'more' | 'same' | 'gone' | 'unknown'
-}
-export interface SaidPage {
-  /** It wasn't read to its beginning: what is here is of the time after `at`. */
-  capped: { at: number | null; why: string } | null
-  groups: readonly Said[]
-}
-
-export function readSaid(raw: unknown): SaidPage | null {
-  const o = obj(raw)
-  if (!o || !Array.isArray(o.groups)) return null
-  const capped = obj(o.capped)
-  return {
-    capped: capped && { at: time(capped.at), why: str(capped.message) ?? '' },
-    groups: each(o.groups, (g) => {
-      const [id, say] = [str(g.id), str(g.say)]
-      if (!id || !say) return null
-      const holes = list(g.holes).map((h) => {
-        const [first] = list(obj(h)?.values)
-        return str(obj(first)?.value) ?? '…'
-      })
-      return {
-        id,
-        text: say.replace(/\{(\d+)\}/g, (_, i) => holes[Number(i)] ?? '…'),
-        worker: str(g.worker) ?? str(g.source),
-        level: among(g.level, LEVELS) ?? 'info',
-        count: count(g.count),
-        first: time(g.first),
-        last: time(g.last),
-        state: among(g.state, ['new', 'more', 'same', 'gone', 'unknown'] as const) ?? 'unknown',
-      }
-    }),
-  }
-}
-
-/** How many problems the log had, per stretch. */
-export interface Problems {
-  from: number
-  every: number
-  warn: readonly number[]
-  error: readonly number[]
-}
-export function readHistogram(raw: unknown): Problems | null {
-  const o = obj(raw)
-  const every = num(o?.step_seconds)
-  const rows = each(o?.buckets, (b) => {
-    const at = time(b.start)
-    return at === null ? null : { at, warn: count(b.warn), error: count(b.error) }
-  })
-  if (!every) return null
-  return { from: rows[0]?.at ?? 0, every: every * 1000, warn: rows.map((r) => r.warn), error: rows.map((r) => r.error) }
-}
-
 export interface Commit {
   sha: string
   message: string

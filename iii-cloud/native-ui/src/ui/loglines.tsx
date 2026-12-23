@@ -35,6 +35,7 @@ import {
   untrack,
   useContext,
 } from '@iii-dev/native-ui'
+import { copy } from '../actions'
 import { type Env, iso } from '../model/api'
 import { isFar, seconds, wrong } from '../model/logs'
 import { type Feed, newest, queryOf, useFeed } from '../model/logs-feed'
@@ -53,15 +54,16 @@ import {
   type Tally,
   tallies,
   troubles,
+  wholeLine,
 } from '../model/logs-lines'
 import { between, isLive } from '../model/logs-read'
 import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, useRead, useReads } from '../store'
 import { AtMoment, Axis, type Span } from './clock'
-import { copy, type LogPlace } from './logplace'
-import { nothingSaid, TONE } from './logsaid'
-import { room } from './parts'
+import type { LogPlace } from './logplace'
+import { nothingSaid } from './logsaid'
+import { room, TONE } from './parts'
 import { Release } from './release'
 
 /** The bars of the hours above: where each begins, and what was said in it. */
@@ -860,7 +862,7 @@ async function lineMenu(p: LogPlace, l: LogLine | undefined): Promise<void> {
       ...(s ? [{ label: 'Quiet it', icon: 'eye-off' as const }] : []),
     ],
   })
-  if (i === 0) await copy(l.body ? `${l.text}\n${l.body}` : l.text)
+  if (i === 0) await copy(wholeLine(l))
   if (i === 1) p.ask({ worker: l.who })
   if (i === 2 && s) p.quiet.hush(s.id)
 }

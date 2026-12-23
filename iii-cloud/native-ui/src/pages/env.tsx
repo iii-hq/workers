@@ -12,7 +12,6 @@ import {
   For,
   type Hue,
   IconButton,
-  iii,
   type JSX,
   type JsonObject,
   Page,
@@ -24,11 +23,12 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { copy } from '../actions'
 import { openLog } from '../doors'
 import type { Env } from '../model/api'
 import { inOrder } from '../model/versions'
-import { bytes, lasting, why } from '../model/words'
-import { now, toast, useWorld, type World } from '../store'
+import { bytes, lasting } from '../model/words'
+import { now, useWorld, type World } from '../store'
 import { MomentLine } from '../ui/clock'
 import { Gate } from '../ui/gate'
 import {
@@ -67,14 +67,6 @@ export function EnvPage(props: { params: JsonObject }) {
   const env = createMemo(() => world.env(id()))
   const first = typeof props.params.at === 'number' ? props.params.at : null
   const deploy = typeof props.params.deploy === 'string' ? props.params.deploy : null
-  const copy = async (url: string) => {
-    try {
-      await iii.clipboard.writeText(url)
-      toast('Copied its address')
-    } catch (e) {
-      toast(`Couldn’t copy it: ${why(e)}`, 'error')
-    }
-  }
   const [tab, setTab] = createSignal(props.params.tab === 'deploys' ? 1 : 0)
   const tabs = () => ['Now', 'Deploys', ...(openLog ? ['Logs'] : [])]
   const pick = (i: number) => {
@@ -100,7 +92,14 @@ export function EnvPage(props: { params: JsonObject }) {
         <Tabs />
       </Show>
       <Show when={env()?.url}>
-        {(url) => <IconButton testTag="copy" icon="link" label="Copy its address" onPress={() => void copy(url())} />}
+        {(url) => (
+          <IconButton
+            testTag="copy"
+            icon="link"
+            label="Copy its address"
+            onPress={() => void copy(url(), 'Copied its address')}
+          />
+        )}
       </Show>
     </>
   )

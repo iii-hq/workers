@@ -1,6 +1,6 @@
 /** What the pages of a log share: the environment, the time they tell, what a person asked for, and the sentences. */
 
-import { type Accessor, createMemo, createSignal, type Hue, iii } from '@iii-dev/native-ui'
+import { type Accessor, createMemo, createSignal, type Hue } from '@iii-dev/native-ui'
 import type { Problem } from '../actions'
 import type { Deployment, Env, Group } from '../model/api'
 import {
@@ -19,8 +19,8 @@ import {
 import type { LogLine } from '../model/logs-lines'
 import { between, isLive, type Quiet, saidAsk, type Told, useQuiet, type Window } from '../model/logs-read'
 import { sameList } from '../model/same'
-import { isMissing, LEVEL, many, why } from '../model/words'
-import { again, deploymentsAsk, groupsAsk, type Kept, now, toast, useRead, type World } from '../store'
+import { isMissing, LEVEL, many } from '../model/words'
+import { again, deploymentsAsk, groupsAsk, type Kept, now, useRead, type World } from '../store'
 
 export type View = 'said' | 'lines' | 'lanes' | 'both'
 export interface LogPlace {
@@ -142,16 +142,6 @@ export function useLogPlace(
 
 /** Reads it again now. */
 export const againLog = (env: Pick<Env, 'id'>): void => again((key) => key.startsWith(`said ${env.id}`))
-
-/** One tap, and it is copied: as it reads, with nothing hidden in it. */
-export async function copy(text: string, what = 'Copied'): Promise<void> {
-  try {
-    await iii.clipboard.writeText(text)
-    toast(what)
-  } catch (e) {
-    toast(`Couldn’t copy it: ${why(e)}`, 'error')
-  }
-}
 
 /**
  * What an agent gets of it: only the worker's own words and numbers. What a

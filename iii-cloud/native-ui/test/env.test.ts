@@ -390,6 +390,24 @@ describe('the log', () => {
     )
     expect(paths(host).some((p) => p.endsWith('/logs'))).toBe(false)
   })
+  it('takes out of a stranger’s words what would turn the screen around', async () => {
+    const w = worker(world(), { without: new Set() })
+    w.more['iii-cloud::logs::said'] = () => ({
+      read: 1,
+      groups: [
+        said1({
+          id: 'a',
+          say: '\u001b[31mleft\u001b[0m \u202egnp.{0}',
+          holes: [{ kind: 'text', distinct: 1, values: [{ value: 'a\u200bb', count: 1 }] }],
+          level: 'error',
+          count: 1,
+          state: 'new',
+        }),
+      ],
+    })
+    await open('cour-prod', w)
+    expect(read(host, 'log')).toContain('left gnp.ab')
+  })
   it('says why it couldn’t be read, and the page goes on', async () => {
     const w = worker(world())
     w.cloud.refused['/logs'] = { status: 403, code: 'FORBIDDEN', message: 'x' }

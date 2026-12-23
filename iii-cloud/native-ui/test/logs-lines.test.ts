@@ -1,7 +1,6 @@
 /** Every line of a log as a person reads it: what repeats once, what is routine as a murmur, a silence noticed. */
 import { describe, expect, it } from 'vitest'
 import {
-  copyLine,
   countsText,
   isTrace,
   join,
@@ -19,6 +18,7 @@ import {
   slotsOf,
   tallies,
   troubles,
+  wholeLine,
 } from '../src/model/logs-lines'
 import { answerLog } from './logs'
 import { at, HOUR, iso, type Json, MINUTE, NOW } from './world'
@@ -53,7 +53,7 @@ describe('a line', () => {
     expect(l).toMatchObject({ text: 'FATAL ERROR', body: '    at keep (/app/a.ts:1)\n    at b', who: 'tracker' })
     expect(line(0, 'one').body).toBeNull()
     expect(line(0, '  \n ').text).toBe('(an empty line)')
-    expect(copyLine(l)).toBe(`${iso(T + 951)} tracker error FATAL ERROR\n    at keep (/app/a.ts:1)\n    at b`)
+    expect(wholeLine(l)).toBe('FATAL ERROR\n    at keep (/app/a.ts:1)\n    at b')
   })
   it('of a stranger changes nothing on the screen, and is no line without a time', () => {
     expect(line(0, '\u202egnp.exe\u202c \u001b[31mred\u001b[0m').text).toBe('gnp.exe red')

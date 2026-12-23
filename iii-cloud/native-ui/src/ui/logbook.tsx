@@ -26,11 +26,11 @@ import { type Deployment, iso } from '../model/api'
 import { isFar, whyUnknown } from '../model/logs'
 import { newest, queryOf } from '../model/logs-feed'
 import { type Hole, type Hour, type LogLine, readTally, tallies, troubles } from '../model/logs-lines'
+import { versionBefore } from '../model/versions'
 import { HOUR, lasting, MINUTE, SECOND, why } from '../model/words'
 import { cloud, envPath, now, useRead } from '../store'
 import { badOf, rightBefore, type Stream, Trouble, useRows, Voices } from './loglines'
 import type { LogPlace } from './logplace'
-import { priorOf } from './logsaid'
 import { BackButton } from './need'
 import { Release } from './release'
 
@@ -65,7 +65,7 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
       all().find((d) => d.finishedAt !== null && d.status !== 'failed')
     )
   })
-  const before = createMemo(() => priorOf(all(), mine()?.id))
+  const before = createMemo(() => versionBefore(all(), mine()?.id) ?? undefined)
   /** Minutes and seconds after each went live. */
   const [age, setAge] = createSignal(0)
   const [onlyMine, setOnlyMine] = createSignal(false)

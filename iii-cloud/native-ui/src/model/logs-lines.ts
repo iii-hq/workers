@@ -4,7 +4,7 @@
  * noticed. All of it is worked out from the few hundred lines at hand.
  */
 
-import { type Level, list, obj, str, time } from './api'
+import { type Level, type Line, list, obj, str, time } from './api'
 import { clean, levelOf, oneLine, whoOf, wrong } from './logs'
 import { grouped, lasting, MINUTE, many, SECOND } from './words'
 
@@ -67,6 +67,12 @@ export function readPage(raw: unknown): { lines: LogLine[]; cursor: string | nul
   }
   return { lines, cursor: str(o.next_cursor) }
 }
+
+/** All that a line says, with what comes under it. */
+export const wholeLine = (l: Pick<LogLine, 'text' | 'body'>): string => (l.body ? `${l.text}\n${l.body}` : l.text)
+/** The same as one text each, the newest first, for who shows only a few of them. */
+export const readLines = (raw: unknown): Line[] =>
+  (readPage(raw)?.lines ?? []).map((l) => ({ at: l.at, level: l.level, worker: l.who, text: wholeLine(l) })).reverse()
 
 /** Both in their order, each line once: two that are the very same in one page are two. */
 export function join(a: readonly LogLine[], b: readonly LogLine[]): LogLine[] {
@@ -394,8 +400,5 @@ export function offset(ms: number): string {
   return ms === 0 ? 'here' : `${ms < 0 ? '−' : '+'}${said}`
 }
 
-/** What a line is, to copy: when, who and what, as a person would paste it. */
-export const copyLine = (l: LogLine): string =>
-  `${new Date(l.at).toISOString()} ${l.who} ${l.level} ${l.text}${l.body ? `\n${l.body}` : ''}`
 /** A request's id, whole: iii cloud looks for it by itself, not among the words. */
 export const isTrace = (words: string): boolean => /^[0-9a-f]{32}$/i.test(words.trim())

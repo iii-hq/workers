@@ -17,6 +17,7 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { copy } from '../actions'
 import { type Env, type Group, num } from '../model/api'
 import { isFar, seconds } from '../model/logs'
 import { type Request, requestSays, requestTitle } from '../model/logs-request'
@@ -24,7 +25,7 @@ import { MINUTE, many, SECOND, why } from '../model/words'
 import { groupsAsk, now, useRead, useWorld } from '../store'
 import { Gate } from '../ui/gate'
 import { HandButton } from '../ui/hand'
-import { copy, huesIn } from '../ui/logplace'
+import { huesIn } from '../ui/logplace'
 import { Rails, RequestState, requestAsk, type Traced } from '../ui/logrequest'
 import { Silence } from '../ui/parts'
 

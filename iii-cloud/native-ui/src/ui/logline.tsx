@@ -16,17 +16,18 @@ import {
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
+import { copy } from '../actions'
 import { iso } from '../model/api'
 import { isFar, type SaidLine, type Sentence, seconds, sinceLive, timesText } from '../model/logs'
 import { page } from '../model/logs-feed'
-import { type LogLine, offset, readLogLine } from '../model/logs-lines'
+import { type LogLine, offset, readLogLine, wholeLine } from '../model/logs-lines'
 import { type Request, requestTitle } from '../model/logs-request'
 import { HOUR, SECOND, why } from '../model/words'
 import { type Ask, now, useRead } from '../store'
-import { copy, type LogPlace } from './logplace'
+import type { LogPlace } from './logplace'
 import { Rails, requestAsk, type Traced } from './logrequest'
-import { HandSentence, LevelMark, TONE } from './logsaid'
-import { Heading, room } from './parts'
+import { HandSentence, LevelMark } from './logsaid'
+import { Heading, room, TONE } from './parts'
 
 /** A line of a sentence, as one of the log. */
 export const lineOf = (l: SaidLine, s: Sentence): LogLine =>
@@ -86,12 +87,7 @@ export function LineView(props: {
       <Scroll weight={1} padding={16} gap={14}>
         <Row gap={8} align="center">
           <LevelMark level={l().level} who={l().who} />
-          <IconButton
-            testTag="copy-line"
-            icon="copy"
-            label="Copy it"
-            onPress={() => void copy(l().body ? `${l().text}\n${l().body}` : l().text)}
-          />
+          <IconButton testTag="copy-line" icon="copy" label="Copy it" onPress={() => void copy(wholeLine(l()))} />
           <IconButton
             testTag="copy-moment"
             icon="clock"

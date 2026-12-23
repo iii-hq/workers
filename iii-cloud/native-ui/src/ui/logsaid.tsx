@@ -33,7 +33,8 @@ import {
   type Tone,
   untrack,
 } from '@iii-dev/native-ui'
-import type { Deployment, Level } from '../model/api'
+import { copy } from '../actions'
+import type { Level } from '../model/api'
 import {
   type Capped,
   clean,
@@ -58,17 +59,15 @@ import {
   wrong,
 } from '../model/logs'
 import { isLive, linesOf } from '../model/logs-read'
-import { fraction } from '../model/versions'
+import { fraction, versionBefore } from '../model/versions'
 import { grouped, LEVEL, lasting, many, why } from '../model/words'
 import { now, toast } from '../store'
 import { AtMoment } from './clock'
 import { HandButton } from './hand'
-import { againLog, copy, type LogPlace, problemFrom, worst } from './logplace'
+import { againLog, type LogPlace, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
-import { Heading, room, StateMark } from './parts'
+import { Heading, room, StateMark, TONE } from './parts'
 import { Release } from './release'
-
-export const TONE: Record<Level, Tone> = { debug: 'faint', info: 'muted', warn: 'warning', error: 'danger' }
 
 // ── The rows ────────────────────────────────────────────────────────────────
 
@@ -538,13 +537,12 @@ const getsFrom = (p: LogPlace, all: readonly Sentence[]): string[] => {
   ]
 }
 
-const LEVEL_WORD: Record<Level, string> = { debug: 'Debug', info: 'Info', warn: 'Warning', error: 'Error' }
 /** How bad it is, as a shape and a word, and who said it. */
 export const LevelMark = (props: { level: Level; who: string }) => (
   <>
     <StateMark state={props.level === 'error' ? 'failing' : props.level === 'warn' ? 'part' : 'well'} size={14} />
     <Text role="smallStrong" tone={TONE[props.level]} maxLines={1}>
-      {LEVEL_WORD[props.level]}
+      {LEVEL[props.level][0].toUpperCase() + LEVEL[props.level].slice(1)}
     </Text>
     <Text role="smallStrong" maxLines={1} weight={1}>
       {props.who}
@@ -853,12 +851,6 @@ export function SaidColumn(props: { place: LogPlace }) {
   )
 }
 
-/** The version before, for its name and its commit. */
-export const priorOf = (all: readonly Deployment[], id: string | undefined): Deployment | undefined => {
-  const it = all.find((d) => d.id === id)
-  return it && all.find((d) => d.number < it.number && d.status !== 'failed' && d.finishedAt !== null)
-}
-
 /** A desk: what only the version before said on the left, what only this one says on the right, its "i" between them. */
 export function SaidDesk(props: { place: LogPlace }) {
   const p = () => props.place
@@ -871,7 +863,7 @@ export function SaidDesk(props: { place: LogPlace }) {
       .deployments()
       .find((d) => d.id === c()?.deployment),
   )
-  const before = createMemo(() => priorOf(p().deployments(), c()?.deployment))
+  const before = createMemo(() => versionBefore(p().deployments(), c()?.deployment))
   const left = createMemo(() => parts().filter((x) => x.id === 'gone' || x.id === 'same'))
   const right = createMemo(() => parts().filter((x) => x.id !== 'gone' && x.id !== 'same'))
   const Side = (side: { number?: number; message?: string; old?: boolean }) => (

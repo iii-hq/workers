@@ -21,8 +21,7 @@ import type { LogLine } from '../model/logs-lines'
 import { apart, type Request, requestOf, since } from '../model/logs-request'
 import { HOUR } from '../model/words'
 import type { Ask } from '../store'
-import { TONE } from './logsaid'
-import { Each } from './parts'
+import { Each, TONE } from './parts'
 
 export interface Traced {
   request: Request | null

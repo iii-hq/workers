@@ -298,6 +298,10 @@ export function sayParts(s: Pick<Sentence, 'say' | 'holes'>): SayPart[] {
   flush()
   return out
 }
+/** The sentence as it was said most often: its commonest value in each place. */
+export const usualText = (s: Pick<Sentence, 'say' | 'holes'>): string =>
+  s.say.replace(HOLE, (_, i) => s.holes[Number(i)]?.values[0]?.value || '…')
+
 /** The places of a sentence that varied. */
 export const varied = (s: Pick<Sentence, 'say' | 'holes'>): number[] =>
   s.holes.flatMap((h, i) => (h.distinct > 1 ? [i] : []))
@@ -371,7 +375,7 @@ export interface Section {
   title: string
   sentences: readonly Sentence[]
 }
-const GRAVE: Record<Level, number> = { error: 0, warn: 1, info: 2, debug: 3 }
+export const GRAVE: Record<Level, number> = { error: 0, warn: 1, info: 2, debug: 3 }
 /** The gravest first, then the commonest. */
 const byWeight = (a: Sentence, b: Sentence): number =>
   GRAVE[a.level] - GRAVE[b.level] || b.count - a.count || a.id.localeCompare(b.id)
@@ -407,7 +411,6 @@ export interface Filter {
   search: string
 }
 export const ALL: Filter = { problems: false, worker: null, search: '' }
-export const isAll = (f: Filter): boolean => !f.problems && f.worker === null && !f.search
 /** The sentences a person asked for, the quiet ones left out unless they are asked for. */
 export const chosen = (all: readonly Sentence[], f: Filter, quiet: ReadonlySet<string>): Sentence[] =>
   all.filter((s) => !quiet.has(s.id) && (!f.problems || wrong(s.level)) && (f.worker === null || s.who === f.worker))
