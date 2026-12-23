@@ -125,7 +125,7 @@ pub(super) async fn synthesize(
     }
     let characters_billed = characters_billed(response.headers());
     let (raw, timing) = if plan.words {
-        let bytes = body(response, MOST_SOUND_BYTES, credential).await?;
+        let bytes = body(response, timestamps::MAX_REPLY_BYTES, credential).await?;
         timestamps::decode(&bytes, &plan.text, &plan.model)?
     } else {
         if is_text(&response) {
@@ -154,13 +154,17 @@ pub(super) async fn synthesize(
     } else {
         raw
     };
+    let audio_base64 = base64::engine::general_purpose::STANDARD.encode(audio);
+    let words = timing
+        .words
+        .filter(|words| timestamps::words_fit(audio_base64.len(), words));
     Ok(SpeakResponse {
         model: plan.model,
-        audio_base64: base64::engine::general_purpose::STANDARD.encode(audio),
+        audio_base64,
         mime: plan.mime.to_string(),
         voice: voice_id,
         duration_secs: duration.or(timing.end),
-        words: timing.words,
+        words,
         characters_billed,
     })
 }

@@ -292,3 +292,21 @@ async fn an_alignment_without_times_falls_back_to_the_normalised_one() {
         }])
     );
 }
+
+#[test]
+fn the_size_check_uses_the_speed_sent_to_elevenlabs() {
+    let plan = |text: String, speed: f64, nested: f64| {
+        SpeakPlan::new(request(serde_json::json!({
+            "text": text, "speed": speed, "voice_settings": {"speed": nested}, "words": true
+        })))
+    };
+    assert!(plan("a".repeat(60_000), 1.0, 0.7).is_err());
+    assert_eq!(
+        plan("a".repeat(32_000), 1.0, 0.7).unwrap().output_format,
+        "mp3_44100_64"
+    );
+    assert_eq!(
+        plan("a".repeat(32_000), 0.7, 1.0).unwrap().output_format,
+        "mp3_44100_128"
+    );
+}

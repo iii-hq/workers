@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::alignment::{WireAlignment, words_from_alignment};
+use crate::answers::MOST_SOUND_BYTES;
 
 #[derive(Deserialize)]
 struct Envelope<'a> {
@@ -32,6 +33,35 @@ const MAX_INPUT_CHARS: usize = 100_000;
 const MAX_ALIGNMENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ALIGNED_CHARS: usize = 200_000;
 
+// Reserve 1 MiB of the engine's 64 MiB message for the other fields and
+// framing. The upstream JSON also carries two alignments and its own fields.
+const AUDIO_AND_WORDS: usize = 63 * 1024 * 1024;
+pub(super) const MAX_REPLY_BYTES: usize = AUDIO_AND_WORDS + 2 * MAX_ALIGNMENT_BYTES + 1024 * 1024;
+
+pub(super) fn words_fit(audio_bytes: usize, words: &[SpokenWord]) -> bool {
+    serde_json::to_vec(words)
+        .is_ok_and(|json| json.len() <= AUDIO_AND_WORDS.saturating_sub(audio_bytes))
+}
+
+fn decode_audio(encoded: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    let too_large = || {
+        Error::Handler(format!(
+            "provider/bad_response: audio exceeds {limit} bytes"
+        ))
+    };
+    if encoded.len() > limit.div_ceil(3) * 4 {
+        return Err(too_large());
+    }
+    let audio = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| Error::Handler("provider/bad_response: invalid audio_base64".into()))?;
+    // The last base64 group can contain one, two or three bytes.
+    if audio.len() > limit {
+        return Err(too_large());
+    }
+    Ok(audio)
+}
+
 fn parse_alignment(raw: &RawValue, input_chars: usize) -> Option<WireAlignment> {
     let json = raw.get();
     let max_bytes = (128 * input_chars).clamp(8192, MAX_ALIGNMENT_BYTES);
@@ -52,9 +82,7 @@ fn parse_alignment(raw: &RawValue, input_chars: usize) -> Option<WireAlignment> 
 pub(super) fn decode(bytes: &[u8], text: &str, model: &str) -> Result<(Vec<u8>, Timing), Error> {
     let wire: Envelope<'_> = serde_json::from_slice(bytes)
         .map_err(|_| Error::Handler("provider/bad_response: invalid timestamped reply".into()))?;
-    let audio = base64::engine::general_purpose::STANDARD
-        .decode(wire.audio_base64.trim())
-        .map_err(|_| Error::Handler("provider/bad_response: invalid audio_base64".into()))?;
+    let audio = decode_audio(wire.audio_base64.trim(), MOST_SOUND_BYTES)?;
 
     let mut timing = Timing::default();
     let input_chars = text.chars().take(MAX_INPUT_CHARS + 1).count();

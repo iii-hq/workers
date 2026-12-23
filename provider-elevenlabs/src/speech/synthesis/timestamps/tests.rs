@@ -133,3 +133,28 @@ async fn partial_or_malformed_timings_keep_the_recording_and_charge_without_retr
         assert!(out.words.is_none());
     }
 }
+
+#[test]
+fn the_audio_limit_applies_to_decoded_bytes() {
+    assert_eq!(decode_audio("YWI=", 2).unwrap(), b"ab");
+    for encoded in ["YWJj", "YWJjZA=="] {
+        assert!(
+            decode_audio(encoded, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds")
+        );
+    }
+    // The binary limit, even wrapped as WAV, fits the timestamped path.
+    let encoded = (MOST_SOUND_BYTES + 44).div_ceil(3) * 4;
+    assert!(words_fit(encoded, &[]));
+    assert!(encoded + 2 * MAX_ALIGNMENT_BYTES < MAX_REPLY_BYTES);
+}
+
+#[test]
+fn optional_words_must_fit_alongside_the_encoded_audio() {
+    let words = timing(aligned("Hi"), json!(null)).words.unwrap();
+    let room_for_audio = AUDIO_AND_WORDS - serde_json::to_vec(&words).unwrap().len();
+    assert!(words_fit(room_for_audio, &words));
+    assert!(!words_fit(room_for_audio + 1, &words));
+}

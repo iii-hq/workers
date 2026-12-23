@@ -96,9 +96,11 @@ the live list.
   On `eleven_flash_v2` and `eleven_turbo_v2`, it keeps the word inside
   `<phoneme>` without the tags. Timings are proportional estimates if
   normalization changes the character count.
-- The 128 MiB response limit covers the entire reply. With `words: true`
-  that includes base64 audio and both alignments, leaving less than
-  96 MiB for decoded audio. Each alignment has separate limits based on
+- Both endpoints allow 47 MiB of audio before WAV wrapping. The timestamped
+  JSON reply can be up to 72 MiB including base64 audio and both alignments.
+  If the encoded audio and word list together exceed 63 MiB, the provider
+  omits the words to leave room for the rest of the engine message.
+  Each alignment has separate limits based on
   input length, up to 4 MiB of JSON and 200,000 aligned characters.
   Invalid or oversized alignments are skipped without retrying synthesis.
   Input over 100,000 characters skips timing extraction entirely.
