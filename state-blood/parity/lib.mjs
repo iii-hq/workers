@@ -10,8 +10,9 @@ import { registerWorker } from 'iii-sdk'
 import { WebSocketServer } from 'ws'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const ENGINE = process.env.III_BIN ?? 'iii'
-// Absolute, because each process runs in a directory of its own.
+// Absolute, because each process runs in a directory of its own. A plain name comes from PATH.
+const III = process.env.III_BIN ?? 'iii'
+const ENGINE = III.includes('/') ? resolve(III) : III
 const BLOOD = resolve(process.env.STATE_BLOOD_BIN ?? join(here, '../dist/state-blood'))
 const RUST = resolve(process.env.STATE_RUST_BIN ?? join(here, '../../state/target/release/state'))
 
@@ -167,7 +168,8 @@ export async function startRelay(engineUrl, holdMs = 0) {
       socket.on('close', () => (pair[1 - i].destroy(), pairs.delete(pair)))
     })
   })
-  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  const port = await freePort()
+  await new Promise((done) => server.listen(port, '127.0.0.1', done))
   const cut = () => pairs.forEach((pair) => pair.forEach((socket) => socket.destroy()))
   const silence = () => ((silent = true), cut())
   const cutAfter = (bytes) => (cutAt = sent + bytes)
@@ -181,7 +183,8 @@ export async function startRelay(engineUrl, holdMs = 0) {
  * data and returns the result, or throws { code, message }; without a result nobody gets an answer. calls lists what
  * the worker called, with its numbers as in exact(). */
 export async function startFakeEngine({ stored = null, answers = {} } = {}) {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  // A worker that lost its own engine looks for it on port 49134 and must not find this one.
+  const server = new WebSocketServer({ host: '127.0.0.1', port: await freePort() })
   await new Promise((done) => server.on('listening', done))
   const functions = {
     'configuration::ensure': ({ initial_value }) => ((stored ??= initial_value), {}),
@@ -266,6 +269,8 @@ export const BOTH = [
 
 /** call() rejects with the engine's error: { code, message }. observe() runs seen for each event. */
 export function client(url, workerName = 'state-blood-tests') {
+  // Without one the SDK takes III_URL, and then the port of a real engine.
+  if (!url) throw new Error('a client needs an address')
   const iii = registerWorker(url, { workerName, invocationTimeoutMs: 15000, otel: { enabled: false } })
   let observers = 0
   return {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import {
   BOTH, childEnv, client, exactClient, freePort, kv, ready, sleep, startBlood, startEngine, startFakeEngine, startRelay, startRust, tempDir, waitFor,
@@ -709,4 +710,29 @@ test('runs the workers outside the checkout', async () => {
     for (const worker of workers) await worker.stop('SIGKILL')
     fake.close()
   }
+})
+
+test('does not connect a client without an address', () => {
+  const before = process.env.III_URL
+  // What the SDK reads without an address, before it takes the port of a real engine.
+  process.env.III_URL = 'ws://127.0.0.1:1'
+  try {
+    for (const url of ['', undefined]) assert.throws(() => void client(url).close(), /needs an address/)
+  } finally {
+    if (before === undefined) delete process.env.III_URL
+    else process.env.III_URL = before
+  }
+})
+
+test('takes a relative III_BIN', () => {
+  const name = process.env.III_BIN ?? 'iii'
+  const found = name.includes('/') ? resolve(name) : process.env.PATH.split(':').map((dir) => join(dir, name)).find(existsSync)
+  const dir = tempDir()
+  symlinkSync(found, join(dir, 'iii'))
+  // lib.mjs reads III_BIN when it loads, so this needs a process of its own.
+  const lib = JSON.stringify(new URL('./lib.mjs', import.meta.url).href)
+  const script = 'const { startEngine } = await import(' + lib + '); await (await startEngine()).stop()'
+  const env = { ...process.env, III_BIN: './iii' }
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: dir, env, encoding: 'utf8', timeout: 30000 })
+  assert.equal(run.status, 0, run.stderr)
 })
