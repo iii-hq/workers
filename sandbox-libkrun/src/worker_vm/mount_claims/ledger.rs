@@ -432,8 +432,8 @@ pub(in crate::worker_vm) fn spawn_build_child(
     cmd: &mut Command,
     marker: &Marker,
 ) -> io::Result<Child> {
-    // No adapter recorded beside the writer's record (not Linux, or its
-    // identity unread): no later adapter releases it, so its process is not
+    // No adapter recorded beside the writer's record (its identity
+    // unread): no later adapter releases it, so its process is not
     // recorded either.
     let mut spawn = || {
         // P40 (macOS): no daemon spawn between a sealed descriptor's
@@ -468,9 +468,6 @@ pub(in crate::worker_vm) fn spawn_build_child(
 /// where it cannot be read: no later adapter can release that writer's
 /// record.
 fn owner() -> Option<Identity> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
     Identity::of(std::process::id())
         .inspect_err(|e| {
             tracing::warn!(error = %e, "cannot record the adapter of a build writer; a later adapter cannot release its record");

@@ -175,12 +175,12 @@ Hypervisor.framework, with no jail and no cgroup: without it,
   shares the folder), delete that claim file and the staging folder once no
   process of the run is left.
 - **A killed build.** A build records its writes in
-  `~/.iii/sandbox/workers/.active-build-writer-<generation>`. On Linux its
+  `~/.iii/sandbox/workers/.active-build-writer-<generation>`. Its
   adapter (machine, boot, pid namespace, pid and start time) is recorded
   beside it, in `.active-build-owner-<generation>`, before the record
-  appears. Both are written whole, then linked at their names (where the
-  file system has no unnamed files, or `/proc` is missing, they are made,
-  then written). The process the build spawns (its build VM or jail) is
+  appears. Both are written whole, then linked at their names (where
+  there are no unnamed files, as on macOS, or `/proc` is missing, they are
+  made, then written). The process the build spawns (its build VM or jail) is
   recorded in `.active-build-child-<generation>`: an empty record before the
   spawn, its identity after it, removed at its reap. The records normally
   end with the build. When the adapter dies during the build (`kill -9` of
@@ -195,8 +195,8 @@ Hypervisor.framework, with no jail and no cgroup: without it,
   restart that adapter; or, when the end cannot be proved, delete the
   writer's record once no build of the worker runs (a later sealed start
   removes the records beside it). The end cannot be proved for a record
-  with no adapter recorded (one of an earlier release, or one made on
-  macOS), an adapter in another pid namespace or on another machine, or a
+  with no adapter recorded (one of an earlier release), an adapter in another
+  pid namespace or on another machine, or a
   build process whose identity was not recorded (its adapter was killed
   around the spawn). A sealed start with writes next to a record of another
   key with no proved footprint is refused with "unproved writer footprint",

@@ -509,8 +509,8 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   of Compose during a worker's first sealed build left the build's writer
   record (`~/.iii/sandbox/workers/.active-build-writer-<generation>`): only
   the build's own end removed it, so every later sealed start of the key got
-  S501 "state key already has a write generation", which named no file. On
-  Linux the adapter (machine, boot, pid namespace, pid and start time) is
+  S501 "state key already has a write generation", which named no file. The
+  adapter (machine, boot, pid namespace, pid and start time) is
   now recorded beside it (`.active-build-owner-<generation>`) before it
   appears, and the process the build spawns (its build VM or jail) too
   (`.active-build-child-<generation>`: empty before the spawn, its identity
@@ -526,7 +526,7 @@ Linux, in a jail (`jail`), so `fx::check` runs on a Linux host without KVM.
   build process stays, and the refusal names that process and the record. A
   record whose end cannot be proved stays, and the refusal names the file to
   delete once no build of the worker runs: one with no adapter recorded (of
-  an earlier release, or made on macOS), an adapter in another pid namespace
+  an earlier release), an adapter in another pid namespace
   or on another machine, a build process whose identity was not recorded
   (its adapter killed around the spawn). A sealed start with writes next to
   a record of another key with no proved footprint now names that record

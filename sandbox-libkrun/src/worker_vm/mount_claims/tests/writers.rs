@@ -7,7 +7,7 @@
 //! removed it, so every later sealed start of its key was S501.
 
 use super::*;
-use crate::worker_vm::mount_claims::ended::Identity;
+use crate::worker_vm::mount_claims::ended::{Identity, Life};
 use std::os::unix::process::ExitStatusExt;
 
 /// The other adapter's part, in a child process of the same test.
@@ -94,11 +94,9 @@ impl Drop for Stray {
         // SAFETY: a signal to a process of this test.
         unsafe { libc::kill(self.0, libc::SIGKILL) };
         let deadline = std::time::Instant::now() + HANG;
-        while let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", self.0)) {
-            let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
-            if state.starts_with('Z') || std::time::Instant::now() > deadline {
-                break;
-            }
+        while Identity::of(self.0 as u32).is_ok_and(|who| who.life() != Life::Gone)
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }

@@ -14,7 +14,6 @@ use crate::wire::{SealMount, SealMountKind};
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "linux")]
 mod writers;
 
 fn manager(root: &Path) -> WorkerVms {
@@ -666,7 +665,6 @@ fn forked(name: &str) -> bool {
 
 /// A hang guard only, not a speed bound: a loaded runner is slow. The
 /// complexity is proved by a ratio (`linear`).
-#[cfg(target_os = "linux")]
 pub(super) const HANG: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Proves `time(n)` is linear, not quadratic, under any load: the best of 3
