@@ -223,10 +223,11 @@ describe('Canvas', () => {
     act(() => r.byTag('play').click())
     await wait(200)
     const canvas = r.byTag('canvas')
+    await soon(() => expect(canvas.dataset.moving).toBeUndefined())
     const page = canvas.querySelector('.nui-canvas-page') as HTMLElement
     const frame = page.querySelector('iframe') as HTMLIFrameElement
     expect(placeOf(page)).toEqual(placeOf(canvas.querySelector('[data-board="cart"]')))
-    expect([frame.style.width, frame.style.height, frame.style.transform]).toEqual(['400px', '800px', 'scale(0.25)'])
+    expect([frame.style.width, frame.style.height, frame.style.transform]).toEqual(['400px', '800px', 'scale(0.6625)'])
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
     expect(frame.getAttribute('srcdoc')).toMatch(/default-src 'none'.*frame-src 'none'.*sandbox="allow-scripts"/s)
     // No pin over it.
@@ -236,8 +237,77 @@ describe('Canvas', () => {
     await act(async () => window.postMessage({ link: 'forged' }, '*'))
     await key(canvas, 'Escape')
     await wait(20)
-    await soon(() => expect(said().slice(1)).toEqual(['ready', 'dismiss']))
+    // It got ready on its way there; the region is told at rest.
+    const others = () => said().filter((line) => !line.startsWith('region'))
+    await soon(() => expect(others()).toEqual(['ready', 'dismiss']))
     expect(canvas.querySelector('iframe')).toBeNull()
+  })
+
+  it('goes to a board that starts to play too small to read, no larger than its page, and leaves it to the person', async () => {
+    await show(`
+      const [playing, play] = createSignal(null)
+      const [under, setUnder] = createSignal(300)
+      defineApp({ catalog: 7, pages: { root: () => <Page>
+        <Button testTag="play" text="Play" onPress={() => play({ board: 'a', src: file('cart.html'), page: { w: 240 } })} />
+        <Button testTag="room" text="Room" onPress={() => setUnder(0)} />
+        <Canvas testTag="canvas" weight={1} label="Checkout" boards={[{ id: 'a', x: 0, y: 0, w: 100, h: 200 }, { id: 'b', x: 300, y: 0, w: 100, h: 200 }]}
+          view={{ x: 0, y: 0, w: 400, h: 100, pad: 0 }} inset={{ bottom: under() }} playing={playing()} /></Page> } })`)
+    const canvas = r.byTag('canvas')
+    const width = () => placeOf(canvas.querySelector('[data-board="a"]'))[2]
+    await soon(() => expect(width()).toBe(100))
+    // Whole, and its page at 100 / 240: to it, as large as 300 dp allow.
+    act(() => r.byTag('play').click())
+    await soon(() => expect(width()).toBe(126))
+    // With all the room there is, its page is at its own size: the board alone would be 276 dp wide.
+    act(() => r.byTag('room').click())
+    await soon(() => expect(width()).toBe(240))
+    // The person's own move is theirs, however small.
+    for (let i = 0; i < 5; i++) await key(canvas, '-')
+    await wait(20)
+    expect(width()).toBeLessThan(120)
+  })
+
+  it('draws a title and its arrow over a board of 64 dp, and neither over a narrower one', async () => {
+    await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+      <Canvas testTag="canvas" weight={1} label="Checkout" selected={['a', 'b']} view={{ x: -50, y: -50, w: 400, h: 600, pad: 0 }} onSelect={(id) => told('select', id)} onPress={(id) => told('press', id)}
+        boards={[{ id: 'a', title: 'Cart', playable: true, x: 0, y: 40, w: 64, h: 200 }, { id: 'b', title: 'Payment', playable: true, x: 200, y: 0, w: 63, h: 200 }]} /><Said /></Page> } })`)
+    const canvas = r.byTag('canvas')
+    await soon(() => expect(canvas.querySelectorAll('.nui-canvas-title')).toHaveLength(1))
+    expect(canvas.querySelector('.nui-canvas-title')?.textContent).toBe('Cart')
+    // Only the title that is drawn counts for the outline, and only it is there to tap.
+    expect(placeOf(canvas.querySelector('.nui-canvas-outline'))).toEqual([43, 43, 277, 254])
+    await tap(canvas, [60, 76])
+    await wait(400)
+    await tap(canvas, [260, 36])
+    await soon(() =>
+      expect(said().map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual(['select a', 'press ']),
+    )
+  })
+
+  it('starts at a board that plays from the first, and leaves a view that came with it', async () => {
+    for (const [view, width] of [
+      ['', 240],
+      ['view={{ all: true }}', 88],
+    ]) {
+      await show(`defineApp({ catalog: 7, pages: { root: () => <Page>
+        <Canvas testTag="canvas" weight={1} label="Checkout" boards={[{ id: 'a', x: 0, y: 0, w: 100, h: 200 }, { id: 'b', x: 300, y: 0, w: 100, h: 200 }]}
+          ${view} playing={{ board: 'a', src: file('cart.html'), page: { w: 240 } }} /></Page> } })`)
+      await soon(() => expect(placeOf(r.byTag('canvas').querySelector('[data-board="a"]'))[2]).toBe(width))
+      r.unmount()
+    }
+  })
+
+  it('draws one line around several, over their titles, and one around a board under its own', async () => {
+    await show(`
+      const [selected, select] = createSignal(['a', 'b'])
+      defineApp({ catalog: 7, pages: { root: () => <Page><Button testTag="one" text="One" onPress={() => select('b')} />
+        <Canvas testTag="canvas" weight={1} label="Checkout" selected={selected()} view={{ x: -50, y: -50, w: 400, h: 600, pad: 0 }}
+          boards={[{ id: 'a', title: 'Cart', x: 0, y: 0, w: 100, h: 200 }, { id: 'b', title: 'Payment', x: 200, y: 0, w: 100, h: 200 }]} /></Page> } })`)
+    const outline = () => placeOf(r.byTag('canvas').querySelector('.nui-canvas-outline'))
+    // The titles are 16 dp high, 6 dp over their boards: 50 - 22 - 7.
+    await soon(() => expect(outline()).toEqual([43, 21, 314, 236]))
+    act(() => r.byTag('one').click())
+    await soon(() => expect(outline()).toEqual([247, 47, 106, 206]))
   })
 
   it('is its label in a widget and in a List row', async () => {
