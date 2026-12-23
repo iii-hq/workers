@@ -88,9 +88,10 @@ impl Worker {
     }
 
     /// Writes again, at the boot, the file of each conversation that starts
-    /// on its own, and of each deleted one with a session left: its daemon may start it with no word from the worker (the
-    /// person opens it in `claude agents`), and the proxy or the engine may
-    /// have another address since. A session that runs doesn't read it again
+    /// on its own, and of each one, deleted or not, with a session left
+    /// ([`Self::keep_unnamed`]): its daemon may start it with no word from
+    /// the worker (the person opens it in `claude agents`), and the proxy or
+    /// the engine may have another address since. A session that runs doesn't read it again
     /// (Claude Code 2.1.357). With no settings made (the boot failed), the
     /// files stay as they are.
     pub(crate) fn refresh_conversation_settings(&self) {
@@ -99,16 +100,16 @@ impl Worker {
             return;
         }
         let own: Vec<(String, bool)> = {
+            let has_file = |id: &str| self.config.conversation_settings_file(id).exists();
             let w = self.world();
-            let live = w.sessions.values();
-            let live = live.filter(|s| s.launch.as_ref().is_some_and(|l| l.own_settings));
-            let deleted = w.deleted.iter().filter(|d| {
-                !d.left.is_empty()
-                    && self
-                        .config
-                        .conversation_settings_file(&d.session_id)
-                        .exists()
+            let live = w.sessions.values().filter(|s| {
+                s.launch.as_ref().is_some_and(|l| l.own_settings)
+                    || (!s.left.is_empty() && has_file(&s.session_id))
             });
+            let deleted = w
+                .deleted
+                .iter()
+                .filter(|d| !d.left.is_empty() && has_file(&d.session_id));
             live.map(|s| (s.session_id.clone(), s.delegated))
                 .chain(deleted.map(|d| (d.session_id.clone(), d.delegated)))
                 .collect()
@@ -803,6 +804,49 @@ esac
         // Neither is listed.
         w.sweep_conversation_settings().await;
         assert!(!file("s_ana").exists() && !file("s_leo").exists());
+    }
+
+    // Prevents: a session whose first start was not named, started again by
+    // its daemon on the address the engine had before the worker restarted.
+    #[tokio::test]
+    async fn a_session_left_by_a_first_start_gets_the_new_address_at_the_boot() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let w = worker(&root);
+        let error = anyhow::Error::new(bg::Unnamed::new("00000009", "not listed"));
+        for (id, delegated) in [("s_ana", false), ("s_leo", true), ("s_mira", false)] {
+            let mut s = crate::cli::sess::Sess::new(id, "/w/acme-web");
+            s.delegated = delegated;
+            w.world().sessions.insert(id.into(), s);
+            if id != "s_mira" {
+                w.write_conversation_settings(id).unwrap();
+            }
+            w.keep_unnamed(id, delegated, &w.config, &error);
+        }
+        let again = again(&w).await;
+        assert!(again.with("s_ana", |s| s.launch.is_none()).unwrap());
+        let socket = again.config.hook_socket();
+        let url = "ws://127.0.0.1:2";
+        let made = hooks::settings(Path::new("/bin/p"), Some(&socket), None, Some(url));
+        let _ = again.settings.set(made);
+        again.refresh_conversation_settings();
+        let now = |id: &str| -> Value {
+            serde_json::from_str(&read(again.config.conversation_settings_file(id))).unwrap()
+        };
+        for id in ["s_ana", "s_leo"] {
+            assert_eq!(now(id)["env"]["III_URL"], url, "{id}");
+            assert_eq!(now(id)["env"]["III_SESSION_ID"], id);
+        }
+        // A delegated one stays as restricted as it started.
+        let mut restricted = now("s_leo");
+        crate::cli::delegated::restrict(&mut restricted);
+        assert_eq!(now("s_leo"), restricted);
+        let mut open = now("s_ana");
+        crate::cli::delegated::restrict(&mut open);
+        assert_ne!(now("s_ana"), open);
+        // One that never had a file gets none.
+        assert!(!again.config.conversation_settings_file("s_mira").exists());
+        again.stop();
     }
 
     #[test]
