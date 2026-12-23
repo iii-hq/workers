@@ -31,7 +31,6 @@ import {
   Spinner,
   StatusDot,
   Text,
-  TextField,
   Timestamp,
   type Tone,
   untrack,
@@ -80,6 +79,7 @@ import { called, grouped, HOUR, why } from '../model/words'
 import { FN, feedAsk, now, toast, useCanWrite, useRead, useSeen, type World } from '../store'
 import { along } from './along'
 import type { Span } from './clock'
+import { Field } from './field'
 import { FIX_THERE, HandButton, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
 import { Dated, Each, Heading, HoldButton, low, room, Small } from './parts'
 
@@ -374,6 +374,8 @@ export interface Answers {
   /** The question that is being answered in words of one's own, where these are typed at the foot of the page. */
   writing: Accessor<{ id: string; i: number } | null>
   write: (one: { id: string; i: number } | null) => void
+  /** Whether that was asked for just now: true once. A page that is turned brings the field back, and no keyboard. */
+  asked: () => boolean
 }
 /** The keyboard takes half of a phone: what is typed stands right over it, at the foot of the page, and not in what scrolls. */
 export const atFoot = () => room() === 'phone' && !low()
@@ -394,23 +396,36 @@ export function useAnswers(): Answers {
     all.set(id, one)
     return one
   }
-  return Object.assign(of, { writing, write: (one: { id: string; i: number } | null) => void setWriting(one) })
+  let asked = false
+  return Object.assign(of, {
+    writing,
+    write: (one: { id: string; i: number } | null) => {
+      asked = !!one
+      setWriting(one)
+    },
+    asked: () => {
+      const was = asked
+      asked = false
+      return was
+    },
+  })
 }
 
 const OWN = 'In your own words'
 /** An answer in words of one's own, at the foot of its page. What is sent, and what comes of it, stands in the card. */
 export function OwnWords(props: { answers: Answers }) {
+  const asked = props.answers.asked()
   const at = () => props.answers.writing()
   const draft = () => props.answers(at()?.id ?? '', [])
   return (
     <Show when={at()}>
       {(one) => (
         <Column gap={10} padding={[12, 16]} testTag="own-words">
-          <TextField
+          <Field
             testTag={`own:${one().i}`}
             placeholder={OWN}
             a11yLabel={OWN}
-            autofocus
+            autofocus={asked}
             lines={3}
             value={draft().own()[one().i] ?? ''}
             onChange={(text: string) => draft().setOwn((all) => all.map((x, k) => (k === one().i ? text : x)))}
@@ -592,7 +607,7 @@ function Questions(props: {
                 <Show
                   when={!props.brief && atFoot()}
                   fallback={
-                    <TextField
+                    <Field
                       testTag={`own:${i()}`}
                       placeholder={q.choices.length ? 'Or in your own words' : OWN}
                       lines={2}

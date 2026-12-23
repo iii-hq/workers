@@ -14,7 +14,6 @@ import {
   Show,
   Spinner,
   Text,
-  TextField,
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
@@ -33,6 +32,7 @@ import type { Came } from '../change'
 import { isReach } from '../model/agents'
 import { num, obj, str } from '../model/api'
 import { FN, toast, useWorld } from '../store'
+import { Field } from '../ui/field'
 import { Gate } from '../ui/gate'
 import { CameOf, fromAway, openAgent, Refused } from '../ui/hand'
 
@@ -140,7 +140,7 @@ export function CodePage(props: { params: JsonObject }) {
             <Text tone="secondary">
               {`An agent works in the project’s own folder, and ${env()?.project} has none on this computer yet. ${repository()} is copied from GitHub, then the agent starts.`}
             </Text>
-            <TextField
+            <Field
               testTag="path"
               label="Folder"
               value={path()}

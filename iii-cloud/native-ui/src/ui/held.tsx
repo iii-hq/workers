@@ -4,13 +4,14 @@
  * leaves this screen's memory when it is sent, and is in no message.
  */
 
-import { Button, Column, createMemo, For, Icon, iii, type JSX, Row, Show, Text, TextField } from '@iii-dev/native-ui'
+import { Button, Column, createMemo, For, Icon, iii, type JSX, Row, Show, Text } from '@iii-dev/native-ui'
 import { giveKey, given, giveValue, isBusy, sendAgain, sendKey } from '../actions'
 import type { Deployment, Env } from '../model/api'
 import { missingOf } from '../model/needs'
 import { asksYes } from '../model/up'
 import { notFromHere } from '../model/words'
 import { answerOf, FN, planAsk, useRead, useWait, type World } from '../store'
+import { Field } from './field'
 import { useKept } from './kept'
 import { HoldButton, Small } from './parts'
 import { openDeploy } from './version'
@@ -36,7 +37,7 @@ export function Value(props: {
   return (
     <Show when={props.world.can(FN.provide)} fallback={<CantGive many={false} />}>
       <Column gap={8}>
-        <TextField
+        <Field
           testTag={`value:${props.name}`}
           a11yLabel={`The value of ${props.name}`}
           keyboard="password"

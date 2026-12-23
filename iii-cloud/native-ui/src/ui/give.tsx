@@ -23,7 +23,6 @@ import {
   Show,
   Switch,
   Text,
-  TextField,
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
@@ -37,6 +36,7 @@ import type { Value } from '../model/values'
 import { anyTextWorks } from '../model/values'
 import { and, lasting, notFromHere } from '../model/words'
 import { FN, now, type World } from '../store'
+import { Field } from './field'
 import { EnvTag, Heading, HoldButton, room, type Sends, sendNow } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
@@ -315,7 +315,7 @@ export function GiveIt(props: {
       }
     >
       <Column gap={10}>
-        <TextField
+        <Field
           testTag="value-field"
           ref={props.field}
           a11yLabel={`The value of ${w().row.name} on ${w().env.name}`}

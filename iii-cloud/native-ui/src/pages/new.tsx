@@ -23,7 +23,6 @@ import {
   Spinner,
   Switch,
   Text,
-  TextField,
   untrack,
   usePage,
 } from '@iii-dev/native-ui'
@@ -49,6 +48,7 @@ import { and, many, TOO_OLD, why } from '../model/words'
 import { again, FN, reposAsk, useReads, useWorld, type World } from '../store'
 import { mayBegin, teamsOf } from '../ui/begin'
 import { Centered } from '../ui/centered'
+import { Field } from '../ui/field'
 import { FirstFoot, FirstView, useFirst } from '../ui/first'
 import { column, FrameView } from '../ui/frame'
 import { Gate } from '../ui/gate'
@@ -351,7 +351,7 @@ function Repos(props: {
   return (
     <Column gap={8} testTag="repos">
       <Show when={props.all.length > MANY}>
-        <TextField
+        <Field
           testTag="find-repo"
           leadingIcon="search"
           placeholder={`One of ${props.all.length} repositories`}
@@ -416,7 +416,7 @@ function EnvName(props: {
         />
       </Row>
       <Show when={other()}>
-        <TextField
+        <Field
           testTag="name"
           a11yLabel="The name of its first environment"
           placeholder="Its name"

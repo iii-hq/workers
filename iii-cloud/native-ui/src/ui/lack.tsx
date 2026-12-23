@@ -4,13 +4,14 @@
  * goes is production most of the time, so each of them is held there.
  */
 
-import { Button, Column, createMemo, iii, Row, Show, Text, TextField } from '@iii-dev/native-ui'
+import { Button, Column, createMemo, iii, Row, Show, Text } from '@iii-dev/native-ui'
 import { isBusy } from '../actions'
 import { GENERATE, type Give, give, SAVE, setKey } from '../actions-inside'
 import type { Env } from '../model/api'
 import { anyTextWorks, type Values } from '../model/values'
 import { and } from '../model/words'
 import { FN, useRead, valuesAsk, type World } from '../store'
+import { Field } from './field'
 import { HoldOr } from './give'
 import { useKept } from './kept'
 
@@ -150,7 +151,7 @@ export function Lack(props: {
       </Row>
       <Show when={!beside()}>
         <Show when={may() && typing()}>
-          <TextField
+          <Field
             testTag={`field:${props.name}`}
             a11yLabel={`The value of ${props.name} on ${props.to.name}`}
             keyboard="password"

@@ -29,7 +29,6 @@ import {
   Show,
   Steps,
   Text,
-  TextField,
 } from '@iii-dev/native-ui'
 import { copy, isBusy, start, startKey } from '../actions'
 import {
@@ -71,6 +70,7 @@ import { inTheWay } from '../model/versions'
 import { MINUTE, notFromHere, why } from '../model/words'
 import { again, cloudAsk, deploymentsAsk, envPath, FN, groupsAsk, useRead, useWorld, type World } from '../store'
 import { EnvFrame } from '../ui/envframe'
+import { Field } from '../ui/field'
 import { Away, AwayButton, HoldOr } from '../ui/give'
 import { Choice, Heading, How, low, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
@@ -235,7 +235,7 @@ function Editor(props: {
           </Row>
         </Show>
         <Show when={!['trigger', 'access', 'worker'].includes(props.word)}>
-          <TextField
+          <Field
             testTag="word"
             a11yLabel={LABEL[props.word]}
             autocorrect={false}
@@ -687,7 +687,7 @@ function Domains(props: { of: Of }) {
           }
         >
           <Column gap={8} testTag="adding">
-            <TextField
+            <Field
               testTag="host"
               a11yLabel="The address to add"
               placeholder="shop.example"

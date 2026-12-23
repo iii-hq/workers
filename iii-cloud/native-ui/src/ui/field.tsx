@@ -1,0 +1,45 @@
+/** What is typed in, and how high a page is without the keyboard that comes with it. No page asks the app for either. */
+import {
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  iii,
+  onCleanup,
+  TextField,
+  type TextFieldProps,
+} from '@iii-dev/native-ui'
+import { type Box, laidOut } from '../model/box'
+
+/** The field that is typed in. */
+const [typed, setTyped] = createSignal<object | null>(null)
+
+export function Field(props: TextFieldProps) {
+  const me = {}
+  const leave = () => setTyped((who) => (who === me ? null : who))
+  onCleanup(leave)
+  return <TextField {...props} onFocus={(on) => (on ? setTyped(me) : leave())} />
+}
+
+/** Longer than a keyboard takes to come or to go, and its field to say so. */
+const MOMENT = 1000
+/** Where a keyboard may be drawn over the page. On a computer a low window is a low window at once. */
+const drawsKeys = () => ['android', 'ios', 'ipados'].includes(iii.env.platform)
+
+const box = createRoot(() => {
+  const is = createMemo<Box>(() => ({ width: iii.env.width, height: iii.env.height }))
+  const [stands, setStands] = createSignal<Box | null>(null)
+  const box = createMemo<Box>((was) => laidOut(was, is(), !!typed(), !drawsKeys() || stands() === is()), {
+    width: 0,
+    height: 0,
+  })
+  createEffect(() => {
+    const now = is()
+    if (typed() || box().height <= now.height) return
+    const soon = setTimeout(() => setStands(now), MOMENT)
+    onCleanup(() => clearTimeout(soon))
+  })
+  return box
+})
+/** How high the page is, a keyboard or not. */
+export const high = (): number => box().height

@@ -23,7 +23,6 @@ import {
   Slider,
   Spinner,
   Text,
-  TextField,
   Timestamp,
   usePage,
 } from '@iii-dev/native-ui'
@@ -54,6 +53,7 @@ import { whenHeard } from '../model/heard'
 import { DAY, MINUTE, OWNER_ASKED, SECOND, why } from '../model/words'
 import { type Ask, again, cloud, now, sure, toast, useCanWrite, useRead, useWorld } from '../store'
 import { roomOf, Tower } from '../ui/computer'
+import { Field } from '../ui/field'
 import { Gate } from '../ui/gate'
 import { Choice, Dated, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
@@ -461,7 +461,7 @@ function Making(props: { team: Team; onDone: () => void }) {
         >
           <Column weight={1}>
             <Footed foot={<Foot />} gap={24} padding={20}>
-              <TextField
+              <Field
                 testTag="name"
                 role="title"
                 value={typed()}

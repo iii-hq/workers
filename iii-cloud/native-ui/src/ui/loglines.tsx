@@ -64,6 +64,7 @@ import { sameList } from '../model/same'
 import { grouped, HOUR, MINUTE, many, SECOND, why } from '../model/words'
 import { type Ask, cloud, envPath, now, OnScreen, sure, useRead, useReads } from '../store'
 import { Axis, Marks, type Span } from './clock'
+import { high } from './field'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
@@ -847,7 +848,7 @@ export function Lines(props: { place: LogPlace; stream: Stream; lanes?: boolean 
     let more = 0
     const ask = () => {
       had = rows.items().length
-      f().start(had * LEAST < iii.env.height * LINES)
+      f().start(had * LEAST < high() * LINES)
     }
     const reach = () => {
       more = 4

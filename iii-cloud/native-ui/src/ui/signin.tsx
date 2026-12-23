@@ -23,6 +23,7 @@ import { copy, isBusy, openUrl, signIn } from '../actions'
 import { codeSize, LETTER_GAP, rowsOf } from '../model/begin'
 import type { World } from '../store'
 import { Centered } from './centered'
+import { high } from './field'
 import { Dated, low, room, Small } from './parts'
 
 type Code = { code: string; url: string; until: number | null }
@@ -62,13 +63,7 @@ function Typed(props: { of: Accessor<Code> }) {
     </Column>
   )
   return (
-    <Centered
-      testTag="code"
-      footed
-      foot={<Go />}
-      align="center"
-      over={Math.max(40, Math.round((iii.env.height - 520) / 2))}
-    >
+    <Centered testTag="code" footed foot={<Go />} align="center" over={Math.max(40, Math.round((high() - 520) / 2))}>
       <Column gap={8} align={start()}>
         <Text role="display">{there() ? 'Waiting for you there' : 'Type this at iii cloud'}</Text>
         <Text role="large" tone="secondary">

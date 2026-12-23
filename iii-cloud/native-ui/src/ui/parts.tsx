@@ -37,6 +37,7 @@ import { whenHeard } from '../model/heard'
 import { markOf, sameList } from '../model/same'
 import { short, why } from '../model/words'
 import { again, now, OnScreen, toast, useNews, usePlace, type World } from '../store'
+import { high } from './field'
 import { Keeps, useKeeps } from './kept'
 
 /** A page of the app: it hears the worker's news, and what is in it knows when another page covers it. */
@@ -60,7 +61,7 @@ export const TONE: Record<Level, Tone> = { debug: 'faint', info: 'muted', warn: 
 /** Lower than this, whatever stands still leaves no room for what is read. */
 const LOW = 500
 /** A phone on its side, or a window as low as one: only the bar stands still. */
-export const low = (): boolean => iii.env.height > 0 && iii.env.height < LOW
+export const low = (): boolean => high() > 0 && high() < LOW
 /** Three layouts: a phone, however it is held; a fold or a tablet held upright; a desk. */
 export type Room = 'phone' | 'fold' | 'desk'
 export function room(): Room {

@@ -11,12 +11,12 @@ import {
   Segmented,
   Show,
   Text,
-  TextField,
   Timestamp,
   untrack,
 } from '@iii-dev/native-ui'
 import { WORD } from '../model/day'
 import { isLive } from '../model/logs-read'
+import { Field } from './field'
 import { type LogPlace, numbered, type View } from './logplace'
 import { How, low, room, StateMark, toneOf } from './parts'
 
@@ -115,7 +115,7 @@ export function Head(props: {
 export function SearchField(props: { place: LogPlace; weight?: number }) {
   const p = () => props.place
   return (
-    <TextField
+    <Field
       testTag="search-field"
       weight={props.weight ?? 1}
       value={p().words()}

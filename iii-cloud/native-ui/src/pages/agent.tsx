@@ -88,6 +88,7 @@ import {
 import { along } from '../ui/along'
 import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
+import { high } from '../ui/field'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { Heading, How, low, room, Small, TONE } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
@@ -211,7 +212,7 @@ function Work(props: Shared) {
           of={m()}
           hue={props.hue()}
           picked={picked()}
-          height={desk() ? tall(iii.env.height - 560, 240, 360) : undefined}
+          height={desk() ? tall(high() - 560, 240, 360) : undefined}
         />
       )}
     </Show>
@@ -414,9 +415,7 @@ function Trial(props: Shared & { given: Given | null }) {
                 testTag="trial-requests"
                 bars={bars()}
                 hue={props.hue()}
-                height={
-                  room() === 'phone' ? 96 : room() === 'fold' ? 120 : tall((iii.env.height - GRAPHS) * 0.45, 120, 220)
-                }
+                height={room() === 'phone' ? 96 : room() === 'fold' ? 120 : tall((high() - GRAPHS) * 0.45, 120, 220)}
                 at={null}
                 label="Requests, before and after"
               />
@@ -432,7 +431,7 @@ function Trial(props: Shared & { given: Given | null }) {
                       span={past()}
                       at={null}
                       group={g()}
-                      height={room() === 'desk' ? tall((iii.env.height - GRAPHS) * 0.55, 104, 280) : 64}
+                      height={room() === 'desk' ? tall((high() - GRAPHS) * 0.55, 104, 280) : 64}
                     />
                   </Past>
                 </Column>
