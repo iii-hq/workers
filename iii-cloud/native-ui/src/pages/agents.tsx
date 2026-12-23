@@ -260,7 +260,7 @@ function Day(props: { of: Hand; world: World; hue: Hue }) {
               <Timestamp at={props.of.startedAt} style="dateTime" role="small" />
               <Small>{`for ${lasting((props.of.since ?? 0) - (props.of.startedAt ?? 0))}`}</Small>
             </Row>
-            <Small maxLines={3}>{[proofOf(props.of, now()), factsOf(v())].filter((x) => x).join(' ')}</Small>
+            <Small maxLines={3}>{[proofOf(props.of, now()), factsOf(v(), now())].filter((x) => x).join(' ')}</Small>
           </Column>
         </Show>
       }

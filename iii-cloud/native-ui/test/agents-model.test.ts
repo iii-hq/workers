@@ -1,4 +1,5 @@
 /** What an agent is at, in words: from the worker's rows, with nothing guessed. */
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   type Answered,
@@ -41,15 +42,17 @@ import {
   feed,
   hand,
   inProduction,
+  LIVE,
   line,
   mended,
+  queue,
   seen,
   twenty,
   verify,
   watching,
   wentLive,
 } from './hands'
-import { at, iso, type Json, MINUTE, NOW, world } from './world'
+import { at, HOUR, iso, type Json, MINUTE, NOW, world } from './world'
 
 const of = (more: Json = {}): Hand => readHand(hand(more)) as Hand
 const numbered = (id: string | null) => (id?.startsWith('dep-') ? `#${id.split('-').pop()}` : null)
@@ -162,44 +165,140 @@ describe('what it is at', () => {
 })
 
 describe('what was seen since', () => {
-  const facts = (more: Json, state = 'not_seen', v: Json = {}) =>
-    factsOf(of({ verify: verify(state, { seen: seen(118, more), ...v }) }).verify)
+  const facts = (more: Json, state = 'not_seen', v: Json = {}, minutes = 118, now = LIVE + 121 * MINUTE) =>
+    factsOf(of({ verify: verify(state, { seen: seen(minutes, more), ...v }) }).verify, now)
   const requests = (more: Json) => ({ requests: { ...(seen(1).requests as Json), ...more } })
   it('is its numbers, each only where it was read', () => {
-    expect(facts({})).toBe(
-      '812 requests since, 3 failed. Before the problem, 1 in 900 failed. Every line of the log was read.',
+    expect(facts({}, 'not_seen', {}, 6)).toBe(
+      '14 requests since, 0 failed. Before the problem, 0 of 360 failed. Every line of the log was read.',
     )
-    expect(facts({ ...requests({ failed: 0, before: null }), log: { whole: false } })).toBe(
-      '812 requests since, 0 failed. The log was searched for its words.',
+    expect(facts({ ...requests({ counted: 812, failed: 3, before: null }) })).toBe(
+      '812 requests since, 3 failed. The log was searched for its words.',
     )
     expect(facts({ ...requests({ counted: 1, failed: 1, before: { counted: 5, failed: 4 } }), log: null })).toBe(
       '1 request since, 1 failed. Before the problem, 4 of 5 failed.',
     )
-    const queue = { name: 'orders::label', out: 1240, failed: 1, waiting: 1 }
-    expect(facts({ ...requests({ before: { counted: 40, failed: 0 } }), queue, log: null })).toBe(
-      '812 requests since, 3 failed. Before the problem, 0 of 40 failed. orders::label: 1,240 messages went through, 1 try failed, 1 waits.',
+    const [counted, failed] = [900, 1]
+    expect(facts({ ...requests({ counted: 812, failed: 3, before: { counted, failed } }), log: null })).toBe(
+      '812 requests since, 3 failed. Before the problem, 1 in 900 failed.',
     )
   })
+  it('says nothing of a time before in which nobody came', () => {
+    const before = { counted: 0, failed: 0 }
+    expect(facts({ ...requests({ counted: 614, before }), log: null })).toBe('614 requests since, 0 failed.')
+  })
+  it('says what a queue did of the time it was counted in, and of no more', () => {
+    const [from, end] = [LIVE + 66_000, LIVE + 119 * MINUTE + 6000]
+    const says = (first: number, more: Json = {}, now = end + MINUTE) =>
+      facts({ requests: null, log: null, queue: queue(first, end, more) }, 'not_seen', {}, 118, now).replace(
+        'The requests weren’t counted. orders::label: ',
+        '',
+      )
+    // From the beginning, by the minute: all that was seen.
+    expect([says(from + 40_000), says(from, { failed: 1, waiting: 1, out: 1240 })]).toEqual([
+      '14 messages, none failed again.',
+      '1,240 messages, 1 try failed, 1 waits.',
+    ])
+    // iii cloud keeps an hour of it: the rest of the two hours is not known.
+    const hour = end - 58 * MINUTE
+    expect([says(hour), says(hour, { out: 1, failed: 2, waiting: 3 })]).toEqual([
+      '14 messages in the last hour, none failed again.',
+      '1 message in the last hour, 2 tries failed, 3 wait.',
+    ])
+    // Read in the evening, the last hour is not the one before now.
+    expect(says(hour, {}, end + 5 * HOUR)).toBe('14 messages in the last hour of that time, none failed again.')
+    expect(says(end - 20 * MINUTE)).toBe('14 messages in the last 20 minutes, none failed again.')
+    expect([says(hour, { out: 0 }), says(hour, { out: 0, waiting: 2 })]).toEqual([
+      'no message in the last hour.',
+      'no message in the last hour, 2 wait.',
+    ])
+  })
   it('leaves what still fails to be told once', () => {
-    expect(facts({ log: null }, 'not_seen', { doubts: doubts('still_failing') })).toBe('812 requests since, 3 failed.')
+    expect(facts({ log: null }, 'not_seen', { doubts: doubts('still_failing') })).toBe('614 requests since, 0 failed.')
   })
   it('says that nobody used it, and that nothing was counted, for what they are', () => {
     const none = requests({ counted: 0, failed: 0 })
-    expect(facts({ ...none, log: null })).toBe('Nobody used it since.')
-    const queue = { name: 'orders::label', out: 6, failed: 0, waiting: 0 }
-    expect(facts({ ...none, queue, log: null })).toBe(
-      'No request since. orders::label: 6 messages went through, 0 tries failed, 0 wait.',
-    )
+    // What came by its queue wasn't read: only that no request came is known.
+    expect(facts({ ...none, log: null })).toBe('No request since.')
+    const end = LIVE + 119 * MINUTE
+    const since = (more: Json, from = LIVE + 66_000) => facts({ ...none, queue: queue(from, end, more), log: null })
+    expect(since({ out: 0 })).toBe('Nobody used it since.')
+    expect(since({ out: 6 })).toBe('No request since. orders::label: 6 messages, none failed again.')
+    expect(since({ out: 0, failed: 2 })).toBe('No request since. orders::label: 0 messages, 2 tries failed.')
+    expect(since({ out: 0, waiting: 1 })).toBe('No request since. orders::label: no message, 1 waits.')
+    // Of the hour before last nobody knows what the queue did.
+    expect(since({ out: 0 }, end - HOUR)).toBe('No request since. orders::label: no message in the last hour.')
     expect(facts({ requests: null, log: null }, 'verifying')).toBe('The requests aren’t counted yet.')
     expect(facts({ requests: null, log: null }, 'not_seen', { next_look_at: iso(at(0, 18)) })).toMatch(/counted yet/)
     expect(facts({ requests: null, log: null })).toBe('The requests weren’t counted.')
   })
   it('is nothing where nothing was read, and a part that lacks a number is left out', () => {
-    expect(factsOf(of({ verify: verify('not_known') }).verify)).toBe('')
-    expect(factsOf(null)).toBe('')
+    expect(factsOf(of({ verify: verify('not_known') }).verify, NOW)).toBe('')
+    expect(factsOf(null, NOW)).toBe('')
     expect(of({ verify: verify('not_seen', { seen: { from: null, to: iso(NOW) } }) }).verify?.seen).toBeNull()
-    const queue = { name: 'orders::label', out: 6, failed: null, waiting: 0 }
-    expect(facts({ queue, log: {} })).toBe('812 requests since, 3 failed. Before the problem, 1 in 900 failed.')
+    const said = '614 requests since, 0 failed. Before the problem, 0 of 360 failed.'
+    for (const part of ['from', 'to', 'out', 'failed', 'waiting'])
+      expect(facts({ queue: queue(LIVE, NOW, { [part]: null }), log: {} })).toBe(said)
+  })
+  /** Each ordinary case and what is told of it at two looks, as the worker's own tests write them. */
+  const told = readFileSync(new URL('../../tests/what_a_person_reads.txt', import.meta.url), 'utf8').split('\n')
+  const looks = told.flatMap((row, i) => {
+    if (!row.startsWith('  ')) return []
+    const [about, ...weighs] = row
+      .trim()
+      .replace(/ Next: \d+\.$/, '')
+      .split(/ (?=\[\w+\] )/)
+    const m = about.match(
+      /^(\w+)(?: ([\d.]+) to ([\d.]+))?(?:, (\d+) of (\d+) requests failed(?: \(before: (\d+) of (\d+)\))?)?(?:, (\d+) left (\S+), (\d+) failed)?(, all of the log)?(?:\. (.+))?$/,
+    )
+    if (!m) throw new Error(`not read: ${row}`)
+    const [, state, from, to, failed, counted, had, before, out, name, tries, whole, note] = m
+    const when = (min: string) => LIVE + Number(min) * MINUTE
+    const next = / Next: (\d+)\.$/.exec(row)?.[1]
+    const v = verify(state.replace(/(?<=.)(?=[A-Z])/, '_').toLowerCase(), {
+      note: note ?? null,
+      doubts: weighs.map((w) => ({ kind: 'any', text: w.replace(/^\[\w+\] /, '') })),
+      next_look_at: next ? iso(when(next)) : null,
+      seen: from && {
+        ...{ from: iso(when(from)), to: iso(when(to)), log: whole ? { whole: true } : null },
+        requests: counted && {
+          ...{ counted: Number(counted), failed: Number(failed) },
+          before: before && { counted: Number(before), failed: Number(had) },
+        },
+        queue: name && queue(when(from), when(to), { name, out: Number(out), failed: Number(tries) }),
+      },
+    })
+    const which = told.slice(0, i).findLast((t) => !t.startsWith(' '))
+    return [{ row: `${which}: ${row.trim()}`, state, v, at: when(to ?? '1') }]
+  })
+  const READS: Record<string, RegExp> = {
+    NotSeen: /^Not seen again in \d+ (minutes|hours)$/,
+    CameBack: /^It came back$/,
+    NotKnown: /^(Couldn’t look for it|It can’t be told( yet)?)$/,
+  }
+  it.each(looks)('is told of $row', ({ state, v, at: now }) => {
+    const h = of({ state: 'done', verify: v })
+    expect(sentenceOf(h, numbered)).toMatch(READS[state])
+    const said = [sentenceOf(h, numbered), proofOf(h, now), factsOf(h.verify, now)].join(' ')
+    expect(said).not.toMatch(/\b(held|holds|fixed|solved|gone)\b|othing failed|\b0 of 0\b|undefined|NaN/i)
+    // Why it isn't known, or what came back, is said; and what was read of the time that was seen.
+    expect([!!proofOf(h, now), !!factsOf(h.verify, now)]).toEqual([state !== 'NotSeen', !!h.verify?.seen])
+  })
+  it('says the ordinary ones like this', () => {
+    const says = (name: string, nth = 0) => {
+      const { v, at: now } = looks.filter((l) => l.row.startsWith(`${name}:`))[nth]
+      return factsOf(of({ verify: v }).verify, now)
+    }
+    expect([says('restarts'), says('restarts', 1), says('a queue', 1), says('a quiet app')]).toEqual([
+      '14 requests since, 0 failed. Before the problem, 0 of 360 failed. Every line of the log was read.',
+      '314 requests since, 0 failed. Before the problem, 0 of 360 failed.',
+      '314 requests since, 0 failed. Before the problem, 0 of 360 failed. orders::label: 58 messages, none failed again.',
+      'No request since. Every line of the log was read.',
+    ])
+    // The pictures say what the worker says; only whose it is differs.
+    const all = told.join('\n')
+    for (const text of Object.values(DOUBTS))
+      expect(all).toContain(text.replace(/^api /, 'mail ').replace(/^tracker /, 'orders '))
   })
   it('keeps what there is to weigh in its order, also of a kind that isn’t known here', () => {
     const v = of({
@@ -211,7 +310,7 @@ describe('what was seen since', () => {
   })
   it('is looked for until its last look, however long after', () => {
     const v = (state: string, more: Json) => of({ verify: verify(state, more) }).verify as Verify
-    expect(watchedTo(v('not_seen', { seen: seen(118) }), NOW)).toBe(at(0, 17, 2))
+    expect(watchedTo(v('not_seen', { seen: seen(118) }), NOW)).toBe(LIVE + 66_000 + 118 * MINUTE)
     expect(watchedTo(v('verifying', { seen: seen(3) }), NOW)).toBe(at(0, 15, 20))
   })
 })

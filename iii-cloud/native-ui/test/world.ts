@@ -370,7 +370,7 @@ function usage(env: string, w: World): Json {
       }))
   const flat = (base: number) => (_: number, i: number) => base + (noise(base * 100, i) - 0.5) * 0.04
   const climbing = (t: number, i: number) => {
-    const live = at(0, 13, 54)
+    const live = (w.deaths[0] ?? DEATHS[0]) - 16 * MINUTE
     if (t < live || (w.calm !== null && t >= w.calm)) return flat(0.4)(t, i)
     const born = [live, ...w.deaths].filter((d) => d <= t).pop() as number
     return Math.min(0.99, 0.4 + ((t - born) / (11 * MINUTE)) * 0.6)

@@ -5,6 +5,8 @@ import { at, deployment, iso, type Json, NOW, type World, world } from './world'
 
 export const BEGAN = at(0, 14, 10)
 export const GIVEN_AT = at(0, 14, 46)
+/** #59, which lets the old routes go. */
+export const LIVE = at(0, 15, 4)
 
 export const act = (more: Json): Json => ({
   id: 'act-1',
@@ -124,27 +126,37 @@ export const verify = (state: string, more: Json = {}): Json => ({
   doubts: [],
   ...more,
 })
-/** What was seen for so many minutes. */
-export const seen = (minutes: number, more: Json = {}, from = at(0, 15, 4)): Json => ({
-  from: iso(from),
-  to: iso(from + minutes * 60_000),
-  requests: {
-    ...{ counted: 812, failed: 3, from: iso(from + 60_000), to: iso(from + minutes * 60_000) },
-    before: { counted: 900, failed: 1 },
-  },
-  log: { whole: true },
+/** What was seen for so many minutes since the change went live: the worker's own numbers (`what_a_person_reads.txt`). */
+export const seen = (minutes: number, more: Json = {}, live = LIVE): Json => {
+  const [from, first] = [live + 66_000, minutes < 30]
+  const to = iso(from + minutes * 60_000)
+  return {
+    from: iso(from),
+    to,
+    requests: {
+      ...{ counted: first ? 14 : 24 + 5 * minutes, failed: 0, from: iso(from), to },
+      before: { counted: 360, failed: 0 },
+    },
+    // The first look reads all of it; a later one searches it.
+    log: { whole: first },
+    ...more,
+  }
+}
+/** The queue of what labels: iii cloud keeps an hour of it. */
+export const queue = (from: number, to: number, more: Json = {}): Json => ({
+  ...{ name: 'orders::label', from: iso(from), to: iso(to), out: 14, failed: 0, waiting: 0 },
   ...more,
 })
-/** Each thing there is to weigh, as the worker says it and in its order. */
+/** Each thing there is to weigh, as the worker says it and in its order: of courier's own workers. */
 export const DOUBTS: Record<string, string> = {
-  replaced: 'Not seen in 2 hours, until #60 took its place.',
-  took_longer: 'It took 38 minutes to show the first time.',
-  rare: 'It went about 10 minutes without showing.',
-  still_failing: '3 of 812 requests failed. Before the version that had the problem, 1 of 900 did.',
-  around: '5 of 8 requests failed in the 10 minutes around the change.',
-  new_error: 'mail said 200 times what it did not say before: “orders::label not found”.',
-  restarted: 'web restarted 4 minutes after the change.',
-  late_log: 'The newest line of the log was 3 minutes old.',
+  replaced: 'Not seen in 6 minutes, until POOL_SIZE was changed again.',
+  took_longer: 'It took 4 minutes to show the first time.',
+  rare: 'It went about 3 minutes without showing.',
+  still_failing: '1 of 15 requests failed. Before the version that had the problem, 0 of 360 did.',
+  around: '2 of 61 requests failed in the 10 minutes around the change.',
+  new_error: 'api has a new error, said 2 times: “no letter for the parcel”.',
+  restarted: 'tracker restarted 2 minutes after the change.',
+  late_log: 'The newest line of the log was 4 minutes old.',
 }
 export const doubts = (...kinds: string[]): Json[] => kinds.map((kind) => ({ kind, text: DOUBTS[kind] ?? kind }))
 export const asking = (more: Json = {}): Json =>
@@ -166,9 +178,20 @@ export const cameBack = (more: Json = {}, v: Json = {}): Json =>
     ...more,
   })
 
-/** courier once #56 came back at 14:50, as #58; with `fixed`, #59 serves since 15:04 too. */
-export function mended(fixed = true, live = at(0, 15, 4)): World {
-  const w = world({ deaths: [BEGAN, at(0, 14, 21), at(0, 14, 33), at(0, 14, 44)], calm: at(0, 14, 50) })
+const QUARTER = 15 * 60_000
+/** The same, so many quarters of an hour earlier: what is seen hours after it has room before now. */
+export function earlier<T>(it: T, quarters: number): T {
+  if (typeof it === 'string' && /^\d{4}-\d\d-\d\dT/.test(it)) return iso(Date.parse(it) - quarters * QUARTER) as T
+  if (Array.isArray(it)) return it.map((v) => earlier(v, quarters)) as T
+  return it && typeof it === 'object'
+    ? (Object.fromEntries(Object.entries(it).map(([k, v]) => [k, earlier(v, quarters)])) as T)
+    : it
+}
+/** courier once #56 came back at 14:50, as #58; with `fixed`, #59 serves since 15:04 too. All of it `quarters` earlier. */
+export function mended(fixed = true, live = LIVE, quarters = 0): World {
+  const before = (t: number) => t - quarters * QUARTER
+  const deaths = [BEGAN, at(0, 14, 21), at(0, 14, 33), at(0, 14, 44)].map(before)
+  const w = world({ deaths, calm: before(at(0, 14, 50)) })
   const all = w.deployments['cour-prod']
   for (const d of all) d.current = false
   const back = { type: 'rollback', rollback_of: 'dep-cour-prod-56' }
@@ -180,8 +203,10 @@ export function mended(fixed = true, live = at(0, 15, 4)): World {
     const s = { by: 'Ana', sha: '9d2f0c1b7e', message: 'Let go of routes older than a day' }
     all.push(deployment({ n: 59, env: 'cour-prod', asked: live - 180_000, took: 180, ...s, current: true }))
   }
+  w.deployments['cour-prod'] = all.map((d) => (Number(d.number) < 57 ? d : earlier(d, quarters)))
   // The quarter of 14:45 is the last one with failures.
-  w.days['cour-prod'] = w.days['cour-prod'].map((q, i) => (i > 94 ? { ...q, errors: 0 } : q))
+  const day = w.days['cour-prod']
+  w.days['cour-prod'] = day.map((q, i) => ({ ...q, errors: i > 94 - quarters ? 0 : (day[i + quarters]?.errors ?? 0) }))
   const spec = w.projects[0].envs[0]
   spec.looping = []
   spec.health = 'healthy'

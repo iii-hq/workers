@@ -41,7 +41,8 @@ export interface Seen {
   to: number
   /** `before`: the hour before the version that had the problem. */
   requests: { counted: number; failed: number; before: { counted: number; failed: number } | null } | null
-  queue: { name: string; out: number; failed: number; waiting: number } | null
+  /** Of its own time, for iii cloud keeps an hour of a queue: messages that went through, and tries that failed. */
+  queue: { name: string; from: number; to: number; out: number; failed: number; waiting: number } | null
   /** Whether every line of the log was read, or only the problem's words were looked for; null: neither is said. */
   whole: boolean | null
 }
@@ -159,12 +160,16 @@ const readSeen = (s: Json | null): Seen | null => {
   const [r, q] = [obj(s.requests), obj(s.queue)]
   const [requests, name] = [counts(r), line(q?.name, 80)]
   const [out, failed, waiting] = [num(q?.out), num(q?.failed), num(q?.waiting)]
+  const [first, last] = [time(q?.from), time(q?.to)]
   const whole = obj(s.log)?.whole
   return {
     from,
     to,
     requests: requests && { ...requests, before: counts(obj(r?.before)) },
-    queue: name && out !== null && failed !== null && waiting !== null ? { name, out, failed, waiting } : null,
+    queue:
+      name && first !== null && last !== null && out !== null && failed !== null && waiting !== null
+        ? { name, from: first, to: last, out, failed, waiting }
+        : null,
     whole: typeof whole === 'boolean' ? whole : null,
   }
 }
@@ -548,26 +553,37 @@ const oneIn = ({ counted, failed }: { counted: number; failed: number }): string
   failed && counted >= 2 * failed
     ? `1 in ${grouped(Math.round(counted / failed))}`
     : `${grouped(failed)} of ${grouped(counted)}`
-/** What was read since the change, in a line: only facts, with their numbers. */
-export function factsOf(v: Verify | null): string {
-  const { requests: r, queue: q, whole } = v?.seen ?? { requests: null, queue: null, whole: null }
+/** What a queue did, said of the time it was counted in: often only the last hour of all that was seen. */
+function queueSays(q: NonNullable<Seen['queue']>, all: boolean, now: number): string {
+  const long = q.to - q.from
+  const time = long < 55 * MINUTE ? lasting(long).replace(/^1 (?=minute)/, '') : 'hour'
+  const when = all ? '' : ` in the last ${time}${now - q.to > 10 * MINUTE ? ' of that time' : ''}`
+  const waits = q.waiting ? `, ${grouped(q.waiting)} ${q.waiting === 1 ? 'waits' : 'wait'}` : ''
+  if (!q.out && !q.failed) return `${q.name}: no message${when}${waits}.`
+  return `${q.name}: ${many(q.out, 'message')}${when}, ${q.failed ? `${many(q.failed, 'try', 'tries')} failed` : 'none failed again'}${waits}.`
+}
+/** What was read since the change, in a line: only facts, each with its numbers and of its own time. */
+export function factsOf(v: Verify | null, now: number): string {
   if (!v?.seen) return ''
+  const { requests: r, queue: q, whole, from } = v.seen
   const yet = v.state === 'verifying' || v.nextLook !== null
+  /** Its queue was counted from the beginning too: only then nobody used it, where none came by either way. */
+  const all = !!q && q.from - from < 2 * MINUTE
+  const nobody = all && !q.out && !q.failed && !q.waiting
   return [
     !r
       ? `The requests ${yet ? 'aren’t counted yet' : 'weren’t counted'}.`
       : r.counted
         ? `${many(r.counted, 'request')} since, ${grouped(r.failed)} failed.`
-        : q?.out
-          ? 'No request since.'
-          : 'Nobody used it since.',
-    // What still fails is told beside it with the same two numbers.
+        : nobody
+          ? 'Nobody used it since.'
+          : 'No request since.',
+    // What still fails is told beside it with the same two numbers; and of none before there is nothing to say.
     r?.counted &&
-      r.before &&
+      r.before?.counted &&
       !v.doubts.some((d) => d.kind === 'still_failing') &&
       `Before the problem, ${oneIn(r.before)} failed.`,
-    q &&
-      `${q.name}: ${many(q.out, 'message')} went through, ${many(q.failed, 'try', 'tries')} failed, ${grouped(q.waiting)} ${q.waiting === 1 ? 'waits' : 'wait'}.`,
+    q && !(nobody && r && !r.counted) && queueSays(q, all, now),
     whole !== null && (whole ? 'Every line of the log was read.' : 'The log was searched for its words.'),
   ]
     .filter((x) => x)

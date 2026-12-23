@@ -841,8 +841,8 @@ export function Saw(props: { of: Verify }) {
           </Row>
         )}
       </Show>
-      <Text tone="secondary" visible={!!factsOf(v())} testTag="facts">
-        {factsOf(v())}
+      <Text tone="secondary" visible={!!factsOf(v(), now())} testTag="facts">
+        {factsOf(v(), now())}
       </Text>
       <For each={all() ? v().doubts : v().doubts.slice(0, FEW)}>
         {(d) => (
