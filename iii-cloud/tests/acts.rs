@@ -5,7 +5,7 @@ mod support;
 
 use iii_cloud::error::Res;
 use iii_cloud::handoff::stop;
-use iii_cloud::power::{ActOutcome, Reach, reach};
+use iii_cloud::power::{ActOutcome, Reach};
 use iii_cloud::types::*;
 use iii_cloud::{acts, auto};
 use serde_json::{Value, json};
@@ -102,11 +102,8 @@ impl Agent {
         id
     }
     async fn reach(&self, to: Reach) {
-        let r = HandoffReachRequest {
-            handoff_id: self.id.clone(),
-            reach: to,
-        };
-        as_person(reach(&self.s.h.ctx, r)).await.unwrap();
+        let r = support::live::to(&self.id, to);
+        as_person(says(&self.s.h.ctx, r)).await.unwrap();
     }
 
     // ---- its work, and GitHub

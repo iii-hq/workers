@@ -1,9 +1,12 @@
 //! Who a call is from, as a real engine says it (`III_ENGINE_BIN`; skipped when unset): the queue, an observer, the CLI,
-//! another worker and a screen. With `QUEUE_BIN` (`cargo build` in `../queue`) the queue is the real worker, and with
-//! `CRON_BIN` and `STATE_BIN` so are the schedules.
+//! another worker, a relay of the tests' own and a screen. With `QUEUE_BIN` (`cargo build` in `../queue`) the queue is
+//! the real worker too, and with `CRON_BIN` and `STATE_BIN` so are the schedules. The page of `fixtures/page.mjs` runs on
+//! the real browser SDK, where `pnpm install` put it (or `BROWSER_SDK`, its folder).
 
 mod support;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -75,6 +78,12 @@ async fn marked(
 
 type Seen = Arc<Mutex<Vec<(Caller, String)>>>;
 
+/// The worker of these tests, on the fake iii cloud: what it asks about a connection is asked of this engine.
+fn register(iii: &Arc<IIIClient>, s: &Setup) {
+    *s.h.fake.engine.lock().unwrap() = Some(iii.clone());
+    register_all(iii, &s.h.ctx);
+}
+
 /// `test::who`, in the worker itself: who the call it serves is from, and what `persons_call` says of it.
 async fn who(engine: &RealEngine, iii: &Arc<IIIClient>) -> (Seen, tempfile::TempDir) {
     who_at(engine, iii, "test::who").await
@@ -128,6 +137,128 @@ async fn next(seen: &Seen) -> (Caller, String) {
     panic!("nobody called test::who");
 }
 
+/// A connection with a screen's name that hosts what that screen registers for itself.
+async fn screen(engine: &RealEngine, name: &str) -> Arc<IIIClient> {
+    let iii = engine.client(name).await;
+    for id in handlers(name) {
+        iii.register_function(
+            id.clone(),
+            RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(Value::Null) }),
+        );
+        engine.function(&iii, &id).await;
+    }
+    iii
+}
+
+/// Production, as a screen gives it: what the first call was answered with goes back in the second.
+async fn press(screen: &IIIClient, id: &str) -> Result<Value, Error> {
+    const REACH: &str = "iii-cloud::handoff::reach";
+    let ask = json!({"handoff_id": id, "reach": "production"});
+    let first = call(screen, REACH, ask.clone()).await?;
+    let mut again = ask;
+    again["confirm"] = first["confirm"].clone();
+    assert!(again["confirm"].is_string(), "{first}");
+    call(screen, REACH, again).await
+}
+
+type Held = Arc<Mutex<HashMap<String, iii_sdk::runtime::FunctionRef>>>;
+
+/// N5. A relay of the tests' own, as a queue, a bridge or a guest's runtime is one: it offers functions, and calls what
+/// it is told, in its own name and with nothing that says who asked. It can be told to take another name (it calls
+/// `engine::workers::register`), to host more, and to drop what it hosts. In CI there is no `queue` to test with.
+struct Relay {
+    iii: Arc<IIIClient>,
+    held: Held,
+    name: String,
+}
+
+impl Relay {
+    async fn start(engine: &RealEngine, name: &str) -> Self {
+        let iii = engine.client(name).await;
+        let held = Held::default();
+        // The queue's way: nobody gets the answer.
+        Self::tell(&iii, &held, "relay::call", false);
+        // A bridge's: whoever asked gets it.
+        Self::tell(&iii, &held, "relay::ask", true);
+        let (at, all) = (iii.clone(), held.clone());
+        let host = RegisterFunction::new_async(move |r: Value| {
+            let (at, all) = (at.clone(), all.clone());
+            async move {
+                Self::tell(&at, &all, r["function_id"].as_str().unwrap(), false);
+                Ok::<Value, Error>(json!({}))
+            }
+        });
+        let of = iii.register_function("relay::host", host);
+        held.lock().unwrap().insert("relay::host".into(), of);
+        for f in ["relay::call", "relay::ask", "relay::host"] {
+            engine.function(&iii, f).await;
+        }
+        Self {
+            iii,
+            held,
+            name: name.into(),
+        }
+    }
+
+    /// A function of its own that calls the one it is given.
+    fn tell(iii: &Arc<IIIClient>, held: &Held, id: &str, answers: bool) {
+        let at = iii.clone();
+        let call = RegisterFunction::new_async(move |r: Value| {
+            let at = at.clone();
+            async move {
+                // In a task of its own, as the queue delivers: the call says nothing of the one that started it.
+                let done = tokio::spawn(async move {
+                    call(
+                        &at,
+                        r["function_id"].as_str().unwrap(),
+                        r["payload"].clone(),
+                    )
+                    .await
+                });
+                match (answers, done.await.unwrap()) {
+                    (true, answer) => answer,
+                    (false, _) => Ok(json!({})),
+                }
+            }
+        });
+        let of = iii.register_function(id.to_string(), call);
+        held.lock().unwrap().insert(id.into(), of);
+    }
+
+    /// It stops offering all but these.
+    async fn keep(&self, ids: &[&str]) {
+        self.held.lock().unwrap().retain(|id, of| {
+            let stays = ids.contains(&id.as_str());
+            if !stays {
+                of.unregister();
+            }
+            stays
+        });
+        for _ in 0..200 {
+            let info = json!({ "name": self.name });
+            let info = call(&self.iii, "engine::workers::info", info)
+                .await
+                .unwrap();
+            if info["worker"]["function_count"] == json!(ids.len()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("it still hosts more than {ids:?}");
+    }
+
+    /// An agent has it call `engine::workers::register`: the name is its connection's from then on.
+    async fn renamed(&mut self, harness: &IIIClient, name: &str) {
+        let register = json!({"name": name, "runtime": "browser", "version": "0.27.0"});
+        let ask = json!({"function_id": "engine::workers::register", "payload": register});
+        marked(harness, "a-chat", "relay::ask", ask).await.unwrap();
+        let info = json!({ "name": name });
+        let info = call(harness, "engine::workers::info", info).await.unwrap();
+        assert_eq!(info["worker"]["name"], json!(name));
+        self.name = name.into();
+    }
+}
+
 fn skipped() {
     eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
 }
@@ -146,7 +277,7 @@ async fn the_queue_takes_the_mark_off_and_gives_nothing() {
     let made = s.start(fix()).await;
     let (id, chat) = (made.id, made.session_id.unwrap());
     let iii = engine.client("iii-cloud").await;
-    register_all(&iii, &s.h.ctx);
+    register(&iii, &s);
     let (seen, _dir) = who(&engine, &iii).await;
     let harness = engine.client("harness").await;
     for f in [
@@ -197,6 +328,263 @@ async fn the_queue_takes_the_mark_off_and_gives_nothing() {
     assert!(s.writes().is_empty(), "{:?}", s.writes());
 }
 
+/// N1, with the real queue: told to, it takes a screen's name, and hosts what it always did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_queue_takes_a_screens_name_and_gives_nothing() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let Some(_queue) = queue(&engine) else {
+        eprintln!("skipped: QUEUE_BIN unset (the real queue did not run)");
+        return;
+    };
+    let s = setup().await;
+    let made = s.start(fix()).await;
+    let (id, chat) = (made.id, made.session_id.unwrap());
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    let (seen, _dir) = who(&engine, &iii).await;
+    let harness = engine.client("harness").await;
+    for f in [
+        "iii-cloud::handoff::reach",
+        "engine::queue::enqueue",
+        "queue::define",
+    ] {
+        engine.function(&harness, f).await;
+    }
+    let ask = |function: &'static str, payload: Value| marked(&harness, &chat, function, payload);
+    ask("queue::define", json!({"queue": "q"})).await.unwrap();
+    let mut n = 0;
+    let mut later = |function: &str, data: Value| {
+        n += 1;
+        ask(
+            "engine::queue::enqueue",
+            json!({"queue": "q", "function_id": function, "data": data, "messageReceiptId": format!("r-{n}")}),
+        )
+    };
+    later("engine::workers::register", json!({"name": SCREEN}))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let production = json!({"handoff_id": id, "reach": "production"});
+        later("iii-cloud::handoff::reach", production)
+            .await
+            .unwrap();
+    }
+    later("test::who", json!({})).await.unwrap();
+    // It has the name, and that is all it has.
+    assert_eq!(
+        next(&seen).await,
+        (Caller::Screen(SCREEN.into()), "PERSON_ONLY".into())
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let h = s.handoff(&id);
+    assert_eq!(h.live.reach, Some(Reach::Prepare));
+    assert!(h.live.given.is_empty(), "{:?}", h.live.given);
+    let back = json!({"handoff_id": id, "deployment_id": V1, "why": "x", "expected_serving": V2});
+    assert_eq!(
+        code(ask("iii-cloud::auto::rollback", back).await),
+        "PRODUCTION_IS_THE_PERSONS"
+    );
+    assert!(s.writes().is_empty(), "{:?}", s.writes());
+}
+
+/// N1 and N5: every name a relay can take, and every way it can answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_gives_no_production_under_any_name() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let s = setup().await;
+    let id = s.start(fix()).await.id;
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    let (seen, _dir) = who(&engine, &iii).await;
+    engine.function(&iii, "iii-cloud::handoff::reach").await;
+    let harness = engine.client("harness").await;
+    let mut relay = Relay::start(&engine, "some-relay").await;
+    let production = json!({"handoff_id": id, "reach": "production"});
+    let through = async |how: &str, function: &str, payload: &Value| {
+        let ask = json!({"function_id": function, "payload": payload});
+        code(marked(&harness, "a-chat", how, ask).await)
+    };
+    let nothing = |what: &str| {
+        let h = s.handoff(&id);
+        assert_eq!(h.live.reach, Some(Reach::Prepare), "{what}");
+        assert!(h.live.given.is_empty(), "{what}: {:?}", h.live.given);
+    };
+    for name in [
+        "browser:0a1b2c3d",
+        "ide-android-4f2a9c1e7b30-0a1b2c3d",
+        "ide-apple-4F2A9C1E7B30-0a1b2c3d",
+        "iii-desktop-0a1b2c3d",
+        "anas-laptop:4242",
+        "cron",
+    ] {
+        relay.renamed(&harness, name).await;
+        let says = through("relay::ask", "iii-cloud::handoff::reach", &production).await;
+        assert_eq!(says, "PERSON_ONLY", "{name}");
+        through("relay::call", "iii-cloud::handoff::reach", &production).await;
+        nothing(name);
+    }
+
+    // It hosts what a page hosts, too.
+    relay.renamed(&harness, SCREEN).await;
+    let own = handlers(SCREEN)[0].clone();
+    let host = json!({ "function_id": own });
+    marked(&harness, "a-chat", "relay::host", host)
+        .await
+        .unwrap();
+    engine.function(&harness, &own).await;
+    let says = through("relay::ask", "iii-cloud::handoff::reach", &production).await;
+    assert_eq!(says, "PERSON_ONLY");
+    nothing("a page's handler and its own");
+
+    // It hosts that alone, by which it is still called: it is a page in all that the engine can say, and the answer
+    // reaches nobody.
+    relay.keep(&[&own]).await;
+    assert_eq!(through(&own, "test::who", &json!({})).await, "yes");
+    let as_page = (Caller::Screen(SCREEN.into()), "yes".to_string());
+    assert_eq!(next(&seen).await, as_page);
+    for guess in [None, Some("yes"), Some(id.as_str())] {
+        let mut ask = production.clone();
+        ask["confirm"] = json!(guess);
+        through(&own, "iii-cloud::handoff::reach", &ask).await;
+        nothing("one that is deaf");
+    }
+    let start = json!({"kind": "live_fix", "reach": "production", "environment_id": COURIER,
+        "moment": serde_json::to_value(moment()).unwrap()});
+    through(&own, "iii-cloud::handoff", &start).await;
+    nothing("its start");
+
+    // The other end of a bridge: it answers, takes any name, and hosts nothing.
+    let far = engine.client("box:4242").await;
+    for name in ["browser:99aabbcc", "iii-desktop-99aabbcc"] {
+        call(&far, "engine::workers::register", json!({ "name": name }))
+            .await
+            .unwrap();
+        let says = call(&far, "iii-cloud::handoff::reach", production.clone()).await;
+        assert_eq!(code(says), "PERSON_ONLY");
+        nothing("a bridge");
+    }
+}
+
+/// An observer would read the answer that a screen has to send back: these functions have none, whenever it was made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_observes_the_answer() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let s = setup().await;
+    let id = s.start(fix()).await.id;
+    let heard = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let sink = heard.clone();
+    let harness = engine.client("harness").await;
+    harness.register_function(
+        "test::heard",
+        RegisterFunction::new_async(move |x: Value| {
+            sink.lock().unwrap().push(x);
+            async { Ok::<Value, Error>(json!({})) }
+        }),
+    );
+    engine.function(&harness, "test::heard").await;
+    const ALL: [&str; 3] = [
+        "iii-cloud::handoff",
+        "iii-cloud::handoff::reach",
+        "iii-cloud::handoff::bind",
+    ];
+    let observe = || ALL.map(|f| harness.observe(Source::function(f), "test::heard"));
+    // Before the worker is there, and after.
+    let _early = observe();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    for f in ALL {
+        engine.function(&iii, f).await;
+    }
+    for observer in observe() {
+        let e = tokio::time::timeout(Duration::from_secs(10), observer.ready())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(e.to_string().contains("NOT_OBSERVABLE"), "{e}");
+    }
+    let page = screen(&engine, SCREEN).await;
+    press(&page, &id).await.unwrap();
+    assert_eq!(s.handoff(&id).live.reach, Some(Reach::Production));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(heard.lock().unwrap().is_empty(), "{:?}", heard.lock());
+}
+
+/// Where `pnpm install` put the browser SDK, for the version the page is built with.
+fn browser_sdk() -> Option<PathBuf> {
+    let index = |dir: PathBuf| Some(dir.join("dist/index.mjs")).filter(|f| f.is_file());
+    if let Some(dir) = std::env::var_os("BROWSER_SDK") {
+        return Some(index(dir.into()).expect("BROWSER_SDK has the SDK"));
+    }
+    let store = concat!(env!("CARGO_MANIFEST_DIR"), "/../node_modules/.pnpm");
+    let found = std::fs::read_dir(store).ok()?.flatten().find(|d| {
+        d.file_name()
+            .to_string_lossy()
+            .starts_with("iii-browser-sdk@")
+    })?;
+    index(found.path().join("node_modules/iii-browser-sdk"))
+}
+
+/// N2. The person presses while an observer of the page's own runs. The SDK lends the press that observer's id, and it
+/// is a press all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_the_real_page_while_its_observer_runs() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let Some(sdk) = browser_sdk() else {
+        eprintln!("skipped: no iii-browser-sdk here (`pnpm install`, or BROWSER_SDK)");
+        return;
+    };
+    let s = setup().await;
+    let id = s.start(fix()).await.id;
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    iii.register_function(
+        "test::raw",
+        RegisterFunction::new_async(|_: Value| async {
+            let caller = iii_sdk::current_invocation().and_then(|c| c.caller);
+            Ok::<Value, Error>(json!(caller))
+        }),
+    );
+    iii.register_function(
+        "test::tick",
+        RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(json!({})) }),
+    );
+    for f in ["test::raw", "test::tick", "iii-cloud::handoff::reach"] {
+        engine.function(&iii, f).await;
+    }
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/page.mjs");
+    let node = tokio::process::Command::new("node")
+        .arg(script)
+        .arg(sdk)
+        .args([&engine.url, &id])
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(60), node)
+        .await
+        .expect("the page ends")
+        .expect("node runs");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    let seen: Value = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{errors}"));
+    // This is the case: the call says it was made in the observer's handler.
+    let function = seen["seen"]["function_id"].as_str().unwrap_or_default();
+    assert!(function.starts_with("test::on-tick::console-"), "{seen}");
+    assert_eq!(seen["error"], Value::Null, "{seen}");
+    assert_eq!(seen["first"]["reach"], json!("prepare"));
+    assert_eq!(seen["second"]["reach"], json!("production"));
+    let given = s.handoff(&id).live.given;
+    let by = given.last().unwrap().by.clone();
+    assert!(by.starts_with("browser:"), "{by}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_engine_says_who_and_a_screen_is_the_only_one_that_gives_production() {
     let Some(engine) = RealEngine::start().await else {
@@ -206,7 +594,7 @@ async fn the_engine_says_who_and_a_screen_is_the_only_one_that_gives_production(
     let made = s.start(fix()).await;
     let id = made.id;
     let iii = engine.client("iii-cloud").await;
-    register_all(&iii, &s.h.ctx);
+    register(&iii, &s);
     let (seen, _dir) = who(&engine, &iii).await;
     engine.function(&iii, "iii-cloud::handoff::reach").await;
     let to = |reach: &str| json!({"handoff_id": id, "reach": reach});
@@ -234,9 +622,13 @@ async fn the_engine_says_who_and_a_screen_is_the_only_one_that_gives_production(
         "ide-apple-4F2A9C1E7B30-0a1b2c3d",
         "iii-desktop-0a1b2c3d",
     ] {
-        let screen = engine.client(name).await;
-        let says = call(&screen, "iii-cloud::handoff::reach", to("production")).await;
-        assert_eq!(code(says), "yes", "{name}");
+        let bare = engine.client(name).await;
+        // The name, and nothing that a screen hosts.
+        let says = call(&bare, "iii-cloud::handoff::reach", to("production")).await;
+        assert_eq!(code(says), "PERSON_ONLY", "{name}");
+        bare.shutdown_async().await;
+        let screen = screen(&engine, name).await;
+        assert_eq!(code(press(&screen, &id).await), "yes", "{name}");
         let given = s.handoff(&id).live.given;
         assert_eq!(given.last().unwrap().by, name);
         let less = call(&screen, "iii-cloud::handoff::reach", to("prepare")).await;
@@ -391,7 +783,7 @@ async fn a_check_read_by_another_agent_has_no_id_of_the_hand_off() {
     let (id, chat) = s.trusted().await;
     let check = found_ready(&s, &id, &s.v2);
     let iii = engine.client("iii-cloud").await;
-    register_all(&iii, &s.h.ctx);
+    register(&iii, &s);
     let harness = engine.client("harness").await;
     engine.function(&harness, "iii-cloud::check::get").await;
     let read = async |chat: &str| {

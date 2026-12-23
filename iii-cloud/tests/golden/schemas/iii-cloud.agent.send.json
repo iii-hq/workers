@@ -203,6 +203,13 @@
     },
     "description": "`iii-cloud::agent::send` and `::answer` output.",
     "properties": {
+      "confirm": {
+        "description": "`bind`: the hand-off could act on production, and with a new chat it prepares only, until the same screen sends this back with `iii-cloud::handoff::reach`, within 60 seconds and once.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "intent": {
         "anyOf": [
           {

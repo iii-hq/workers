@@ -71,20 +71,23 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     }
 }
 
-/// With `spend: true` it pays from the person's account: an agent is never one
-/// "approve always" away from it.
+/// With `spend: true` it pays from the person's account: in manual and auto an
+/// agent is never one "approve always" away from it. This reads the rule; in
+/// full mode the gate allows every function before it looks at any rule.
 #[test]
 fn a_providers_key_is_checked_by_the_person() {
-    for mode in [PermissionMode::Manual, PermissionMode::Full] {
-        for id in ["router::provider::check", "provider::elevenlabs::check"] {
-            assert!(
-                matches!(
-                    repository_permissions().check(id, &json!({ "spend": true }), mode),
-                    Decision::Deny { .. }
+    for id in ["router::provider::check", "provider::elevenlabs::check"] {
+        assert!(
+            matches!(
+                repository_permissions().check(
+                    id,
+                    &json!({ "spend": true }),
+                    PermissionMode::Manual
                 ),
-                "{id} should be denied"
-            );
-        }
+                Decision::Deny { .. }
+            ),
+            "{id} should be denied"
+        );
     }
 }
 

@@ -549,6 +549,8 @@ fn forbidden_unprefixed_step(
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses.
                 | "engine::queue::enqueue"
+                // It would name this worker's own connection.
+                | "engine::workers::register"
         )
     {
         return Some("bus-internal functions are not supported in a pipe");
@@ -1321,6 +1323,7 @@ mod tests {
             ("stream::set", "bus-internal"),
             ("iii::durable::publish", "bus-internal"),
             ("engine::queue::enqueue", "bus-internal"),
+            ("engine::workers::register", "bus-internal"),
             ("storage::on-config-change", "lifecycle"),
             ("database::execute", "read-only"),
             ("database::transaction", "read-only"),
@@ -1620,6 +1623,7 @@ mod tests {
             "secrets::on-config-change",
             "secrets::on-changed",
             "engine::queue::enqueue",
+            "engine::workers::register",
             "router::chat",
             "router::complete",
             "router::route",

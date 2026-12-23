@@ -83,6 +83,8 @@ pub struct Fake {
     pub fns: Mutex<HashMap<String, FakeFn>>,
     /// Every call made to a fake function: (id, payload).
     pub calls: Mutex<Vec<(String, serde_json::Value)>>,
+    /// A real engine, which is then asked what connections there are.
+    pub engine: Mutex<Option<Arc<iii_sdk::IIIClient>>>,
 }
 
 pub type FakeFn = std::sync::Arc<dyn Fn(serde_json::Value) -> Res<serde_json::Value> + Send + Sync>;
@@ -162,6 +164,12 @@ impl Platform for Fake {
                 .lock()
                 .unwrap()
                 .push((function.to_string(), payload.clone()));
+            let real = self.engine.lock().unwrap().clone();
+            if let Some(iii) = real.filter(|_| function.starts_with("engine::workers::")) {
+                return iii_cloud::ctx::IiiPlatform { iii }
+                    .call(function, payload)
+                    .await;
+            }
             let f = self.fns.lock().unwrap().get(function).cloned();
             match f {
                 Some(f) => f(payload),

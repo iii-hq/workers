@@ -194,7 +194,35 @@ You say how far it goes, with `reach` when you start it or later with
 
 You give more only on a screen: this page, or iii cloud in the iii app. Nothing
 else can: not an agent, a queue, a schedule, a request from outside nor
-`iii call`. Less, and Stop, work from anywhere. Before each write the worker reads everything
+`iii call`. Less, and Stop, work from anywhere.
+
+A name is not what makes a screen: a worker can be told to take any name. For
+`production` the worker asks for two things, each time:
+
+1. The connection is a screen's. iii says what every connection offers to the
+   others, and a screen offers only its own handlers. A queue, or any worker that
+   calls for somebody else, always offers more, whatever it is called. When iii can't
+   say, the answer is no.
+2. The answer comes back. The first call changes nothing and answers `confirm`. The
+   same connection calls again with it, within 60 seconds and once:
+
+   ```
+   iii-cloud::handoff::reach { handoff_id, reach: "production" }           -> { reach: "prepare", confirm }
+   iii-cloud::handoff::reach { handoff_id, reach: "production", confirm }  -> { reach: "production" }
+   ```
+
+   `iii-cloud::handoff` with `reach: "production"` starts at `prepare` and answers
+   `confirm` too, and so does `iii-cloud::handoff::bind` when it names another chat for
+   a hand-off that has `production`. A screen does one thing for all three: it sends
+   `confirm` back with `iii-cloud::handoff::reach`, after `bind` when it opens the chat
+   itself. What only calls (a queue, a schedule, an observer, a request from outside)
+   never sees an answer. The worker keeps `confirm` in memory only, and these three
+   functions can't be observed.
+
+An iii app for the computer from before 21 December 2026 does not say that it is a
+screen: update it.
+
+Before each write the worker reads everything
 again: that the hand-off goes on and is not paused by a question, that its reach is
 still what it takes, that the version serving is the one the agent saw
 (`MOVED_ON`), and that a deployment is of the commit its newest check found ready.
@@ -216,17 +244,20 @@ everything and production stays yours. The page and the hand-off say so
 
 ### What this does not stop
 
-The worker knows a screen by the name it connects to iii with, and any program can
-give itself that name. So:
-
-- An agent that runs commands on this machine without asking you can write a program
-  that says it is a screen, and give itself `production`.
+- Code that runs on this machine (a shell, or a guest of `sandbox-code-runner`) can
+  still open a connection of its own that looks like a screen, and answer like one. So
+  an agent that runs commands without asking you can give itself `production`. Only a
+  key that lives in your device would stop that, and this worker does not have one.
+- A worker you connect to another iii (`bridge`) calls there in its own name and brings
+  the answer back. It is no screen there either, unless somebody sets it up to offer what
+  a screen offers.
 - An agent that drives the browser, or the screen, where this page is open can press the buttons on it.
 - Such an agent can also use your `gh` and your git to merge or push, without this
   worker.
 - A schedule keeps the name its maker typed, not where it came from. One made or
   changed through a queue can carry your name, and then it calls what is yours
-  (`iii-cloud::deploy` too). It never gives `production`.
+  (`iii-cloud::deploy` too). It never gives `production`. Closing that is for the worker
+  that keeps the schedules.
 
 `given` on the hand-off keeps who said how far it goes, by that name, and when. To
 hold an agent that runs commands, keep it asking before each one, and protect the
