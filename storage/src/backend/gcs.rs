@@ -190,6 +190,11 @@ impl GcsBackend {
                 object: key.to_string(),
                 ..Default::default()
             })
+            .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
+            .fx::<Get<GceMetadata>>()
             .await
             .map_err(|e| self.map_error(e))
     }
@@ -268,6 +273,11 @@ impl GcsBackend {
                 object: source.name.clone(),
                 ..Default::default()
             })
+            .fx::<Get<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
+            .fx::<Get<GceMetadata>>()
             .await;
         match current {
             Ok(current) if current.generation == source.generation => BackendError::AlreadyExists,
@@ -358,7 +368,14 @@ impl RewriteClient {
             None => request.header(reqwest::header::CONTENT_LENGTH, 0),
         };
         if let Some(source) = &self.token {
-            let token = source.token().await.map_err(GcsHttpError::TokenSource)?;
+            let token = source
+                .token()
+                .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
+                .fx::<Get<GceMetadata>>()
+                .await
+                .map_err(GcsHttpError::TokenSource)?;
             request = request.header(reqwest::header::AUTHORIZATION, token);
         }
         let failed = |code: u16, message: String| {
@@ -374,7 +391,7 @@ impl RewriteClient {
                 error_chain(&error.without_url()),
             )
         };
-        let response = request.send().await.map_err(unanswered)?;
+        let response = request.send().fx::<Post<Gcs>>().await.map_err(unanswered)?;
         let status = response.status();
         let body = response.bytes().await.map_err(unanswered)?;
         if !status.is_success() {
@@ -753,6 +770,11 @@ impl Backend for GcsBackend {
                 if_generation_match: Some(object.generation),
                 ..Default::default()
             })
+            .fx::<Post<Gcs>>()
+            .fx::<Post<GoogleOauth>>()
+            .fx::<Post<GoogleAccounts>>()
+            .fx::<Post<GoogleApisToken>>()
+            .fx::<Get<GceMetadata>>()
             .await;
         // `ifGenerationMatch`: GCS deletes the source only while it is the
         // generation that was copied.
@@ -910,6 +932,11 @@ impl GcsRelayUpload {
                 let session = self
                     .client
                     .prepare_resumable_upload(&req, &kind)
+                    .fx::<Post<Gcs>>()
+                    .fx::<Post<GoogleOauth>>()
+                    .fx::<Post<GoogleAccounts>>()
+                    .fx::<Post<GoogleApisToken>>()
+                    .fx::<Get<GceMetadata>>()
                     .await
                     .map_err(|e| self.map_error(e))?;
                 self.session = Some(session.clone());
@@ -940,6 +967,7 @@ impl GcsRelayUpload {
             };
             let held = match session
                 .upload_multiple_chunk(left, &range)
+                .fx::<Post<Gcs>>()
                 .await
                 .map_err(|e| self.map_error(e))?
             {
@@ -1018,6 +1046,11 @@ impl RelayUpload for GcsRelayUpload {
             let body = std::mem::take(&mut self.buffer);
             self.client
                 .upload_object(&req, body, &kind)
+                .fx::<Post<Gcs>>()
+                .fx::<Post<GoogleOauth>>()
+                .fx::<Post<GoogleAccounts>>()
+                .fx::<Post<GoogleApisToken>>()
+                .fx::<Get<GceMetadata>>()
                 .await
                 .map_err(|e| self.map_error(e))?
         } else {
@@ -1040,7 +1073,7 @@ impl RelayUpload for GcsRelayUpload {
     async fn relay_abort(&mut self) -> Result<(), BackendError> {
         self.buffer = Vec::new();
         if let Some(session) = &self.session {
-            match session.clone().cancel().await {
+            match session.clone().cancel().fx::<Post<Gcs>>().await {
                 Ok(()) => {}
                 // Already gone.
                 Err(error) if matches!(gcs_status(&error), Some(404 | 410)) => {}

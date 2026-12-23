@@ -55,6 +55,17 @@ impl Resource for LiveBuckets {
     };
 }
 
+/// The open relay uploads (`storage::uploadStart`) and how the last ones
+/// ended, in memory. What an upload staged has the types of its provider. A
+/// timer, in no function, ends the idle ones and removes what they staged.
+pub struct UploadSessions;
+
+impl Resource for UploadSessions {
+    const PLACE: Place = Place::Memory {
+        name: "upload-sessions",
+    };
+}
+
 /// The endpoint of an `s3` bucket: its `endpoint_url` (an S3-compatible
 /// store; no default of its own), else the AWS endpoint of its `region`,
 /// `<bucket>.s3.<region>.amazonaws.com` or `s3.<region>.amazonaws.com`.

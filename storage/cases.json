@@ -141,6 +141,40 @@
       "name": "a key that is not there",
       "payload": { "bucket": "scratch", "key": "a/none.txt" }
     },
+    {
+      "function": "storage::moveObject",
+      "payload": { "bucket": "archive", "source_key": "one.txt", "key": "moved/one.txt" }
+    },
+    {
+      "function": "storage::moveObject",
+      "name": "a source that is not there",
+      "payload": { "bucket": "archive", "source_key": "none.txt", "key": "moved/two.txt" }
+    },
+    {
+      "function": "storage::deleteObjects",
+      "payload": { "bucket": "archive", "keys": ["moved/one.txt", "none.txt"] }
+    },
+    { "function": "storage::uploadStart", "payload": { "bucket": "scratch", "key": "a/relay.txt", "size": 5 } },
+    {
+      "function": "storage::uploadStart",
+      "name": "a bucket that is not configured",
+      "payload": { "bucket": "nope", "key": "k", "size": 5 }
+    },
+    {
+      "function": "storage::uploadChunk",
+      "name": "an upload that is not open",
+      "payload": { "upload_id": "relay-0", "offset": 0, "body_base64": "aGVsbG8=" }
+    },
+    {
+      "function": "storage::uploadFinish",
+      "name": "an upload that is not open",
+      "payload": { "upload_id": "relay-0" }
+    },
+    {
+      "function": "storage::uploadAbort",
+      "name": "an upload that is not open",
+      "payload": { "upload_id": "relay-0" }
+    },
     { "function": "storage::on-config-change", "payload": { "id": "storage" } },
     {
       "function": "storage::on-secret-change",

@@ -572,7 +572,9 @@ impl LocalService {
                 ))
             })?;
         sweep_stale_uploads(bucket_root.join(OBJECTS_DIR));
-        let canonical = std::fs::canonicalize(&bucket_root).unwrap_or_else(|_| bucket_root.clone());
+        let canonical = std::fs::canonicalize(&bucket_root)
+            .fx::<Read<LocalObjects>>()
+            .unwrap_or_else(|_| bucket_root.clone());
         let root = self
             .roots
             .lock()
@@ -748,7 +750,7 @@ impl TempFile {
 impl Drop for TempFile {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(&self.path).fx::<Delete<LocalObjects>>();
         }
     }
 }
@@ -1005,6 +1007,7 @@ impl LocalBackend {
     /// Whether a metadata file is there.
     async fn metadata_exists(&self, metadata_path: &Path) -> Result<bool, BackendError> {
         tokio::fs::try_exists(metadata_path)
+            .fx::<Read<LocalObjects>>()
             .await
             .map_err(|error| provider_error(format!("stat local object: {error}")))
     }
@@ -1073,9 +1076,12 @@ impl LocalBackend {
             .parent()
             .ok_or_else(|| provider_error("local object path has no parent"))?
             .to_path_buf();
-        tokio::fs::create_dir_all(&parent).await.map_err(|error| {
-            provider_error(format!("create object shard {}: {error}", parent.display()))
-        })?;
+        tokio::fs::create_dir_all(&parent)
+            .fx::<Write<LocalObjects>>()
+            .await
+            .map_err(|error| {
+                provider_error(format!("create object shard {}: {error}", parent.display()))
+            })?;
         let guard = self.store.root.commit_lock.lock().await;
         if self.store.root.read_only() {
             return Err(BackendError::ReadOnly);
@@ -1085,6 +1091,7 @@ impl LocalBackend {
             return Err(BackendError::AlreadyExists);
         }
         let previous = tokio::fs::read(&target_path)
+            .fx::<Read<LocalObjects>>()
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoredMetadata>(&bytes).ok());
@@ -1094,7 +1101,9 @@ impl LocalBackend {
         let data_file = format!("{digest}-{}.data", hex::encode(nonce));
         let data_path = parent.join(&data_file);
         if let Err(error) =
-            tokio::fs::hard_link(self.store.data_path(&source.data_file), &data_path).await
+            tokio::fs::hard_link(self.store.data_path(&source.data_file), &data_path)
+                .fx::<Write<LocalObjects>>()
+                .await
         {
             tracing::debug!(error = %error, "local move falls back to a copy: no hard link");
             return Ok(None);
@@ -1112,9 +1121,11 @@ impl LocalBackend {
             target_path.with_extension(format!("json-{}-{TMP_SUFFIX}", rand::random::<u64>())),
         );
         tokio::fs::write(metadata_temp.path(), encoded)
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| provider_error(format!("write metadata temp file: {error}")))?;
         tokio::fs::rename(metadata_temp.path(), &target_path)
+            .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| {
                 provider_error(format!(
@@ -2032,14 +2043,14 @@ fn sweep_stale_uploads(objects: PathBuf) {
 /// older than `age`; returns how many went.
 fn remove_stale_uploads(objects: &Path, age: std::time::Duration) -> usize {
     let mut removed = 0;
-    let Ok(shards) = std::fs::read_dir(objects) else {
+    let Ok(shards) = std::fs::read_dir(objects).fx::<Read<LocalObjects>>() else {
         return 0;
     };
     for shard in shards.flatten() {
         if !shard.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(shard.path()) else {
+        let Ok(files) = std::fs::read_dir(shard.path()).fx::<Read<LocalObjects>>() else {
             continue;
         };
         for file in files.flatten() {
@@ -2053,8 +2064,12 @@ fn remove_stale_uploads(objects: &Path, age: std::time::Duration) -> usize {
             // A staging file an upload still has open is locked: whatever
             // its age, it is in use (a stalled client, another process).
             if stale
-                && std::fs::File::open(file.path()).is_ok_and(|open| open.try_lock().is_ok())
-                && std::fs::remove_file(file.path()).is_ok()
+                && std::fs::File::open(file.path())
+                    .fx::<Read<LocalObjects>>()
+                    .is_ok_and(|open| open.try_lock().is_ok())
+                && std::fs::remove_file(file.path())
+                    .fx::<Delete<LocalObjects>>()
+                    .is_ok()
             {
                 removed += 1;
             }

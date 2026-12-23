@@ -1034,7 +1034,7 @@ impl Backend for S3Backend {
             if !from.etag.is_empty() {
                 copy = copy.copy_source_if_match(&from.etag);
             }
-            let resp = match copy.send().await {
+            let resp = match copy.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
                 Ok(resp) => resp,
                 Err(error) if precondition_failed(&error) => return Err(super::source_changed()),
                 Err(error) => return Err(map_s3_error(error)),
@@ -1091,6 +1091,8 @@ impl Backend for S3Backend {
                 }
             })
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         let deleted: std::collections::HashSet<&str> = resp
@@ -1304,6 +1306,8 @@ impl S3RelayUpload {
                     .key(&self.key)
                     .content_type(&self.content_type)
                     .send()
+                    .fx::<Post<S3>>()
+                    .fx::<Post<R2>>()
                     .await
                     .map_err(map_s3_error)?;
                 let id = created
@@ -1328,6 +1332,8 @@ impl S3RelayUpload {
             .part_number(number)
             .body(ByteStream::from(body))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         self.parts.push(
@@ -1392,6 +1398,8 @@ impl RelayUpload for S3RelayUpload {
             }
             let resp = put
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await
                 .map_err(|error| conditional_error(error, if_none_match))?;
             return Ok(PutResp {
@@ -1419,6 +1427,8 @@ impl RelayUpload for S3RelayUpload {
         }
         let resp = complete
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(|error| conditional_error(error, if_none_match))?;
         self.upload_id = None;
@@ -1440,6 +1450,8 @@ impl RelayUpload for S3RelayUpload {
                 .key(&self.key)
                 .upload_id(upload_id)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await;
             match answer {
                 Ok(_) => {}
@@ -1467,6 +1479,8 @@ impl S3Backend {
             .bucket(&self.bucket)
             .key(key)
             .send()
+            .fx::<Get<S3>>()
+            .fx::<Get<R2>>()
             .await
             .map_err(map_s3_error)?;
         Ok(CopySource {
@@ -1523,6 +1537,8 @@ impl S3Backend {
             }
             let resp = put
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await
                 .map_err(|error| conditional_error(error, if_none_match))?;
             return Ok((resp.e_tag.unwrap_or_default(), resp.version_id));
@@ -1539,6 +1555,8 @@ impl S3Backend {
             .set_content_language(headers.content_language.clone())
             .set_metadata(Some(headers.metadata.clone()))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(map_s3_error)?;
         let upload_id = created
@@ -1557,6 +1575,8 @@ impl S3Backend {
                 .key(key)
                 .upload_id(&upload_id)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await
         {
             tracing::warn!(error = %describe_sdk_error(&error), "abort multipart copy");
@@ -1594,13 +1614,18 @@ impl S3Backend {
                 if !from.etag.is_empty() {
                     part = part.copy_source_if_match(&from.etag);
                 }
-                let copied = part.send().await.map_err(|error| {
-                    if precondition_failed(&error) {
-                        super::source_changed()
-                    } else {
-                        map_s3_error(error)
-                    }
-                })?;
+                let copied = part
+                    .send()
+                    .fx::<Post<S3>>()
+                    .fx::<Post<R2>>()
+                    .await
+                    .map_err(|error| {
+                        if precondition_failed(&error) {
+                            super::source_changed()
+                        } else {
+                            map_s3_error(error)
+                        }
+                    })?;
                 let etag = copied
                     .copy_part_result
                     .and_then(|result| result.e_tag)
@@ -1632,6 +1657,8 @@ impl S3Backend {
         }
         let resp = complete
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .map_err(|error| conditional_error(error, if_none_match))?;
         Ok((resp.e_tag.unwrap_or_default(), resp.version_id))
@@ -1669,7 +1696,7 @@ impl S3Backend {
         if conditional {
             delete = delete.if_match(&from.etag);
         }
-        match delete.send().await {
+        match delete.send().fx::<Post<S3>>().fx::<Post<R2>>().await {
             Ok(_) => SourceRemoval::deleted(check),
             Err(error) if conditional && precondition_failed(&error) => {
                 SourceRemoval::changed(check)
@@ -1713,6 +1740,8 @@ impl S3Backend {
             .key(&key)
             .body(ByteStream::from_static(b"probe"))
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await
             .ok()?;
         let wrong = self
@@ -1722,6 +1751,8 @@ impl S3Backend {
             .key(&key)
             .if_match("\"00000000000000000000000000000000\"")
             .send()
+            .fx::<Post<S3>>()
+            .fx::<Post<R2>>()
             .await;
         // Only a delete that went through shows the condition ignored, and
         // only a 412 that it is honoured: a timeout or a 5xx says neither.
@@ -1743,6 +1774,8 @@ impl S3Backend {
                 .bucket(&self.bucket)
                 .key(&key)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await;
             // A versioned bucket that did not name the probe's version.
             if let Ok(deleted) = deleted
@@ -1761,6 +1794,8 @@ impl S3Backend {
                 .key(&key)
                 .version_id(version)
                 .send()
+                .fx::<Post<S3>>()
+                .fx::<Post<R2>>()
                 .await;
         }
         tracing::debug!(bucket = %self.bucket, ?honoured, "probed If-Match on DeleteObject");

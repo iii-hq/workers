@@ -151,9 +151,10 @@ impl AppState {
     ) -> Result<(Arc<dyn Backend>, Arc<upload::Watch>), StorageError> {
         let _gate = self.reconfigure_gate.read().await;
         let backend = self.writable_gated(bucket).await?;
-        let watch = self
-            .uploads
-            .watch(bucket, &self.catalog.read().await.config);
+        let watch = self.uploads.watch(
+            bucket,
+            &self.catalog.read().await.fx::<Read<LiveBuckets>>().config,
+        );
         Ok((backend, watch))
     }
 
@@ -196,6 +197,7 @@ impl AppState {
             .config
             .buckets
             .get(bucket)
+            .fx::<Read<LiveBuckets>>()
             .is_some_and(|config| config.read_only());
         if read_only {
             return Err(StorageError::BucketReadOnly {

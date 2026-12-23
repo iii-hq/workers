@@ -20,11 +20,13 @@ use super::{AppState, IfNoneMatch, decoded_len, ensure_absent, err_to_str, valid
 use crate::backend::{BackendError, RELAY_WRITE_MAX, RelayUpload, RelayUploadReq};
 use crate::config::WorkerConfig;
 use crate::error::{StorageError, backend_error_to_storage};
+use crate::fx::UploadSessions;
 use crate::uri::object_uri;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
 use futures_util::future::join_all;
+use iii_sdk::fx::{Delete, Fx, Read, Write};
 use rand::RngCore;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -372,7 +374,10 @@ impl Sessions {
             return Err(NotAdded::Full(entry));
         }
         let entry: Arc<Entry> = Arc::from(entry);
-        table.open.insert(id, entry.clone());
+        table
+            .open
+            .insert(id, entry.clone())
+            .fx::<Write<UploadSessions>>();
         Ok(entry)
     }
 
@@ -396,7 +401,11 @@ impl Sessions {
     }
 
     fn find_session(&self, id: &str) -> Option<Arc<Entry>> {
-        self.table().open.get(id).cloned()
+        self.table()
+            .open
+            .get(id)
+            .cloned()
+            .fx::<Read<UploadSessions>>()
     }
 
     fn entries(&self) -> Vec<(String, Arc<Entry>)> {
@@ -411,10 +420,13 @@ impl Sessions {
     /// finds one or the other.
     fn settle(&self, id: &str, how: Option<Settled>) {
         let mut table = self.table();
-        table.open.remove(id);
+        table.open.remove(id).fx::<Delete<UploadSessions>>();
         table.forget_settled();
         if let Some(how) = how {
-            table.settled.insert(id.to_string(), (how, Instant::now()));
+            table
+                .settled
+                .insert(id.to_string(), (how, Instant::now()))
+                .fx::<Write<UploadSessions>>();
         }
     }
 
@@ -424,6 +436,7 @@ impl Sessions {
             .get(id)
             .filter(|(_, at)| at.elapsed() < SETTLED_KEPT)
             .map(|(how, _)| how.clone())
+            .fx::<Read<UploadSessions>>()
     }
 
     /// The answer to a call naming a session that is over.
@@ -940,7 +953,11 @@ pub async fn upload_chunk(state: &AppState, req: ChunkReq) -> Result<ChunkResp, 
         session.hasher.update(&bytes);
         session.last = Some((session.received, len, Sha256::digest(&bytes).into()));
         session.received += len;
-        *entry.progress.lock().expect("upload session poisoned") = (Instant::now(), true);
+        *entry
+            .progress
+            .lock()
+            .expect("upload session poisoned")
+            .fx::<Write<UploadSessions>>() = (Instant::now(), true);
     }
     // An empty chunk brings nothing new: the session's clock did not move.
     Ok(ChunkResp {
