@@ -71,7 +71,7 @@ impl Dictionary {
 /// Log changes in outcome or rejection counts, never the raw reply.
 #[derive(Default)]
 pub(super) struct Warnings {
-    last: Option<(&'static str, Rejected)>,
+    last: Option<(&'static str, &'static str, Rejected)>,
 }
 
 impl Warnings {
@@ -81,18 +81,18 @@ impl Warnings {
         rejected: Rejected,
         answered: bool,
     ) -> bool {
+        let retained = if answered {
+            "keeping the last list"
+        } else {
+            "no vocabulary available"
+        };
         let (reason, action) = match error {
             Some(FetchError::Missing) => (
                 "dictionary worker unavailable or ownership unverified",
                 "clearing vocabulary",
             ),
-            Some(FetchError::Malformed(reason)) => (*reason, "keeping the last list"),
-            Some(FetchError::Failed) if answered => {
-                ("dictionary call failed", "keeping the last list")
-            }
-            Some(FetchError::Failed) => {
-                ("initial dictionary call failed", "no vocabulary available")
-            }
+            Some(FetchError::Malformed(reason)) => (*reason, retained),
+            Some(FetchError::Failed) => ("dictionary call failed", retained),
             None if rejected.count() > 0 => {
                 ("dictionary::list rejected entries", "using valid rows")
             }
@@ -101,7 +101,8 @@ impl Warnings {
                 return false;
             }
         };
-        if self.last.replace((reason, rejected)) == Some((reason, rejected)) {
+        let warning = (reason, action, rejected);
+        if self.last.replace(warning) == Some(warning) {
             return false;
         }
         tracing::warn!(
@@ -130,7 +131,11 @@ mod tests {
         assert!(!warnings.update(Some(&FetchError::Failed), none, false));
         assert!(warnings.update(Some(&FetchError::Failed), none, true));
         assert!(!warnings.update(Some(&FetchError::Failed), none, true));
+        assert!(warnings.update(malformed, counts, false));
+        assert_eq!(warnings.last.unwrap().1, "no vocabulary available");
+        assert!(!warnings.update(malformed, counts, false));
         assert!(warnings.update(malformed, counts, true));
+        assert_eq!(warnings.last.unwrap().1, "keeping the last list");
         assert!(!warnings.update(malformed, counts, true));
         assert!(warnings.update(Some(&FetchError::Missing), none, true));
         assert!(!warnings.update(Some(&FetchError::Missing), none, true));

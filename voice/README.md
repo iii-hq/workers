@@ -584,12 +584,16 @@ The reply is `{entries: [...]}` or a bare array of `{word, replaces?, say?:
 rows and keeps at most 4,096 replacement forms across them. Words, forms
 and respellings over 512 bytes are skipped.
 
-- **Hints.** On the `router` and `openai` backends, transcription and the
-  second pass of dictated sentences send the words as the recogniser's
-  `prompt`: entries of the request's language and those of no language (only
-  the latter when the language is not known): the most used and then the
-  most recently added, each once, at most 50 words and 600 characters, the
-  most important last, since Whisper keeps the end of a long prompt.
+- **Hints.** For whole recordings and the second pass of dictated sentences,
+  `openai` sends a `prompt` directly to the configured endpoint. The `router`
+  backend passes it through llm-router. Hints only help when the provider
+  uses them. The ElevenLabs and Sarvam workers currently ignore the prompt.
+  Voice still applies replacements to their transcripts.
+  The prompt includes words in the requested language and words with no
+  language. Without a known language, only the latter qualify. Voice picks
+  the most used and most recently added words, each once, up to 50 words
+  and 600 characters. The most important come last because Whisper keeps
+  the end of a long prompt.
   Streaming `router::transcribe_live` gets no prompt. Replacements still
   apply to its final words.
 - **Replacements.** Each `replaces` form becomes its word in
