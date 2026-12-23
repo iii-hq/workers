@@ -125,14 +125,15 @@ function linesOf(node: Node, room: number): number {
   return lines
 }
 
-/** The app's own bar over a page. */
-const BAR = 56
+/** The app's own bar over a page: as tall as its two lines, once these are. */
+const barTall = () => Math.max(56, 33.5 * letters)
 
 /** How tall it is in the `room` it has, when nothing holds it back. */
 function tall(node: Node, room: number): number {
   const props = node.props ?? {}
   if (Number(props.height) > 0) return Number(props.height)
   if (node.type === 'Button') return props.small ? 32 : 44
+  if (node.type === 'Chip') return 32
   if (node.type === 'Text') {
     const lines = linesOf(node, room - sides(node))
     return Math.min(lines, Number(props.maxLines ?? lines)) * lineOf(node) * letters + ends(node)
@@ -183,7 +184,7 @@ function heightsIn(node: Node, rooms: Map<Node, number>, height: number): Map<No
   const all = kids(node)
   if (!['Column', 'Widget', 'Page'].includes(node.type)) return new Map(all.map((n) => [n, height]))
   const shares = all.reduce((sum, n) => sum + weight(n), 0)
-  const bar = node.type === 'Page' && node.props?.topBar !== false ? BAR : 0
+  const bar = node.type === 'Page' && node.props?.topBar !== false ? barTall() : 0
   let left = height - bar - ends(node) - gaps(node, all.length)
   const heights = new Map<Node, number>()
   for (const one of all.filter((n) => !weight(n))) {

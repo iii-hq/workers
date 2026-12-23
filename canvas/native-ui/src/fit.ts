@@ -7,7 +7,7 @@
 import { iii } from '@iii-dev/native-ui'
 import { askOf } from './model/ask'
 import { type ButtonLook, buttonWidth, wordsWidth } from './model/letters'
-import { isRoomy, isTight } from './ui'
+import { isRoomy, isTight, isWide } from './ui'
 
 /** The desktop has no setting for the size of the letters. */
 export const grows = (): boolean => iii.env.platform !== 'macos' && iii.env.platform !== 'web'
@@ -22,6 +22,13 @@ export const say = (room: number, all: readonly string[], look?: ButtonLook): st
 
 /** What a button takes at the most. */
 export const takes = (words: string, look?: ButtonLook): number => buttonWidth(words, largest(), look)
+
+/** The name on a picture before and after, on the plate that a host leaves out where its side is narrower than that. */
+export const plate = (side: number, all: readonly string[]): string =>
+  all.find((words) => wordsWidth(words, 12) * largest() + 20 + 24 <= side) ?? all[all.length - 1]
+
+/** What one does to a screen to say where: a finger taps, a mouse clicks, and on a page of the web nobody knows. */
+export const pointing = (): string => (grows() ? 'Tap' : iii.env.platform === 'macos' ? 'Click' : 'Pick')
 
 /** Whether a small word stays in one piece there. */
 export const holds = (room: number, word: string): boolean => wordsWidth(word, 12) * largest() <= room
@@ -47,12 +54,12 @@ export function linesIn(room: number, words: string, size: number, times: number
   }
   return line
 }
-const inLines = (room: number, words: string, lines: number, size: number): boolean =>
-  linesIn(room, words, size, largest(), lines) <= lines
 
 /** What an agent asks, where it has `lines` lines of letters of this size: the part that asks, unless all of it has room. */
-export const askIn = (question: string, room: number, lines: number, size = 14): string =>
-  askOf(question, (words) => inLines(room, words, lines, size))
+export const askIn = (question: string, room: number, lines: number, size = 14): string => {
+  const within = (times: number) => (words: string) => linesIn(room, words, size, times, lines) <= lines
+  return askOf(question, within(largest()), within(1))
+}
 
 /** Beside a canvas on a fold an icon would take the room of the words. */
 export const roomyIcon = (icon: string): string | undefined => (isTight() && grows() ? undefined : icon)
@@ -74,12 +81,23 @@ export interface Place {
   weight?: number
 }
 
-/** The app's bar over a page. */
-const BAR = 56
+/** The app's bar over a page: as tall as its two lines, once the letters are that large. */
+const bar: Tall = (times) => Math.max(56, 33.5 * times)
 /** Of the window: what words that don't scroll may take with the largest letters, and what that leaves the screens. */
 const [MOST, SCREENS] = [0.45, 0.2]
-/** What is seen of the window while the keyboard is open. */
-const TYPING = 0.58
+/** What is seen of the page while the keyboard is open: a tablet's takes half of the screen. */
+const TYPING = { phone: 0.58, tablet: 0.48 }
+/** No fold is as tall as this, and every tablet that stands upright is. */
+const UPRIGHT = 1_000
+/** The page while no keyboard was open: only one of the phones says that it is shorter with one. */
+let page = { w: 0, h: 0 }
+function typingRoom(): number {
+  const [w, h] = [iii.env.width || 390, iii.env.height || 844]
+  if (w !== page.w || h > page.h) page = { w, h }
+  return Math.min(h, page.h * (isRoomy() || (isWide() && page.h > UPRIGHT) ? TYPING.tablet : TYPING.phone))
+}
+/** What is left for words with the largest letters, over `rest` and the keyboard. */
+export const overKeys = (rest: Tall): number => typingRoom() - bar(largest()) - rest(largest())
 
 /** Longer than any phone: from there on nobody counts. */
 const ENDLESS = 60
@@ -105,14 +123,15 @@ export function placeOf(
   { typing = false, cap, alone = false }: { typing?: boolean; cap?: number; alone?: boolean } = {},
 ): Place {
   const window = iii.env.height || 844
-  const left = typing ? window * TYPING : window * (1 - SCREENS)
-  const most = Math.min(window * MOST, left - BAR - rest(largest()))
+  const left = typing ? overKeys(rest) : window * (1 - SCREENS) - bar(largest()) - rest(largest())
+  const most = Math.min(window * MOST, left)
   const upTo = Math.min(most, cap ?? most)
   if (words(largest()) <= upTo) return {}
   const usual = Math.ceil(words(1))
   if (usual <= upTo) return { height: usual }
-  if (alone) return { height: Math.floor(upTo) }
+  // No line of the usual size is seen in half.
+  if (alone) return { height: Math.floor(upTo / 20) * 20 }
   if (cap && cap <= most) return { height: cap }
-  const shared = window - BAR - rest(1)
+  const shared = window - bar(1) - rest(1)
   return { weight: usual * 2 < shared ? Math.ceil((usual / (shared - usual)) * 100) / 100 : 1 }
 }

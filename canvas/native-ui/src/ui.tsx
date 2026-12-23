@@ -122,10 +122,14 @@ export function Under(props: {
 }
 
 /** As tall as what is in it, or `height`: then it scrolls, and what is of another begins at its top. */
-export const Upto = (props: { height: number | undefined; of?: string; children: JSX.Element }) => (
+export const Upto = (props: { height: number | undefined; of?: string; testTag?: string; children: JSX.Element }) => (
   <Show when={props.height} fallback={<Column>{props.children}</Column>}>
     <Show when={props.of ?? 'all'} keyed>
-      {(_of) => <Scroll height={props.height}>{props.children}</Scroll>}
+      {(_of) => (
+        <Scroll testTag={props.testTag} height={props.height}>
+          {props.children}
+        </Scroll>
+      )}
     </Show>
   </Show>
 )

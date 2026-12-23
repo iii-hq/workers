@@ -56,13 +56,42 @@ describe('the part that asks', () => {
   })
   it('is as many of the last questions as have room, and always the last one', () => {
     const words = 'I did it. Keep the first? Keep the second? Keep the third? Say so.'
-    expect(askOf(words, upTo(60))).toBe('Keep the first? Keep the second? Keep the third?')
+    expect(askOf(words, upTo(50))).toBe('Keep the first? Keep the second? Keep the third?')
     expect(askOf(words, upTo(40))).toBe('Keep the second? Keep the third?')
     expect(askOf(words, upTo(20))).toBe('Keep the third?')
     expect(askOf(words, never)).toBe('Keep the third?')
   })
   it('is none that something else was said after', () => {
-    expect(askOf('Is it blue? I made it green. Keep it?', upTo(30))).toBe('Keep it?')
+    const words = 'Is it blue enough for you? I made it green. Should it stay as it is?'
+    expect(askOf(words, upTo(60))).toBe('Should it stay as it is?')
+  })
+  const GOES_ON: [what: string, words: string, asks: string][] = [
+    [
+      'begins with "And"',
+      'I left the email out. Can we ask for it as well? And should it be required?',
+      'Can we ask for it as well? And should it be required?',
+    ],
+    ['begins with "Or"', 'It is one page. The coupon is a link. Or do you want it as a field?', ''],
+    ['begins with "But"', 'It is one page. It says so twice. But is that what you meant by it?', ''],
+    ['begins with "E"', 'É uma página. O email saiu. E ele deve ser obrigatório para todos?', ''],
+    ['begins with "Ou"', 'É uma página. O email saiu. Ou você quer que ele fique ali?', ''],
+    ['begins with "Mas"', 'É uma página. O email saiu. Mas ele deve voltar no fim da compra?', ''],
+    ['is in brackets', 'It is one page. The coupon is a link. (Or do you want it as a field?)', ''],
+    ['has few words', 'It is one page. The total comes first now. Keep it there?', ''],
+  ]
+  it.each(GOES_ON)('has the sentence before it when it says nothing alone: it %s', (_, words, asks) => {
+    const both = asks || words.slice(words.indexOf('. ') + 2)
+    expect(askOf(words, never, upTo(both.length))).toBe(both)
+    // Not when the two have no room: then the end of it would be missing.
+    expect(askOf(words, never, upTo(both.length - 1))).toBe(both.slice(both.search(/[.?] /) + 2))
+  })
+  it('has the ones before that one too, for as long as each goes on from another', () => {
+    const words = 'I did it. The list is one page now. And the total is in it. Or not?'
+    expect(askOf(words, never, upTo(60))).toBe('The list is one page now. And the total is in it. Or not?')
+  })
+  it('is alone when it begins with a word that only looks like one of these', () => {
+    for (const asks of ['Ordering by the date is what you want here?', 'Eu deixo o email no fim da compra?'])
+      expect(askOf(`It is one page. ${asks}`, never, upTo(99))).toBe(asks)
   })
   it('is all of it when it asks nothing, or is one long question', () => {
     const [tells, asks] = ['Tell me which of the two you want. I made both.', `Is it ${'very '.repeat(80)}long?`]
@@ -116,7 +145,8 @@ describe('a question that is long', () => {
   ] as const)
     it(`asks where the next notes are written, on ${where}`, async () => {
       await open(page, { id: 'checkout', board: 'pay' }, asked(), env)
-      expect(seen('asks-words')).toEqual([ASK, WHOLE])
+      // Beside a computer's canvas, whose letters don't grow, there is room for all of it.
+      expect(seen('asks-words')).toEqual([env === DESKTOP ? WHOLE : ASK, WHOLE])
       await host.press('answer-it')
       // Over the field it is whole.
       if (page === 'canvas') expect(host.findAll({ type: 'Text' }).some((n) => n.props?.text === WHOLE)).toBe(true)

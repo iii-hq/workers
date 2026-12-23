@@ -132,32 +132,35 @@ export function Tabletop(props: Given) {
             </Text>
           </Row>
         </Show>
-        <Scroll weight={1}>
-          <Question
-            notes={questions()}
-            round={askingRound(drawing())}
-            room={beside() ? (iii.env.width || 882) - SCREENS - 49 : phoneRoom()}
-            lines={3}
-            onReply={(note) => answer(props.id, note)}
-          />
-          <Show when={questions().length && book.drafts().length}>
-            <Divider />
-          </Show>
-          <Choose>
-            <Match when={book.drafts().length}>
-              <Drafts of={book} />
-            </Match>
-            <Match when={underWay()?.notes.length}>
-              <NoteLines notes={underWay()?.notes ?? []}>
-                {(note) => <NoteLine note={note()} under="state" onReply={() => answer(props.id, note())} />}
-              </NoteLines>
-            </Match>
-            <Match when={!underWay()}>
-              <Text tone="muted">Use the screen above, and write here what you would rather see.</Text>
-            </Match>
-          </Choose>
-          <Waits of={book} boards={drawing()?.boards ?? []} />
-        </Scroll>
+        {/* Over the keyboard less than two lines are left: here and beside it one would see a part of the first. */}
+        <Show when={!typing()} fallback={<Column weight={1} />}>
+          <Scroll testTag="table-notes" weight={1}>
+            <Question
+              notes={questions()}
+              round={askingRound(drawing())}
+              room={beside() ? (iii.env.width || 882) - SCREENS - 49 : phoneRoom()}
+              lines={3}
+              onReply={(note) => answer(props.id, note)}
+            />
+            <Show when={questions().length && book.drafts().length}>
+              <Divider />
+            </Show>
+            <Choose>
+              <Match when={book.drafts().length}>
+                <Drafts of={book} />
+              </Match>
+              <Match when={underWay()?.notes.length}>
+                <NoteLines notes={underWay()?.notes ?? []}>
+                  {(note) => <NoteLine note={note()} under="state" onReply={() => answer(props.id, note())} />}
+                </NoteLines>
+              </Match>
+              <Match when={!underWay()}>
+                <Text tone="muted">Use the screen above, and write here what you would rather see.</Text>
+              </Match>
+            </Choose>
+            <Waits of={book} boards={drawing()?.boards ?? []} />
+          </Scroll>
+        </Show>
         <Row gap={10} padding={[typing() ? 0 : 12, 0, 0, 0]}>
           <TextField
             testTag="words"
@@ -191,22 +194,24 @@ export function Tabletop(props: Given) {
           <Text role="micro" tone="muted" visible={!typing()}>
             Screens
           </Text>
-          <Scroll weight={1} testTag="screens">
-            <Column gap={8}>
-              <Each each={pairs(screens())} key={([first]) => first.id} atOnce={8}>
-                {(pair) => (
-                  <Row gap={8} align="start">
-                    <Each each={pair()} key={(b) => b.id}>
-                      {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} grows />}
-                    </Each>
-                    <Show when={pair().length < 2}>
-                      <Column weight={1} />
-                    </Show>
-                  </Row>
-                )}
-              </Each>
-            </Column>
-          </Scroll>
+          <Show when={!typing()} fallback={<Column weight={1} />}>
+            <Scroll weight={1} testTag="screens">
+              <Column gap={8}>
+                <Each each={pairs(screens())} key={([first]) => first.id} atOnce={8}>
+                  {(pair) => (
+                    <Row gap={8} align="start">
+                      <Each each={pair()} key={(b) => b.id}>
+                        {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} grows />}
+                      </Each>
+                      <Show when={pair().length < 2}>
+                        <Column weight={1} />
+                      </Show>
+                    </Row>
+                  )}
+                </Each>
+              </Column>
+            </Scroll>
+          </Show>
           <Show when={typing()} fallback={<Actions wide />}>
             <Row gap={10}>
               <Actions wide={false} />

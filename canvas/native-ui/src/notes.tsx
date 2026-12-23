@@ -23,7 +23,7 @@ import {
 } from '@iii-dev/native-ui'
 import { openChat, tellAgain } from './actions'
 import type { Desk } from './desk'
-import { askIn, grows, linesTall, phoneRoom, say, sideRoom, type Tall } from './fit'
+import { askIn, grows, linesIn, linesTall, phoneRoom, say, sideRoom, type Tall } from './fit'
 import type { Agent, BoardView, Note, OpenRound } from './model/api'
 import {
   agentName,
@@ -83,7 +83,8 @@ export const Question = (props: {
   <Show when={props.notes[0]}>
     {(note: Accessor<Note>) => (
       <Row gap={12} align="start" padding={[8, 0]} testTag="asks">
-        <Pin n={note().n || undefined} state={pinState(note())} hue="amber" />
+        {/* Its number is another round's: beside the notes for the next one, two would have the same. */}
+        <Pin state={pinState(note())} hue="amber" />
         <Column weight={1} gap={6} padding={[2, 0, 0, 0]}>
           <Text
             testTag="asks-words"
@@ -277,26 +278,44 @@ export function Waits(props: {
 const cancelWidth = () => (grows() ? 132 : 96)
 const keysWidth = () => (grows() ? 36 : 74)
 
-/** What is asked of the person where they write: the agent's question, or what should change. */
-export function Asked(props: { desk: Desk }) {
-  const { desk } = props
-  const where = () => desk.board(desk.writing()?.spot.board ?? null)?.name ?? 'The whole canvas'
-  return (
-    <Column gap={2}>
-      <Text testTag="asked" role="strong">
-        {desk.writing()?.asked ?? 'What should change here?'}
-      </Text>
-      <Text role="small" tone="muted">
-        {where()}
-      </Text>
-    </Column>
-  )
+/** What is asked of the person where they write: the agent's question, or what should change; and on which screen. */
+const askedOf = (desk: Desk): [asked: string, where: string] => [
+  desk.writing()?.asked ?? 'What should change here?',
+  desk.board(desk.writing()?.spot.board ?? null)?.name ?? 'The whole canvas',
+]
+export const Asked = (props: { desk: Desk }) => (
+  <Column gap={2}>
+    <Text testTag="asked" role="strong">
+      {askedOf(props.desk)[0]}
+    </Text>
+    <Text role="small" tone="muted">
+      {askedOf(props.desk)[1]}
+    </Text>
+  </Column>
+)
+/** How tall that is in a place that is so wide. */
+export const askedTall = (desk: Desk, room: number): Tall => {
+  const [asked, where] = askedOf(desk)
+  return (times) => linesTall(room, asked)(times) + 2 + linesIn(room, where, 12, times) * 16 * times
 }
-/** The field with its two lines, what is over the buttons, and these. */
-export const fieldTall: Tall = (times) => 2 * 20 * times + 24 + 2 * 10 + 44
 
-/** What should change here, in the person's words; a few beginnings for who would rather tap. */
-export function WriteNote(props: { desk: Desk; compact?: boolean }) {
+/** What one writes with, where the keyboard leaves little: the field's lines, and whether the beginnings are there. */
+export interface Low {
+  lines: number
+  begins: boolean
+}
+/** The field, what is over the buttons, and these: beside a fold's canvas one is under the other. */
+export const fieldTall =
+  ({ lines, begins }: Low = { lines: 2, begins: false }, stacked = false): Tall =>
+  (times) =>
+    lines * 20 * times + 24 + 10 + (begins ? 32 + 10 : 0) + (stacked ? 2 * 44 + 8 : 44)
+
+/**
+ * What should change here, in the person's words; a few beginnings for who would rather tap. `compact`: under the
+ * surface of a phone; `low`: beside a canvas, over the keyboard. In both what it is about stands above this, where it
+ * can scroll.
+ */
+export function WriteNote(props: { desk: Desk; compact?: boolean; low?: Low }) {
   const { desk } = props
   const spot = () => desk.writing()?.spot
   const asked = () => desk.writing()?.asked
@@ -329,25 +348,24 @@ export function WriteNote(props: { desk: Desk; compact?: boolean }) {
   )
   return (
     <Column gap={10} testTag="writing">
-      {/* On a phone it stands over this, where it can scroll. */}
-      <Show when={!props.compact}>
+      <Show when={!props.compact && !props.low}>
         <Asked desk={desk} />
       </Show>
       <TextField
         testTag="words"
         value={desk.words()}
         placeholder={asked() ? 'Your answer' : 'What should change here?'}
-        lines={props.compact ? 2 : 3}
+        lines={props.low?.lines ?? (props.compact ? 2 : 3)}
         autofocus
         onChange={desk.setWords}
       />
-      <Scroll axis="horizontal" gap={8} testTag="beginnings">
-        <Show when={!asked()}>
+      <Show when={!asked() && props.low?.begins !== false}>
+        <Scroll axis="horizontal" gap={8} testTag="beginnings">
           <For each={beginnings(other())}>
             {(words) => <Chip testTag={`begin-${words}`} text={words} onPress={() => begin(words)} />}
           </For>
-        </Show>
-      </Scroll>
+        </Scroll>
+      </Show>
       <Show
         when={isStacked()}
         fallback={

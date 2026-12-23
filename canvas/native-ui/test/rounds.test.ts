@@ -26,6 +26,9 @@ async function page(
   return w
 }
 
+/** Nobody puts a full stop after a note. */
+const NOTES = ['Say who pays when it takes longer', 'Some people would rather get a call']
+
 describe('the rounds', () => {
   it('begin with the last one, before and now, with a line to drag', async () => {
     await page('rounds', {})
@@ -42,6 +45,14 @@ describe('the rounds', () => {
     expect(said).toContain('Show me the address on a fold and on a computer.')
     expect(said).toContain('Mon 14 Dec, 10:02')
     expect(said.indexOf('Bigger screens')).toBeLessThan(said.indexOf('First drawing'))
+  })
+  it('tell one note of a round from the next', async () => {
+    const w = only(checkout('done'))
+    const [, , round] = w.canvases[0].rounds
+    const [first, second] = checkout('done').rounds[3].notes
+    Object.assign(round, { about: undefined, notes: [first, second].map((note, i) => ({ ...note, words: NOTES[i] })) })
+    await page('rounds', {}, w)
+    expect(words(host)).toContain('Say who pays when it takes longer · Some people would rather get a call')
   })
   it('bring one back, and undo it', async () => {
     const w = await page('rounds', {}, 'done', { ui: { toast: () => true } })
@@ -112,6 +123,23 @@ describe('one round', () => {
     expect(host.prop('compare', 'pins')).toHaveLength(2)
     await host.select('mode', 1)
     expect(host.prop('compare', 'mode') ?? 'wipe').toBe('wipe')
+  })
+  it('has its round in the names on the pictures only where they have room, which a host would leave out', async () => {
+    const names = () => [host.prop('compare', 'beforeLabel'), host.prop('compare', 'afterLabel')]
+    for (const env of [PHONE, { ...PHONE, width: 440, height: 950 }, FOLD]) {
+      await page('round', { round: 4, board: 'pay' }, 'done', { env })
+      if (has('mode')) await host.select('mode', 1)
+      expect(names()).toEqual(['Before', 'Now'])
+      host.dispose()
+    }
+    await page('round', { round: 3 }, 'done', { env: PHONE })
+    expect(names()).toEqual(['Before', 'After'])
+    host.dispose()
+    await page('round', { round: 4, board: 'pay' }, 'done', { env: DESKTOP })
+    await host.select('mode', 1)
+    expect(names()).toEqual(['Before, round 3', 'Now, round 4'])
+    await host.env({ height: 560 } as never)
+    expect(names()).toEqual(['Before', 'Now'])
   })
   it('takes one screen back, and the new one again', async () => {
     const w = await page('round', { round: 4 }, 'done', { env: DESKTOP })

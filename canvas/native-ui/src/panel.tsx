@@ -21,15 +21,32 @@ import {
 import { Switch as Choose } from 'solid-js'
 import { bringBackWithUndo } from './actions'
 import type { Desk } from './desk'
-import { askIn, linesIn, linesTall, phoneRoom, placeOf, roomyIcon, say, sideRoom, type Tall, takes } from './fit'
+import {
+  askIn,
+  grows,
+  largest,
+  linesIn,
+  linesTall,
+  overKeys,
+  phoneRoom,
+  placeOf,
+  pointing,
+  roomyIcon,
+  say,
+  sideRoom,
+  type Tall,
+  takes,
+} from './fit'
 import type { Note, OpenRound, Round } from './model/api'
 import { buttonWidth, wordsWidth } from './model/letters'
 import { momentText } from './model/time'
 import { aboutOf, count, roundTitle, roundWithTitle, sendWords } from './model/words'
 import {
   Asked,
+  askedTall,
   Drafts,
   fieldTall,
+  type Low,
   NoteLine,
   NoteLines,
   notesTall,
@@ -43,7 +60,7 @@ import {
   wayTall,
 } from './notes'
 import { clock, now, toast } from './store'
-import { Under } from './ui'
+import { isTight, Under, Upto } from './ui'
 
 const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayCount = (open: OpenRound): string => {
@@ -138,8 +155,19 @@ function Head(props: { title: string; line: string }) {
   )
 }
 
+/** What an agent asks beside a canvas has the lines it needs, up to these. */
+const SIDE_LINES = 8
+
 export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
   const { desk } = props
+  const typing = () => grows() && desk.writing() !== null
+  /** Once for each note: a field that goes somewhere else in the middle of a word is another one. */
+  const low = createMemo(
+    on(
+      () => desk.writing()?.begun,
+      () => typing() && hasRoomLow(desk),
+    ),
+  )
   return (
     <>
       <Scroll testTag="side" weight={1}>
@@ -180,7 +208,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
                 notes={desk.questions()}
                 round={desk.asking()}
                 room={sideRoom()}
-                lines={3}
+                lines={SIDE_LINES}
                 onOpen={desk.seeAnswers}
                 onReply={desk.reply}
               />
@@ -192,18 +220,67 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
           </Choose>
           <Show when={desk.stage() !== 'past'}>
             {/* One for all the stages: what is typed goes on when the notes are sent, or a round is done. */}
-            <AddNote desk={desk} />
+            <Show when={!low()}>
+              <AddNote desk={desk} />
+            </Show>
             <Waits of={desk} boards={desk.boards()} />
           </Show>
         </Column>
       </Scroll>
+      <Show
+        when={typing()}
+        fallback={
+          <>
+            <Divider />
+            <Column testTag="side-end" padding={[6, 0, PAD, 0]} gap={6}>
+              {props.agent}
+              <Column gap={8} padding={[0, PAD]}>
+                <GoodButton desk={desk} stretch />
+                <SendButton desk={desk} room={sideRoom()} stretch />
+              </Column>
+            </Column>
+          </>
+        }
+      >
+        <Show when={low()}>
+          <WriteLow desk={desk} />
+        </Show>
+      </Show>
+    </>
+  )
+}
+
+/** From all that one writes with to the least of it. The beginnings go before what one can't do without. */
+const LOW: readonly Low[] = [
+  { lines: 3, begins: true },
+  { lines: 2, begins: true },
+  { lines: 2, begins: false },
+]
+const lowTall =
+  (low: Low): Tall =>
+  (times) =>
+    1 + 10 + 8 + fieldTall(low, isTight())(times) + 14
+/** Whether what one writes with has its place at the end of the panel. A phone that lies down has none: there it scrolls. */
+const hasRoomLow = (desk: Desk): boolean =>
+  overKeys(lowTall(LOW[LOW.length - 1])) >= Math.min(askedTall(desk, sideRoom())(largest()), 2 * 20 * largest())
+
+/**
+ * What one writes with on a touch screen, beside a canvas: over the keyboard, in the place of the agent and of what
+ * sends the notes. Whatever else there is scrolls above it.
+ */
+function WriteLow(props: { desk: Desk }) {
+  const { desk } = props
+  const asked = createMemo(() => askedTall(desk, sideRoom()))
+  const low = createMemo(() => LOW.find((one) => overKeys(lowTall(one)) >= asked()(largest())) ?? LOW[LOW.length - 1])
+  const place = createMemo(() => placeOf(asked(), lowTall(low()), { typing: true, alone: true }))
+  return (
+    <>
       <Divider />
-      <Column padding={[6, 0, PAD, 0]} gap={6}>
-        {props.agent}
-        <Column gap={8} padding={[0, PAD]}>
-          <GoodButton desk={desk} stretch />
-          <SendButton desk={desk} room={sideRoom()} stretch />
-        </Column>
+      <Column testTag="writing-low" gap={8} padding={[10, PAD, 14, PAD]}>
+        <Upto testTag="low-asked" height={place().height} of={desk.writing()?.asked ?? undefined}>
+          <Asked desk={desk} />
+        </Upto>
+        <WriteNote desk={desk} low={low()} />
       </Column>
     </>
   )
@@ -241,7 +318,7 @@ function Aim(props: { desk: Desk }) {
   const { desk } = props
   return (
     <Column gap={10} testTag="aiming">
-      <Text role="strong">Click the spot that should change</Text>
+      <Text role="strong">{`${pointing()} the spot that should change`}</Text>
       <Row gap={8}>
         <Button
           testTag="whole"
@@ -441,6 +518,8 @@ function PastPanel(props: { desk: Desk }) {
 
 // ── Under the surface ───────────────────────────────────────────────────────
 
+/** Lines an agent's question has under a canvas: the rest is a tap away. */
+const PHONE_LINES = 3
 /** Notes shown before they scroll. */
 const MOST_LINES = 3
 const LINES = 208
@@ -539,11 +618,9 @@ function PhoneWrite(props: { desk: Desk }) {
   const place = createMemo(
     on(asked, (question) =>
       question
-        ? placeOf(
-            (times) => linesTall(phoneRoom(), question)(times) + 2 + 16 * times,
-            (times) => MARGINS + fieldTall(times) + unsentTall(desk)(times),
-            { typing: true },
-          )
+        ? placeOf(askedTall(desk, phoneRoom()), (times) => MARGINS + fieldTall()(times) + unsentTall(desk)(times), {
+            typing: true,
+          })
         : undefined,
     ),
   )
@@ -618,7 +695,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
   const question = () => desk.questions()[0]?.question
   const place = createMemo(() =>
     placeOf(
-      questionTall(askIn(question() ?? '', phoneRoom() - PIN, 2), 2),
+      questionTall(askIn(question() ?? '', phoneRoom() - PIN, PHONE_LINES), PHONE_LINES),
       (times) => MARGINS + 22 * times + ACTS(times) + unsentTall(desk)(times),
     ),
   )
@@ -645,7 +722,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
               testTag="copy-it"
               icon="copy"
               text="Copy"
-              onPress={() => (picked() ? props.onCopy() : toast('Tap the screen you want first', 'info'))}
+              onPress={() => (picked() ? props.onCopy() : toast(`${pointing()} the screen you want first`, 'info'))}
             />
             <Act testTag="rounds" icon="history" text="Rounds" onPress={desk.openRounds} />
           </Row>
@@ -661,7 +738,7 @@ function PhoneLook(props: { desk: Desk; onCopy: () => void }) {
                 notes={desk.questions()}
                 round={desk.asking()}
                 room={phoneRoom()}
-                lines={2}
+                lines={PHONE_LINES}
                 onOpen={() => desk.openRound(desk.asking() as number, desk.questions()[0]?.board ?? undefined)}
                 onReply={desk.reply}
               />
@@ -740,7 +817,7 @@ function PhoneAim(props: { desk: Desk }) {
       top={() => (
         <Row gap={10} testTag="aiming">
           <Text role="heading" weight={1}>
-            Tap the spot that should change
+            {`${pointing()} the spot that should change`}
           </Text>
           <Text
             role="small"

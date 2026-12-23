@@ -83,11 +83,19 @@ function sentencesOf(text: string): Sentence[] {
   return all
 }
 
+/** What goes on from the sentence before it: "And should it be required?" */
+const GOES_ON = /^[\s"'“‘«([¿-]*(and|or|but|e|ou|mas)[\s,]/i
+/** With fewer words than this it is about something that was said before it: "Keep it?" */
+const SAYS_IT_ALL = 5
+const leans = (sentence: string): boolean => GOES_ON.test(sentence) || sentence.trim().split(/\s+/).length < SAYS_IT_ALL
+
 /**
  * All of `words` when it has room; else the last question in it, with those right before it for as long as they have
- * room too. One that asks nothing stays as it is.
+ * room too. One that says nothing without the sentence before it has that one with it when both have room by `holds`,
+ * which may be less strict: rather its end is missing with large letters than what it is about with any. One that asks
+ * nothing stays as it is.
  */
-export function askOf(words: string, fits: (words: string) => boolean): string {
+export function askOf(words: string, fits: (words: string) => boolean, holds = fits): string {
   if (fits(words)) return words
   const all = sentencesOf(words)
   const last = all.map((one) => one.asks).lastIndexOf(true)
@@ -100,5 +108,6 @@ export function askOf(words: string, fits: (words: string) => boolean): string {
       .replace(/\s*\n\s*/g, ' ')
   let first = last
   while (first > 0 && all[first - 1].asks && fits(from(first - 1))) first--
+  while (first > 0 && leans(words.slice(all[first].from, all[first].to)) && holds(from(first - 1))) first--
   return from(first)
 }

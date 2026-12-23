@@ -385,7 +385,7 @@ function Earlier(props: { id: string; round: Round; now: number; open: boolean }
   })
   const words = () => {
     const notes = view.value()?.notes ?? []
-    return aboutOf(props.round) ?? notes.map((note) => note.words).join(' ')
+    return aboutOf(props.round) ?? notes.map((note) => note.words).join(' · ')
   }
   return (
     <Column testTag={`round-${n}`}>

@@ -27,7 +27,7 @@ import {
 } from '@iii-dev/native-ui'
 import { bringBack, open } from '../actions'
 import { useDrawing, useRound } from '../drawing'
-import { linesTall, phoneRoom, placeOf, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
+import { linesTall, phoneRoom, placeOf, plate, roomyIcon, say, sideRoom, sideWidth, takes } from '../fit'
 import type { Changed, Note } from '../model/api'
 import { fileFor, thumb } from '../model/library'
 import type { Size } from '../model/look'
@@ -76,6 +76,12 @@ export function RoundPage(props: { params: JsonObject }) {
     return { w: mode() === 'side' ? (all - APART.gap) / 2 : all, h: h - 140 }
   })
   const near = useNear(one, placed, room, () => 0.4)
+  /** The names of the two: with the round where that has room, over the pictures or on them. */
+  const named = (name: string, round: number) => {
+    const all = [`${name}, round ${round}`, name]
+    if (mode() === 'side') return all[0]
+    return plate(Math.min(room().w, room().h * (near.shape() ?? 1)) / 2, all)
+  }
   const files = createMemo(() => {
     const b = one()
     const width = isWide() ? 520 : 390
@@ -153,8 +159,8 @@ export function RoundPage(props: { params: JsonObject }) {
             label={`${nameOf(b)}, before and after round ${n}`}
             before={files().before}
             after={files().after}
-            beforeLabel={more.fold ? undefined : `Before, round ${n - 1}`}
-            afterLabel={more.fold ? undefined : `${isNow() ? 'Now' : 'After'}, round ${n}`}
+            beforeLabel={more.fold ? undefined : named('Before', n - 1)}
+            afterLabel={more.fold ? undefined : named(isNow() ? 'Now' : 'After', n)}
             mode={mode()}
             fold={more.fold ?? false}
             radius={more.tall ? 12 : 24}

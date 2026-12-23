@@ -22,7 +22,7 @@ import {
 import { copy, open, type Spot, seen, share } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
-import { sideWidth } from './fit'
+import { grows, sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import { askingRound, isOver, newestRound, questionsOf, repliesOf } from './model/asked'
 import {
@@ -311,6 +311,19 @@ export function useDesk(id: string, params: JsonObject) {
     if (windowClass !== 'wide') return { w: width || 390, h: Math.max(320, (height || 800) - 300) }
     return { w: (width || 1200) - sideWidth() - 1, h: (height || 844) - 141 - ZOOM_ROOM.bottom }
   }
+  /**
+   * To what is written about: a phone has it close, over the field. Beside the notes it only comes into view, unless it
+   * is there: on a touch screen in the middle of the height, which is what the keyboard leaves.
+   */
+  const toSpot = ({ board: id, x, y }: Spot) => {
+    const of = board(id)
+    if (!of) return
+    if (compact()) return closeTo(of, y ?? 0.5)
+    const [now, at] = [region(), { x: of.x + (x ?? CORNER.x) * of.w, y: of.y + (y ?? CORNER.y) * of.h }]
+    const free = grows() ? now.h / 4 : 0
+    const isSeen = at.x > now.x && at.x < now.x + now.w && at.y > now.y + free && at.y < now.y + now.h - free
+    if (!isSeen) goTo([of.id], 40)
+  }
   const boardsOf = (some: readonly Note[]): string[] => [...new Set(some.flatMap((n) => (n.board ? [n.board] : [])))]
   const compact = () => iii.env.windowClass !== 'wide'
   /** To what a round did: `ids` with the most wanted first. */
@@ -319,10 +332,13 @@ export function useDesk(id: string, params: JsonObject) {
     if (done.length) fit((box) => doneLook(boards(), done, box, compact()))
     return done.length > 0
   }
+  /** The round whose answers were there when the person came for one screen: they don't take them to another. */
+  let came: number | null = null
   /** At first: what is new, else the screens that something is said about, else the first ones. */
   const begin = (now: Drawing) => {
     const wanted = str(params.board)
     if (wanted && now.boards.some((b) => b.id === wanted)) {
+      came = now.news?.round ?? null
       select(wanted)
       goTo([wanted])
       if (params.note === true) startNote()
@@ -363,15 +379,26 @@ export function useDesk(id: string, params: JsonObject) {
   createEffect(
     on([told, stage], ([done, now], was) => {
       if (done === null) wentTo = null
-      if (done === null || now !== 'done' || playing() || str(params.board)) return
+      if (done === null || now !== 'done' || playing()) return
       if (wentTo !== done) {
         wentTo = done
+        if (came === done) {
+          came = null
+          return void setAt(
+            Math.max(
+              0,
+              notes().findIndex((note) => note.board === selected()),
+            ),
+          )
+        }
         setAt(0)
+        // What was picked before says nothing of these.
+        select(null)
         const did = [...changed().values()].flatMap((c) => (c.what === 'gone' ? [] : [c.board]))
         goToDone([...boardsOf(notes().slice(0, 1)), ...did])
       } else if (compact() && was?.[1] === 'draft') {
         // The answer that is read again has its screen above it.
-        goTo(boardsOf([current() ?? []].flat()), 40)
+        showNote(at())
       }
     }),
   )
@@ -396,8 +423,8 @@ export function useDesk(id: string, params: JsonObject) {
   const write = (spot: Spot) => {
     book.write(spot)
     if (spot.board) select(spot.board)
-    const on = board(spot.board)
-    if (on && compact()) closeTo(on, spot.y ?? 0.5)
+    // Beside the notes it was tapped where it is.
+    if (compact()) toSpot(spot)
   }
   const change = (note: Note) => {
     if (note.state !== 'draft') return
@@ -408,14 +435,15 @@ export function useDesk(id: string, params: JsonObject) {
   const reply = (note: Note) => {
     answer(id, note)
     if (note.board) select(note.board)
+    toSpot(note)
   }
   /** Goes on with words that wait. */
   const goOn = (one: Unfinished) => {
     book.goOn(one)
-    const { board: on, y } = one.writing.spot
-    if (!on || !board(on)) return
-    select(on)
-    if (compact()) closeTo(board(on) as BoardView, y ?? 0.5)
+    const { spot } = one.writing
+    if (!board(spot.board)) return
+    select(spot.board)
+    toSpot(spot)
   }
   /** For something else to be looked at: what is said in the field waits at its place. */
   const stopNoting = () => {
@@ -450,9 +478,14 @@ export function useDesk(id: string, params: JsonObject) {
     setSeenHere(said.round)
     seen(id, said.round)
   }
+  /** Another one is read: what is picked goes with it. */
+  const readNote = (i: number) => {
+    setAt(i)
+    if (selected()) select(board(notes()[i]?.board ?? null)?.id ?? null)
+  }
   /** The one after it, with the surface at its screen. */
   const showNote = (i: number) => {
-    setAt(i)
+    readNote(i)
     const of = notes()[i]?.board
     if (of && board(of)) goTo([of], 40)
   }
@@ -497,7 +530,7 @@ export function useDesk(id: string, params: JsonObject) {
   }
   const openPin = (pin: string) => {
     const i = notes().findIndex((n) => n.id === pin)
-    if (stage() === 'done' && i >= 0) return void setAt(i)
+    if (stage() === 'done' && i >= 0) return readNote(i)
     const draft = drafts().find((n) => n.id === pin)
     if (draft) return change(draft)
     const waits = aside().find((one) => one.key === pin)

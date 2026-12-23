@@ -268,7 +268,7 @@ describe('what the agent asked', () => {
       while (has('next')) await host.press('next')
       await host.press('good')
       expect(text('asks-words')).toBe(ASKED)
-      expect(host.prop('asks-words', 'maxLines')).toBe(env === PHONE ? 2 : 3)
+      expect(host.prop('asks-words', 'maxLines')).toBe(env === PHONE ? 3 : 8)
       await open(w, env)
       expect(text('asks-words')).toBe(ASKED)
       // The rest that was said is one tap away.
@@ -354,6 +354,177 @@ describe('what the agent asked', () => {
     await settle()
     expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Move them last', reply_to: 'n2' })
     expect(has('asks')).toBe(false)
+  })
+})
+
+describe('a question that is about what was said before it', () => {
+  const [FIRST, THEN] = ['Can we ask for the email as well?', 'And should it be required?']
+  for (const [where, env] of ALL)
+    it(`is said with that, on ${where}`, async () => {
+      await fresh(asks({ 1: `I left the phone number as it was, over the name. ${FIRST} ${THEN}` }, 4), env)
+      expect(text('asks-words')).toContain(`${FIRST} ${THEN}`)
+    })
+  it('has it on a phone too when only letters of the usual size leave room for both', async () => {
+    const FIRST = 'Can we ask for the phone number as well, for the courier?'
+    await fresh(asks({ 1: `I left the name as it was, over the postcode. ${FIRST} ${THEN}` }, 4), PHONE)
+    expect(text('asks-words')).toBe(`${FIRST} ${THEN}`)
+  })
+  it('has the lines it needs beside a canvas', async () => {
+    const LONG = 'Can people leave the car there while the bike is with you, or only for a few minutes?'
+    await fresh(asks({ 1: LONG }, 4), FOLD)
+    expect([text('asks-words'), host.prop('asks-words', 'maxLines')]).toEqual([LONG, 8])
+    // Under one it ends in "…", and a tap opens its round.
+    await fresh(asks({ 1: LONG }, 4), PHONE)
+    expect([text('asks-words'), host.prop('asks-words', 'maxLines')]).toEqual([LONG, 3])
+    await host.press('asks-words')
+    expect(top()).toMatchObject({ name: 'round', params: { round: 4, board: 'pay' } })
+  })
+  it('has no number beside the notes for the next round, which have their own', async () => {
+    const w = asks({}, 4)
+    w.canvases[0].drafts = unsent()
+    await fresh(w, DESKTOP)
+    const pins = host.findAll({ type: 'Pin' }).map((pin) => [pin.props?.state ?? 'draft', pin.props?.n ?? null])
+    expect(pins).toEqual([
+      ['waiting', null],
+      ['draft', 1],
+      ['draft', 2],
+    ])
+  })
+})
+
+describe('the way to answer', () => {
+  type Seen = [x: number, y: number, w: number, h: number, zoom: number]
+  const boards = () => host.prop('surface', 'boards') as { id: string; x: number; y: number; w: number; h: number }[]
+  const pay = () => boards().find((b) => b.id === 'pay') as { x: number; y: number; w: number; h: number }
+  /** The surface rests with the place that is asked about (0.5, 0.3 of the screen) at this height of it. */
+  const rests = async (at: number, h = 1500): Promise<Seen> => {
+    const { x, y, w, h: tall } = pay()
+    const note = checkout('done').rounds[3].notes[1]
+    const seen: Seen = [x - 100, y + (note.y ?? 0) * tall - at * h, w + 200, h, 0.5]
+    await host.region('surface', seen)
+    return seen
+  }
+  it('goes close to the screen on a phone, as a note does', async () => {
+    await fresh(asks({}, 4), PHONE)
+    await host.region('surface', [5000, 5000, 780, 900, 0.5])
+    await host.press('answer-it')
+    const view = host.prop('surface', 'view') as { x: number; y: number; w: number; h: number; pad: number }
+    const { x, y, w, h } = pay()
+    expect(view).toMatchObject({ x: x - 16, w: w + 32, pad: 0 })
+    const spot = y + (checkout('done').rounds[3].notes[1].y ?? 0) * h
+    expect(view.y).toBeLessThan(spot)
+    expect(view.y + view.h).toBeGreaterThan(spot)
+    expect(host.prop('surface', 'selected')).toBe('pay')
+    // As it does for a note that is written there.
+    await host.press('cancel')
+    await host.shortcut('n')
+    await host.press('surface', 'pay', 0.5, checkout('done').rounds[3].notes[1].y ?? 0)
+    expect(host.prop('surface', 'view')).toEqual(view)
+  })
+  for (const [where, env] of WIDE)
+    it(`brings the screen into view when it isn’t, on ${where}`, async () => {
+      await fresh(asks({}, 4), env)
+      await host.region('surface', [5000, 5000, 1000, 1500, 0.5])
+      await host.press('answer-it')
+      expect(host.prop('surface', 'view')).toEqual({ boards: ['pay'], pad: 40 })
+      await host.press('cancel')
+
+      // One that is seen stays where it is.
+      await host.shortcut('0')
+      await rests(0.5)
+      await host.press('answer-it')
+      expect(host.prop('surface', 'view')).toEqual({ all: true })
+      await host.press('cancel')
+      // Under the keyboard of a fold it wouldn't be seen for long.
+      await rests(0.9)
+      await host.press('answer-it')
+      expect(host.prop('surface', 'view')).toEqual(env === FOLD ? { boards: ['pay'], pad: 40 } : { all: true })
+    })
+  it('does the same for one that was begun and left', async () => {
+    await fresh(asks({}, 4), DESKTOP)
+    await host.press('answer-it')
+    await host.type('words', 'Move th')
+    await host.press('round-2')
+    await settle()
+    await host.press('now')
+    await host.shortcut('0')
+    expect(host.prop('surface', 'view')).toEqual({ all: true })
+    await host.region('surface', [5000, 5000, 1000, 1500, 0.5])
+    await host.press('go-on')
+    expect(host.prop('words', 'value')).toBe('Move th')
+    expect(host.prop('surface', 'view')).toEqual({ boards: ['pay'], pad: 40 })
+  })
+})
+
+describe('the screen that is picked, once there are answers', () => {
+  const picked = () => host.prop('surface', 'selected') ?? null
+  const boards = ['addr', 'pay', 'pay']
+  for (const [where, env] of ALL)
+    it(`isn’t the one that was noted last, on ${where}`, async () => {
+      const w = only(checkout('calm'))
+      await fresh(w, env)
+      await host.shortcut('n')
+      await host.press('surface', 'addr', 0.5, 0.3)
+      await host.type('words', 'Only the postcode')
+      await host.press('add')
+      await settle()
+      await write('Show the Pix price')
+      await host.press('add')
+      await settle()
+      expect(picked()).toBe('pay')
+      if (env === PHONE) await host.press('stop')
+      await host.press('send')
+      await settle()
+      ends(w, 'checkout', { addr: 'co-addr', pay: 'co-pay' })
+      await changed(host, 'checkout', 'round')
+      expect(text('panel-title')).toBe('2 screens changed')
+      expect(picked()).toBeNull()
+      if (env !== PHONE) return
+      await host.press('next')
+      expect(picked()).toBeNull()
+    })
+  it('goes with the note that is read', async () => {
+    await fresh(asks(), PHONE)
+    await host.press('surface', 'done', 0.5, 0.5)
+    expect(picked()).toBe('done')
+    await host.press('next')
+    expect(picked()).toBe(boards[1])
+    // A note was begun on another one, and given up.
+    await host.shortcut('n')
+    await host.press('surface', 'addr', 0.5, 0.5)
+    expect(picked()).toBe('addr')
+    await host.press('cancel')
+    await host.press('stop')
+    expect([text('which-round'), picked()]).toEqual(['Round 4 · 2 of 3', 'pay'])
+  })
+  it('goes with the one that is opened on the canvas', async () => {
+    await fresh(asks(), DESKTOP)
+    await host.press('surface', 'pay', 0.5, 0.5)
+    await host.open('surface', 'n1')
+    expect(picked()).toBe('addr')
+  })
+  it('stays when the person came for it, until other answers are there', async () => {
+    const w = asks()
+    await fresh(asks(), PHONE)
+    host.dispose()
+    host = undefined as never
+    await open(w, PHONE, { board: 'pay' })
+    expect(picked()).toBe('pay')
+    expect(host.prop('surface', 'view')).toMatchObject({ boards: ['pay'] })
+    // What is read is of that screen.
+    expect(text('which-round')).toBe('Round 4 · 2 of 3')
+    await host.shortcut('n')
+    await write('Smaller')
+    await host.press('add')
+    await settle()
+    await host.press('stop')
+    expect(picked()).toBe('pay')
+    await host.press('see-unsent')
+    await host.press('send')
+    await settle()
+    ends(w, 'checkout', { addr: 'co-addr1' })
+    await changed(host, 'checkout', 'round')
+    expect([picked(), text('panel-title')]).toEqual([null, '1 screen changed'])
   })
 })
 

@@ -1,0 +1,220 @@
+/**
+ * Writing on a touch screen where the notes stand beside the canvas: the keyboard takes about half of the page, and what
+ * one writes with is whole on what is left, however large the letters are.
+ */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { app, called, calm, DESKTOP, FOLD, PHONE, words } from './fake'
+import { heights, type Node } from './letters'
+import { checkout, only, type World } from './world'
+
+let host: TestHost
+afterEach(() => {
+  calm(host)
+  host.dispose()
+})
+const text = (tag: string) => host.prop(tag, 'text')
+const has = (tag: string) => host.findAll(tag).some((n) => n.props?.visible !== false)
+
+/** A page, and how much of it is seen while the keyboard is open: a tablet's takes half of the screen. */
+type Place = [where: string, env: { width: number; height: number }, seen: number]
+const tablet = (width: number, height: number, platform = 'ipados'): Place => [
+  `a tablet of ${width} × ${height}`,
+  { windowClass: 'wide', width, height: height - 24, platform } as never,
+  height / 2 - 24,
+]
+const TOUCH: Place[] = [
+  ['a fold', { ...FOLD, height: 826 }, 506],
+  tablet(1024, 1366),
+  tablet(1366, 1024),
+  tablet(834, 1194),
+  tablet(1194, 834),
+  tablet(1280, 800, 'android'),
+]
+const LONG = 'Should the address be asked before the payment, or only once one knows what the delivery costs? '.repeat(
+  9,
+)
+
+function noted(n: number, asks?: string): World {
+  const w = only({ ...checkout('done'), seen: 4 })
+  const [first] = checkout('draft').drafts
+  w.canvases[0].drafts = Array.from({ length: n }, (_, i) => ({ ...first, id: `d${i}`, n: i + 1 }))
+  if (asks) Object.assign(w.canvases[0].rounds[3].notes[1], { state: 'asked', question: asks })
+  return w
+}
+async function open(w: World, env: object, page = 'canvas', params: object = {}): Promise<void> {
+  host = await app(w, { env })
+  await host.mount(page, { id: 'checkout', ...params } as never)
+  await host.tick(300)
+}
+const write = async (said: string) => {
+  if (has('add-note')) await host.press('add-note')
+  await host.press('surface', 'pay', 0.6, 0.6)
+  await host.type('words', said)
+}
+
+/** What one writes with is whole in what is seen, and the panel has room for all of it. */
+function isWhole(env: { width: number }, seen: number, asked: string): void {
+  for (const times of [1, 1.6, 2]) {
+    const all = heights(host.tree() as Node, env.width, seen, times)
+    expect([times, ...[...all.keys()].filter((tag) => tag.startsWith('cut '))]).toEqual([times])
+    expect([times, all.get('cancel'), all.get('add')]).toEqual([times, 44, 44])
+    const field = Number(host.prop('words', 'lines')) * 20 * times + 24
+    expect([times, all.get('words')]).toEqual([times, Math.round(field)])
+    expect(text('asked')).toBe(asked)
+    // Of a long question there are two lines at least, and the rest scrolls.
+    const lines = asked.length > 60 ? 2 : 1
+    expect(all.get('low-asked') ?? all.get('asked') ?? 0).toBeGreaterThanOrEqual(lines * 20 * times)
+    const [low, side] = [all.get('writing-low') ?? 0, all.get('side') ?? 0]
+    const bar = Math.max(56, 33.5 * times)
+    expect(low + side + 1 + bar).toBeLessThanOrEqual(seen + 1)
+  }
+}
+
+describe.each(TOUCH)('beside a canvas on %s', (_, env, seen) => {
+  it.each([0, 1, 12])('a note is written over the keyboard, after %i others', async (n) => {
+    await open(noted(n), env)
+    expect(has('side-end')).toBe(true)
+    await write('Closed days should look closed')
+    // In place of the agent and of what sends the others.
+    expect([has('side-end'), has('send'), has('writing-low')]).toEqual([false, false, true])
+    isWhole(env, seen, 'What should change here?')
+    // The others are still there, over it.
+    expect(host.findAll('side')[0] && words(host)).toContain('Notes for round 5')
+
+    // A host may say that the page is shorter now: it is the same field.
+    const [field, begins] = [host.find('words')?.id, has('beginnings')]
+    await host.env({ height: seen } as never)
+    await host.tick(300)
+    expect([host.find('words')?.id, has('beginnings')]).toEqual([field, begins])
+    isWhole(env, seen, 'What should change here?')
+    await host.env({ height: env.height } as never)
+
+    await host.press('add')
+    await host.settle()
+    await host.tick(300)
+    expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Closed days should look closed' })
+    expect([has('side-end'), has('writing-low'), text('send')]).toEqual([
+      true,
+      false,
+      n === 0 ? 'Send 1 note' : expect.stringMatching(/^Send/),
+    ])
+  })
+  it('it comes back with Cancel', async () => {
+    await open(noted(2), env)
+    await write('Never mind')
+    await host.press('cancel')
+    expect([has('side-end'), has('send'), has('writing-low')]).toEqual([true, true, false])
+  })
+  it.each([
+    ['short', 'Keep them last?'],
+    ['two sentences', LONG.slice(0, 190).trim()],
+    ['900 letters', LONG.trim()],
+  ])('so is the answer to a question of %s', async (_, asks) => {
+    await open(noted(1, asks), env)
+    await host.press('answer-it')
+    await host.type('words', 'Yes')
+    expect(has('beginnings')).toBe(false)
+    isWhole(env, seen, asks)
+    // Where it scrolls no line of the usual size is seen in half.
+    if (asks.length > 800) {
+      const shown = Number(host.prop('low-asked', 'height'))
+      expect([shown % 20, shown >= 40]).toEqual([0, true])
+    }
+    await host.press('add')
+    await host.settle()
+    expect(called(host, 'canvas::notes::add')[0]).toMatchObject({ words: 'Yes', reply_to: 'n2' })
+  })
+})
+
+it('the ready-made words are there where they have room, and go before anything one can’t do without', async () => {
+  const there: Record<string, [boolean, unknown]> = {}
+  for (const [where, env] of TOUCH) {
+    await open(noted(1), env)
+    await write('')
+    there[where] = [has('beginnings'), host.prop('words', 'lines')]
+    host.dispose()
+  }
+  expect(there).toEqual({
+    'a fold': [true, 2],
+    'a tablet of 1024 × 1366': [true, 3],
+    'a tablet of 1366 × 1024': [true, 3],
+    'a tablet of 834 × 1194': [true, 3],
+    'a tablet of 1194 × 834': [false, 2],
+    'a tablet of 1280 × 800': [false, 2],
+  })
+  await open(noted(1), PHONE)
+})
+
+it('stays among the notes on a computer, over the agent and what sends them', async () => {
+  for (const env of [DESKTOP, { ...DESKTOP, width: 800, platform: 'web' }]) {
+    await open(noted(1), env)
+    await write('Smaller')
+    expect([has('side-end'), has('send'), has('writing-low'), has('beginnings')]).toEqual([true, true, false, true])
+    expect([text('asked'), host.prop('words', 'lines')]).toEqual(['What should change here?', 3])
+    host.dispose()
+  }
+  await open(noted(1), DESKTOP)
+})
+
+it('scrolls with the notes on a phone that lies down, where half of the page has no room for it', async () => {
+  await open(noted(1), { windowClass: 'wide', width: 844, height: 366 })
+  await write('Smaller')
+  // All there is to see is for the notes and the field.
+  expect([has('words'), has('add'), has('writing-low'), has('side-end')]).toEqual([true, true, false, false])
+  await host.press('cancel')
+  expect([has('words'), has('side-end')]).toEqual([false, true])
+})
+
+describe('on a fold that stands on the table', () => {
+  const TABLE = { ...FOLD, width: 882, height: 851, posture: 'tabletop', hinge: { at: 414, size: 24 } }
+  it('nothing is seen in half over the keyboard', async () => {
+    for (const w of [noted(0, LONG), noted(3, LONG), noted(2), noted(0)]) {
+      await open(w, TABLE, 'play', { board: 'pay' })
+      const said = words(host).length
+      expect([has('table-notes'), has('screens')]).toEqual([true, true])
+      await host.emit('words', 'focus', [true])
+      expect([has('table-notes'), has('asks'), has('screens'), has('words'), has('add'), has('stop')]).toEqual([
+        false,
+        false,
+        false,
+        true,
+        true,
+        true,
+      ])
+      // A finger's width over the field, whatever was there.
+      const table = host.find('tabletop') as unknown as Node
+      for (const times of [1, 1.6, 2]) {
+        const all = heights({ type: 'Column', slots: { a: [table] } }, 882, 106, times)
+        expect([...all.keys()].filter((tag) => tag.startsWith('cut '))).toEqual([])
+      }
+      await host.emit('words', 'focus', [false])
+      expect([has('table-notes'), has('screens'), words(host).length]).toEqual([true, true, said])
+      host.dispose()
+    }
+    await open(noted(0), TABLE, 'play', { board: 'pay' })
+  })
+})
+
+it('one is told to tap with a finger, to click with a mouse, and to pick where nobody knows', async () => {
+  const said: string[] = []
+  for (const env of [
+    PHONE,
+    { ...PHONE, platform: 'ios' },
+    FOLD,
+    { ...FOLD, platform: 'ipados', width: 1200 },
+    DESKTOP,
+    { ...DESKTOP, windowClass: 'compact', width: 600 },
+    { ...DESKTOP, platform: 'web' },
+  ]) {
+    await open(noted(0), env)
+    if (has('copy-it')) await host.press('copy-it')
+    const first = host.toasts[0]?.text.split(' ')[0]
+    await host.press(has('note') ? 'note' : 'add-note')
+    const line = words(host).find((one) => one.endsWith('the spot that should change'))
+    said.push([line?.split(' ')[0], first].filter(Boolean).join(' '))
+    host.dispose()
+  }
+  expect(said).toEqual(['Tap Tap', 'Tap Tap', 'Tap', 'Tap', 'Click', 'Click Click', 'Pick'])
+  await open(noted(0), PHONE)
+})
