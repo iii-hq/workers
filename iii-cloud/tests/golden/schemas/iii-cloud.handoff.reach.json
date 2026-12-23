@@ -1,5 +1,5 @@
 {
-  "description": "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. More than it had comes only from one of the person's screens (PERSON_ONLY else), and production only for a chat that can use it: one the worker started or the page named, in iii's own agent (CHAT_CANT_ACT, or a `note` when the chat is not there yet). Less is anybody's, always. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.",
+  "description": "The person's own: how far a hand-off's agent may go in its environment: `look` (it reads), `prepare` (its own copy, a run here, and deploys of what is not production) or `production`. More than it had comes only from one of the person's screens (PERSON_ONLY else). production takes two calls: the first changes nothing and answers `confirm`, and the same screen calls again with it, within 60 seconds and once (CONFIRM_AGAIN else). It is only for a chat that can use it: one the worker started or the page named, in iii's own agent (CHAT_CANT_ACT, or a `note` when the chat is not there yet). Less is anybody's, always. It holds at once, also for an action being prepared, and the agent hears it. Agents never call it.",
   "function_id": "iii-cloud::handoff::reach",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -34,6 +34,13 @@
     },
     "description": "`iii-cloud::handoff::reach` input. The person's call.",
     "properties": {
+      "confirm": {
+        "description": "With `production`: the `confirm` this screen was just answered with.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "description": "The hand-off's whole id.",
         "type": "string"
@@ -80,6 +87,13 @@
       }
     },
     "properties": {
+      "confirm": {
+        "description": "Nothing changed yet. The same screen calls again with it, within 60 seconds and once, and only then may the agent act on production.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "handoff_id": {
         "type": "string"
       },
@@ -91,7 +105,12 @@
         ]
       },
       "reach": {
-        "$ref": "#/definitions/Reach"
+        "allOf": [
+          {
+            "$ref": "#/definitions/Reach"
+          }
+        ],
+        "description": "How far it goes now. With `confirm`, as before."
       },
       "told": {
         "description": "The agent heard it in its chat. It holds either way.",
