@@ -456,7 +456,7 @@ impl Watched {
         };
         let script = dir.join("chromium");
         let text = format!(
-            "#!/bin/sh\nDIR='{}'\necho $$ >> \"$DIR/pids\"\n{setup}\nexec '{}' {no_sandbox} {more} \"$@\"\n",
+            "#!/bin/sh\nDIR='{}'\necho $$ >> \"$DIR/pids\"; echo \"$*\" >> \"$DIR/arguments\"\n{setup}\nexec '{}' {no_sandbox} {more} \"$@\"\n",
             dir.display(),
             found.path.display()
         );
@@ -504,17 +504,31 @@ impl Watched {
         alive
     }
 
+    /// Of the browsers' own folders, those still there.
+    fn folders(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("arguments"))
+            .expect("the arguments")
+            .split_whitespace()
+            .filter_map(|argument| argument.strip_prefix("--user-data-dir="))
+            .filter(|folder| std::path::Path::new(folder).exists())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Waits until `count` of the browsers have a process, and as many a
+    /// folder.
     async fn until_alive(&self, count: usize) {
         for _ in 0..100 {
-            if self.alive().len() == count {
+            if self.alive().len() == count && self.folders().len() == count {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!(
-            "{:?} of {:?} are alive, not {count}",
+            "{:?} of {:?} are alive, not {count}, and left {:?}",
             self.alive(),
-            self.launched()
+            self.launched(),
+            self.folders()
         );
     }
 }
@@ -614,6 +628,7 @@ async fn an_endless_page_ends_at_its_deadline_and_holds_nobody() {
         assert_eq!(beside, 3, "{what}: the others waited for it");
         // Its processes are gone when it answers, and the other's are not.
         assert_eq!(chromium.alive().len(), 1, "{what}");
+        assert_eq!(chromium.folders().len(), 1, "{what}");
         chromium
             .draw(&renderer, "<p>Next", json!({}))
             .await
@@ -670,6 +685,24 @@ async fn a_caller_that_goes_away_takes_its_page_with_it() {
         .draw(&renderer, "<p>Next", json!({}))
         .await
         .expect("the next page");
+}
+
+// Prevents: a folder left for each browser ended in the middle of a page,
+// written again by a process that was still ending when it was deleted.
+#[cfg(unix)]
+#[tokio::test]
+async fn browsers_that_end_leave_no_folder() {
+    if !chromium_present() {
+        return;
+    }
+    let chromium = Watched::new("", "");
+    let renderer = Renderer::default();
+    let page = "<p>Hi<script>for (;;) {}</script>";
+    for wait in [0, 60, 150, 300, 450, 600, 750, 900] {
+        let more = json!({ "timeout_ms": 100 + wait });
+        assert!(chromium.draw(&renderer, page, more).await.is_err());
+        assert_eq!(chromium.folders(), [""; 0], "{wait} ms");
+    }
 }
 
 #[cfg(unix)]

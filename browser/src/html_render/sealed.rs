@@ -20,6 +20,8 @@ use crate::scrapling::cdp::{CdpClient, CdpError, CdpSession};
 
 /// A launch that takes longer has failed.
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Processes that were killed are gone in milliseconds.
+const END_TIMEOUT: Duration = Duration::from_secs(2);
 /// Closing a page that works takes milliseconds.
 const DISPOSE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Most memory for one page's browser, all its processes together. An
@@ -79,6 +81,7 @@ impl Profile {
     fn new() -> Result<Self, String> {
         let path =
             std::env::temp_dir().join(format!("browser-render-{}", uuid::Uuid::new_v4().simple()));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -102,7 +105,19 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // Windows keeps a file while a process that ends has it open.
+        until(|| {
+            let _ = std::fs::remove_dir_all(&self.0);
+            !self.0.exists()
+        });
+    }
+}
+
+/// Asks until it is so, for [`END_TIMEOUT`] at most.
+fn until(so: impl Fn() -> bool) {
+    let from = std::time::Instant::now();
+    while !so() && from.elapsed() < END_TIMEOUT {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -122,11 +137,13 @@ impl Drop for Sealed {
         // The renderers are in the browser's group. One in an endless loop
         // would notice only after a while that its browser went.
         #[cfg(unix)]
-        if let Some(pid) = self.client.process_id() {
+        let group = self.client.process_id().map(|pid| -(pid as i32));
+        #[cfg(unix)]
+        if let Some(group) = group {
             // SAFETY: plain libc call on the group of a child this process
             // spawned as its leader and has not waited on.
             unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
+                libc::kill(group, libc::SIGKILL);
             }
         }
         #[cfg(not(unix))]
@@ -135,6 +152,13 @@ impl Drop for Sealed {
             let _ = self.child.wait();
         }
         let _ = self.client.close();
+        // Only the browser itself was waited for. Until the others are gone
+        // they hold their memory, and write in the folder that goes next.
+        #[cfg(unix)]
+        if let Some(group) = group {
+            // SAFETY: signal 0 only asks whether the group has a process.
+            until(|| unsafe { libc::kill(group, 0) } != 0);
+        }
     }
 }
 
