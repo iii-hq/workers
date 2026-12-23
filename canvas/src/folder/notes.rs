@@ -16,7 +16,8 @@ const JUST_TOLD: i64 = 20_000;
 /// Sent again with nothing new this soon, it is the same press of the button.
 const JUST_SENT: i64 = 60_000;
 
-fn words(text: &str, what: &str) -> Res<String> {
+/// What somebody wrote, as it is kept.
+pub fn words(text: &str, what: &str) -> Res<String> {
     let text: String = text
         .trim()
         .chars()

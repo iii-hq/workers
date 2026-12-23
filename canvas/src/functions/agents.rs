@@ -130,13 +130,14 @@ pub struct HandRequest {
     pub words: Option<String>,
     /// Up to 64 letters of the caller's own, new for each time a canvas is
     /// given. The same one within a day gets the first answer again, and
-    /// starts no other conversation.
+    /// starts no other conversation; with another `to` or other `words` it is
+    /// refused.
     #[serde(default)]
     pub request_id: Option<String>,
 }
 
 /// An open conversation, by `session_id`; or a new one, by `harness`.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HandTo {
     #[serde(default)]

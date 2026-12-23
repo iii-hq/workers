@@ -11,7 +11,8 @@ use super::view::{NoteView, notes};
 use crate::caller::Caller;
 use crate::error::{Res, bad};
 use crate::folder::model::{Note, Round};
-use crate::folder::once::request;
+use crate::folder::notes::words;
+use crate::folder::once::Request;
 use crate::folder::{Canvas, Event};
 use crate::worker::Worker;
 
@@ -50,14 +51,16 @@ pub struct AddRequest {
     #[serde(default)]
     pub reply_to: Option<String>,
     /// Up to 64 letters of the caller's own, new for each note. The same one
-    /// within a day gets the first answer again, and writes nothing.
+    /// within a day gets the first answer again, and writes nothing; with
+    /// another note it is refused.
     #[serde(default)]
     pub request_id: Option<String>,
 }
 
+const ADD: &str = "canvas::notes::add";
+
 async fn add(worker: Arc<Worker>, ask: AddRequest) -> Res<NoteResponse> {
     let by = Caller::now().by();
-    let request = request(ask.request_id)?;
     let note = Note {
         board: ask.board,
         x: ask.x,
@@ -67,11 +70,20 @@ async fn add(worker: Arc<Worker>, ask: AddRequest) -> Res<NoteResponse> {
         by,
         ..Note::default()
     };
+    let request = Request::of(ask.request_id, &note)?;
     let keep = move |canvas: &mut Canvas| {
-        canvas.once("canvas::notes::add", request.as_deref(), |canvas| {
-            let note = canvas.add_note(note)?;
-            draft(canvas, &note.id)
-        })
+        let request = request.as_ref();
+        if let Some(mut known) = canvas.answered::<NoteResponse>(ADD, request)? {
+            known.note.words = words(&note.words, "a note")?;
+            return Ok(known);
+        }
+        let note = canvas.add_note(note)?;
+        let answer = draft(canvas, &note.id)?;
+        // Many are remembered. Its words come with the request again.
+        let mut short = answer.clone();
+        short.note.words.clear();
+        canvas.remember(ADD, request, &short);
+        Ok(answer)
     };
     worker.on(&ask.canvas_id, keep).await
 }
@@ -168,7 +180,8 @@ pub struct SendRequest {
     #[serde(default)]
     pub round: Option<u32>,
     /// Up to 64 letters of the caller's own, new for each batch. The same one
-    /// within a day gets the first answer again, and sends nothing.
+    /// within a day gets the first answer again, and sends nothing; for
+    /// another `round` it is refused.
     #[serde(default)]
     pub request_id: Option<String>,
 }
@@ -211,10 +224,11 @@ fn sent(canvas: &Canvas, (round, count): (u32, usize), nothing_new: bool) -> Sen
 }
 
 async fn send(worker: Arc<Worker>, ask: SendRequest) -> Res<SendResponse> {
-    let request = request(ask.request_id)?;
+    let request = Request::of(ask.request_id, &ask.round)?;
     let send = move |canvas: &mut Canvas| {
-        let request = request.as_deref();
+        let request = request.as_ref();
         canvas.once("canvas::notes::send", request, |canvas| {
+            let request = request.map(|request| request.id.as_str());
             if let Some(known) = request.and_then(|request| canvas.sent_by(request)) {
                 return Ok(sent(canvas, known, false));
             }

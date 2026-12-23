@@ -12,7 +12,7 @@ use crate::caller::Caller;
 use crate::error::{Refusal, Res, bad, codes, refuse};
 use crate::folder::Canvas;
 use crate::folder::model::{Agent, By, Status};
-use crate::folder::once::request;
+use crate::folder::once::Request;
 use crate::words::{named, one_line, quoted};
 use crate::worker::Worker;
 
@@ -169,19 +169,20 @@ async fn hear(worker: &Arc<Worker>, canvas_id: &str, session_id: &str, tries: u3
 const HAND: &str = "canvas::hand";
 
 pub(super) async fn hand(worker: Arc<Worker>, ask: HandRequest) -> Res<HandResponse> {
-    let Some(request) = request(ask.request_id.clone())? else {
+    let Some(request) = Request::of(ask.request_id.clone(), &(&ask.to, &ask.words))? else {
         return give(worker, ask, None).await;
     };
     // One that comes while the first is at work waits for its answer.
-    let _turn = worker.turn(format!("{}/{request}", ask.canvas_id)).await;
+    let turn = format!("{}/{}", ask.canvas_id, request.id);
+    let _turn = worker.turn(turn).await;
     let (canvas_id, known) = (ask.canvas_id.clone(), request.clone());
     let known = worker.look(&canvas_id, move |canvas| {
-        Ok(canvas.answered::<HandResponse>(HAND, Some(&known)))
+        canvas.answered::<HandResponse>(HAND, Some(&known))
     });
     if let Some(answer) = known.await? {
         return Ok(answer);
     }
-    let answer = give(worker.clone(), ask, Some(&request)).await?;
+    let answer = give(worker.clone(), ask, Some(&request.id)).await?;
     let kept = answer.clone();
     let keep = move |canvas: &mut Canvas| {
         canvas.remember(HAND, Some(&request), &kept);

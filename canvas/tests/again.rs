@@ -44,6 +44,16 @@ async fn a_note_and_a_batch_go_once() {
         1
     );
 
+    // The same id for another note: the first one's answer would say that this
+    // one is kept.
+    for (field, other) in [("words", json!("Smaller")), ("board", Value::Null)] {
+        let mut ask = add("n-1");
+        ask[field] = other;
+        let refused = desk.refused("canvas::notes::add", ask).await;
+        assert_eq!(refused.code, codes::BAD_REQUEST, "{field}");
+        assert!(refused.message.contains("something else"), "{refused}");
+    }
+
     let long = json!({ "canvas_id": canvas, "request_id": "x".repeat(65) });
     let refused = desk.refused("canvas::notes::send", long).await;
     assert_eq!(refused.code, codes::BAD_REQUEST);
@@ -126,7 +136,11 @@ async fn a_canvas_is_given_once() {
         desk.call("canvas::hand", hand.clone())
     );
     assert_eq!(first, again);
-    assert_eq!(desk.call("canvas::hand", hand).await, first);
+    assert_eq!(desk.call("canvas::hand", hand.clone()).await, first);
+    let mut other = hand.clone();
+    other["words"] = json!("Louder");
+    let refused = desk.refused("canvas::hand", other).await;
+    assert!(refused.message.contains("something else"), "{refused}");
     let begun = desk.around.begun.lock().unwrap().len();
     assert_eq!(begun, 1);
     let key = desk.around.keys.lock().unwrap()[0].clone();

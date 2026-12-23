@@ -10,7 +10,7 @@
       },
       "request_id": {
         "default": null,
-        "description": "Up to 64 letters of the caller's own, new for each batch. The same one within a day gets the first answer again, and sends nothing.",
+        "description": "Up to 64 letters of the caller's own, new for each batch. The same one within a day gets the first answer again, and sends nothing; for another `round` it is refused.",
         "type": [
           "string",
           "null"
