@@ -89,6 +89,9 @@ We tested with 0.28.1-rc.2. With an engine that does not announce them (0.24), e
 
 ### A file that does not load
 
+The data folder must hold only files of this worker: another file with the ending `.bin` can get a new name
+at the start.
+
 | File in the data folder | What the start does |
 |---|---|
 | `<scope>.bin` that cannot be read: no permission, disk error, link to nothing | It fails with exit code 1. The log names the file and the cause |
@@ -209,11 +212,12 @@ worker binaries. We ran them with Node 24.
 
 - To save a scope, the main loop first copies all of it, and answers nobody during the copy. With a
   large scope you can see this pause.
-- No new connection attempt starts while a save runs, until that save is 10 s old. A save that is due can
-  wait up to 10 s for an attempt to end. So after a lost connection, the worker can come back later, or
-  lose more in a crash. `state` does both at once.
-- While a very large reply is on its way to an engine that does not read, the worker saves nothing. A stop
-  still takes about 1 s, with the last save.
+- A new connection attempt waits up to 10 s for a save that runs. A save that is due can wait up to 10 s
+  for an attempt to end, plus the lookup of the host name. `state` does both at once.
+- If the engine does not read, a stop takes about 1 s longer, and a save can wait up to 60 s for each part
+  of a message.
+- If the engine closes the connection during a write, one reply or one event can be lost while somebody
+  observes `state::on-changed`.
 - One scope that cannot be saved makes each call with `durable: true` fail with `FLUSH_ERROR`, for all
   tenants, as in `state`. For example, `state::set` takes a scope name of 300 letters, which is too long
   for a file name. To delete the key does not help: only a restart does, and it loses that scope. The log
