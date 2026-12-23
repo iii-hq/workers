@@ -124,6 +124,10 @@
     "message": "See Deployments."
   },
   {
+    "code": "PULL_REQUEST_REFUSED",
+    "message": "The pull request was not opened: a secret would go with it, in {}. Its text is the messages of the branch's commits, which are on GitHub already. Tell the person: that value has to be replaced, and they open the pull request."
+  },
+  {
     "code": "WRONG_WORKTREE",
     "message": "This hand-off works on {} in {}; the worktree is on {}."
   },
