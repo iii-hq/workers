@@ -386,8 +386,10 @@ file. In-run agents may only **read** the catalog and provider list:
 - **Denied to agents:** the chat/spend surface (`router::chat`,
   `router::complete`, `router::abort`, `router::route`), the whole
   provider/credential protocol (`router::provider::resolve` / `register` /
-  `update_credential`, `router::models::reconcile`), and direct `provider::*`
-  calls.
+  `update_credential`, `router::models::reconcile`),
+  `router::provider::check`, and direct `provider::*` calls.
+- **No rule there, so the person is asked:** `router::speak`,
+  `router::transcribe` and `router::voices::list`.
 
 Worker-to-worker calls bypass the agent gate, so the harness, context-manager,
 and provider workers reach the full surface — only in-run agents are
@@ -725,7 +727,8 @@ request can settle is `unknown` with a `proof`, a sentence that says what it
 would take, and `spend: true` does it; what was read aloud then comes back in
 `sample`, to be heard instead of paid for again. The sentences go to a person as they
 are: write them plain, and never repeat what the service answered. The
-function is denied to agents, as `router::speak` is.
+function is denied to agents: it is the person who checks a key, and who pays
+for it.
 
 The first real provider implementing this protocol is
 [`provider-anthropic/`](https://github.com/iii-hq/workers/tree/main/provider-anthropic) — useful as a reference
