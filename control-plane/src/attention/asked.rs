@@ -82,6 +82,17 @@ pub struct Asked {
     pub question: Option<Question>,
 }
 
+impl Asked {
+    /// Without what is of the conversation: the agent's words and the question.
+    pub fn unsaid(self) -> Self {
+        Self {
+            why: None,
+            question: None,
+            ..self
+        }
+    }
+}
+
 /// What is being looked at, and how many at a time may read the disk.
 pub struct State {
     looking: Mutex<HashSet<String>>,

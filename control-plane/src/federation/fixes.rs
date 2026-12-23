@@ -739,6 +739,7 @@ pub(super) struct Entry {
 pub(super) fn shown(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
+    chat: bool,
     now: i64,
 ) -> rusqlite::Result<Vec<(String, Vec<Entry>)>> {
     let mut statement = conn.prepare_cached(
@@ -787,6 +788,10 @@ pub(super) fn shown(
         let used = |entry: &Entry| json!(entry.changed).to_string().len();
         let used: usize = out[at].1.iter().map(used).sum();
         let mut changed = Changed::of(conn, &last.handoff_id)?;
+        if !chat {
+            // The agent's words are of its conversation; the files and the tests are not.
+            changed.changes.iter_mut().for_each(|c| c.what = None);
+        }
         if used + json!(changed).to_string().len() > CHANGES_BYTES {
             changed = Changed::default();
         }
@@ -1094,13 +1099,17 @@ mod tests {
     }
 
     fn all(conn: &Connection) -> Value {
+        all_with(conn, true)
+    }
+
+    fn all_with(conn: &Connection, chat: bool) -> Value {
         let project = SharedProject {
             name: "x".into(),
             since_seq: 0,
         };
         let projects = BTreeMap::from([("p1".to_owned(), project)]);
         json!(
-            shown(conn, &projects, now_ms())
+            shown(conn, &projects, chat, now_ms())
                 .unwrap()
                 .into_iter()
                 .collect::<BTreeMap<_, _>>()
@@ -1425,6 +1434,12 @@ mod tests {
                     (&said["changes"], &said["more_files"]),
                     (&changes("Reads the port sesame"), &json!(2))
                 );
+                // With the chat off, the agent's words stay here and all the rest goes.
+                let mut quiet = said;
+                for change in quiet["changes"].as_array_mut().unwrap() {
+                    change.as_object_mut().unwrap().remove("what");
+                }
+                assert_eq!(all_with(c, false)["s1"][0], quiet);
                 // Only what it says of its changes is new.
                 let mut later = changes("Reads it");
                 later[1]["tested"] = json!("proven");

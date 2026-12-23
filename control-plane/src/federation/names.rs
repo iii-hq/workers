@@ -2,12 +2,14 @@
 //! what each shared activity is called, who wrote a message that waits, the
 //! step that failed, the kind of risk of a message, what an approval asks
 //! for (the line the gate writes, with the command, path or address it is about,
-//! and whether the call has more to it), why the agent asks, what the call would
-//! delete, and a question with its options; how the work that ended did: the last
-//! sentence of its agent, with the chat on, and that it was left undone when its source says so; and,
-//! of the repositories of each project (§6.1.5), the branch, what is not live yet and
-//! which work made a commit. iii cloud stores and hands over ciphertext; it sees how
-//! big a set is and when it changed.
+//! and whether the call has more to it) and what the call would delete; that work
+//! was left undone when its source says so; and, of the repositories of each project
+//! (§6.1.5), the branch, what is not live yet and which work made a commit. iii cloud
+//! stores and hands over ciphertext; it sees how big a set is and when it changed.
+//!
+//! What was said in a conversation goes only with the chat on: the last sentence of an
+//! agent that ended, why one asks, a question with its options, and the agent's words
+//! on what its fix changed.
 //!
 //! Never in a set: the title of an item, the arguments of a call, or the text of
 //! a message. Those stay in the chat's `item`. New work is an
@@ -101,7 +103,7 @@ struct Item {
     /// has all of it. Absent is `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
-    /// Why the agent asks, what the call deletes, and the question.
+    /// What the call deletes and, with the chat on, why the agent asks and the question.
     #[serde(flatten)]
     asked: Asked,
 }
@@ -392,13 +394,14 @@ fn changed(conn: &Connection, now: i64) -> rusqlite::Result<Vec<(String, i64)>> 
 }
 
 /// What an open item says of its own: who wrote, the step that failed, the kind of risk, what an
-/// approval does, what a question asks.
+/// approval does and, with the `chat` on, what a question asks.
 fn item_of(
     conn: &Connection,
     projects: &BTreeMap<String, SharedProject>,
     id: &str,
     kind: &str,
     activity: &str,
+    chat: bool,
 ) -> rusqlite::Result<Option<Item>> {
     let item = match kind {
         crate::messages::ITEM_KIND => conn
@@ -456,10 +459,11 @@ fn item_of(
                 .then(|| crate::attention::words_of(&parse(&subject), &title, &description))
                 .flatten();
             let (words, cut) = words.unzip();
+            let asked = asked::of(conn, id, kind, &description, &parse(&actions))?;
             Some(Item {
                 words,
                 cut: cut.unwrap_or_default(),
-                asked: asked::of(conn, id, kind, &description, &parse(&actions))?,
+                asked: if chat { asked } else { asked.unsaid() },
                 ..Item::default()
             })
         }
@@ -495,7 +499,7 @@ pub(super) fn read(
         ) else {
             continue;
         };
-        if let Some(said) = item_of(conn, projects, id, kind, activity)? {
+        if let Some(said) = item_of(conn, projects, id, kind, activity, said.is_some())? {
             packer.item(id, said);
         }
         order.push((activity.to_owned(), None));
@@ -512,7 +516,7 @@ pub(super) fn read(
     order.extend(entries(active));
     let mut seen: HashSet<String> = HashSet::new();
     names_of(conn, projects, said, order, &mut seen, &mut packer)?;
-    for (activity, fixes) in fixes::shown(conn, projects, now)? {
+    for (activity, fixes) in fixes::shown(conn, projects, said.is_some(), now)? {
         packer.fixes(&activity, fixes);
     }
     for (project, places) in places {

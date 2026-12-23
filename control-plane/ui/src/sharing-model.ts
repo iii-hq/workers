@@ -263,12 +263,13 @@ export function leavesRows(view: { machine: Record<string, unknown>; projects: r
       lines: view.activities.length === 0 ? ['None running'] : view.activities.map((a) => [crossingText(a, view.projects), a.health].filter(Boolean).join(' · ')),
       note: 'With the id, the times, the CPU and the memory of each one, and where it was started from.',
     },
-    { term: 'Needs you', lines: [items === 0 ? 'Nothing' : `${items} ${items === 1 ? 'item' : 'items'}`], note: `The kind of each one, and the function an approval is for. What it would do, and on what, which may be a command or a path: ${ENCRYPTED}.` },
+    { term: 'Needs you', lines: [items === 0 ? 'Nothing' : `${items} ${items === 1 ? 'item' : 'items'}`], note: `The kind of each one, and the function an approval is for. What it would do and delete, which may be a command or a path${f.chat ? ', why the agent asks, and a question with its options' : ''}: ${ENCRYPTED}.` },
     { term: 'Names of the work', lines: [], note: `What each one is called, ${f.chat ? 'the last sentence of an agent that ended, ' : ''}the step that failed and which work made which commit: ${ENCRYPTED}.` },
+    { term: 'Fixes', lines: [], note: `The files each one changed and what tested them${f.chat ? ", with the agent's words" : ''}: ${ENCRYPTED}.` },
     { term: 'Messages', lines: [], note: `Who, text, context and brief: ${ENCRYPTED}.` },
     { term: 'Conversations', lines: f.chat ? [] : ['Off'], note: f.chat ? 'The ones you open in iii cloud, with what an approval or a question asks: encrypted, only for that browser.' : undefined },
     { term: 'History', lines: [f.history_sync ? 'On' : 'Off'], note: f.history_sync ? 'The states and the commands of the shared work, since you turned it on.' : undefined },
     { term: 'Grants', lines: [grantsLine(f)] },
-    { term: 'Never sent', lines: [], note: 'The folder of a project, what a commit changes, the output of a command and log lines. An agent may quote them in a conversation, which goes encrypted.' },
+    { term: 'Never sent', lines: [], note: 'The folder of a project, the code a commit changes, the output of a command and log lines. An agent may quote them in a conversation, which goes encrypted.' },
   ]
 }

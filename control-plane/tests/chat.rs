@@ -2684,7 +2684,8 @@ async fn an_approval_says_what_it_does_sealed_for_the_browser_and_never_in_the_c
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     let Some(mut w) = rig().await else { return };
-    w.share(json!({})).await;
+    let chat = |on: bool| json!({ "accept_work": { "enabled": true, "kinds": ["agent.session"] }, "chat": on });
+    w.share(chat(true)).await;
     w.reads_back.store(true, Ordering::SeqCst);
     let mut asking = session("s1", Some("p1"));
     asking.started_at = Some(iii_activity::now_ms());
@@ -2715,10 +2716,12 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     std::fs::write(app.join("build/c"), "1").unwrap();
 
     let (reason, last) = (sentinel("why"), sentinel("last"));
+    // The first turn of a fix answers for a program: the person reads it in words.
+    let study = json!({ "cause": format!("{last} is next."), "cause_found": true, "plan": "p", "risks": [] });
     w.transcript
         .lock()
         .unwrap()
-        .push(message("m0", "agent", &format!("**{last}** is next."), 10));
+        .push(message("m0", "agent", &study.to_string(), 10));
     let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.c1@1700");
     let mut held = attention(&id, "s1", "approval", &["approve", "deny"]);
     held.subject = Some(AttentionSubject {
@@ -2822,7 +2825,24 @@ async fn a_request_says_why_it_asks_and_what_would_be_lost_after_it_shows() {
     })
     .await
     .expect("the question in the browser's set");
-    assert_eq!(read(ask).await.unwrap()["asked"], whole);
+
+    // The agent's words and the question are of its conversation: they leave only with the chat, and
+    // the switch makes another set in the place of the one the browser has. The machine shows them.
+    let mut bare = told.clone();
+    bare.as_object_mut().unwrap().remove("why");
+    let mut kept = have(&w.names(json!([])).await);
+    for (on, delete, question) in [
+        (false, &bare, &Value::Null),
+        (true, &told, &whole),
+        (false, &bare, &Value::Null),
+    ] {
+        w.share(chat(on)).await;
+        let view = w.names(json!(kept)).await;
+        let (_, items) = w.open_names(&a, &view).expect("another set");
+        assert_eq!((&items[&id], &items[&ask]), (delete, question), "{on}");
+        assert_eq!(read(ask.clone()).await.unwrap()["asked"], whole);
+        kept = have(&view);
+    }
 
     // What the agent said is sealed on the way, and is not on this disk.
     w.plane.kill();
