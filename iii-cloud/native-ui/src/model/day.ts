@@ -19,6 +19,33 @@ export const isBad = (requests: number, errors: number): boolean =>
 /** Failing, and not only a bad hour: one in twenty over the whole stretch. */
 const isFailing = (b: Bad): boolean => b.errors / Math.max(1, b.requests) >= 0.05
 
+/** A reading that fails for longer than this is no news any more. */
+export const LOST = 5 * MINUTE
+/** Its own reading of a day, as it is kept: `at` is when it last answered. */
+interface Own {
+  value: Bars | null
+  at: number | null
+  error: unknown
+}
+/** How much later the projects counted than it did; below 0: they counted nothing of it. */
+export const laterIn = (own: Bars, all: Bars): number => (all.requests.length ? (all.asOf ?? 0) - (own.asOf ?? 0) : -1)
+/**
+ * Its day as it is best known, and whether that is still counted. Two answers tell it: its own, by the quarter of an
+ * hour, and the projects', by the hour and asked for oftener. What was counted last is right. Its own has two minutes
+ * to catch up with one count (there is one every five minutes), or a chart would change its steps at each of them; and
+ * what fails for some minutes gives way to a count as old as its own too.
+ */
+export function dayOf(own: Own | undefined, all: Bars, now: () => number): readonly [bars: Bars, counted: boolean] {
+  const mine = own?.value
+  if (!own || !mine || mine.asOf === null) return [mine ?? all, true]
+  const later = laterIn(mine, all)
+  if (!own.error && later <= 0) return [mine, true]
+  const age = now() - (own.at ?? 0)
+  const lost = !!own.error && age > LOST
+  if (later > 0 ? !!own.error || age > 2 * MINUTE || later > 6 * MINUTE : lost && later === 0) return [all, true]
+  return [mine, !lost]
+}
+
 export const endOf = (b: Bars): number => b.from + b.requests.length * b.every
 
 /** The whole stretches from `from` to `to`. */

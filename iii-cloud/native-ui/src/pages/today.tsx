@@ -32,7 +32,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { briefly } from '../ui/envrow'
 import { useKept } from '../ui/kept'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
+import { isQuoted, NeedActions, openEnv, titleOfNeed } from '../ui/need'
 import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, Small, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
 import { openDeploy } from '../ui/version'
@@ -57,7 +57,7 @@ export function Today(props: {
   const [hours, setHours] = useKept<number>('today hours', 6)
   const [at, setAt] = useKept<number | null>('today at', null)
   const needs = createMemo<readonly Need[]>(
-    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known, w().back)),
     [],
   )
   const head = createMemo(() => headOf(w(), needs()))
@@ -297,7 +297,7 @@ function EnvLine(props: {
               gap={8}
               testTag={n().key}
             >
-              <Text role={n().kind === 'question' ? 'body' : 'strong'} maxLines={3}>
+              <Text role={isQuoted(n()) ? 'body' : 'strong'} maxLines={3}>
                 {titleOfNeed(n(), n().ready ? props.waiting : null)}
               </Text>
               <Text role="small" tone="secondary" maxLines={3} visible={!!n().detail}>

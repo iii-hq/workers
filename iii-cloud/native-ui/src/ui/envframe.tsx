@@ -29,6 +29,10 @@ import type { World } from '../store'
 import { Tree } from './envrow'
 import { Gate, Gone } from './gate'
 import { huesOf, low, room, Silence } from './parts'
+import { LostOf } from './until'
+
+/** What it has, and not how it runs. */
+const ASIDE = new Set(['logs', 'values', 'config', 'data', 'store', 'settings', 'domains'])
 
 /** Every tab, in order, and the page that draws it. */
 const TABS = [
@@ -69,6 +73,7 @@ export function EnvFrame(props: {
   const me = usePage()
   const hue = createMemo(() => huesOf(props.world.projects()))
   const env = createMemo(() => props.world.env(props.id))
+  const here = createMemo(() => [env()].filter((e) => e !== undefined))
   const at = () => TABS.findIndex((t) => t.id === props.tab)
   const pick = (i: number) => {
     const tab = TABS[i]
@@ -135,6 +140,7 @@ export function EnvFrame(props: {
       top={
         <Column>
           <Silence world={props.world} />
+          <LostOf world={props.world} envs={here()} every={props.tab === 'now'} aside={ASIDE.has(props.testTag)} />
           <Show when={at() >= 0 && !inBar() && env()}>
             <Slide padding={[4, 16, 8, 16]} />
           </Show>

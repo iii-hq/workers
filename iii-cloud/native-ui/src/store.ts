@@ -61,10 +61,10 @@ import {
   type Vitals,
 } from './model/api'
 import { type Repo, readRepos } from './model/begin'
-import { isCounted, type Serves, type State, servesOf, stateOf, sum } from './model/day'
+import { dayOf, isCounted, LOST, laterIn, type Serves, type State, servesOf, stateOf, sum } from './model/day'
 import { readSaidLog, type SaidLog } from './model/logs'
 import { readLines, readTally, type Tally } from './model/logs-lines'
-import { backOf, type Head, headline, type Known, type Need } from './model/needs'
+import { backOf, type Head, headline, isOver, type Known, type Need } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
 import { turn } from './model/turn'
 import { type Crossing, crossing, type Review, readReview } from './model/up'
@@ -384,6 +384,60 @@ export function useRead<T>(ask: Accessor<Ask<T> | null>): Accessor<Kept<T>> {
   }
 }
 
+/** What is read of an environment, as a person calls it. What isn't here is told of in its own place. */
+const PARTS: Record<string, string> = {
+  traffic: 'its requests',
+  vitals: 'its workers',
+  usage: 'its memory',
+  machines: 'its machines',
+  groups: 'its machines',
+  deployments: 'its deploys',
+  history: 'its deploys',
+  log: 'its log',
+  said: 'its log',
+  problems: 'its log',
+  values: 'its values',
+  variables: 'its values',
+  config: 'its settings',
+  settings: 'its settings',
+}
+export interface Lost {
+  parts: readonly string[]
+  /** What is here of them is as old as this, or newer; null: nothing is. */
+  at: number | null
+}
+/** Whether what is kept is no news any more: it can't be read for some minutes. */
+export const isLost = (k: Kept<unknown>): boolean => !!k.error && k.at !== null && now() - k.at > LOST
+/** Which of them a page tells: `every`: also what never answered; `aside`: how it runs isn't what that page is about. */
+export interface Telling {
+  every?: boolean
+  aside?: boolean
+}
+/** What the pages on screen read of these and can't for some minutes. */
+export function useLost(world: World, ids: () => readonly string[], tell: Telling): Accessor<Lost | null> {
+  return createMemo(
+    () => {
+      now()
+      const [parts, times] = [new Set<string>(), [] as number[]]
+      for (const { ask, kept, pages } of entries.values()) {
+        const [kind, id] = ask.key.split(' ')
+        if (!pages || !kept.error || !PARTS[kind] || !ids().includes(id)) continue
+        if (tell.aside && (kind === 'traffic' || kind === 'vitals')) continue
+        // The log's own place says it where none of it was ever read.
+        if (kept.at === null ? !tell.every || PARTS[kind] === PARTS.log : !isLost(kept)) continue
+        const e = world.env(id)
+        // Where its own day is shown (`every`) the projects count them too: only how long each took isn't known then.
+        const all = kind === 'traffic' && !!tell.every && !!e && world.bars(e, kept as Kept<Bars>) !== kept.value
+        parts.add(all ? 'how fast it answers' : PARTS[kind])
+        if (kept.at !== null) times.push(kept.at)
+      }
+      return parts.size ? { parts: [...parts], at: times.length ? Math.min(...times) : null } : null
+    },
+    null,
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  )
+}
+
 // ── The questions ───────────────────────────────────────────────────────────
 
 /** A route of iii cloud's; its refusal comes as one. */
@@ -577,7 +631,10 @@ export interface World {
   /** Whether a problem of an environment can be handed over: the worker has it since it lists the hand-offs. */
   canHand: Accessor<boolean>
   known: (envId: string) => Known
-  bars: (e: Env) => Bars
+  /** Its day as it is best known; `own`: its own reading, where a page has one of an environment that isn't in here. */
+  bars: (e: Env, own?: Kept<Bars>) => Bars
+  /** The one whose problem came back there: until it is taken up, a day of it was well, or this device put it away. */
+  back: (e: Env) => Hand | null
   state: (e: Env) => State
   /** How what serves is, whatever waits or is on its way. */
   serves: (e: Env) => Serves
@@ -599,23 +656,37 @@ export function useCanWrite(): () => boolean {
   return () => look().value?.can.has(FN.write) ?? false
 }
 
-/** What this device put away: the newest fifty. While they are being read nothing counts as new; unread, all of it does. */
-const SEEN = 'seen production'
-export function useSeen(): { isNew: (id: string) => boolean; see: (id: string) => void } {
+/**
+ * What this device put away, by its id and nothing else: the newest fifty, the same for every place that asks. While
+ * they are being read nothing counts as new; unread, all of it does.
+ */
+function awayIn(key: string) {
   const [ids, setIds] = createSignal<readonly string[] | null>(null)
-  void iii.storage
-    .get(SEEN)
-    .then((kept) => setIds(list(kept).flatMap((v) => str(v) ?? [])))
-    .catch(() => setIds([]))
   return {
-    isNew: (id) => ids()?.includes(id) === false,
-    see: (id) => {
+    read: () =>
+      void iii.storage
+        .get(key)
+        .then((kept) => setIds(list(kept).flatMap((v) => str(v) ?? [])))
+        .catch(() => setIds((had) => had ?? [])),
+    isNew: (id: string) => ids()?.includes(id) === false,
+    see: (id: string) => {
       const next = [id, ...(ids() ?? [])].slice(0, 50)
       setIds(next)
-      void iii.storage.set(SEEN, next).catch(() => undefined)
+      void iii.storage.set(key, next).catch(() => undefined)
     },
   }
 }
+const [loose, back] = [awayIn('seen production'), awayIn('seen back')]
+/** Once more where it is seen again: Home and the app may each have one of their own. */
+function useAway<T extends { read: () => void }>(one: T): T {
+  createEffect(() => {
+    if (iii.env.visible) untrack(one.read)
+  })
+  return one
+}
+export const useSeen = () => useAway(loose)
+/** A problem that came back, put away by its hand-off: it is told again only when another one comes back. */
+export const putAway = (h: Hand): void => back.see(h.handoff)
 
 /** How old the projects may be and still say how everybody is: they are read twice a minute, and once on Home. */
 const FRESH = 5 * MINUTE
@@ -665,14 +736,45 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     return [...wanted, ...rest].slice(0, Math.max(most, wanted.size)).flatMap((id) => byId().get(id) ?? [])
   })
   const days = useReads<Bars>(() => detailed().map((e) => trafficAsk(e, troubled().has(e.id) ? MINUTE : 5 * MINUTE)))
-  const bars = (e: Env): Bars => days().get(`traffic ${e.id}`)?.value ?? e.bars
+  /** Whether its team is read: where it isn't, all of it is old, and is said to be. */
+  const isRead = (e: Env): boolean => !summaries().get(`summary ${e.teamId}`)?.error
+  const known = (e: Env, own = days().get(`traffic ${e.id}`)) => dayOf(own, e.bars, now)
+  const bars = (e: Env, own?: Kept<Bars>): Bars => known(e, own)[0]
+  /** What nobody counts any more isn't well by what it was. */
+  const asCounted = (e: Env): Env => (known(e)[1] || !isRead(e) ? e : { ...e, uncounted: true })
+  // Where the projects have a newer count its own is asked for then, and not only in its turn.
+  const sooner = new Map<string, number>()
+  createEffect(() => {
+    for (const e of detailed()) {
+      const [key, t] = [`traffic ${e.id}`, now()]
+      const own = days().get(key)
+      if (!own?.value || own.error || laterIn(own.value, e.bars) <= 0) continue
+      // Once a minute at most, also while it is on its way.
+      if (t - Math.max(own.at ?? 0, sooner.get(key) ?? 0) < MINUTE) continue
+      sooner.set(key, t)
+      untrack(() => again((k) => k === key))
+    }
+  })
+  const away = useAway(back)
+  const minute = createMemo(() => Math.floor(now() / MINUTE) * MINUTE)
+  const backs = createMemo<ReadonlyMap<string, Hand>>(
+    () =>
+      new Map(
+        envs().flatMap((e) => {
+          const h = backOf(e, agents())
+          return h && away.isNew(h.handoff) && !isOver(h, asCounted(e), bars(e), minute()) ? [[e.id, h] as const] : []
+        }),
+      ),
+    new Map(),
+    { equals: sameMap },
+  )
   const states = createMemo<ReadonlyMap<string, State>>(
     () =>
       new Map(
         envs().map((e) => {
-          const state = stateOf(e, bars(e))
+          const state = stateOf(asCounted(e), bars(e))
           // iii cloud may find it well: what an agent changed there didn't help.
-          return [e.id, ['well', 'unread'].includes(state) && backOf(e, agents()) ? 'back' : state]
+          return [e.id, ['well', 'unread'].includes(state) && backs().has(e.id) ? 'back' : state]
         }),
       ),
     new Map(),
@@ -723,13 +825,14 @@ export function useWorld(more: Accessor<readonly string[]> = () => [], most = DE
     can,
     canHand: () => can(FN.handoff) && can(FN.handoffs),
     known: (id) => ({
-      bars: days().get(`traffic ${id}`)?.value,
+      bars: days().get(`traffic ${id}`)?.value && [byId().get(id)].map((e) => e && bars(e))[0],
       vitals: answerOf(vitals().get(`vitals ${id}`)),
       deployments: answerOf(deployments().get(`deployments ${id}`)),
     }),
     bars,
-    state: (e) => states().get(e.id) ?? stateOf(e, bars(e)),
-    serves: (e) => servesOf(e, bars(e)),
+    back: (e) => backs().get(e.id) ?? null,
+    state: (e) => states().get(e.id) ?? stateOf(asCounted(e), bars(e)),
+    serves: (e) => servesOf(asCounted(e), bars(e)),
   }
 }
 

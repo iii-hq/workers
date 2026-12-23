@@ -172,7 +172,7 @@ export const cameBack = (more: Json = {}, v: Json = {}): Json =>
     verify: verify('came_back', {
       until: iso(at(0, 15, 6)),
       came_back_at: iso(at(0, 15, 8)),
-      note: 'It restarted 2 times.',
+      note: 'The log said the same 2 times.',
       ...v,
     }),
     ...more,

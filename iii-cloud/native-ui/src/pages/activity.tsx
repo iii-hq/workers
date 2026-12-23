@@ -35,6 +35,7 @@ import {
   type Ask,
   cloud,
   deploymentsAsk,
+  isLost,
   now,
   sure,
   trafficAsk,
@@ -49,7 +50,7 @@ import { Gate, Gone } from '../ui/gate'
 import { BackButton, openEnv } from '../ui/need'
 import { Dated, Deed, Deeds, Each, Heading, huesOf, low, room, Silence, Small, share } from '../ui/parts'
 import { EventRow } from '../ui/thread'
-import { Until } from '../ui/until'
+import { LostOf, Until } from '../ui/until'
 
 const pageOf = async (p: Project, cursor: string | null): Promise<Read> => {
   const raw = await cloud(`/teams/${p.teamId}/projects/${p.id}/activity`, cursor ? { cursor } : {})
@@ -92,7 +93,12 @@ export function ActivityPage(props: { params: JsonObject }) {
           />
         </Show>
       }
-      top={<Silence world={world} />}
+      top={
+        <Column>
+          <Silence world={world} />
+          <LostOf world={world} envs={project()?.envs ?? []} />
+        </Column>
+      }
     >
       <Gate world={world}>
         <Row weight={1} align="stretch">
@@ -153,9 +159,14 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
   }
   const lists = useReads<readonly Deployment[]>(() => envs().map(deploymentsAsk))
   const days = useReads<Bars>(() => envs().map((e) => trafficAsk(e)))
-  const day = (id: string): Bars | null => days().get(`traffic ${id}`)?.value ?? null
+  /** What came before a change and after it: of its own day only, and of none that isn't read any more. */
+  const day = (id: string): Bars | null => {
+    const kept = days().get(`traffic ${id}`)
+    return kept && !isLost(kept) ? kept.value : null
+  }
   const known = (id: string): Known => ({
-    bars: day(id),
+    // How it is is said by what was counted last.
+    bars: day(id) && props.world.bars(env(id) as Env, days().get(`traffic ${id}`)),
     vitals: props.world.known(id).vitals,
     deployments: lists().get(`deployments ${id}`)?.value,
   })

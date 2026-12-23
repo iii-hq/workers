@@ -2,9 +2,21 @@
 
 import { backSince, type Hand, isBack, onlyReads, stageOf } from './agents'
 import type { Bars, Deployment, Env, Project, Vitals } from './api'
-import { beganAt, failingNow, isBad, isCounted, isUp, type Serves, type State, servesOf, stateOf, sum } from './day'
+import {
+  badStretches,
+  beganAt,
+  failingNow,
+  isBad,
+  isCounted,
+  isUp,
+  type Serves,
+  type State,
+  servesOf,
+  stateOf,
+  sum,
+} from './day'
 import { changeBefore, type Ready, readyOf } from './versions'
-import { and, called, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
+import { and, called, DAY, grouped, HOUR, lasting, needsOf, shareText, stoppedAt } from './words'
 
 export type NeedKind = 'failing' | 'back' | 'off' | 'part' | 'held' | 'question' | 'failed' | 'ready'
 
@@ -86,7 +98,12 @@ export function troubleDetail(e: Env, known: Known, since: number | null): strin
   return out.join(' ')
 }
 
-export const CAME_BACK = 'A problem came back'
+/** The problem by its own name, where nothing beside it says that it is there again. */
+export const cameBack = (h: Hand): string => `Came back: ${h.title}`
+export const saidOf = (n: Need): string => (n.kind === 'back' && n.agent ? cameBack(n.agent) : n.title)
+/** A day of it was well since it came back, by all that is counted: whoever wasn't there for it has nothing to do. */
+export const isOver = (h: Hand, env: Env, bars: Bars, now: number): boolean =>
+  now - (backSince(h) ?? now) >= DAY && servesOf(env, bars) === 'well' && !badStretches(bars).length
 /** The one whose problem is there again, until it is taken up: an agent has it once more, or another version serves. */
 export const backOf = (env: Env, all: readonly Hand[]): Hand | null =>
   all.find((h) => {
@@ -103,6 +120,8 @@ export function needsOfAll(
   projects: readonly Project[],
   agents: readonly Hand[],
   known: (envId: string) => Known = () => ({}),
+  /** The one that is told as back there: not one that is over, or put away. */
+  back: (env: Env) => Hand | null = (env) => backOf(env, agents),
 ): Need[] {
   const out: Need[] = []
   const blank = { deployment: null, agent: null, ready: null }
@@ -194,7 +213,7 @@ export function needsOfAll(
   for (const agent of agents) {
     const env = agent.environmentId ? byId.get(agent.environmentId) : undefined
     if (!env) continue
-    if (agent === backOf(env, agents)) {
+    if (agent === back(env)) {
       const failing = out.find((n) => n.kind === 'failing' && n.env.id === env.id)
       // One trouble is one card: the one that shows how much of it fails.
       if (failing) {
@@ -207,8 +226,8 @@ export function needsOfAll(
           kind: 'back',
           env,
           since: backSince(agent),
-          title: CAME_BACK,
-          detail: [agent.verify?.note, `About: ${agent.title}`].filter((x) => x).join(' '),
+          title: agent.title,
+          detail: agent.verify?.note ?? '',
           agent,
         })
     }

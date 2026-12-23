@@ -40,7 +40,7 @@ import {
   restartsIn,
   tellingFirst,
 } from '../model/moment'
-import { backOf, CAME_BACK, partOf, troubleOf } from '../model/needs'
+import { partOf, troubleOf } from '../model/needs'
 import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
 import {
   bytes,
@@ -78,7 +78,7 @@ import { AtMoment, Axis, Clocked, DayBars, Marks, type Span } from './clock'
 import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
-import { BackButton, backLine } from './need'
+import { BackButton, backLine, PutAway } from './need'
 import { Deed, Deeds, Figure, Heading, HoldButton, How, room, Small, StateMark, share, TONE } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
@@ -126,7 +126,7 @@ export function usePlaceOf(
   const groups = useRead<readonly Group[]>(() => groupsAsk(env()))
   const activity = useRead<readonly Act[]>(() => activityAsk({ teamId: env().teamId, id: env().projectId }))
   useStream(env)
-  const day = createMemo(() => traffic().value ?? env().bars)
+  const day = createMemo(() => world.bars(env(), traffic()))
   const bars = createMemo(() => lastHours(day(), hours()))
   const span = createMemo(() => ({ from: bars().from, to: startOf(bars(), bars().requests.length) }))
   const state = createMemo(() => world.state(env()))
@@ -212,7 +212,7 @@ export function StateLine(props: {
       case 'unread':
         return isUp(env) ? 'It is up. Its requests aren’t counted now' : 'iii cloud doesn’t say how it is'
       case 'back':
-        return CAME_BACK
+        return 'A problem came back'
       default:
         return 'It is well'
     }
@@ -238,9 +238,7 @@ export function StateLine(props: {
       <Text role="title" size={room() === 'phone' ? 28 : 26} maxLines={4} testTag="trouble">
         {title()}
       </Text>
-      <Show
-        when={p().world.can(FN.handoffs) && (backOf(p().env(), p().world.agents()) ?? agentAt(p().world, p().env()))}
-      >
+      <Show when={p().world.can(FN.handoffs) && (p().world.back(p().env()) ?? agentAt(p().world, p().env()))}>
         {(h) => (
           <Row gap={8} align="center">
             <StageMark of={h()} />
@@ -253,10 +251,12 @@ export function StateLine(props: {
               onPress={() => openAgent(h().handoff)}
             >
               {isBack(h())
-                ? `${proofOf(h(), 0)} See what the agent did`
+                ? `${h().title}. ${proofOf(h(), 0)} See what the agent did`
                 : `An agent has it. ${sentenceOf(h(), () => null)}`}
             </Text>
-            <Icon name="chevron-right" size={14} tone="muted" />
+            <Show when={isBack(h())} fallback={<Icon name="chevron-right" size={14} tone="muted" />}>
+              <PutAway of={h()} testTag="put-away" />
+            </Show>
           </Row>
         )}
       </Show>

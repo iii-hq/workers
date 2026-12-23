@@ -23,9 +23,11 @@ import { readRepos } from '../src/model/begin'
 import {
   badStretches,
   beganAt,
+  dayOf,
   failingNow,
   heightOf,
   indexAt,
+  LOST,
   lastHours,
   stateOf,
   stories,
@@ -106,6 +108,52 @@ describe('when it began', () => {
     expect(badStretches(day([20, 4]))).toEqual([])
     expect(badStretches(day([10_000, 60]))).toEqual([])
     expect(failingNow(day([1000, 20]))).toBeNull()
+  })
+})
+
+describe('of two counts of one day', () => {
+  const T = NOW
+  const counted = (asOf: number | null, name = 'x'): Bars & { name: string } => ({
+    name,
+    from: T - HOUR,
+    every: HOUR / 4,
+    requests: [1, 1, 1, 1],
+    errors: [0, 0, 0, 0],
+    timed: null,
+    quick: null,
+    asOf,
+  })
+  const NONE: Bars = { ...counted(null), requests: [], errors: [] }
+  const own = (asOf: number, of: { at?: number; error?: unknown } = {}) => ({
+    value: counted(asOf, 'own'),
+    at: of.at ?? T,
+    error: of.error ?? null,
+  })
+  const told = (...[mine, all, now = T]: [Parameters<typeof dayOf>[0], Bars, number?]) => {
+    const [bars, isCounted] = dayOf(mine, all, () => now)
+    return [(bars as { name?: string }).name, isCounted]
+  }
+  const all = (asOf: number) => counted(asOf, 'all')
+  const down = { error: new Error('down') }
+  it('the newest is told, whichever it is', () => {
+    expect(told(own(T), all(T - MINUTE))).toEqual(['own', true])
+    expect(told(own(T), all(T))).toEqual(['own', true])
+    expect(told(own(T - 10 * MINUTE), all(T))).toEqual(['all', true])
+    expect(told(undefined, all(T))).toEqual(['all', true])
+    expect(told({ value: null, at: null, error: down.error }, all(T))).toEqual(['all', true])
+  })
+  it('its own has two minutes to catch up with one count', () => {
+    expect(told(own(T - 5 * MINUTE), all(T), T + MINUTE)).toEqual(['own', true])
+    expect(told(own(T - 5 * MINUTE), all(T), T + 3 * MINUTE)).toEqual(['all', true])
+    // Not where it was refused: then nobody waits for it.
+    expect(told(own(T - 5 * MINUTE, down), all(T), T + 1)).toEqual(['all', true])
+  })
+  it('one that is refused for some minutes gives way to an equal one, and is counted no more where there is none', () => {
+    expect(told(own(T, down), all(T), T + LOST)).toEqual(['own', true])
+    expect(told(own(T, down), all(T), T + LOST + 1)).toEqual(['all', true])
+    expect(told(own(T, down), all(T - MINUTE), T + LOST)).toEqual(['own', true])
+    expect(told(own(T, down), all(T - MINUTE), T + LOST + 1)).toEqual(['own', false])
+    expect(told(own(T, down), NONE, T + LOST + 1)).toEqual(['own', false])
   })
 })
 

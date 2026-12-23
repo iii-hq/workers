@@ -27,7 +27,7 @@ interface Of {
 function Asks(props: Of) {
   const w = () => props.world
   const needs = createMemo<readonly Need[]>(
-    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known, w().back)),
     [],
   )
   const going = createMemo(() => goingOf(w().projects()))

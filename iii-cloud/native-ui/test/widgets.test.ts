@@ -252,14 +252,20 @@ describe('what needs you', () => {
     }
     await home('needs', 'L', {}, back())
     const row = host.find('need:again:hand-courier-7c1e')
-    expect(JSON.stringify(row)).toContain('A problem came back')
+    expect(JSON.stringify(row)).toContain('Came back: tracker keeps running out of memory')
     expect(JSON.stringify(row)).not.toMatch(/circle-check|success/)
     host.dispose()
     await home('needs', 'M', {}, back())
     expect(frame('needs')).toMatchObject({ title: 'courier production', tone: 'danger', open: 'agent' })
     expect(read(host, 'answer')).toEqual(['See what came back'])
+    expect(read(host, 'need-title')).toEqual(['Came back: tracker keeps running out of memory'])
     await host.press('answer')
     expect(top()).toEqual(['agent', { id: 'hand-courier-7c1e' }])
+    host.dispose()
+    // Put away in the app, Home tells it no more.
+    await home('needs', 'L', {}, back(), { 'seen back': ['hand-courier-7c1e'] })
+    expect(tagged(host, 'need:').filter((id) => id.startsWith('again:'))).toEqual([])
+    expect(read(host).join(' ')).not.toMatch(/came back/i)
   })
   it('says the worst, and its button opens the page that has the hold: nothing is changed from Home', async () => {
     await home('needs', 'M')
@@ -427,7 +433,9 @@ describe('the week', () => {
     await home('week', 'L')
     const [title] = read(host, 'week-title')
     expect(title).toMatch(/^\d+ went live$/)
-    expect(read(host, 'week-text')[0]).toMatch(/^1 failed, fixed within a day\. 1 waits, 1 is on its way\.$/)
+    expect(read(host, 'week-text')[0]).toMatch(
+      /^1 failed, another went live within a day\. 1 waits, 1 is on its way\.$/,
+    )
     expect(frame('week').open).toBe('week')
   })
 

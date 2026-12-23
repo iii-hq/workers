@@ -7,6 +7,7 @@ import {
   createMemo,
   type Hue,
   Icon,
+  IconButton,
   type IconName,
   iii,
   Match,
@@ -19,13 +20,14 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { backKey, goBack, isBusy } from '../actions'
+import type { Hand } from '../model/agents'
 import type { Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
 import type { Need } from '../model/needs'
 import type { Crossing } from '../model/up'
 import { marksIn, type Ready, wayBack } from '../model/versions'
 import { doing, lasting, many } from '../model/words'
-import { useCanWrite, type World } from '../store'
+import { putAway, useCanWrite, type World } from '../store'
 import { Again } from './agent'
 import { DayBars, Marks } from './clock'
 import { openAgent } from './hand'
@@ -117,6 +119,11 @@ export function NeedActions(props: { need: Need; world: World; small?: boolean }
   )
 }
 
+/** What came back was looked at, and nothing is to be done: this device tells it no more. */
+export const PutAway = (props: { of: Hand; testTag: string }) => (
+  <IconButton testTag={props.testTag} icon="x" label="Put away" onPress={() => putAway(props.of)} />
+)
+
 function Actions(props: { need: Need; world: World; small?: boolean }) {
   const n = () => props.need
   const env = () => n().env
@@ -171,6 +178,7 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
             >
               See what it did
             </Button>
+            <PutAway of={h()} testTag={`away:${n().key}`} />
           </>
         )}
       </Match>
@@ -217,6 +225,8 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
   )
 }
 
+/** Whether its title is somebody else's words. */
+export const isQuoted = (n: Need): boolean => n.kind === 'question' || n.kind === 'back'
 export const titleOfNeed = (n: Need, waiting: Crossing | null): string =>
   n.ready ? readyTitle(n.ready, waiting) : n.title
 
@@ -249,8 +259,8 @@ export function NeedCard(props: { need: Need; world: World; hue: Hue; waiting: C
           <Dated words="since" at={n().since} style="time" />
         </Show>
       </Row>
-      {/* What an agent asks is its own text: large, and never bold. */}
-      <Text role={n().kind === 'question' ? 'large' : 'heading'} maxLines={4}>
+      {/* What an agent asks, and what a problem was called, is others' text: large, and never bold. */}
+      <Text role={isQuoted(n()) ? 'large' : 'heading'} maxLines={4} testTag="need-title">
         {titleOfNeed(n(), props.waiting)}
       </Text>
       <Show when={n().kind === 'failing' && bars().requests.length > 0}>

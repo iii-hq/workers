@@ -38,7 +38,7 @@ import { drawnText, nothingWrong } from './model/logs'
 import { saidAsk, type Told } from './model/logs-read'
 import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model/machines'
 import { endOf } from './model/moment'
-import { type Head, isBroken, type Need, needsOfAll } from './model/needs'
+import { type Head, isBroken, type Need, needsOfAll, saidOf } from './model/needs'
 import type { Rect } from './model/png'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import { readLate, type Store } from './model/stores'
@@ -108,7 +108,7 @@ function useHome(fits?: (e: Env) => boolean, first?: (e: Env) => boolean): Home 
     const id = str((w.params() as JsonObject)[CHOICE])
     return id === ANY ? null : id
   }
-  const needs = createMemo(() => needsOfAll(world.projects(), world.agents(), world.known))
+  const needs = createMemo(() => needsOfAll(world.projects(), world.agents(), world.known, world.back))
   return {
     world,
     needs,
@@ -247,7 +247,7 @@ function NeedsView() {
   const fit = () => Math.max(1, Math.floor((h.box().h - 40) / ROW))
   const one = () => h.size() === 'M' && first()
   /** The lines its detail has between the title and the buttons. */
-  const room = () => detailLines(first()?.title ?? '', h.box())
+  const room = () => detailLines(first() ? saidOf(first() as Need) : '', h.box())
   const tone = (): Tone | undefined => {
     const n = first()
     return !one() || !n || n.kind === 'ready' ? undefined : isBroken(n) ? 'danger' : 'attention'
@@ -264,7 +264,7 @@ function NeedsView() {
             <StateMark state={h.world.state(n().env)} />
             <Column weight={1}>
               <Text role="smallStrong" maxLines={1}>
-                {n().title}
+                {saidOf(n())}
               </Text>
               <Line>{called(n().env)}</Line>
             </Column>
@@ -291,7 +291,7 @@ function NeedsView() {
           {(n) => (
             <>
               <Text role="strong" maxLines={2} testTag="need-title">
-                {n().title}
+                {saidOf(n())}
               </Text>
               <Show when={room()}>
                 <Line lines={room()} testTag="need-detail">
@@ -438,7 +438,7 @@ function DayView() {
   const hue = createMemo(() => huesOf(h.world.projects()))
   const read = useRead<Bars>(() => (h.env() ? trafficAsk(e()) : null))
   const versions = useRead<readonly Deployment[]>(() => (h.env() ? deploymentsAsk(e()) : null))
-  const bars = () => read().value ?? e().bars
+  const bars = createMemo(() => h.world.bars(e(), read()))
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
   /** What the words and the versions over it leave. */
   const tall = () => h.box().h - (isLow(h.box().h) ? 56 : 64)

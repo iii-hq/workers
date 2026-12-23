@@ -151,7 +151,7 @@ function Fold(props: { world: World; hue: (id: string) => Hue }) {
   })
   const env = createMemo(() => envs().find((e) => e.id === chosen()) ?? envs()[0])
   const needs = createMemo<readonly Need[]>(
-    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known)),
+    (old) => reuse(old, needsOfAll(w().projects(), w().agents(), w().known, w().back)),
     [],
   )
   const head = createMemo(() => headOf(w(), needs()))

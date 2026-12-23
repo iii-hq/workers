@@ -260,6 +260,50 @@ describe('what it is at', () => {
     await agent(watching())
   })
   it.each([
+    ['a phone', PHONE],
+    ['a foldable', FOLD],
+    ['a desk', DESK],
+  ])(
+    'nor does any other page on %s, whatever iii cloud calls what came of it',
+    async (_, env) => {
+      const every: Json[] = [
+        watching(),
+        over('not_seen', {
+          seen: two(),
+          doubts: doubts('took_longer', 'rare', 'still_failing', 'around', 'restarted'),
+        }),
+        cameBack(),
+        over('not_known', { note: 'Its log could not be read.' }),
+        over('not_known', { note: 'Requests still fail, and iii cloud does not say which.', seen: two() }),
+        over('not_seen', { seen: two() }, { state: 'stopped', result: 'stopped' }),
+      ]
+      for (const row of every) {
+        host = await app(
+          withHands(worker(mended()), () => [row]),
+          { env },
+        )
+        for (const [page, params] of [
+          ['agent', { id: ID }],
+          ['agents', {}],
+          ['root', {}],
+          ['needs', {}],
+          ['env', { id: 'cour-prod' }],
+        ] as const) {
+          const inst = await host.mount(page, params)
+          await host.tick(400)
+          const said = read(host).filter((t) =>
+            /\b(held|fixed|gone|solved|no problem|works again|resolved)\b|othing failed/i.test(t),
+          )
+          expect([page, (row.verify as Json).state, said]).toEqual([page, (row.verify as Json).state, []])
+          await host.unmount(inst)
+        }
+        host.dispose()
+      }
+      await agent(watching())
+    },
+    60_000,
+  )
+  it.each([
     'not_seen',
     'came_back',
     'not_known',
@@ -1120,6 +1164,7 @@ describe('what came back once its agent was done', () => {
       options,
     )
   const card = `again:${ID}`
+  const NAME = 'tracker keeps running out of memory'
   it.each([
     ['a phone', PHONE],
     ['a foldable', FOLD],
@@ -1127,9 +1172,12 @@ describe('what came back once its agent was done', () => {
     await root([cameBack()], { env })
     expect(read(host, 'headline')[1]).toMatch(/one came back/i)
     expect(read(host, card)).toEqual(
-      expect.arrayContaining(['Came back', 'A problem came back', 'Give it to an agent again']),
+      expect.arrayContaining(['Came back', NAME, 'The log said the same 2 times.', 'Give it to an agent again']),
     )
-    expect(read(host, card).join(' ')).toMatch(/It restarted 2 times\. About: /)
+    expect(read(host, card).join(' ')).not.toMatch(/A problem came back|About:/)
+    // It is what somebody called it: large, and never as bold as what this app says.
+    const [title] = host.findAll('need-title').filter((n) => n.props?.text === NAME)
+    expect(title.props?.role).toBe('large')
     await host.press(`agent:${card}`)
     expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
     await host.back()
@@ -1152,7 +1200,7 @@ describe('what came back once its agent was done', () => {
     expect(there(card)).toBe(true)
     host.dispose()
     await root([cameBack()], { env: FOLD })
-    expect(read(host, 'env:cour-prod')).toEqual(['courier production', 'A problem came back', '#59'])
+    expect(read(host, 'env:cour-prod')).toEqual(['courier production', `Came back: ${NAME}`, '#59'])
     expect(JSON.stringify(host.find('env:cour-prod'))).not.toContain('circle-check')
     host.dispose()
     for (const env of [PHONE, DESK]) {
@@ -1163,7 +1211,7 @@ describe('what came back once its agent was done', () => {
         { env },
       )
       expect(read(host, 'trouble')).toEqual(['A problem came back'])
-      expect(read(host, 'at-it')[0]).toBe('It restarted 2 times. See what the agent did')
+      expect(read(host, 'at-it')[0]).toBe(`${NAME}. The log said the same 2 times. See what the agent did`)
       await host.press('at-it')
       expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
       host.dispose()
@@ -1182,6 +1230,70 @@ describe('what came back once its agent was done', () => {
     // In the first watch the agent hears it, and looks again.
     await root([cameBack({ state: 'working', open: true }, { until: iso(at(0, 15, 20)) })])
     expect(there(card)).toBe(false)
+  })
+  it.each([
+    ['a phone', PHONE],
+    ['a foldable', FOLD],
+    ['a desk', DESK],
+  ])('is put away by the person on %s, everywhere, and that is all this device keeps', async (_, env) => {
+    await root([cameBack()], { env })
+    await host.press(`away:${card}`)
+    await host.tick(100)
+    expect([there(card), read(host, 'headline').join(' ')]).toEqual([false, expect.not.stringMatching(/came back/i)])
+    expect(host.storage.get('seen back')).toEqual([ID])
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(400)
+    expect(host.findAll('trouble').map((n) => n.props?.text)).toContain('It is well')
+    host.dispose()
+    // The next time too, and what comes back later is told.
+    const storage = { 'seen back': [ID] }
+    await root([cameBack()], { env, storage })
+    expect(there(card)).toBe(false)
+    host.dispose()
+    await root([cameBack({ id: 'hand-9' })], { env, storage })
+    expect(there('again:hand-9')).toBe(true)
+  })
+  it('is put away from its environment too', async () => {
+    await open(
+      'env',
+      { id: 'cour-prod' },
+      withHands(worker(mended()), () => [cameBack()]),
+    )
+    await host.press('put-away')
+    await host.tick(100)
+    expect([read(host, 'trouble'), there('at-it')]).toEqual([['It is well'], false])
+  })
+  it('ends by itself after a day that was well, and not after one that wasn’t', async () => {
+    const ago = (hours: number) => {
+      const at = iso(NOW - hours * HOUR)
+      return cameBack({ started_at: iso(NOW - (hours + 1) * HOUR) }, { came_back_at: at, until: at, since: at })
+    }
+    const old = () => {
+      const w = mended()
+      // What serves went live before it came back.
+      for (const d of w.deployments['cour-prod']) if (d.number === 59) d.finished_at = iso(NOW - 600 * HOUR)
+      w.days['cour-prod'] = w.days['cour-prod'].map((q) => ({ ...q, errors: 0 }))
+      return w
+    }
+    for (const [hours, told] of [
+      [23, true],
+      [25, false],
+      [20 * 24, false],
+    ] as const) {
+      await root([ago(hours)], {}, old())
+      expect([hours, there(card)]).toEqual([hours, told])
+      host.dispose()
+    }
+    const bad = old()
+    bad.days['cour-prod'] = bad.days['cour-prod'].map((q, i) => (i > 40 && i < 46 ? { ...q, errors: q.requests } : q))
+    await root([ago(25)], {}, bad)
+    expect(there(card)).toBe(true)
+    host.dispose()
+    // Nor while nobody counts its requests: then nobody knows that it was well.
+    const dark = old()
+    dark.counted = NOW - 3 * HOUR
+    await root([ago(25)], {}, dark)
+    expect(there(card)).toBe(true)
   })
   it('has no way to give away what is another person’s, nor where the worker can’t', async () => {
     await root([cameBack({ own: false, started_by: 'Leo' })])

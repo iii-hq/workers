@@ -52,6 +52,7 @@ import {
   WorkersNow,
 } from '../ui/moment'
 import { low, room, Small } from '../ui/parts'
+import { LostOf } from '../ui/until'
 import { Deploys } from './deploys'
 
 export function EnvPage(props: { params: JsonObject }) {
@@ -174,6 +175,10 @@ function MomentOf(props: { place: Place; named?: boolean }) {
   )
   return (
     <Column weight={1} testTag="moment-view">
+      {/* Its own page says it over everything; beside the others it is said here. */}
+      <Show when={props.named}>
+        <LostOf world={p.world} envs={[p.env()]} every />
+      </Show>
       <Scroll weight={1}>
         <Column gap={18} padding={[16, 16, 24, 16]}>
           <StateLine place={p} beside={props.named} />
