@@ -47,12 +47,12 @@ test "talks to an engine" {
             assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
             // The end of the wait is not the end of the connection.
             assert c.next_event(soon(1))? is .None
-            c.send_ping(soon(5_000))?
-            c.send_text("olá", soon(5_000))?
+            c.send_ping(5_000)?
+            c.send_text("olá", 5_000)?
             assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Pong([]))
             assert c.next_event(soon(5_000))? == .Some(text_event("olá"))
             let long = sample_text(conn.FRAME_MAX + 1)
-            c.send_text(long, soon(30_000))?
+            c.send_text(long, 30_000)?
             // Many short waits read a long message as well as one long wait.
             let back = c.next_event(soon(1))?
             while back is .None { back = c.next_event(soon(1))? }
@@ -71,12 +71,12 @@ test "says that the connection ended" {
             defer engine.join_ok()
             let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
             defer conn.Conn.close(move c, 1_000)
-            c.send_text("leave", soon(5_000))?
+            c.send_text("leave", 5_000)?
             let last = c.next_event(soon(5_000))?
             while last is .Some(.Ping(_)) || last is .Some(.Message(_)) { last = c.next_event(soon(5_000))? }
             assert last is .Some(.Closed(_))
             assert (try c.next_event(soon(5_000))) is .Err(_)
-            assert (try c.send_text("x", soon(5_000))) is .Err(_)
+            assert (try c.send_text("x", 5_000)) is .Err(_)
         }
     }
 }
@@ -91,7 +91,7 @@ test "reports what the engine did wrong, after what it did right" {
             defer engine.join_ok()
             let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
             defer conn.Conn.close(move c, 1_000)
-            c.send_text("babble", soon(5_000))?
+            c.send_text("babble", 5_000)?
             let got = c.next_event(soon(5_000))?
             while got is .Some(.Ping(_)) || got == .Some(text_event("welcome")) { got = c.next_event(soon(5_000))? }
             assert got == .Some(text_event("last"))
@@ -99,6 +99,28 @@ test "reports what the engine did wrong, after what it did right" {
                 .Ok(_) => assert false,
                 .Err(e) => assert e.why.contains("MalformedFrame"),
             }
+        }
+    }
+}
+
+test "a long message may take longer than one frame may" {
+    provide { std.sys.Host, http.DnsLookup, std.tasks.PoolTasks } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "ws://localhost:${std.sys.Net.local_port(listener)?}/x"
+        scope {
+            let engine = fork { act_as_engine(listener, false) }
+            defer engine.join_ok()
+            let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
+            defer conn.Conn.close(move c, 1_000)
+            c.send_text("slow down", 5_000)?
+            let long = sample_text(conn.FRAME_MAX + 1)
+            let from = std.sys.Clock.now()
+            c.send_text(long, 1_000)?
+            assert std.sys.Clock.now() - from > 1_000_000_000
+            let got = c.next_event(soon(5_000))?
+            while got is .Some(_) && got != .Some(text_event(long)) { got = c.next_event(soon(5_000))? }
+            assert got is .Some(_)
         }
     }
 }
@@ -113,11 +135,11 @@ test "a failed send is reported and ends the connection" {
             defer engine.join_ok()
             let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
             defer conn.Conn.close(move c, 1_000)
-            c.send_text("sleep", soon(5_000))?
-            assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), soon(200))) is .Err(_)
+            c.send_text("sleep", 5_000)?
+            assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), 200)) is .Err(_)
             // Half a message is out, so nothing else can follow it.
-            assert (try c.send_text("x", soon(5_000))) is .Err(_)
-            assert (try c.send_ping(soon(5_000))) is .Err(_)
+            assert (try c.send_text("x", 5_000)) is .Err(_)
+            assert (try c.send_ping(5_000)) is .Err(_)
         }
     }
 }
@@ -135,7 +157,7 @@ test "a message that stops halfway ends the connection" {
                 let c = conn.Conn.open_with_roots(url, [], 5_000, tls.TrustStore.new())?
                 defer conn.Conn.close(move c, 1_000)
                 assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
-                assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), soon(5_000))) is .Err(_)
+                assert (try c.send_text(sample_text(conn.FRAME_MAX + 1), 5_000)) is .Err(_)
                 assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
                 assert (try c.next_event(soon(5_000))) is .Err(_)
             }
@@ -158,7 +180,7 @@ test "connects over wss" {
             assert c.next_event(soon(5_000))? == .Some(http.WsEvent.Ping([1, 2]))
             assert c.next_event(soon(5_000))? == .Some(text_event("welcome"))
             assert c.next_event(soon(1))? is .None
-            c.send_text("olá", soon(5_000))?
+            c.send_text("olá", 5_000)?
             assert c.next_event(soon(5_000))? == .Some(text_event("olá"))
         }
     }
@@ -211,8 +233,8 @@ priv fn act_as_engine(listener: std.os.Fd, secure: bool) needs { std.sys.Net, st
 }
 
 /// An engine for one connection. It greets with a ping and a text, then sends each text back.
-/// "leave" makes it go away without a goodbye, "babble" makes it break the protocol, and "sleep"
-/// makes it read nothing for half a second.
+/// "leave" makes it go away without a goodbye, "babble" makes it break the protocol, "sleep" makes
+/// it read nothing for half a second, and "slow down" makes it rest after each frame.
 priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { std.sys.IoError, tls.Error, tls.CertWriteError, tls.ServerConfigError, std.io.TooLong, std.Malformed }
@@ -248,9 +270,11 @@ priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
     sock.write_all(hello.view_of(), end)?
     let input = std.bytes.Bytes.new()
     let text = std.bytes.Bytes.new()
+    let slow = false
     while sock.read(mut input, 65_536, end)? > 0 {
         while http.ws_decode_frame(input.view_of(), conn.FRAME_MAX) is .Frame { frame, consumed } {
             input.consume(consumed)
+            if slow { std.sys.Clock.sleep(std.time.millis(150)) }
             let back = frame.opcode
             if frame.opcode == http.WS_OPCODE_PING {
                 back = http.WS_OPCODE_PONG
@@ -264,6 +288,7 @@ priv fn talk_as_engine(listener: std.os.Fd, secure: bool)
                     sock.write_all(b"\x81\x04last\x83\x00", end)?
                 }
                 if text.view_of() == b"sleep" { std.sys.Clock.sleep(std.time.millis(500)) }
+                if text.view_of() == b"slow down" { slow = true }
             } else if frame.opcode != http.WS_OPCODE_CLOSE {
                 continue
             }

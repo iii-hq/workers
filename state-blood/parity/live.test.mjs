@@ -98,6 +98,18 @@ test('waits between reconnections', async () => {
   }
 })
 
+test('waits up to 10 s for the engine to take the connection', async () => {
+  const relay = await startRelay(engine.url, 6000)
+  const worker = startBlood({ url: relay.url, dataDir: join(tempDir(), 'data') })
+  try {
+    await waitFor(() => /connected to|cannot connect/.test(worker.logs), 12000)
+    assert.doesNotMatch(worker.logs, /cannot connect/)
+  } finally {
+    await worker.stop()
+    relay.close()
+  }
+})
+
 test('answers after a large value', () =>
   withWorker({}, async () => {
     const big = 'x'.repeat(5 * 1024 * 1024)

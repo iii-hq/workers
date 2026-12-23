@@ -122,15 +122,15 @@ export async function startEngine() {
   return engine
 }
 
-/** A TCP relay to the engine whose connections the test can cut. */
-export async function startRelay(engineUrl) {
+/** A TCP relay to the engine whose connections the test can cut. The engine's first answer waits holdMs. */
+export async function startRelay(engineUrl, holdMs = 0) {
   const target = Number(new URL(engineUrl).port)
   const pairs = new Set()
   const server = createServer((near) => {
     const pair = [near, connect(target, '127.0.0.1')]
     pairs.add(pair)
     pair.forEach((socket, i) => {
-      socket.pipe(pair[1 - i])
+      setTimeout(() => socket.pipe(pair[1 - i]), i * holdMs)
       socket.on('error', () => {})
       socket.on('close', () => (pair[1 - i].destroy(), pairs.delete(pair)))
     })

@@ -22,8 +22,9 @@ pub linear struct Session { priv conn: state_blood.conn.Conn, priv heard: u64, p
 
 priv const PING_EVERY_NS: u64 = 20_000_000_000
 priv const DEAD_AFTER_NS: u64 = 60_000_000_000
-priv const CONNECT_TIMEOUT_MS: u64 = 5_000
-priv const SEND_TIMEOUT_MS: u64 = 30_000
+priv const CONNECT_TIMEOUT_MS: u64 = 10_000
+/// For each frame, not for the whole message.
+priv const SEND_TIMEOUT_MS: u64 = 60_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
 
 pub fn Session.open(cfg: Config, id: Identity, functions: [state_blood.handlers.FunctionSpec]) -> Session
@@ -35,10 +36,10 @@ pub fn Session.open(cfg: Config, id: Identity, functions: [state_blood.handlers.
     let conn = state_blood.conn.Conn.open(cfg.url, headers, CONNECT_TIMEOUT_MS)?
     errdefer state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
     if id.worker_id is .Some(old) {
-        conn.send_text(state_blood.wire.reattach(old, id.reattach_token), send_deadline())?
+        conn.send_text(state_blood.wire.reattach(old, id.reattach_token), SEND_TIMEOUT_MS)?
     }
-    conn.send_text(state_blood.wire.announce(cfg.name, cfg.version, cfg.ns, std.sys.Process.pid()), send_deadline())?
-    for f in functions { conn.send_text(state_blood.wire.register_function(f), send_deadline())? }
+    conn.send_text(state_blood.wire.announce(cfg.name, cfg.version, cfg.ns, std.sys.Process.pid()), SEND_TIMEOUT_MS)?
+    for f in functions { conn.send_text(state_blood.wire.register_function(f), SEND_TIMEOUT_MS)? }
     let now = std.sys.Clock.now()
     Session { conn: move conn, heard: now, pinged: now }
 }
@@ -73,7 +74,7 @@ pub fn Session.send(mut s: Session, text: str) -> bool
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
 {
     try {
-        s.conn.send_text(text, send_deadline())?
+        s.conn.send_text(text, SEND_TIMEOUT_MS)?
         true
     } catch {
         _ => false,
@@ -94,7 +95,7 @@ priv fn keep_alive(mut s: Session)
     let now = std.sys.Clock.now()
     if now - s.heard > DEAD_AFTER_NS { fail Silent {} }
     if now - std.num.max(s.heard, s.pinged) > PING_EVERY_NS {
-        s.conn.send_ping(send_deadline())?
+        s.conn.send_ping(SEND_TIMEOUT_MS)?
         s.pinged = now
     }
 }
@@ -114,7 +115,7 @@ priv fn act_on(mut s: Session, mut id: Identity, move message: http.WsMessage) -
         .Invoke { invocation_id, function_id, data } => {
             return .Some(Event.Call { invocation_id: move invocation_id, function_id: move function_id, data: move data })
         },
-        .Ping => s.conn.send_text(state_blood.wire.PONG, send_deadline())?,
+        .Ping => s.conn.send_text(state_blood.wire.PONG, SEND_TIMEOUT_MS)?,
         .Registered { worker_id, reattach_token } => {
             id = Identity { worker_id: .Some(move worker_id), reattach_token: move reattach_token }
         },
@@ -127,8 +128,4 @@ priv fn act_on(mut s: Session, mut id: Identity, move message: http.WsMessage) -
         .Ignored => {},
     }
     .None
-}
-
-priv fn send_deadline() -> u64 needs { std.sys.Clock } {
-    http.read_deadline(std.sys.Clock.now(), SEND_TIMEOUT_MS)
 }

@@ -85,23 +85,23 @@ pub fn Conn.next_event(mut c: Conn, deadline: u64) -> Option<http.WsEvent>
     }
 }
 
-/// Sends the whole text or fails. After a failure the engine has part of it at most, and never
-/// takes that for a message.
-pub fn Conn.send_text(mut c: Conn, text: str, deadline: u64)
+/// Sends the whole text or fails. Each frame gets frame_ms, so a long message may take longer. After
+/// a failure the engine has part of it at most, and never takes that for a message.
+pub fn Conn.send_text(mut c: Conn, text: str, frame_ms: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { ConnError }
 {
     // As [u8] the text can be cut anywhere, and is not copied.
-    c.send_parts(text, deadline)?
+    c.send_parts(text, frame_ms)?
 }
 
-pub fn Conn.send_ping(mut c: Conn, deadline: u64)
+pub fn Conn.send_ping(mut c: Conn, frame_ms: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { ConnError }
 {
     c.must_be_open()?
     let frame = http.ws_encode_frame(true, http.WS_OPCODE_PING, b"", .Some(c.mask()?))
-    c.write(frame.view_of(), deadline)?
+    c.write(frame.view_of(), http.read_deadline(std.sys.Clock.now(), frame_ms))?
 }
 
 /// Says goodbye and waits up to timeout_ms for the answer. A broken connection closes at once.
@@ -138,7 +138,7 @@ priv fn put_frame(mut out: std.bytes.Bytes, text: [u8], from: u64, mask: [u8; 4]
     end
 }
 
-priv fn Conn.send_parts(mut c: Conn, text: [u8], deadline: u64)
+priv fn Conn.send_parts(mut c: Conn, text: [u8], frame_ms: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
     fails { ConnError }
 {
@@ -147,7 +147,7 @@ priv fn Conn.send_parts(mut c: Conn, text: [u8], deadline: u64)
     loop (from: u64 = 0) {
         frame.clear()
         let end = put_frame(mut frame, text, from, c.mask()?)
-        c.write(frame.view_of(), deadline)?
+        c.write(frame.view_of(), http.read_deadline(std.sys.Clock.now(), frame_ms))?
         if end == text.len() { break }
         continue(end)
     }
