@@ -51,19 +51,18 @@ pub fn functions() -> Vec<FunctionSpec> {
     ]
 }
 
-/// Runs one function. room is the longest reply, in bytes, that can go out: set, update and delete
-/// fail before they change anything when their reply is longer.
+/// Runs one function. What it writes stays written even when its reply is too long to send, as in
+/// the Rust worker.
 pub fn dispatch(
     mut s: state_blood.store.Store,
     function_id: str,
     data: std.json.Value,
-    room: u64,
 ) -> state_blood.canon.Json fails { HandlerError } {
     match function_id {
-        "state::set" => set(mut s, data, room)?,
+        "state::set" => set(mut s, data)?,
         "state::get" => or_null(s.get(text(data, "scope")?, text(data, "key")?)),
-        "state::delete" => delete(mut s, data, room)?,
-        "state::update" => update(mut s, data, room)?,
+        "state::delete" => delete(mut s, data)?,
+        "state::update" => update(mut s, data)?,
         "state::list" => s.list(text(data, "scope")?),
         "state::list_keys" => field("keys", texts(s.keys(text(data, "scope")?))),
         "state::list_groups" => {
@@ -75,7 +74,7 @@ pub fn dispatch(
     }
 }
 
-priv fn set(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> state_blood.canon.Json fails { HandlerError } {
+priv fn set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
     let value = member(data, "value")
@@ -84,21 +83,17 @@ priv fn set(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> 
     let new = value ?? alias ?? fail bad("missing field value")
     let out: str = "{"
     put(mut out, "new_value", new)
-    put(mut out, "old_value", or_null(s.get(scope, key)))
-    let reply = fitting(closed(move out), room)?
-    let _ = s.set(scope, key, move new)
-    reply
+    put(mut out, "old_value", or_null(s.set(scope, key, move new)))
+    closed(move out)
 }
 
-priv fn delete(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> state_blood.canon.Json fails { HandlerError } {
+priv fn delete(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
-    let reply = fitting(or_null(s.get(scope, key)), room)?
-    let _ = s.remove(scope, key)
-    reply
+    or_null(s.remove(scope, key))
 }
 
-priv fn update(mut s: state_blood.store.Store, data: std.json.Value, room: u64) -> state_blood.canon.Json fails { HandlerError } {
+priv fn update(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {
     let scope = text(data, "scope")?
     let key = text(data, "key")?
     let .Some(input) = data.get_view("ops") else { fail bad("missing field ops") }
@@ -108,21 +103,9 @@ priv fn update(mut s: state_blood.store.Store, data: std.json.Value, room: u64) 
     if r.errors.len() > 0 { put(mut out, "errors", state_blood.canon.Json.of(list_value([op_error(e) for e in r.errors]))) }
     put(mut out, "new_value", r.new)
     put(mut out, "old_value", or_null(r.old))
-    let reply = fitting(closed(move out), room)?
     // Stored even when every operation failed, like the Rust worker.
     let _ = s.set(scope, key, r.new)
-    reply
-}
-
-priv fn fitting(move reply: state_blood.canon.Json, room: u64) -> state_blood.canon.Json fails { HandlerError } {
-    let size = reply.text.len()
-    if size > room {
-        fail HandlerError {
-            code: "invocation_failed",
-            message: "nothing was changed: the reply would have $size bytes, over the limit of $room",
-        }
-    }
-    reply
+    closed(move out)
 }
 
 priv fn compare_and_set(mut s: state_blood.store.Store, data: std.json.Value) -> state_blood.canon.Json fails { HandlerError } {

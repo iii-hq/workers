@@ -103,23 +103,23 @@ test('answers after a large value', () =>
     const big = 'x'.repeat(5 * 1024 * 1024)
     for (const key of ['a', 'b', 'c', 'd']) await call('set', { scope: 'big', key, value: big })
     assert.equal(await call('get', { scope: 'big', key: 'a' }), big)
-    await assert.rejects(call('list', { scope: 'big' }), { code: 'invocation_failed' })
+    assert.ok((await call('list', { scope: 'big' })).join() === [big, big, big, big].join())
     assert.deepEqual(await call('list_keys', { scope: 'big' }), { keys: ['a', 'b', 'c', 'd'] })
   }))
 
-test('changes nothing when the reply is too long', () =>
+test('replies up to 64 MiB', () =>
   withWorker({ saveMs: 60000 }, async () => {
-    const big = 'x'.repeat(9 * 1024 * 1024)
-    const tooLong = { code: 'invocation_failed', message: /over the limit/ }
-    const at = { scope: 's', key: 'k' }
-    await call('set', { ...at, value: { n: 1, big } })
-    await assert.rejects(call('update', { ...at, ops: [{ type: 'increment', path: 'n', by: 1 }] }), tooLong)
-    await assert.rejects(call('set', { ...at, value: { n: 2, big } }), tooLong)
-    assert.equal((await call('get', at)).n, 1)
-    // compare-and-set answers without the value, so it can store one that no reply can carry.
-    await call('compare-and-set', { scope: 's', key: 'huge', value: big + big })
-    await assert.rejects(call('delete', { scope: 's', key: 'huge' }), tooLong)
-    assert.deepEqual(await call('list_keys', { scope: 's' }), { keys: ['k', 'huge'] })
+    const text = (mib) => 'ação '.repeat((mib * 1024 * 1024) / 7)
+    const tooLarge = { code: 'payload_too_large', message: /Serialized JSON envelope is \d+ bytes; limit is 67108864 bytes\. / }
+    const reply = await call('set', { scope: 's', key: 'k', value: text(20) })
+    assert.ok(reply.old_value === null && reply.new_value === text(20))
+    for (let i = 0; i < 14; i++) await call('set', { scope: 'big', key: 'k' + i, value: text(5) })
+    await assert.rejects(call('list', { scope: 'big' }), tooLarge)
+    assert.equal((await call('list_keys', { scope: 'big' })).keys.length, 14)
+    // The write stays, as with the Rust worker.
+    await call('compare-and-set', { scope: 's', key: 'huge', value: text(40) })
+    await assert.rejects(call('set', { scope: 's', key: 'huge', value: text(41) }), tooLarge)
+    assert.ok((await call('get', { scope: 's', key: 'huge' })) === text(41))
   }))
 
 test('answers while it saves many scopes', async () => {

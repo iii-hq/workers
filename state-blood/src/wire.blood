@@ -1,8 +1,8 @@
 /// The JSON messages of the iii worker protocol that this worker needs, as text in and out.
 namespace state_blood.wire
 
-/// A longer reply would cost the connection, so it goes out as an error instead.
-pub const MAX_REPLY_BYTES: u64 = 16_777_216
+/// The longest message the engine takes, and the longest this worker takes from it.
+pub const MAX_MESSAGE: u64 = 67_108_864
 
 pub const PONG: str = "{\"type\":\"pong\"}"
 
@@ -73,29 +73,25 @@ pub fn reattach(worker_id: str, token: Option<str>) -> str {
     out
 }
 
-/// The longest result that result_ok can send for this call.
-pub fn room(invocation_id: str, function_id: str) -> u64 {
-    let around = result(invocation_id, function_id).len() + ",\"result\":}".len()
-    if around < MAX_REPLY_BYTES { MAX_REPLY_BYTES - around } else { 0 }
-}
-
-pub fn result_ok(invocation_id: str, function_id: str, value: state_blood.canon.Json) -> str {
+/// v2 says that the engine has observe.v2. A result too long to send becomes an error, and tells
+/// such an engine that it matched no observer.
+pub fn result_ok(invocation_id: str, function_id: str, value: state_blood.canon.Json, v2: bool) -> str {
     let out = result(invocation_id, function_id)
     out.push(",\"result\":")
     out.push(value.text)
     out.push("}")
-    if out.len() > MAX_REPLY_BYTES {
-        return result_err(invocation_id, function_id, "invocation_failed", "the reply has ${out.len()} bytes, over the limit of $MAX_REPLY_BYTES")
-    }
-    out
+    if out.len() <= MAX_MESSAGE { return out }
+    let short = result(invocation_id, function_id)
+    put_error(mut short, "payload_too_large", "Serialized JSON envelope is ${out.len()} bytes; limit is $MAX_MESSAGE bytes. Use channels for larger payloads: https://iii.dev/docs/creating-workers/channels#payload-size")
+    if v2 { short.push(",\"matched\":[]") }
+    short.push("}")
+    short
 }
 
 pub fn result_err(invocation_id: str, function_id: str, code: str, message: str) -> str {
     let out = result(invocation_id, function_id)
-    out.push(",\"error\":{\"code\":")
-    out.push(std.json.encode(code))
-    put(mut out, "message", message)
-    out.push("}}")
+    put_error(mut out, code, message)
+    out.push("}")
     out
 }
 
@@ -108,6 +104,13 @@ priv fn result(invocation_id: str, function_id: str) -> str {
     put(mut out, "invocation_id", invocation_id)
     put(mut out, "function_id", function_id)
     out
+}
+
+priv fn put_error(mut out: str, code: str, message: str) {
+    out.push(",\"error\":{\"code\":")
+    out.push(std.json.encode(code))
+    put(mut out, "message", message)
+    out.push("}")
 }
 
 /// Adds a text member to an object that already has one.

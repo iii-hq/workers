@@ -18,27 +18,22 @@ pub enum Event {
 }
 
 /// heard and pinged are clock readings: the last traffic from the engine and our last ping.
-pub linear struct Session { priv conn: http.WsConn, priv heard: u64, priv pinged: u64 }
+pub linear struct Session { priv conn: state_blood.conn.Conn, priv heard: u64, priv pinged: u64 }
 
-priv const MAX_MESSAGE_BYTES: u64 = 67_108_864
 priv const PING_EVERY_NS: u64 = 20_000_000_000
 priv const DEAD_AFTER_NS: u64 = 60_000_000_000
+priv const CONNECT_TIMEOUT_MS: u64 = 5_000
 priv const SEND_TIMEOUT_MS: u64 = 30_000
 priv const CLOSE_TIMEOUT_MS: u64 = 1_000
 
 pub fn Session.open(cfg: Config, id: Identity, functions: [state_blood.handlers.FunctionSpec]) -> Session
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, http.HostLookup }
-    fails { http.WsConnError }
+    fails { state_blood.conn.ConnError }
 {
     let headers: Vec<(str, str)> = []
     if cfg.ns is .Some(ns) { headers.push(state_blood.wire.namespace_header(ns)) }
-    let conn = http.WsConn.connect(cfg.url, headers, .None, http.WsDialConfig {
-        allow_insecure: true,
-        allow_private_ips: true,
-        connect_timeout_ms: 5_000,
-        client: http.WsClientConfig { max_frame_bytes: MAX_MESSAGE_BYTES, max_message_bytes: MAX_MESSAGE_BYTES },
-    })?
-    errdefer http.WsConn.abort(move conn)
+    let conn = state_blood.conn.Conn.open(cfg.url, headers, CONNECT_TIMEOUT_MS)?
+    errdefer state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
     if id.worker_id is .Some(old) {
         conn.send_text(state_blood.wire.reattach(old, id.reattach_token), send_deadline())?
     }
@@ -57,14 +52,7 @@ pub fn Session.next(mut s: Session, mut id: Identity, wait_ms: u64) -> Event
     loop {
         try {
             keep_alive(mut s)?
-            // The end of the wait is a Timeout failure; .None is a closed connection.
-            let got = try { s.conn.next_event(deadline)? } catch {
-                e => {
-                    if e is .Transport(.Timeout {}) { return Event.Idle }
-                    fail move e
-                },
-            }
-            let .Some(event) = move got else { return Event.Lost { why: "the engine closed the connection" } }
+            let .Some(event) = s.conn.next_event(deadline)? else { return Event.Idle }
             s.heard = std.sys.Clock.now()
             match move event {
                 .Message(message) => {
@@ -75,7 +63,7 @@ pub fn Session.next(mut s: Session, mut id: Identity, wait_ms: u64) -> Event
             }
         } catch {
             Silent {} => return Event.Lost { why: "no traffic for 60 s" },
-            e => return Event.Lost { why: "$e" },
+            state_blood.conn.ConnError { why } => return Event.Lost { why },
         }
     }
 }
@@ -94,26 +82,26 @@ pub fn Session.send(mut s: Session, text: str) -> bool
 
 pub fn Session.close(move s: Session) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let Session { conn, .. } = move s
-    http.WsConn.close(move conn, http.WsClose.Status { code: 1000, reason: "" }, CLOSE_TIMEOUT_MS)
+    state_blood.conn.Conn.close(move conn, CLOSE_TIMEOUT_MS)
 }
 
 priv struct Silent {}
 
 priv fn keep_alive(mut s: Session)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-    fails { http.WsConnError, Silent }
+    fails { state_blood.conn.ConnError, Silent }
 {
     let now = std.sys.Clock.now()
     if now - s.heard > DEAD_AFTER_NS { fail Silent {} }
     if now - std.num.max(s.heard, s.pinged) > PING_EVERY_NS {
-        s.conn.send_ping(b"", send_deadline())?
+        s.conn.send_ping(send_deadline())?
         s.pinged = now
     }
 }
 
 priv fn act_on(mut s: Session, mut id: Identity, move message: http.WsMessage) -> Option<Event>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio }
-    fails { http.WsConnError }
+    fails { state_blood.conn.ConnError }
 {
     let .Text(text) = move message else { return .None }
     let inbound = try { state_blood.wire.parse_inbound(std.bytes.of_str(text))? } catch {

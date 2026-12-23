@@ -103,7 +103,7 @@ priv fn connect(
         if std.sys.Clock.now() >= w.retry_at {
             w.retry_at = after(RETRY_MS)
             try { return .Some(session.Session.open(w.cfg, id, functions)?) } catch {
-                e => note("cannot connect to ${w.cfg.url}: $e"),
+                e => note("cannot connect to ${w.cfg.url}: ${e.why}"),
             }
         }
         if turn(mut w, signals, TURN_MS) { return .None }
@@ -142,7 +142,7 @@ priv fn talk(
 
 priv fn answer(mut store: store.Store, invocation_id: str, function_id: str, data: std.json.Value) -> str {
     try {
-        wire.result_ok(invocation_id, function_id, handlers.dispatch(mut store, function_id, data, wire.room(invocation_id, function_id))?)
+        wire.result_ok(invocation_id, function_id, handlers.dispatch(mut store, function_id, data)?, false)
     } catch {
         e => wire.result_err(invocation_id, function_id, e.code, e.message),
     }
