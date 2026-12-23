@@ -27,6 +27,8 @@ export type FixWaits = {
   detail: string
   /** The commit that is checked. */
   commit: string
+  /** What it fixes: the id of a failed deployment, or something else ("errors", an incident). */
+  about?: string
   /** The one thing to do: "Deploy the fix", "Deploy", "Ask to check it again". Null: nothing can be done from here. */
   next: Next | null
   /** `next` puts it live. */
@@ -37,11 +39,11 @@ const LIST = 'control-plane::attention::list'
 const RESPOND = 'control-plane::attention::respond'
 
 /** The environment and the commit an item is about; null for any other item. */
-function about(item: Item): { environment: string; commit: string } | null {
+function about(item: Item): { environment: string; commit: string; about?: string } | null {
   if (item.subject?.type !== 'fix') return null
   try {
-    const of = JSON.parse(item.subject.value) as { environment?: string; commit?: string }
-    return of.environment ? { environment: of.environment, commit: of.commit ?? '' } : null
+    const of = JSON.parse(item.subject.value) as { environment?: string; commit?: string; about?: string }
+    return of.environment ? { environment: of.environment, commit: of.commit ?? '', about: of.about } : null
   } catch {
     return null
   }
@@ -107,6 +109,7 @@ export function useFixWaits(host: Host, status: Status, envId: string | null | u
       // A refusal rewrites the item's own words: what was answered is said only when it says something else.
       detail: mine?.problem && mine.problem !== item.description ? mine.problem : (item.description ?? ''),
       commit: about(item)?.commit ?? '',
+      about: about(item)?.about,
       next: first ? { label: first.label, run: () => void answer(item.id, first.id), busy: mine?.busy } : null,
       deploys: first?.id === 'deploy',
     }

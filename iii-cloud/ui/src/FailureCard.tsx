@@ -125,7 +125,7 @@ export function FixButton({
   note?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext(deploy?.id)
+  const next = useNext(live ? null : deploy)
   const goes = useGoesWith(deploy?.id)
   const turn = useTurn(deploy?.id)
   const nothing = useNothingLeft(deploy?.id)
@@ -315,7 +315,7 @@ export function FailureCard({
   const now = useNow(15_000)
   const nothing = useNothingLeft(deploy.id)
   // Its fix is ready, here or with another one: there is nothing to say of how the agent would work.
-  const done = [useGoesWith(deploy.id), useNext(deploy.id)].some(Boolean)
+  const done = [useGoesWith(deploy.id), useNext(deploy)].some(Boolean)
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const [retrying, setRetrying] = useState(false)
   // Where the agent's fix is offered, the step doesn't also say "fix it by hand and push".

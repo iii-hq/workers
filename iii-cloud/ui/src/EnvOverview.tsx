@@ -186,6 +186,48 @@ export function blockedNext(
   }
 }
 
+/** The newest deployment, when it failed. */
+const failedOf = (mine: Deploy[]) => (mine[0] && isFailedDeploy(mine[0]) ? mine[0] : null)
+
+/** The number of the deployment that serves the environment. */
+const servesNumber = (mine: Deploy[], opts: { live?: { id: string } | null; cloud?: CloudDeployment[] | null }) =>
+  opts.live
+    ? (mine.find((d) => d.id === opts.live?.id)?.number ?? opts.cloud?.find((d) => d.id === opts.live?.id)?.number)
+    : null
+
+/** The newest deployment of `envId` failed: what is said of it, whatever else is next. Null when the folder moved past it. */
+export function failedNext(
+  s: Status,
+  envId: string,
+  opts: { live?: { id: string } | null; cloud?: CloudDeployment[] | null },
+): Next | null {
+  const mine = s.deploys.filter((d) => d.environment_id === envId)
+  const failed = failedOf(mine)
+  // The folder moved past the failure only when the failed commit is in the list and is not its newest entry; a commit
+  // that isn't there (the agent's fix branch, a teammate's push) is still the newest failure.
+  const notServed = s.project?.checkout.not_served ?? []
+  if (!failed || notServed.findIndex((x) => sameCommit(x.sha, failed.commit.sha)) > 0) return null
+  const name = s.project?.environments.find((e) => e.id === envId)?.name ?? 'this environment'
+  const liveNumber = servesNumber(mine, opts)
+  const past = wentLiveOf(mine, 5)
+  const [lo, hi] = [Math.min(...past.map((p) => p.total)), Math.max(...past.map((p) => p.total))]
+  const mins = (ms: number) => Math.max(1, Math.round(ms / 60_000))
+  const typical =
+    past.length > 1
+      ? ` The last ${FIVE[past.length] ?? past.length} deploys of ${name} took ${mins(lo) === mins(hi) ? `about ${mins(lo)}` : `${mins(lo)} to ${mins(hi)}`} min in all.`
+      : ''
+  const ran = failed.finished_at ? Date.parse(failed.finished_at) - Date.parse(failed.created_at) : 0
+  const cause = failed.failure?.title ?? (failed.error ? failureWords(failed.error) : 'it did not finish')
+  return {
+    state: 'failed',
+    wait: false,
+    primary: true,
+    deployId: failed.id,
+    title: `#${failed.number} failed at ${failedStage(failed)}; ${liveNumber ? `${name} still serves #${liveNumber}` : `nothing is live on ${name}`}`,
+    detail: `iii cloud stopped it${ran > 0 ? ` after ${minutesLabel(ran)}` : ''}: ${cause}.${typical}`,
+  }
+}
+
 /**
  * The one thing to do next in the selected environment `envId`, the first that holds, in this order:
  *  1. held: a deployment iii cloud holds for the person's approval
@@ -228,9 +270,7 @@ export function nextAction(
   const name = env?.name ?? 'this environment'
   const mine = s.deploys.filter((d) => d.environment_id === envId)
   const live = opts.live ?? null
-  const liveNumber = live
-    ? (mine.find((d) => d.id === live.id)?.number ?? opts.cloud?.find((d) => d.id === live.id)?.number)
-    : null
+  const liveNumber = servesNumber(mine, opts)
   const serves = liveNumber ? `${name} serves #${liveNumber}` : null
 
   const held = mine.find(needsAction)
@@ -371,8 +411,7 @@ export function nextAction(
     }
   }
 
-  const newest = mine[0]
-  const failed = newest && isFailedDeploy(newest) ? newest : null
+  const failed = failedOf(mine)
   // A stale check is refused by Deploy: the next state applies instead.
   if (
     c?.ready &&
@@ -399,28 +438,8 @@ export function nextAction(
   // Secret-like files stay on this machine: counted apart, by number only.
   const secrets = secretsNote(p?.checkout.changed_files ?? [])
   const notServed = p?.checkout.not_served ?? []
-  // The folder moved past the failure only when the failed commit is in the list and is not its newest entry; a commit
-  // that isn't there (the agent's fix branch, a teammate's push) is still the newest failure.
-  const folderMoved = !!failed && notServed.findIndex((x) => sameCommit(x.sha, failed.commit.sha)) > 0
-  if (failed && !folderMoved) {
-    const past = wentLiveOf(mine, 5)
-    const [lo, hi] = [Math.min(...past.map((p) => p.total)), Math.max(...past.map((p) => p.total))]
-    const mins = (ms: number) => Math.max(1, Math.round(ms / 60_000))
-    const typical =
-      past.length > 1
-        ? ` The last ${FIVE[past.length] ?? past.length} deploys of ${name} took ${mins(lo) === mins(hi) ? `about ${mins(lo)}` : `${mins(lo)} to ${mins(hi)}`} min in all.`
-        : ''
-    const ran = failed.finished_at ? Date.parse(failed.finished_at) - Date.parse(failed.created_at) : 0
-    const cause = failed.failure?.title ?? (failed.error ? failureWords(failed.error) : 'it did not finish')
-    return {
-      state: 'failed',
-      wait: false,
-      primary: true,
-      deployId: failed.id,
-      title: `#${failed.number} failed at ${failedStage(failed)}; ${liveNumber ? `${name} still serves #${liveNumber}` : `nothing is live on ${name}`}`,
-      detail: `iii cloud stopped it${ran > 0 ? ` after ${minutesLabel(ran)}` : ''}: ${cause}.${typical}`,
-    }
-  }
+  const failure = failedNext(s, envId, opts)
+  if (failure) return failure
 
   const block = opts.blocked?.issues.length ? opts.blocked : null
   if (block) return blockedNext(s, envId, block)

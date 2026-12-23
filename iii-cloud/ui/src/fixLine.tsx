@@ -14,8 +14,8 @@ import type { FixWaits } from './fixWaits'
 import { canOpenChat, isMissingFunction, openChatFor, openUnsent } from './handoff'
 import { useActions } from './hub'
 import { MarkIcon } from './marks'
-import { MiniState } from './miniState'
-import { EVENTS_FN, plainMessage, plural, unsent, workerError } from './model'
+import { MiniState, useOthersFix } from './miniState'
+import { activeSameKind, cameOf, EVENTS_FN, fixingThis, plainMessage, plural, unsent, workerError } from './model'
 import { ErrorPanel, Notice } from './parts'
 import type { ChangeEvent, Deploy, Status, WaitsFor, WorkerError } from './types'
 
@@ -210,6 +210,17 @@ export const useTurn = (deploy: string | undefined) =>
 /** `deploy`'s fix left the line by itself: there is nothing to press again. */
 export const useNothingLeft = (deploy: string | undefined) =>
   useContext(MiniState).line.left.some((f) => !!deploy && f.deploy === deploy)
+
+/** Nobody fixes `deploy` yet, and something else comes first here: a fix of another one, ready or at work. */
+export function useUnfixed(status: Status, deploy: Deploy | null | undefined): boolean {
+  const { line, fix } = useContext(MiniState)
+  const others = useOthersFix(deploy)
+  if (!deploy || cameOf(status, deploy) || fixingThis(status, deploy)) return false
+  const { front, waiting, carried, left } = line
+  const own = [...waiting, ...carried, ...left, ...(front && !front.failed ? [front] : [])]
+  if (own.some((f) => f.deploy === deploy.id)) return false
+  return fix ? others : activeSameKind(status, 'deploy_fix') || activeSameKind(status, 'live_fix')
+}
 
 /** The way from `deploy`'s page to the fix that takes its own live with it. */
 export function GoesWithButton({ deploy }: { deploy: Deploy }) {

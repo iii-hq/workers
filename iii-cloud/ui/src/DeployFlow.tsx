@@ -1121,7 +1121,7 @@ function Follow({
   askCancel?: boolean
 }) {
   const launching = useLaunch()?.kind === 'launching'
-  const next = useNext(d.id)
+  const next = useNext(d)
   const goes = useGoesWith(d.id)
   const [confirming, setConfirming] = useState(false)
   const [confirmFailed, setConfirmFailed] = useState(false)

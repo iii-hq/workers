@@ -211,6 +211,76 @@ describe('the line of fixes', () => {
     expect(btn('Deploy both fixes')).toBeTruthy()
   })
 
+  /** The environment's page, or its deployments, while `ready` waits and #43 is the newest failure. */
+  const place = async (at: 'env' | 'deployments', first: FixStatus[], a: Status['agent'] = null, about = 'dep-41') => {
+    let fixes = first
+    const item = {
+      id: 'item-1',
+      title: 'Fix ready · 2 files',
+      description: 'Checked on this machine.',
+      subject: { type: 'fix', value: JSON.stringify({ environment: ENV, commit: 'aaa1111', about }) },
+      actions: [{ id: 'deploy', label: 'Deploy the fix' }],
+      created_at: 1,
+    }
+    const brief = a && { ...base.handoff_brief, kind: 'deploy_fix', deploy: { id: 'dep-41' } }
+    const status = { ...base, deploys, check: null, checks: [], pr: null, agent: a, handoff_brief: brief } as Status
+    const h = await mount(status, ctx({ at, env: ENV }), {
+      ...cloudAnswers({}),
+      [READ]: () => (fixes.length ? says(fixes) : Promise.reject({ code: 'function_not_found', message: 'none' })),
+      'control-plane::attention::list': () => ({
+        items: fixes.some((f) => f.state === 'ready') || !fixes.length ? [item] : [],
+      }),
+    })
+    for (let i = 0; i < 5; i++) await flush()
+    const part = (label: string) => el.querySelector(`section[aria-label="${label}"]`)
+    const buttons = (of: Element | null | undefined) =>
+      [...(of?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
+    /** The worker tells that the line changed. */
+    const moves = (next: FixStatus[]) =>
+      act(async () => {
+        fixes = next
+        h.handlers.get(h.observed.find((o) => o.target.includes('-line-'))?.target ?? '')?.({ kind: 'queue', id: ENV })
+        await flush()
+      })
+    return { part, buttons, moves }
+  }
+
+  it('a failure with no fix of its own has its button, with the ready one of another beside it (D-158)', async () => {
+    const list = await place('deployments', [h1()])
+    const card = el.querySelector('.iii-cloud-dnotice')
+    expect(card?.textContent).toContain('#43 failed at')
+    expect(list.buttons(card)[0]).toBe('Ask your agent to fix it')
+    expect(card?.textContent).not.toContain('Deploy the fix')
+    expect(list.part('Fixes in line')?.textContent).toContain('Fix #41Ready · 2 filesDeploy the fix')
+  })
+
+  it('so on the Overview, under the fix that is ready (D-158)', async () => {
+    const home = await place('env', [h1()])
+    expect(home.part('Next')?.textContent).toContain('Fix #41 ready · 2 files')
+    expect(home.buttons(home.part('Next'))).toEqual(['Deploy the fix'])
+    expect(home.part('Also')?.textContent).toContain('#43 failed at')
+    expect(home.buttons(home.part('Also'))[0]).toBe('Fix with your agent')
+  })
+
+  it('with the line not read, what waits in Needs you says what it fixes (D-158)', async () => {
+    const unread = await place('deployments', [])
+    expect(unread.buttons(el.querySelector('.iii-cloud-dnotice'))[0]).toBe('Ask your agent to fix it')
+  })
+
+  it('the newest failure is offered beside the agent at work on another, until it has its turn (D-158)', async () => {
+    const busy = { ...agent('working'), handoff_id: 'h41', kind: 'deploy_fix' } as Status['agent']
+    const { part, buttons, moves } = await place('env', [fix(41, { state: 'working' })], busy)
+    expect(buttons(part('Also'))[0]).toBe('Fix with your agent')
+    await moves([fix(41, { state: 'working' }), fix(43, behind('h41', 1))])
+    expect(part('Also')).toBeNull()
+  })
+
+  it('its own ready fix is the next step, once (D-158)', async () => {
+    const { part, buttons } = await place('env', [h1({ deployment_id: 'dep-43', handoff_id: 'h43' })], null, 'dep-43')
+    expect(buttons(part('Next'))).toEqual(['Deploy the fix'])
+    expect(part('Also')).toBeNull()
+  })
+
   it('one that the ready fix has already says so, with the way there, and nothing failed (D-161)', async () => {
     const same = fix(42, {
       state: 'failed',
