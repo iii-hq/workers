@@ -1,7 +1,8 @@
 /** The environment cut open, on screen: the rooms, one of them, a worker, and what is held. */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, DESK, FOLD, hold, paths, read, tagged, type Worker, worker } from './fake'
+import { app, called, DESK, FOLD, hold, PHONE, paths, read, tagged, type Worker, worker } from './fake'
+import { mended } from './hands'
 import { giveInside, type Inside, inside, SECRET } from './inside'
 import { iso, type Json, MINUTE, NOW, status, TEAM, world } from './world'
 
@@ -44,6 +45,30 @@ const sent = () =>
     p.if_match,
   ])
 const V1 = '0000000000000001'
+
+describe('a machine that filled up until another version went live', () => {
+  const after = () => giveInside(worker(mended()), inside())
+  it.each([
+    ['a phone', PHONE],
+    ['a foldable', FOLD],
+    ['a desk', DESK],
+  ])('is told as what was, and nothing is offered for it: %s', async (_, env) => {
+    await open({ env, w: after() })
+    expect(read(host, 'house-title')).toEqual(['tracker’s machine filled up 4 times, until #58'])
+    expect(read(host, 'house-why')).toEqual(['Group live. Since #57 went live, until #58, all out of memory'])
+    expect(read(host, 'full:live')).toEqual(['38% of 1 GiB'])
+    expect([host.prop('left:live', 'visible'), host.prop('room:live', 'tone')]).toEqual([false, undefined])
+    host.dispose()
+    await open({ env, w: after(), page: 'machine', group: 'live' })
+    expect(read(host, 'room-title')).toEqual(['4 restarts in 34 minutes'])
+    expect(read(host, 'room-figures').join(' ')).not.toContain('more every minute')
+    expect([there('restart'), there('hand'), there('size')]).toEqual([false, false, true])
+    host.dispose()
+    // Any other of it is started again as before.
+    await open({ env, w: after(), page: 'machine', group: 'app' })
+    expect(there('restart')).toBe(true)
+  })
+})
 
 describe('the building', () => {
   it('has a room for each group, how full it is, and what it keeps below', async () => {

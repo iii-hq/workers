@@ -1,7 +1,7 @@
 /** The machines before they are drawn: how full, how it grows, and what another size would have done. */
 
 import { describe, expect, it } from 'vitest'
-import type { Vitals } from '../src/model/api'
+import type { Deployment, Vitals } from '../src/model/api'
 import type { LogLine } from '../src/model/logs-lines'
 import {
   allOfMemory,
@@ -12,12 +12,14 @@ import {
   fullness,
   groupTitle,
   growthOf,
+  isPast,
   lastSaid,
   type Machine,
   moveText,
   readMachines,
   resizeText,
   restartText,
+  roomPast,
   roomTrouble,
   sameMachines,
   sizeText,
@@ -43,6 +45,12 @@ const used = (readings: (number | null)[], falls: number[] = [], limit = 1024): 
 })
 /** From 400 MiB to the top in eleven minutes, six times. */
 const saw = used([400, 410, 405, 700, 980, 420, 690, 1000, 410, 700, 990, 400, 680], [20, 31, 42, 53, 64])
+/** The same machine, with what was read of it after it last fell. */
+const then = (after: number[], live?: number): Used => ({
+  ...saw,
+  readings: [...saw.readings, ...after.map((n) => n * MIB)],
+  ...(live === undefined ? {} : { live: T + live * MIN }),
+})
 const flat = used([500, 520, 510, 505, 515, 500, 510, 520, 505, 500, 515, 510])
 const slope = used([300, 320, 340, 360, 380, 400, 420, 440, 460, 480, 500, 520])
 
@@ -91,11 +99,36 @@ describe('how it grows', () => {
   it('says in how long it is full', () => {
     // The last fall was at 64 minutes, and the last reading ends at 65: eleven minutes after it fell it is there again.
     expect(Math.round((fullIn(saw) as number) / MIN)).toBe(10)
-    expect(fullIn({ ...saw, readings: [...saw.readings, ...saw.readings.slice(-5)] })).toBe(0)
+    // It is due, and a little late.
+    for (const late of [
+      [900, 1000],
+      [900, 1000, 1010],
+    ])
+      expect(fullIn(then(late))).toBeLessThan(1)
     expect(Math.round((fullIn(slope) as number) / MIN)).toBe(126)
     // What wasn’t read after it took no time off.
     expect(fullIn({ ...saw, readings: [...saw.readings, null, null] })).toBe(fullIn(saw))
     expect(fullIn(flat)).toBe(null)
+  })
+  it('is of now: what filled up and is level since doesn’t grow', () => {
+    // 26 minutes after it last fell, and it took eleven each time.
+    const level = then([410, 402, 406, 409, 401])
+    expect([isPast(level), growthOf(level), fullIn(level)]).toEqual([true, null, null])
+    expect([isPast(saw), isPast(flat), isPast(used([400, 990, 420], [6]))]).toEqual([false, false, false])
+    // Another version serves: at once, for what fell was the one before.
+    expect([isPast(then([], 65)), fullIn(then([], 65)), isPast(then([], 63))]).toEqual([true, null, false])
+  })
+  it('goes on by its own line where it fills slower than it did', () => {
+    const slower = then([410, 440, 470, 500, 530, 560, 590, 620], 66)
+    expect([isPast(slower), Math.round((growthOf(slower) as number) / MIB)]).toEqual([true, 6])
+    expect(Math.round((fullIn(slower) as number) / MIN)).toBe(67)
+    expect(roomTrouble(live, slower, [])).toBe('tracker’s machine is full in 1 h 7 min')
+  })
+  it('takes nothing of before it fell once, or another version came, for a line', () => {
+    const climb = [300, 380, 460, 540, 620, 700, 780, 860, 940, 1010]
+    expect(growthOf(used([...climb, 400, 402, 398, 401, 400, 402], [50]))).toBe(null)
+    expect(growthOf({ ...used([...climb, 400, 402, 398]), live: T + 50 * MIN })).toBe(null)
+    expect(growthOf(used(climb))).not.toBe(null)
   })
 })
 
@@ -140,6 +173,32 @@ describe('what the page says first', () => {
     )
     expect(roomTrouble({ ...app, waits: true }, flat, [])).toBe('api and notify wait for a machine')
   })
+  it('says of what is over that it was, how often, and until when', () => {
+    const past = then([410, 402, 406, 409, 401])
+    const d = (number: number, min: number) =>
+      ({ number, status: 'ready', finishedAt: T + min * MIN }) as unknown as Deployment
+    const all = [d(59, 80), d(58, 66), d(57, -4)]
+    const memory = vitals('out of memory')
+    expect(roomTrouble(live, past, [])).toBe(null)
+    expect(roomPast(live, past, memory, all)).toBe('tracker’s machine filled up 5 times, until #58')
+    expect(roomPast(live, past, vitals('exit code 1'), all)).toBe('tracker’s machine restarted 5 times, until #58')
+    expect(roomPast(live, past, memory, all.slice(2))).toBe(
+      'tracker’s machine filled up 5 times, the last time 26 minutes ago',
+    )
+    expect(roomPast(live, { ...past, falls: past.falls.slice(-1), live: T + 66 * MIN }, memory, all)).toBe(
+      'tracker’s machine filled up once, until #58',
+    )
+    expect([roomPast(live, saw, memory, all), roomPast(app, flat, null, all)]).toEqual([null, null])
+    expect(fallsText(past, memory, live, all)).toBe('Since #57 went live, until #58, all out of memory')
+    // What grows now is looked at before what is over.
+    const of = (m: Machine) => (m.name === 'live' ? past : m.name === 'app' ? slope : null)
+    expect(firstOf(machines().groups, of, [])?.name).toBe('app')
+    // What another size would have done is told of those hours, and not of now.
+    expect([wouldText(past, '1x'), wouldText(past, '4x')]).toEqual([
+      'With 2 GiB it would have been about 1 time instead of 5.',
+      'With 8 GiB it would have held these hours.',
+    ])
+  })
   it('doesn’t count the time to a full machine from readings that are old', () => {
     expect(roomTrouble(live, slope, [], true)).toBe(null)
     const nearly = used([300, 340, 380, 420, 460, 500, 560, 640, 720, 800, 880, 1020])
@@ -170,7 +229,7 @@ describe('what the page says first', () => {
     expect(groupTitle({ ...app, later: true }, null)).toBe('It starts with the next deploy')
     expect(allOfMemory(vitals('exit code 137'), 'live', T)).toBe(true)
     expect(allOfMemory(vitals('exit code 1'), 'live', T)).toBe(false)
-    const d = { number: 57 } as Parameters<typeof fallsText>[3]
+    const d = [{ number: 57, status: 'ready', finishedAt: T } as unknown as Deployment]
     expect(fallsText(saw, vitals('out of memory'), live, d)).toBe('Since #57 went live, all out of memory')
     expect(fallsText(saw, vitals('exit code 1'), live, d)).toBe('Since #57 went live')
     expect(fallsText(flat, null, app, d)).toBe(null)

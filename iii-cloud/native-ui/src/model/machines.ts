@@ -20,6 +20,7 @@ import {
 import type { LogLine } from './logs-lines'
 import { memoryOf, restartsIn } from './moment'
 import { shortName } from './text'
+import { servedAt, wentLive } from './versions'
 import { and, bytes, grouped, HOUR, lasting, MINUTE, many, percent } from './words'
 
 export interface Machine extends Group {
@@ -124,8 +125,17 @@ export interface Used {
   falls: readonly number[]
   /** What the machine has. */
   limit: number
+  /** When what serves now went live: what fell before it was another version. */
+  live?: number | null
 }
-export const usedOf = (usage: Usage, vitals: Vitals | null, m: Group, from: number, to: number): Used | null =>
+export const usedOf = (
+  usage: Usage,
+  vitals: Vitals | null,
+  m: Group,
+  from: number,
+  to: number,
+  live: number | null = null,
+): Used | null =>
   m.limit
     ? {
         readings: memoryOf(usage, m.name, from, to),
@@ -133,6 +143,7 @@ export const usedOf = (usage: Usage, vitals: Vitals | null, m: Group, from: numb
         every: usage.every,
         falls: fallsOf(vitals, m.name, from, to),
         limit: m.limit,
+        live,
       }
     : null
 const lastRead = (u: Used): number => u.readings.reduce<number>((last, r, i) => (r === null ? last : i), -1)
@@ -143,20 +154,38 @@ const floorOf = (u: Used): number => {
   const since = u.readings.slice(Math.max(0, first)).filter((r): r is number => r !== null)
   return Math.min(...(since.length ? since : seen(u)))
 }
+/** Between each time it fell and the one before. */
+const gapsOf = (u: Used): number[] => u.falls.slice(1).map((at, i) => at - u.falls[i])
+const lastFall = (u: Used): number | null => u.falls[u.falls.length - 1] ?? null
 /**
- * How much more it holds every minute; null: it doesn't grow, or too little
- * was read to say. What falls again and again says it by how often, anything
- * else by a line through its last hour that all of it is close to.
+ * It fell, and that is over: another version serves since, or it didn't fall for longer than it ever took. A little
+ * longer than that it is only late.
+ */
+export function isPast(u: Used): boolean {
+  const fell = lastFall(u)
+  if (fell === null) return false
+  const gaps = gapsOf(u)
+  return (
+    (u.live ?? 0) > fell || (gaps.length > 0 && u.from + (lastRead(u) + 1) * u.every - fell > 1.5 * Math.max(...gaps))
+  )
+}
+/** It falls again and again: how often says how it grows. */
+const isSaw = (u: Used): boolean => u.falls.length > 1 && !isPast(u)
+/**
+ * How much more it holds every minute now; null: it doesn't grow, or too little was read to say. What falls again and
+ * again says it by how often; anything else by a line through its last hour, since it last fell or another version went
+ * live, that all of it is close to.
  */
 export function growthOf(u: Used): number | null {
-  if (u.falls.length > 1) {
-    const between = middle(u.falls.slice(1).map((at, i) => at - u.falls[i])) / MINUTE
+  if (isSaw(u)) {
+    const between = middle(gapsOf(u)) / MINUTE
     const room = u.limit - floorOf(u)
     return between > 0 && room > 0 ? room / between : null
   }
+  const begins = Math.ceil((Math.max(u.from, lastFall(u) ?? 0, u.live ?? 0) - u.from) / u.every)
   const last = u.readings
     .map((y, x) => ({ x, y }))
-    .slice(-Math.round(HOUR / u.every))
+    .slice(Math.max(0, begins, u.readings.length - Math.round(HOUR / u.every)))
     .filter((p): p is { x: number; y: number } => p.y !== null)
   if (last.length < 6) return null
   const mean = (of: number[]) => of.reduce((a, n) => a + n, 0) / of.length
@@ -179,9 +208,8 @@ export function fullIn(u: Used): number | null {
   const growth = growthOf(u)
   const latest = seen(u).pop()
   if (!growth || latest === undefined) return null
-  const fell = u.falls[u.falls.length - 1]
-  const since = fell === undefined ? 0 : Math.max(0, u.from + (lastRead(u) + 1) * u.every - fell)
-  const left = fell === undefined ? u.limit - latest : u.limit - floorOf(u) - (growth * since) / MINUTE
+  const since = Math.max(0, u.from + (lastRead(u) + 1) * u.every - (lastFall(u) ?? 0))
+  const left = isSaw(u) ? u.limit - floorOf(u) - (growth * since) / MINUTE : u.limit - latest
   const ms = Math.max(0, (left / growth) * MINUTE)
   return ms < 24 * HOUR ? ms : null
 }
@@ -203,7 +231,7 @@ export function wouldHave(u: Used, limit: number): Would | null {
     if (limit <= floor) return { kind: 'over', times: 1 }
     // The same growth, in a room of another height.
     const times = Math.floor(u.falls.length * ((u.limit - floor) / (limit - floor)) + 1e-9)
-    return times ? { kind: 'falls', times } : { kind: 'holds', share: '', grows: true }
+    return times ? { kind: 'falls', times } : { kind: 'holds', share: '', grows: growthOf(u) !== null }
   }
   if (most <= limit) return { kind: 'holds', share: percent(most, limit), grows: growthOf(u) !== null }
   const over = u.readings.map((r) => r !== null && r > limit)
@@ -221,10 +249,10 @@ export function wouldText(u: Used, size: string): string | null {
   if (w.kind === 'holds')
     return w.share
       ? `The most it used would be ${w.share} of ${sizeText(size)}.${w.grows ? ' It still grows.' : ''}`
-      : `With ${sizeText(size)} it would have held these hours. It still grows.`
+      : `With ${sizeText(size)} it would have held these hours.${w.grows ? ' It still grows.' : ''}`
   if (w.times === been) return `With ${sizeText(size)} it would have been the same: ${many(been, 'time')}.`
   const about = `With ${sizeText(size)} it would have been about ${many(w.times, 'time')} instead of ${grouped(been)}.`
-  return w.times < been ? `${about} It helps, and doesn’t mend what grows.` : about
+  return w.times < been && growthOf(u) ? `${about} It helps, and doesn’t mend what grows.` : about
 }
 
 // ── How it is said ──────────────────────────────────────────────────────────
@@ -249,7 +277,7 @@ export function firstOf(
     return (
       (m.workers.some((w) => looping.includes(w)) ? 100 : 0) +
       (m.change?.state === 'failed' || m.waits ? 50 : 0) +
-      (u?.falls.length ? 10 : 0) +
+      (u?.falls.length ? (isPast(u) ? 1 : 10) : 0) +
       (u && growthOf(u) ? 5 : 0) +
       (fullness(u, null) ?? 0)
     )
@@ -274,7 +302,7 @@ export function roomTrouble(
   /** The readings are old: when it is full may be over by now. */
   old = false,
 ): string | null {
-  if (u?.falls.length && growthOf(u)) return `${machineOf(m)} keeps filling up`
+  if (u?.falls.length && !isPast(u) && growthOf(u)) return `${machineOf(m)} keeps filling up`
   const restarts = m.workers.filter((w) => looping.includes(w))
   if (restarts.length) return `${and(restarts)} ${restarts.length > 1 ? 'keep' : 'keeps'} restarting`
   if (m.waits) return `${whoIn(m)} ${m.workers.length > 1 ? 'wait' : 'waits'} for a machine`
@@ -284,6 +312,20 @@ export function roomTrouble(
     return full < MINUTE ? `${machineOf(m)} is full any moment` : `${machineOf(m)} is full in ${lasting(full)}`
   if ((fullness(u, null) ?? 0) >= 0.9) return `${machineOf(m)} is nearly full`
   return null
+}
+/** The first that went live since it last fell. */
+const endedBy = (u: Used, all: readonly Deployment[]): Deployment | undefined =>
+  wentLive(all)
+    .filter((d) => (d.finishedAt as number) > (lastFall(u) ?? 0))
+    .pop()
+/** What is over, where nothing is wrong now: `tracker’s machine filled up 4 times, until #58`. */
+export function roomPast(m: Machine, u: Used | null, vitals: Vitals | null, all: readonly Deployment[]): string | null {
+  if (!u || !isPast(u)) return null
+  const did = allOfMemory(vitals, m.name, u.from) ? 'filled up' : 'restarted'
+  const times = u.falls.length === 1 ? 'once' : `${grouped(u.falls.length)} times`
+  const next = endedBy(u, all)
+  const ago = `the last time ${lasting(u.from + (lastRead(u) + 1) * u.every - (lastFall(u) as number))} ago`
+  return `${machineOf(m)} ${did} ${times}, ${next ? `until #${next.number}` : ago}`
 }
 /** Nothing is wrong with any that was read: whether every one was. */
 export function spaceTitle(
@@ -312,12 +354,19 @@ export function groupTitle(m: Machine, u: Used | null): string {
   if (n) return '1 restart'
   return `At most ${percent(Math.max(...seen(u)), u.limit)} full`
 }
-/** What was live when it began to fall: `Since #57 went live, all out of memory`. */
-export function fallsText(u: Used | null, vitals: Vitals | null, m: Machine, live: Deployment | null): string | null {
+/** What was live when it began to fall, and what ended it: `Since #57 went live, until #58, all out of memory`. */
+export function fallsText(
+  u: Used | null,
+  vitals: Vitals | null,
+  m: Machine,
+  all: readonly Deployment[],
+): string | null {
   if (!u?.falls.length) return null
-  const memory = allOfMemory(vitals, m.name, u.from) ? 'out of memory' : ''
-  if (!live) return memory && `All ${memory}`
-  return `Since #${live.number} went live${memory && `, all ${memory}`}`
+  const memory = allOfMemory(vitals, m.name, u.from) ? 'all out of memory' : ''
+  const [live, next] = [servedAt(all, u.falls[0]), isPast(u) && endedBy(u, all)]
+  const parts = [live && `since #${live.number} went live`, next && `until #${next.number}`, memory]
+  const text = parts.filter((x) => x).join(', ')
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 /** What a restart does to who uses it. */

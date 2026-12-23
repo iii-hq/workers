@@ -25,9 +25,11 @@ import {
   firstOf,
   fullIn,
   fullness,
+  isPast,
   type Machine,
   type Machines,
   readMachines,
+  roomPast,
   roomTrouble,
   sizeText,
   spaceTitle,
@@ -37,7 +39,6 @@ import {
 } from '../model/machines'
 import { holds, readStores, type Store, storeName, underIt } from '../model/stores'
 import { shortName } from '../model/text'
-import { servedAt } from '../model/versions'
 import { MINUTE, percent, SECOND, short } from '../model/words'
 import { type Ask, again, cloudAsk, envPath, type Kept, useRead, vitalsAsk, type World } from '../store'
 import { MomentLine } from './clock'
@@ -69,7 +70,12 @@ export function useHouse(place: Place): House {
   const used = createMemo(() => {
     const usage = place.usage().value
     const { from, to } = place.span()
-    return new Map(groups().map((g) => [g.name, usage ? usedOf(usage, vitals(), g, from, to) : null]))
+    return new Map(
+      groups().map((g) => [
+        g.name,
+        usage ? usedOf(usage, vitals(), g, from, to, place.env().current?.finishedAt) : null,
+      ]),
+    )
   })
   const looping = createMemo(() => (vitals()?.workers ?? []).filter((w) => w.looping).map((w) => w.worker))
   const of = (m: Machine) => used().get(m.name) ?? null
@@ -118,17 +124,21 @@ export function HouseTitle(props: { house: House; big: number }) {
     const m = h().first()
     return m && !stopped() ? roomTrouble(m, h().used(m), h().looping(), !!p().usage().error) : null
   })
+  const all = () => p().deployments().value ?? []
+  const past = () => {
+    const m = h().first()
+    return m && !stopped() ? roomPast(m, h().used(m), p().vitals().value, all()) : null
+  }
   const title = () => {
     if (stopped()) return 'Nobody is in'
     const { value, error } = p().usage()
-    return trouble() ?? spaceTitle(h().groups(), h().used, value === null && !error)
+    return trouble() ?? past() ?? spaceTitle(h().groups(), h().used, value === null && !error)
   }
   const why = () => {
     const m = h().first()
     const u = m && h().used(m)
-    const live = u?.falls.length ? servedAt(p().deployments().value ?? [], u.falls[0]) : null
-    if (!m || !trouble()) return null
-    return [m.own ? null : `Group ${m.title}`, fallsText(u, p().vitals().value, m, live)].filter((x) => x).join('. ')
+    if (!m || !(trouble() ?? past())) return null
+    return [m.own ? null : `Group ${m.title}`, fallsText(u, p().vitals().value, m, all())].filter((x) => x).join('. ')
   }
   return (
     <Column gap={4}>
@@ -215,7 +225,7 @@ export function Rooms(props: {
             const ms = at() === null && u() && !p().usage().error && !isEmpty(h()) ? fullIn(u() as Used) : null
             return ms === null ? null : ms < MINUTE ? 'full any moment' : `full in ${short(ms)}`
           }
-          const bad = () => (!isEmpty(h()) && !!u()?.falls.length) || (full() ?? 0) >= 0.9
+          const bad = () => (!isEmpty(h()) && !!u()?.falls.length && !isPast(u() as Used)) || (full() ?? 0) >= 0.9
           return (
             <Card
               testTag={`room:${m.name}`}

@@ -33,6 +33,7 @@ import {
   fallsText,
   groupTitle,
   growthOf,
+  isPast,
   lastSaid,
   type Machine,
   type Machines,
@@ -45,7 +46,6 @@ import {
   wouldText,
 } from '../model/machines'
 import { shortName } from '../model/text'
-import { servedAt } from '../model/versions'
 import { and, bytes, grouped, MINUTE, many, notFromHere, why } from '../model/words'
 import { type Ask, answerOf, FN, type Kept, useWait } from '../store'
 import { HoldOr } from './give'
@@ -112,14 +112,11 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
       ?.points.filter((x) => x.cpu !== null && x.at >= p().span().from)
     return of?.length ? Math.max(...of.map((x) => x.cpu ?? 0)) / 1000 : null
   })
-  const since = () => {
+  const since = () => fallsText(used(), p().vitals().value, m(), p().deployments().value ?? [])
+  /** It filled up, and doesn't any more: there is nothing to do about it. */
+  const past = () => {
     const u = used()
-    return fallsText(
-      u,
-      p().vitals().value,
-      m(),
-      u?.falls.length ? servedAt(p().deployments().value ?? [], u.falls[0]) : null,
-    )
+    return !!u && isPast(u)
   }
   const seen = () => h().machines().value
   /** What another size would do is told by what it used. */
@@ -215,8 +212,10 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
           when={other() && seen()}
           fallback={
             <>
-              <Restart house={h()} m={m()} />
-              <Show when={used()?.falls.length && p().env().current}>
+              <Show when={!past()}>
+                <Restart house={h()} m={m()} />
+              </Show>
+              <Show when={used()?.falls.length && !past() && p().env().current}>
                 <HandButton
                   env={p().env()}
                   world={p().world}
@@ -249,7 +248,7 @@ export function RoomView(props: { house: House; m: Accessor<Machine>; tall: numb
         </Show>
       </Row>
       <Small
-        visible={!other() && mayTouch(h()) && !isStopped(h()) && m().name !== 'iii-cron' && !m().later}
+        visible={!other() && !past() && mayTouch(h()) && !isStopped(h()) && m().name !== 'iii-cron' && !m().later}
         testTag="restart-does"
       >
         {restartText(m())}

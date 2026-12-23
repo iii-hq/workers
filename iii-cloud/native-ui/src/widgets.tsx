@@ -577,7 +577,8 @@ function MemoryView() {
     const at = u && endOf(u)
     if (!u || at === null) return null
     // As it was when it was read, by iii cloud's clock: what can't be read any more isn't empty, it is old.
-    const used = (m: (typeof groups)[number]) => usedOf(u, vitals().value, m, at - HOURS * HOUR, at)
+    const used = (m: (typeof groups)[number]) =>
+      usedOf(u, vitals().value, m, at - HOURS * HOUR, at, h.env()?.current?.finishedAt)
     const looping = (vitals().value?.workers ?? []).filter((w) => w.looping).map((w) => w.worker)
     const m = firstOf(groups, used, looping)
     const of = m && used(m)

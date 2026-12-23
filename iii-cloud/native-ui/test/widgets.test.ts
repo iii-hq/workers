@@ -372,6 +372,10 @@ describe('its day, its speed, its memory', () => {
     expect(read(host, 'share')[0]).toMatch(/^\d+%$/)
     expect(read(host, 'memory-text')[0]).toMatch(/^tracker, of 1 GiB\. (Full in about \d+ minutes?|Full by now)$/)
   })
+  it('counts down to nothing once another version doesn’t fill it', async () => {
+    await home('memory', 'S', { environment: 'cour-prod' }, whole(mended()))
+    expect([read(host, 'share'), read(host, 'memory-text')]).toEqual([['38%'], ['tracker, of 1 GiB']])
+  })
 })
 
 describe('its queue', () => {
