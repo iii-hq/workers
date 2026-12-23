@@ -1,0 +1,134 @@
+{
+  "description": "Restore the policy that the last policy::set replaced, by the rollback_id it returned. Refuses when the policy was changed again since, unless force=true. The version it replaces is kept in turn.",
+  "function_id": "tailscale::policy::rollback",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "force": {
+        "default": false,
+        "description": "Restore even though the policy was changed again since.",
+        "type": "boolean"
+      },
+      "rollback_id": {
+        "description": "The rollback_id policy::set (or a previous rollback) returned.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "rollback_id"
+    ],
+    "title": "RollbackInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TestFailure": {
+        "properties": {
+          "errors": {
+            "description": "Failed tests; any error makes the policy invalid.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "src": {
+            "description": "The source the test ran as (a user, group, tag or address).",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings, which do not stop a save (for example a group not synced yet).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors",
+          "src",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "ValidateOutput": {
+        "properties": {
+          "failures": {
+            "description": "What it found, per source: errors, and warnings a valid policy can have as well.",
+            "items": {
+              "$ref": "#/definitions/TestFailure"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "Tailscale's summary of what it found; warnings give a valid policy one too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required_tests": {
+            "description": "How many of the worker's required tests were run with it.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "valid": {
+            "description": "Whether the policy parses and every test passes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "failures",
+          "required_tests",
+          "valid"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "etag": {
+        "description": "The new version's etag; absent when the API did not say (read it with policy::get).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "previous_etag": {
+        "description": "The replaced version's etag.",
+        "type": "string"
+      },
+      "record_error": {
+        "description": "Why it was not noted. Do not save the policy again for this.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recorded": {
+        "description": "Whether the new version was noted beside the kept one. The policy is saved either way; when false, policy::rollback may ask for force=true.",
+        "type": "boolean"
+      },
+      "rollback_id": {
+        "description": "Pass to policy::rollback to restore the version this replaced.",
+        "type": "string"
+      },
+      "validation": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ValidateOutput"
+          }
+        ],
+        "description": "The validation the save passed."
+      }
+    },
+    "required": [
+      "previous_etag",
+      "recorded",
+      "rollback_id",
+      "validation"
+    ],
+    "title": "SaveOutput",
+    "type": "object"
+  }
+}

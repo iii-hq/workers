@@ -1,6 +1,6 @@
 # tailscale
 
-Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
+Tailscale as an iii worker. It drives the `tailscale` CLI on the Console host and exposes the whole client surface as typed `tailscale::*` functions: connectivity and peers, exit nodes and preferences, publishing local services or the Console to the tailnet with [Serve](https://tailscale.com/kb/1312/serve) or to the internet with [Funnel](https://tailscale.com/kb/1223/funnel), Taildrop file transfer, HTTPS certificates, Taildrive, accounts, tailnet lock, and updates. Through Tailscale's [admin API](https://tailscale.com/api) it also administers the whole tailnet: devices and the access policy. Every result is structured with keys and secrets stripped, every change to the network is approval-gated, and a **Tailscale** page in the Console puts the everyday actions one click away with QR codes for links.
 
 ## Install
 
@@ -79,7 +79,7 @@ command_timeout_ms: 20000            # per CLI invocation
 
 ## Tailnet admin API
 
-The `devices::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
+The `devices::*` and `policy::*` functions call `https://api.tailscale.com/api/v2` instead of the CLI, so they need a credential, never stored in the configuration as a value. The worker takes the first that applies:
 
 1. `auth::get_token` with `{ "provider": "tailscale" }` (`api.auth_provider`), when a worker serves it (the worker checks `engine::functions::list` first, so an engine without one logs nothing). It answers `{ "access_token": "...", "expires_at": <unix seconds> }`, or `{ "api_key": "..." }`. This keeps the OAuth client in the vault and gives the worker only short-lived tokens.
 2. An [OAuth client](https://tailscale.com/kb/1215/oauth-clients): `api.oauth_client_id` with `api.oauth_client_secret: secret://NAME` (or `env://NAME`), resolved through the [`secrets`](../secrets) worker, which must list `tailscale` among the secret's consumers. The worker exchanges it for an access token at `/api/v2/oauth/token`.
@@ -95,15 +95,42 @@ api:
   oauth_scopes: ""                    # empty takes everything the client was granted
   api_key: ""                         # secret://TS_API_KEY
   timeout_ms: 20000
+  policy_required_tests: []           # tests every saved policy must also pass
 ```
 
-The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
+The token is kept in memory until a minute before it expires and renewed once when the API refuses it. `policy::set` and `policy::rollback` take a new token for each call and do not renew it, so that a save cannot move to another tailnet halfway. `base_url` takes only `https://api.tailscale.com`, since the token and the client secret go there; a loopback stand-in (for tests) also needs `III_TAILSCALE_API_LOOPBACK=1` in the worker's environment, which the settings cannot set; requests never follow a redirect and never leave it.
 
-Give the OAuth client only the scopes for what it should do: `devices:core` and `devices:routes`, and their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
+Give the OAuth client only the scopes for what it should do: `devices:core`, `devices:routes` and `policy_file`, and their `:read` forms. To set tags, the client must own them in the policy's `tagOwners`.
 
 `authorize`, `expire`, `rename`, `tags::set`, `key-expiry::set` and `ip::set` read the device back after the change and answer `{ device, applied, refreshed, refresh_error }`. A failed change is an error. Once the change has succeeded it stands: when the read back fails, the call still succeeds with `refreshed: null` and `refresh_error` saying why (`<code>: …`), so retry only `devices::get`, never the change.
 
-**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`).
+**Access policy.** A wrong policy can cut you off from your own machines, so `policy::set`:
+
+- takes the etag from `policy::get` and refuses when the policy changed since;
+- validates the new policy with its own tests plus `api.policy_required_tests`, and saves nothing when one fails (warnings alone do not stop a save);
+- first keeps the version it replaces, and saves nothing until the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker says that version is persisted.
+
+`policy::rollback` restores the kept version by the `rollback_id` that `set` returned, with the same validation, and keeps what it replaces in turn. One version is kept, whatever the tailnet: the one the last save replaced. It refuses when the policy was changed again since, unless `force=true`, and restores only on the tailnet that kept it, even with `force`: the one named in `api.tailnet`, or with `-` the one whose devices the credential lists (so `-` needs `devices:core:read`). A version kept under another `api.tailnet` counts as another tailnet's, also when both name the same one: set it back to restore that version.
+
+- **The save went through** once `set` answers. `recorded: false` with a `record_error` means only that the new version was not noted beside the kept one: do not save again; `rollback` may then ask for `force=true`.
+- **An error that names a `rollback_id`** and says the policy may have been saved means the admin API gave no answer to the save, or a 5xx. The kept version stays: read `policy::get` before anything else.
+- **Any other error from the function** means the policy was not changed, and the earlier rollback point stays or is put back. The error says so when `state` did not confirm that.
+- **A call that timed out on the caller's side** says nothing: the save goes on in the worker and can still land. A save makes several admin API requests, each up to `api.timeout_ms`, so give the call a longer timeout, and read `policy::get` after one that ran out.
+
+Keeping the version needs `state` 0.24.0 or newer, with storage that outlives the worker. `state` 0.23 can confirm a write it holds only in memory (`store_method: in_memory`), and nothing in its answer tells the two apart. With the `redis` adapter, whether the version survives a restart of Redis is up to Redis's own persistence settings. One gap is left on the very first use: `state` writes the claim on the scope (below) at its next periodic save, a few seconds later by default. If it is killed before that, the claim is made anew and drops the version kept in between.
+
+The kept version lives in a scope the worker claims (`state::claim-namespace`), out of reach of the public `state::*` functions; the first claim drops what was there before. The claim's own accessors (`tailscale::state::*`) do not check their caller, so another worker could still write there; `iii-permissions.yaml` denies them to agents, the harness lets no agent call or observe them, and `fp::pipe` and `code-runner` refuse them too.
+
+Use the required tests so that no policy can take your own access away:
+
+```yaml
+api:
+  policy_required_tests:
+    - src: you@example.com
+      accept: ["tag:server:22", "tag:server:443"]
+```
+
+**Credentials never pass through a function.** Answers have every key, token and secret withheld (`"[withheld]"`). The policy file is the exception: `policy::get` answers it, and `state` keeps it, exactly as stored, since a save would otherwise lose what was withheld. Do not write a credential into it, in a comment either.
 
 ## Run from source with compose
 
@@ -130,4 +157,5 @@ The first build runs `pnpm install && pnpm build` inside `ui/` (Node 22 on PATH)
 - `serve::add` targets must be a local port, a loopback URL, or an absolute path; the Console target for `share` must be a loopback URL pointing at the Console root.
 - A `whois` that names a `capability` needs approval for agents, since it reads what the tailnet policy grants a machine. A worker that calls it directly does not go through these rules.
 - Responses never include node keys, private keys, or login secrets, nor capability maps beyond the grants of the one capability `whois` is asked for; `tailscale debug prefs` is read for preferences and its `Config` block is dropped.
-- Every admin API function needs approval, reads (`devices::list`, `get`, `routes::list`) included: with an admin credential they read owner logins, hostnames and subnet routes across the credential's whole inventory, not just the peers this node sees. An operator who wants agents to read that inventory grants those three in `iii-permissions.yaml` explicitly. Changing a device's tags or routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.
+- Nobody can observe the `policy::*` functions: an observer would get the policy without the approval a call needs.
+- Every admin API function needs approval, reads included: with an admin credential `devices::list`, `get` and `routes::list` read owner logins, hostnames and subnet routes across the credential's whole inventory, not just the peers this node sees, and `policy::get`, `validate` and `preview` show the people, groups and tags of the access policy. An operator who wants agents to read those grants them in `iii-permissions.yaml` explicitly. Changing the policy, a device's tags or its routes can cut devices off, including the one you are on; the admin console stays reachable over the internet to undo it.

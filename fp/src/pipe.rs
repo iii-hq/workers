@@ -339,6 +339,7 @@ fn forbidden_unprefixed_step(
     // turn an agent's request into a privileged read or namespace claim.
     if function_id == "state::claim-namespace"
         || function_id.starts_with("provider-openai-codex::state::")
+        || function_id.starts_with("tailscale::state::")
     {
         return Some("operator-only state functions are not supported in a pipe");
     }

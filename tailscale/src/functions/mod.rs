@@ -3,6 +3,7 @@ pub mod devices;
 pub mod files;
 pub mod node;
 pub mod peers;
+pub mod policy;
 pub mod share;
 
 use std::process::Stdio;
@@ -83,8 +84,9 @@ macro_rules! register_fn {
 pub(crate) use register_fn;
 
 /// Registers a tailnet admin API function: the handler gets the shared [`crate::api::Api`].
+/// With a `title`, what a person calls it, the function also refuses observers.
 macro_rules! register_api_fn {
-    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path) => {{
+    ($iii:expr, $api:expr, $id:expr, $desc:expr, $input:ty, $handler:path $(, $title:expr)?) => {{
         let api = $api.clone();
         $iii.register_function(
             $id,
@@ -96,7 +98,8 @@ macro_rules! register_api_fn {
                         .map_err(iii_sdk::errors::Error::Handler)
                 }
             })
-            .description($desc),
+            .description($desc)
+            $(.metadata(serde_json::json!({ "title": $title })).observable(false))?,
         );
     }};
 }
@@ -110,6 +113,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
     specs.extend(files::catalog());
     specs.extend(admin::catalog());
     specs.extend(devices::catalog());
+    specs.extend(policy::catalog());
     specs
 }
 
@@ -125,6 +129,7 @@ pub fn register_all(iii: &IIIClient, config: SharedConfig) {
         crate::api::engine(iii.clone()),
     ));
     devices::register(iii, &api);
+    policy::register(iii, &api);
 }
 
 pub(crate) async fn run_output(config: &WorkerConfig, args: &[&str]) -> Result<Vec<u8>, String> {

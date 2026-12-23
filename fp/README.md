@@ -202,6 +202,6 @@ fp::batch { calls: [
   `archive`/`restore`, `kanban::release::create`/`update`/`ship`/`reopen`,
   `kanban::label::convert`; kanban deletes stay refused). The 7 policy-denied
   `database::*` ids are refused only while the approval gate runs.
-  `state::claim-namespace`, `provider-openai-codex::state::*` and
-  `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
+  `state::claim-namespace`, `provider-openai-codex::state::*`,
+  `tailscale::state::*` and `mcp-client::*` remain operator-only and cannot be pipe steps, even when the
   pipe itself is approved.

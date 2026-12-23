@@ -1,0 +1,84 @@
+{
+  "description": "Check a policy file without saving it: Tailscale parses it and runs its tests, plus the worker's required tests. Changes nothing.",
+  "function_id": "tailscale::policy::validate",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "policy": {
+        "description": "A whole policy file, HuJSON or JSON.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "policy"
+    ],
+    "title": "PolicyInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TestFailure": {
+        "properties": {
+          "errors": {
+            "description": "Failed tests; any error makes the policy invalid.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "src": {
+            "description": "The source the test ran as (a user, group, tag or address).",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings, which do not stop a save (for example a group not synced yet).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors",
+          "src",
+          "warnings"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "failures": {
+        "description": "What it found, per source: errors, and warnings a valid policy can have as well.",
+        "items": {
+          "$ref": "#/definitions/TestFailure"
+        },
+        "type": "array"
+      },
+      "message": {
+        "description": "Tailscale's summary of what it found; warnings give a valid policy one too.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "required_tests": {
+        "description": "How many of the worker's required tests were run with it.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "valid": {
+        "description": "Whether the policy parses and every test passes.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "failures",
+      "required_tests",
+      "valid"
+    ],
+    "title": "ValidateOutput",
+    "type": "object"
+  }
+}

@@ -82,7 +82,7 @@ impl Tokens {
         Ok(token)
     }
 
-    async fn fetch(&self, settings: &ApiConfig) -> Result<(String, Duration), String> {
+    pub(super) async fn fetch(&self, settings: &ApiConfig) -> Result<(String, Duration), String> {
         let hook_note = if settings.auth_provider.trim().is_empty() {
             "api.auth_provider is empty".to_string()
         } else if !self.hook_available().await {

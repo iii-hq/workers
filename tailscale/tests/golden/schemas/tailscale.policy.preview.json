@@ -1,0 +1,103 @@
+{
+  "description": "Show which rules of a policy file (not saved) would match a user (type=user, preview_for=login) or a destination (type=ipport, preview_for=100.64.0.1:22). Changes nothing.",
+  "function_id": "tailscale::policy::preview",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PreviewType": {
+        "oneOf": [
+          {
+            "description": "Rules matching a user (`preview_for` is a login name).",
+            "enum": [
+              "user"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Rules matching a destination (`preview_for` is `ip:port`).",
+            "enum": [
+              "ipport"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "policy": {
+        "description": "A whole policy file, HuJSON or JSON.",
+        "type": "string"
+      },
+      "preview_for": {
+        "description": "A login name, or `ip:port`.",
+        "type": "string"
+      },
+      "type": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/PreviewType"
+          }
+        ],
+        "description": "`user` or `ipport`."
+      }
+    },
+    "required": [
+      "policy",
+      "preview_for",
+      "type"
+    ],
+    "title": "PreviewInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "RuleMatch": {
+        "properties": {
+          "line": {
+            "description": "Line of the rule in the policy file.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ports": {
+            "description": "Destinations and ports it allows.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "users": {
+            "description": "Users (or sources) the rule covers.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ports",
+          "users"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "matches": {
+        "description": "Rules that match.",
+        "items": {
+          "$ref": "#/definitions/RuleMatch"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "matches"
+    ],
+    "title": "PreviewOutput",
+    "type": "object"
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "description": "Save a new access policy. It is validated first (its tests and the worker's required tests) and nothing is saved if any fails; `etag` from policy::get makes it refuse when someone changed the policy since. The replaced version is kept: policy::rollback with the returned rollback_id restores it. A policy can cut devices off, including the one you are on.",
+  "function_id": "tailscale::policy::set",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "etag": {
+        "description": "The etag policy::get returned; the save is refused when the policy changed since.",
+        "type": "string"
+      },
+      "policy": {
+        "description": "The whole new policy file, HuJSON or JSON; saved exactly as given.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "etag",
+      "policy"
+    ],
+    "title": "SetInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "TestFailure": {
+        "properties": {
+          "errors": {
+            "description": "Failed tests; any error makes the policy invalid.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "src": {
+            "description": "The source the test ran as (a user, group, tag or address).",
+            "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings, which do not stop a save (for example a group not synced yet).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "errors",
+          "src",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "ValidateOutput": {
+        "properties": {
+          "failures": {
+            "description": "What it found, per source: errors, and warnings a valid policy can have as well.",
+            "items": {
+              "$ref": "#/definitions/TestFailure"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "Tailscale's summary of what it found; warnings give a valid policy one too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required_tests": {
+            "description": "How many of the worker's required tests were run with it.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "valid": {
+            "description": "Whether the policy parses and every test passes.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "failures",
+          "required_tests",
+          "valid"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "etag": {
+        "description": "The new version's etag; absent when the API did not say (read it with policy::get).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "previous_etag": {
+        "description": "The replaced version's etag.",
+        "type": "string"
+      },
+      "record_error": {
+        "description": "Why it was not noted. Do not save the policy again for this.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recorded": {
+        "description": "Whether the new version was noted beside the kept one. The policy is saved either way; when false, policy::rollback may ask for force=true.",
+        "type": "boolean"
+      },
+      "rollback_id": {
+        "description": "Pass to policy::rollback to restore the version this replaced.",
+        "type": "string"
+      },
+      "validation": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ValidateOutput"
+          }
+        ],
+        "description": "The validation the save passed."
+      }
+    },
+    "required": [
+      "previous_etag",
+      "recorded",
+      "rollback_id",
+      "validation"
+    ],
+    "title": "SaveOutput",
+    "type": "object"
+  }
+}

@@ -8,13 +8,16 @@
 # tailscale::devices::* function, reads included, does too: with an admin API
 # credential the reads see owners, hostnames and subnet routes across the
 # credential's whole inventory, not just this node's peers, so an operator
-# grants them explicitly. The config-reload callback and the Console asset
-# function are bus-internal.
+# grants them explicitly. So does every tailscale::policy::* function: the
+# access policy names people, groups and tags. The config-reload callback and
+# the Console asset function are bus-internal.
 version: 1
 
 rules:
   - '!tailscale::on-config-change'
   - '!tailscale::ui-content'
+  # The accessors of the policy rollback scope: nobody but the worker writes there.
+  - '!tailscale::state::*'
   - tailscale::status
   - tailscale::configuration
   - tailscale::version

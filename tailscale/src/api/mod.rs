@@ -4,9 +4,11 @@
 //! Every request goes through [`Api::send`], which takes a short-lived access
 //! token from [`credentials`] and pins the request to the configured origin.
 //! Every function passes what it returns through [`secrets::withhold`] or
-//! picks typed fields that hold no credential.
+//! picks typed fields that hold no credential. `policy::get` alone answers the
+//! file as stored: what it left out, the next save would lose.
 
 pub mod credentials;
+pub mod hujson;
 pub mod secrets;
 
 use std::future::Future;
@@ -127,14 +129,17 @@ pub struct Api {
     config: SharedConfig,
     engine: EngineCall,
     http: reqwest::Client,
-    tokens: credentials::Tokens,
+    tokens: Arc<credentials::Tokens>,
+    /// The one token of a [`Api::held`] client.
+    held: Option<String>,
 }
 
 impl Api {
     pub fn new(config: SharedConfig, engine: EngineCall) -> Self {
         Self {
             config,
-            tokens: credentials::Tokens::new(engine.clone()),
+            tokens: Arc::new(credentials::Tokens::new(engine.clone())),
+            held: None,
             engine,
             http: reqwest::Client::builder()
                 // A credential must never follow a redirect to another origin.
@@ -142,6 +147,21 @@ impl Api {
                 .build()
                 .expect("reqwest client builds"),
         }
+    }
+
+    /// This client with the settings as they are now and one new token, for as long as it lives.
+    /// Several requests that must reach the same tailnet go through one of these: neither a
+    /// change of the settings nor a renewed token moves it to another.
+    pub async fn held(&self) -> Result<Self, String> {
+        let config = self.config.load_full();
+        let (token, _) = self.tokens.fetch(&config.api).await?;
+        Ok(Self {
+            config: Arc::new(arc_swap::ArcSwap::new(config)),
+            engine: self.engine.clone(),
+            http: self.http.clone(),
+            tokens: self.tokens.clone(),
+            held: Some(token),
+        })
     }
 
     pub fn settings(&self) -> ApiConfig {
@@ -157,14 +177,17 @@ impl Api {
         format!("/tailnet/{}{rest}", self.settings().tailnet)
     }
 
-    /// Send a request, renewing the token once if the API refuses it.
+    /// Send a request, renewing the token once if the API refuses it (never a [`Api::held`] one).
     pub async fn send(&self, request: Request) -> Result<Response, String> {
         let settings = self.settings();
         let mut renewed = false;
         loop {
-            let token = self.tokens.token(&settings).await?;
+            let token = match &self.held {
+                Some(token) => token.clone(),
+                None => self.tokens.token(&settings).await?,
+            };
             let response = self.send_once(&settings, &request, &token).await?;
-            if response.status == 401 && !renewed {
+            if response.status == 401 && !renewed && self.held.is_none() {
                 self.tokens.forget();
                 renewed = true;
                 continue;

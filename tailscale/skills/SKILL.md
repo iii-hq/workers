@@ -3,8 +3,8 @@ name: tailscale
 description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
-  Taildrop, certificates, and through the admin API every device
-  and its routes. Use it for anything a person
+  Taildrop, certificates, and through the admin API every device,
+  its routes and the access policy. Use it for anything a person
   would otherwise do with the `tailscale` CLI, the Tailscale app or the admin
   console.
 ---
@@ -41,7 +41,8 @@ unless `serve::reset` is called with `confirm=true`.
 - A person wants to send a file to another device or collect files from the
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
-- A person wants a device approved, tagged or removed, or its routes enabled.
+- A person wants a device approved, tagged or removed, its routes enabled, or
+  the access policy read, tested or changed.
 
 ## Boundaries
 
@@ -50,8 +51,8 @@ unless `serve::reset` is called with `confirm=true`.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
 - `whois` with a `capability` goes to approval: it reads the tailnet policy.
-- Every `devices::*` function goes to approval, reads included, unless an
-  operator granted it: the admin API reads every device the credential sees.
+- Every `devices::*` and `policy::*` function goes to approval, reads included,
+  unless an operator granted it: they show the whole tailnet.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
@@ -66,9 +67,12 @@ unless `serve::reset` is called with `confirm=true`.
   in its own settings); expect an error there.
 - `serve::add` targets must be a local port, a loopback URL, or an absolute
   path; `file::send` paths and `cert` output paths must be absolute.
-- The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
-  edit the tailnet policy file.
-- Tag and route changes can cut devices off, the person's own included.
+- The worker does not run `tailscale ssh`, `nc`, or `web`.
+- Policy, tag and route changes can cut devices off, the person's own
+  included: try a policy with `policy::validate` and `policy::preview` first.
+- A `policy::set` or `policy::rollback` that answers has saved, also with
+  `recorded: false`: do not repeat it. When an error says the policy may have
+  been saved, or the call timed out, read `policy::get` before anything else.
 
 ## Functions
 
@@ -115,3 +119,4 @@ Tailnet (admin API):
 
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
+- `tailscale::policy::get` / `tailscale::policy::validate` / `tailscale::policy::preview` / `tailscale::policy::set` / `tailscale::policy::rollback` — read the access policy, test a draft, see which rules match, save a validated one, undo the last save.

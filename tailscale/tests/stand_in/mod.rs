@@ -3,7 +3,7 @@
 //! (`auth::get_token`, `secrets::*`, `state::*`), kept in memory.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -21,8 +21,25 @@ pub struct Engine {
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
     pub claimed: Vec<String>,
+    /// How each `tailscale::state::compare-and-set` ends, in order; `Persisted` once empty.
+    pub flushes: VecDeque<Flush>,
     /// Every call made, in order: (function id, payload).
     pub calls: Vec<(String, Value)>,
+}
+
+/// What becomes of a compare-and-set on the claimed scope.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Flush {
+    #[default]
+    Persisted,
+    /// Swapped in memory, then the flush fails: an error, with the new value in memory.
+    Fails,
+    /// A `state` worker from before `durable`: swapped, and no word on persistence.
+    Unacknowledged,
+    /// A `state` worker that keeps everything in memory.
+    Volatile,
+    /// Someone else wrote the record first.
+    Conflict,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -83,10 +100,15 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Ok(json!({ "swapped": true }))
         }
         "state::claim-namespace" => {
+            let mut claimed = false;
             for scope in payload["scopes"].as_array().into_iter().flatten() {
-                engine.claimed.push(scope.as_str().unwrap().to_string());
+                let scope = scope.as_str().unwrap().to_string();
+                if !engine.claimed.contains(&scope) {
+                    engine.claimed.push(scope);
+                    claimed = true;
+                }
             }
-            Ok(json!({ "claimed": true }))
+            Ok(json!({ "claimed": claimed }))
         }
         "tailscale::state::get" => {
             let key = (text("scope"), text("key"));
@@ -100,16 +122,36 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             if !engine.claimed.contains(&key.0) {
                 return Err("remote error (FORBIDDEN): scope not claimed".to_string());
             }
+            let durable = payload["durable"] == true;
+            // Only durable writes take a planned ending: the claim's own cleanup is not one.
+            let flush = if durable {
+                engine.flushes.pop_front().unwrap_or_default()
+            } else {
+                Flush::Persisted
+            };
             let current = engine.state.get(&key).cloned();
             let matches = match payload.get("expected") {
                 None => current.is_none(),
                 Some(expected) => current.as_ref() == Some(expected),
             };
-            if !matches {
-                return Ok(json!({ "swapped": false, "current": current }));
+            if !matches || flush == Flush::Conflict {
+                return Ok(json!({ "swapped": false, "current": current, "durable": durable }));
             }
-            engine.state.insert(key, payload["value"].clone());
-            Ok(json!({ "swapped": true }))
+            if payload["value"].is_null() {
+                engine.state.remove(&key);
+            } else {
+                engine.state.insert(key, payload["value"].clone());
+            }
+            match flush {
+                Flush::Fails => Err(
+                    "remote error (FLUSH_ERROR): private state could not be persisted".to_string(),
+                ),
+                Flush::Unacknowledged => Ok(json!({ "swapped": true })),
+                Flush::Volatile => {
+                    Ok(json!({ "swapped": true, "durable": durable, "volatile": true }))
+                }
+                _ => Ok(json!({ "swapped": true, "durable": durable })),
+            }
         }
         other => Err(format!("remote error (function_not_found): {other}")),
     }
