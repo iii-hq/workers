@@ -29,6 +29,9 @@ use crate::types::*;
 /// the brief's `push` whole, as one argument (D-126).
 pub(crate) const ARGUMENTS: &str = "with the arguments `{handoff_id, repository, branch, files, pull_request, message}`, each at the top: a commit `message` of yours, and the others copied out of `push` of `iii-cloud::handoff::brief`";
 
+/// What a fix's agent adds to them. It is apart, as a call without it is a good one.
+pub(crate) const CHANGES: &str = "Say what you changed in it too, for the person: `changes: [{what, files, tested}]`, one for each change, where `tested` is the exact command you tested it with after its last edit (run it alone, with no `|` or `;`), `run` when starting the app here is what tests it, or `no`.";
+
 /// The files a refusal names, at most.
 const NAMED: usize = 20;
 
@@ -72,6 +75,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     let none = env.production && !request.pull_request;
     crate::fix::hears(ctx, &h.id, none.then_some(SaidNo::PullRequest));
     let before = head(ws).await?;
+    let edited = crate::changes::changed_at(ws, &request.changes);
     let committed = commit(ws, &changed, &request.message).await?;
     let commit = head(ws).await?;
     // The commit itself is read: what it has is what goes, whatever changed while it was made.
@@ -89,6 +93,7 @@ pub async fn push(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPus
     if sent {
         send(ws, &h.branch, &commit, &lease).await?;
     }
+    crate::changes::tell(ctx, &h, ws, &request.changes, &edited, &commit).await;
 
     // What was sent stays sent: what fails from here on is part of the answer.
     let mut done = HandoffPushed {

@@ -477,6 +477,13 @@ and the earlier entry is `stopped`, `why: replaced`, with `goes_with`: one press
 next one works again, stops or fails. The deployment of one fix of this machine never closes the item of another as
 "Live again".
 
+A ready entry, or one with `goes_with`, says what the fix changed in `changes [{what, files [{file, added, removed, is}],
+tested, with, at}]`, as the `iii-cloud` worker tells it ("What the fix changed, and what was tested" in its README): the
+files are git's, `what` is the agent's words, and `tested` is `seen` (this machine has that test, `with` it, after the
+last edit), `said` (only the agent does) or `no`. The last one, with no `what`, has the files the agent said nothing of,
+and `more_files` counts the ones left out. Absent means not known. It is in memory only, like the agent's reasons, and of
+one conversation the newest fixes say it first, up to 40 KiB.
+
 **What the chat did.** Each action a conversation of the person takes through the control plane
 (`commands::execute`, `attention::respond`, `work::start`, `federation::set`, `channels::set`) is kept in words
 with where it shows: an activity, or the machine. The chat from iii cloud reads it with the transcript, as the

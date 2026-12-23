@@ -399,6 +399,68 @@ pub struct FixStatus {
     /// their changes too. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
+    /// Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the
+    /// files it said nothing of. Absent: git did not say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<FixChange>,
+    /// The files it changed that are not in `changes`, which has 60 at most.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+/// A change of a fix.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixChange {
+    /// The agent's words for it. Absent: it said nothing of these files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    pub files: Vec<FixFile>,
+    /// Absent: nobody said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested: Option<Tested>,
+    /// The command, as the agent ran it, or `run`: the app, run here by this worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// With `seen`: when that ended, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+/// Whether a change was tested, and who says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Tested {
+    /// This machine saw what the agent says tests it run after the last edit of its files, and pass.
+    Seen,
+    /// The agent says so, and this machine did not see it.
+    Said,
+    /// The agent says it did not test it.
+    No,
+}
+
+/// A file a fix changed, as git has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FixFile {
+    pub file: String,
+    /// Lines. Absent: the file is not text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// Absent: it was there before, and still is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is: Option<FileIs>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileIs {
+    New,
+    Deleted,
 }
 
 /// What a fix in the queue waits for.
@@ -1559,6 +1621,33 @@ pub struct Fix {
     /// Of a kept fix: the hand-off whose deploy put it up, itself or one that had its commits.
     #[serde(default)]
     pub up: Option<String>,
+    /// What its agent said it changed, when it last sent it.
+    #[serde(default)]
+    pub told_changes: Option<ToldChanges>,
+}
+
+/// What an agent said of the changes of a commit it sent, and what this machine saw of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToldChanges {
+    pub commit: String,
+    pub changes: Vec<ToldChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToldChange {
+    pub what: Option<String>,
+    pub files: Vec<String>,
+    /// `no`, `yes` (with nothing named), `run` or the command. None: it did not say.
+    pub tested: Option<String>,
+    /// The run of that command this machine has, after the last edit of the files.
+    pub seen: Option<TestRun>,
+}
+
+/// When a command was asked for, and when it ended, in Unix milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TestRun {
+    pub began: i64,
+    pub ended: i64,
 }
 
 /// What of sending a fix the person does not want. Their word comes before the worker's.
@@ -1683,6 +1772,26 @@ pub struct HandoffPushRequest {
     /// `iii-cloud::check`).
     #[serde(default)]
     pub cause_found: Option<bool>,
+    /// What you changed, for the person to read before they deploy: one entry for each change. It
+    /// holds nothing back, and a file you leave out is shown to them as one you said nothing of.
+    #[serde(default, deserialize_with = "crate::changes::lenient")]
+    pub changes: Vec<SaidChange>,
+}
+
+/// A change, as the agent that made it says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SaidChange {
+    /// What it does, in one short plain line: "Reads the port from the settings".
+    #[serde(default)]
+    pub what: Option<String>,
+    /// The files it is in, as `files` names them.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// How you tested it after its last edit: the exact command, run alone (after a `|` or a `;`
+    /// nobody can tell whether it passed); `run` when starting the app here is what tests it; `no`
+    /// when you did not test it.
+    #[serde(default)]
+    pub tested: Option<String>,
 }
 
 /// `iii-cloud::handoff::push` output.

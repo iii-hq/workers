@@ -694,8 +694,8 @@ fn says(function: &str) -> &'static [&'static str] {
         "github::run::rerun" | "github::run::cancel" => &["repo", "run_id"],
         "github::workflow::run" => &["repo", "workflow", "ref", "inputs"],
         "github::release::create" => &["repo", "tag", "draft"],
-        // The worker takes no hand-off but the calling chat's own, and `cause_found` changes only what
-        // the page says of the fix.
+        // The worker takes no hand-off but the calling chat's own, and `cause_found` and `changes`
+        // change only what the page says of the fix.
         "iii-cloud::handoff::push" => &[
             "repository",
             "branch",
@@ -705,6 +705,7 @@ fn says(function: &str) -> &'static [&'static str] {
             "handoff_id",
             "id",
             "cause_found",
+            "changes",
         ],
         "worktree::create" => &["repo_path", "branch"],
         "worktree::remove" => &["worktree_id", "delete_branch", "force"],

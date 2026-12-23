@@ -214,6 +214,7 @@ pub(crate) async fn start(
         over,
         landed: None,
         up: None,
+        told_changes: None,
     }));
     // The brief answers for this hand-off from its first call on.
     let marker = handoff.marker.clone();
@@ -656,6 +657,7 @@ async fn join(
                 over: None,
                 landed: None,
                 up: None,
+                told_changes: None,
             };
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|x| x.id == h.id) {
@@ -1571,6 +1573,11 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             }
         }
         let ready = check.filter(|_| state == FixState::Ready);
+        let (changes, more_files) = match &ready {
+            Some(c) => crate::changes::of(Path::new(&h.workspace_path), fix, c).await,
+            None => None,
+        }
+        .unwrap_or_default();
         let pull = fix
             .pull
             .as_ref()
@@ -1600,6 +1607,8 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             waits_for: None,
             goes_with: None,
             carries: vec![],
+            changes,
+            more_files,
         });
     }
     crate::kept::go_together(ctx, &mut out).await;
@@ -1653,6 +1662,8 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         waits_for,
         goes_with: None,
         carries: vec![],
+        changes: vec![],
+        more_files: 0,
     }
 }
 

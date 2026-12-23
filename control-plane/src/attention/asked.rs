@@ -373,8 +373,8 @@ fn last_said(messages: &[TranscriptMessage], asked_at: i64) -> Option<String> {
         .find_map(|message| ending(&message.text))
 }
 
-/// What the agent wrote to say why it makes the call.
-fn told(text: &str) -> Option<String> {
+/// What the agent wrote to say why it makes a call, or what a change of its fix does.
+pub(crate) fn told(text: &str) -> Option<String> {
     let line = plain_lines(&clean(text)).collect::<Vec<_>>().join(" ");
     (!line.is_empty()).then(|| shorten(&line))
 }

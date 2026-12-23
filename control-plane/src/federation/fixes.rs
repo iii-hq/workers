@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::remote::{Outcome, failed, refused, refused_with};
 use super::{SharedProject, Startable, cloud};
+use crate::attention::asked;
 use crate::ctx::Ctx;
 
 const HANDOFF_FN: &str = "iii-cloud::handoff";
@@ -33,6 +34,8 @@ const REFUSAL: Duration = Duration::from_secs(5);
 /// How long a fix is told of, and how many of one conversation.
 const TOLD_MS: i64 = 14 * 24 * 3_600_000;
 const TOLD_MAX: usize = 10;
+/// How much the fixes of one conversation say of what they changed: a part of the names has 60 KiB.
+const CHANGES_BYTES: usize = 40 * 1024;
 
 // --- the order ----------------------------------------------------------------------------------
 
@@ -297,6 +300,92 @@ pub struct Told {
     pub goes_with: Option<String>,
     /// The fixes that go up with this one, when it is ready.
     pub carries: Vec<String>,
+    #[serde(flatten)]
+    pub changed: Changed,
+}
+
+/// What a ready fix changed: the files are git's, and the rest is what its agent said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Changed {
+    /// Last, the files the agent said nothing of. Empty when the worker does not say it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Change>,
+    /// The files that are not in `changes`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more_files: u32,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Change {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    pub files: Vec<ChangedFile>,
+    /// `seen` (this machine has the test), `said` (only the agent does) or `no`. Absent: nobody said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tested: Option<String>,
+    /// The command, or `run` for the app run here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChangedFile {
+    pub file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u32>,
+    /// `new` or `deleted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is: Option<String>,
+}
+
+impl Changed {
+    /// As a browser reads it: what this version does not know of a test is not known.
+    fn known(mut self) -> Self {
+        for change in &mut self.changes {
+            change.what = change.what.as_deref().and_then(asked::told);
+            if !["seen", "said", "no"].contains(&change.tested.as_deref().unwrap_or_default()) {
+                (change.tested, change.with, change.at) = (None, None, None);
+            }
+        }
+        self
+    }
+
+    fn of(conn: &Connection, handoff: &str) -> rusqlite::Result<Self> {
+        let kept: Option<String> = conn
+            .prepare_cached("SELECT changes FROM fix_changes WHERE handoff_id = ?1")?
+            .query_row([handoff], |r| r.get(0))
+            .optional()?;
+        let kept = kept.and_then(|kept| serde_json::from_str(&kept).ok());
+        Ok(kept.unwrap_or_default())
+    }
+
+    /// Beside the row of its fix, and gone with this process: the agent's words are in it.
+    fn keep(&self, conn: &Connection, handoff: &str) -> rusqlite::Result<bool> {
+        if Self::of(conn, handoff)? == *self {
+            return Ok(false);
+        }
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO fix_changes (handoff_id, changes) VALUES (?1, ?2)",
+        )?
+        .execute(params![handoff, json!(self).to_string()])?;
+        conn.execute(
+            "DELETE FROM fix_changes WHERE handoff_id NOT IN
+                 (SELECT json_extract(last, '$.handoff_id') FROM fixes)",
+            [],
+        )?;
+        Ok(true)
+    }
 }
 
 /// Where a fix is told while it waits behind a message that the person did not send yet: that one has no
@@ -520,7 +609,10 @@ pub(super) fn keep(
             project,
         };
         match before {
-            Some(b) if b.activity == activity && b.last == last => continue,
+            Some(b) if b.activity == activity && b.last == last => {
+                moved |= fix.changed.clone().known().keep(conn, &fix.handoff_id)?;
+                continue;
+            }
             Some(b) if b.activity == activity => set_last(conn, b, &last, None)?,
             _ => {
                 // The worker still has one in hand that is live or put aside here.
@@ -549,6 +641,7 @@ pub(super) fn keep(
                 )?;
             }
         }
+        fix.changed.clone().known().keep(conn, &fix.handoff_id)?;
         moved = true;
     }
     for row in open_rows(conn)? {
@@ -633,6 +726,9 @@ pub(super) struct Entry {
     /// The fixes that its press puts live with it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     carries: Vec<String>,
+    /// What it changed, when it is ready or goes with one.
+    #[serde(flatten)]
+    changed: Changed,
     /// Absent until the person asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     deploy: Option<Deploy>,
@@ -686,6 +782,14 @@ pub(super) fn shown(
             true => ERRORS.into(),
             false => row.about,
         };
+        // The fixes of a conversation go in one piece, with room for it: the newest say what they
+        // changed first.
+        let used = |entry: &Entry| json!(entry.changed).to_string().len();
+        let used: usize = out[at].1.iter().map(used).sum();
+        let mut changed = Changed::of(conn, &last.handoff_id)?;
+        if used + json!(changed).to_string().len() > CHANGES_BYTES {
+            changed = Changed::default();
+        }
         out[at].1.push(Entry {
             handoff_id: last.handoff_id,
             environment_id: row.environment,
@@ -703,6 +807,7 @@ pub(super) fn shown(
             waits_for: last.waits_for,
             goes_with: last.goes_with,
             carries: last.carries,
+            changed,
             deploy: last.deploy.map(|d| Deploy { at: None, ..d }),
         });
     }
@@ -1287,6 +1392,88 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn a_ready_fix_says_what_it_changed_and_the_disk_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let file = |name: &str| json!({ "file": name, "added": 4, "removed": 1 });
+        let changes = |what: &str| {
+            json!([
+                { "what": what, "files": [file("src/server.ts")],
+                  "tested": "seen", "with": "pnpm test", "at": 7 },
+                { "what": "Adds it", "files": [{ "file": "a.png", "is": "new" }], "tested": "no" },
+                { "files": [file("package.json")] },
+            ])
+        };
+        // As the worker says it; and with a word of a later version of it.
+        let ready = |handoff: &str, about: &str, changes: Value| -> Told {
+            serde_json::from_value(json!({
+                "handoff_id": handoff, "session_id": "s1", "environment_id": ENV, "about": about,
+                "deployment_id": about, "state": "ready", "commit": handoff, "changes": changes, "more_files": 2,
+            }))
+            .unwrap()
+        };
+        store
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                let (now, none) = (now_ms(), BTreeMap::new());
+                let first = ready("h1", "d41", changes("Reads the `port` **sesame**"));
+                assert!(keep(c, std::slice::from_ref(&first), &none, now)?);
+                assert!(!keep(c, std::slice::from_ref(&first), &none, now)?);
+                let said = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (&said["changes"], &said["more_files"]),
+                    (&changes("Reads the port sesame"), &json!(2))
+                );
+                // Only what it says of its changes is new.
+                let mut later = changes("Reads it");
+                later[1]["tested"] = json!("proven");
+                let later = ready("h1", "d41", later);
+                assert!(keep(c, std::slice::from_ref(&later), &none, now)?);
+                let said = all(c)["s1"][0]["changes"].clone();
+                assert_eq!(said[0]["what"], "Reads it");
+                assert_eq!(said[1].get("tested"), None);
+                // It works again: what it was is not what it will be. A worker that does not say it is
+                // the same.
+                assert!(keep(c, &[told("h1", "s1", "working")], &none, now)?);
+                let quiet = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (quiet.get("changes"), quiet.get("more_files")),
+                    (None, None)
+                );
+
+                // With too much to say in one conversation, the earlier ones say nothing of it, and are
+                // there.
+                let long = |name: &str| {
+                    let files: Vec<Value> = (0..60)
+                        .map(|at| file(&format!("{name}/{}{at}", "x".repeat(400))))
+                        .collect();
+                    json!([{ "files": files }])
+                };
+                keep(
+                    c,
+                    &[ready("h1", "d41", long("a")), ready("h2", "d42", long("b"))],
+                    &none,
+                    now,
+                )?;
+                let said = all(c)["s1"].clone();
+                let of = |at: usize| said[at].get("changes").is_some();
+                assert_eq!(
+                    (said.as_array().unwrap().len(), of(0), of(1)),
+                    (2, true, false)
+                );
+                assert!(said.to_string().len() < 60 * 1024);
+                keep(c, &[first], &none, now)?;
+                Ok(())
+            })
+            .unwrap();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let there = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(!there("sesame") && !there("pnpm test"));
+        }
+    }
+
     /// D-120: the ready one stays as it was while the next one works, then says with which it goes.
     #[test]
     fn a_ready_fix_says_what_goes_with_it() {
@@ -1506,6 +1693,7 @@ mod tests {
                 waits_for: None,
                 goes_with: None,
                 carries: vec![],
+                changed: Changed::default(),
                 state: "ready".into(),
                 why: None,
                 files: 0,

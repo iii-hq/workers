@@ -432,7 +432,8 @@ fn a_line_that_leaves_something_out_says_so_in_a_field() {
         (
             "iii-cloud::handoff::push",
             json!({ "handoff_id": "h", "repository": "a/b", "branch": "iii-cloud/ready-dev", "files": ["a"],
-                "message": "Fix", "pull_request": true, "cause_found": true }),
+                "message": "Fix", "pull_request": true, "cause_found": true,
+                "changes": [{ "what": "Fixes it", "files": ["a.rs"], "tested": "no" }] }),
         ),
     ] {
         assert!(!cut(function, arguments), "{function}: all of it is said");

@@ -2342,6 +2342,7 @@ impl World {
             message: "Point the release at the new script\n\nThe old one was renamed.".into(),
             pull_request: push.pull_request,
             cause_found: None,
+            changes: vec![],
         }
     }
 
@@ -2508,6 +2509,179 @@ async fn one_call_takes_a_fix_to_github_and_a_second_one_adds_nothing() {
     assert_eq!(git(&w.repo.checkout, &["status", "--porcelain"]), theirs);
 }
 
+/// A command of the agent and how it ended, as the page of a chat has them: with neither.
+fn a_run(w: &World, id: &str, script: &str, at: i64, exit_code: i64) {
+    let cwd = w.worktree();
+    let call = json!({"role": "assistant", "timestamp": at, "content": [{
+    "type": "function_call", "id": id, "function_id": "agent_call", "arguments": {
+        "function": "shell::exec", "description": "Running it",
+        "payload": {"command": "sh", "args": ["-c", script], "cwd": cwd},
+    }}]});
+    let result = json!({"role": "function_result", "function_call_id": id, "function_id": "shell::exec",
+        "is_error": false, "timestamp": at + 40, "content": [],
+        "details": {"exit_code": exit_code, "timed_out": false}});
+    let mut agent = w.agent.lock().unwrap();
+    agent.results.extend([call, result]);
+}
+
+/// The page of the chat leaves the arguments and the ends out, as the session manager does, and
+/// counts how many entries were asked for whole.
+fn collapsed(w: &World) -> Arc<Mutex<usize>> {
+    let asked = Arc::new(Mutex::new(0));
+    let agent = w.agent.clone();
+    let entry =
+        |at: usize, message: &Value| json!({"entry_id": format!("e{at}"), "message": message});
+    w.h.fake.on("session::messages-tail", move |_| {
+        let results = agent.lock().unwrap().results.clone();
+        let all = results.iter().enumerate().map(|(at, message)| {
+            let mut out = entry(at, message);
+            out["elided"] = json!(true);
+            let message = &mut out["message"];
+            message["details"] = Value::Null;
+            if let Some(call) = message["content"].get_mut(0) {
+                call["arguments"].as_object_mut().unwrap().remove("payload");
+            }
+            out
+        });
+        Ok(json!({"messages": all.collect::<Vec<_>>(), "has_more": false}))
+    });
+    let agent = w.agent.clone();
+    let count = asked.clone();
+    w.h.fake.on("session::messages-range", move |request| {
+        let results = agent.lock().unwrap().results.clone();
+        let ids = request["entry_ids"].as_array().unwrap();
+        *count.lock().unwrap() += ids.len();
+        let all = results
+            .iter()
+            .enumerate()
+            .map(|(at, message)| entry(at, message));
+        let all: Vec<Value> = all.filter(|e| ids.contains(&e["entry_id"])).collect();
+        Ok(json!({ "messages": all }))
+    });
+    asked
+}
+
+fn said(what: &str, files: &[&str], tested: &str) -> SaidChange {
+    SaidChange {
+        what: Some(what.into()),
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        tested: Some(tested.into()),
+    }
+}
+
+/// What the page is told of the fix that is ready.
+async fn changes(w: &World) -> Value {
+    let all = iii_cloud::fix::list(&w.h.ctx).await;
+    assert_eq!(all[0].state, FixState::Ready, "{all:?}");
+    json!(all[0].changes)
+}
+
+#[tokio::test]
+async fn a_ready_fix_says_what_it_changed_and_what_was_tested() {
+    let w = fixing().await;
+    let asked = collapsed(&w);
+    w.write("worker-compose.yaml", APP);
+    w.write("release.sh", "exit 0\n");
+    w.write("src/port.ts", "1\n2\n");
+    w.write("src/route.ts", "1\n");
+    w.write("src/late.ts", "1\n");
+    w.write("notes.md", "1\n");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let ran = now_ms();
+    a_run(&w, "c0", "pnpm test", ran - 60_000, 1);
+    a_run(&w, "c1", "cd src && pnpm test", ran, 0);
+    a_run(&w, "c2", "pytest -q", ran, 0);
+    a_run(&w, "c3", "pytest -q", ran + 1, 2);
+    a_run(&w, "c4", "pnpm lint", ran + 2, 0);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    // After its test.
+    w.write("src/late.ts", "2\n");
+
+    let mut request = w.request().await;
+    request.changes = vec![
+        said(
+            "Reads the port from the settings",
+            &["src/port.ts"],
+            "pnpm test",
+        ),
+        said("Adds the route /health", &["src/route.ts"], "no"),
+        said("Retries once", &["src/late.ts"], "pnpm test"),
+        said("Adds a release that ends", &["release.sh"], "pytest -q"),
+        said("The app starts", &["worker-compose.yaml"], "run"),
+    ];
+    let first = w.push(request.clone()).await.unwrap();
+    assert!(first.sent, "{first:?}");
+    // The four calls that ran something, and the ends of the two that were named.
+    assert_eq!(*asked.lock().unwrap(), 5 + 2);
+    w.the_run_passed().await;
+    // Said once: the call that repeats does not say it again.
+    request.changes = vec![];
+    let second = w.push(request.clone()).await.unwrap();
+    assert!(second.pull_request.is_some(), "{}", second.next);
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let new =
+        |file: &str, added: u32| json!({"file": file, "added": added, "removed": 0, "is": "new"});
+    let ran_here = told[4]["at"].clone();
+    assert!(ran_here.as_i64().is_some_and(|at| at >= ran), "{told}");
+    let compose = told[4]["files"].clone();
+    assert_eq!(compose[0]["file"], "worker-compose.yaml");
+    assert_eq!(
+        told,
+        json!([
+            {"what": "Reads the port from the settings", "files": [new("src/port.ts", 2)],
+             "tested": "seen", "with": "pnpm test", "at": ran + 40},
+            {"what": "Adds the route /health", "files": [new("src/route.ts", 1)], "tested": "no"},
+            // Changed after the test that passed, and a test whose last run did not.
+            {"what": "Retries once", "files": [new("src/late.ts", 1)], "tested": "said", "with": "pnpm test"},
+            {"what": "Adds a release that ends", "files": [new("release.sh", 1)], "tested": "said", "with": "pytest -q"},
+            {"what": "The app starts", "files": compose, "tested": "seen", "with": "run", "at": ran_here},
+            // The agent said nothing of this one.
+            {"files": [new("notes.md", 1)]},
+        ])
+    );
+
+    // The chat went on, past the test: what was seen was seen.
+    w.agent.lock().unwrap().results.clear();
+    request.changes = vec![said("Reads the port", &["./src/port.ts"], "pnpm test")];
+    w.push(request).await.unwrap();
+    let told = changes(&w).await;
+    assert_eq!(
+        (&told[0]["what"], &told[0]["tested"]),
+        (&json!("Reads the port"), &json!("seen"))
+    );
+}
+
+#[tokio::test]
+async fn an_agent_that_says_nothing_of_its_changes_has_its_fix_ready_all_the_same() {
+    let w = fixing().await;
+    let asked = collapsed(&w);
+    // The brief asks for it, and only of a fix.
+    let step = w.brief().await.brief.next_step;
+    assert!(
+        step.contains("`changes: [{what, files, tested}]`"),
+        "{step}"
+    );
+    w.write("worker-compose.yaml", APP);
+    w.write("release.sh", "exit 0\n");
+    let request = w.request().await;
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let sent = w.push(request).await.unwrap();
+    assert!(sent.pull_request.is_some(), "{}", sent.next);
+    w.ends(json!(null));
+    let told = changes(&w).await;
+    let only = told.as_array().unwrap();
+    assert_eq!(only.len(), 1, "{told}");
+    assert_eq!(only[0]["files"].as_array().unwrap().len(), 2);
+    assert_eq!(only[0].as_object().unwrap().len(), 1, "{told}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        0,
+        "the chat is not read for nothing"
+    );
+}
+
 #[tokio::test]
 async fn a_new_pull_request_says_the_whole_fix() {
     let w = fixing().await;
@@ -2576,6 +2750,7 @@ async fn a_turn_that_only_reads_and_a_risk_with_no_answer_send_nothing() {
         message: "Fix".into(),
         pull_request: true,
         cause_found: None,
+        changes: vec![],
     };
     w.refuses(request.clone(), "NOT_AUTHORIZED", &["only reads"])
         .await;
@@ -5143,6 +5318,7 @@ impl World {
             message: "Point the release at the new script".into(),
             pull_request: true,
             cause_found: None,
+            changes: vec![],
         };
         self.call(PUSH, serde_json::to_value(push).unwrap())
     }

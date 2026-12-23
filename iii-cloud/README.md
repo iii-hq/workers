@@ -359,6 +359,22 @@ the worktree and with GitHub before the first commit, whether a person was asked
 
 A secret can still pass in a form nobody recognizes: a short password only the code has, one split in two or encoded.
 
+### What the fix changed, and what was tested
+
+The call may say what each change is and how it was tested: `changes: [{what, files, tested}]`. Nothing in it refuses the
+call, holds the fix back or asks anybody. `project::status` has it in `changes` of a fix that is `ready` or goes with one:
+
+- the files and their lines are git's, from the commit that was checked. A fix over a ready one has its own only;
+- `what` is the agent's own words, without the secrets this machine knows;
+- `tested: seen`: this machine has the command `with` in the fix's chat, run in the fix's copy after the last edit of
+  every file of the change, and it ended well; or `with: run`, the run here of that commit passed. `at` is when;
+- `tested: said`: the agent says so and this machine did not see it. A command in a pipe or before a `;`, one that is no
+  test, one of a subagent and one whose newest run failed are here;
+- `tested: no`: the agent says it did not test it. Absent: it did not say;
+- the files the agent said nothing of are the last entry, with no `what`. Over 60 files, `more_files` counts the rest.
+
+`seen` says that the command passed. That it tests that change is the agent's word, so show the command with it.
+
 A second call finds the commit, the branch and the pull request of the first, and goes on from there. `iii-cloud::check
 {push: true}` stays for work without a hand-off.
 

@@ -3841,7 +3841,7 @@ pub(crate) fn check_baseline(
 pub(crate) const THEIR_WORD: &str = "But if the person asked for no pull request, in their message or in this chat, open none, whatever `push` says: send `pull_request: false`, and end your turn by telling them what you did, the branch it is on, and that its pull request waits for them.";
 
 /// How a fix goes from the worktree to GitHub. `said_no`: the person asked for no pull request.
-fn way_out(production: bool, said_no: bool) -> String {
+fn way_out(production: bool, said_no: bool, is_fix: bool) -> String {
     let opens = match production && !said_no {
         true => ", and opens the pull request once that is ready",
         false => "",
@@ -3851,8 +3851,12 @@ fn way_out(production: bool, said_no: bool) -> String {
         (true, false) => format!(" {THEIR_WORD}"),
         (true, true) => " The person asked for no pull request, so open none: end your turn by telling them what you did, the branch it is on, and that its pull request waits for them. Only when they ask for it since, send `pull_request: true`.".to_string(),
     };
+    let changes = match is_fix {
+        true => format!(" {}", crate::push::CHANGES),
+        false => String::new(),
+    };
     format!(
-        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` {}. Use it instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again.{word}",
+        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` {}. Use it instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again.{changes}{word}",
         crate::push::ARGUMENTS
     )
 }
@@ -3955,7 +3959,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         });
     let pushes_directly = env.is_some_and(|e| !e.production);
     let said_no = h.fix.as_ref().and_then(|f| f.said_no);
-    let way_out = way_out(!pushes_directly, said_no == Some(SaidNo::PullRequest));
+    let refused = said_no == Some(SaidNo::PullRequest);
+    let way_out = way_out(!pushes_directly, refused, h.fix.is_some());
     let next_step = match h.kind {
         HandoffKind::Ready => format!("Fix the problems that are yours in the worktree. {way_out}"),
         HandoffKind::DeployFix => format!("Read the failure, and fix it in the worktree. A variable that is not set is never yours: only the person sets variables, so say which one. {way_out}"),

@@ -160,12 +160,107 @@
         ],
         "type": "object"
       },
+      "FileIs": {
+        "enum": [
+          "new",
+          "deleted"
+        ],
+        "type": "string"
+      },
       "FixCause": {
         "enum": [
           "found",
           "not_found"
         ],
         "type": "string"
+      },
+      "FixChange": {
+        "description": "A change of a fix.",
+        "properties": {
+          "at": {
+            "description": "With `seen`: when that ended, in Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "$ref": "#/definitions/FixFile"
+            },
+            "type": "array"
+          },
+          "tested": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Tested"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: nobody said."
+          },
+          "what": {
+            "description": "The agent's words for it. Absent: it said nothing of these files.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "with": {
+            "description": "The command, as the agent ran it, or `run`: the app, run here by this worker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "type": "object"
+      },
+      "FixFile": {
+        "description": "A file a fix changed, as git has it.",
+        "properties": {
+          "added": {
+            "description": "Lines. Absent: the file is not text.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "is": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FileIs"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: it was there before, and still is."
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
       },
       "FixState": {
         "oneOf": [
@@ -225,6 +320,13 @@
               }
             ],
             "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
+          },
+          "changes": {
+            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, and last the files it said nothing of. Absent: git did not say.",
+            "items": {
+              "$ref": "#/definitions/FixChange"
+            },
+            "type": "array"
           },
           "check_id": {
             "default": null,
@@ -290,6 +392,12 @@
               "string",
               "null"
             ]
+          },
+          "more_files": {
+            "description": "The files it changed that are not in `changes`, which has 60 at most.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
           },
           "pull_request": {
             "default": null,
@@ -752,6 +860,32 @@
           "served"
         ],
         "type": "object"
+      },
+      "Tested": {
+        "description": "Whether a change was tested, and who says it.",
+        "oneOf": [
+          {
+            "description": "This machine saw what the agent says tests it run after the last edit of its files, and pass.",
+            "enum": [
+              "seen"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says so, and this machine did not see it.",
+            "enum": [
+              "said"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says it did not test it.",
+            "enum": [
+              "no"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "WaitsFor": {
         "description": "What a fix in the queue waits for.",

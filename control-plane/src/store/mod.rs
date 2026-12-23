@@ -220,10 +220,12 @@ impl Store {
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;")?;
         migrate(&conn)?;
-        // Why an agent asks, in its words: what the agent says is never kept on the disk.
+        // Why an agent asks and what its fix changed, in its words: what the agent says is never kept
+        // on the disk.
         conn.execute_batch(
             "PRAGMA temp_store = MEMORY;
-             CREATE TEMP TABLE asked_why (item_id TEXT PRIMARY KEY, why TEXT) WITHOUT ROWID;",
+             CREATE TEMP TABLE asked_why (item_id TEXT PRIMARY KEY, why TEXT) WITHOUT ROWID;
+             CREATE TEMP TABLE fix_changes (handoff_id TEXT PRIMARY KEY, changes TEXT) WITHOUT ROWID;",
         )?;
         let store = Self {
             conn: Mutex::new(conn),
