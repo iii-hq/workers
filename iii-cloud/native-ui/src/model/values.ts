@@ -5,7 +5,7 @@
  * whether it is there is ever kept: not its value, and not its length.
  */
 
-import { type Env, list, obj, str } from './api'
+import { type Env, list, obj, str, time } from './api'
 import { clean } from './logs'
 import { and } from './words'
 
@@ -21,10 +21,20 @@ export interface Value {
   value: string | null
   /** What the code takes when nothing is set; null: nothing. It is written in the repository. */
   fallback: string | null
+  /** The workers that read it. */
+  readers: readonly string[]
+  /** When it was set. */
+  at: number | null
+  /** An agent had it filled in, for a try: nobody gave it a value of its own yet. */
+  filled: 'generate' | 'placeholder' | null
+  /** The environments of its project it may be copied from. */
+  copies: readonly string[]
 }
 export interface Values {
   environmentId: string
   values: readonly Value[]
+  /** Whether this person may change them: `role`, only an owner or an admin may. */
+  save: 'ok' | 'role' | 'api_key'
 }
 
 const HAD: Record<string, Value['had']> = { set: 'set', unset: 'unset' }
@@ -34,6 +44,7 @@ export function readValues(raw: unknown): Values | null {
   if (!o || !environmentId || !Array.isArray(o.items)) return null
   return {
     environmentId,
+    save: o.save === 'role' || o.save === 'api_key' ? o.save : 'ok',
     values: list(o.items).flatMap((entry) => {
       const v = obj(entry)
       const name = str(v?.name)
@@ -49,6 +60,13 @@ export function readValues(raw: unknown): Values | null {
           variable,
           value: variable && had === 'set' && typeof v.value === 'string' ? clean(v.value, 200) : null,
           fallback: v.need === 'has_default' && typeof v.default === 'string' ? clean(v.default, 200) : null,
+          readers: list(v.containers).flatMap((c) => str(c) ?? []),
+          at: had === 'set' ? time(v.updated_at) : null,
+          filled: v.filled_by_agent === 'generate' || v.filled_by_agent === 'placeholder' ? v.filled_by_agent : null,
+          copies: list(v.suggestions).flatMap((s) => {
+            const from = obj(s)
+            return from?.source === 'copy' ? (str(from.environment_id) ?? []) : []
+          }),
         },
       ]
     }),
