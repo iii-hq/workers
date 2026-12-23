@@ -195,6 +195,8 @@ pub struct Ctx {
     pub alerts: Mutex<crate::alerts::AlertBook>,
     /// The vigil: one environment events stream per watched environment, by environment id.
     pub vigil: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// What a screen has to send back before an agent may act on production (`screen.rs`).
+    pub confirms: crate::screen::Confirms,
 }
 
 impl Ctx {
@@ -238,6 +240,7 @@ impl Ctx {
             store,
             follows: Mutex::new(HashMap::new()),
             vigil: Mutex::new(HashMap::new()),
+            confirms: Default::default(),
         })
     }
 

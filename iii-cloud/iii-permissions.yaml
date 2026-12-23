@@ -32,6 +32,9 @@ rules:
   - '!iii::durable::publish'
   - '!iii::queue::redrive'
   - '!iii::queue::redrive_message'
+  # Gives the connection that calls it another name: a worker that calls it for an agent would look like somebody else,
+  # a screen of the person's too.
+  - '!engine::workers::register'
   # Takes a secret value: the person types it on the page (a console call
   # bypasses this gate). The agent only sees that it was saved.
   - '!iii-cloud::secret::provide'

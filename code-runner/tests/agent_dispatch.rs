@@ -151,6 +151,7 @@ async fn a_guest_has_nothing_called_later_for_it() {
     let node = IIIEngine::new(iii.clone());
     let python = IIIBridge::new(iii);
     for later in [
+        "engine::workers::register",
         "engine::queue::enqueue",
         "iii::durable::publish",
         "iii::queue::redrive",

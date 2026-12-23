@@ -11,6 +11,7 @@ import {
   type Deployment,
   type Env,
   iso,
+  type Json,
   num,
   obj,
   readDeployment,
@@ -18,7 +19,7 @@ import {
   str,
 } from './model/api'
 import { canCancel } from './model/deploys'
-import { askReach } from './model/reach'
+import { giveProduction } from './model/reach'
 import { type Back, movedOn, type Ready } from './model/versions'
 import { called, Refusal, why } from './model/words'
 import { again, againEnv, answered, cloud, envPath, FN, toast } from './store'
@@ -356,6 +357,14 @@ export type Handed = Passed | NotPassed | 'no folder'
 
 export const handKey = (e: Pick<Env, 'id'>): string => `hand ${e.id}`
 
+const sendReach = (payload: Json) => iii.call(FN.reach, payload as JsonObject, { timeoutMs: 30_000 })
+const NOT_THERE =
+  'No agent started by itself, and only one that does can act on production. Open a chat with this written in it: it prepares the fix, and production stays yours.'
+const notGiven = (error: unknown): string =>
+  isLost(error)
+    ? 'It works on it. Nobody answered whether it may act on production: look at how far it goes.'
+    : `It prepares the fix, and production stays yours: ${why(error)}`
+
 /**
  * Hands it over. Only finding out why needs none of the code: it is a
  * question, and an agent at work there already takes it. A fix is for a new
@@ -368,39 +377,38 @@ export const hand = (env: Env, problem: Problem, reach: Reach): Promise<Handed |
     const text = `${problem.says}\n${called(env)}. ${look ? 'Find out why and tell me. Change nothing.' : 'Find out why and fix it.'}`
     const fixes = problem.failed ? 'deploy_fix' : 'live_fix'
     try {
-      const { answer, refused } = await askReach(
-        (payload) => iii.call(FN.handoff, payload as JsonObject, { timeoutMs: 60_000 }),
-        {
-          kind: look ? 'ask' : fixes,
-          environment_id: env.id,
-          ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
-          intent: look ? 'investigate' : 'fix',
-          ...(look ? {} : { reach }),
-          text,
-          moment: {
-            from: iso(problem.from),
-            to: iso(problem.to),
-            ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
-            ...(problem.worker ? { worker: problem.worker } : {}),
+      const made = obj(
+        await iii.call(
+          FN.handoff,
+          {
+            kind: look ? 'ask' : fixes,
+            environment_id: env.id,
+            ...(problem.failed && problem.deployment ? { deployment_id: problem.deployment } : {}),
+            intent: look ? 'investigate' : 'fix',
+            ...(look ? {} : { reach }),
+            text,
+            moment: {
+              from: iso(problem.from),
+              to: iso(problem.to),
+              ...(problem.deployment ? { deployment_id: problem.deployment } : {}),
+              ...(problem.worker ? { worker: problem.worker } : {}),
+            },
           },
-        },
+          { timeoutMs: 60_000 },
+        ),
       )
-      const id = str(answer?.id)
-      if (refused && (!id || isLost(refused))) {
-        return {
-          busy: false,
-          failed: isLost(refused)
-            ? 'Nobody answered, and it may act on production now. Look at the agents before you hand it over again'
-            : `Production wasn’t given, and nothing was started: ${why(refused)}`,
-        }
-      }
+      const id = str(made?.id)
       if (!id) throw new Refusal('UNREADABLE', 'the worker gave no answer this version can read')
-      const session = str(answer?.session_id)
-      return {
-        id,
-        note: refused ? `It prepares the fix, and production stays yours: ${why(refused)}` : str(answer?.reach_note),
-        draft: session ? null : [str(answer?.marker), text].filter((x) => x).join('\n\n'),
+      const gives = reach === 'production'
+      if (!str(made?.session_id)) {
+        // The worker acts on production only through a chat it started, so one the person opens is never given that.
+        const draft = [str(made?.marker), text].filter((x) => x).join('\n\n')
+        return { id, note: gives ? NOT_THERE : str(made?.reach_note), draft }
       }
+      if (!gives) return { id, note: str(made?.reach_note), draft: null }
+      // It works already, and prepares until this second call gives it more.
+      const { answer, refused } = await giveProduction(made, sendReach)
+      return { id, note: refused ? notGiven(refused) : (str(answer?.note) ?? str(answer?.reach_note)), draft: null }
     } catch (e) {
       const code = (e as { code?: unknown }).code
       if (code === 'NO_FOLDER') return 'no folder'
@@ -428,10 +436,9 @@ const NOW: Record<Reach, string> = {
 export const setReach = (h: Hand, reach: Reach): Promise<{ note: string | null } | null> =>
   once(reachKey(h), async () => {
     try {
-      const { answer, refused } = await askReach(
-        (payload) => iii.call(FN.reach, payload as JsonObject, { timeoutMs: 30_000 }),
-        { handoff_id: h.handoff, reach },
-      )
+      const said = obj(await sendReach({ handoff_id: h.handoff, reach }))
+      const { answer, refused } =
+        reach === 'production' ? await giveProduction(said, sendReach) : { answer: said, refused: null }
       if (refused) throw refused
       const note = str(answer?.note)
       if (!note) toast(NOW[reach], 'success')

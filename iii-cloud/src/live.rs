@@ -156,10 +156,15 @@ pub fn before(ctx: &Ctx, env: &str, moment: &Moment) -> Before {
 }
 
 /// Other work, or the same with another reach, may not go on in this hand-off: a live fix keeps to its one problem,
-/// and what the person gave for one thing is not given to the next.
-pub fn apart(h: &Handoff, reach: Option<Reach>) -> bool {
+/// and what the person gave for one thing is not given to the next. One whose production waits for the screen's second
+/// call is the same as one that has it: a double click is one hand-off.
+pub fn apart(ctx: &Ctx, h: &Handoff, reach: Option<Reach>) -> bool {
     let given = |r: Option<Reach>| r.unwrap_or(Reach::Prepare);
-    h.kind == HandoffKind::LiveFix || given(h.live.reach) != given(reach)
+    let has = match ctx.confirms.waits(&h.id) {
+        true => Reach::Production,
+        false => given(h.live.reach),
+    };
+    h.kind == HandoffKind::LiveFix || has != given(reach)
 }
 
 /// An agent is at work in this environment that this request may not join.
@@ -168,7 +173,7 @@ pub fn going(ctx: &Ctx, env: &str, reach: Option<Reach>) -> bool {
         s.handoffs.iter().any(|h| {
             h.environment_id == env
                 && h.kind != HandoffKind::Ask
-                && apart(h, reach)
+                && apart(ctx, h, reach)
                 && !matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped)
         })
     })

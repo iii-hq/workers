@@ -7,8 +7,7 @@ use iii_cloud::error::{CloudError, Res};
 use iii_cloud::handoff::{create, function_policy, stop};
 use iii_cloud::minichat::{answer, send};
 use iii_cloud::power::{
-    Act, ActOutcome, Action, Caller, NOTHING, PERSONS, Permit, Reach, may, persons_call, reach,
-    recover,
+    Act, ActOutcome, Action, Caller, NOTHING, PERSONS, Permit, Reach, may, persons_call, recover,
 };
 use iii_cloud::types::*;
 use serde_json::{Value, json};
@@ -48,11 +47,7 @@ async fn code(s: &Setup, chat: &str, id: &str, action: Action) -> String {
 }
 
 async fn set(s: &Setup, id: &str, to: Reach) -> Res<HandoffReachResponse> {
-    let request = HandoffReachRequest {
-        handoff_id: id.into(),
-        reach: to,
-    };
-    as_person(reach(&s.h.ctx, request)).await
+    as_person(says(&s.h.ctx, support::live::to(id, to))).await
 }
 
 fn refused(e: Res<Permit>) -> CloudError {

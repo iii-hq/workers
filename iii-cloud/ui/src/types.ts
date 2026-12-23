@@ -582,9 +582,23 @@ export type HandoffResult = {
   asks?: boolean
   session_id?: string | null
   /** How far it goes. Absent when nobody said. */
-  reach?: 'look' | 'prepare' | 'production'
+  reach?: Reach
   /** With `production`: what to know before leaving the agent alone. */
   reach_note?: string
+  /** `production` was asked for, and it goes as far as `reach` until this page sends this back (`sendBack`). */
+  confirm?: string
+}
+
+/** How far an agent may go: it reads, it works in its own copy, or it acts on production too. */
+export type Reach = 'look' | 'prepare' | 'production'
+
+export type ReachResult = {
+  handoff_id: string
+  /** How far it goes now. With `confirm`, as before. */
+  reach: Reach
+  told: boolean
+  note?: string
+  confirm?: string
 }
 
 export type BriefProblem = {

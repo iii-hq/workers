@@ -553,15 +553,7 @@ async fn the_brief_says_how_far_it_goes_and_what_that_means() {
     assert!(step.contains("open the pull request. Merging it and the deploy are the person's"));
     assert!(!step.contains("auto::rollback") && step.contains("Production is theirs"));
 
-    let set = |reach: Reach| {
-        as_person(iii_cloud::power::reach(
-            &s.h.ctx,
-            HandoffReachRequest {
-                handoff_id: made.id.clone(),
-                reach,
-            },
-        ))
-    };
+    let set = |reach: Reach| as_person(support::live::says(&s.h.ctx, to(&made.id, reach)));
     set(Reach::Production).await.unwrap();
     let b = s.brief(&made.id).await;
     assert_eq!(b["reach"], json!("production"));

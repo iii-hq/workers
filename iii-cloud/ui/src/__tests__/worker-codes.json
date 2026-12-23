@@ -40,6 +40,10 @@
     "message": "This chat runs in Claude Code, and a call from there does not say which chat it is from, so its agent can't act on production by itself. It can prepare everything, and production stays yours. To let an agent act there, start it again from the page and keep its chat in iii's own agent."
   },
   {
+    "code": "CONFIRM_AGAIN",
+    "message": "That took too long, or this hand-off changed meanwhile. Nothing changed: say again that its agent may act on production."
+  },
+  {
     "code": "NOT_KEPT",
     "message": "The worker can't write down what it does (this machine's disk may be full), and in production it does nothing it can't write down. Nothing was sent. Tell the person."
   },

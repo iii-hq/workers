@@ -170,6 +170,7 @@ const CODES: Record<string, string> = {
   UNAUTHENTICATED: 'You are signed out of iii cloud',
   FORBIDDEN: 'Your role in the team doesn’t allow it',
   RATE_LIMITED: 'iii cloud asks to wait a little',
+  CONFIRM_AGAIN: 'That took too long, or something changed meanwhile. You can ask for it again',
   function_not_found: 'The iii-cloud worker here is too old for it',
 }
 

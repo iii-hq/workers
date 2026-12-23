@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use iii_cloud::ctx::Ctx;
+use iii_cloud::error::Res;
 use iii_cloud::handoff::create;
 use iii_cloud::moment::{Moment, MomentLine};
 use iii_cloud::power::Reach;
@@ -455,6 +457,10 @@ pub async fn setup() -> Setup {
         )
         .mount(&server)
         .await;
+    h.fake.on("engine::workers::info", |r| {
+        let name = r["name"].as_str().unwrap();
+        Ok(connection("w", name, &handlers(name)))
+    });
     use_project(
         &h.ctx,
         UseRequest {
@@ -627,6 +633,50 @@ pub fn called_by(name: Option<&str>) -> iii_sdk::InvocationCtx {
     }
 }
 
+/// What a screen of this name hosts: the handlers it registers for itself, as each one names them.
+pub fn handlers(name: &str) -> Vec<String> {
+    match (name.strip_prefix("ide-"), name.starts_with("iii-desktop-")) {
+        (Some(device), _) => vec![
+            format!("iii::shell-ui::pty-output::console-{device}"),
+            format!("iii::agent-ui::on-created::android-3::console-{device}"),
+        ],
+        (_, true) => vec![
+            "iii-desktop::on-event::0a1b2c3d4e5f".into(),
+            "iii::tmux-ui::pty-output::console-desktop-99aabbcc".into(),
+        ],
+        _ => vec![
+            "iii-cloud::ui::on-change::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11".into(),
+            "traces::live::console-3f0e8a52-7c1b-4e0e-9a53-0c5b8f3f7a11".into(),
+        ],
+    }
+}
+
+/// The engine's answer about a connection that hosts these.
+pub fn connection(id: &str, name: &str, functions: &[String]) -> Value {
+    json!({
+        "worker": {"id": id, "name": name, "namespace": "default", "function_count": functions.len(), "internal": false},
+        "functions": functions.iter().map(|f| json!({"function_id": f})).collect::<Vec<_>>(),
+        "observers": [],
+    })
+}
+
+/// How far it goes, as a screen says it: production takes two calls.
+pub async fn says(ctx: &Arc<Ctx>, r: HandoffReachRequest) -> Res<HandoffReachResponse> {
+    let first = iii_cloud::power::reach(ctx, r.clone()).await?;
+    match first.confirm {
+        None => Ok(first),
+        confirm => iii_cloud::power::reach(ctx, HandoffReachRequest { confirm, ..r }).await,
+    }
+}
+
+pub fn to(id: &str, reach: Reach) -> HandoffReachRequest {
+    HandoffReachRequest {
+        handoff_id: id.into(),
+        reach,
+        confirm: None,
+    }
+}
+
 pub async fn as_caller<T>(name: &str, call: impl Future<Output = T>) -> T {
     iii_sdk::scope(Some(called_by(Some(name))), call).await
 }
@@ -699,9 +749,34 @@ impl Setup {
         (made.id, made.session_id.unwrap())
     }
 
+    /// As the page does it: what the answer asks to have sent back goes back at once.
     pub async fn start(&self, r: HandoffRequest) -> HandoffResponse {
+        let mut made = self.ask(r).await;
+        if let Some(confirm) = made.confirm.take() {
+            let r = HandoffReachRequest {
+                confirm: Some(confirm),
+                ..to(&made.id, Reach::Production)
+            };
+            let given = as_person(iii_cloud::power::reach(&self.h.ctx, r))
+                .await
+                .unwrap();
+            (made.reach, made.reach_note) = (Some(given.reach), given.note);
+        }
+        made
+    }
+
+    /// The first call alone.
+    pub async fn ask(&self, r: HandoffRequest) -> HandoffResponse {
         // On the heap from the start, as the SDK has a handler's: a debug build copies it whole at every wrapper.
         as_person(Box::pin(create(&self.h.ctx, r))).await.unwrap()
+    }
+
+    /// The connection of every call here hosts these.
+    pub fn hosts(&self, functions: &[&str]) {
+        let functions: Vec<String> = functions.iter().map(|f| f.to_string()).collect();
+        self.h.fake.on("engine::workers::info", move |r| {
+            Ok(connection("w", r["name"].as_str().unwrap(), &functions))
+        });
     }
 
     pub fn handoff(&self, id: &str) -> Handoff {

@@ -43,6 +43,7 @@ pub mod pull;
 pub mod redact;
 pub mod run;
 pub mod said;
+pub mod screen;
 pub mod secret;
 pub mod snapshot;
 pub mod sse;
