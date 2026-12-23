@@ -6,7 +6,7 @@
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, inject, it } from 'vitest'
 import { ENV, giveBegin, put } from './begin'
-import { app, DESK, FOLD, greedy, nameless, tight, type Worker, worker } from './fake'
+import { app, aside, DESK, FOLD, greedy, nameless, tight, type Worker, worker } from './fake'
 import { asked, asking, feed, mended, watching, withHands } from './hands'
 import { type Json, status, world } from './world'
 
@@ -91,8 +91,8 @@ const PAGES: [string, Json][] = [
   ['deploy', { env: 'supp-prod', id: 'dep-supp-prod-88' }],
   ['back', { env: 'cour-prod' }],
   ['back', { env: 'shop-prod' }],
-  ['up', { project: 'shop', from: 'shop-stg', to: 'shop-prod' }],
   ['code', { env: 'cour-prod' }],
+  ['up', { project: 'shop', from: 'shop-stg', to: 'shop-prod' }],
   ['new', {}],
   ['env', { id: ENV }],
 ]
@@ -108,7 +108,7 @@ describe('the way out', () => {
           await host.mount(page, params as never)
           await host.tick(300)
           expect(
-            [...greedy(host), ...nameless(host), ...(room === 'phone' ? tight(host) : [])],
+            [...greedy(host), ...nameless(host), ...aside(host), ...(room === 'phone' ? tight(host) : [])],
             `${page} ${JSON.stringify(params)}`,
           ).toEqual([])
           const pressed = new Set<string>()

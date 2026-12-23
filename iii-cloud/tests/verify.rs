@@ -76,6 +76,10 @@ impl Back {
     async fn over(&self) -> Verify {
         self.until(|v| v.state != VerifyState::Verifying).await
     }
+    /// The log is read once right after it went live, before the time that is looked at begins.
+    async fn begun(&self) {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
     /// The app writes something else, a little from now.
     fn goes_on(&self) {
         self.s.cloud.lock().unwrap().lines.push(Line {
@@ -227,11 +231,13 @@ async fn what_cannot_be_read_did_not_hold() {
 
 // ------------------------------------------------------------- whose clock wrote the log
 
+/// What the pool of orders says when the problem is there.
+const AGAIN: &str = "no connection in the pool after 30 s";
+
 /// The same line comes again, written by a clock that is behind: it is stamped as from before the change. (An attacker's
 /// test, turned round: this held.)
 #[tokio::test]
 async fn a_line_written_by_a_clock_that_is_behind_never_held() {
-    const AGAIN: &str = "no connection in the pool after 30 s";
     let line = |at, level, message: &str| Line {
         at,
         worker: "orders",
@@ -239,22 +245,46 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
         message: message.into(),
     };
     let ms = chrono::Duration::milliseconds;
-    // An hour, and nothing else was written: the window has no line at all.
-    let (s, id, chat) = prepared().await;
-    let b = served_in_silence(s, id, chat).await;
-    let hour_ago = Utc::now() - chrono::Duration::hours(1);
-    b.s.cloud
-        .lock()
-        .unwrap()
-        .lines
-        .push(line(hour_ago, "error", AGAIN));
-    let v = b.over().await;
-    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
-    let note = v.note.unwrap();
-    assert!(note.starts_with("Nothing at all was written"), "{note}");
+    let hour = chrono::Duration::hours(1);
+    // An hour, and the app wrote nothing else: also when it is used, and whether iii's own lines have that clock too, a
+    // right one, or are not there.
+    for (behind, mute, says) in [
+        (ms(0), true, "Nothing at all was written"),
+        (ms(0), false, "The log has the problem again, with a time"),
+        (hour, false, "The log has the problem again, with a time"),
+    ] {
+        let (s, id, chat) = prepared().await;
+        {
+            let mut c = s.cloud.lock().unwrap();
+            (c.behind, c.mute) = (behind, mute);
+        }
+        let b = served_in_silence(s, id, chat).await;
+        b.begun().await;
+        {
+            let mut c = b.s.cloud.lock().unwrap();
+            c.traffic = requests(812, 0);
+            c.lines.push(line(Utc::now() - hour, "error", AGAIN));
+        }
+        let v = b.over().await;
+        assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+        let note = v.note.unwrap();
+        assert!(note.starts_with(says), "{note}");
+    }
 
     // A part of the window: the app writes all the time, and the newest line is never a new one.
-    for (back, state) in [(true, VerifyState::NotKnown), (false, VerifyState::Held)] {
+    for (again, state, says) in [
+        (
+            Some(900),
+            VerifyState::NotKnown,
+            "The log has the problem again, with a time",
+        ),
+        (
+            Some(1350),
+            VerifyState::NotKnown,
+            "The log's clock is about 1 minute behind",
+        ),
+        (None, VerifyState::Held, "Nobody used it"),
+    ] {
         let (s, id, chat) = prepared().await;
         let b = served_in_silence(s, id, chat).await;
         {
@@ -263,16 +293,13 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
             let now = Utc::now() - c.behind;
             let said = |n: i64| line(now + ms(n * 100), "info", "an order left");
             c.lines.extend((0..60).map(said));
-            if back {
-                c.lines.push(line(now + ms(900), "error", AGAIN));
-            }
+            c.lines
+                .extend(again.map(|n| line(now + ms(n), "error", AGAIN)));
         }
         let v = b.over().await;
         assert_eq!(v.state, state, "{:?}", v.note);
-        let told = v
-            .note
-            .is_some_and(|n| n.starts_with("The log's clock is about 1 minute behind"));
-        assert_eq!(told, back);
+        let note = v.note.unwrap();
+        assert!(note.starts_with(says), "{note}");
     }
 
     // The clocks agree, and the app has little to say: what was said right before the change is from before it.
@@ -330,6 +357,250 @@ async fn the_time_is_the_one_iii_cloud_says_it_is() {
     });
     let v = b.over().await;
     assert_eq!(v.state, VerifyState::CameBack, "{:?}", v.note);
+}
+
+// ------------------------------------------------------------- an app with nothing to say
+
+/// A live fix of orders that went back to #41, whose app writes nothing from then on. `first` changes what iii cloud
+/// says before that.
+async fn quiet(first: impl FnOnce(&mut Cloud)) -> Back {
+    let s = setup().await;
+    {
+        let mut c = s.cloud.lock().unwrap();
+        c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+        first(&mut c);
+    }
+    let (id, chat) = s.trusted().await;
+    // The problem was there until the last moment.
+    let now = Utc::now() - s.cloud.lock().unwrap().behind;
+    s.cloud.lock().unwrap().lines.push(said(now, AGAIN));
+    served_in_silence(s, id, chat).await
+}
+
+fn said(at: chrono::DateTime<Utc>, message: &str) -> Line {
+    Line {
+        at,
+        worker: "orders",
+        level: "error",
+        message: message.into(),
+    }
+}
+
+/// Many apps write only when something fails. That it could be heard is shown by what iii itself wrote when the version
+/// started, and that there was something to hear by the requests.
+#[tokio::test]
+async fn an_app_with_nothing_to_say_held_when_it_was_used() {
+    let b = quiet(|_| ()).await;
+    b.s.cloud.lock().unwrap().traffic = requests(812, 0);
+    let v = b.over().await;
+    assert_eq!(
+        (v.state, v.note.as_deref()),
+        (VerifyState::Held, Some("812 requests, nothing failed."))
+    );
+
+    // Its log doesn't come: iii's own lines are not there either.
+    let b = quiet(|c| c.mute = true).await;
+    b.s.cloud.lock().unwrap().traffic = requests(812, 0);
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("Nothing at all was written"), "{note}");
+
+    // Another worker's words say nothing of this one.
+    let b = quiet(|_| ()).await;
+    b.says("mail", "no letter in the box");
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("Nobody used it"), "{note}");
+}
+
+/// iii cloud counts requests up to five minutes late: it is asked until then, and no longer.
+#[tokio::test]
+async fn an_app_with_nothing_to_say_that_nobody_used_is_not_known() {
+    let b = quiet(|_| ()).await;
+    let until: chrono::DateTime<Utc> = b.verify().unwrap().until.parse().unwrap();
+    let counted = requests(1, 0);
+    while Utc::now() < until + chrono::Duration::milliseconds(700) {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
+    b.s.cloud.lock().unwrap().traffic = counted;
+    let v = b.over().await;
+    assert_eq!(
+        (v.state, v.note.as_deref()),
+        (VerifyState::Held, Some("1 request, and it did not fail."))
+    );
+
+    let v = quiet(|_| ()).await.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("Nobody used it"), "{note}");
+
+    // The same when only requests showed the problem.
+    let s = setup().await;
+    {
+        let mut c = s.cloud.lock().unwrap();
+        c.deployments[1]["finished_at"] = json!(text_of(at(24)));
+        c.lines.clear();
+        c.health["events"] = json!([]);
+    }
+    let mut request = fix_production();
+    request.moment = Some(iii_cloud::moment::Moment {
+        line: None,
+        ..moment()
+    });
+    let made = s.start(request).await;
+    let b = served_in_silence(s, made.id, made.session_id.unwrap()).await;
+    // Fifteen minutes at least, which is 9 s here.
+    b.s.h.ctx.store.update(|st| {
+        let v = st.handoffs[0].live.verify.as_mut().unwrap();
+        v.until = soon(1000);
+    });
+    let v = b.ends().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("Nobody used it"), "{note}");
+}
+
+/// The requests of an app say nothing of what a schedule or a queue starts. A queue says it itself: iii cloud has when it
+/// last failed, and what went through since. Of a schedule it says nothing.
+#[tokio::test]
+async fn a_problem_that_no_request_caused_needs_its_own_trigger() {
+    let no_request_failed = |c: &mut Cloud| {
+        for b in c.traffic["buckets"].as_array_mut().unwrap() {
+            b["errors"] = json!(0);
+        }
+    };
+    let queue = |failed: i64, out: u64| {
+        json!({"queue": "q", "function": "orders::label", "last_failed_at": soon(failed),
+            "history": [{"at": text_of(at(18)), "in": 9, "out": 9, "failed_tries": 1, "waiting": 0},
+                {"at": soon(900), "in": out, "out": out, "failed_tries": 0, "waiting": 0}]})
+    };
+    let minutes = |n: i64| n * -60_000;
+    for (of_queue, state, says) in [
+        (None, VerifyState::NotKnown, "812 requests came, but"),
+        // It failed while the problem was there, and what came since went through.
+        (
+            Some((minutes(18), 14)),
+            VerifyState::Held,
+            "14 messages went through the queue that failed",
+        ),
+        // Nothing came to it since.
+        (
+            Some((minutes(18), 0)),
+            VerifyState::NotKnown,
+            "812 requests came, but",
+        ),
+        // It failed before the problem was there: another one.
+        (
+            Some((minutes(50), 14)),
+            VerifyState::NotKnown,
+            "812 requests came, but",
+        ),
+        // And one that still fails.
+        (
+            Some((1500, 14)),
+            VerifyState::NotKnown,
+            "812 requests came, but",
+        ),
+    ] {
+        let b = quiet(no_request_failed).await;
+        {
+            let mut c = b.s.cloud.lock().unwrap();
+            c.traffic = requests(812, 0);
+            c.queue = of_queue
+                .map(|(failed, out)| queue(failed, out))
+                .into_iter()
+                .collect();
+        }
+        let v = b.ends().await;
+        assert_eq!(v.state, state, "{:?}", v.note);
+        let note = v.note.unwrap();
+        assert!(note.starts_with(says), "{note}");
+    }
+}
+
+/// iii's own lines are from a while before it went live, or their clock is behind: how often the problem was there from
+/// before the change tells which.
+#[tokio::test]
+async fn an_app_with_nothing_to_say_and_a_clock_nobody_knows() {
+    let ms = chrono::Duration::milliseconds;
+    // Of all that was said before the change, nothing came after it.
+    for (behind, early) in [(1000, 0), (0, 1000)] {
+        let b = quiet(|c| (c.behind, c.early) = (ms(behind), ms(early))).await;
+        b.s.cloud.lock().unwrap().traffic = requests(812, 0);
+        let v = b.over().await;
+        assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+    }
+    // One more: a second is a little more than a look is late by.
+    let b = quiet(|c| c.behind = ms(1000)).await;
+    {
+        let mut c = b.s.cloud.lock().unwrap();
+        c.traffic = requests(812, 0);
+        c.lines.push(said(Utc::now() - ms(200), AGAIN));
+    }
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotKnown, "{:?}", v.note);
+    let note = v.note.unwrap();
+    assert!(note.starts_with("The log has the problem right"), "{note}");
+}
+
+/// The log from before the change is too long to count the problem in it. What iii wrote right before it served tells
+/// that the clock is right; what it wrote a while before doesn't.
+#[tokio::test]
+async fn an_app_with_nothing_to_say_whose_log_from_before_is_too_long() {
+    for (early, state) in [(400, VerifyState::Held), (1000, VerifyState::NotKnown)] {
+        let (s, id, chat) = prepared().await;
+        {
+            let mut c = s.cloud.lock().unwrap();
+            c.early = chrono::Duration::milliseconds(early);
+            c.page = 2;
+            let moment = at(12);
+            c.lines
+                .extend((0..3).map(|_| said(moment, "the van is late")));
+            c.lines.push(said(Utc::now(), AGAIN));
+        }
+        let b = served_in_silence(s, id, chat).await;
+        b.s.cloud.lock().unwrap().traffic = requests(812, 0);
+        let v = b.over().await;
+        assert_eq!(v.state, state, "{:?}", v.note);
+    }
+}
+
+/// After a restart no version is new: what counts is what was written since it was asked for.
+#[tokio::test]
+async fn an_app_with_nothing_to_say_after_a_restart() {
+    for (mute, state, says) in [
+        (false, VerifyState::Held, "812 requests, nothing failed."),
+        (true, VerifyState::NotKnown, "Nothing at all was written"),
+    ] {
+        let (s, id, chat) = prepared().await;
+        s.cloud.lock().unwrap().mute = mute;
+        let ask = AutoRestartRequest {
+            handoff_id: id.clone(),
+            group: Some("web".into()),
+            engine: None,
+            why: "It ran out of connections.".into(),
+            expected_serving: Some(V2.into()),
+        };
+        as_agent(&chat, acts::restart(&s.h.ctx, ask)).await.unwrap();
+        let b = Back {
+            s,
+            id,
+            chat,
+            deployment: String::new(),
+        };
+        b.readies(false);
+        b.until(|v| v.restart.as_ref().unwrap().went).await;
+        b.readies(true);
+        b.until(|v| v.restart.as_ref().unwrap().ready).await;
+        b.s.cloud.lock().unwrap().traffic = requests(812, 0);
+        let v = b.over().await;
+        assert_eq!(v.state, state, "{:?}", v.note);
+        let note = v.note.unwrap();
+        assert!(note.starts_with(says), "{note}");
+    }
 }
 
 // ------------------------------------------------------------- how much of the log was read

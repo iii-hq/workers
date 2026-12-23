@@ -61,6 +61,8 @@ const top = () => {
   return c && [c.name, c.params]
 }
 
+type Node = ReturnType<TestHost['find']>
+
 describe('every widget', () => {
   for (const [id, sizes] of ALL) {
     it(`${id} takes its sizes in place, and asks nothing again`, async () => {
@@ -111,7 +113,8 @@ describe('every widget', () => {
     it(`${id} keeps what it had while iii cloud can’t be read, and says how old that is`, async () => {
       const w = whole()
       await home(id, sizes[0], {}, w)
-      expect(there('old')).toBe(false)
+      const age = () => /^(.+) old$/.exec(String(frame(id).badge))?.[1]
+      expect(age()).toBeUndefined()
       const before = said(id)[0]
       await host.env({ visible: false })
       await host.tick(20 * MINUTE)
@@ -119,11 +122,17 @@ describe('every widget', () => {
       await host.env({ visible: true })
       await host.tick(2 * MINUTE)
       expect(there('in-the-way')).toBe(false)
-      expect(said(id)[0]).toBe(before)
+      expect(said(id)).toContain(before)
       // The projects say themselves until when they were counted: two minutes before they were read.
-      const { at: when } = Object.values(host.find('old').slots ?? {}).flat()[1].props as { at: number }
-      expect(when).toBeGreaterThanOrEqual(NOW - 2 * MINUTE)
-      expect(when).toBeLessThan(NOW + MINUTE)
+      expect(age()).toMatch(/^2[1-4] min$/)
+      // It grows while the device is offline, when nothing is even asked.
+      await host.env({ online: false })
+      await host.tick(60 * MINUTE)
+      expect(age()).toMatch(/^1 h 2[1-4] min$/)
+      w.cloud.refused = {}
+      await host.env({ online: true })
+      await host.tick(6 * MINUTE)
+      expect(age()).toBeUndefined()
     })
 
     it(`${id} never says a secret, nor anything about money`, async () => {
@@ -167,6 +176,14 @@ describe('every widget', () => {
     // What has no room is counted, never cut without a word.
     expect(tagged(host, 'lane:', 'home-everyone')).toHaveLength(8)
     expect(said('everyone').at(-1)).toBe('81 more')
+    host.dispose()
+    for (const [i, id] of cloud.projects
+      .slice(4)
+      .flatMap((p) => p.envs.map((e) => e.id))
+      .entries())
+      cloud.deployments[id][0].created_at = iso(at(-2) + i * MINUTE)
+    await home('week', 'L', {}, whole(cloud))
+    expect(read(host, 'week-text')[0]).toMatch(/ Of a day, the newest \d+ are drawn\.$/)
   })
 
   it('all of them on Home ask for a thing once, and fewer than ten a minute', async () => {
@@ -177,6 +194,53 @@ describe('every widget', () => {
     expect([...first].sort()).toEqual([...new Set(first)].sort())
     await host.tick(10 * MINUTE)
     expect((paths(host).length - first.length) / 10).toBeLessThan(10)
+  })
+
+  it('none of them goes round in circles by a clock that goes on while it draws, as the real one does', async () => {
+    const w = whole()
+    host = await app(w)
+    let t = NOW
+    Object.defineProperty(host, 'clock', { get: () => ++t, set: (v: number) => void (t = v) })
+    for (const [id, sizes] of ALL) await host.mountWidget(id, {}, CELLS[sizes[0]])
+    await host.tick(600)
+    w.cloud.refused = { '': { status: 503, code: 'X', message: 'x' } }
+    await host.tick(7 * MINUTE)
+    for (const [id] of ALL) expect(frame(id).badge, id).toMatch(/ old$/)
+    expect(host.failed).toBeNull()
+  })
+
+  it('in the lowest cell of the apps nothing it says is over its edge', async () => {
+    // Every line as tall as the apps draw it, and what holds them as they lay it out: down, across, one over another.
+    const LINE: Record<string, number> = { display: 1.1, strong: 20 }
+    const under = (n: Node) => Object.values(n.slots ?? {}).flat()
+    const tall = (n: Node): number => {
+      const p = (n.props ?? {}) as Json
+      const inside = under(n).map(tall)
+      const sum = inside.reduce((a, b) => a + b, 0) + Number(p.gap ?? 0) * Math.max(0, inside.length - 1)
+      if (typeof p.height === 'number' && p.height > 0) return p.height
+      if (n.type === 'Text')
+        return p.role === 'display' ? Math.ceil(Number(p.size) * LINE.display) : (LINE[String(p.role)] ?? 16)
+      if (n.type === 'Button') return 32
+      if (n.type === 'Badge') return 24
+      if (n.type === 'Row' || n.type === 'Box') return Math.max(0, ...inside)
+      const [top, , foot] = Array.isArray(p.padding) ? p.padding : [p.padding ?? 0, 0, p.padding ?? 0]
+      return sum + Number(top) + Number(foot ?? top)
+    }
+    const LOW = { S: { size: 'S', w: 126, h: 86 }, M: { size: 'M', w: 290, h: 86 } } as const
+    for (const [id, sizes] of ALL)
+      for (const size of sizes.filter((s): s is 'S' | 'M' => s === 'S' || s === 'M')) {
+        const params = id === 'queue' ? { environment: 'cour-prod' } : {}
+        const seen = Array.from({ length: 12 }, (_, i) => [NOW - i * 10 * MINUTE, 128 - i * 4])
+        const inst = await home(id, size, params, whole(), { 'queue cour-prod store-emails': seen })
+        await host.resizeWidget(inst, LOW[size])
+        await host.tick(50)
+        expect(there('in-the-way')).toBe(false)
+        const all = under(host.find(`home-${id}`)).map(tall)
+        expect(all, `${id} ${size}`).toHaveLength(1)
+        expect(all[0], `${id} ${size}`).toBeGreaterThan(30)
+        expect(all[0], `${id} ${size}`).toBeLessThanOrEqual(86)
+        host.dispose()
+      }
   })
 })
 

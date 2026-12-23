@@ -115,24 +115,26 @@ export function ActivityPage(props: { params: JsonObject }) {
             </Scroll>
             <Divider vertical />
           </Show>
-          <Show
-            when={project()?.id}
-            keyed
-            fallback={
-              <EmptyState
-                testTag="gone"
-                icon="box"
-                title="It isn’t here any more"
-                description="This project was deleted, or you can’t open it."
-              />
-            }
-          >
-            {(_id: string) => (
-              <Show when={project()}>
-                {(p: Accessor<Project>) => <Thread world={world} project={p} hue={() => hue()(p().id)} />}
-              </Show>
-            )}
-          </Show>
+          <Column weight={1}>
+            <Show
+              when={project()?.id}
+              keyed
+              fallback={
+                <EmptyState
+                  testTag="gone"
+                  icon="box"
+                  title="It isn’t here any more"
+                  description="This project was deleted, or you can’t open it."
+                />
+              }
+            >
+              {(_id: string) => (
+                <Show when={project()}>
+                  {(p: Accessor<Project>) => <Thread world={world} project={p} hue={() => hue()(p().id)} />}
+                </Show>
+              )}
+            </Show>
+          </Column>
         </Row>
       </Gate>
     </Page>

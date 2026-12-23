@@ -128,6 +128,25 @@ export function tight(host: TestHost): string[] {
   return [...new Set(out)]
 }
 
+/**
+ * What was meant to stand under something that scrolls and stands beside it, for both are straight in a row: it has
+ * no width of its own there, and takes the page's.
+ */
+export function aside(host: TestHost): string[] {
+  const out: string[] = []
+  const walk = (n: Drawn) => {
+    const kids = Object.values(n.slots ?? {})
+      .flat()
+      .filter((c) => c.props?.visible !== false)
+    if (n.type === 'Row' && kids.some((c) => c.type === 'Scroll'))
+      for (const c of kids)
+        if (!c.props?.weight && !c.props?.width && !c.props?.vertical) out.push(JSON.stringify(c).slice(0, 300))
+    kids.forEach(walk)
+  }
+  for (const root of [host.tree()].flat() as unknown as Drawn[]) walk(root)
+  return out
+}
+
 /** Charts whose name doesn't say what they show: a screen reader would say `Chart, 12 points`. */
 export const nameless = (host: TestHost): string[] =>
   host

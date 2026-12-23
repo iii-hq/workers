@@ -23,7 +23,7 @@
             "type": "string"
           },
           "value": {
-            "description": "The environment's id.",
+            "description": "The environment's id, or `any`: the one that needs a look.",
             "type": "string"
           }
         },

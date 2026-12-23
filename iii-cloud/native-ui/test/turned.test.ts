@@ -32,7 +32,7 @@ describe('what a person began', () => {
     await host.press('plate:WAREHOUSE_KEY:shop-prod')
     expect(host.prop('value-field', 'value')).toBe('')
     await host.env(PHONE)
-    expect(host.prop('worth', 'title')).toBe('WAREHOUSE_KEY')
+    expect(read(host, 'worth-name')).toEqual(['WAREHOUSE_KEY'])
     expect(JSON.stringify(host.tree())).not.toContain(SECRET)
   })
   it('opens no page over the wall that nobody asked for', async () => {

@@ -37,6 +37,10 @@ const SIGNS_MAX: usize = 20;
 const ALONE_MAX: usize = 8;
 /// Letters of a line it is looked for with.
 const PIECE: usize = 100;
+/// A clock that is further behind than this is not looked for: nothing is known then.
+const REACH_HOURS: i64 = 2;
+/// Topics whose queues are looked at: iii cloud tells those that failed first.
+const TOPICS_MAX: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Verify {
@@ -206,7 +210,11 @@ struct Sign {
     failed: Option<(u64, u64)>,
     /// Something restarted: the worker or the group the moment names (None: any).
     restarted: Option<(Option<String>, Option<String>)>,
-    /// How long after the version went live it first showed.
+    /// It is one of requests: some failed while it was said.
+    requests: bool,
+    /// When it first showed.
+    first: Option<DateTime<Utc>>,
+    /// How long after the version went live that was.
     took: Option<Duration>,
 }
 
@@ -214,15 +222,19 @@ impl Sign {
     fn of(m: &Moment, e: &Evidence) -> Self {
         let live = e.serving.as_ref().and_then(|v| time(v.since.as_deref()?));
         let mut first: Vec<Option<DateTime<Utc>>> = vec![];
+        // The times it is known to have been said at.
+        let mut at: Vec<Option<DateTime<Utc>>> = vec![];
         let mut out = Sign::default();
         let said = &e.written_by_others.said;
         if let Some(line) = &m.line {
             let say = sentence_of(&line.text);
             first.push(time(&line.at));
+            at.push(time(&line.at));
             for s in said.iter().filter(|s| s.is_line(m, &say)) {
                 out.said.push(Words::Known(s.id.clone()));
                 out.sought.push(Sought::of(s));
                 first.push(time(&s.first));
+                at.extend([time(&s.first), time(&s.last)]);
             }
             if out.said.is_empty() {
                 out.said.push(Words::First(m.worker.clone(), say.clone()));
@@ -248,6 +260,7 @@ impl Sign {
             out.said = loud.iter().map(|s| Words::Known(s.id.clone())).collect();
             out.sought = loud.iter().map(|s| Sought::of(s)).collect();
             first.extend(loud.iter().map(|s| time(&s.first)));
+            at.extend(loud.iter().flat_map(|s| [time(&s.first), time(&s.last)]));
             let restarts: Vec<_> = e
                 .events
                 .iter()
@@ -263,8 +276,12 @@ impl Sign {
             }
         }
         out.quiet |= out.sought.iter().any(|s| !s.marked);
+        out.requests = m.request.is_some()
+            || out.said.is_empty() && out.failed.is_some()
+            || failing_at(e, at.into_iter().flatten().collect());
+        out.first = first.into_iter().flatten().min();
         out.took = live
-            .zip(first.into_iter().flatten().min())
+            .zip(out.first)
             .map(|(live, first)| first - live)
             .filter(|d| *d >= Duration::zero());
         out
@@ -272,6 +289,20 @@ impl Sign {
 
     fn nothing(&self) -> bool {
         self.said.is_empty() && self.failed.is_none() && self.restarted.is_none()
+    }
+
+    /// The workers that said it: every one of them when that is not known.
+    fn workers<'a>(&'a self, m: &'a Moment) -> Vec<Option<&'a str>> {
+        let mut all: Vec<Option<&str>> = match &m.worker {
+            Some(worker) => vec![Some(worker)],
+            None => self.sought.iter().map(|s| s.worker.as_deref()).collect(),
+        };
+        all.sort_unstable();
+        all.dedup();
+        match all.contains(&None) || all.is_empty() {
+            true => vec![None],
+            false => all,
+        }
     }
 
     /// As long as it took to show, from 5 to 30 minutes. 30 when that is not known.
@@ -293,6 +324,21 @@ fn failing_from(e: &Evidence) -> Option<Option<DateTime<Utc>>> {
         .iter()
         .find(|b| b.errors > 0)
         .map(|b| time(&b.start))
+}
+
+/// Whether requests failed in the minutes that have one of these times.
+fn failing_at(e: &Evidence, at: Vec<DateTime<Utc>>) -> bool {
+    let Some(t) = &e.traffic else { return false };
+    let starts: Vec<_> = t.buckets.iter().filter_map(|b| time(&b.start)).collect();
+    let long = match starts.as_slice() {
+        [first, second, ..] => *second - *first,
+        _ => Duration::minutes(5),
+    };
+    t.buckets
+        .iter()
+        .filter(|b| b.errors > 0)
+        .filter_map(|b| time(&b.start))
+        .any(|start| at.iter().any(|at| (start..start + long).contains(at)))
 }
 
 fn is_restart(kind: &str) -> bool {
@@ -490,6 +536,7 @@ async fn step(ctx: &Arc<Ctx>, id: &str, lag: &mut Lag) -> bool {
                     }
                 });
                 crate::history::tell(ctx, id);
+                *lag = Lag::from(ctx, &h, &sign, &v, from).await;
                 true
             }
             Again::Never(why) => {
@@ -502,18 +549,14 @@ async fn step(ctx: &Arc<Ctx>, id: &str, lag: &mut Lag) -> bool {
             }
         };
     }
-    let settle = Duration::from_std(ctx.secs(SETTLE_SECONDS)).unwrap_or_default();
-    let window = (since + settle, until);
+    let window = (since + settle(ctx), until);
     // What the log says is late: the last look is a little after the end.
     let now = ctx.cloud_time();
-    let over = now >= until + settle;
+    let over = now >= until + settle(ctx);
     let late = Duration::from_std(ctx.secs(GIVE_UP_SECONDS)).unwrap_or_default();
     let given_up = now >= until + late;
     if lag.since != v.since {
-        *lag = Lag {
-            since: v.since.clone(),
-            least: None,
-        };
+        *lag = Lag::from(ctx, &h, &sign, &v, since).await;
     }
     let seen = look(ctx, &h, &sign, window, &v, lag, over).await;
     let first = seen.as_ref().ok().and_then(|s| s.first);
@@ -884,29 +927,142 @@ const NOT_ALONE: &str = "The log is too long to read all of it, and this line ca
 struct Lag {
     /// Of what is looked for now: a later change starts again.
     since: String,
+    /// By what the app wrote.
     least: Option<Duration>,
+    /// By what iii itself wrote of the change.
+    own: Option<Duration>,
+    /// How often the sign was there from well before the change, right after it, and from around it, a little later. More
+    /// of them afterwards came after the change, whatever time they say. None: not known.
+    long_before: Option<u64>,
+    around: Option<u64>,
 }
 
 impl Lag {
-    fn read(&mut self, newest: Option<DateTime<Utc>>, now: DateTime<Utc>) {
-        if let Some(newest) = newest {
-            let behind = now - newest;
-            self.least = Some(self.least.map_or(behind, |least| least.min(behind)));
+    /// The change serves since `since`.
+    async fn from(ctx: &Ctx, h: &Handoff, sign: &Sign, v: &Verify, since: DateTime<Utc>) -> Self {
+        let mut lag = Self {
+            since: stamp(since),
+            ..Self::default()
+        };
+        if sign.said.is_empty() || sign.unseen {
+            return lag;
+        }
+        if let Ok(newest) = own_line(ctx, h, v, since).await {
+            lag.own = least(None, newest, ctx.cloud_time());
+        }
+        // The worker may have been away.
+        if ctx.cloud_time() - since <= near(ctx) {
+            let before = long_before(ctx, since + settle(ctx));
+            lag.long_before = times_said(ctx, h, sign, before).await;
+        }
+        lag
+    }
+}
+
+fn least(
+    than: Option<Duration>,
+    newest: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<Duration> {
+    than.into_iter().chain(newest.map(|t| now - t)).min()
+}
+
+fn settle(ctx: &Ctx) -> Duration {
+    Duration::from_std(ctx.secs(SETTLE_SECONDS)).unwrap_or_default()
+}
+
+/// A look comes this long after a line at most, and the log is late by that much.
+fn near(ctx: &Ctx) -> Duration {
+    Duration::from_std(ctx.secs(EVERY_SECONDS + SETTLE_SECONDS)).unwrap_or_default()
+}
+
+/// What only a clock that is behind still writes once what is looked at begins, at `from`.
+fn long_before(ctx: &Ctx, from: DateTime<Utc>) -> Span {
+    (from - Duration::hours(REACH_HOURS), from - near(ctx))
+}
+
+/// The newest line since the change, whoever wrote it; else the newest of its deployment, from before it served: that
+/// its engine and its workers started and are ready. iii writes those of every app, also of one that says nothing.
+async fn own_line(
+    ctx: &Ctx,
+    h: &Handoff,
+    v: &Verify,
+    since: DateTime<Utc>,
+) -> Res<Option<DateTime<Utc>>> {
+    let logs = || {
+        crate::cloud::Req::get(format!(
+            "/teams/{}/environments/{}/logs",
+            h.team_id, h.environment_id
+        ))
+    };
+    let newest = async |req| {
+        let body = ctx.call(&req).await?;
+        // A build has a log of its own, whatever comes of what it builds.
+        Res::Ok(
+            body.get("lines")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|l| l.get("source").is_some_and(|s| s != "build"))
+                .find_map(|l| time(l.get("time")?.as_str()?)),
+        )
+    };
+    let from = v.restart.as_ref().and_then(|r| time(&r.asked_at));
+    let after = newest(logs().query("since", stamp(from.unwrap_or(since)))).await?;
+    match &v.deployment_id {
+        Some(id) if after.is_none() => newest(logs().query("deployment_id", id)).await,
+        _ => Ok(after),
+    }
+}
+
+/// The log of `window`, where the sign may be.
+fn asked(h: &Handoff, sign: &Sign, window: Span) -> SaidRequest {
+    SaidRequest {
+        environment_id: h.environment_id.clone(),
+        from: stamp(window.0),
+        to: stamp(window.1),
+        worker: h.live.moment.as_ref().and_then(|m| m.worker.clone()),
+        level: (!sign.quiet).then_some(LogLevel::Warn),
+        ..Default::default()
+    }
+}
+
+/// How often the sign is in `window`. None: not all of that could be read.
+async fn times_said(ctx: &Ctx, h: &Handoff, sign: &Sign, window: Span) -> Option<u64> {
+    let told = said_apart(ctx, asked(h, sign, window), moment::READ_LOG_FOR, false).await;
+    let told = told.ok().filter(|told| Unsure::of(sign, told).is_none())?;
+    Some(again(sign, &told).iter().map(|g| g.count).sum())
+}
+
+/// Whether each worker that said the sign wrote anything in `window`.
+async fn spoke(ctx: &Ctx, base: &str, workers: &[Option<&str>], window: Span) -> Res<bool> {
+    for worker in workers {
+        let mut req = crate::cloud::Req::get(format!("{base}/logs"))
+            .query("since", stamp(window.0))
+            .query("until", stamp(window.1));
+        if let Some(worker) = worker {
+            req = req.query("worker", *worker);
+        }
+        if ctx.call(&req).await?.pointer("/lines/0").is_none() {
+            return Ok(false);
         }
     }
+    Ok(true)
 }
 
 /// The sign is nowhere in the window of `asked`, and all of that was read. Whether the log was written by a clock that
 /// has that window at another time: the environment's own, or this computer's.
 async fn astray(
     ctx: &Ctx,
-    base: &str,
-    asked: SaidRequest,
+    h: &Handoff,
+    v: &Verify,
+    window: Span,
     sign: &Sign,
-    least: Option<Duration>,
+    lag: &Lag,
+    // The app wrote nothing.
+    silent: bool,
 ) -> Res<Option<Unsure>> {
-    // A look comes this long after a line at most, and the log is late by that much.
-    let near = Duration::from_std(ctx.secs(EVERY_SECONDS + SETTLE_SECONDS)).unwrap_or_default();
+    let near = near(ctx);
     let apart = |by: Duration, why: &str| {
         let minutes = ((by.num_seconds() + 30) / 60).max(1);
         let s = if minutes == 1 { "" } else { "s" };
@@ -915,9 +1071,12 @@ async fn astray(
         )))
     };
     let now = ctx.cloud_time();
-    let mut later =
-        crate::cloud::Req::get(format!("{base}/logs")).query("since", stamp(now + near));
-    if let Some(worker) = &asked.worker {
+    let mut later = crate::cloud::Req::get(format!(
+        "/teams/{}/environments/{}/logs",
+        h.team_id, h.environment_id
+    ))
+    .query("since", stamp(now + near));
+    if let Some(worker) = h.live.moment.as_ref().and_then(|m| m.worker.as_ref()) {
         later = later.query("worker", worker);
     }
     let later = ctx.call(&later).await?;
@@ -930,28 +1089,91 @@ async fn astray(
             "ahead, so what was said after the change can't be told from what was said before it.",
         ));
     }
-    let Some(behind) = least else {
+    let behind = match silent {
+        false => lag.least,
+        // It has nothing to say, or it can't be heard: what iii itself wrote says which.
+        true => {
+            let since = time(&v.since).unwrap_or(window.0);
+            least(lag.own, own_line(ctx, h, v, since).await?, now)
+        }
+    };
+    let Some(behind) = behind.filter(|b| *b <= Duration::hours(REACH_HOURS)) else {
         return Ok(Some(Unsure::stays(
-            "Nothing at all was written in the log since the change, and something was before it, so the log can't show that the problem is gone. Look at it yourself.",
+            "Nothing at all was written in the log since the change, not even that it started, so the log can't show that the problem is gone. Look at it yourself.",
         )));
     };
-    let Some(from) = time(&asked.from).filter(|_| behind > near) else {
+    if behind <= near && !silent {
         return Ok(None);
-    };
+    }
+    let from = window.0;
+    let more = |then: Option<u64>, now: Option<u64>| then.zip(now).map(|(then, now)| now > then);
+    let long_before = times_said(ctx, h, sign, long_before(ctx, from)).await;
+    let came = more(lag.long_before, long_before);
+    if came == Some(true) {
+        return Ok(Some(Unsure::stays(
+            "The log has the problem again, with a time from before the change: what wrote it has a clock that is behind. Look at it yourself.",
+        )));
+    }
+    if behind <= near {
+        return Ok(None);
+    }
+    let around = times_said(ctx, h, sign, (from - near, from)).await;
+    if came == Some(false) && more(lag.around, around) == Some(false) {
+        return Ok(None);
+    }
     // What was said right after the change may be written as from before it.
-    let before = SaidRequest {
-        from: stamp(from - behind),
-        to: stamp(from),
-        ..asked
-    };
+    let before = asked(h, sign, (from - behind, from));
     let told = said_apart(ctx, before, moment::READ_LOG_FOR, false).await?;
     if again(sign, &told).is_empty() {
         return Ok(Unsure::of(sign, &told));
     }
-    Ok(apart(
-        behind,
-        "behind, and it has the problem right before the change, so nobody can say whether that was after it.",
-    ))
+    Ok(match silent {
+        true => Some(Unsure::stays(
+            "The log has the problem right before the change and nothing after it, so nobody can say whether its clock is behind. Look at it yourself.",
+        )),
+        false => apart(
+            behind,
+            "behind, and it has the problem right before the change, so nobody can say whether that was after it.",
+        ),
+    })
+}
+
+/// Messages that went out since `from` of the queues that failed since `first`, and not after `from`.
+async fn moved(ctx: &Ctx, base: &str, first: DateTime<Utc>, from: DateTime<Utc>) -> Res<u64> {
+    let items = |body: &serde_json::Value, key: &str| -> Vec<serde_json::Value> {
+        let all = body.get(key).and_then(serde_json::Value::as_array);
+        all.cloned().unwrap_or_default()
+    };
+    let word = |v: &serde_json::Value, key: &str| v.get(key)?.as_str().map(str::to_owned);
+    let get = |route: String| crate::cloud::Req::get(format!("{base}/resources{route}"));
+    let mut out = 0;
+    for r in items(&ctx.call(&get(String::new())).await?, "resources") {
+        let id = word(&r, "id").filter(|_| r.get("kind").is_some_and(|k| k == "queue"));
+        let Some(id) = id.filter(|id| crate::place::id("resource_id", id).is_ok()) else {
+            continue;
+        };
+        let topics = ctx.call(&get(format!("/{id}/data/topics"))).await?;
+        for t in items(&topics, "topics").iter().take(TOPICS_MAX) {
+            let (Some(name), Some(kind)) = (word(t, "name"), word(t, "kind")) else {
+                continue;
+            };
+            let topic = get(format!("/{id}/data/topic"))
+                .query("name", name)
+                .query("kind", kind);
+            for f in items(&ctx.call(&topic).await?, "functions") {
+                let failed = word(&f, "last_failed_at").and_then(|t| time(&t));
+                if failed.is_none_or(|t| t < first || t >= from) {
+                    continue;
+                }
+                out += items(&f, "history")
+                    .iter()
+                    .filter(|m| word(m, "at").and_then(|t| time(&t)) >= Some(from))
+                    .filter_map(|m| m.get("out")?.as_u64())
+                    .sum::<u64>();
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// From when to when.
@@ -1002,18 +1224,20 @@ async fn look(
         return Ok(seen);
     }
     let base = format!("/teams/{}/environments/{}", h.team_id, h.environment_id);
+    // What said the problem says nothing now: well, or because nothing asked it to.
+    let mut silent = false;
     if !sign.said.is_empty() {
-        let request = SaidRequest {
-            environment_id: h.environment_id.clone(),
-            from: stamp(now.0),
-            to: stamp(now.1),
-            worker: m.worker.clone(),
-            level: (!sign.quiet).then_some(LogLevel::Warn),
-            ..Default::default()
-        };
-        match said_apart(ctx, request.clone(), moment::READ_LOG_FOR, false).await {
+        match said_apart(ctx, asked(h, sign, now), moment::READ_LOG_FOR, false).await {
             Ok(told) => {
-                lag.read(told.newest, now.1);
+                lag.least = least(lag.least, told.newest, now.1);
+                // The first look, and nothing says yet that the clock is right.
+                if lag.around.is_none()
+                    && now.1 - now.0 <= near(ctx)
+                    && lag.least.is_none_or(|b| b > near(ctx))
+                    && !sign.unseen
+                {
+                    lag.around = times_said(ctx, h, sign, (now.0 - near(ctx), now.0)).await;
+                }
                 match times(&again(sign, &told), read_whole(sign, &told)) {
                     Some((times, first)) => (seen.back, seen.first) = (Some(times), first),
                     None => seen.unsure = Unsure::of(sign, &told),
@@ -1029,7 +1253,8 @@ async fn look(
                     }
                 }
                 if over && seen.back.is_none() && seen.unsure.is_none() {
-                    seen.unsure = astray(ctx, &base, request, sign, lag.least).await?;
+                    silent = !spoke(ctx, &base, &sign.workers(m), now).await?;
+                    seen.unsure = astray(ctx, h, v, now, sign, lag, silent).await?;
                 }
             }
             // Something else may tell that it is back.
@@ -1088,8 +1313,44 @@ async fn look(
         (_, 1.., _) => Some(failed),
         (0, _, _) => Some("Nobody used it in that time, so this says little.".into()),
         (_, _, n @ 1..) => Some(format!("Something there {}", count(n))),
-        _ => None,
+        (1, ..) => Some("1 request, and it did not fail.".into()),
+        _ => Some(format!("{requests} requests, nothing failed.")),
     };
+    // Only requests showed it.
+    silent |= sign.said.is_empty() && sign.restarted.is_none();
+    if over && silent && seen.unsure.is_none() && !(sign.requests && requests > 0) {
+        // iii cloud counts late: another look may find it used.
+        let unused = |why: &str| {
+            Some(Unsure {
+                why: format!("{why} Look at it yourself."),
+                stays: false,
+            })
+        };
+        let first = sign.first.filter(|_| !sign.requests);
+        let went = match first {
+            Some(first) => moved(ctx, &base, first, now.0).await.unwrap_or(0),
+            None => 0,
+        };
+        match (went, requests) {
+            (1.., _) => {
+                let s = if went == 1 { "" } else { "s" };
+                let went = format!(
+                    "{went} message{s} went through the queue that failed, and none failed."
+                );
+                seen.note = seen.note.filter(|_| errors > 0).or(Some(went));
+            }
+            (0, 0) => {
+                seen.unsure = unused(
+                    "Nobody used it since the change, as far as iii cloud says, so nothing shows that the problem is gone.",
+                );
+            }
+            (0, _) => {
+                seen.unsure = unused(&format!(
+                    "{requests} requests came, but the problem was not one of requests, and iii cloud doesn't say whether what caused it ran again."
+                ));
+            }
+        }
+    }
     Ok(seen)
 }
 
@@ -1323,6 +1584,65 @@ mod tests {
         assert_eq!(s.restarted, Some((None, Some("mail".into()))));
         // Never less than five.
         assert_eq!(s.minutes(), 5);
+    }
+
+    #[test]
+    fn a_problem_is_one_of_requests_when_some_failed_while_it_was_said() {
+        let bucket = |minute, errors| TrafficPoint {
+            start: t(minute),
+            requests: 100,
+            errors,
+        };
+        let of = |minute, errors: [u64; 3]| {
+            let mut e = evidence(vec![said(
+                "no label",
+                LogLevel::Error,
+                minute,
+                SaidState::New,
+            )]);
+            e.traffic = Some(TrafficSeen {
+                requests: 300,
+                errors: errors.iter().sum(),
+                buckets: vec![
+                    bucket(10, errors[0]),
+                    bucket(15, errors[1]),
+                    bucket(20, errors[2]),
+                ],
+            });
+            Sign::of(&moment(), &e).requests
+        };
+        assert!(of(17, [0, 2, 0]));
+        assert!(of(24, [0, 0, 1]), "the last one is as long as the others");
+        // Those failed at another time: a schedule's problem, or a queue's.
+        assert!(!of(17, [3, 0, 3]));
+        assert!(!of(17, [0, 0, 0]));
+        // Requests are all that showed it.
+        let mut m = moment();
+        assert!(!Sign::of(&m, &Evidence::default()).requests);
+        m.request = Some(MomentRequest {
+            method: "GET".into(),
+            path: "/orders".into(),
+            status: 500,
+            trace_id: None,
+        });
+        assert!(Sign::of(&m, &Evidence::default()).requests);
+    }
+
+    #[test]
+    fn who_said_it_is_who_has_to_be_heard() {
+        let mut e = evidence(vec![
+            said("no label", LogLevel::Error, 11, SaidState::New),
+            said("no ink", LogLevel::Error, 12, SaidState::New),
+            said("no letter", LogLevel::Error, 12, SaidState::New),
+        ]);
+        e.written_by_others.said[2].worker = Some("mail".into());
+        let mut m = moment();
+        let s = Sign::of(&m, &e);
+        assert_eq!(s.workers(&m), [Some("mail"), Some("orders")]);
+        e.written_by_others.said[1].worker = None;
+        assert_eq!(Sign::of(&m, &e).workers(&m), [None], "anyone");
+        m.worker = Some("orders".into());
+        assert_eq!(s.workers(&m), [Some("orders")]);
     }
 
     #[test]

@@ -121,6 +121,16 @@ const calm = (ask: Ask<unknown>): number => Math.max(ask.every, NEWS.test(ask.ke
 const [now, setNow] = createSignal(Date.now())
 
 export { now }
+/** Keeps it going while `on` where nothing is read: how old something is grows by itself. */
+export function useClock(on: () => boolean): void {
+  // Only whether: what `on` is told by may itself follow the clock, and would start this over at each beat.
+  const going = createMemo(() => on() && iii.env.visible)
+  createEffect(() => {
+    if (!going()) return
+    const beat = setInterval(() => setNow(Date.now()), MINUTE)
+    onCleanup(() => clearInterval(beat))
+  })
+}
 
 // ── Reading ─────────────────────────────────────────────────────────────────
 

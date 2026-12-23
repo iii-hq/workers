@@ -10,7 +10,6 @@
 
 import {
   type Accessor,
-  Badge,
   Box,
   Button,
   Chart,
@@ -44,9 +43,24 @@ import { iOf } from './model/release'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import type { Store } from './model/stores'
 import { isGoing, wayBack } from './model/versions'
-import { type Bar, joined, laid, newestOf, type Sent, sentOf, WEEK, type WeekTold, weekOf } from './model/week'
-import { aboutOf, dayText, doorOf, fitting, grownOf, marksOf, readSeen, type Seen, seenNow } from './model/widgets'
-import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, titleOf } from './model/words'
+import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from './model/week'
+import {
+  aboutOf,
+  dayText,
+  detailLines,
+  doorOf,
+  fitting,
+  grownOf,
+  isLow,
+  lanesIn,
+  marksOf,
+  queueBars,
+  readSeen,
+  type Seen,
+  seenNow,
+  vesselOf,
+} from './model/widgets'
+import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
 import {
   Calmly,
@@ -56,6 +70,7 @@ import {
   now,
   trafficAsk,
   usageAsk,
+  useClock,
   useRead,
   useReads,
   useWorld,
@@ -67,7 +82,7 @@ import { Axis, DayBars, Marks } from './ui/clock'
 import { briefly } from './ui/envrow'
 import { machinesAsk, storesAsk } from './ui/house'
 import { Boxes, type InkColor } from './ui/ink'
-import { Each, huesOf, Small, StateMark, toneOf } from './ui/parts'
+import { Each, huesOf, StateMark, toneOf } from './ui/parts'
 import { Release, Stages } from './ui/release'
 import { sentAsk } from './week'
 
@@ -147,12 +162,18 @@ function Frame(props: {
     if (silent) return silent.at
     return look.error || !iii.env.online ? (from?.at ?? look.at) : null
   }
+  /** In the corner of the head, which has room at every size. */
+  const age = () => {
+    const at = old()
+    return at === null ? null : `${short(Math.max(MINUTE, now() - at))} old`
+  }
+  useClock(() => old() !== null)
   return (
     <Widget
       testTag={`home-${props.tag}`}
       title={props.title ?? (env()?.production ? env()?.project : env() && called(env() as Env))}
-      subtitle={props.aside}
-      badge={way() === null ? props.badge : undefined}
+      subtitle={props.none && !env() ? undefined : props.aside}
+      badge={way() === null ? (age() ?? props.badge) : undefined}
       tone={way() === null ? props.tone : undefined}
       open={way() === null || way() === props.empty ? props.open : 'root'}
       openParams={way() === null || way() === props.empty ? props.params : undefined}
@@ -169,17 +190,9 @@ function Frame(props: {
           </Column>
         }
       >
-        <Column weight={1} gap={4}>
+        <Column weight={1} gap={isLow(props.home.box().h) ? 0 : 4}>
           {props.children}
         </Column>
-      </Show>
-      <Show when={way() === null && old()}>
-        {(at) => (
-          <Row gap={4} testTag="old">
-            <Small tone="attention">Read</Small>
-            <Timestamp at={at()} style="relative" role="small" tone="attention" />
-          </Row>
-        )}
       </Show>
     </Widget>
   )
@@ -227,6 +240,8 @@ function NeedsView() {
   const head = createMemo(() => headline(h.needs(), h.world.projects(), h.world.state))
   const fit = () => Math.max(1, Math.floor((h.box().h - 40) / ROW))
   const one = () => h.size() === 'M' && first()
+  /** The lines its detail has between the title and the buttons. */
+  const room = () => detailLines(first()?.title ?? '', h.box())
   const tone = (): Tone | undefined => {
     const n = first()
     return !one() || !n || n.kind === 'ready' ? undefined : n.kind === 'failing' ? 'danger' : 'attention'
@@ -265,14 +280,18 @@ function NeedsView() {
       open={one() ? door()?.page : 'root'}
       params={one() ? door()?.params : undefined}
     >
-      <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} />}>
+      <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} lines={h.box().h < 95 ? 1 : 2} />}>
         <Show when={one()} fallback={<Rows />}>
           {(n) => (
             <>
               <Text role="strong" maxLines={2} testTag="need-title">
                 {n().title}
               </Text>
-              <Line lines={1}>{n().detail}</Line>
+              <Show when={room()}>
+                <Line lines={room()} testTag="need-detail">
+                  {n().detail}
+                </Line>
+              </Show>
               <Fill />
               <Row gap={8}>
                 <Button
@@ -305,7 +324,7 @@ function NeedsView() {
   )
 }
 /** How many, and whose: the smallest. */
-function Count(props: { urgent: readonly Need[] }) {
+function Count(props: { urgent: readonly Need[]; lines: number }) {
   const n = () => props.urgent.length
   return (
     <Show
@@ -321,7 +340,7 @@ function Count(props: { urgent: readonly Need[] }) {
     >
       <Big testTag="count">{String(n())}</Big>
       <Text role="strong">{n() === 1 ? 'needs you' : 'need you'}</Text>
-      <Line lines={2}>{and([...new Set(props.urgent.map((x) => x.env.project))])}</Line>
+      <Line lines={props.lines}>{and([...new Set(props.urgent.map((x) => x.env.project))])}</Line>
     </Show>
   )
 }
@@ -388,12 +407,14 @@ function ServingView() {
             </Row>
             <Line>{titleOf(d())}</Line>
             <Fill />
-            <Stages
-              done={d().stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
-              of={d().stages.length}
-              label={doing(d())}
-            />
-            <Line testTag="going-at">{`It is ${doing(d())}${at()?.detail ? `, ${at()?.detail?.replace('/', ' of ')}` : ''}`}</Line>
+            <Column gap={4}>
+              <Stages
+                done={d().stages.filter((s) => s.status === 'passed' || s.status === 'skipped').length}
+                of={d().stages.length}
+                label={doing(d())}
+              />
+              <Line testTag="going-at">{`It is ${doing(d())}${at()?.detail ? `, ${at()?.detail?.replace('/', ' of ')}` : ''}`}</Line>
+            </Column>
           </>
         )}
       </Show>
@@ -414,7 +435,7 @@ function DayView() {
   const bars = () => read().value ?? e().bars
   const span = () => ({ from: bars().from, to: bars().from + bars().requests.length * bars().every })
   /** What the words and the versions over it leave. */
-  const tall = () => h.box().h - 64
+  const tall = () => h.box().h - (isLow(h.box().h) ? 56 : 64)
   return (
     <Frame
       tag="day"
@@ -454,10 +475,7 @@ function EveryoneView() {
   const w = () => h.world
   const hue = createMemo(() => huesOf(w().projects()))
   const all = createMemo(() => worstFirst(w().envs(), w()))
-  const fit = () => {
-    const rows = Math.max(1, Math.floor(h.box().h / LANE))
-    return all().length > rows ? rows - 1 : rows
-  }
+  const fit = () => lanesIn(all().length, h.box().h, LANE)
   return (
     <Frame tag="everyone" home={h} aside="24 hours" open="day">
       <Column>
@@ -557,8 +575,22 @@ function MemoryView() {
     return m && of && share !== null ? { m, of, share, left: error ? null : fullIn(of, now()) } : null
   })
   const from = () => (machines().value ? usage() : machines())
-  const level = () => Math.max(1, Math.round((full()?.share ?? 0) * (h.box().h - 2)))
+  /** How high it is full, with the line that says so. */
+  const level = () => 2 + Math.max(1, Math.round((full()?.share ?? 0) * (h.box().h - 2)))
   const color = () => hue()(h.env()?.projectId ?? '') as InkColor
+  /** What is said of it in two lines at most, and in one where there is no room for more. */
+  const words = (f: { m: Parameters<typeof whoIn>[0]; of: { limit: number }; left: number | null }, lines: number) => {
+    const [who, whole] = [whoIn(f.m), `${whoIn(f.m)}, of ${bytes(f.of.limit)}`]
+    if (f.left === null) return lines > 1 || whole.length * 6.4 <= h.box().w - 16 ? whole : who
+    if (lines === 1) return f.left < MINUTE ? 'Full by now' : `Full in ${short(f.left)}`
+    // In little width, when it is full is worth more than of how much.
+    return `${h.box().w < 160 ? who : whole}. ${f.left < MINUTE ? 'Full by now' : `Full in about ${lasting(f.left)}`}`
+  }
+  const at = createMemo(() => {
+    const f = full()
+    const long = f ? words(f, 2).length * 6.4 > h.box().w - 16 : false
+    return vesselOf(h.box().h, level(), long ? 2 : 1)
+  })
   return (
     <Frame
       tag="memory"
@@ -570,27 +602,49 @@ function MemoryView() {
       params={{ id: h.env()?.id ?? '' }}
     >
       <Show when={full()}>
-        {(f) => (
-          // The vessel: as full as its machine, from the ground up.
-          <Box width={-1} weight={1}>
-            <Column width={-1} height={-1} justify="end">
-              <Boxes color={color()} width={h.box().w} height={2} of={[{ x: 0, y: 0, w: h.box().w, h: 2 }]} />
-              <Boxes
-                color={color()}
-                tint
-                width={h.box().w}
-                height={level()}
-                of={[{ x: 0, y: 0, w: h.box().w, h: level() }]}
-              />
-            </Column>
-            <Column width={-1} height={-1} padding={8} justify="end">
-              <Big testTag="share">{`${Math.round(f().share * 100)}%`}</Big>
-              <Line lines={2} tone="default" testTag="memory-text">
-                {`${whoIn(f().m)}, of ${bytes(f().of.limit)}${f().left === null ? '' : `. ${(f().left as number) < MINUTE ? 'Full by now' : `Full in about ${lasting(f().left as number)}`}`}`}
-              </Line>
-            </Column>
-          </Box>
-        )}
+        {(f) => {
+          const Share = () => (
+            <Big size={at().size} testTag="share">
+              {`${Math.round(f().share * 100)}%`}
+            </Big>
+          )
+          const Words = () => (
+            <Line lines={at().lines} tone="default" testTag="memory-text">
+              {words(f(), at().lines)}
+            </Line>
+          )
+          return (
+            // The vessel: as full as its machine, from the ground up.
+            <Box width={-1} weight={1}>
+              <Column width={-1} height={-1} justify="end">
+                <Boxes color={color()} width={h.box().w} height={2} of={[{ x: 0, y: 0, w: h.box().w, h: 2 }]} />
+                <Boxes
+                  color={color()}
+                  tint
+                  width={h.box().w}
+                  height={level() - 2}
+                  of={[{ x: 0, y: 0, w: h.box().w, h: level() - 2 }]}
+                />
+              </Column>
+              <Column width={-1} height={-1} padding={[0, 8]} justify="end">
+                <Show when={at().over > 0}>
+                  <Share />
+                </Show>
+                <Show when={at().over > 1}>
+                  <Words />
+                </Show>
+                <Column height={level()} padding={[0, 0, at().over > 1 ? 0 : 3, 0]} justify="end" testTag="inside">
+                  <Show when={at().over < 1}>
+                    <Share />
+                  </Show>
+                  <Show when={at().over < 2}>
+                    <Words />
+                  </Show>
+                </Column>
+              </Column>
+            </Box>
+          )
+        }}
       </Show>
     </Frame>
   )
@@ -624,6 +678,11 @@ function QueueView() {
   })
   const grown = createMemo(() => grownOf(seen(), now()))
   const taken = () => queue()?.read?.taken ?? null
+  /** How tall its bars are; null: they aren't drawn. */
+  const bars = () => (grown() ? queueBars(grouped(n()), h.box()) : null)
+  const Words = () => (
+    <Line lines={2} testTag="queue-text">{`${n() === 1 ? 'waits' : 'wait'} in ${queue()?.alias}`}</Line>
+  )
   return (
     <Frame
       tag="queue"
@@ -634,36 +693,41 @@ function QueueView() {
       open="data"
       params={{ id: h.env()?.id ?? '' }}
     >
-      <Row gap={10} align="end">
-        <Big size={grown() ? 32 : 40} testTag="waiting">
+      <Row gap={8} align="center">
+        <Big size={bars() ? 32 : 40} testTag="waiting">
           {grouped(n())}
         </Big>
-        <Show when={grown()}>
-          {(all) => (
-            <Column weight={1}>
-              <Chart
-                kind="bar"
-                width={-1}
-                height={34}
-                series={all() as number[]}
-                tones={all().map(() => 'secondary')}
-                zeros
-                a11yLabel="How many waited, over two hours"
-              />
-            </Column>
-          )}
+        <Show when={bars()}>
+          <Column weight={1}>
+            <Words />
+          </Column>
         </Show>
       </Row>
-      <Line lines={grown() ? 1 : 2} testTag="queue-text">{`${n() === 1 ? 'waits' : 'wait'} in ${queue()?.alias}`}</Line>
+      <Show when={!bars()}>
+        <Words />
+      </Show>
       <Fill />
+      <Show when={bars()}>
+        {(tall) => (
+          <Column>
+            <Chart
+              kind="bar"
+              width={-1}
+              height={tall() as number}
+              series={grown() as number[]}
+              tones={(grown() ?? []).map(() => 'secondary')}
+              zeros
+              a11yLabel="How many waited, over two hours"
+            />
+            <Text role="small" tone="faint" align="end" maxLines={1} testTag="seen-here">
+              seen from this device
+            </Text>
+          </Column>
+        )}
+      </Show>
       <Line tone={n() && !taken() ? 'danger' : 'muted'} testTag="taken">
         {taken() ? `${grouped(taken() as number)} worked on` : n() ? 'Nobody takes them' : 'Nothing is behind'}
       </Line>
-      <Show when={grown()}>
-        <Line tone="faint" testTag="seen-here">
-          seen from this device
-        </Line>
-      </Show>
     </Frame>
   )
 }
@@ -706,7 +770,7 @@ function RepeatsView() {
             <Row gap={8} align="center">
               <Line>{s().worker ?? 'iii'}</Line>
               <Show when={s().state === 'new'}>
-                <Badge text="new" variant="warn" />
+                <Line tone="warning">new</Line>
               </Show>
               <Fill />
               <Text role="codeSmall" maxLines={1}>{`× ${grouped(s().count)}`}</Text>
@@ -720,6 +784,7 @@ function RepeatsView() {
       <Show when={one()}>
         {(s) => (
           <>
+            <Fill />
             <Row gap={8}>
               <Show when={s().sample?.trace}>
                 <Button
@@ -757,7 +822,6 @@ function RepeatsView() {
 
 // ── The week ────────────────────────────────────────────────────────────────
 
-const BAR = 7
 /** Every project's deployments of seven days, each at its time: the taller, the longer it took. */
 function WeekView() {
   const h = useHome()
@@ -792,38 +856,40 @@ function WeekView() {
     }
   })
   const silent = () => moved().filter((e) => read(e)?.error && !read(e)?.value)
-  const each = () => Math.max(4, Math.min(BAR + 3, Math.floor(h.box().w / Math.max(1, all().value?.bars.length ?? 1))))
-  /** The newest that have room; the words tell them all. */
-  const bars = createMemo(() => (all().value?.bars ?? []).slice(-Math.floor(h.box().w / each())))
-  const xs = () =>
+  const told = () => all().value?.bars ?? []
+  const place = createMemo(() =>
     laid(
-      bars().map((b) => b.sent.at),
+      told().map((b) => b.sent.at),
       { from: from(), to: now() },
       h.box().w,
-      each(),
-    )
+    ),
+  )
+  const wide = () => place().each - (place().each > 6 ? 3 : 1)
   const tall = () => Math.max(48, h.box().h - 92)
-  const longest = () => Math.max(1, ...bars().map((b) => b.sent.took ?? 0))
-  const usual = () => bars().filter((b) => b.sent.took)[0]?.sent.took ?? longest()
-  const height = (b: Bar) => Math.round(18 + ((b.sent.took ?? usual()) / longest()) * (tall() - 18))
+  const shares = createMemo(() => tallOf(told()))
+  const bars = createMemo(() =>
+    place().at.map(({ i, x }) => ({ ...told()[i], x, tall: Math.round(18 + shares()[i] * (tall() - 18)) })),
+  )
   return (
     <Frame tag="week" home={h} from={all()} open="root">
       <Text role="strong" maxLines={1} testTag="week-title">
         {all().value?.title}
       </Text>
       <Line lines={2} testTag="week-text">
-        {silent().length ? `Couldn’t read ${and(silent().map((e) => called(e)))}` : (all().value?.detail ?? '')}
+        {silent().length
+          ? `Couldn’t read ${and(silent().map((e) => called(e)))}`
+          : `${all().value?.detail ?? ''}${place().cut ? ` Of a day, the newest ${place().cut} are drawn.` : ''}`}
       </Line>
       <Fill />
       <Row width={-1} height={tall()} align="end" a11yLabel={all().value?.title}>
         {along(
           bars().flatMap((b, i) => [
-            <Spacer size={xs()[i] - (i ? xs()[i - 1] + each() - 3 : 0)} />,
+            <Spacer size={b.x - (i ? bars()[i - 1].x + wide() : 0)} />,
             <Boxes
               color={b.went === 'failed' ? 'red' : (hue()(b.env.projectId) as InkColor)}
-              width={each() - 3}
-              height={height(b)}
-              of={iOf(b.went, each() - 3, height(b))}
+              width={wide()}
+              height={b.tall}
+              of={iOf(b.went, wide(), b.tall)}
             />,
           ]),
         )}

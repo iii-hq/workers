@@ -73,30 +73,33 @@ export function UpPage(props: { params: JsonObject }) {
       }}
     >
       {() => (
-        <Show
-          when={way()}
-          fallback={
-            <EmptyState
-              testTag="no-way"
-              icon="git-branch"
-              title="Nothing to bring from here"
-              description={
-                project()?.repository
-                  ? 'It takes two environments with a branch each: what one runs is brought to the other.'
-                  : 'Its code is sent from a computer or your CI, so there are no commits to bring.'
-              }
-            />
-          }
-        >
-          {(w) => (
-            <Going
-              way={w}
-              ways={ways()}
-              world={world}
-              onWay={(next) => setAt({ from: next.from.id, to: next.to.id })}
-            />
-          )}
-        </Show>
+        // Beside the list of projects on a desk: one column, so that nothing of it stands beside the rest of it.
+        <Column weight={1}>
+          <Show
+            when={way()}
+            fallback={
+              <EmptyState
+                testTag="no-way"
+                icon="git-branch"
+                title="Nothing to bring from here"
+                description={
+                  project()?.repository
+                    ? 'It takes two environments with a branch each: what one runs is brought to the other.'
+                    : 'Its code is sent from a computer or your CI, so there are no commits to bring.'
+                }
+              />
+            }
+          >
+            {(w) => (
+              <Going
+                way={w}
+                ways={ways()}
+                world={world}
+                onWay={(next) => setAt({ from: next.from.id, to: next.to.id })}
+              />
+            )}
+          </Show>
+        </Column>
       )}
     </EnvFrame>
   )

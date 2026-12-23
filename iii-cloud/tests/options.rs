@@ -75,6 +75,7 @@ async fn the_active_environments_production_first_each_with_its_team() {
     .await;
     let h = signed_in(&server, vec![team("t2", "acme labs"), team("t1", "acme")]).await;
     let all = json!({"options": [
+        {"value": "any", "label": "The one that needs a look"},
         {"value": "c1", "label": "courier production", "detail": "acme"},
         {"value": "k1", "label": "courier production", "detail": "acme labs"},
         {"value": "s1", "label": "support production", "detail": "acme"},
@@ -95,7 +96,7 @@ async fn the_active_environments_production_first_each_with_its_team() {
     };
     // Two teams of one name are told apart too.
     assert_eq!(
-        details(&offered(&h).await)[..2],
+        details(&offered(&h).await)[1..3],
         ["acme (acme-t1)", "acme (acme-t2)"]
     );
     let conn = h.ctx.conn().await;
@@ -106,16 +107,18 @@ async fn the_active_environments_production_first_each_with_its_team() {
 
 /// The form has to open.
 #[tokio::test]
-async fn it_is_empty_when_iii_cloud_does_not_answer_and_asks_again_next_time() {
+async fn it_offers_no_environment_when_iii_cloud_does_not_answer_and_asks_again_next_time() {
     let server = MockServer::start().await;
     let h = signed_in(&server, vec![team("t1", "acme"), team("t2", "acme labs")]).await;
-    assert_eq!(offered(&h).await, json!({"options": []}));
+    // Who chose one can still go back.
+    let any = json!({"options": [{"value": "any", "label": "The one that needs a look"}]});
+    assert_eq!(offered(&h).await, any);
     // One team answers: its environments are there, and the other's as soon as it does.
     let shop = |id| json!([{"name": "shop", "environments": [env(id, "production", "active")]}]);
     has(&server, "t1", shop("p1")).await;
-    assert_eq!(offered(&h).await["options"].as_array().unwrap().len(), 1);
-    has(&server, "t2", shop("p2")).await;
     assert_eq!(offered(&h).await["options"].as_array().unwrap().len(), 2);
+    has(&server, "t2", shop("p2")).await;
+    assert_eq!(offered(&h).await["options"].as_array().unwrap().len(), 3);
 }
 
 /// More than a form takes.
@@ -135,7 +138,8 @@ async fn it_offers_as_many_as_a_form_takes() {
     let h = signed_in(&server, vec![team("t1", "acme")]).await;
     let all = offered(&h).await;
     assert_eq!(all["options"].as_array().unwrap().len(), 64);
-    assert_eq!(all["options"][0]["value"], "p");
+    assert_eq!(all["options"][0]["value"], "any");
+    assert_eq!(all["options"][1]["value"], "p");
 }
 
 /// An API key reaches one environment, and iii cloud lists none to it.
@@ -153,14 +157,15 @@ async fn with_an_api_key_it_is_the_one_the_key_reaches() {
     });
     s.h.ctx.set_connection(conn.clone());
     let all = offered(&s.h).await;
-    assert_eq!(all["options"].as_array().unwrap().len(), 1, "{all}");
-    assert_eq!(all["options"][0]["value"], json!(own.id));
-    let label = all["options"][0]["label"].as_str().unwrap();
+    assert_eq!(all["options"].as_array().unwrap().len(), 2, "{all}");
+    assert_eq!(all["options"][1]["value"], json!(own.id));
+    let label = all["options"][1]["label"].as_str().unwrap();
     assert!(label.ends_with(&format!(" {}", own.name)), "{label}");
     // Of a project that is not in use here nothing is known.
     conn.api_key.as_mut().unwrap().environment_id = "another".into();
     s.h.ctx.set_connection(conn);
-    assert_eq!(offered(&s.h).await, json!({"options": []}));
+    let left = offered(&s.h).await;
+    assert_eq!(left["options"].as_array().unwrap().len(), 1, "{left}");
 }
 
 /// An agent has no form to fill: it reads the environment of its own hand-off, and no other of the person's.

@@ -1,7 +1,19 @@
 /** The week: what is kept of each deployment, when iii cloud is asked again, what it says and where the bars stand. */
 import { describe, expect, it } from 'vitest'
 import { type Deployment, type Env, readDeployment } from '../src/model/api'
-import { askSince, joined, keptOf, laid, newestOf, readKept, type Sent, sentOf, WEEK, weekOf } from '../src/model/week'
+import {
+  askSince,
+  joined,
+  keptOf,
+  laid,
+  newestOf,
+  readKept,
+  type Sent,
+  sentOf,
+  tallOf,
+  WEEK,
+  weekOf,
+} from '../src/model/week'
 import { at, deployment, HOUR, MINUTE, NOW, type Ship } from './world'
 
 const FROM = NOW - WEEK
@@ -125,16 +137,48 @@ describe('what the week says', () => {
   })
 })
 
+describe('how tall the bars are', () => {
+  const tall = (...took: (number | null)[]) =>
+    tallOf(took.map((t, i) => ({ env: env('a'), sent: sent(i, 0, { took: t }), went: 'live' })))
+  it('by how long each took, one that isn’t over as a usual one', () => {
+    expect(tall(MINUTE, 2 * MINUTE, 4 * MINUTE)).toEqual([0.25, 0.5, 1])
+    expect(tall(MINUTE, 2 * MINUTE, 4 * MINUTE, null)[3]).toBe(0.5)
+    expect(tall(null)).toEqual([1])
+    expect(tall()).toEqual([])
+  })
+  it('so that one that waited for hours hides none of the others, and a clock that went back is no time', () => {
+    const [a, b, c, long, back] = tall(MINUTE, 2 * MINUTE, 3 * MINUTE, 9 * HOUR, -MINUTE)
+    expect([a, b, c].every((x) => x > 0.1)).toBe(true)
+    expect([long, back]).toEqual([1, 0])
+  })
+})
+
 describe('where the bars stand', () => {
   const span = { from: at(-7, 15), to: at(0, 15) }
-  it('each at its time', () => {
-    expect(laid([span.from, at(-3, 15), span.to], span, 107, 7)).toEqual([0, 57, 100])
+  const xs = (...ats: number[]) => laid(ats, span, 700).at.map((b) => b.x)
+
+  it('each at its time, a hundred to the day here', () => {
+    expect(xs(span.from, at(-3, 15), at(0, 3))).toEqual([0, 400, 650])
+    expect(laid([], span, 700)).toEqual({ at: [], each: 10, cut: null })
   })
 
   it('beside one another where several went up together, never over the edge', () => {
-    const xs = laid([at(0, 14), at(0, 14, 30), at(0, 15)], span, 107, 10)
-    expect(xs).toEqual([77, 87, 97])
-    const early = laid([span.from, span.from, span.from], span, 107, 10)
-    expect(early).toEqual([0, 10, 20])
+    expect(xs(at(0, 14), at(0, 14, 30), at(0, 15))).toEqual([670, 680, 690])
+    expect(xs(span.from, span.from, span.from)).toEqual([0, 10, 20])
+  })
+
+  it('never on another day: a busy one makes all of them narrower, then shows its newest and says so', () => {
+    const busy = (n: number) => Array.from({ length: n }, (_, i) => at(-3, 15) + i * MINUTE)
+    const twenty = laid([at(-5), ...busy(20)], span, 700)
+    expect([twenty.each, twenty.cut, twenty.at.length]).toEqual([5, null, 21])
+    const all = [at(-5), ...busy(90), at(-1)]
+    const ninety = laid(all, span, 700)
+    expect([ninety.each, ninety.cut, ninety.at.length]).toEqual([4, 25, 27])
+    for (const { i, x } of ninety.at.slice(1, -1)) {
+      expect(x).toBeGreaterThanOrEqual(400)
+      expect(x + ninety.each).toBeLessThanOrEqual(500)
+      // The newest of that day.
+      expect(i).toBeGreaterThan(90 - 25)
+    }
   })
 })

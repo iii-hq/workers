@@ -3,7 +3,22 @@ import { describe, expect, it } from 'vitest'
 import type { Bars, Env } from '../src/model/api'
 import type { Need } from '../src/model/needs'
 import type { Speed } from '../src/model/speed'
-import { aboutOf, dayText, doorOf, fitting, grownOf, marksOf, readSeen, SLOTS, seenNow } from '../src/model/widgets'
+import {
+  aboutOf,
+  dayText,
+  detailLines,
+  doorOf,
+  fitting,
+  grownOf,
+  isLow,
+  lanesIn,
+  marksOf,
+  queueBars,
+  readSeen,
+  SLOTS,
+  seenNow,
+  vesselOf,
+} from '../src/model/widgets'
 import { MINUTE, NOW } from './world'
 
 const bars = (n: number, failed = 0): Bars =>
@@ -93,12 +108,50 @@ describe('a queue as this device saw it', () => {
   })
 })
 
-describe('how many sentences fit', () => {
-  it('by the room each takes, one at least', () => {
+describe('how much fits', () => {
+  it('of the sentences: by the room each takes, one at least', () => {
     const [short, long] = ['POST /positions 503', 'a'.repeat(80)]
-    expect(fitting([short, short, short], 340, 100)).toBe(2)
-    expect(fitting([long, long, long], 340, 100)).toBe(1)
+    expect(fitting([short, short, short], 340, 80)).toBe(2)
+    expect(fitting([long, long, long], 340, 80)).toBe(1)
     expect(fitting([long], 340, 10)).toBe(1)
     expect(fitting([short], 340, 300)).toBe(1)
+  })
+  it('of what needs you: its title whole first, then its detail, and the buttons always', () => {
+    const [title, two] = ['tracker keeps running out of memory', 'a'.repeat(60)]
+    // The lowest cell of the apps, the usual one, and one with room.
+    expect([86, 102, 118].map((h) => detailLines(title, { w: 310, h }))).toEqual([2, 2, 2])
+    expect([86, 102, 118].map((h) => detailLines(two, { w: 310, h }))).toEqual([0, 1, 2])
+    expect(detailLines('', { w: 310, h: 20 })).toBe(0)
+  })
+  it('of the lanes: all of them, or one line less for how many more there are', () => {
+    expect([lanesIn(8, 256, 32), lanesIn(8, 246, 32), lanesIn(8, 220, 32), lanesIn(8, 10, 32)]).toEqual([8, 7, 6, 1])
+    expect([106, 107.9, 108].map(isLow)).toEqual([true, true, false])
+  })
+  it('of a vessel: neither its number nor its words are crossed by its line, whatever the percent', () => {
+    for (const height of [86, 96, 102, 106, 118])
+      for (let percent = 0; percent <= 100; percent++)
+        for (const lines of [1, 2]) {
+          const level = 2 + Math.max(1, Math.round((percent / 100) * (height - 2)))
+          const at = vesselOf(height, level, lines)
+          const [number, words] = [at.size * 1.1, at.lines * 16]
+          const [over, inside] = [[0, number, number + words][at.over], [number + words, words, 0][at.over]]
+          const what = `${percent}% of ${height} in ${lines}`
+          expect(over, what).toBeLessThanOrEqual(height - level)
+          expect(inside, what).toBeLessThanOrEqual(level)
+          expect(at.size, what).toBeGreaterThanOrEqual(28)
+        }
+    expect([5, 50, 62, 80, 97].map((p) => vesselOf(86, 2 + Math.round(p * 0.84), 2))).toEqual([
+      { size: 40, lines: 2, over: 2 },
+      { size: 36, lines: 2, over: 1 },
+      { size: 28, lines: 2, over: 1 },
+      { size: 28, lines: 2, over: 0 },
+      { size: 40, lines: 2, over: 0 },
+    ])
+  })
+  it('of a queue’s bars: under its number, and none where they would be a line or leave the number no words', () => {
+    expect([86, 96, 118].map((h) => queueBars('128', { w: 126, h }))).toEqual([15, 25, 35])
+    expect(queueBars('12,480', { w: 126, h: 96 })).toBeNull()
+    expect(queueBars('12,480', { w: 220, h: 96 })).toBe(25)
+    expect(queueBars('128', { w: 126, h: 80 })).toBeNull()
   })
 })

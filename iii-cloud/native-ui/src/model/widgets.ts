@@ -111,10 +111,66 @@ export function grownOf(seen: readonly Seen[], now: number): (number | null)[] |
 export function fitting(texts: readonly string[], width: number, height: number): number {
   let left = height
   const n = texts.findIndex((t) => {
-    left -= 28 + 16 * Math.min(2, Math.ceil((t.length * LETTER) / width))
+    left -= 22 + 16 * Math.min(2, Math.ceil((t.length * LETTER) / width))
     return left < 0
   })
   return Math.max(1, n < 0 ? texts.length : n)
 }
 /** One of the code face, in dp. */
 const LETTER = 6.8
+
+/**
+ * The apps' cells leave a widget from 86 to 106 dp of height, and twice that and a gap for the large: where it is
+ * little, its lines stand close together.
+ */
+export const isLow = (height: number): boolean => height < 108
+
+/** Between a title of one or two lines and a row of buttons, how many lines of detail there is room for. */
+export function detailLines(title: string, box: { w: number; h: number }): number {
+  const lines = Math.min(2, Math.ceil((title.length * 7.6) / box.w))
+  const gaps = isLow(box.h) ? 0 : 8
+  return Math.max(0, Math.min(2, Math.floor((box.h - 32 - 20 * lines - gaps) / 16)))
+}
+
+/** How many of `n` lanes there is room for: all, or as many as leave a line to count the others. */
+export const lanesIn = (n: number, height: number, lane: number): number =>
+  n * lane <= height ? n : Math.max(1, Math.floor((height - 16) / lane))
+
+/** A line of a large number is this much of its size. */
+const TALL = 1.1
+/** How large a number may be, the largest first. */
+const LARGE = [40, 36, 32, 28] as const
+/** Under the words in a vessel, and between what stands in it and its line. */
+const EDGE = 3
+export interface Vessel {
+  /** How large the number is, and how many lines the words have. */
+  size: number
+  lines: number
+  /** How many of the two stand over the line, the number first; the others are inside. */
+  over: 0 | 1 | 2
+}
+/**
+ * Where the number and the words of a vessel stand, so that its line crosses neither: both inside, both over it, or
+ * the number over it and the words inside. `level`: how high the line is, of `height`; `lines`: how many the words
+ * would have. They keep all of them as long as the number is still a large one.
+ */
+export function vesselOf(height: number, level: number, lines: number): Vessel {
+  for (let n = lines; n > 0; n--)
+    for (const size of LARGE) {
+      const [number, words] = [size * TALL, 16 * n]
+      if (level >= number + words + 2 * EDGE) return { size, lines: n, over: 0 }
+      if (level >= words + 2 * EDGE && height - level >= number) return { size, lines: n, over: 1 }
+      if (height - level >= number + words) return { size, lines: n, over: 2 }
+    }
+  return { size: LARGE[LARGE.length - 1], lines: 1, over: 0 }
+}
+
+/**
+ * How tall the bars of a queue may be under its number and over what is said of it, each with its line; null: there
+ * is no room for bars worth looking at, or none beside the number for its words.
+ */
+export function queueBars(count: string, box: { w: number; h: number }): number | null {
+  const left = box.w - count.length * 0.62 * 32 - 8
+  const tall = Math.floor(box.h - 32 * TALL - 2 * 16 - EDGE - (isLow(box.h) ? 0 : 12))
+  return left < 52 || tall < 12 ? null : Math.min(44, tall)
+}
