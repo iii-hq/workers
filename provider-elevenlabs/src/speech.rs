@@ -165,17 +165,18 @@ pub struct SpeakResponse {
     pub mime: String,
     /// The voice id used.
     pub voice: String,
-    /// Playing time of the returned audio, read from the audio itself (the
-    /// end of the last character when the audio cannot be read).
+    /// Playing time measured from the audio. If measurement fails, only
+    /// requests with `words: true` can fall back to an alignment end.
+    /// Omitted when neither is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
     /// When `words` was asked for: one entry per word of the text, in
     /// order, times in seconds from the start of the audio. Absent when
-    /// ElevenLabs returned no alignment.
+    /// no usable alignment is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<Vec<SpokenWord>>,
     /// Characters of quota ElevenLabs charged, from its `character-cost`
-    /// header; absent when it sent none.
+    /// header. Omitted unless the charge is a nonnegative whole number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub characters_billed: Option<u64>,
 }

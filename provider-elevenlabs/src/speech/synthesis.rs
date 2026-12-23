@@ -5,26 +5,16 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::speech::measure_audio_duration;
-use serde::Deserialize;
 
 use super::{
     DEFAULT_SPEAK_MODEL, DEFAULT_VOICE_ID, Resolved, SPEAK_TIMEOUT_SECS, SpeakRequest,
     SpeakResponse, Voices, fits, resolve, speak_format, wav_from_pcm16,
 };
-use crate::alignment::{WireAlignment, words_from_alignment};
-use crate::answers::{MOST_SOUND_BYTES, body, is_text, json, refused};
+use crate::answers::{MOST_SOUND_BYTES, body, is_text, refused};
+
+mod timestamps;
 
 const CHARACTER_COST_HEADER: &str = "character-cost";
-
-/// What `POST /text-to-speech/{voice}/with-timestamps` answers.
-#[derive(Debug, Deserialize)]
-struct WireTimestamped {
-    audio_base64: String,
-    #[serde(default)]
-    alignment: Option<WireAlignment>,
-    #[serde(default)]
-    normalized_alignment: Option<WireAlignment>,
-}
 
 /// A checked speak request, ready to send once the credential resolves.
 pub(super) struct SpeakPlan {
@@ -134,13 +124,9 @@ pub(super) async fn synthesize(
         return Err(refused(response, credential).await);
     }
     let characters_billed = characters_billed(response.headers());
-    let (raw, alignments) = if plan.words {
-        // The limit covers the entire reply, including base64 and both alignments.
-        let wire: WireTimestamped = json(response, MOST_SOUND_BYTES, credential).await?;
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(wire.audio_base64.trim())
-            .map_err(|_| Error::Handler("provider/bad_response: invalid audio_base64".into()))?;
-        (raw, [wire.alignment, wire.normalized_alignment])
+    let (raw, timing) = if plan.words {
+        let bytes = body(response, MOST_SOUND_BYTES, credential).await?;
+        timestamps::decode(&bytes, &plan.text, &plan.model)?
     } else {
         if is_text(&response) {
             return Err(Error::Handler(
@@ -149,7 +135,7 @@ pub(super) async fn synthesize(
         }
         (
             body(response, MOST_SOUND_BYTES, credential).await?,
-            [None, None],
+            timestamps::Timing::default(),
         )
     };
     if raw.is_empty() {
@@ -157,20 +143,12 @@ pub(super) async fn synthesize(
             "provider/bad_response: empty audio body".into(),
         ));
     }
-    // The alignment of the text as sent first, the normalised one after:
-    // the first that has timed characters for the words.
-    let timed = alignments.into_iter().flatten().find_map(|a| {
-        let words = words_from_alignment(&plan.text, &a, &plan.model)?;
-        Some((words, a.end_secs()))
-    });
     let duration = if plan.output_format == "pcm_16000" {
         // Both WAV and raw PCM arrive as mono PCM16 without a header.
         Some(raw.len() as f64 / 32_000.0)
     } else {
         measure_audio_duration(&raw, plan.mime)
     };
-    let duration_secs = duration.or_else(|| timed.as_ref().and_then(|(_, end)| *end));
-    let words = timed.map(|(words, _)| words);
     let audio = if plan.wrap_wav {
         wav_from_pcm16(&raw, 16_000)
     } else {
@@ -181,8 +159,8 @@ pub(super) async fn synthesize(
         audio_base64: base64::engine::general_purpose::STANDARD.encode(audio),
         mime: plan.mime.to_string(),
         voice: voice_id,
-        duration_secs,
-        words,
+        duration_secs: duration.or(timing.end),
+        words: timing.words,
         characters_billed,
     })
 }

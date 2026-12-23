@@ -91,11 +91,20 @@ the live list.
   with the characters that fit.
 - `words: true` selects the with-timestamps endpoint. Each whitespace-separated
   word of the input gets a start and end in seconds when alignment is available.
-  Eleven v3 and later skip audio tags such as `[whispers]`. Earlier models
-  skip SSML pauses such as `<break time="1.5s" />`. On `eleven_flash_v2`,
-  the word inside `<phoneme>` is kept without the tags. Timings are
-  proportional estimates if normalization changes the character count.
-- `duration_secs` comes from the audio, with the alignment end as a fallback.
+  The word list excludes audio tags such as `[whispers]` on Eleven v3 and
+  later, and SSML pauses like `<break time="1.5s" />` on earlier models.
+  On `eleven_flash_v2` and `eleven_turbo_v2`, it keeps the word inside
+  `<phoneme>` without the tags. Timings are proportional estimates if
+  normalization changes the character count.
+- The 128 MiB response limit covers the entire reply. With `words: true`
+  that includes base64 audio and both alignments, leaving less than
+  96 MiB for decoded audio. Each alignment has separate limits based on
+  input length, up to 4 MiB of JSON and 200,000 aligned characters.
+  Invalid or oversized alignments are skipped without retrying synthesis.
+  Input over 100,000 characters skips timing extraction entirely.
+- `duration_secs` comes from the audio. If measurement fails, only requests
+  with `words: true` can fall back to an alignment end. The field is
+  omitted when neither is available.
   `characters_billed` reports a whole-number charge from the `character-cost` header.
 - Send `settings` to `router::speak` or `voice_settings` directly to the provider.
   It accepts `stability`, `similarity_boost`, `style`, `use_speaker_boost` and

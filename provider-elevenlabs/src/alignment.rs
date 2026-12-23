@@ -36,7 +36,7 @@ impl WireAlignment {
         self.character_end_times_seconds
             .iter()
             .copied()
-            .filter(|t| t.is_finite())
+            .filter(|t| t.is_finite() && *t > 0.0)
             .reduce(f64::max)
     }
 }
@@ -226,19 +226,23 @@ mod tests {
     }
 
     #[test]
-    fn only_flash_v2_interprets_phoneme_tags_and_keeps_the_word() {
+    fn flash_and_turbo_v2_interpret_phoneme_tags_and_keep_the_word() {
         let text =
             r#"Say <phoneme alphabet="cmu-arpabet" ph="M AE1 D IH0 S AH0 N">Madison</phoneme>."#;
-        for aligned in [text, "Say Madison."] {
-            let words = words_from_alignment(text, &uniform(aligned), "eleven_flash_v2").unwrap();
-            assert_eq!(texts(&words), ["Say", "Madison."]);
-            assert_eq!(
-                words[1].start,
-                aligned.find("Madison").unwrap() as f64 / 10.0
-            );
+        for model in ["eleven_flash_v2", "eleven_turbo_v2"] {
+            for aligned in [text, "Say Madison."] {
+                let words = words_from_alignment(text, &uniform(aligned), model).unwrap();
+                assert_eq!(texts(&words), ["Say", "Madison."]);
+                assert_eq!(
+                    words[1].start,
+                    aligned.find("Madison").unwrap() as f64 / 10.0
+                );
+            }
         }
-        let words = words_from_alignment(text, &uniform(text), "eleven_flash_v2_5").unwrap();
-        assert_eq!(texts(&words), text.split_whitespace().collect::<Vec<_>>());
+        for model in ["eleven_flash_v2_5", "eleven_turbo_v2_5"] {
+            let words = words_from_alignment(text, &uniform(text), model).unwrap();
+            assert_eq!(texts(&words), text.split_whitespace().collect::<Vec<_>>());
+        }
     }
 
     #[test]

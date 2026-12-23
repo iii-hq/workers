@@ -1,5 +1,5 @@
 //! Remove only the directions the selected voice model interprets.
-//! See <https://elevenlabs.io/docs/overview/capabilities/text-to-speech/best-practices>
+//! See <https://elevenlabs.io/docs/help-center/technical/do-pauses-and-ssml-phoneme-tags-work-with-the-api>
 
 /// Whether the model reads bracketed audio tags (Eleven v3 and later).
 pub(super) fn reads_audio_tags(model: &str) -> bool {
@@ -22,7 +22,7 @@ fn ssml_tag(inner: &[char], model: &str) -> bool {
     let name = tag.split(char::is_whitespace).next().unwrap_or_default();
     match name {
         "break" | "break/" => tag.ends_with('/'),
-        "phoneme" | "/phoneme" => model == "eleven_flash_v2",
+        "phoneme" | "/phoneme" => matches!(model, "eleven_flash_v2" | "eleven_turbo_v2"),
         _ => false,
     }
 }
