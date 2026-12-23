@@ -311,7 +311,8 @@ impl Job {
         }
         let across = f64::from(self.width);
         let height = if self.full_page {
-            let by_pixels = MAX_PIXELS as f64 / (across * self.scale).round();
+            // Whole pixels: a part of one would be rounded up to over the most.
+            let by_pixels = (MAX_PIXELS as f64 / (across * self.scale).round()).floor();
             let tallest = by_pixels.min(f64::from(self.format.max_side())) / self.scale;
             height.min(tallest.floor())
         } else {
@@ -529,6 +530,11 @@ mod tests {
                 json!({ "full_page": true, "width": 3840 }),
                 MAX_PIXELS / 3840,
             ),
+            // Its height would be 61443.5: one pixel more is over the most.
+            (
+                json!({ "full_page": true, "width": 217, "scale": 2.999 }),
+                MAX_PIXELS / 651,
+            ),
         ] {
             let scale = more["scale"].as_f64().unwrap_or(1.0);
             let cut = area(more, 390, 4_000_000).unwrap();
@@ -537,7 +543,7 @@ mod tests {
                 down <= most as f64 && down > most as f64 - 2.0 * scale,
                 "{down} of {most}"
             );
-            assert!(cut.width * scale * down <= MAX_PIXELS as f64);
+            assert!((cut.width * scale).round() * down.round() <= MAX_PIXELS as f64);
         }
     }
 
