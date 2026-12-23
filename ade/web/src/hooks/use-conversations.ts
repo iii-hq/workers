@@ -4405,6 +4405,7 @@ export function useConversations(
             !heading ||
             !current ||
             current.titleManual ||
+            current.titleBy === 'agent' ||
             current.title !== derived ||
             heading === derived
           )
@@ -4633,6 +4634,9 @@ export function useConversations(
         : titleHint
           ? deriveTitle(titleHint)
           : conv.title
+      const harness = getChatCapabilities().harnesses
+        ? (conv.harness ?? getHarnessCatalog().default)
+        : DEFAULT_HARNESS_ID
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -4642,6 +4646,11 @@ export function useConversations(
           title,
           metadata: {
             ...metadataFor(conv),
+            // Another harness's agent names its own conversations: this title
+            // only holds the place until it does (`harness::agent-named`).
+            ...(harness !== DEFAULT_HARNESS_ID && !conv.titleManual
+              ? { title_by: 'client' }
+              : {}),
             ...(projectId ? { project_id: projectId } : {}),
           },
           // A chat someone starts here is a user session; automations and
@@ -4649,9 +4658,7 @@ export function useConversations(
           kind: 'user',
           // The harness the person picked (or the default), recorded by the
           // one that creates the session (chat harnesses D14).
-          ...(getChatCapabilities().harnesses
-            ? { harness: conv.harness ?? getHarnessCatalog().default }
-            : {}),
+          ...(getChatCapabilities().harnesses ? { harness } : {}),
         })
         // The chat the person started last is what the next one starts on,
         // so a provider they chose sticks instead of falling back to a default.

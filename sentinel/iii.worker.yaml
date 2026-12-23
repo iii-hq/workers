@@ -58,3 +58,6 @@ dependencies:
   session-manager: "latest"
   ide: "latest"
   iii-observability: "latest"
+  # It runs this worker's native UI (src/native_ui.rs) for an iPhone or iPad,
+  # which run no script themselves.
+  ui-runtime: "latest"

@@ -8,13 +8,17 @@
 
 use sentinel::functions::{INVESTIGATION_ALLOW, INVESTIGATION_DENY, catalog, investigation_allow};
 
-fn denied(id: &str) -> bool {
-    INVESTIGATION_DENY
+fn matches(patterns: &[&str], id: &str) -> bool {
+    patterns
         .iter()
         .any(|pattern| match pattern.strip_suffix('*') {
             Some(prefix) => id.starts_with(prefix),
             None => *pattern == id,
         })
+}
+
+fn denied(id: &str) -> bool {
+    matches(&INVESTIGATION_DENY, id)
 }
 
 #[test]
@@ -47,10 +51,11 @@ fn deny_wins_over_allow_so_nothing_allowed_may_also_be_denied() {
 }
 
 #[test]
-fn the_allow_list_is_reads_and_the_diagnosis() {
-    // Everything an investigation may call is a read or this worker's own
-    // record of the diagnosis, so a new entry has to be one on purpose too.
-    // A pattern is neither: it lets in what the other worker adds next.
+fn the_allow_list_is_reads_and_its_own_record() {
+    // Everything an investigation may call is a read, or this worker's own
+    // record of the diagnosis and of the notes on the way. A new entry has to
+    // be one of these on purpose. A pattern is none: it lets in what the
+    // other worker adds next.
     for id in INVESTIGATION_ALLOW {
         let is_read = id.starts_with("coder::")
             || id.starts_with("engine::functions::")
@@ -60,8 +65,40 @@ fn the_allow_list_is_reads_and_the_diagnosis() {
             || id.starts_with("github::search::");
         assert!(!id.contains('*'), "{id} is a pattern");
         assert!(
-            is_read || id == "sentinel::diagnosis::record",
-            "{id} is neither a read nor the diagnosis"
+            is_read || id == "sentinel::diagnosis::record" || id == "sentinel::diagnosis::note",
+            "{id} is neither a read nor its own record"
+        );
+    }
+}
+
+/// The error text an investigation reads may be a stranger's, and nobody
+/// approves its calls: nothing it could be talked into changes GitHub.
+#[test]
+fn an_investigation_reads_github_and_changes_nothing_there() {
+    for id in [
+        "github::exec",
+        "github::api",
+        "github::pr::merge",
+        "github::pr::create",
+        "github::pr::edit",
+        "github::pr::comment",
+        "github::pr::reply",
+        "github::pr::review",
+        "github::pr::revert",
+        "github::pr::watch",
+        "github::issue::create",
+        "github::issue::edit",
+        "github::issue::comment",
+        "github::issue::close",
+        "github::run::rerun",
+        "github::run::cancel",
+        "github::workflow::run",
+        "github::release::create",
+        "github::setup::enable-webhooks",
+    ] {
+        assert!(
+            !matches(&INVESTIGATION_ALLOW, id),
+            "{id} must not be reachable from an investigation"
         );
     }
 }
@@ -141,6 +178,26 @@ fn nothing_it_can_call_takes_the_address_of_a_server() {
         assert!(!INVESTIGATION_ALLOW.contains(&id), "{id}");
     }
     assert!(denied("web::fetch"), "not even by somebody else's list");
+}
+
+/// The list can't say which repository, so a read that takes one reads them all.
+#[test]
+fn of_github_an_investigation_has_the_searches_alone() {
+    for reads_code in [true, false] {
+        let github: Vec<_> = investigation_allow(reads_code)
+            .into_iter()
+            .filter(|id| id.starts_with("github::") || id.contains('*'))
+            .collect();
+        assert_eq!(
+            github,
+            [
+                "github::search::code",
+                "github::search::issues",
+                "github::search::prs",
+                "github::search::repos",
+            ]
+        );
+    }
 }
 
 #[test]

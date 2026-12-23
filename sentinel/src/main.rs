@@ -21,9 +21,10 @@ use iii_helpers::observability::OtelConfig;
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use sentinel::events::Emitter;
+use sentinel::handover::Handover;
 use sentinel::iii_runtime::harness::{IiiEngineWindow, IiiHarness};
 use sentinel::iii_runtime::{
-    Checkouts, IiiDb, IiiJudge, IiiRegistry, IiiTelemetry, IngestQueue, Runtime,
+    Checkouts, IiiDb, IiiGate, IiiJudge, IiiRegistry, IiiTelemetry, IngestQueue, Runtime,
 };
 use sentinel::ingest::{Ingest, ring::PhantomRing};
 use sentinel::investigation::Investigations;
@@ -127,6 +128,7 @@ async fn main() -> Result<()> {
         Duration::from_millis(cell.read().await.workers_ttl_ms),
     ));
     let queue = Arc::new(IngestQueue::new(runtime.clone(), INGEST_CONCURRENCY));
+    let handover = Arc::new(Handover::new(queue.clone(), counters.clone()));
     let emitter = Emitter::new(iii.clone());
     let checkouts = Arc::new(Checkouts::new(cell.clone()));
     let investigations = Arc::new(Investigations::new(
@@ -162,7 +164,8 @@ async fn main() -> Result<()> {
         )),
         investigations: investigations.clone(),
         proxies,
-        queue: queue.clone(),
+        handover: handover.clone(),
+        gate: Arc::new(IiiGate::new(runtime.clone())),
         emitter,
     });
 
@@ -171,11 +174,13 @@ async fn main() -> Result<()> {
     // The page registers with the interface, before the durable claim: a
     // console that can see the worker must be able to see its page.
     sentinel::ui::register(&iii);
+    // Kept: the handle holds the function the iii app reads.
+    let _native_ui = sentinel::native_ui::register(&iii);
 
     let observers = Observers::default();
     // One extra pass closes the boot gap: an update that landed between the
     // fetch above and this observer becoming active reached no one.
-    configuration::observe_reload(&iii, cell.clone(), error_cell.clone())
+    configuration::observe_reload(&iii, cell.clone(), error_cell.clone(), counters.clone())
         .run()
         .await;
 
@@ -190,9 +195,10 @@ async fn main() -> Result<()> {
     ));
     let sweeper = tokio::spawn(sweep_parked_logs(
         store.clone(),
-        queue.clone(),
+        handover.clone(),
         counters.clone(),
     ));
+    let handing = tokio::spawn(async move { handover.run().await });
     let triager = tokio::spawn(sweep_triage(triage, counters.clone(), cell.clone()));
 
     tracing::info!(
@@ -202,6 +208,7 @@ async fn main() -> Result<()> {
     tokio::signal::ctrl_c().await?;
     readiness.abort();
     sweeper.abort();
+    handing.abort();
     triager.abort();
     iii.shutdown_async().await;
     Ok(())
@@ -227,6 +234,8 @@ async fn claim_dependencies(
     loop {
         let snapshot = config.read().await.clone();
         observers.reconcile(&iii, &snapshot);
+        deps.counters
+            .set_watching(observers.observing(), sentinel::ids::now_ms());
         // A doorbell that never rang — the harness restarted, its observer
         // was still pending — would otherwise leave a first pass running
         // forever.
@@ -239,7 +248,7 @@ async fn claim_dependencies(
 /// Promote the logs whose wait for a span has run out.
 async fn sweep_parked_logs(
     store: Arc<Store<IiiDb>>,
-    queue: Arc<IngestQueue>,
+    handover: Arc<Handover>,
     counters: Arc<Counters>,
 ) {
     loop {
@@ -260,11 +269,9 @@ async fn sweep_parked_logs(
                 trace_id: pending.trace_id.clone().unwrap_or_else(|| "-".into()),
                 occurrence_id: pending.id.clone(),
             };
-            if let Err(error) = queue.enqueue(&job).await {
-                tracing::warn!(%error, "could not queue a parked log for promotion");
-            } else {
-                counters.add_queued(1);
-            }
+            // The row stays due until it is promoted, so one the queue does
+            // not take now is found again.
+            handover.hand(job).await;
         }
     }
 }

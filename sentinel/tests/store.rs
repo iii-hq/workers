@@ -5,6 +5,8 @@
 //! exists, and a group's transition has to survive somebody else writing
 //! between the read and the write.
 
+#[path = "support/busy_db.rs"]
+mod busy_db;
 #[path = "support/db.rs"]
 mod db;
 
@@ -13,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use busy_db::BusyDb;
 use db::{SqliteDb, TestDb};
 use sentinel::store::PendingLogWrite;
 use sentinel::store::schema::SCHEMA_VERSION;
@@ -50,6 +53,7 @@ fn write(dedupe: &str, at_ms: i64) -> OccurrenceWrite {
         turn_id: Some("t_12".into()),
         worker_version: Some("0.23.0".into()),
         evidence: Some(r#"{"version":1}"#.into()),
+        never_versioned: false,
         namespace_ambiguous: false,
         pending_occurrence_id: None,
     }
@@ -970,4 +974,208 @@ async fn a_log_parked_between_the_read_and_the_wait_is_not_lost() {
         .expect("the sweep did not panic")
         .expect("the read works");
     assert_eq!(due.len(), 1);
+}
+
+/// The hours are what every bar and lane is drawn from: whoever moves the
+/// group in between, one failure is one occurrence, one more of the count and
+/// one more of its hour. Two stores, as two workers on one database: within
+/// one, the occurrences of a group take turns.
+#[tokio::test]
+async fn failures_that_race_for_a_group_are_each_counted_once_everywhere() {
+    let db = BusyDb::new(db::test_db().await);
+    let stores = [Store::new(db.clone()), Store::new(db.clone())];
+    stores[0].migrate().await.unwrap();
+    let RecordOutcome::Created { group_id } = stores[0]
+        .record_occurrence(&write("trace:first:1", NOW))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new group");
+    };
+
+    let mut racing = Vec::new();
+    for n in 0..24 {
+        let store = stores[n % 2].clone();
+        racing.push(tokio::spawn(async move {
+            // Redelivered, as a job whose answer was lost is.
+            let once = write(&format!("trace:{n}:1"), NOW + n as i64);
+            for _ in 0..40 {
+                if store.record_occurrence(&once).await.is_ok() {
+                    return;
+                }
+            }
+            panic!("failure {n} never got in");
+        }));
+    }
+    for one in racing {
+        one.await.unwrap();
+    }
+
+    let counted = |sql: &'static str| {
+        let (db, id) = (db.clone(), group_id.clone());
+        async move {
+            let rows = db.query(sql, vec![json!(id)]).await.unwrap();
+            db::plain(rows[0].values().next().unwrap().clone())
+        }
+    };
+    let rows = counted("SELECT COUNT(*) FROM sentinel_occurrences WHERE group_id = ?").await;
+    let count = counted("SELECT occurrence_count FROM sentinel_groups WHERE id = ?").await;
+    let hours =
+        counted("SELECT CAST(SUM(count) AS BIGINT) FROM sentinel_buckets WHERE group_id = ?").await;
+    assert_eq!((rows, count, hours), (json!(25), json!(25), json!(25)));
+}
+
+#[tokio::test]
+async fn a_failure_the_group_moved_away_from_leaves_nothing_behind_before_it_is_tried_again() {
+    let db = BusyDb::new(db::test_db().await);
+    let store = Store::new(db.clone());
+    store.migrate().await.unwrap();
+    let RecordOutcome::Created { group_id } = store
+        .record_occurrence(&write("trace:a:1", NOW))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new group");
+    };
+    // Somebody closes it between the read and the write.
+    db.slip_in(
+        "UPDATE sentinel_groups SET status = 'resolved', updated_ms = updated_ms + 1 WHERE id = ?",
+        vec![json!(group_id)],
+    );
+    let outcome = store
+        .record_occurrence(&write("trace:b:1", NOW + 1_000))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            RecordOutcome::Counted {
+                status: GroupStatusV1::Regressed,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let rows = db
+        .query(
+            "SELECT (SELECT CAST(SUM(count) AS BIGINT) FROM sentinel_buckets) AS hours, \
+             (SELECT COUNT(*) FROM sentinel_occurrences) AS occurrences, \
+             (SELECT COUNT(*) FROM sentinel_transitions WHERE from_status IS NOT NULL) AS moves",
+            vec![],
+        )
+        .await
+        .unwrap();
+    let seen = ["hours", "occurrences", "moves"].map(|name| db::plain(rows[0][name].clone()));
+    assert_eq!(seen, [json!(2), json!(2), json!(1)]);
+}
+
+#[tokio::test]
+async fn a_failure_older_than_the_close_is_counted_and_does_not_reopen_it() {
+    let store = store().await;
+    let RecordOutcome::Created { group_id } = store
+        .record_occurrence(&write("trace:a:1", NOW))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new group");
+    };
+    set_group(
+        &store,
+        &group_id,
+        "status = 'resolved', resolved_at_ms = ?",
+        vec![json!(NOW + 4_000)],
+    )
+    .await;
+    let status = |outcome| match outcome {
+        RecordOutcome::Counted { status, .. } => status,
+        other => panic!("expected one more, got {other:?}"),
+    };
+    // It failed before the close and was read after it.
+    let late = store
+        .record_occurrence(&write("trace:b:1", NOW + 1_000))
+        .await
+        .unwrap();
+    assert_eq!(status(late), GroupStatusV1::Resolved);
+    let group = store.group_by_id(&group_id).await.unwrap().unwrap();
+    assert_eq!(
+        group.state.occurrence_count, 2,
+        "it is counted all the same"
+    );
+    let again = store
+        .record_occurrence(&write("trace:c:1", NOW + 5_000))
+        .await
+        .unwrap();
+    assert_eq!(status(again), GroupStatusV1::Regressed);
+}
+
+#[tokio::test]
+async fn a_late_failure_does_not_say_which_version_runs() {
+    let store = store().await;
+    let on = |dedupe: &str, at_ms, version: Option<&str>, never_versioned| OccurrenceWrite {
+        worker_version: version.map(str::to_string),
+        never_versioned,
+        ..write(dedupe, at_ms)
+    };
+    let RecordOutcome::Created { group_id } = store
+        .record_occurrence(&on("a", NOW, Some("1.2.0"), false))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new group");
+    };
+    let mut last = Vec::new();
+    for (dedupe, at_ms, version, never) in [
+        ("b", NOW + 5_000, Some("1.3.0"), false),
+        ("c", NOW + 1_000, Some("1.2.0"), false),
+        ("d", NOW + 6_000, None, false),
+        // The SDK's version was taken for the worker's until now.
+        ("e", NOW + 7_000, None, true),
+    ] {
+        store
+            .record_occurrence(&on(dedupe, at_ms, version, never))
+            .await
+            .unwrap();
+        last.push(
+            column(
+                &store,
+                "SELECT last_version FROM sentinel_groups WHERE id = ?",
+                vec![json!(group_id)],
+            )
+            .await,
+        );
+    }
+    assert_eq!(
+        last,
+        [json!("1.3.0"), json!("1.3.0"), json!("1.3.0"), Value::Null]
+    );
+}
+
+/// The re-read of a trace comes seconds later, and the prune can come between
+/// its look at the store and its write.
+#[tokio::test]
+async fn evidence_that_was_let_go_is_not_written_back() {
+    let store = store().await;
+    store.record_occurrence(&write("a", NOW)).await.unwrap();
+    let id = column(&store, "SELECT id FROM sentinel_occurrences", vec![]).await;
+    let id = id.as_str().unwrap();
+    let evidence = "SELECT evidence FROM sentinel_occurrences";
+
+    assert!(
+        store
+            .replace_evidence(id, r#"{"a":1}"#, true)
+            .await
+            .unwrap()
+    );
+    let now = column(&store, evidence, vec![]).await;
+    assert_eq!(now, json!(r#"{"a":1}"#));
+
+    let prune = "UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0";
+    store.db().execute(prune, vec![]).await.unwrap();
+    assert!(
+        !store
+            .replace_evidence(id, r#"{"a":2}"#, true)
+            .await
+            .unwrap()
+    );
+    assert_eq!(column(&store, evidence, vec![]).await, Value::Null);
 }

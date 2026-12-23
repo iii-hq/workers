@@ -372,10 +372,13 @@ pub(crate) async fn import(deps: &Deps, input: &PreGenerateInput) -> Result<(), 
             .ok_or("history path schema")?;
         for item in entries {
             if item["message"]["role"] == "assistant" {
-                // Validate the full entry on intake. Recovery uses the position
-                // of an assistant reply, but only user text can attest a turn.
+                // Validate the full reply before dropping its body and metadata.
+                // Recovery needs only the entry ID and role to locate a reply.
                 source_bytes(item)?;
-                item["message"]["content"] = Value::Null;
+                *item = json!({
+                    "entry_id": item["entry_id"].take(),
+                    "message": {"role": "assistant"}
+                });
             }
             charge(&mut path_bytes, source_bytes(item)?, PATH_BYTES)?;
             let id = item["entry_id"]
