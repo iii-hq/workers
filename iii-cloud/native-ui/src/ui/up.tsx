@@ -18,6 +18,8 @@ export function WayUp(props: {
   /** Whether what it does is said in a line under it. */
   told?: boolean
   weight?: number
+  /** Another word for it, where the page is about what comes. */
+  label?: string
 }) {
   const page = () => pullRequest(props.ready)
   const able = () => props.world.can(FN.promote)
@@ -30,7 +32,7 @@ export function WayUp(props: {
     const d = done()
     return d && 'number' in d ? d : null
   }
-  const label = () => (props.brief ? 'Pull request' : `Open the pull request to ${props.ready.to.name}`)
+  const label = () => props.label ?? (props.brief ? 'Pull request' : `Open the pull request to ${props.ready.to.name}`)
   const link = (text: string, url: string) => (
     <Button
       testTag={props.testTag}

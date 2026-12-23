@@ -11,8 +11,10 @@
  */
 
 import { defineApp } from '@iii-dev/native-ui'
+import { BackPage } from './pages/back'
 import { CodePage } from './pages/code'
 import { DayPage } from './pages/day'
+import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
 import { RootPage } from './pages/root'
 import { VersionsPage } from './pages/versions'
@@ -23,6 +25,8 @@ defineApp({
   pages: {
     root: screen(RootPage),
     env: screen(EnvPage),
+    deploy: screen(DeployPage),
+    back: screen(BackPage),
     day: screen(DayPage),
     versions: screen(VersionsPage),
     code: { component: screen(CodePage), modal: true },

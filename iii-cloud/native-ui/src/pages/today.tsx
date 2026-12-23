@@ -30,6 +30,7 @@ import { groupToShow, Memory, memoryTitle } from '../ui/moment'
 import { NeedActions, openEnv, titleOfNeed } from '../ui/need'
 import { Each, EnvName, EnvTag, Heading, HoldButton, isLong, toneOf } from '../ui/parts'
 import { ReleaseTag, Stages } from '../ui/release'
+import { openDeploy } from '../ui/version'
 import { worstFirst } from './day'
 import { briefly } from './home'
 
@@ -256,7 +257,13 @@ function EnvLine(props: {
               {(g) => (
                 <Column gap={6}>
                   <Row gap={8} align="center">
-                    <Text role="smallStrong" weight={1} maxLines={1}>
+                    <Text
+                      role="smallStrong"
+                      weight={1}
+                      maxLines={1}
+                      testTag={`going:${g().id}`}
+                      onPress={() => openDeploy(props.env, g().id)}
+                    >
                       {`#${g().number} is ${doing(g())}`}
                     </Text>
                     <Timestamp at={g().startedAt ?? g().createdAt} style="elapsed" role="codeSmall" tone="muted" />

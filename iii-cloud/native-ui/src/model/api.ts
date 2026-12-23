@@ -104,7 +104,7 @@ export function readLook(raw: unknown): Look {
   return {
     sign: SIGN[String(c.status)] ?? 'out',
     key: c.method === 'api_key',
-    can: new Set(list(o.can).flatMap((f) => (str(f) ? [`iii-cloud::${String(f).replace(/^iii-cloud::/, '')}`] : []))),
+    can: new Set(list(o.can).flatMap((f) => str(f) ?? [])),
     who: str(user?.name) ?? str(user?.email),
     teams: each(c.teams, (t) => {
       const id = str(t.id)
@@ -147,6 +147,8 @@ const STAGE: readonly StageStatus[] = ['pending', 'running', 'passed', 'failed',
 export interface Stage {
   name: string
   status: StageStatus
+  /** `3/5`: how many of it are done. */
+  detail: string | null
   startedAt: number | null
   finishedAt: number | null
 }
@@ -161,13 +163,19 @@ export interface Deployment {
   current: boolean
   detail: string | null
   sha: string | null
+  branch: string | null
   /** The commit's first line; empty for code sent without one. */
   message: string
+  /** Its code was sent by the team's CI: there is no commit to deploy again. */
+  uploaded: boolean
   rollbackOf: string | null
+  replacedBy: string | null
   by: string | null
+  /** The key that sent it, when no person did. */
+  byKey: string | null
   stages: readonly Stage[]
   /** Where it failed: iii cloud's own words. */
-  failure: { stage: string; worker: string | null; code: string; hint: string } | null
+  failure: { stage: string; worker: string | null; code: string; hint: string; next: string | null } | null
   /** What blocks it until a person answers. */
   asks: readonly { code: string; name: string | null }[]
   createdAt: number
@@ -192,12 +200,18 @@ export function readDeployment(raw: unknown): Deployment | null {
     current: o.current === true,
     detail: str(o.status_detail),
     sha: str(commit?.sha),
+    branch: str(commit?.branch),
     message: headline(commit?.message),
+    uploaded: obj(o.source)?.kind === 'upload',
     rollbackOf: str(o.rollback_of),
+    replacedBy: str(o.replaced_by),
     by: str(obj(o.triggered_by)?.user_id),
+    byKey: str(obj(o.triggered_by)?.api_key_name),
     stages: each(o.stages, (s) => {
       const [name, status] = [str(s.name), among(s.status, STAGE)]
-      return name && status ? { name, status, startedAt: time(s.started_at), finishedAt: time(s.finished_at) } : null
+      return name && status
+        ? { name, status, detail: str(s.detail), startedAt: time(s.started_at), finishedAt: time(s.finished_at) }
+        : null
     }),
     failure: error
       ? {
@@ -205,6 +219,7 @@ export function readDeployment(raw: unknown): Deployment | null {
           worker: str(error.worker),
           code: str(error.code) ?? '',
           hint: str(error.hint) ?? '',
+          next: str(error.action),
         }
       : null,
     asks: each(o.plan_issues, (i) => {
@@ -224,6 +239,114 @@ export const readDeployments = (raw: unknown): Deployment[] => {
   const all = each(obj(raw)?.deployments, readDeployment)
   const byId = new Map(all.map((d) => [d.id, d]))
   return [...byId.values()].sort((a, b) => b.number - a.number)
+}
+
+/** How an environment delivered over 30 days, by iii cloud's own count. Times in ms. */
+export interface Stats {
+  live: number
+  failed: number
+  /** How many failed at each stage, the ones with none left out. */
+  failedAt: readonly { stage: string; count: number }[]
+  usual: number | null
+  /** From a failure to the version that fixed it. */
+  fixedIn: number | null
+}
+export function readStats(raw: unknown): Stats | null {
+  const s = obj(obj(raw)?.summary)
+  const counts = obj(s?.counts)
+  if (!s || !counts) return null
+  const median = (v: unknown) => {
+    const seconds = num(obj(v)?.median_seconds)
+    return seconds === null ? null : seconds * 1000
+  }
+  return {
+    live: count(counts.ready),
+    failed: count(counts.failed),
+    failedAt: Object.entries(obj(s.failed_at) ?? {}).flatMap(([stage, n]) =>
+      count(n) ? [{ stage, count: count(n) }] : [],
+    ),
+    usual: median(s.duration),
+    fixedIn: median(s.recovery),
+  }
+}
+
+/** What is different between two versions (`iii-cloud::version::changes`). */
+export interface Changes {
+  commits: readonly Commit[]
+  /** What going from one to the other takes away. */
+  undone: readonly Commit[]
+  files: readonly {
+    path: string
+    was: string | null
+    status: 'added' | 'changed' | 'removed' | 'moved'
+    added: number | null
+    removed: number | null
+    /** It holds secrets by its name: never opened. */
+    secret: boolean
+    workers: readonly string[]
+  }[]
+  settings: readonly {
+    container: string | null
+    key: string
+    before: string | null
+    after: string | null
+    hidden: boolean
+  }[]
+  cut: boolean
+}
+export function readChanges(raw: unknown): Changes | null {
+  const o = obj(raw)
+  if (!o || !Array.isArray(o.files)) return null
+  const commits = (v: unknown): Commit[] =>
+    each(v, (c) => {
+      const sha = str(c.sha)
+      return sha ? { sha, message: headline(c.message), author: str(c.author) ?? '', at: time(c.at) } : null
+    })
+  return {
+    commits: commits(o.commits),
+    undone: commits(o.undone),
+    files: each(o.files, (f) => {
+      const path = str(f.path)
+      return path
+        ? {
+            path,
+            was: str(f.from_path),
+            status: among(f.status, ['added', 'changed', 'removed', 'moved'] as const) ?? 'changed',
+            added: num(f.added),
+            removed: num(f.removed),
+            secret: f.secret === true,
+            workers: list(f.workers).flatMap((w) => str(w) ?? []),
+          }
+        : null
+    }),
+    settings: each(obj(o.compose)?.changes, (c) => {
+      const key = str(c.key)
+      return key
+        ? { container: str(c.container), key, before: str(c.before), after: str(c.after), hidden: c.hidden === true }
+        : null
+    }),
+    cut: o.cut === true,
+  }
+}
+
+/** One file in two versions (`iii-cloud::version::file`). A text is null when there is none to show, and `why` says it. */
+export interface FileSide {
+  text: string | null
+  why: 'binary' | 'absent' | 'secret' | null
+  cut: boolean
+}
+export function readFile(raw: unknown): { from: FileSide; to: FileSide } | null {
+  const o = obj(raw)
+  const side = (v: unknown): FileSide | null => {
+    const s = obj(v)
+    const state = among(s?.state, ['text', 'binary', 'absent', 'secret'] as const)
+    if (!state) return null
+    return state === 'text'
+      ? { text: typeof s?.text === 'string' ? s.text : '', why: null, cut: s?.cut === true }
+      : { text: null, why: state, cut: false }
+  }
+  const [from, to] = [side(o?.from), side(o?.to)]
+  return from && to ? { from, to } : null
 }
 
 // ── Every project of a team, in one reading ─────────────────────────────────
@@ -583,17 +706,19 @@ export const readActivity = (raw: unknown): Act[] =>
       : null
   })
 
-/** What going back brings back, and what it leaves. */
+/** What going back brings back, and what it leaves, in iii cloud's words. */
 export interface Preview {
   returns: readonly string[]
   stays: readonly string[]
   effects: readonly string[]
+  /** What happens to a version that waits its turn. */
+  queue: string | null
 }
 export function readPreview(raw: unknown): Preview | null {
   const o = obj(raw)
   if (!o) return null
   const words = (v: unknown) => list(v).flatMap((s) => str(s) ?? [])
-  return { returns: words(o.returns), stays: words(o.stays), effects: words(o.side_effects) }
+  return { returns: words(o.returns), stays: words(o.stays), effects: words(o.side_effects), queue: str(o.queue) }
 }
 
 /** An agent's work, across environments (`iii-cloud::handoffs`). */

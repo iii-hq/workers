@@ -6,6 +6,8 @@
  * Everything here is made up.
  */
 
+import { clockOf, older, previewOf, STAGES, saidOf, statsOf } from './history'
+
 export type Json = Record<string, unknown>
 
 export const MINUTE = 60_000
@@ -26,9 +28,7 @@ const PEOPLE: Record<string, string> = { Ana: 'user-ana', Leo: 'user-leo', Mira:
 
 // ── Versions ────────────────────────────────────────────────────────────────
 
-const STAGES = ['validation', 'build', 'resources', 'config_secrets', 'workers', 'routes_tls']
-
-interface Ship {
+export interface Ship {
   n: number
   env: string
   /** When it was asked for, and how long it took; none for one that isn't over. */
@@ -47,6 +47,8 @@ interface Ship {
 export function deployment(s: Ship): Json {
   const status = s.status ?? 'ready'
   const over = s.took !== undefined ? s.asked + s.took * 1000 : null
+  // What a failure took is what came before it, and the stage it stopped at.
+  const clock = clockOf(status === 'ready' ? (s.took ?? null) : null)
   const at = s.stage ?? (status === 'ready' ? STAGES.length : 0)
   return {
     id: `dep-${s.env}-${s.n}`,
@@ -69,9 +71,10 @@ export function deployment(s: Ship): Json {
             : status === 'failed'
               ? 'failed'
               : 'running',
-      detail: null,
-      started_at: i <= at ? iso(s.asked) : null,
-      finished_at: i < at ? iso(s.asked + 1000) : null,
+      detail: name === 'workers' && i === at && status === 'in_progress' ? '3/5' : null,
+      started_at: i <= at ? iso(s.asked + clock[i][0]) : null,
+      finished_at:
+        i < at ? iso(s.asked + clock[i][1]) : i === at && status === 'failed' && over !== null ? iso(over) : null,
     })),
     plan_issues: [],
     error: null,
@@ -89,7 +92,7 @@ const SHIPS: Ship[] = [
   {
     n: 214,
     env: 'shop-prod',
-    asked: at(0, 15, 9),
+    asked: at(0, 15, 9, 5),
     by: 'Ana',
     sha: '8f3c1aa',
     message: 'Retry warehouse-api with backoff',
@@ -289,6 +292,34 @@ export function dayOf(env: string): Quarter[] {
     return { requests, errors: Math.round(requests * (busy.fails?.[i] ?? 0)) }
   })
 }
+/** Seven days by two hours, up to now: each day like the last one. */
+function week(day: Quarter[]): Json {
+  const two = 2 * HOUR
+  const until = Math.floor(NOW / two) * two + two
+  const from = until - 84 * two
+  return {
+    period: '7d',
+    step_seconds: two / 1000,
+    since: iso(from),
+    as_of: day.some((q) => q.requests) ? iso(NOW - 2 * MINUTE) : null,
+    buckets: Array.from({ length: 84 }, (_, i) => {
+      const start = from + i * two
+      const into = Math.floor(((start - DAY_FROM) % (24 * HOUR)) / QUARTER)
+      const of = Array.from({ length: 8 }, (_, q) => day[(into + q + 960) % 96] ?? { requests: 0, errors: 0 })
+      const today = start >= DAY_FROM
+      return {
+        start: iso(start),
+        requests: of.reduce((a, q) => a + q.requests, 0),
+        errors: today ? of.reduce((a, q) => a + q.errors, 0) : Math.round(of[0].requests / 900),
+        timed: 0,
+        under_100ms: 0,
+        under_300ms: 0,
+        under_1200ms: 0,
+        under_5s: 0,
+      }
+    }),
+  }
+}
 const traffic = (day: Quarter[]): Json => ({
   period: '24h',
   step_seconds: 900,
@@ -453,7 +484,7 @@ export interface World {
 
 export function world(more: Partial<World> = {}): World {
   const deployments: Record<string, Json[]> = {}
-  for (const s of SHIPS) (deployments[s.env] ??= []).push(deployment(s))
+  for (const s of [...SHIPS, ...older()]) (deployments[s.env] ??= []).push(deployment(s))
   return {
     projects: structuredClone(PROJECTS),
     deployments,
@@ -539,9 +570,16 @@ function body(w: World, path: string, query: Json): unknown {
   if (!found || !spec) return undefined
   const [, id, what] = found
   const down = new Set(spec.env.looping ?? [])
+  const all = w.deployments[id] ?? []
+  const one = /^deployments\/([^/]+)(\/rollback)?$/.exec(what)
+  if (what === 'deployments/stats') return statsOf(all)
+  if (one) {
+    const d = all.find((x) => x.id === one[1])
+    return d && one[2] ? previewOf(d, all) : d
+  }
   switch (what) {
     case 'traffic':
-      return traffic(w.days[id] ?? [])
+      return query.period === '7d' ? week(w.days[id] ?? []) : traffic(w.days[id] ?? [])
     case 'health':
       return {
         status: spec.env.health ?? 'healthy',
@@ -565,11 +603,14 @@ function body(w: World, path: string, query: Json): unknown {
             })).reverse()
           : [],
       }
-    case 'deployments':
+    case 'deployments': {
+      const from = Number(query.cursor ?? 0)
+      const list = [...all].sort((a, b) => Number(b.number) - Number(a.number))
       return {
-        deployments: [...(w.deployments[id] ?? [])].sort((a, b) => Number(b.number) - Number(a.number)),
-        next_cursor: null,
+        deployments: list.slice(from, from + 20),
+        next_cursor: list.length > from + 20 ? String(from + 20) : null,
       }
+    }
     case 'machines':
       return {
         status: 'running',
@@ -586,6 +627,10 @@ function body(w: World, path: string, query: Json): unknown {
       }
     }
     case 'logs': {
+      if (query.deployment_id) {
+        const d = all.find((x) => x.id === query.deployment_id)
+        return { lines: d ? saidOf(d) : [], next_cursor: null }
+      }
       const [since, until] = [Date.parse(String(query.since)), Date.parse(String(query.until))]
       const lines = id === 'cour-prod' ? LOG.filter(([t]) => t >= since && t < until) : []
       return {
@@ -657,6 +702,32 @@ export function answer(w: World, method: string, path: string, query: Json = {},
             status: 'in_progress',
             stage: 4,
             more: { type: 'rollback', rollback_of: id },
+          }),
+        )
+      }
+      const stop = /\/environments\/([^/]+)\/deployments\/([^/]+)\/cancel$/.exec(path)
+      const stopped = stop && w.deployments[stop[1]].find((d) => d.id === stop[2])
+      if (stopped) {
+        stopped.status = 'canceled'
+        stopped.finished_at = iso(NOW)
+        for (const s of stopped.stages as Json[]) if (s.status === 'running') s.status = 'canceled'
+      }
+      const retry = /\/environments\/([^/]+)\/deployments\/([^/]+)\/retry$/.exec(path)
+      if (retry) {
+        const all = w.deployments[retry[1]]
+        const same = all.find((d) => d.id === retry[2]) as Json
+        const commit = same.commit as Json
+        all.unshift(
+          deployment({
+            n: Math.max(...all.map((d) => Number(d.number))) + 1,
+            env: retry[1],
+            asked: NOW,
+            by: 'Ana',
+            sha: String(commit.sha),
+            message: String(commit.message).split('\n')[0],
+            status: 'in_progress',
+            stage: 0,
+            more: { type: 'retry' },
           }),
         )
       }

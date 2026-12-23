@@ -60,7 +60,7 @@ export function Release(props: {
           color="grey"
           width={BOX[size()].w}
           height={BOX[size()].h}
-          of={edgeOf(size(), props.done ?? 0)}
+          of={edgeOf(BOX[size()], props.done ?? 0)}
         />
       }
     >

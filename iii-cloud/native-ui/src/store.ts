@@ -25,29 +25,38 @@ import {
   type Act,
   type Agent,
   type Bars,
+  type Changes,
   type Commit,
   type Deployment,
   type Env,
+  type FileSide,
   type Group,
   type Line,
   type Look,
   obj,
+  type Preview,
   type Problems,
   type Project,
   readActivity,
+  readChanges,
   readCommits,
+  readDeployment,
   readDeployments,
+  readFile,
   readGroups,
   readHandoffs,
   readHistogram,
   readLines,
   readLook,
+  readPreview,
   readSaid,
+  readStats,
   readSummary,
   readTraffic,
   readUsage,
   readVitals,
   type SaidPage,
+  type Stats,
   type Summary,
   str,
   type Team,
@@ -58,7 +67,7 @@ import { isCounted, type State, stateOf, sum } from './model/day'
 import type { Known } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
 import { aheadOf } from './model/versions'
-import { isMissing, MINUTE, Refusal, SECOND } from './model/words'
+import { DAY, isMissing, MINUTE, Refusal, SECOND } from './model/words'
 
 export const FN = {
   status: 'iii-cloud::status',
@@ -71,6 +80,8 @@ export const FN = {
   handoffs: 'iii-cloud::handoffs',
   clone: 'iii-cloud::clone',
   said: 'iii-cloud::logs::said',
+  changes: 'iii-cloud::version::changes',
+  file: 'iii-cloud::version::file',
   follow: 'iii-cloud::stream::follow',
   unfollow: 'iii-cloud::stream::unfollow',
   onChange: 'iii-cloud::on-change',
@@ -323,6 +334,65 @@ export const deploymentsAsk = (e: Place): Ask<readonly Deployment[]> => ({
   every: MINUTE,
   run: async () => readDeployments(await cloud(`${envPath(e)}/deployments`)),
 })
+/** Five pages at most: a hundred versions, or four weeks of them. */
+const PAGES = 5
+/** The versions of four weeks, or of as many pages as that takes: the newest ones come oftener with `deploymentsAsk`. */
+export const historyAsk = (e: Place): Ask<readonly Deployment[]> => ({
+  key: `history ${e.id}`,
+  every: 5 * MINUTE,
+  run: async () => {
+    const all: Deployment[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < PAGES; page++) {
+      const answer = obj(await cloud(`${envPath(e)}/deployments`, cursor ? { cursor } : {}))
+      all.push(...readDeployments(answer))
+      cursor = str(answer?.next_cursor)
+      if (!cursor || (all[all.length - 1]?.createdAt ?? 0) < Date.now() - 28 * DAY) break
+    }
+    return all
+  },
+})
+export const statsAsk = (e: Place): Ask<Stats> => ({
+  key: `stats ${e.id}`,
+  every: 5 * MINUTE,
+  run: async () => sure(readStats, await cloud(`${envPath(e)}/deployments/stats`, { period: '30d' })),
+})
+/** One version, as it is on its way; seldom once it is over. */
+export const deploymentAsk = (e: Place, id: string, moving: boolean): Ask<Deployment> => ({
+  key: `deployment ${e.id} ${id}`,
+  every: moving ? 5 * SECOND : 5 * MINUTE,
+  run: async () => sure(readDeployment, await cloud(`${envPath(e)}/deployments/${id}`)),
+})
+/** What was said while a version was made: its build, its release, its workers. */
+export const wordsAsk = (e: Place, id: string, moving: boolean): Ask<readonly Line[]> => ({
+  key: `log of ${e.id} ${id}`,
+  every: moving ? 5 * SECOND : 5 * MINUTE,
+  run: async () => readLines(await cloud(`${envPath(e)}/logs`, { deployment_id: id })),
+})
+/** Seven days by two hours: what a version served that is older than a day. */
+export const weekAsk = (e: Place): Ask<Bars> => ({
+  key: `traffic7d ${e.id}`,
+  every: 10 * MINUTE,
+  run: async () => sure(readTraffic, await cloud(`${envPath(e)}/traffic`, { period: '7d' })),
+})
+/** Two versions never change: read once while somebody looks. */
+export const changesAsk = (e: Place, from: string, to: string): Ask<Changes> => ({
+  key: `changes ${e.id} ${from} ${to}`,
+  every: DAY,
+  run: async () =>
+    sure(readChanges, await iii.call(FN.changes, { environment_id: e.id, from, to }, { timeoutMs: 60_000 })),
+})
+export const fileAsk = (e: Place, path: string, from: string, to: string): Ask<{ from: FileSide; to: FileSide }> => ({
+  key: `file ${e.id} ${from} ${to} ${path}`,
+  every: DAY,
+  run: async () =>
+    sure(readFile, await iii.call(FN.file, { environment_id: e.id, path, from, to }, { timeoutMs: 60_000 })),
+})
+export const previewAsk = (e: Place, id: string): Ask<Preview> => ({
+  key: `preview ${e.id} ${id}`,
+  every: MINUTE,
+  run: async () => sure(readPreview, await cloud(`${envPath(e)}/deployments/${id}/rollback`)),
+})
 export const usageAsk = (e: Place): Ask<Usage> => ({
   key: `usage ${e.id}`,
   every: MINUTE,
@@ -508,7 +578,7 @@ export function useNews(): void {
     const off = iii.on(FN.onChange, {}, () => {
       // A deploy says every stage: one reading for all of them.
       clearTimeout(soon)
-      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic)/.test(k)), 400)
+      soon = setTimeout(() => again((k) => !/^(commits|activity|usage|traffic|changes|file)/.test(k)), 400)
     })
     off.ready.catch(() => undefined)
     onCleanup(() => {
@@ -520,44 +590,57 @@ export function useNews(): void {
 
 let follows = 0
 /**
- * The one stream of the app: the machines of the environment on screen. iii
- * cloud allows few per person, and the web page takes some. Where it can't be
- * opened the readings go on by themselves.
+ * The one stream of the app: the machines of the environment on screen, or
+ * the version being made. iii cloud allows few per person, and the web page
+ * takes some. Where it can't be opened the readings go on by themselves.
  */
-export function useStream(env: Accessor<Env | undefined>): Accessor<boolean> {
+export function useStream(env: Accessor<Env | undefined>, making: Accessor<string | null> = () => null): void {
   const onScreen = useContext(OnScreen)
-  const [open, setOpen] = createSignal(false)
   const id = createMemo(() => env()?.id)
+  const deployment = createMemo(making)
   createEffect(() => {
     const environment = id()
+    const version = deployment()
     if (!environment || !iii.env.visible || !onScreen() || !iii.env.online) return
     const follow = `native-${Date.now()}-${++follows}`
     let over = false
+    let open = false
+    let soon: ReturnType<typeof setTimeout> | undefined
     const off = iii.on(FN.onStream, { filters: { 'input.follow_id': { $eq: follow } } }, (raw) => {
       const e = obj(raw)
       if (over || e?.follow_id !== follow) return
-      if (e.type === 'end') return void setOpen(false)
-      again((k) => k === `vitals ${environment}` || k === `groups ${environment}`)
+      if (e.type === 'end') return void (open = false)
+      if (!version) return again((k) => k === `vitals ${environment}` || k === `groups ${environment}`)
+      // A build says many lines a second: one reading for all of them.
+      soon ??= setTimeout(() => {
+        soon = undefined
+        again((k) => k.includes(version))
+      }, SECOND)
     })
     // Observe first, then open it: nothing falls between.
     void off.ready
       .then(() =>
-        over ? null : iii.call(FN.follow, { environment_id: environment, kind: 'machines', follow_id: follow }),
+        over
+          ? null
+          : iii.call(FN.follow, {
+              environment_id: environment,
+              follow_id: follow,
+              ...(version ? { kind: 'deployment', deployment_id: version } : { kind: 'machines' }),
+            }),
       )
       .then((answer) => {
         if (answer && over) void stop()
-        else if (answer) setOpen(true)
+        else if (answer) open = true
       })
       .catch(() => undefined)
     const stop = () => iii.call(FN.unfollow, { follow_id: follow }).catch(() => undefined)
     onCleanup(() => {
       over = true
+      clearTimeout(soon)
       off()
-      if (untrack(open)) void stop()
-      setOpen(false)
+      if (open) void stop()
     })
   })
-  return open
 }
 
 /** Says it in passing; a failure stays longer, as the host has it. */

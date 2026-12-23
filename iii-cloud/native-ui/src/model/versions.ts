@@ -21,28 +21,39 @@ export function changeBefore(all: readonly Deployment[], at: number, within: num
   return d && at - (d.finishedAt as number) <= within ? d : null
 }
 
-/** What serves, and the version before it. */
+/** What serves, and the version a person goes back to. */
 export interface Back {
   serving: Deployment
   target: Deployment
-  /** How long the target served before the one that serves came. */
+  /** How long the target served before the next one came. */
   served: number | null
 }
 
-/**
- * The version a person goes back to: the newest one that went live before the
- * one serving. None while another is on its way or waits, as iii cloud's own
- * page has it.
- */
-export function wayBack(all: readonly Deployment[]): Back | null {
+/** What stands in the way of going back: a version on its way, or one that waits, as iii cloud's own page has it. */
+export const inTheWay = (all: readonly Deployment[]): Deployment | null =>
+  all.find((d) => isGoing(d) || d.status === 'needs_action') ?? null
+
+/** Every version a person can go back to: the ones that went live before the one serving, newest first. */
+export const backTo = (all: readonly Deployment[]): Deployment[] => {
   const serving = all.find((d) => d.current)
-  if (!serving || all.some((d) => isGoing(d) || d.status === 'needs_action')) return null
-  const target = all.find((d) => d.status === 'ready' && !d.current && d.number < serving.number)
-  if (!target) return null
-  const served =
-    serving.finishedAt !== null && target.finishedAt !== null ? serving.finishedAt - target.finishedAt : null
-  return { serving, target, served: served !== null && served > 0 ? served : null }
+  return serving ? all.filter((d) => d.status === 'ready' && !d.current && d.number < serving.number) : []
 }
+
+/** The way back to a version, the newest one it can be when none is named. */
+export function wayBack(all: readonly Deployment[], id?: string): Back | null {
+  const serving = all.find((d) => d.current)
+  const target = backTo(all).find((d) => !id || d.id === id)
+  if (!serving || !target || inTheWay(all)) return null
+  const next = wentLive(all)
+    .filter((d) => (d.finishedAt as number) > (target.finishedAt ?? Number.POSITIVE_INFINITY))
+    .pop()
+  const served = next ? (next.finishedAt as number) - (target.finishedAt as number) : 0
+  return { serving, target, served: served > 0 ? served : null }
+}
+
+/** What served when a version was made: the one it is compared with. */
+export const beforeIt = (all: readonly Deployment[], d: Deployment): Deployment | null =>
+  wentLive(all).find((x) => x.id !== d.id && (x.finishedAt as number) <= (d.startedAt ?? d.createdAt)) ?? null
 
 /**
  * Whether what a person saw still holds: what serves and what they go back to

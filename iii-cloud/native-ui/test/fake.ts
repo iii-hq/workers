@@ -2,6 +2,7 @@
 
 import { createTestHost, HostError, type TestHost, type TestHostOptions } from '@iii-dev/native-ui/testing'
 import { afterEach, expect, inject } from 'vitest'
+import { changesOf, fileOf } from './history'
 import { golden, misfits } from './schemas'
 import { answer, type Json, NOW, status, type World } from './world'
 
@@ -81,6 +82,11 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
       base: 'main',
       created: true,
     }),
+    'iii-cloud::version::changes': (p) => {
+      const env = String(p.environment_id)
+      return changesOf(env, w.cloud.deployments[env] ?? [], p.from, p.to)
+    },
+    'iii-cloud::version::file': (p) => fileOf(String(p.environment_id), String(p.path), p.from, p.to),
     'iii-cloud::connect': () => w.status.connection,
     'iii-cloud::stream::follow': (p) => ({ follow_id: p.follow_id }),
     'iii-cloud::stream::unfollow': () => ({ closed: true }),

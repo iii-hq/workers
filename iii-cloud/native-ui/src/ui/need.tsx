@@ -30,6 +30,7 @@ import { Held } from './held'
 import { EnvTag, HoldButton } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
+import { openDeploy } from './version'
 
 export const openEnv = (env: Env, at?: number | null): void =>
   void iii.nav.push('env', { id: env.id, ...(at ? { at } : {}) })
@@ -125,7 +126,18 @@ function Actions(props: { need: Need; world: World; commits: readonly Commit[] |
         </Button>
         {closer()}
       </Match>
-      <Match when={n().kind === 'failed'}>{closer('primary')}</Match>
+      <Match when={n().kind === 'failed' && n().deployment}>
+        {(d) => (
+          <Button
+            testTag={`why:${n().key}`}
+            kind="primary"
+            small={props.small}
+            onPress={() => openDeploy(env(), d().id)}
+          >
+            See why
+          </Button>
+        )}
+      </Match>
       <Match when={n().ready}>
         {(ready) => (
           <>
@@ -222,7 +234,7 @@ const share = (d: Deployment): number => DONE(d) / Math.max(1, d.stages.length)
 export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue }) {
   const d = () => props.deployment
   return (
-    <Card testTag={`going:${d().id}`} gap={10} onPress={() => openEnv(props.env)}>
+    <Card testTag={`going:${d().id}`} gap={10} onPress={() => openDeploy(props.env, d().id)}>
       <Row gap={12} align="center">
         <Release state="coming" done={share(d())} size="large" />
         <Column weight={1} gap={2}>

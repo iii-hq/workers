@@ -11,13 +11,15 @@ import {
   createSignal,
   For,
   type Hue,
+  iii,
   Row,
   Show,
   Spinner,
   Text,
   Timestamp,
 } from '@iii-dev/native-ui'
-import { handKey, handOver, isBusy, type Problem, start, startKey } from '../actions'
+import { isBusy, type Problem, start, startKey } from '../actions'
+import { openLog } from '../doors'
 import type { Act, Bars, Deployment, Env, Group, Problems, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
 import {
@@ -34,8 +36,21 @@ import {
   tellingFirst,
 } from '../model/moment'
 import { troubleOf } from '../model/needs'
-import { changeBefore, marksIn, servedAt, wayBack } from '../model/versions'
-import { bytes, grouped, HOUR, LEVEL, lasting, MINUTE, needsOf, percent, short, titleOf, why } from '../model/words'
+import { changeBefore, isGoing, marksIn, servedAt, wayBack } from '../model/versions'
+import {
+  bytes,
+  grouped,
+  HOUR,
+  LEVEL,
+  lasting,
+  MINUTE,
+  many,
+  needsOf,
+  percent,
+  short,
+  titleOf,
+  why,
+} from '../model/words'
 import {
   activityAsk,
   deploymentsAsk,
@@ -54,11 +69,13 @@ import {
   type World,
 } from '../store'
 import { AtMoment, Axis, Clocked, DayBars, Marks, type Span } from './clock'
+import { HandButton } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
 import { Figure, Heading, HoldButton, room, StateMark, toneOf, Whose } from './parts'
 import { Release } from './release'
+import { openDeploy } from './version'
 
 /** Everything a page of an environment reads, and the moment it stands at. */
 export interface Place {
@@ -159,7 +176,11 @@ function newest(b: Bars): number {
 // ── How it is ───────────────────────────────────────────────────────────────
 
 /** `Failing since 14:10, for 1 h 2 min`, and what fails. */
-export function StateLine(props: { place: Place }) {
+export function StateLine(props: {
+  place: Place
+  /** Its own page isn't open: a way to its versions. */
+  beside?: boolean
+}) {
   const p = () => props.place
   const failing = () => p().state() === 'failing'
   const known = () => ({ bars: p().bars(), vitals: p().vitals().value, deployments: p().deployments().value })
@@ -191,7 +212,22 @@ export function StateLine(props: { place: Place }) {
   }
   return (
     <Column gap={8} testTag="state">
-      <Whose env={p().env()} hue={p().hue()} strong />
+      <Row gap={8} align="center">
+        <Column weight={1}>
+          <Whose env={p().env()} hue={p().hue()} strong />
+        </Column>
+        <Show when={props.beside}>
+          <Button
+            testTag="deploys-of"
+            kind="ghost"
+            small
+            trailingIcon="chevron-right"
+            onPress={() => void iii.nav.push('env', { id: p().env().id, tab: 'deploys' })}
+          >
+            Deploys
+          </Button>
+        </Show>
+      </Row>
       <Row gap={6} align="center" wrap>
         <StateMark state={p().state()} />
         <Text role="smallStrong" tone={toneOf(p().state())}>
@@ -508,7 +544,22 @@ export function LogCard(props: { place: Place; most: number }) {
   }
   return (
     <Column gap={6} testTag="log">
-      <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+      <Row gap={8} align="center" justify="spaceBetween">
+        <Heading title="THE LOG THEN" aside={capped() ? 'the newest lines only' : undefined} />
+        <Show when={openLog}>
+          {(open) => (
+            <Button
+              testTag="open-log"
+              kind="ghost"
+              small
+              trailingIcon="chevron-right"
+              onPress={() => open()(p().env(), { from: p().moment().from, to: p().moment().to })}
+            >
+              Open the log
+            </Button>
+          )}
+        </Show>
+      </Row>
       <Show
         when={rows()}
         fallback={
@@ -604,14 +655,32 @@ export function problemOf(p: Place): Problem {
   const m = p.moment()
   const failing = p.state() === 'failing'
   const since = p.since()
-  const began = p.at() === null || p.at() === since
+  // From where it began to now: all of the trouble, and not only its first minutes.
+  const whole = failing && since !== null && (p.at() === null || p.at() === since)
   return {
-    from: began && failing && since !== null ? since : m.from,
-    to: Math.min(m.to, Date.now()),
+    from: whole ? (since as number) : m.from,
+    to: whole ? Date.now() : Math.min(m.to, Date.now()),
     says: failing ? troubleOf(p.env(), { bars: p.bars(), vitals: p.vitals().value }) : 'Something happened here',
     deployment: (m.serving ?? p.env().current)?.id ?? null,
     worker: p.env().health?.looping[0] ?? null,
   }
+}
+
+/** What an agent gets with the moment, counted as the screen counts it. */
+export function getsOf(p: Place): string[] {
+  const problem = problemOf(p)
+  const [from, to] = [problem.from, problem.to]
+  const v = p.vitals().value
+  const restarts = v ? restartsIn(v, from, to).length : 0
+  const failed = p.bars().errors.reduce((a, n, i) => a + (startOf(p.bars(), i) >= from ? n : 0), 0)
+  const log = p.log().value
+  const fresh = log?.kind === 'said' ? log.page.groups.filter((g) => g.state === 'new').length : 0
+  return [
+    ...(restarts ? [many(restarts, 'restart')] : []),
+    ...(failed ? [`${many(failed, 'request')} that failed`] : []),
+    ...(fresh ? [`${many(fresh, 'new thing')} in the log`] : []),
+    ...(problem.deployment ? [`what #${(p.moment().serving ?? p.env().current)?.number} changed`] : []),
+  ]
 }
 
 /** Hands it to an agent, or takes the version back; what each does is a line under them. */
@@ -625,24 +694,31 @@ export function Steps(props: { place: Place; small?: boolean }) {
       : canStart() && env().production
         ? 'Press and hold.'
         : null
-  let anchor: Parameters<typeof handOver>[2] = null
   return (
     <Column gap={6} testTag="steps">
       <Row gap={8} align="center">
-        <Show when={p().world.canHand() && env().current}>
-          <Button
-            testTag="hand"
-            kind="outline"
+        <Show when={news(env())}>
+          {(d) => (
+            <Button
+              testTag="see-version"
+              kind="outline"
+              small={props.small}
+              weight={1}
+              onPress={() => openDeploy(env(), d().id)}
+            >
+              {d().status === 'failed' ? `See why #${d().number} failed` : `See #${d().number} go live`}
+            </Button>
+          )}
+        </Show>
+        <Show when={env().current}>
+          <HandButton
+            env={env()}
+            world={p().world}
+            problem={() => problemOf(p())}
+            gets={() => getsOf(p())}
             small={props.small}
             weight={1}
-            loading={isBusy(handKey(env()))}
-            ref={(node) => {
-              anchor = node
-            }}
-            onPress={() => void handOver(env(), problemOf(p()), anchor)}
-          >
-            Hand to an agent
-          </Button>
+          />
         </Show>
         <Show when={env().status === 'active'}>
           <BackButton env={env()} deployments={p().deployments().value} small={props.small} weight={1} />
@@ -687,8 +763,13 @@ export function Steps(props: { place: Place; small?: boolean }) {
   )
 }
 
+/** The newest version, when it is on its way or never got there. */
+const news = (e: Env): Deployment | null =>
+  e.status === 'active' && (isGoing(e.latest) || e.latest?.status === 'failed') ? e.latest : null
+
 /** Whether there is anything a person can do here. */
 export const hasSteps = (p: Place): boolean =>
+  !!news(p.env()) ||
   (p.world.canHand() && !!p.env().current) ||
   (p.env().status === 'active' && !!wayBack(p.deployments().value ?? [])) ||
   (p.env().status === 'stopped' && !p.env().ownerOnly)
