@@ -461,12 +461,42 @@
             "default": false,
             "description": "Realtime input (stt) or streamed audio output (tts) is available.",
             "type": "boolean"
+          },
+          "trait": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SpeechTrait"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`better` or `faster`, on at most one model of a provider and modality each, so that a person picks between two words and not two ids. Absent when the provider does not say."
           }
         },
         "required": [
           "modality"
         ],
         "type": "object"
+      },
+      "SpeechTrait": {
+        "description": "What a provider says a speech model is best at, among its own.",
+        "oneOf": [
+          {
+            "description": "It sounds, or writes, better.",
+            "enum": [
+              "better"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It answers sooner.",
+            "enum": [
+              "faster"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "SpeedTier": {
         "description": "A faster inference route a model offers beyond its standard one (e.g. Anthropic's `speed: \"fast\"`, OpenAI's priority processing). A caller asks for it with `provider_options.<provider>.speed = <speed>`; the provider maps that neutral value onto its own wire field, so clients never carry provider-specific knobs. A model without tiers runs at standard speed only.",

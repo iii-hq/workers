@@ -752,6 +752,7 @@ mod tests {
                 modality,
                 languages: vec!["en".into()],
                 streaming: false,
+                r#trait: None,
             }),
         }
     }
