@@ -20,6 +20,8 @@ export default async function setup(project: TestProject) {
       entry: join(import.meta.dirname, '../src/app.tsx'),
       outfile,
       ns: 'iii-cloud',
+      // As in build.mjs.
+      failBytes: 393_216,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))
