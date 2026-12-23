@@ -84,6 +84,7 @@ export function speakFromReport(
   return speak(iii, {
     ...req,
     local_only: localOnly,
+    require_provider: playback === 'queued' || undefined,
     if_speech_version: playback === 'queued' && pinned ? undefined : report.speech_version,
     if_instance: report.worker_instance,
     if_tts_revision: localOnly ? undefined : report.tts_revision,

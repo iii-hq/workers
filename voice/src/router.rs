@@ -534,6 +534,14 @@ pub struct SpeakOptions<'a> {
     pub words: bool,
 }
 
+/// Explicitly name the provider even when the catalog no longer lists it.
+/// Otherwise the router may interpret the whole id as another provider's model.
+pub(crate) fn speech_provider(model: &str) -> Option<&str> {
+    let (provider, id) = model.trim().split_once("::")?;
+    (!provider.is_empty() && provider == provider.trim() && !id.trim().is_empty())
+        .then_some(provider)
+}
+
 /// The `router::speak` payload for `text` under `cfg` and `opts`. Absent
 /// hints stay off the wire, so a provider that ignores them sees the same
 /// request as before.
@@ -561,16 +569,12 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Resu
     if let Some(speed) = opts.speed {
         payload["speed"] = json!(speed);
     }
-    if let Some(settings) = opts.settings.filter(|s| !s.is_empty()) {
-        // A bare model can change owners when the catalog changes. Keep
-        // the provider explicit even when it disappears from the registry.
-        let (provider, _) = model
-            .and_then(|id| id.split_once("::"))
-            .filter(|(provider, id)| {
-                !provider.trim().is_empty() && *provider == provider.trim() && !id.trim().is_empty()
-            })
-            .ok_or("voice settings require a provider::model id")?;
+    let provider = model.and_then(speech_provider);
+    if let Some(provider) = provider {
         payload["provider"] = json!(provider);
+    }
+    if let Some(settings) = opts.settings.filter(|s| !s.is_empty()) {
+        provider.ok_or("voice settings require a provider::model id")?;
         payload["settings"] = Value::Object(settings.clone());
     }
     if opts.words {
@@ -880,6 +884,7 @@ mod tests {
             payload,
             json!({
                 "model": "elevenlabs::eleven_v3",
+                "provider": "elevenlabs",
                 "text": "Hallo",
                 "voice": "v1",
                 "format": "mp3",
@@ -1036,6 +1041,7 @@ mod tests {
         )
         .unwrap();
         assert!(payload["voice"].is_null());
+        assert_eq!(payload["provider"], "elevenlabs");
     }
 
     #[test]

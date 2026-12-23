@@ -75,6 +75,9 @@ pub struct Request {
     /// The reading configuration revision from voice::doctor.
     #[serde(default)]
     pub if_tts_revision: Option<u64>,
+    /// Require an explicit provider on every possible router attempt.
+    #[serde(default)]
+    pub require_provider: bool,
     /// Never send this text to a provider, even if a language preset matches.
     #[serde(default)]
     pub local_only: bool,
@@ -135,6 +138,19 @@ fn check_route(
         return Err(
             "The route now requires a provider. Refresh and review it before reading.".into(),
         );
+    }
+    if req.require_provider {
+        let unbound = match resolved {
+            Some(route) => preset_speech::engine_entries(&cfg.speech.presets[&route.preset])
+                .any(|entry| crate::router::speech_provider(&entry.model).is_none()),
+            None => {
+                cfg.tts.backend == TtsBackend::Router
+                    && crate::router::speech_provider(&cfg.tts.router.model).is_none()
+            }
+        };
+        if unbound {
+            return Err("Automatic reading needs provider::model for every router attempt. Choose a provider or read manually.".into());
+        }
     }
     if let (Some(route), Some(limit)) = (resolved, req.max_attempts)
         && preset_speech::engine_attempts(&cfg.speech.presets[&route.preset]) > limit
@@ -406,6 +422,37 @@ mod tests {
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_ok());
         cfg.speech.version += 1;
         assert!(check_route(&allowed, &cfg, route.as_ref()).is_err());
+    }
+
+    #[test]
+    fn queued_reading_checks_all_reachable_providers_before_the_first_attempt() {
+        let mut cfg = WorkerConfig::default();
+        cfg.tts.backend = TtsBackend::Piper;
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "presets":{"reader":{"chain":[
+                {"model":"device","where":"device"}, {"model":"a::one"}, {"model":"bare"}
+            ]}}
+        }))
+        .unwrap();
+        let route = Resolved {
+            preset: "reader".into(),
+            language: None,
+        };
+        let queued = Request {
+            require_provider: true,
+            ..Request::default()
+        };
+        assert!(check_route(&Request::default(), &cfg, Some(&route)).is_ok());
+        assert!(check_route(&queued, &cfg, Some(&route)).is_err());
+        cfg.speech.presets.get_mut("reader").unwrap().fallback =
+            crate::speech_settings::Fallback::Fail;
+        assert!(check_route(&queued, &cfg, Some(&route)).is_ok());
+        assert!(check_route(&queued, &cfg, None).is_ok());
+        cfg.tts.backend = TtsBackend::Router;
+        cfg.tts.router.model = "bare".into();
+        assert!(check_route(&queued, &cfg, None).is_err());
+        cfg.tts.router.model = "a::one".into();
+        assert!(check_route(&queued, &cfg, None).is_ok());
     }
 
     #[test]

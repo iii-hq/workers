@@ -143,22 +143,26 @@ where
 /// Maximum sequential router calls made by `walk`. Device entries do
 /// not consume an attempt, and strict presets stop at the first failure.
 pub fn engine_attempts(preset: &Preset) -> usize {
-    if preset.fallback == Fallback::Fail {
-        return usize::from(first_engine_entry(preset).is_some());
-    }
+    engine_entries(preset).count()
+}
+
+/// Every entry that `walk` could try, including fallbacks.
+pub fn engine_entries(preset: &Preset) -> impl Iterator<Item = &ChainEntry> {
+    let limit = if preset.fallback == Fallback::Fail {
+        1
+    } else {
+        preset.chain.len()
+    };
     preset
         .chain
         .iter()
         .filter(|entry| entry.place != Some(Place::Device))
-        .count()
+        .take(limit)
 }
 
 /// The first entry this worker renders: the one a preset's tags are for.
 pub fn first_engine_entry(preset: &Preset) -> Option<&ChainEntry> {
-    preset
-        .chain
-        .iter()
-        .find(|entry| entry.place != Some(Place::Device))
+    engine_entries(preset).next()
 }
 
 /// Put `tag` before every clause or sentence of `text`. A boundary is end

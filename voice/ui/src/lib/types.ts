@@ -103,6 +103,7 @@ export type SpeakRequest = {
   if_speech_version?: number
   if_instance?: string
   if_tts_revision?: number
+  require_provider?: boolean
   local_only?: boolean
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */

@@ -643,8 +643,17 @@ speech:
   router attempt in the longest automatic chain, plus ten seconds for the
   reply. Device entries are skipped. A strict chain gets one attempt.
   Manual playback sends `if_speech_version` and `max_attempts` to `voice::speak`.
+  When reading is unavailable, the visible page and chat controls also
+  recheck on focus, a pointer press or a key press, at most once every
+  30 seconds per view. An idle page waits for an event or a refresh.
   Queued chat also limits attempts. It checks the worker instance and
   reading route so a speed edit can take effect without interrupting a reply.
+  Queued chat sets `require_provider: true`. Every reachable router model,
+  including a fallback or a router default, must use `provider::model`.
+  Voice refuses a bare ID before the first attempt because a catalog change
+  can change its owner without changing the reading revision. Manual playback
+  still accepts bare IDs without provider settings. Voice sends the provider
+  explicitly for qualified IDs even when there are no settings.
   A report showing only Host or Piper sets `local_only: true`, which
   refuses provider synthesis even if the version is unchanged. The worker
   checks these optional fields against the snapshot used for synthesis.
@@ -724,9 +733,10 @@ speech:
   `<deployment id>-speech` entry named `Voice speech settings` if present,
   then checks for inline `speech`, then uses a YAML seed or defaults.
   Only the first available record is imported. A broken import stops
-  startup. If you pass `--config`, Voice checks the file before connecting
-  to the engine. A missing or invalid file stops startup even when the
-  engine already holds the settings.
+  startup. A missing or invalid `--config` file warns and allows a restart
+  only when the engine already has both the deployment and separate speech
+  record. Voice will not seed either entry from defaults in this case.
+  For a first installation or import, fix the file or omit the option.
 - **Upgrades and rollback.** The inline and preview imports are for
   people who ran preview builds of speech settings before their first
   release. A deployment upgrading from a version without speech settings

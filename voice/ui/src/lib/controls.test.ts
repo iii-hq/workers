@@ -248,6 +248,35 @@ describe('chat read-aloud controls use current availability on every attempt', (
     expect(render(() => realHook(offline, reload))).toBe(true)
   })
 
+  it('recovers missed events on visible interaction while reading is blocked', async () => {
+    const { useSettingsChanged: realHook } = await vi.importActual<typeof import('./settings-events')>('./settings-events')
+    const reload = vi.fn()
+    const events = new EventTarget()
+    const page = Object.assign(events, { visibilityState: 'visible' })
+    vi.stubGlobal('window', new EventTarget())
+    vi.stubGlobal('document', page)
+    const off = () => () => {}
+    const host = { iii: { on: off, observe: off, addConnectionStateListener: off } } as unknown as Host
+    vi.useFakeTimers()
+    render(() => realHook(host, reload, true, true))
+    page.dispatchEvent(new Event('pointerdown'))
+    page.dispatchEvent(new Event('keydown'))
+    expect(reload).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(30_000)
+    expect(reload).toHaveBeenCalledOnce()
+    page.visibilityState = 'hidden'
+    page.dispatchEvent(new Event('keydown'))
+    expect(reload).toHaveBeenCalledOnce()
+    page.visibilityState = 'visible'
+    page.dispatchEvent(new Event('keydown'))
+    expect(reload).toHaveBeenCalledTimes(2)
+    render(() => realHook(host, reload, true, false))
+    vi.advanceTimersByTime(30_000)
+    page.dispatchEvent(new Event('pointerdown'))
+    window.dispatchEvent(new Event('focus'))
+    expect(reload).toHaveBeenCalledTimes(2)
+  })
+
   it('does not observe settings or poll for a hidden chat row', async () => {
     const { useSettingsChanged: realHook } = await vi.importActual<typeof import('./settings-events')>('./settings-events')
     vi.mocked(useSettingsChanged).mockImplementation(realHook)
@@ -333,6 +362,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
         throw new Error('Speech settings changed')
       }
       expect(req.if_instance).toBe('boot')
+      expect(req.require_provider).toBe(true)
       if (backend === 'host') expect(req.local_only).toBe(true)
       else expect(req.if_tts_revision).toBe(7)
     })
@@ -414,7 +444,7 @@ describe('chat read-aloud controls use current availability on every attempt', (
     expect(playback.enqueue).toHaveBeenCalledOnce()
     await playback.enqueue.mock.calls[0][0]()
     expect(call).toHaveBeenCalledWith('voice::speak', {
-      text: 'Olá.', text_format: 'plain', local_only: false, if_speech_version: 3, max_attempts: 2,
+      text: 'Olá.', text_format: 'plain', local_only: false, require_provider: true, if_speech_version: 3, max_attempts: 2,
     }, { timeoutMs: 250_000 })
     options.onReply({ id: 'reply', text: '**Olá.**' })
     expect(playback.play).not.toHaveBeenCalled()

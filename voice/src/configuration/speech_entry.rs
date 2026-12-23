@@ -110,6 +110,8 @@ where
             }
         }
         None => {
+            let seed =
+                seed.ok_or("Cannot load --config and no stored speech record is available")?;
             let speech = first_settings(deployment, seed, &mut call).await?;
             payload["initial_value"] = json!({ "speech": speech });
         }
@@ -135,7 +137,7 @@ fn schema(id: &str, deployment: &str) -> Value {
 /// deployment's inline record, else the seed file, else the defaults.
 async fn first_settings<F, Fut>(
     deployment: &str,
-    seed: Option<&SpeechSettings>,
+    seed: &SpeechSettings,
     call: &mut F,
 ) -> Result<SpeechSettings, String>
 where
@@ -166,7 +168,7 @@ where
             return decode(json!({"speech": inline}))
                 .map_err(|e| format!("configuration `{deployment}` (inline speech): {e}"));
         }
-        _ => seed.cloned().unwrap_or_default(),
+        _ => seed.clone(),
     };
     speech.validate()?;
     Ok(speech)
@@ -274,7 +276,8 @@ mod tests {
             deployment: &str,
             seed: Option<&SpeechSettings>,
         ) -> Result<(), String> {
-            register_with(deployment, seed, |f, p| self.call(f, p)).await
+            let initial = seed.cloned().unwrap_or_default();
+            register_with(deployment, Some(&initial), |f, p| self.call(f, p)).await
         }
 
         fn value(&self, id: &str) -> Value {
@@ -477,6 +480,14 @@ mod tests {
         assert!(store.check("voice-speech").await.is_err());
         assert!(store.check(&entry_id("voice")).await.is_err());
         store.check("voice").await.unwrap();
+        assert!(store.ensured.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_broken_seed_file_never_initializes_a_missing_speech_record() {
+        let store = Store::with(&[("voice", "Voice", speech(1.5))]);
+        let result = register_with("voice", None, |f, p| store.call(f, p)).await;
+        assert!(result.unwrap_err().contains("--config"));
         assert!(store.ensured.borrow().is_empty());
     }
 

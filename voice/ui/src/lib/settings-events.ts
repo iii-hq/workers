@@ -13,7 +13,7 @@ import type { ChoiceEvent } from './choices'
 
 const CHANGED_FN = 'iii::voice-ui::settings-changed'
 
-export function useSettingsChanged(host: Host, onChange: (choice?: ChoiceEvent) => void, enabled = true): boolean {
+export function useSettingsChanged(host: Host, onChange: (choice?: ChoiceEvent) => void, enabled = true, blocked = false): boolean {
   const [unavailable, setUnavailable] = useState(false)
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
   const latest = useRef(onChange)
@@ -33,6 +33,20 @@ export function useSettingsChanged(host: Host, onChange: (choice?: ChoiceEvent) 
       if (!subscribing && state === 'connected') reload()
     })
     subscribing = false
+    // A disabled control cannot issue a request that detects a missed
+    // event. Recheck on interaction, without polling an idle page.
+    let nextCheck = 0
+    const recover = () => {
+      const now = Date.now()
+      if (document.visibilityState !== 'visible' || now < nextCheck) return
+      nextCheck = now + 30_000
+      reload()
+    }
+    if (enabled && blocked) {
+      window.addEventListener('focus', recover)
+      document.addEventListener('pointerdown', recover, { capture: true })
+      document.addEventListener('keydown', recover, { capture: true })
+    }
     window.addEventListener('online', visible)
     document.addEventListener('visibilitychange', visible)
     const offs: Array<() => void> = []
@@ -53,11 +67,14 @@ export function useSettingsChanged(host: Host, onChange: (choice?: ChoiceEvent) 
       setUnavailable(true)
     }
     return () => {
+      window.removeEventListener('focus', recover)
+      document.removeEventListener('pointerdown', recover, { capture: true })
+      document.removeEventListener('keydown', recover, { capture: true })
       window.removeEventListener('online', visible)
       document.removeEventListener('visibilitychange', visible)
       offConnection()
       for (const off of offs.reverse()) off()
     }
-  }, [host, instance, enabled])
+  }, [host, instance, enabled, blocked])
   return enabled && unavailable
 }

@@ -197,7 +197,12 @@ impl Seen {
                 self.events.push(data.clone());
                 Value::Null
             }
-            _ => json!({ "value": configuration }),
+            "configuration::get" => match data["id"].as_str() {
+                Some("voice") => json!({ "value": configuration }),
+                Some(id) if id.starts_with("voice-speech-") => json!({ "value": { "speech": {} } }),
+                _ => json!({ "value": null }),
+            },
+            _ => json!({}),
         })
     }
 }
@@ -264,6 +269,7 @@ async fn talk() -> Talk {
     .await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &harness.url)
+        .env_remove("III_CONFIG_NAME")
         .env("OTEL_ENABLED", "false")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", dir.path())
