@@ -60,6 +60,22 @@ fn the_first_end_and_first_usable_words_can_come_from_different_alignments() {
 }
 
 #[test]
+fn truncated_original_uses_normalized_word_times_or_omits_words() {
+    let partial = json!({
+        "characters": ["H", "i"],
+        "character_start_times_seconds": [0.0, 0.6],
+        "character_end_times_seconds": [0.6]
+    });
+    let fallback = timing(partial.clone(), aligned("Hi"));
+    let words = fallback.words.unwrap();
+    assert_eq!((words[0].start, words[0].end), (0.1, 0.5));
+
+    let missing = timing(partial, json!(null));
+    assert!(missing.words.is_none());
+    assert_eq!(missing.end, Some(0.6));
+}
+
+#[test]
 fn markup_only_alignment_still_supplies_an_end() {
     let result = timing(aligned("[pause] "), json!(null));
     assert_eq!(result.end, Some(0.5));

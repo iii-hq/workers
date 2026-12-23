@@ -112,6 +112,14 @@ pub fn words_from_alignment(
     if words.is_empty() {
         return Some(Vec::new());
     }
+    // A truncated zip would spread the prefix's times across the whole text.
+    // Normalization can change the text length, but these three arrays must agree.
+    let entries = alignment.characters.len();
+    if alignment.character_start_times_seconds.len() != entries
+        || alignment.character_end_times_seconds.len() != entries
+    {
+        return None;
+    }
     let timed = timed_chars(alignment, model);
     if timed.is_empty() {
         return None;
@@ -274,16 +282,28 @@ mod tests {
     }
 
     #[test]
-    fn multi_char_entries_and_mismatched_lengths_are_tolerated() {
+    fn multi_char_entries_share_their_times() {
         let alignment = WireAlignment {
             characters: vec!["ab".into(), " ".into(), "c".into()],
             character_start_times_seconds: vec![0.0, 0.5, 0.6],
-            character_end_times_seconds: vec![0.5, 0.6],
+            character_end_times_seconds: vec![0.5, 0.6, 0.8],
         };
         let words = words_from_alignment("ab c", &alignment, "eleven_v3").unwrap();
         assert_eq!(texts(&words), ["ab", "c"]);
         assert_eq!((words[0].start, words[0].end), (0.0, 0.5));
-        assert_eq!(alignment.end_secs(), Some(0.6));
+        assert_eq!((words[1].start, words[1].end), (0.6, 0.8));
+    }
+
+    #[test]
+    fn mismatched_arrays_do_not_spread_a_prefix_over_the_remaining_words() {
+        for (starts, ends) in [(3, 2), (2, 3), (2, 2), (4, 4)] {
+            let alignment = WireAlignment {
+                characters: vec!["ab".into(), " ".into(), "c".into()],
+                character_start_times_seconds: [0.0, 0.5, 0.6, 0.8][..starts].to_vec(),
+                character_end_times_seconds: [0.5, 0.6, 0.8, 0.9][..ends].to_vec(),
+            };
+            assert!(words_from_alignment("ab c", &alignment, "eleven_v3").is_none());
+        }
     }
 
     #[test]
