@@ -399,19 +399,19 @@ pub async fn transcribe_within(
     let prompt = crate::dictionary::for_request(cfg.dictionary.as_ref())
         .await
         .hints(language);
+    let mut payload = json!({
+        "model": non_empty(&cfg.stt.router.model),
+        "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
+        "mime": "audio/wav",
+        "language": language,
+    });
+    if let Some(prompt) = prompt {
+        payload["prompt"] = json!(prompt);
+    }
     let reply = invoke(
         iii,
         "router::transcribe",
-        for_one(
-            json!({
-                "model": non_empty(&cfg.stt.router.model),
-                "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
-                "mime": "audio/wav",
-                "language": language,
-                "prompt": prompt,
-            }),
-            &cfg.stt.router.only,
-        ),
+        for_one(payload, &cfg.stt.router.only),
         timeout_ms,
     )
     .await
