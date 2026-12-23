@@ -82,7 +82,11 @@ describe('ModelPickerPanel', () => {
         onThinkingLevelChange={() => {}}
       />,
     )
-    const rows = html.match(/<button[^>]*data-model-option=[^>]*>/g) ?? []
+    // The wash is the row's, star included; the ring is its button's.
+    const rows =
+      html.match(
+        /<div class="group\/model-row[^>]*><button[^>]*data-model-option=[^>]*>/g,
+      ) ?? []
     expect(rows).toHaveLength(3)
     for (const row of rows) {
       const selected = row.includes('aria-pressed="true"')

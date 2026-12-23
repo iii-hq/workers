@@ -15,7 +15,7 @@ const PROVIDERS = [
   ['cobalt', 'Cobalt', 3],
 ] as const
 
-const options: ModelOption[] = PROVIDERS.flatMap(([id, name, count]) =>
+const allOptions: ModelOption[] = PROVIDERS.flatMap(([id, name, count]) =>
   Array.from({ length: count }, (_, index) => ({
     id: `${id}::model-${index + 1}`,
     label: `${name} model ${index + 1}`,
@@ -46,6 +46,25 @@ const providers = [
   },
 ]
 
+/**
+ * `?stars=2,3,4` stars those Acme models (saved the way they were before a
+ * favorite had a harness), `?stars=none` none; `?models=4` offers only that
+ * many, a list with nothing to scroll.
+ */
+const query = new URLSearchParams(window.location.search)
+const stars = query.get('stars') ?? '1,2,3,4,5'
+if (stars !== 'none') {
+  localStorage.setItem(
+    'iii-chat-pinned-models',
+    JSON.stringify(
+      stars
+        .split(',')
+        .map((n) => ({ id: `acme::model-${n}`, effort: 'default' })),
+    ),
+  )
+}
+const options = allOptions.slice(0, Number(query.get('models') ?? 99))
+
 function Fixture() {
   const [value, setValue] = useState('acme::model-1')
   const [effort, setEffort] = useState<ThinkingLevel>('medium')
@@ -53,7 +72,7 @@ function Fixture() {
   // `?at=top` puts the trigger near the top, where the picker opens below it;
   // `?at=left` holds its left edge, so a longer label moves its right one;
   // `?at=wide` lets it fill the row, as a form field does.
-  const at = new URLSearchParams(window.location.search).get('at')
+  const at = query.get('at')
   if (at === 'sheet') {
     return (
       <ChatSettingsSheet

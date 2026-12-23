@@ -22,9 +22,14 @@ import {
 } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Pressable } from '@/components/ui/Pressable'
+import { useHeldFavorites } from '@/hooks/use-favorite-models'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import { movePinnedModel, type PinnedModel } from '@/lib/pinned-models'
+import {
+  isPinned,
+  movePinnedModel,
+  type PinnedModel,
+} from '@/lib/pinned-models'
 import { accountOf, useProviderAccounts } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
 import { cn } from '@/lib/utils'
@@ -37,6 +42,7 @@ import {
   type SpeedOption,
   type ThinkingLevel,
 } from '@/types/chat'
+import { FavoriteStar } from './FavoriteStar'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import {
@@ -72,6 +78,8 @@ interface PinnedModelMenuProps {
   options: ModelOption[]
   providers: ProviderListEntry[]
   pinned: PinnedModel[]
+  /** See `FavoriteModels.listed`; defaults to `pinned`. */
+  listed?: PinnedModel[]
   thinkingLevel: ThinkingLevel
   /** The effort levels the selected model offers; fewer than two = fixed. */
   efforts: ReasoningEffortOption[]
@@ -85,7 +93,10 @@ interface PinnedModelMenuProps {
   /** Pick a model; `effort` is the favorite's, `undefined` lets the picker remember. */
   onSelect: (id: ModelId, effort: ThinkingLevel | undefined) => void
   onThinkingLevelChange: (next: ThinkingLevel) => void
+  /** The favorites in a new order. */
   onPinnedChange: (next: PinnedModel[]) => void
+  /** Star a model, or take its star away. */
+  onToggleFavorite: (id: ModelId) => void
   /** The row that stores no model, ahead of the favorites and the search results. */
   automatic?: ModelPickerAutomatic
   /** Whether the Automatic row is the selection; defaults to `value == null`. A stored id the
@@ -95,8 +106,8 @@ interface PinnedModelMenuProps {
   onConfigureProvider?: (providerId: string) => void
   /** Open the registry page; absent hides the footer's Add provider. */
   onAddProvider?: () => void
-  /** Open the library dialog (Manage models): every model, the five
-   *  favorite slots — where favorites are pinned, unpinned and arranged. */
+  /** Open the library dialog (Manage models): every model by provider, with
+   *  the favorites above them. */
   onEdit?: () => void
   /** Put the caret in the search on mount (the dropdown does). */
   autoFocusSearch?: boolean
@@ -220,13 +231,13 @@ interface NavRow {
 }
 
 /**
- * The composer's model menu: a search, the favorites (up to five, drag the
- * grip to reorder, the current one checked, each with the effort it was
- * last used at), a collapsible All models section with the whole catalog
- * grouped under each provider's mark and name, the effort slider for the
- * current model, and a footer with Manage models (the library dialog,
- * where the five favorites are pinned and arranged) and Add provider (the
- * registry page). All models opens collapsed under the favorites and
+ * The composer's model menu: a search, the favorites (drag the grip to
+ * reorder, the current one checked, each with the effort it was last used
+ * at), a collapsible All models section with the whole catalog grouped
+ * under each provider's mark and name, the effort slider for the current
+ * model, and a footer with Manage models (the library dialog) and Add
+ * provider (the registry page). Every row ends in a star that makes it a
+ * favorite. All models opens collapsed under the favorites and
  * expanded when there are none, so the favorites come first and the catalog
  * is one click away. Typing searches the whole catalog: the list becomes every
  * matching model grouped by provider, with a Configure link per provider.
@@ -236,6 +247,7 @@ export function PinnedModelMenu({
   options,
   providers,
   pinned,
+  listed = pinned,
   thinkingLevel,
   efforts,
   speeds = [],
@@ -246,6 +258,7 @@ export function PinnedModelMenu({
   onSelect,
   onThinkingLevelChange,
   onPinnedChange,
+  onToggleFavorite,
   automatic,
   automaticSelected,
   onConfigureProvider,
@@ -260,6 +273,12 @@ export function PinnedModelMenu({
   const [filter, setFilter] = useState('')
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const favorites = useHeldFavorites({
+    pinned,
+    listed,
+    arrange: onPinnedChange,
+    options,
+  })
   const allModelsRef = useRef<HTMLButtonElement>(null)
   const reduceMotion = useReducedMotion() ?? false
   const optionsById = new Map(options.map((option) => [option.id, option]))
@@ -282,7 +301,7 @@ export function PinnedModelMenu({
 
   const words = filterWordsOf(filter)
   const searching = words.length > 0
-  // A typed filter is a question about every model, not about the five:
+  // A typed filter is a question about every model, not about the favorites:
   // the list becomes the catalog, grouped by provider.
   const showCatalog = searching
   const modelless = useModellessProviders(
@@ -297,7 +316,7 @@ export function PinnedModelMenu({
     : buildProviderGroups({ options, providers, modelless, words: [] })
 
   // The current model is always in the favorites list: when it is not one
-  // of the five (an agent profile picked it, say) it leads them, unstarred.
+  // of them (an agent profile picked it, say) it leads them, unstarred.
   const favoriteRows: Array<{
     id: ModelId
     effort: ThinkingLevel | undefined
@@ -305,12 +324,10 @@ export function PinnedModelMenu({
   }> = showCatalog
     ? []
     : [
-        ...(value &&
-        optionsById.has(value) &&
-        !pinned.some((p) => p.id === value)
+        ...(value && optionsById.has(value) && !isPinned(favorites.shown, value)
           ? [{ id: value, effort: undefined, pinned: false }]
           : []),
-        ...pinned
+        ...favorites.shown
           .filter((entry) => optionsById.has(entry.id))
           .map((entry) => ({
             id: entry.id,
@@ -319,9 +336,9 @@ export function PinnedModelMenu({
           })),
       ]
   const favoritesEmpty = favoriteRows.length === 0
-  // Collapsed under the favorites; open from the start when there are none
-  // to show, so the menu never opens on an empty list.
-  const [allModelsOpen, setAllModelsOpen] = useState(favoritesEmpty)
+  // Collapsed under the favorites; open from the start while nothing is
+  // starred, so the menu always opens on models to choose from.
+  const [allModelsOpen, setAllModelsOpen] = useState(pinned.length === 0)
   const showAllModels = !showCatalog && allGroups.length > 0
 
   const automaticRow = automaticMatches(automatic, words)
@@ -387,7 +404,8 @@ export function PinnedModelMenu({
 
   const pick = (id: ModelId, effort: ThinkingLevel | undefined) => {
     if (disabled || loading || !selectable(id)) return
-    onSelect(id, effort)
+    // The chat's own model is at the chat's effort, whatever its favorite says.
+    onSelect(id, id === value ? thinkingLevel : effort)
   }
 
   const pickRow = (row: NavRow) => {
@@ -513,6 +531,23 @@ export function PinnedModelMenu({
     )
   }
 
+  const renderStar = (key: string, id: ModelId) => {
+    const starred = isPinned(pinned, id)
+    return (
+      <FavoriteStar
+        label={formatModelLabel(optionsById.get(id)?.label ?? id)}
+        starred={starred}
+        active={key === activeKey}
+        disabled={disabled}
+        onToggle={() => {
+          setActiveIndex(navKeys.indexOf(key))
+          favorites.hold()
+          onToggleFavorite(id)
+        }}
+      />
+    )
+  }
+
   /** The catalog under each provider's mark and name — the search results
    *  and the All models section; `prefix` keys the rows apart. */
   const renderGroups = (list: typeof groups, prefix: string) =>
@@ -581,11 +616,12 @@ export function PinnedModelMenu({
               <div
                 key={option.id}
                 className={cn(
-                  'flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
+                  'group/model-row flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
                   rowClass(`${prefix}${option.id}`, option.id),
                 )}
               >
                 {renderSelect(`${prefix}${option.id}`, option.id, undefined)}
+                {renderStar(`${prefix}${option.id}`, option.id)}
               </div>
             ))
           ) : group.label === 'xai' && provider?.discovery ? null : (
@@ -613,11 +649,12 @@ export function PinnedModelMenu({
           <div
             key={row.option.id}
             className={cn(
-              'flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
+              'group/model-row flex h-10 shrink-0 items-center rounded-md px-2 transition-colors duration-100',
               rowClass(row.option.id, row.option.id),
             )}
           >
             {renderSelect(row.option.id, row.option.id, undefined)}
+            {renderStar(row.option.id, row.option.id)}
           </div>
         )
       }
@@ -803,9 +840,7 @@ export function PinnedModelMenu({
               <div className="px-2 py-3 text-ink-faint">
                 {options.length === 0
                   ? 'No models yet. Add a provider to get some.'
-                  : onEdit
-                    ? 'No favorites yet. Pin up to five in Manage models.'
-                    : 'No favorites yet.'}
+                  : 'Star a model to keep it here.'}
               </div>
             ) : (
               <>
@@ -815,21 +850,22 @@ export function PinnedModelMenu({
                     <div
                       key={row.id}
                       className={cn(
-                        'flex h-10 shrink-0 items-center rounded-md pr-2 transition-colors duration-100',
+                        'group/model-row flex h-10 shrink-0 items-center rounded-md pr-2 transition-colors duration-100',
                         rowClass(`fav:${row.id}`, row.id),
                       )}
                     >
                       <span className="size-8 shrink-0" aria-hidden />
                       {renderSelect(`fav:${row.id}`, row.id, row.effort)}
+                      {renderStar(`fav:${row.id}`, row.id)}
                     </div>
                   ))}
                 <Reorder.Group
                   as="div"
                   axis="y"
                   className="flex flex-col gap-0.5"
-                  values={pinned.map((entry) => entry.id)}
+                  values={favorites.shown.map((entry) => entry.id)}
                   onReorder={(ids: ModelId[]) =>
-                    onPinnedChange(reorderPinned(pinned, ids))
+                    favorites.reorder(reorderPinned(favorites.shown, ids))
                   }
                 >
                   {favoriteRows
@@ -839,14 +875,14 @@ export function PinnedModelMenu({
                       const label = option
                         ? formatModelLabel(option.label)
                         : row.id
-                      const at = pinned.findIndex(
+                      const at = favorites.shown.findIndex(
                         (entry) => entry.id === row.id,
                       )
                       return (
                         <div
                           key={row.id}
                           className={cn(
-                            'h-10 shrink-0 rounded-md pr-2 transition-colors duration-100',
+                            'group/model-row h-10 shrink-0 rounded-md pr-2 transition-colors duration-100',
                             rowClass(`fav:${row.id}`, row.id),
                           )}
                         >
@@ -858,6 +894,7 @@ export function PinnedModelMenu({
                                 row.id,
                                 row.effort,
                               )}
+                              {renderStar(`fav:${row.id}`, row.id)}
                             </div>
                           ) : (
                             <PinnedRow
@@ -872,16 +909,16 @@ export function PinnedModelMenu({
                                       ? at + 1
                                       : direction === 'first'
                                         ? 0
-                                        : pinned.length - 1
+                                        : favorites.shown.length - 1
                                 if (
                                   to === at ||
                                   to < 0 ||
-                                  to >= pinned.length
+                                  to >= favorites.shown.length
                                 ) {
                                   return
                                 }
-                                onPinnedChange(
-                                  movePinnedModel(pinned, row.id, to),
+                                favorites.reorder(
+                                  movePinnedModel(favorites.shown, row.id, to),
                                 )
                               }}
                             >
@@ -890,6 +927,7 @@ export function PinnedModelMenu({
                                 row.id,
                                 row.effort,
                               )}
+                              {renderStar(`fav:${row.id}`, row.id)}
                             </PinnedRow>
                           )}
                         </div>
@@ -985,7 +1023,7 @@ export function PinnedModelMenu({
           <Button
             type="button"
             variant="quiet"
-            title="Pin up to five favorites and arrange them"
+            title="Every model by provider, and your favorites"
             disabled={disabled}
             onClick={onEdit}
           >

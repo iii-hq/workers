@@ -11,7 +11,7 @@ import {
 describe('the model a new chat starts on', () => {
   afterEach(() => {
     localStorage.clear()
-    savePinnedModels(null)
+    savePinnedModels([])
   })
 
   it('follows the last chat over the quick menu default slot', () => {

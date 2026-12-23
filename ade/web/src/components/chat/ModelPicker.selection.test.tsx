@@ -129,6 +129,7 @@ describe('an automatic choice', () => {
                   onSelect={onChange}
                   onThinkingLevelChange={() => {}}
                   onPinnedChange={() => {}}
+                  onToggleFavorite={() => {}}
                   automatic={automatic}
                   autoFocusSearch={false}
                 />

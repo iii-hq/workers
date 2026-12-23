@@ -27,25 +27,23 @@ import {
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
+import {
+  useFavoriteModels,
+  useHeldFavorites,
+} from '@/hooks/use-favorite-models'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
 } from '@/lib/models-catalog'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import {
-  type PinnedModel,
-  resolvePinnedModels,
-  savePinnedModels,
-  usePinnedModels,
-  withPinnedEffort,
-} from '@/lib/pinned-models'
+import { isPinned } from '@/lib/pinned-models'
 import { accountOf, ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
-import { saveLastModel, saveLastThinkingLevel } from '@/lib/storage'
 import { playUiSound } from '@/lib/ui-sounds'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
@@ -60,6 +58,7 @@ import {
 } from '@/types/chat'
 import { AccountDot } from './AccountCard'
 import { AddProviderPanel } from './AddProviderPanel'
+import { FavoriteStar } from './FavoriteStar'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import {
   ConnectionIcon,
@@ -117,6 +116,8 @@ const MODEL_PICKER_PAGE_TRANSITION_MS = 250
 export interface ModelPickerProps {
   value: ModelId | null
   options: ModelOption[]
+  /** The harness `options` belong to; a favorite is starred in one. */
+  harness?: string
   /** Incremented by a parent CTA to open this picker when its trigger is visible. */
   openRequest?: number
   thinkingLevel: ThinkingLevel
@@ -391,11 +392,15 @@ function commitModelSelection(args: {
   }
 }
 
+/** The row key of a model among the favorites; its catalog row's is the id. */
+const favoriteKey = (id: ModelId) => `fav:${id}`
+
 type PickerPage = 'models' | 'provider' | 'add-provider'
 
 export function ModelPicker({
   value,
   options,
+  harness = DEFAULT_HARNESS_ID,
   openRequest,
   thinkingLevel,
   onChange,
@@ -426,17 +431,18 @@ export function ModelPicker({
   const [renderedConfigurationProvider, setRenderedConfigurationProvider] =
     useState<string | null>(null)
   const [addProviderOpen, setAddProviderOpen] = useState(false)
-  // The library dialog behind Manage models: every model, the five slots.
+  // The library dialog behind Manage models: every model, the favorites.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'top' | 'bottom'>('top')
+  // Each opening starts afresh, also one that catches the menu still closing.
+  const [visit, setVisit] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState(() => steadyAnchor(triggerRef))
   // An add on the Add a provider page waiting to open the new provider's
   // settings holds the page's back button meanwhile.
   const [addProviderBusy, setAddProviderBusy] = useState(false)
   const configurationGuard = useUnsavedGuard()
-  // The favorites: up to five, remembered per model with the effort they
-  // were last used at; pinned and arranged in the library dialog.
-  const storedPinned = usePinnedModels()
+  // The favorites, each with the effort it was last used at.
+  const favorites = useFavoriteModels(harness, options)
   const effortByModel = useRef(new Map<ModelId, ThinkingLevel>())
   const providerBackRef = useRef<HTMLButtonElement | null>(null)
   const addProviderBackRef = useRef<HTMLButtonElement | null>(null)
@@ -471,23 +477,6 @@ export function ModelPicker({
         onSpeedChange(next)
       }
     : undefined
-  const pinned = useMemo(
-    () => resolvePinnedModels(storedPinned, options, safeValue ?? null),
-    [storedPinned, options, safeValue],
-  )
-  /* New chats follow the last chat's model; putting a different model in
-     the Default slot is the person choosing it, so the next chat starts there. */
-  const savePinned = useCallback(
-    (list: PinnedModel[] | null) => {
-      savePinnedModels(list)
-      const first = list?.[0]
-      if (first && first.id !== pinned[0]?.id) {
-        saveLastModel(first.id)
-        saveLastThinkingLevel(first.effort)
-      }
-    },
-    [pinned],
-  )
   const pickerDisabled = disabled || loading
   const subtle = triggerAppearance === 'subtle'
   const showEffort = selectedEfforts.length > 1 && thinkingLevel !== 'default'
@@ -527,6 +516,7 @@ export function ModelPicker({
   const openMenu = useCallback(() => {
     setMenuSide(pickMenuSide(triggerRef.current))
     setMenuAnchor(steadyAnchor(triggerRef))
+    setVisit((count) => count + 1)
     setOpen(true)
   }, [])
 
@@ -766,9 +756,11 @@ export function ModelPicker({
   // desktop menu is the favorites, with the catalog folded under All models.
   const modelsPage = mobileSheet ? (
     <ModelPickerPanel
+      key={visit}
       value={value}
       unavailableValue={unavailableValue}
       options={options}
+      harness={harness}
       thinkingLevel={thinkingLevel}
       onChange={(next, effort) => {
         playUiSound('switch')
@@ -801,12 +793,14 @@ export function ModelPicker({
     />
   ) : (
     <PinnedModelMenu
+      key={visit}
       value={safeValue ?? null}
       unavailableValue={unavailableValue}
       automaticSelected={value == null}
       options={options}
       providers={presentProviders}
-      pinned={pinned}
+      pinned={favorites.pinned}
+      listed={favorites.listed}
       thinkingLevel={thinkingLevel}
       efforts={selectedEfforts}
       speeds={selectedSpeeds}
@@ -834,13 +828,18 @@ export function ModelPicker({
         onThinkingLevelChange(next)
         if (safeValue) {
           effortByModel.current.set(safeValue, next)
-          // A favorite remembers the effort it is used at.
-          if (pinned.some((entry) => entry.id === safeValue)) {
-            savePinnedModels(withPinnedEffort(pinned, safeValue, next))
-          }
+          favorites.rememberEffort(safeValue, next)
         }
       }}
-      onPinnedChange={savePinned}
+      onPinnedChange={favorites.arrange}
+      onToggleFavorite={(id) =>
+        favorites.toggle(
+          id,
+          id === safeValue
+            ? thinkingLevel
+            : (effortByModel.current.get(id) ?? 'default'),
+        )
+      }
       automatic={
         automatic && {
           label: automatic.label,
@@ -1028,9 +1027,11 @@ export function ModelPicker({
           value={safeValue ?? null}
           options={options}
           providers={presentProviders}
-          pinned={pinned}
+          pinned={favorites.pinned}
           thinkingLevel={thinkingLevel}
-          onPinnedChange={savePinned}
+          onPinnedChange={favorites.arrange}
+          onToggleFavorite={favorites.toggle}
+          startsNewChats={harness === DEFAULT_HARNESS_ID}
           disabled={disabled}
         />
 
@@ -1062,6 +1063,8 @@ export function ModelPicker({
 interface ModelPickerPanelProps {
   value: ModelId | null
   options: ModelOption[]
+  /** See `ModelPickerProps.harness`. */
+  harness?: string
   thinkingLevel: ThinkingLevel
   onChange: (next: ModelId, thinkingLevel?: ThinkingLevel) => unknown
   onThinkingLevelChange: (next: ThinkingLevel) => void
@@ -1096,6 +1099,7 @@ interface ModelPickerPanelProps {
 export function ModelPickerPanel({
   value,
   options,
+  harness = DEFAULT_HARNESS_ID,
   thinkingLevel,
   onChange,
   onThinkingLevelChange,
@@ -1124,6 +1128,8 @@ export function ModelPickerPanel({
   // an explicit row.
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const favorites = useFavoriteModels(harness, options)
+  const held = useHeldFavorites({ ...favorites, options })
   const optionsById = useMemo(
     () => new Map(options.map((option) => [option.id, option])),
     [options],
@@ -1156,18 +1162,33 @@ export function ModelPickerPanel({
       ? automatic
       : undefined
   const automaticSelected = automaticRow !== undefined && value == null
-  const visibleIds = [
-    ...(automaticRow ? [AUTOMATIC_ROW] : []),
+  // A favorite is listed twice, above the catalog and in it: the key names
+  // the row, not the model.
+  const favoriteOptions = searching
+    ? []
+    : held.shown.flatMap((entry) => optionsById.get(entry.id) ?? [])
+  const visibleRows = [
+    ...(automaticRow ? [{ key: AUTOMATIC_ROW, id: '' }] : []),
+    ...favoriteOptions.map(({ id }) => ({ key: favoriteKey(id), id })),
     ...(searching
-      ? searchRows.flatMap((row) =>
-          row.kind === 'model' ? [row.option.id] : [],
-        )
-      : groups.flatMap((group) => group.options.map((option) => option.id))),
+      ? searchRows.flatMap((row) => (row.kind === 'model' ? [row.option] : []))
+      : groups.flatMap((group) => group.options)
+    ).map(({ id }) => ({ key: id, id })),
   ]
   const resolvedActiveIndex =
-    activeIndex ?? Math.max(0, safeValue ? visibleIds.indexOf(safeValue) : 0)
-  const activeId =
-    visibleIds[Math.min(resolvedActiveIndex, visibleIds.length - 1)]
+    activeIndex ??
+    Math.max(
+      0,
+      safeValue ? visibleRows.findIndex((row) => row.id === safeValue) : 0,
+    )
+  const activeRow =
+    visibleRows[Math.min(resolvedActiveIndex, visibleRows.length - 1)]
+  const activeKey = activeRow?.key
+  const indexOfRow = (key: string) =>
+    visibleRows.findIndex((row) => row.key === key)
+  /** The effort a favorite's row applies; a catalog row applies none. */
+  const effortOfRow = (key: string) =>
+    held.shown.find((entry) => favoriteKey(entry.id) === key)?.effort
 
   useEffect(() => {
     if (!safeValue) return
@@ -1180,11 +1201,11 @@ export function ModelPickerPanel({
   }, [safeValue, selectedEfforts, thinkingLevel, onThinkingLevelChange])
 
   useEffect(() => {
-    if (!activeId) return
+    if (!activeKey) return
     listRef.current
-      ?.querySelector(`[data-model-option="${CSS.escape(activeId)}"]`)
+      ?.querySelector(`[data-model-row="${CSS.escape(activeKey)}"]`)
       ?.scrollIntoView({ block: 'nearest' })
-  }, [activeId])
+  }, [activeKey])
 
   const onFilterKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (!FILTER_KEYS.includes(event.key)) return
@@ -1200,21 +1221,21 @@ export function ModelPickerPanel({
     event.preventDefault()
     event.stopPropagation()
     if (event.key === 'Enter') {
-      if (activeId === AUTOMATIC_ROW) selectAutomatic()
-      else if (activeId) selectModel(activeId)
+      if (activeKey === AUTOMATIC_ROW) selectAutomatic()
+      else if (activeRow) selectModel(activeRow.id, effortOfRow(activeRow.key))
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
-      setActiveIndex(event.key === 'Home' ? 0 : visibleIds.length - 1)
+      setActiveIndex(event.key === 'Home' ? 0 : visibleRows.length - 1)
       return
     }
-    if (visibleIds.length === 0) return
+    if (visibleRows.length === 0) return
     const step = event.key === 'ArrowDown' ? 1 : -1
     setActiveIndex(
-      (Math.min(resolvedActiveIndex, visibleIds.length - 1) +
+      (Math.min(resolvedActiveIndex, visibleRows.length - 1) +
         step +
-        visibleIds.length) %
-        visibleIds.length,
+        visibleRows.length) %
+        visibleRows.length,
     )
   }
 
@@ -1222,13 +1243,16 @@ export function ModelPickerPanel({
     if (!disabled && !loading) automaticRow?.onSelect()
   }
 
-  function selectModel(next: ModelId) {
+  function selectModel(next: ModelId, favoriteEffort?: ThinkingLevel) {
     if (disabled || loading) return
     const provider = providerById.get(providerForModel(next) ?? '')
     if (provider?.available === false || discoveryBlocksModels(provider)) return
     const nextModel = optionsById.get(next)
     const nextEfforts = effortOptionsFor(nextModel)
-    const remembered = effortByModel.current.get(next) ?? 'default'
+    const remembered =
+      next === safeValue
+        ? thinkingLevel
+        : (favoriteEffort ?? effortByModel.current.get(next) ?? 'default')
     const nextEffort = effortSupported(nextEfforts, remembered)
       ? remembered
       : 'default'
@@ -1247,23 +1271,22 @@ export function ModelPickerPanel({
   /** One model row, the same in the catalog and the search: mark, name,
    *  who serves it, how it is paid for (and the account when there are
    *  several), the check. */
-  const renderModelRow = (option: ModelOption) => {
+  const renderModelButton = (option: ModelOption, key: string) => {
     const providerId = providerForModel(option.id)
     const provider = providerById.get(providerId ?? '')
     const providerLabel = providerDisplayName(provider, providerId ?? '—')
     const unavailable =
       provider?.available === false || discoveryBlocksModels(provider)
     const selectedOption = option.id === safeValue
-    const highlighted = option.id === activeId
     const account = accountOf(accounts, providerId)
     return (
       <Pressable
-        key={option.id}
-        id={`model-option-${option.id}`}
+        id={`model-option-${key}`}
         data-model-option={option.id}
+        data-model-row={key}
         disabled={disabled || unavailable}
-        onClick={() => selectModel(option.id)}
-        onMouseEnter={() => setActiveIndex(visibleIds.indexOf(option.id))}
+        onClick={() => selectModel(option.id, effortOfRow(key))}
+        onMouseEnter={() => setActiveIndex(indexOfRow(key))}
         aria-pressed={selectedOption}
         title={modelIdentityTitle({
           modelLabel: formatModelLabel(option.label),
@@ -1271,15 +1294,8 @@ export function ModelPickerPanel({
           kind: connectionKindOf(providerId, provider, account),
           account,
         })}
-        className={cn(
-          // Hover and keyboard focus share the lighter wash; the selected
-          // row keeps the stronger one, so the choice stays legible while
-          // the pointer roams.
-          rowClass,
-          selectedOption
-            ? 'bg-surface-selected hover:bg-surface-active'
-            : highlighted && 'bg-surface-hover',
-        )}
+        // The wash is the whole row's, star included.
+        className={cn(rowClass, 'hover:bg-transparent active:bg-transparent')}
       >
         <ModelMark
           modelId={option.id}
@@ -1305,6 +1321,40 @@ export function ModelPickerPanel({
       </Pressable>
     )
   }
+
+  /** The button and its star; the key tells a favorite's row from the catalog's. */
+  const renderModelRow = (option: ModelOption, key: string = option.id) => (
+    <div
+      key={key}
+      className={cn(
+        'group/model-row flex min-w-0 items-center rounded-md hover:bg-surface-hover',
+        // Hover and keyboard focus share the lighter wash; the selected
+        // row keeps the stronger one, so the choice stays legible while
+        // the pointer roams.
+        option.id === safeValue
+          ? 'bg-surface-selected hover:bg-surface-active'
+          : key === activeKey && 'bg-surface-hover',
+      )}
+    >
+      {renderModelButton(option, key)}
+      <FavoriteStar
+        label={formatModelLabel(option.label)}
+        starred={isPinned(favorites.pinned, option.id)}
+        touch
+        disabled={disabled}
+        onToggle={() => {
+          setActiveIndex(indexOfRow(key))
+          held.hold()
+          favorites.toggle(
+            option.id,
+            option.id === safeValue
+              ? thinkingLevel
+              : (effortByModel.current.get(option.id) ?? 'default'),
+          )
+        }}
+      />
+    </div>
+  )
 
   const renderConfigureRow = (providerId: string) => {
     if (!onConfigureProvider) return null
@@ -1397,7 +1447,7 @@ export function ModelPickerPanel({
           placeholder="Search models"
           aria-label="filter models"
           aria-activedescendant={
-            activeId ? `model-option-${activeId}` : undefined
+            activeKey ? `model-option-${activeKey}` : undefined
           }
           role="combobox"
           aria-expanded="true"
@@ -1435,6 +1485,7 @@ export function ModelPickerPanel({
           <Pressable
             id={`model-option-${AUTOMATIC_ROW}`}
             data-model-option={AUTOMATIC_ROW}
+            data-model-row={AUTOMATIC_ROW}
             disabled={disabled}
             onClick={selectAutomatic}
             onMouseEnter={() => setActiveIndex(0)}
@@ -1443,7 +1494,7 @@ export function ModelPickerPanel({
               'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-left font-inter text-base text-ink hover:bg-surface-hover active:bg-surface-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 sm:min-h-8 sm:text-sm',
               automaticSelected
                 ? 'bg-surface-selected hover:bg-surface-active'
-                : activeId === AUTOMATIC_ROW && 'bg-surface-hover',
+                : activeKey === AUTOMATIC_ROW && 'bg-surface-hover',
               groups.length > 0 && 'mb-2',
             )}
           >
@@ -1456,6 +1507,16 @@ export function ModelPickerPanel({
           </Pressable>
         ) : null}
         {unavailableRow}
+        {!loading && favoriteOptions.length > 0 ? (
+          <section aria-label="Favorites" data-model-favorites className="pb-2">
+            <h3 className="flex h-8 items-center px-2 font-inter text-xs font-medium text-ink-faint">
+              Favorites
+            </h3>
+            {favoriteOptions.map((option) =>
+              renderModelRow(option, favoriteKey(option.id)),
+            )}
+          </section>
+        ) : null}
         {loading ? (
           <div className="px-2 py-3 font-inter text-sm text-ink-faint">
             Loading model catalog…
@@ -1563,7 +1624,10 @@ export function ModelPickerPanel({
             <ReasoningEffortSlider
               options={selectedEfforts}
               value={thinkingLevel}
-              onChange={onThinkingLevelChange}
+              onChange={(next) => {
+                onThinkingLevelChange(next)
+                if (safeValue) favorites.rememberEffort(safeValue, next)
+              }}
               disabled={disabled || loading}
             />
           ) : (

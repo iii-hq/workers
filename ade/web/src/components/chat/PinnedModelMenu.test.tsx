@@ -80,6 +80,7 @@ function menu(
         onSelect={() => {}}
         onThinkingLevelChange={() => {}}
         onPinnedChange={() => {}}
+        onToggleFavorite={() => {}}
         onConfigureProvider={() => {}}
         onAddProvider={() => {}}
         onEdit={() => {}}
@@ -159,12 +160,12 @@ describe('PinnedModelMenu', () => {
     act(() => root.unmount())
   })
 
-  it('opens on the favorites, no stars, All models folded, with the effort slider and its stops', () => {
+  it('opens on the favorites, each with its star, All models folded, with the effort slider and its stops', () => {
     const html = renderToStaticMarkup(menu())
     expect(html).toContain('data-model-menu-view="favorites"')
     const rows = html.match(/<button[^>]*data-model-option=[^>]*>/g) ?? []
     expect(rows).toHaveLength(2)
-    expect(html).not.toContain('data-model-star')
+    expect(html.match(/data-model-star/g)).toHaveLength(2)
     // All models sits folded under the favorites, counting the catalog;
     // no provider groups until it is opened or a filter is typed.
     expect(html).toContain('data-all-models="closed"')
@@ -206,7 +207,9 @@ describe('PinnedModelMenu', () => {
         expect(row.querySelector('[data-model-provider]')).not.toBeNull()
         expect(row.querySelector('[data-connection-kind]')).not.toBeNull()
       }
-      expect(container.querySelector('[data-model-star]')).toBeNull()
+      expect(container.querySelectorAll('[data-model-star]')).toHaveLength(
+        OPTIONS.length,
+      )
       // The folded section gives way to the results while searching.
       expect(container.querySelector('[data-all-models]')).toBeNull()
     } finally {
@@ -261,7 +264,10 @@ describe('PinnedModelMenu', () => {
         (row) => row.id,
       )
       expect(new Set(ids).size).toBe(ids.length)
-      expect(container.querySelector('[data-model-star]')).toBeNull()
+      // Every row has its own star, the favorites' two included.
+      expect(container.querySelectorAll('[data-model-star]')).toHaveLength(
+        OPTIONS.length + 2,
+      )
 
       const haiku = section?.querySelector<HTMLButtonElement>(
         '[data-model-option="anthropic::claude-haiku-4-5"]',
@@ -348,7 +354,7 @@ describe('PinnedModelMenu', () => {
 
   it('opens All models from the start when there are no favorites', () => {
     const html = renderToStaticMarkup(menu({ value: null, pinned: [] }))
-    expect(html).toContain('No favorites yet. Pin up to five in Manage models.')
+    expect(html).toContain('Star a model to keep it here.')
     expect(html).toContain('data-all-models="open"')
     const rows = html.match(/<button[^>]*data-model-option=[^>]*>/g) ?? []
     expect(rows).toHaveLength(OPTIONS.length)

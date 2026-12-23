@@ -65,6 +65,8 @@ interface ChatSettingsSheetProps {
   onOpenChange: (open: boolean) => void
   model: ModelId | null
   modelOptions: ModelOption[]
+  /** The chat's harness, whose favorites the model page shows. */
+  harness?: string
   catalogLoading?: boolean
   permissionMode: PermissionMode
   permissionModeLoading?: boolean
@@ -148,6 +150,7 @@ export function ChatSettingsSheet({
   onOpenChange,
   model,
   modelOptions,
+  harness,
   catalogLoading,
   permissionMode,
   permissionModeLoading,
@@ -334,6 +337,7 @@ export function ChatSettingsSheet({
                 !catalogLoading && modelPresentation.unavailable ? model : null
               }
               options={modelOptions}
+              harness={harness}
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
                 const result = onModelChange(next, effort)

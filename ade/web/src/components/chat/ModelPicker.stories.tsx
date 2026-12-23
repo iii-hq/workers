@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import type { ProviderListEntry } from '@/lib/models-catalog'
-import type { PinnedModel } from '@/lib/pinned-models'
+import { isPinned, type PinnedModel, pinModel } from '@/lib/pinned-models'
 import {
   type ProviderAccounts,
   ProviderAccountsProvider,
@@ -444,6 +444,13 @@ function InteractivePinnedMenu({
         onSelect={(id) => setModel(id)}
         onThinkingLevelChange={setEffort}
         onPinnedChange={setPinned}
+        onToggleFavorite={(id) =>
+          setPinned((list) =>
+            isPinned(list, id)
+              ? list.filter((entry) => entry.id !== id)
+              : pinModel(list, { id, effort: 'default' }),
+          )
+        }
         onAddProvider={() => {}}
         onEdit={() => {}}
         unavailableValue={unavailableValue}

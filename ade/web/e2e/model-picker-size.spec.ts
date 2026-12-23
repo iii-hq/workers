@@ -199,6 +199,164 @@ test('opening All models scrolls the list, not the picker', async ({
   ).toBeInViewport({ ratio: 1 })
 })
 
+/** Every model row on screen: which, where, and nothing else. */
+const rowsOf = (page: Page) =>
+  page.locator('[data-model-row]').evaluateAll((rows) =>
+    rows.map((row) => {
+      const { x, y, height } = row.getBoundingClientRect()
+      return [row.getAttribute('data-model-row'), x, y, height]
+    }),
+  )
+
+// A star changes no row's place, or the next click hits another model's star.
+for (const [name, viewport, query, row] of [
+  ['the first one', 'desktop', '?stars=none', 'all:acme::model-2'],
+  ['far down the list', 'desktop', '?stars=none', 'all:cobalt::model-2'],
+  ['the current model', 'desktop', '?stars=2,3,4', 'fav:acme::model-1'],
+  ['a favorite', 'desktop', '?stars=1,2,3', 'fav:acme::model-2'],
+  ['the only favorite', 'desktop', '?stars=1', 'fav:acme::model-1'],
+  [
+    'in a list that cannot scroll',
+    'desktop',
+    '?stars=none&models=4',
+    'all:acme::model-2',
+  ],
+  ['a catalog row', 'phone', '?stars=2,3,4', 'acme::model-2'],
+  ['the only favorite', 'phone', '?stars=2', 'acme::model-2'],
+  [
+    'in a list that cannot scroll',
+    'phone',
+    '?stars=none&models=4',
+    'acme::model-2',
+  ],
+] as const) {
+  test(`starring moves no row: ${name}, ${viewport}`, async ({ page }) => {
+    await page.setViewportSize(
+      viewport === 'phone'
+        ? { width: 390, height: 844 }
+        : { width: 1280, height: 900 },
+    )
+    await openPicker(page, query)
+    const picked = page.locator(`[data-model-row="${row}"]`)
+    // Across the row to its star, as a hand does.
+    await picked.scrollIntoViewIfNeeded()
+    await picked.hover()
+    const star = picked.locator('xpath=..').locator('[data-model-star]')
+    const other = { on: 'off', off: 'on' }
+    let state = (await star.getAttribute('data-model-star')) as 'on' | 'off'
+    await boxOf(page, viewport === 'phone' ? PHONE_BOX : DESKTOP_BOX)
+    const before = await rowsOf(page)
+    const flip = async (press: () => Promise<unknown>) => {
+      await press()
+      state = other[state] as 'on' | 'off'
+      await expect(star).toHaveAttribute('data-model-star', state)
+      await boxOf(page, viewport === 'phone' ? PHONE_BOX : DESKTOP_BOX)
+      expect(await rowsOf(page)).toEqual(before)
+    }
+    await flip(() => star.click())
+    // The keyboard is on the star now, and both keys work on it.
+    await flip(() => page.keyboard.press('Enter'))
+    await expect(star).toBeFocused()
+    await flip(() => page.keyboard.press('Space'))
+    await flip(() => star.click())
+  })
+}
+
+test('the favorites are up to date when the picker opens again', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPicker(page, '?stars=1,2,3')
+  const favorites = () =>
+    page
+      .locator('[data-model-row^="fav:"]')
+      .evaluateAll((rows) => rows.map((r) => r.getAttribute('data-model-row')))
+  const star = (row: string) =>
+    page
+      .locator(`[data-model-row="${row}"]`)
+      .locator('xpath=..')
+      .locator('[data-model-star]')
+  await page.getByRole('button', { name: /^All models/ }).click()
+  await star('all:borealis::model-3').click()
+  await star('fav:acme::model-2').click()
+  // Off and on again keeps the place it had.
+  await star('fav:acme::model-1').click()
+  await star('fav:acme::model-1').click()
+  await page.keyboard.press('Escape')
+  await expect(page.locator(DESKTOP_BOX)).toHaveCount(0)
+  await page.locator('button[aria-label^="model"]').click()
+  await expect(page.getByLabel('filter models')).toBeVisible()
+  expect(await favorites()).toEqual([
+    'fav:acme::model-1',
+    'fav:acme::model-3',
+    'fav:borealis::model-3',
+  ])
+})
+
+test('a picker opened again while it closes has the new favorites', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await openPicker(page, '?stars=1,2')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const favorite = page.locator('[data-model-row="fav:acme::model-2"]')
+  await favorite.locator('xpath=..').locator('[data-model-star]').click()
+  // Both in one task: the menu has no time to go.
+  await page.evaluate(() => {
+    const trigger = document.querySelector<HTMLElement>(
+      'button[aria-label^="model"]',
+    )
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    )
+    return new Promise<void>((done) =>
+      requestAnimationFrame(() => {
+        trigger?.click()
+        done()
+      }),
+    )
+  })
+  await expect(page.locator(DESKTOP_BOX)).toBeVisible()
+  await expect(
+    page.locator('[data-model-row="fav:acme::model-1"]'),
+  ).toBeVisible()
+  await expect(favorite).toHaveCount(0)
+})
+
+// Five cards in a row, then three: both times the favorites start a new one.
+for (const width of [1280, 780]) {
+  test(`starring moves nothing in Manage models at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await openPicker(page, '?stars=none')
+    await page.getByRole('button', { name: 'Manage models' }).click()
+    const catalog = page.getByRole('region', { name: 'model catalog' })
+    const cards = page.getByRole('list', { name: 'favorite models' })
+    await expect(catalog).toBeVisible()
+    await boxOf(page, '[role="dialog"]')
+    const before = await catalog.boundingBox()
+    // All in view, so that nothing but a star can move the catalog.
+    const models = ['acme', 'borealis'].flatMap((provider) =>
+      [1, 2, 3].map((n) => `${provider}::model-${n}`),
+    )
+    for (const [index, id] of models.entries()) {
+      await catalog.locator(`[data-model-option="${id}"]`).click()
+      await expect(
+        cards.getByRole('button', { name: /from favorites/ }),
+      ).toHaveCount(index + 1)
+      await boxOf(page, '[role="dialog"]')
+      expect(await catalog.boundingBox()).toEqual(before)
+    }
+    // The first is where iii's new chats begin, and says so.
+    await expect(cards.getByText('Default', { exact: true })).toHaveCount(1)
+    await cards
+      .getByRole('button', { name: /Remove Acme Model 1 from/i })
+      .press('Enter')
+    await expect(cards).toBeFocused()
+  })
+}
+
 test('the picker opens at one size whatever effort the model takes', async ({
   page,
 }) => {
