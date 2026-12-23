@@ -20,8 +20,10 @@ import {
 } from '@iii-dev/native-ui'
 import { isBusy, type Problem, start, startKey } from '../actions'
 import { openLog } from '../doors'
-import type { Act, Bars, Deployment, Env, Group, Problems, Usage, Vitals } from '../model/api'
+import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, lastHours, type State, startOf, sum, WORD } from '../model/day'
+import { usualText } from '../model/logs'
+import type { Tally } from '../model/logs-lines'
 import {
   around,
   foldLines,
@@ -73,7 +75,7 @@ import { HandButton } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine } from './need'
-import { Figure, Heading, HoldButton, room, StateMark, toneOf, Whose } from './parts'
+import { Figure, Heading, HoldButton, room, StateMark, TONE, toneOf, Whose } from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -96,7 +98,7 @@ export interface Place {
   vitals: Accessor<Kept<Vitals>>
   usage: Accessor<Kept<Usage>>
   groups: Accessor<Kept<readonly Group[]>>
-  problems: Accessor<Kept<Problems>>
+  problems: Accessor<Kept<Tally>>
   log: Accessor<Kept<LogThen>>
   /** Who did it, by the project's own record: a deployment names nobody. */
   who: (d: Deployment) => string | null
@@ -136,7 +138,7 @@ export function usePlaceOf(
   const moment = createMemo(() =>
     momentAt(at() ?? newest(bars()), bars(), deployments().value, usage().value, groups().value),
   )
-  const problems = useRead<Problems>(() => (whole() ? problemsAsk(env(), span().from, span().to) : null))
+  const problems = useRead<Tally>(() => (whole() ? problemsAsk(env(), span().from, span().to) : null))
   const log = useRead<LogThen>(() => logAsk(env(), moment().from, moment().to, world.can(FN.said)))
   const people = createMemo(() => {
     const names = new Map<string, string>()
@@ -523,8 +525,6 @@ export function ChangeCard(props: { place: Place }) {
   )
 }
 
-const LEVEL_TONE = { error: 'danger', warn: 'warning', info: 'muted', debug: 'faint' } as const
-
 /** What the log said in the moment: each sentence once, problems first. */
 export function LogCard(props: { place: Place; most: number }) {
   const p = () => props.place
@@ -534,7 +534,13 @@ export function LogCard(props: { place: Place; most: number }) {
     // The ones that tell the most are picked, and read as a log is: the newest on top.
     const picked =
       log.kind === 'said'
-        ? tellingFirst(log.page.groups, props.most).map((s) => ({ ...s, at: s.last, isNew: s.state === 'new' }))
+        ? tellingFirst(log.page.sentences, props.most).map((s) => ({
+            ...s,
+            text: usualText(s),
+            worker: s.who,
+            at: s.last,
+            isNew: s.state === 'new',
+          }))
         : foldLines(log.lines, props.most).map((l) => ({ ...l, id: `${l.at} ${l.text}`, isNew: false }))
     return picked.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
   })
@@ -590,7 +596,7 @@ export function LogCard(props: { place: Place; most: number }) {
                       {l.text}
                     </Text>
                     <Row gap={6} align="center">
-                      <Text role="small" tone={LEVEL_TONE[l.level]} maxLines={1}>
+                      <Text role="small" tone={TONE[l.level]} maxLines={1}>
                         {[l.worker, LEVEL[l.level], l.count > 1 ? `${grouped(l.count)} times` : null]
                           .filter((x) => x)
                           .join(' · ')}
@@ -674,7 +680,7 @@ export function getsOf(p: Place): string[] {
   const restarts = v ? restartsIn(v, from, to).length : 0
   const failed = p.bars().errors.reduce((a, n, i) => a + (startOf(p.bars(), i) >= from ? n : 0), 0)
   const log = p.log().value
-  const fresh = log?.kind === 'said' ? log.page.groups.filter((g) => g.state === 'new').length : 0
+  const fresh = log?.kind === 'said' ? log.page.sentences.filter((g) => g.state === 'new').length : 0
   return [
     ...(restarts ? [many(restarts, 'restart')] : []),
     ...(failed ? [`${many(failed, 'request')} that failed`] : []),

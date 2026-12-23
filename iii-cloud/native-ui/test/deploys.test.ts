@@ -45,10 +45,18 @@ describe('the list', () => {
     for (const text of ['Split the address form', '51ad9c0', '3:56', 'to go live', 'CHANGED SINCE #208'])
       expect(detail).toContain(text)
   })
-  it('has no Logs tab, nor a word of it, while nobody draws the log', async () => {
+  it('goes to the log of the environment, and to the one of a version from its first word', async () => {
     await deploys('shop-prod')
-    expect(host.prop('tabs', 'options')).toEqual(['Now', 'Deploys'])
-    expect(there('all-log') || there('open-log')).toBe(false)
+    expect(host.prop('tabs', 'options')).toEqual(['Now', 'Deploys', 'Logs'])
+    await host.select('tabs', 2)
+    expect(host.deck[host.deck.length - 1]).toMatchObject({ name: 'logs', params: { id: 'shop-prod' } })
+    host.dispose()
+    await version('shop-prod', 209)
+    await host.press('all-log')
+    expect(host.deck[host.deck.length - 1]).toMatchObject({
+      name: 'logs',
+      params: { id: 'shop-prod', deployment: 'dep-shop-prod-209' },
+    })
   })
   it('says why another failed and what fixed it, a tap away', async () => {
     await deploys('shop-prod')

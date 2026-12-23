@@ -1,7 +1,8 @@
 /** What was true in an environment at one moment, from what was read of it. Nothing is guessed: what is missing is null. */
 
-import type { Bars, Deployment, Group, Line, Said, Usage, Vitals } from './api'
+import type { Bars, Deployment, Group, Line, Usage, Vitals } from './api'
 import { indexAt, startOf } from './day'
+import { GRAVE, type Sentence } from './logs'
 import { servedAt, wentLive } from './versions'
 import { percent } from './words'
 
@@ -107,15 +108,13 @@ export function killedAt(
   return out
 }
 
-const LOUD = { error: 0, warn: 1, info: 2, debug: 3 } as const
-
 /** What is new and what went wrong first, then what was said most; what is gone isn't said. */
-export const tellingFirst = (all: readonly Said[], most: number): Said[] =>
+export const tellingFirst = (all: readonly Sentence[], most: number): Sentence[] =>
   all
     .filter((s) => s.state !== 'gone' && s.count > 0)
     .sort(
       (a, b) =>
-        LOUD[a.level] - LOUD[b.level] ||
+        GRAVE[a.level] - GRAVE[b.level] ||
         Number(b.state === 'new') - Number(a.state === 'new') ||
         b.count - a.count ||
         a.id.localeCompare(b.id),
@@ -133,7 +132,7 @@ export function foldLines(lines: readonly Line[], most: number): (Line & { count
       known.at = Math.max(known.at, l.at)
     } else by.set(key, { ...l, count: 1 })
   }
-  return [...by.values()].sort((a, b) => LOUD[a.level] - LOUD[b.level] || b.at - a.at).slice(0, most)
+  return [...by.values()].sort((a, b) => GRAVE[a.level] - GRAVE[b.level] || b.at - a.at).slice(0, most)
 }
 
 /** Something that happened at one time: a version that went live, a worker that restarted. */

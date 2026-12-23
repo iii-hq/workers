@@ -16,6 +16,8 @@ import { CodePage } from './pages/code'
 import { DayPage } from './pages/day'
 import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
+import { LogsPage } from './pages/logs'
+import { RequestPage } from './pages/logs-request'
 import { RootPage } from './pages/root'
 import { VersionsPage } from './pages/versions'
 import { screen } from './ui/parts'
@@ -25,6 +27,8 @@ defineApp({
   pages: {
     root: screen(RootPage),
     env: screen(EnvPage),
+    logs: screen(LogsPage),
+    request: screen(RequestPage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     day: screen(DayPage),

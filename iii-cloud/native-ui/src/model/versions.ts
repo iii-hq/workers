@@ -55,6 +55,12 @@ export function wayBack(all: readonly Deployment[], id?: string): Back | null {
 export const beforeIt = (all: readonly Deployment[], d: Deployment): Deployment | null =>
   wentLive(all).find((x) => x.id !== d.id && (x.finishedAt as number) <= (d.startedAt ?? d.createdAt)) ?? null
 
+/** The one before a version that is known by its id. */
+export const versionBefore = (all: readonly Deployment[], id: string | undefined): Deployment | null => {
+  const it = all.find((d) => d.id === id)
+  return it ? beforeIt(all, it) : null
+}
+
 /**
  * Whether what a person saw still holds: what serves and what they go back to
  * are the same, and nothing else is on its way. The words when it isn't.

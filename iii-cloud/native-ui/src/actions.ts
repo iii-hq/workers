@@ -404,3 +404,13 @@ export const signIn = (): Promise<boolean | null> =>
 
 /** Opens an address: GitHub's, or the page where a sign-in's code is typed. Never another one of iii cloud's. */
 export const openUrl = (url: string): void => void Promise.resolve(iii.openUrl(url)).catch(() => undefined)
+
+/** One tap, and it is copied: as it reads, with nothing hidden in it. */
+export async function copy(text: string, what = 'Copied'): Promise<void> {
+  try {
+    await iii.clipboard.writeText(text)
+    toast(what)
+  } catch (e) {
+    toast(`Couldn’t copy it: ${why(e)}`, 'error')
+  }
+}

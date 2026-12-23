@@ -10,7 +10,6 @@ import {
   readDeployment,
   readDeployments,
   readGroups,
-  readLines,
   readLook,
   readSummary,
   readTraffic,
@@ -18,6 +17,7 @@ import {
   readVitals,
 } from '../src/model/api'
 import { badStretches, beganAt, failingNow, heightOf, lastHours, stateOf, stories, thenSaid } from '../src/model/day'
+import { readLines } from '../src/model/logs-lines'
 import { around, foldLines, fullest, happenedIn, killedAt, momentAt } from '../src/model/moment'
 import { headline, missingOf, needsOfAll, troubleDetail, troubleOf } from '../src/model/needs'
 import { picture } from '../src/model/png'

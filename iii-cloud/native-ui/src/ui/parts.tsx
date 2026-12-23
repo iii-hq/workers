@@ -25,7 +25,7 @@ import {
   Timestamp,
   type Tone,
 } from '@iii-dev/native-ui'
-import type { Env, Project } from '../model/api'
+import type { Env, Level, Project } from '../model/api'
 import { type State, WORD } from '../model/day'
 import { sameList } from '../model/same'
 import { why } from '../model/words'
@@ -43,6 +43,9 @@ function Heard(props: { children: JSX.Element }) {
   useNews()
   return <>{props.children}</>
 }
+
+/** The tone of a level of the log. */
+export const TONE: Record<Level, Tone> = { debug: 'faint', info: 'muted', warn: 'warning', error: 'danger' }
 
 /** Three layouts: a phone, a fold or a tablet held upright, a desk. */
 export type Room = 'phone' | 'fold' | 'desk'

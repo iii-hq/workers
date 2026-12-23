@@ -40,6 +40,7 @@ describe('something that fails', () => {
     ])
     expect(read(host, 'log')).toEqual([
       'THE LOG THEN',
+      'Open the log',
       'Reached heap limit, JavaScript heap out of memory',
       'tracker · error',
     ])
@@ -54,7 +55,7 @@ describe('something that fails', () => {
     await host.press('to-now')
     await host.tick(100)
     expect(host.prop('requests', 'selected') ?? null).toBeNull()
-    expect(read(host, 'log')[1]).toBe('GET /parcels/7731 200 in 84 ms')
+    expect(read(host, 'log')[2]).toBe('GET /parcels/7731 200 in 84 ms')
   })
 
   it('reads the log as a log: the newest on top', async () => {
@@ -394,6 +395,24 @@ describe('the log', () => {
       expect.arrayContaining(['the newest lines only', 'Reached heap limit', 'tracker · error · 6 times', 'new']),
     )
     expect(paths(host).some((p) => p.endsWith('/logs'))).toBe(false)
+  })
+  it('takes out of a stranger’s words what would turn the screen around', async () => {
+    const w = worker(world(), { without: new Set() })
+    w.more['iii-cloud::logs::said'] = () => ({
+      read: 1,
+      groups: [
+        said1({
+          id: 'a',
+          say: '\u001b[31mleft\u001b[0m \u202egnp.{0}',
+          holes: [{ kind: 'text', distinct: 1, values: [{ value: 'a\u200bb', count: 1 }] }],
+          level: 'error',
+          count: 1,
+          state: 'new',
+        }),
+      ],
+    })
+    await open('cour-prod', w)
+    expect(read(host, 'log')).toContain('left gnp.ab')
   })
   it('says why it couldn’t be read, and the page goes on', async () => {
     const w = worker(world())

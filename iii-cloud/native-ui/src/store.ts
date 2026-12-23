@@ -35,7 +35,6 @@ import {
   type Look,
   obj,
   type Preview,
-  type Problems,
   type Project,
   readActivity,
   readChanges,
@@ -45,17 +44,13 @@ import {
   readFile,
   readGroups,
   readHandoffs,
-  readHistogram,
-  readLines,
   readLook,
   readPreview,
-  readSaid,
   readStats,
   readSummary,
   readTraffic,
   readUsage,
   readVitals,
-  type SaidPage,
   type Stats,
   type Summary,
   str,
@@ -64,6 +59,8 @@ import {
   type Vitals,
 } from './model/api'
 import { isCounted, type State, stateOf, sum } from './model/day'
+import { readSaidLog, type SaidLog } from './model/logs'
+import { readLines, readTally, type Tally } from './model/logs-lines'
 import type { Known } from './model/needs'
 import { reuse, sameList, sameMap } from './model/same'
 import { aheadOf } from './model/versions'
@@ -413,12 +410,12 @@ export const activityAsk = (p: Pick<Project, 'teamId' | 'id'>): Ask<readonly Act
   every: 2 * MINUTE,
   run: async () => readActivity(await cloud(`/teams/${p.teamId}/projects/${p.id}/activity`)),
 })
-export const problemsAsk = (e: Place, from: number, to: number): Ask<Problems> => ({
+export const problemsAsk = (e: Place, from: number, to: number): Ask<Tally> => ({
   key: `problems ${e.id} ${from}`,
   every: MINUTE,
   run: async () =>
     sure(
-      readHistogram,
+      readTally,
       await cloud(`${envPath(e)}/logs/histogram`, {
         since: new Date(from).toISOString(),
         until: new Date(to).toISOString(),
@@ -427,14 +424,14 @@ export const problemsAsk = (e: Place, from: number, to: number): Ask<Problems> =
 })
 
 /** What the log said between two moments: once each where the worker folds them, else line by line. */
-export type LogThen = { kind: 'said'; page: SaidPage } | { kind: 'lines'; lines: readonly Line[] }
+export type LogThen = { kind: 'said'; page: SaidLog } | { kind: 'lines'; lines: readonly Line[] }
 export const logAsk = (e: Place, from: number, to: number, folds: boolean): Ask<LogThen> => ({
   key: `log ${e.id} ${from} ${to}`,
   every: MINUTE,
   run: async () => {
     const span = { from: new Date(from).toISOString(), to: new Date(to).toISOString() }
     if (folds) {
-      const page = readSaid(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
+      const page = readSaidLog(await iii.call(FN.said, { environment_id: e.id, ...span }, { timeoutMs: 20_000 }))
       if (page) return { kind: 'said', page }
     }
     return { kind: 'lines', lines: readLines(await cloud(`${envPath(e)}/logs`, { since: span.from, until: span.to })) }

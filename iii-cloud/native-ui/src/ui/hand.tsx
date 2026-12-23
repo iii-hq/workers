@@ -36,6 +36,9 @@ export function HandButton(props: {
   kind?: 'outline' | 'primary'
   small?: boolean
   weight?: number
+  /** What is handed over, where a page has more than one thing to hand. */
+  label?: string
+  testTag?: string
 }) {
   const [open, setOpen] = createSignal(false)
   const busy = () => isBusy(handKey(props.env))
@@ -48,14 +51,14 @@ export function HandButton(props: {
       {/* The sheet takes no place beside the button, and no gap. */}
       <Row weight={props.weight}>
         <Button
-          testTag="hand"
+          testTag={props.testTag ?? 'hand'}
           kind={props.kind ?? 'outline'}
           small={props.small}
           weight={props.weight}
           loading={busy()}
           onPress={() => setOpen(true)}
         >
-          Hand to an agent
+          {props.label ?? 'Hand to an agent'}
         </Button>
         <Sheet open={open()} title="Hand it to an agent" onDismiss={() => setOpen(false)}>
           <Column gap={12} padding={[0, 0, 16, 0]} testTag="hand-sheet">
