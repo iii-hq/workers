@@ -310,7 +310,7 @@ describe('when it can’t be read', () => {
     const w = worker(world())
     w.cloud.refused['/projects/summary'] = { status: 0, code: 'CLOUD_UNREACHABLE', message: 'x' }
     await open(w)
-    expect(read(host, 'error')).toEqual(['Couldn’t read your projects', 'iii cloud can’t be reached', 'Try again'])
+    expect(read(host, 'error')).toEqual(['Couldn’t read your projects', 'iii cloud can’t be reached.', 'Try again'])
     w.cloud.refused = {}
     await host.press('retry')
     await host.tick(200)

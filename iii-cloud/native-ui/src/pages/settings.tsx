@@ -13,7 +13,6 @@ import {
   createMemo,
   createSignal,
   Divider,
-  EmptyState,
   For,
   type Hue,
   Icon,
@@ -28,7 +27,6 @@ import {
   Scroll,
   Sentence,
   Show,
-  Spinner,
   Steps,
   Text,
   TextField,
@@ -76,6 +74,7 @@ import { EnvFrame } from '../ui/envframe'
 import { Away, AwayButton, HoldOr } from '../ui/give'
 import { Choice, Heading, How, low, room, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
+import { Until } from '../ui/until'
 import { openDeploy } from '../ui/version'
 
 const PANEL = 340
@@ -479,25 +478,12 @@ export function SettingsPage(props: { params: JsonObject }) {
           <Show
             when={settings().value}
             fallback={
-              <Column weight={1}>
-                <Show
-                  when={settings().error}
-                  fallback={
-                    <Column padding={32} align="center">
-                      <Spinner />
-                    </Column>
-                  }
-                >
-                  {(e) => (
-                    <EmptyState
-                      testTag="settings-failed"
-                      icon="settings"
-                      title="Couldn’t read how it is set"
-                      description={`${why(e())}.`}
-                    />
-                  )}
-                </Show>
-              </Column>
+              <Until
+                error={settings().error}
+                testTag="settings-failed"
+                icon="settings"
+                title="Couldn’t read how it is set"
+              />
             }
           >
             {(s) => (

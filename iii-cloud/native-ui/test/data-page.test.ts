@@ -146,7 +146,11 @@ describe('what it keeps', () => {
     const w = giveInside(worker(world()))
     w.cloud.refused['/resources'] = { status: 503, code: 'DOWN', message: 'x' }
     await open({ w })
-    expect(read(host, 'data-failed')).toEqual(['Couldn’t read what it keeps', 'iii cloud has a problem of its own.'])
+    expect(read(host, 'data-failed')).toEqual([
+      'Couldn’t read what it keeps',
+      'iii cloud has a problem of its own.',
+      'Try again',
+    ])
   })
 })
 

@@ -77,6 +77,7 @@ import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from '.
 import { BackButton } from './need'
 import { Dated, Heading, low, room, StateMark, TONE } from './parts'
 import { Release } from './release'
+import { Refused } from './until'
 
 // ── The rows ────────────────────────────────────────────────────────────────
 
@@ -454,19 +455,13 @@ export function SaidState(props: { place: LogPlace; children: JSX.Element }) {
       when={log()}
       fallback={
         <Show when={failed()} fallback={<Reading />}>
-          {(e) => (
-            <EmptyState
-              testTag="error"
-              icon="scroll-text"
-              title="Couldn’t read the log"
-              description={`${why(e())}.`}
-              actions={
-                <Button testTag="retry" small enabled={iii.env.online} onPress={() => againLog(p().env())}>
-                  Try again
-                </Button>
-              }
-            />
-          )}
+          <Refused
+            error={failed()}
+            testTag="error"
+            icon="scroll-text"
+            title="Couldn’t read the log"
+            onAgain={() => againLog(p().env())}
+          />
         </Show>
       }
     >

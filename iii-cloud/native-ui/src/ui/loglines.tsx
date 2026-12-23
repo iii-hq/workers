@@ -68,6 +68,7 @@ import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
 import { nothingSaid, Unhidden } from './logsaid'
 import { low, room, TONE } from './parts'
+import { Refused } from './until'
 
 /** The bars of the hours above: where each begins, and what was said in it. */
 interface Bars {
@@ -995,19 +996,13 @@ function NoLines(props: { place: LogPlace; stream: Stream }) {
           />
         }
       >
-        {(e) => (
-          <EmptyState
-            testTag="lines-failed"
-            icon="scroll-text"
-            title="Couldn’t read the log"
-            description={`${why(e())}.`}
-            actions={
-              <Button testTag="lines-retry" small enabled={iii.env.online} onPress={() => f().again()}>
-                Try again
-              </Button>
-            }
-          />
-        )}
+        <Refused
+          error={f().error()}
+          testTag="lines-failed"
+          icon="scroll-text"
+          title="Couldn’t read the log"
+          onAgain={() => f().again()}
+        />
       </Show>
     </Show>
   )

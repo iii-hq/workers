@@ -24,7 +24,7 @@ import { isBad } from '../model/day'
 import { countOf, fewer, servedFor, type Turn } from '../model/deploys'
 import { type Back, backTo, inTheWay, wayBack } from '../model/versions'
 import { and, grouped, lasting, many, titleOf, why } from '../model/words'
-import { changesAsk, FN, now, previewAsk, useRead, useWorld, type World } from '../store'
+import { answerOf, FN, type Kept, now, previewAsk, useRead, useWait, useWorld, type World } from '../store'
 import { DayBars } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { Footed, Heading, HoldButton, How, room, Small } from '../ui/parts'
@@ -55,6 +55,20 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
     const next = choices()[at() + by]
     if (next) setTo(next.id)
   }
+  const preview = useRead<Preview>(() => {
+    const b = back()
+    return b && previewAsk(props.env(), b.target.id)
+  })
+  const pair = () => {
+    const b = back()
+    return b && pairOf(props.world, props.env(), b.serving.id, b.target.id)
+  }
+  const changes = useRead<Changes>(() => pair()?.changes ?? null)
+  /** What of it isn't known: not read yet, or refused. */
+  const lacks = () => (!preview().value ? 'what comes back' : pair() && !changes().value ? 'what changes' : null)
+  const waits = useWait(
+    () => (answerOf(preview()) === undefined || (pair() && answerOf(changes()) === undefined)) && back()?.target.id,
+  )
   const wide = () => room() !== 'phone'
   const [file, setFile] = createSignal<string | null>(null)
   return (
@@ -74,6 +88,7 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                       weight={1}
                       production={props.env().production}
                       icon="undo-2"
+                      enabled={!waits()}
                       loading={isBusy(backKey(props.env()))}
                       what={[props.env(), b()]}
                       send={goBack}
@@ -82,8 +97,10 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                       {`Hold to go back to #${b().target.number}`}
                     </HoldButton>
                   </Row>
-                  <Small align="center" maxLines={3} testTag="then">
-                    {`#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
+                  <Small align="center" maxLines={4} testTag="then">
+                    {waits()
+                      ? `Reading ${lacks()}…`
+                      : `${lacks() ? `Couldn’t read ${lacks()}. ` : ''}#${b().serving.number} serves until then.${props.env().branch ? ` A push to ${props.env().branch} replaces it.` : ''}`}
                   </Small>
                 </Column>
               </>
@@ -132,14 +149,14 @@ function Going(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue>; to
                 {(_pair: string) => (
                   <Row gap={28} align="start">
                     <Column weight={1} gap={20}>
-                      <Stays env={props.env()} target={b().target.id} />
+                      <Stays of={preview()} waits={waits()} />
                       <Show when={!wide()}>
-                        <Differs history={h} back={b()} onFile={setFile} file={file()} />
+                        <Differs history={h} back={b()} of={changes()} onFile={setFile} file={file()} />
                       </Show>
                     </Column>
                     <Show when={wide()}>
                       <Column weight={1} gap={20}>
-                        <Differs history={h} back={b()} onFile={setFile} file={file()} />
+                        <Differs history={h} back={b()} of={changes()} onFile={setFile} file={file()} />
                       </Column>
                     </Show>
                   </Row>
@@ -244,8 +261,7 @@ const sentence = (of: readonly string[]): string => {
 }
 
 /** What iii cloud says comes back and stays, in its words. */
-function Stays(props: { env: Env; target: string }) {
-  const kept = useRead<Preview>(() => previewAsk(props.env, props.target))
+function Stays(props: { of: Kept<Preview>; waits: boolean }) {
   const Part = (part: { title: string; of: readonly string[]; testTag: string; loud?: boolean }) => (
     <Show when={part.of.length}>
       <Column gap={6} testTag={part.testTag}>
@@ -258,14 +274,12 @@ function Stays(props: { env: Env; target: string }) {
   )
   return (
     <Show
-      when={kept().value}
+      when={props.of.value}
       fallback={
-        <Show when={kept().error} fallback={<Spinner padding={4} />}>
-          {(e) => (
-            <Text tone="warning" maxLines={4} testTag="no-preview">
-              {`iii cloud didn’t say what comes back: ${why(e())}`}
-            </Text>
-          )}
+        <Show when={props.of.error || !props.waits} fallback={<Spinner padding={4} />}>
+          <Text tone="warning" maxLines={4} testTag="no-preview">
+            {`Couldn’t read what comes back${props.of.error ? `: ${why(props.of.error)}` : ''}`}
+          </Text>
         </Show>
       }
     >
@@ -284,12 +298,14 @@ function Stays(props: { env: Env; target: string }) {
 }
 
 /** What is not the same in the two: the commits it takes away, then each file and setting. */
-function Differs(props: { history: History; back: Back; file: string | null; onFile: (path: string | null) => void }) {
-  const env = () => props.history.env()
-  const world = () => props.history.world
-  const [from, to] = [props.back.serving.id, props.back.target.id]
-  const changes = useRead<Changes>(() => (world().can(FN.changes) ? changesAsk(env(), from, to) : null))
-  const undone = () => changes().value?.undone ?? []
+function Differs(props: {
+  history: History
+  back: Back
+  of: Kept<Changes>
+  file: string | null
+  onFile: (path: string | null) => void
+}) {
+  const undone = () => props.of.value?.undone ?? []
   return (
     <>
       <Show when={undone().length}>
@@ -312,7 +328,7 @@ function Differs(props: { history: History; back: Back; file: string | null; onF
         </Column>
       </Show>
       <OpenChanges
-        of={pairOf(world(), env(), from, to)}
+        of={pairOf(props.history.world, props.history.env(), props.back.serving.id, props.back.target.id)}
         title="WHAT CHANGES"
         most={8}
         file={props.file}

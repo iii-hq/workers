@@ -57,6 +57,7 @@ import { roomOf, Tower } from '../ui/computer'
 import { Gate } from '../ui/gate'
 import { Choice, Dated, Each, Footed, Heading, HoldButton, low, room, Silence, Small } from '../ui/parts'
 import { useSoon } from '../ui/soon'
+import { Refused } from '../ui/until'
 
 const computersAsk = (t: Team): Ask<Computers> => ({
   key: `computers ${t.id}`,
@@ -73,6 +74,15 @@ const hasNone = (e: unknown): boolean => {
   const { status, code } = (e ?? {}) as { status?: number; code?: string }
   return status === 404 || code === 'NOT_CONFIGURED'
 }
+const NoneOr = (props: { error: Error; testTag: string; title: string }) => (
+  <Refused
+    error={props.error}
+    testTag={props.testTag}
+    icon="monitor"
+    title={hasNone(props.error) ? 'This iii cloud has no computers' : props.title}
+    text={hasNone(props.error) ? 'It runs projects only.' : undefined}
+  />
+)
 const makes = (t: Team): boolean => t.role !== 'viewer'
 
 /** One more would fit: where it wouldn't there is no button, and the page says why. */
@@ -157,19 +167,7 @@ function OfTeam(props: { team: Team; named: boolean; can: boolean }) {
         when={read().value}
         fallback={
           <Show when={read().error} fallback={<Spinner />}>
-            {(e) => (
-              <EmptyState
-                testTag="unread"
-                icon="monitor"
-                title={hasNone(e()) ? 'This iii cloud has no computers' : `Couldn’t read the computers of ${t().name}`}
-                description={hasNone(e()) ? 'It runs projects only.' : `${why(e())}.`}
-                actions={
-                  <Button testTag="retry" small onPress={() => again((k) => k === `computers ${t().id}`)}>
-                    Try again
-                  </Button>
-                }
-              />
-            )}
+            {(e) => <NoneOr error={e()} testTag="unread" title={`Couldn’t read the computers of ${t().name}`} />}
           </Show>
         }
       >
@@ -450,19 +448,7 @@ function Making(props: { team: Team; onDone: () => void }) {
       when={sizes().value}
       fallback={
         <Show when={sizes().error} fallback={<Spinner padding={32} />}>
-          {(e) => (
-            <EmptyState
-              testTag="no-sizes"
-              icon="monitor"
-              title={hasNone(e()) ? 'This iii cloud has no computers' : 'Couldn’t read what a new one may be'}
-              description={hasNone(e()) ? 'It runs projects only.' : `${why(e())}.`}
-              actions={
-                <Button testTag="retry" small onPress={() => again((k) => k === `sizes ${t().id}`)}>
-                  Try again
-                </Button>
-              }
-            />
-          )}
+          {(e) => <NoneOr error={e()} testTag="no-sizes" title="Couldn’t read what a new one may be" />}
         </Show>
       }
     >

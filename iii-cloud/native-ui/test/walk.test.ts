@@ -77,6 +77,8 @@ const SCENES: Record<string, () => Worker> = {
 }
 const PAGES: [string, Json][] = [
   ['root', {}],
+  ['needs', {}],
+  ['week', {}],
   ['day', {}],
   ['agents', {}],
   ['agent', { id: 'hand-courier-7c1e' }],

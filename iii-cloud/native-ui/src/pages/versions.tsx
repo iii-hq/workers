@@ -12,7 +12,6 @@ import {
   iii,
   type JSX,
   type JsonObject,
-  Page,
   Row,
   Scroll,
   Show,
@@ -28,10 +27,10 @@ import { type Had, inWords, lackingFor, type Uneven as Odd, unevenOf, type Value
 import { aheadOf, inOrder, isGoing, type Place, placeOf, type Ready, skipped } from '../model/versions'
 import { and, many, titleOf, why } from '../model/words'
 import { commitsAsk, FN, useCrossings, useRead, useReads, useWorld, valuesAsk, type World } from '../store'
-import { Gate } from '../ui/gate'
+import { AllPage } from '../ui/gate'
 import { useKept } from '../ui/kept'
 import { openEnv, readyTitle } from '../ui/need'
-import { Choice, Dated, Each, EnvTag, Heading, huesOf, room, ShortTag, Silence, Small, StateMark } from '../ui/parts'
+import { Choice, Dated, Each, EnvTag, Heading, huesOf, room, ShortTag, Small, StateMark } from '../ui/parts'
 import { Block, type ReleaseState, ReleaseTag } from '../ui/release'
 import { WayUp } from '../ui/up'
 
@@ -67,11 +66,9 @@ export const leading = (project: Project): Env | null => {
 export function VersionsPage(props: { params: JsonObject }) {
   const world = useWorld()
   return (
-    <Page testTag="versions" title="What is where" top={<Silence world={world} />}>
-      <Gate world={world}>
-        <Versions world={world} only={typeof props.params.project === 'string' ? props.params.project : null} />
-      </Gate>
-    </Page>
+    <AllPage world={world} testTag="versions" title="What is where">
+      <Versions world={world} only={typeof props.params.project === 'string' ? props.params.project : null} />
+    </AllPage>
   )
 }
 

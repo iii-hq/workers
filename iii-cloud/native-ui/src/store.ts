@@ -20,6 +20,7 @@ import {
   onCleanup,
   untrack,
   useContext,
+  usePage,
 } from '@iii-dev/native-ui'
 import { type Feed, type Free, freeOf, type Given, type Hand, isOpen, readFeed, readGiven } from './model/agents'
 import {
@@ -102,14 +103,28 @@ export const FN = {
 
 /** Whether the calling view is on screen: not under another page. */
 export const OnScreen = createContext<Accessor<boolean>>(() => true)
-const [pages, setPages] = createSignal<readonly symbol[]>([])
+interface Card {
+  root: boolean
+  at: number
+}
+const [pages, setPages] = createSignal<readonly Card[]>([])
+/**
+ * Whether one of the others is over it, as far as that can be told: the app says which pages there are and not how they
+ * lie, and it opens a widget's page before the root under it. The root is under any other; of the others, the one that
+ * came later is over the one before, but where they came together (the app brings back what was open, in any order).
+ * With two roots the app is open in two places, and which page is in which isn't said. In doubt it reads: a page that
+ * waits for ever for what nobody asks is worse than one that reads unseen.
+ */
+const isUnder = (me: Card, all: readonly Card[]): boolean =>
+  all.filter((p) => p.root).length < 2 &&
+  all.some((p, i) => p !== me && !p.root && (me.root || (i > all.indexOf(me) && p.at - me.at > SECOND)))
 
-/** In a page: whether it is the one on top. */
+/** In a page: whether no other is over it. */
 export function usePlace(): Accessor<boolean> {
-  const me = Symbol()
+  const me = { root: usePage().name === 'root', at: Date.now() }
   setPages((all) => [...all, me])
   onCleanup(() => setPages((all) => all.filter((page) => page !== me)))
-  return () => pages()[pages().length - 1] === me
+  return () => !isUnder(me, pages())
 }
 
 /** On Home nobody waits for an answer: what a widget looks at is asked as rarely as Home needs it. */
@@ -152,6 +167,21 @@ export interface Kept<T> {
 const NOTHING: Kept<never> = { value: null, at: null, error: null }
 /** What was answered: null where it can't be read, undefined until then. */
 export const answerOf = <T>(k: Kept<T> | undefined): T | null | undefined => k?.value ?? (k?.error ? null : undefined)
+/**
+ * Whether what is held waits for what the page still reads of it, and not for ever: a person in trouble goes on without
+ * it, and is told that it isn't known. `what`: what is being read, each by a name of its own; nothing: all of it is.
+ */
+export function useWait(what: () => string | false | null | undefined, most = 10 * SECOND): Accessor<boolean> {
+  const it = createMemo(what)
+  const [over, setOver] = createSignal<unknown>(null)
+  createEffect(() => {
+    const that = it()
+    if (!that) return
+    const end = setTimeout(() => setOver(that), most)
+    onCleanup(() => clearTimeout(end))
+  })
+  return () => !!it() && over() !== it()
+}
 
 interface Entry {
   ask: Ask<unknown>

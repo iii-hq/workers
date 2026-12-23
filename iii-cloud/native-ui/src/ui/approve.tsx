@@ -27,7 +27,7 @@ import { missingOf } from '../model/needs'
 import { bringsOf, hostOf } from '../model/settings'
 import { asksYes, type Review } from '../model/up'
 import { and, shareText } from '../model/words'
-import { again, type Kept, planAsk, useCanWrite, useRead, type World } from '../store'
+import { again, answerOf, type Kept, planAsk, useCanWrite, useRead, useWait, type World } from '../store'
 import { Brick, Hatch, ROW, Shell } from './bricks'
 import { Value } from './held'
 import { Lack } from './lack'
@@ -38,6 +38,8 @@ export interface Waiting {
   d: Accessor<Deployment>
   world: World
   plan: Accessor<Kept<Review | null>>
+  /** That is still being read, and not for too long. */
+  waits: Accessor<boolean>
   /** What still has no value, and who reads it. */
   lacks: Accessor<readonly { name: string; readers: readonly string[] }[]>
   yes: Accessor<readonly string[]>
@@ -45,9 +47,10 @@ export interface Waiting {
 
 /** What a version waits for, by iii cloud's own review of it now, and by what it said when it stopped. */
 export function useWaitingFor(env: Accessor<Env>, d: Accessor<Deployment>, world: World): Waiting {
-  const plan = useRead(() =>
-    d().status === 'needs_action' && d().sha && !d().uploaded ? planAsk(env(), d().sha as string) : null,
-  )
+  const ask = () =>
+    d().status === 'needs_action' && d().sha && !d().uploaded ? planAsk(env(), d().sha as string) : null
+  const plan = useRead(ask)
+  const waits = useWait(() => answerOf(plan()) === undefined && ask()?.key)
   const lacks = createMemo(() => {
     const now = plan().value?.lacks
     const names = [...new Set([...missingOf(d()), ...(now ?? []).map((x) => x.name)])].filter(
@@ -55,7 +58,7 @@ export function useWaitingFor(env: Accessor<Env>, d: Accessor<Deployment>, world
     )
     return names.map((name) => ({ name, readers: now?.find((x) => x.name === name)?.readers ?? [] }))
   })
-  return { env, d, world, plan, lacks, yes: createMemo(() => asksYes(plan().value ?? null)) }
+  return { env, d, world, plan, waits, lacks, yes: createMemo(() => asksYes(plan().value ?? null)) }
 }
 
 /** `needs one secret`, `waits for your yes`, `can go on`. */
@@ -180,8 +183,8 @@ export function Approve(props: { of: Waiting }) {
           </Row>
         )}
       </Show>
-      <Show when={!plan().value}>
-        <Show when={plan().error} fallback={<Spinner visible={!!d().sha && !d().uploaded} padding={4} />}>
+      <Show when={!plan().value && !!d().sha && !d().uploaded}>
+        <Show when={plan().error || !props.of.waits()} fallback={<Spinner padding={4} />}>
           <Row gap={8} align="center" testTag="unread">
             <Icon name="triangle-alert" size={16} tone="muted" />
             <Small weight={1} maxLines={3}>
@@ -211,8 +214,8 @@ export function LetGo(props: { of: Waiting; onSent: (as: { id: string | null }) 
     if (d().uploaded || !d().sha) return 'Its code was sent here, and has no commit: send it again from where it came.'
     if (!canWrite()) return 'It can’t be sent from here: this worker only reads.'
     if (props.of.yes().length && !may()) return 'Only an owner or an admin says yes to it. Ask an owner of the team.'
-    if (blind())
-      return plan().error ? 'What it asks couldn’t be read, so nobody can say yes to it.' : 'Reading what it asks…'
+    if (props.of.waits()) return 'Reading what it asks…'
+    if (blind()) return 'What it asks couldn’t be read, so nobody can say yes to it.'
     if (props.of.yes().length) return `You say yes to this: ${and(props.of.yes())}.`
     return env().current ? `#${env().current?.number} serves until it is ready.` : 'Nothing serves there so far.'
   }
@@ -239,7 +242,7 @@ export function LetGo(props: { of: Waiting; onSent: (as: { id: string | null }) 
               testTag={`send:${d().id}`}
               production={env().production}
               weight={1}
-              enabled={iii.env.online}
+              enabled={iii.env.online && !props.of.waits()}
               loading={isBusy(sendKey(env()))}
               what={[env(), d(), plan().value ?? null]}
               send={sendAgain}

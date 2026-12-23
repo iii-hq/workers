@@ -40,11 +40,9 @@ import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model
 import { endOf } from './model/moment'
 import { type Head, type Need, needsOfAll } from './model/needs'
 import type { Rect } from './model/png'
-import { iOf } from './model/release'
 import { hourOf, quickOf, speedOf } from './model/speed'
 import { readLate, type Store } from './model/stores'
 import { isGoing, wayBack } from './model/versions'
-import { joined, laid, newestOf, type Sent, sentOf, tallOf, WEEK, type WeekTold, weekOf } from './model/week'
 import {
   aboutOf,
   dayText,
@@ -61,7 +59,7 @@ import {
   seenNow,
   vesselOf,
 } from './model/widgets'
-import { and, bytes, called, DAY, doing, grouped, HOUR, lasting, MINUTE, short, TOO_OLD, titleOf } from './model/words'
+import { and, bytes, called, doing, grouped, HOUR, lasting, MINUTE, short, TOO_OLD, titleOf } from './model/words'
 import { worstFirst } from './pages/day'
 import {
   Calmly,
@@ -75,19 +73,17 @@ import {
   usageAsk,
   useClock,
   useRead,
-  useReads,
   useWorld,
   vitalsAsk,
   type World,
 } from './store'
-import { along } from './ui/along'
-import { Axis, DayBars, Marks } from './ui/clock'
+import { DayBars, Marks } from './ui/clock'
 import { briefly } from './ui/envrow'
 import { machinesAsk, storesAsk } from './ui/house'
 import { Boxes, type InkColor } from './ui/ink'
 import { Each, huesOf, StateMark, toneOf } from './ui/parts'
 import { Release, Stages } from './ui/release'
-import { sentAsk } from './week'
+import { Told as TheWeek, useWeek } from './ui/week'
 
 // ── What they share ─────────────────────────────────────────────────────────
 
@@ -170,6 +166,8 @@ function Frame(props: {
     if (silent) return silent.at
     return look.error || !iii.env.online ? (from?.at ?? look.at) : null
   }
+  /** About one environment, and which isn't known: what stands in the way is said where all of them are. */
+  const lost = () => !!props.none && !env()
   /** In the corner of the head, which has room at every size. */
   const age = () => {
     const at = old()
@@ -183,8 +181,8 @@ function Frame(props: {
       subtitle={props.none && !env() ? undefined : props.aside}
       badge={way() === null ? (age() ?? props.badge) : undefined}
       tone={way() === null ? props.tone : undefined}
-      open={way() === null || way() === props.empty ? props.open : 'root'}
-      openParams={way() === null || way() === props.empty ? props.params : undefined}
+      open={lost() ? 'needs' : props.open}
+      openParams={lost() ? undefined : props.params}
     >
       <Show
         when={way() === null}
@@ -285,7 +283,7 @@ function NeedsView() {
       title={one() ? called(first()?.env as Env) : undefined}
       badge={one() && urgent().length > 1 ? `${at() + 1} of ${urgent().length}` : undefined}
       tone={tone()}
-      open={one() ? door()?.page : 'root'}
+      open={(one() && door()?.page) || 'needs'}
       params={one() ? door()?.params : undefined}
     >
       <Show when={h.size() !== 'S'} fallback={<Count urgent={urgent()} head={head()} lines={h.box().h < 95 ? 1 : 2} />}>
@@ -484,10 +482,13 @@ function EveryoneView() {
   const hue = createMemo(() => huesOf(w().projects()))
   const all = createMemo(() => worstFirst(w().envs(), w()))
   const fit = () => lanesIn(all().length, h.box().h, LANE)
+  const shown = () => all().slice(0, fit())
+  /** One width for every number, whole in text twice as large: the same hour stands at the same place in all the lanes. */
+  const wide = () => 13 * Math.max(...shown().map((e) => `#${e.current?.number ?? ''}`.length))
   return (
     <Frame tag="everyone" home={h} aside="24 hours" open="day">
       <Column>
-        <Each of={all().slice(0, fit())} id={(e) => e.id} first={10}>
+        <Each of={shown()} id={(e) => e.id} first={10}>
           {(e) => (
             <Row gap={8} align="center" height={LANE} testTag={`lane:${e().id}`}>
               <StateMark state={w().state(e())} />
@@ -502,7 +503,7 @@ function EveryoneView() {
                   <DayBars bars={e().bars} hue={hue()(e().projectId)} height={LANE - 8} at={null} label={called(e())} />
                 </Show>
               </Column>
-              <Text role="codeSmall" tone="muted" maxLines={1}>
+              <Text role="codeSmall" tone="muted" maxLines={1} width={wide()} align="end">
                 {e().current ? `#${e().current?.number}` : ''}
               </Text>
             </Row>
@@ -859,83 +860,10 @@ function RepeatsView() {
 /** Every project's deployments of seven days, each at its time: the taller, the longer it took. */
 function WeekView() {
   const h = useHome()
-  const from = createMemo(() => now() - WEEK)
-  const hue = createMemo(() => huesOf(h.world.projects()))
-  /** Only where something went up in these days. */
-  const moved = createMemo(() => h.world.envs().filter((e) => (newestOf(e)?.createdAt ?? 0) >= from()))
-  const reads = useReads<readonly Sent[]>(() =>
-    moved().map((e) => sentAsk(e, () => h.world.envs().find((x) => x.id === e.id) ?? e)),
-  )
-  const read = (e: Env) => reads().get(`sent ${e.id}`)
-  /** Whose week can't be told: a team that wasn't read, and an environment that refuses. */
-  const silent = createMemo(() => [
-    ...unseenIn(h.world),
-    ...moved()
-      .filter((e) => read(e)?.error && !read(e)?.value)
-      .map((e) => called(e)),
-  ])
-  /** Told once every one of them answered, or refused. */
-  const all = createMemo((): Kept<WeekTold> => {
-    const kept = moved().map(read)
-    const failed = kept.find((k) => k?.error)
-    const at = Math.min(...kept.flatMap((k) => (k?.at ? [k.at] : [])))
-    return {
-      value: kept.some((k) => !k?.value && !k?.error)
-        ? null
-        : weekOf(
-            moved().map((e) => ({
-              env: e,
-              sent: joined(
-                read(e)?.value ?? [],
-                [e.current, e.latest].flatMap((d) => (d ? [sentOf(d)] : [])),
-                from(),
-              ),
-            })),
-            silent().length > 0,
-          ),
-      at: Number.isFinite(at) ? at : null,
-      error: failed?.error ?? null,
-    }
-  })
-  const told = () => all().value?.bars ?? []
-  const place = createMemo(() =>
-    laid(
-      told().map((b) => b.sent.at),
-      { from: from(), to: now() },
-      h.box().w,
-    ),
-  )
-  const wide = () => place().each - (place().each > 6 ? 3 : 1)
-  const tall = () => Math.max(48, h.box().h - 92)
-  const shares = createMemo(() => tallOf(told()))
-  const bars = createMemo(() =>
-    place().at.map(({ i, x }) => ({ ...told()[i], x, tall: Math.round(18 + shares()[i] * (tall() - 18)) })),
-  )
+  const week = useWeek(h.world)
   return (
-    <Frame tag="week" home={h} from={all()} open="root">
-      <Text role="strong" maxLines={1} testTag="week-title">
-        {all().value?.title}
-      </Text>
-      <Line lines={2} testTag="week-text">
-        {silent().length
-          ? `Couldn’t read ${and(silent(), 3)}`
-          : `${all().value?.detail ?? ''}${place().cut ? ` Of a day, the newest ${place().cut} are drawn.` : ''}`}
-      </Line>
-      <Fill />
-      <Row width={-1} height={tall()} align="end" a11yLabel={all().value?.title}>
-        {along(
-          bars().flatMap((b, i) => [
-            <Spacer size={b.x - (i ? bars()[i - 1].x + wide() : 0)} />,
-            <Boxes
-              color={b.went === 'failed' ? 'red' : (hue()(b.env.projectId) as InkColor)}
-              width={wide()}
-              height={b.tall}
-              of={iOf(b.went, wide(), b.tall)}
-            />,
-          ]),
-        )}
-      </Row>
-      <Axis span={{ from: from(), to: now() }} at={null} every={DAY} />
+    <Frame tag="week" home={h} from={week.all()} open="week">
+      <TheWeek of={week} w={h.box().w} tall={Math.max(48, h.box().h - 92)} />
     </Frame>
   )
 }

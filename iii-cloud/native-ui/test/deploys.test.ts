@@ -561,9 +561,7 @@ describe('going back', () => {
     const w = worker(world())
     w.cloud.refused['/rollback'] = { status: 503, code: 'DOWN', message: 'x' }
     await back(undefined, w)
-    expect(read(host, 'no-preview')).toEqual([
-      'iii cloud didn’t say what comes back: iii cloud has a problem of its own',
-    ])
+    expect(read(host, 'no-preview')).toEqual(['Couldn’t read what comes back: iii cloud has a problem of its own'])
     expect(there('hold-back')).toBe(true)
   })
   it('never opens a file that holds secrets by its name, and shows the others', async () => {
