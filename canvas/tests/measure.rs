@@ -26,6 +26,13 @@ struct Case {
 
 const PHONE: (i32, i32) = (390, 844);
 
+/// A font of this test: each letter is a box.
+macro_rules! OWN_FONT {
+    () => {
+        "d09GMgABAAAAAAFMAAoAAAAAAygAAAEDAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgVgKOEABNgIkAwYLBgAEIAVUByobdQIALgt4Q/WRD4Rgc2TjybVrTp3JVvFg64t4/vvDPPe9v6WlU+gDp1EDDGAzjtJOyJPxPbp54wk/nVSYtzEbYwNQDcBb/z8hB1Qb4D98YD281XT3Y8cRFWiIoQSBBhwQB2lhgAEuDruNDREUT1CNH13UOYWFQRjAGwemb5Ps6YchE6DQuMGCG8IvcGatLE2Sypb4ihnpHOln7Q0ggLVbLpCUQoGBwhpbwACRMXaLA/wuYRoE4fBzdvjwvHX9D3+RsnvuQI4VWoHQ8xbIicnMUQAA2S6CKENAAQBgeIIgGgFlpbWMjVja9qGcuXi/p+NWr4DAbRIr1U6D1IYULR/m2vcHAAA="
+    };
+}
+
 const CASES: &[Case] = &[
     Case {
         name: "a screen with nothing wrong",
@@ -259,6 +266,26 @@ const CASES: &[Case] = &[
         said: &[],
     },
     // ---- letters ----
+    Case {
+        name: "letters the page doesn't bring, and a field that forgot the page's",
+        size: PHONE,
+        html: concat!("<style>@font-face{font-family:Own;src:url(data:font/woff2;base64,", OWN_FONT!(), ")}
+            @font-face{font-family:Broken;src:url(data:font/woff2;base64,AAAA)}
+            body{font:17px Own,sans-serif}.b{font-family:broken}</style>
+            <h1 style='font-family:\"Inter\",system-ui'>Repairs</h1><p class=a style='font-family:Inter'>Flat tyre</p>
+            <p class=b>Gears</p><p>Brakes <b>from 20</b></p><input value=Name style='height:44px;font-size:17px'>"),
+        said: &[
+            "remark: letters the page doesn't bring: \"Inter\", 2 texts (h1, p.a); \"broken\", 1 text (p.b); \"Arial\", 1 text (input).",
+        ],
+    },
+    Case {
+        name: "letters the page brings, by a name written in other letters",
+        size: PHONE,
+        html: concat!("<style>@font-face{font-family:'Own Face';src:url(data:font/woff2;base64,", OWN_FONT!(), ")}
+            body{font:17px 'own face',sans-serif}input{font:inherit;height:44px}</style>
+            <h1>Repairs</h1><p>Flat tyre</p><p style='font-family:system-ui'>\u{2192}</p><input value=Name>"),
+        said: &[],
+    },
     Case {
         name: "small letters are told once a kind",
         size: PHONE,
@@ -556,8 +583,10 @@ fn it_finds_what_is_wrong_and_leaves_the_rest_alone() {
         }
         for remark in answer["remarks"].as_array().into_iter().flatten() {
             let remark = remark.as_str().unwrap();
-            // Most of these pages have a line or two.
-            if !remark.contains("is empty") || case.name.starts_with("a lower half") {
+            // Most of these pages have a line or two, in the machine's letters.
+            let usual = (remark.contains("is empty") && !case.name.starts_with("a lower half"))
+                || (remark.contains("doesn't bring") && !case.name.starts_with("letters the page"));
+            if !usual {
                 said.push(format!("remark: {remark}"));
             }
         }

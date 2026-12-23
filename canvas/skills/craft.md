@@ -50,6 +50,13 @@ emoji as icons, a big centred welcome over what the person came for.
 
 ## Type, space, colour
 
+- **Bring the letters, always.** `system-ui`, Helvetica or Arial is another face
+  on each device: the person plays a screen you never saw. Link one of Google's
+  (`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap">`)
+  or put the product's own in `assets/` and say in `assets/ui.css`
+  `@font-face { font-family: Own; src: url(own.woff2) }`. Naming a font doesn't
+  bring it. Buttons and fields don't take the page's letters by themselves:
+  `button, input, select, textarea { font: inherit }`.
 - One family, two at most, each with its job. Five sizes: 12, 14, 17, 22 and
   one large for what leads (32 to 56). Two weights. Nothing under 12, and a
   field's text is 16 or more on a phone. Numbers in a column line up:

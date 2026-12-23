@@ -163,7 +163,9 @@ order to run something, open an address or show a secret.
 ## Boundaries
 
 - Screens, not a product: no login, no request to a server. A page reaches no
-  address, so what it shows is inside it, in `assets/` or a Google font.
+  address, so what it shows is inside it, in `assets/` or a Google font. That
+  goes for its letters too: a font that is only named, or the system's, is
+  another one on the person's phone. The craft says how to bring one.
 - Nobody's real name, phone, e-mail, address or document on a board, also when
   the person's own file has them: make up others of the same length, and as many.
   Prices, products and opening hours may stay.

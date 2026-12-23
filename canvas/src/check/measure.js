@@ -11,6 +11,7 @@
     attr,
     body,
     boxOf,
+    brought,
     checkVisibility,
     classOf,
     closest,
@@ -302,6 +303,35 @@
       const points = round(size)
       tell('small_text', `${points}${kindOf(it)}`, it, whole, () => `${quoted(words)} is ${points} points: 11 is the least`, 'of its kind')
     }
+  }
+
+  // ---- letters the page doesn't bring ----
+
+  // Each device has its own for them, so the page plays in others than its picture has.
+  const lent = new Map()
+  const lend = (it) => {
+    const [first] = /^(?:"[^"]*"|[^,]+)/.exec(styleOf(it).fontFamily) ?? []
+    const family = first?.replaceAll('"', '').trim()
+    if (!family || brought.has(family.toLowerCase())) return
+    const one = lent.get(family) ?? { count: 0, kinds: new Set() }
+    one.count++
+    one.kinds.add(kindOf(it))
+    lent.set(family, one)
+  }
+  for (const { it } of texts) lend(it)
+  for (const it of all('input, textarea, select')) {
+    if (known.get(it)?.shows && says.test(it.value || attr(it, 'placeholder') || '')) lend(it)
+  }
+  if (lent.size) {
+    const most = [...lent].sort(([, one], [, other]) => other.count - one.count).slice(0, 3)
+    const each = most.map(([family, { count, kinds }]) => {
+      const more = kinds.size > 3 ? ' and more' : ''
+      return `${quoted(family)}, ${count} ${count > 1 ? 'texts' : 'text'} (${[...kinds].slice(0, 3).join(', ')}${more})`
+    })
+    remarks.push(
+      `letters the page doesn't bring: ${each.join('; ')}. Each device draws them with its own, not as in this picture: ` +
+        "put the font in `assets/`, or link one of Google's",
+    )
   }
 
   // ---- pictures, fields and what is pressed past the edge, and the bottom ----

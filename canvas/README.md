@@ -139,7 +139,8 @@ says so. A change is refused with nothing changed, or answers with what is in
 place and what isn't. A canvas or a round whose file is broken is listed in
 `unreadable`, with the file and what is wrong with it.
 
-In a page, addresses under `assets/` and Google Fonts work, and
+In a page, addresses under `assets/` and Google Fonts work (a font that is only
+named is drawn in each device's own letters, and `canvas::check` says so), and
 `<a href="payment.html">` goes to that screen while it plays. Nothing else is
 fetched, ever: `canvas::check` says what won't load.
 

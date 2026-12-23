@@ -29,6 +29,12 @@
   const stackAt = (x, y) => Document.prototype.elementsFromPoint.call(document, x, y)
   const topAt = (x, y) => Document.prototype.elementFromPoint.call(document, x, y)
   const root = reads(Document.prototype, 'documentElement')(document)
+  /** The families of letters the page brings, in small letters. One that broke isn't there. */
+  const brought = new Set(
+    [...FontFaceSet.prototype.values.call(reads(Document.prototype, 'fonts')(document))]
+      .filter(({ status }) => status !== 'error')
+      .map(({ family }) => family.replace(/^["']|["']$/g, '').toLowerCase()),
+  )
   const body = reads(Document.prototype, 'body')(document) ?? root
 
   const round = (n) => Math.round(n * 10) / 10
@@ -127,6 +133,7 @@
     attr,
     body,
     boxOf,
+    brought,
     checkVisibility,
     classOf,
     closest,
