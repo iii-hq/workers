@@ -74,7 +74,7 @@ import {
 } from '../store'
 import { HoldOr } from './give'
 import { holds, storesAsk, underIt } from './house'
-import { Boxes } from './ink'
+import { Boxes, type InkColor } from './ink'
 import { Heading, Small } from './parts'
 import { useSoon } from './soon'
 
@@ -123,37 +123,42 @@ export function useKeeps(world: World, env: Accessor<Env>): Keeps {
 // ── A vault ─────────────────────────────────────────────────────────────────
 
 const [ACROSS, CELL, GAP] = [20, 12, 3]
-/** One a session: taken, taken later if the day goes on like the one before, and free. */
+/** One a session: taken, taken later if the day goes on like the one before, and free. A picture a row: most are the same one. */
 function Squares(props: { login: { open: number; limit: number }; peak: Peak | null }) {
   const of = createMemo(() => squaresOf(props.login, props.peak))
   const total = () => of().open + of().soon + of().free
-  const at = (from: number, n: number, edge?: number): Rect[] =>
-    Array.from({ length: n }, (_, k) => {
-      const i = from + k
-      return {
-        x: (i % ACROSS) * (CELL + GAP),
-        y: Math.floor(i / ACROSS) * (CELL + GAP),
-        w: CELL,
-        h: CELL,
-        ...(edge ? { edge } : {}),
-      }
-    })
-  const size = () => ({
-    width: Math.min(ACROSS, total()) * (CELL + GAP) - GAP,
-    height: Math.ceil(total() / ACROSS) * (CELL + GAP) - GAP,
-  })
+  const Some = (at: { row: number; from: number; to: number; color: InkColor; edge?: number; testTag?: string }) => {
+    const cells = () => {
+      const [a, b] = [Math.max(at.from, at.row * ACROSS), Math.min(at.to, (at.row + 1) * ACROSS)]
+      return Array.from(
+        { length: Math.max(0, b - a) },
+        (_, k): Rect => ({ x: ((a + k) % ACROSS) * (CELL + GAP), y: 0, w: CELL, h: CELL, edge: at.edge }),
+      )
+    }
+    return (
+      <Show when={cells().length}>
+        <Boxes testTag={at.testTag} color={at.color} width={wide()} height={CELL} of={cells()} />
+      </Show>
+    )
+  }
+  const wide = () => Math.min(ACROSS, total()) * (CELL + GAP) - GAP
+  const taken = () => of().open + of().soon
   return (
-    <Box
+    <Column
       testTag="squares"
-      {...size()}
+      gap={GAP}
       a11yLabel={`${props.login.open} of ${props.login.limit} sessions are open${props.peak ? `, about ${props.peak.open} later` : ''}`}
     >
-      <Boxes color="grey" {...size()} of={at(0, of().open)} />
-      <Boxes color="grey" {...size()} of={at(of().open + of().soon, of().free, 1)} />
-      <Show when={of().soon}>
-        <Boxes testTag="squares-soon" color="amber" {...size()} of={at(of().open, of().soon, 3)} />
-      </Show>
-    </Box>
+      <For each={Array.from({ length: Math.ceil(total() / ACROSS) }, (_, row) => row)}>
+        {(row) => (
+          <Box width={wide()} height={CELL}>
+            <Some row={row} from={0} to={of().open} color="grey" />
+            <Some row={row} from={taken()} to={total()} color="grey" edge={1} />
+            <Some row={row} from={of().open} to={taken()} color="amber" edge={3} testTag="squares-soon" />
+          </Box>
+        )}
+      </For>
+    </Column>
   )
 }
 

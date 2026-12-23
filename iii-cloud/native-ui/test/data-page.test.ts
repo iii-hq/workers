@@ -99,6 +99,16 @@ describe('what it keeps', () => {
     expect(there('squares-soon')).toBe(true)
     expect(read(host, 'fact:peak')[1]).toMatch(/^about 4\d at$/)
   })
+  it('draws room for a hundred sessions in steps of a tenth of a second', async () => {
+    const of = inside()
+    of.stores['cour-prod'] = [postgres(AT, 27, 100)]
+    const stepBudgetMs = 100 * (Number(process.env.III_NATIVE_UI_BUDGET_SCALE) || 1)
+    host = await app(giveInside(worker(world()), of), { stepBudgetMs })
+    await host.mount('data', { id: 'cour-prod' })
+    await host.tick(400)
+    expect(host.failed).toBeNull()
+    expect(host.prop('squares', 'a11yLabel')).toBe('27 of 100 sessions are open')
+  })
   it('says how old what it read is, where it is old', async () => {
     await open({ stores: [postgres(iso(NOW - 180 * MINUTE), 9, 20)] })
     expect(read(host, 'data-title')).toEqual(['Nothing was close to full 3 hours ago'])
