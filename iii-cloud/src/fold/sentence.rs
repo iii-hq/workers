@@ -2172,6 +2172,7 @@ mod tests {
             group: None,
             deployment: None,
             level,
+            raised: false,
             text: line,
             trace: None,
         };
