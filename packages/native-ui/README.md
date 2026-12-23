@@ -882,6 +882,9 @@ so nothing runs in the script while a finger moves.
   another `x`, `y`, `w` or `h` slides to it, a new one fades in. So to show
   another drawing use another `Canvas` (`<Show keyed>`), or its boards walk
   from one to the other.
+- **`state`**: `planned` is a dashed outline; `drawing` lays thin, faint lines
+  that move over what the board had, its edge in the ink (a block's `doing` has
+  them strong: it is small).
 - **`files`** is one picture at several widths, each a `HostFile` (above) with
   `w`, its own width in px. The app takes the narrowest that is wide enough
   for the size on the screen, so give three or four, twice as wide each time;
