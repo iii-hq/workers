@@ -323,7 +323,7 @@ threshold: param.number({ label: 'Warn at', unit: '%', default: 85, when: { layo
 - **\`files\`** is one picture at several widths, each with \`w\`, its own width in px: the app fetches the narrowest that is wide enough, once the surface rests. Three or four, each twice as wide as the last, with a \`key\` each.
 - Boards are told apart by \`id\`: one that is there with another place slides to it. For another drawing draw a new Canvas (\`<Show keyed>\`), with its \`view\` signal inside, or its boards walk from one to the other.
 - \`bar\` is a row of buttons the app keeps by the selected board, and out of the way while the surface moves. \`inset\` is the room taken by what you draw over the surface: what is placed goes in what is left.
-- \`playing\` puts a board's live page in its place, sealed as an [HtmlView](/html-view#notes)'s, while the surface rests. A tap beside it is \`onPress\` and Escape \`onDismiss\`; the script stops it with null, and then the page is gone.
+- \`playing\` puts a board's live page in its place, sealed as an [HtmlView](/html-view#notes)'s, while the surface rests. A tap beside it is \`onPress\` and Escape \`onDismiss\`; the script stops it with null, and then the page is gone. A board that starts to play out of view, or with its page under half its size, is gone to: no \`view\` is needed.
 - \`mode="point"\` while the person says where: a crosshair, and every tap at once. \`mode="still"\` for a few boards inside a page that scrolls: it takes taps and no drag.
 - Up to ${catalog.limits.maxCanvasBoards.toLocaleString('en-US')} boards, ${catalog.limits.maxCanvasLabels} labels and ${catalog.limits.maxCanvasPins} pins. It is 400 dp high with neither \`height\` nor \`weight\`. In a widget and in a List template: its label.
 `,

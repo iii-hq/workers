@@ -52,6 +52,9 @@
  *     node's box changed and no view holds.
  *   arrives: [{name, set, box, inset?, from, board, to}], the camera after
  *     an arrow's select made the script select `board` (surface.keys).
+ *   plays: [{name, set, box, inset?, selected?, bar?, from, board, page?,
+ *     to}], the camera after `board` starts to play a page laid out at
+ *     `page` (missing: the board's own size); the same as from: it stays.
  *   taps: [{name, set, camera, at, press}], press: the event's [board, x, y].
  *   nearest: [{name, set, selected, box?, camera?, left, right, up, down}],
  *     the board each arrow takes, or null. With nothing selected the four
@@ -60,6 +63,8 @@
  *     widths: the files' w. board: its w in units. has: the widths the host
  *     has already. asks: the w to fetch now, or null; draws: the w shown
  *     meanwhile, or null.
+ *   outlines: [{name, set, selected, camera, at}], where the inner edge of
+ *     the line around the selected boards is: [x, y, w, h].
  *   bars: [{name, set, board, box, inset?, camera, size, playing?, plate}]
  *     size: the plate's, with its padding. plate: where it is, or null.
  *   pages: [{name, box, page, resize?, w, h, scale, at}], HtmlView.page: the
@@ -888,6 +893,68 @@ const ARRIVES = [
   ['wider than the view: its middle', 'checkout', PHONE_BOX, {}, { x: 0, y: 0, zoom: 0.5 }, 'wide'],
 ]
 
+const LARGE = [1920, 2000]
+/** [name, set, box, from, board, page, {inset, selected, bar}] */
+const PLAYS = [
+  ['whole, its page at exactly half: it stays', 'checkout', DESKTOP, { x: 0, y: -100, zoom: 0.5 }, 'addr'],
+  ['whole, its page under half: to it', 'checkout', DESKTOP, { x: 0, y: -100, zoom: 0.49 }, 'addr'],
+  ['large enough, and not whole: to it', 'checkout', DESKTOP, { x: 0, y: 300, zoom: 0.8 }, 'addr'],
+  ['room for more than its size: at its size', 'checkout', LARGE, { x: 0, y: -100, zoom: 0.3 }, 'addr'],
+  ['whole and larger than its size: it stays', 'checkout', LARGE, { x: 0, y: -100, zoom: 1.5 }, 'cart'],
+  ['larger than its size, and not whole: back to its size', 'checkout', LARGE, { x: 100, y: -100, zoom: 1.5 }, 'cart'],
+  [
+    'a page twice as wide as its board is at half its scale',
+    'checkout',
+    DESKTOP,
+    { x: 0, y: -100, zoom: 0.8 },
+    'cart',
+    { w: 780, h: 1688 },
+  ],
+  [
+    'and one of half the width at twice: it stays',
+    'checkout',
+    LARGE,
+    { x: -100, y: -100, zoom: 0.4 },
+    'fold',
+    { w: 425 },
+  ],
+  [
+    'one narrower than limits.minPageWidth is at that',
+    'checkout',
+    LARGE,
+    { x: 0, y: -100, zoom: 0.2 },
+    'cart',
+    { w: 100 },
+  ],
+  [
+    "a computer's on a phone: as large as there is room, under half still",
+    'checkout',
+    PHONE_BOX,
+    { x: 900, y: 1000, zoom: 0.2 },
+    'wide',
+  ],
+  [
+    'over a strip, with room for its bar',
+    'checkout',
+    DESKTOP,
+    { x: 0, y: -100, zoom: 0.3 },
+    'pay',
+    undefined,
+    { inset: STRIP, selected: 'pay', bar: 44 },
+  ],
+]
+
+/** [name, set, selected, camera] */
+const OUTLINES = [
+  ['one, under its title', 'checkout', 'cart', { x: -100, y: -200, zoom: 0.5 }],
+  ['two, over their titles', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.5 }],
+  ['two of two rows', 'checkout', ['addr', 'fold'], { x: -100, y: -200, zoom: 0.4 }],
+  ['too small for their titles: around the boards', 'checkout', ['cart', 'addr'], { x: -100, y: -200, zoom: 0.1 }],
+  ['with no titles', 'library', ['a', 'b', 'c'], { x: -20, y: -20, zoom: 1 }],
+  ['a title that is lower than the top of the other', 'beside', ['plan', 'note'], { x: -50, y: -50, zoom: 0.4 }],
+  ['a title that goes past the top of the other', 'inside', ['plan', 'note'], { x: -50, y: -50, zoom: 0.4 }],
+]
+
 /** [name, set, camera, at] */
 const TAPS = [
   ['on a board', 'checkout', { x: 0, y: 0, zoom: 0.5 }, [97.5, 211]],
@@ -1085,6 +1152,14 @@ function surfaceVectors() {
       ...said({ name, set, box, inset, from, board }),
       to: asCamera(surface.bringIn(from, boardOf(set, board), SETS[set], surface.freeArea(box, inset))),
     })),
+    plays: unique(PLAYS).map(([name, set, box, from, board, page, { inset, selected, bar } = {}]) => ({
+      ...said({ name, set, box, inset, selected, bar, from, board, page }),
+      to: asCamera(
+        surface.toPlay(from, boardOf(set, board), page, {
+          ...{ world: SETS[set], free: surface.freeArea(box, inset), selected: listed(selected), bar },
+        }),
+      ),
+    })),
     taps: unique(TAPS).map(([name, set, camera, at]) => ({
       ...{ name, set, camera, at },
       press: surface.pressAt(camera, SETS[set].boards, at).map((v) => (typeof v === 'number' ? tidy(v) : v)),
@@ -1101,6 +1176,15 @@ function surfaceVectors() {
       const { need, asks, draws } = surface.pictureFor(widths, { w: board }, zoom, density, has)
       return { ...said({ name, widths, board, zoom, density, has }), need, asks, draws }
     }),
+    outlines: unique(OUTLINES).map(([name, set, selected, camera]) => ({
+      ...{ name, set, selected, camera },
+      at: asList(
+        surface.outlineOf(
+          camera,
+          listed(selected).map((id) => boardOf(set, id)),
+        ),
+      ),
+    })),
     bars: unique(BARS).map(([name, set, board, box, camera, size, { inset, playing } = {}]) => ({
       ...said({ name, set, board, box, inset, camera, size, playing }),
       plate: asList(surface.barAt(camera, boardOf(set, board), size, surface.freeArea(box, inset), { playing })),

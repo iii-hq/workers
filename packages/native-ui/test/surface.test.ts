@@ -31,6 +31,8 @@ const vectors = JSON.parse(readFileSync(join(pkg, 'vectors/surface.json'), 'utf8
   moves: (InBox & { from: Camera; move: Record<string, never>; to: Camera })[]
   changes: (InBox & { from: Camera; now: { box: Size; inset?: Inset }; to: Camera })[]
   arrives: (InBox & { from: Camera; board: string; to: Camera })[]
+  plays: (InBox & { from: Camera; board: string; page?: { w: number; h?: number }; to: Camera })[]
+  outlines: (Named & { set: string; selected: string | string[]; camera: Camera; at: number[] })[]
   nearest: (Named & { set: string; selected?: string | string[] } & Record<
       'left' | 'right' | 'up' | 'down',
       string | null
@@ -80,7 +82,7 @@ const everything = (world: World) => [...placed(world.boards), ...world.labels.f
 
 /** Every camera the file ends at, with the free area it is in. */
 const ends = [
-  ...[...vectors.views, ...vectors.moves, ...vectors.arrives].map((c) => ({
+  ...[...vectors.views, ...vectors.moves, ...vectors.arrives, ...vectors.plays].map((c) => ({
     ...{ name: c.name, set: c.set, camera: c.to, free: freeArea(c.box, c.inset, c.rtl) },
   })),
   ...vectors.changes.map((c) => ({
@@ -336,6 +338,60 @@ describe('a picture', () => {
       expect(asks, name).toBe(there ? null : takes)
       if (has.length) expect(has, name).toContain(draws)
       else expect(draws, name).toBeNull()
+    }
+  })
+})
+
+describe('a board that starts to play', () => {
+  const { minPageWidth, maxPageWidth } = LIMITS
+  /** How large its page is drawn, and whether the board is whole in what is free. */
+  const seen = ({ set, box, inset, board, page }: (typeof vectors.plays)[number], camera: Camera) => {
+    const b = sets[set].boards.find((one) => one.id === board) as Rect
+    const free = freeArea(box, inset)
+    const [left, top, right, bottom] = edges(camera, b)
+    return {
+      scale: (camera.zoom * b.w) / Math.min(maxPageWidth, Math.max(minPageWidth, page?.w ?? b.w)),
+      whole: left >= free.x && top >= free.y && right <= free.x + free.w && bottom <= free.y + free.h,
+    }
+  }
+
+  it('is left where it is when it is whole and its page at half its size or more, and only then', () => {
+    for (const c of vectors.plays) {
+      const { scale, whole } = seen(c, c.from)
+      expect(JSON.stringify(c.to) === JSON.stringify(c.from), c.name).toBe(whole && scale >= 0.5)
+    }
+  })
+
+  it('is whole where it is gone to, its page never over its size, and as large as there is room under that', () => {
+    const gone = vectors.plays.filter((c) => JSON.stringify(c.to) !== JSON.stringify(c.from))
+    for (const c of gone) {
+      const { scale, whole } = seen(c, c.to)
+      expect(whole, c.name).toBe(true)
+      expect(scale, c.name).toBeLessThanOrEqual(1 + NEAR)
+      if (scale > 1 - NEAR) continue
+      const { selected, bar } = c as { selected?: string; bar?: number }
+      const free = freeArea(c.box, c.inset)
+      const given = { world: sets[c.set], free, selected: selected ? [selected] : [], bar }
+      expect(c.to.zoom, c.name).toBeCloseTo((goTo({ boards: [c.board] }, given) as Camera).zoom, 5)
+    }
+    expect(gone.filter((c) => seen(c, c.to).scale > 1 - NEAR)).toHaveLength(3)
+  })
+})
+
+describe('the line around what is selected', () => {
+  it('is 3 dp outside one board, and 7 dp outside several and every title drawn over them', () => {
+    for (const { name, set, selected, camera, at } of vectors.outlines) {
+      const boards = sets[set].boards.filter((b) => [selected].flat().includes(b.id))
+      const out = boards.length > 1 ? 7 : 3
+      const tops = boards.map((b) => {
+        const [left, top, right] = edges(camera, b)
+        return out === 7 && (b.title || b.playable) && right - left >= 40 ? top - 22 : top
+      })
+      const all = boards.map((b) => edges(camera, b))
+      const of = (i: number, pick: (...v: number[]) => number) => pick(...all.map((e) => e[i]))
+      const [x, y, w, h] = at
+      const wanted = [of(0, Math.min) - out, Math.min(...tops) - out, of(2, Math.max) + out, of(3, Math.max) + out]
+      for (const [i, v] of [x, y, x + w, y + h].entries()) expect(v, name).toBeCloseTo(wanted[i], 5)
     }
   })
 })

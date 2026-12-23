@@ -924,14 +924,15 @@ so nothing runs in the script while a finger moves.
 - **`playing={{ board, src }}`** puts the live page of a board in its place,
   sealed as an `HtmlView`'s, with `onReady`, `onError` and `onLink`. A tap
   beside it is `onPress`, and Escape `onDismiss`: the script stops it, with
-  `null`.
+  `null`. No `view` is needed with it: a board that starts to play out of view,
+  or too small to read (its page under half its size), is gone to.
 - **`cursor={{ board, x, y, label: 'Mira' }}`**: who works on it, and where.
 - **`labels`** are words at a place, at their own size whatever the zoom: a
   section's name over its boards, or (`place="below"`, with `hue` and
   `detail`) a drawing's under them. `minZoom` hides one where names would run
   into each other.
 - At most 1,000 boards, 200 labels and 500 pins. `selected` takes an array
-  too: one outline around them all.
+  too: one outline around them all, their titles inside.
 
 **`Compare`**: before and after of one picture. `wipe` cuts one over the
 other at a line the person drags, `side` puts them side by side, `hold` shows

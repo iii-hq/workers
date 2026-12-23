@@ -52,8 +52,23 @@ export declare function hold(camera: Camera, world: World, free: Rect): Camera
 export declare function enlarge(camera: Camera, n: number, at: Place, world: World, free: Rect, lines?: Lines): Camera
 export declare function goTo(
   view: unknown,
-  given: { world: World; free: Rect; from?: Camera; selected?: readonly string[]; bar?: number; lines?: Lines },
+  given: {
+    world: World
+    free: Rect
+    from?: Camera
+    selected?: readonly string[]
+    bar?: number
+    lines?: Lines
+    most?: number
+  },
 ): Camera | null
+export declare function pageZoom(board: { w: number }, page?: { w: number; h?: number } | null): number
+export declare function toPlay(
+  camera: Camera,
+  board: WorldBoard,
+  page: { w: number; h?: number } | null | undefined,
+  given: { world: World; free: Rect; selected?: readonly string[]; bar?: number; lines?: Lines },
+): Camera
 export declare function drag(camera: Camera, by: Place, world: World, free: Rect): Camera
 export declare function scroll(camera: Camera, by: Place, world: World, free: Rect): Camera
 export declare function wheelDp(turn: number, counts?: 'notches' | 'lines' | null): number
@@ -86,6 +101,7 @@ export declare function pictureFor(
   density: number,
   has?: readonly number[],
 ): { need: number; takes: number | null; asks: number | null; draws: number | null }
+export declare function outlineOf(camera: Camera, boards: readonly WorldBoard[], lines?: Lines): Rect | null
 export declare function barAt(
   camera: Camera,
   board: WorldBoard,

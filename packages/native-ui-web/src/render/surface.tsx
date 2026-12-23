@@ -19,6 +19,8 @@ import {
   type Inset,
   LINES,
   nearest,
+  outlineOf,
+  pageZoom,
   pictureFor,
   pinch,
   placed,
@@ -28,6 +30,7 @@ import {
   regionOf,
   resized,
   scroll,
+  toPlay,
   under,
   type World,
   wheelDp,
@@ -172,8 +175,8 @@ function Surface({ p, parent }: NodeProps): ReactNode {
     bar: number
     playing: string | null
   } | null>(null)
-  /** The view that holds, or waits for its boards. */
-  const holds = useRef<unknown>(null)
+  /** The view that holds, or waits for its boards; most: the largest zoom, of one that a page's start asked for. */
+  const holds = useRef<{ view: unknown; most?: number } | null>(null)
   const told = useRef('')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const now = useRef({ world, free, mode })
@@ -220,18 +223,19 @@ function Surface({ p, parent }: NodeProps): ReactNode {
     if (asks) {
       const to = goTo(view, { ...given, from })
       const step = (view as { by?: unknown }).by !== undefined
-      if (to || !step) holds.current = step ? null : view
+      if (to || !step) holds.current = step || view === null ? null : { view }
       next = to ?? from
       ms = VIEW_MS
-    } else if (!was) {
-      holds.current = { all: true }
-    } else if (starts && !within(drawnRect(from, starts), free)) {
-      holds.current = { boards: [starts.id] }
-      next = goTo(holds.current, given) ?? from
+    } else if (starts && toPlay(from, starts, wantsPage?.page, given) !== from) {
+      holds.current = { view: { boards: [starts.id] }, most: pageZoom(starts, wantsPage?.page) }
+      next = toPlay(from, starts, wantsPage?.page, given)
       ms = VIEW_MS
+    } else if (!was) {
+      holds.current = { view: { all: true } }
     } else {
       const grew = was.size[0] !== size[0] || was.size[1] !== size[1]
-      if (holds.current) next = goTo(holds.current, given) ?? hold(from, world, free)
+      const { view: held, most } = holds.current ?? {}
+      if (held) next = goTo(held, { ...given, most }) ?? hold(from, world, free)
       else next = grew ? resized(from, was.free, free, world) : hold(from, world, free)
       ms = grew ? 0 : VIEW_MS
     }
@@ -251,7 +255,7 @@ function Surface({ p, parent }: NodeProps): ReactNode {
 
   /** A move of the person's own: the view that held ends, but for one that stands for a view (all, a board). */
   const go = (next: Camera, ms = 0, view: unknown = null) => {
-    holds.current = view
+    holds.current = view === null ? null : { view }
     place(next, ms)
   }
   const visit = (view: unknown) => {
@@ -456,7 +460,7 @@ function Surface({ p, parent }: NodeProps): ReactNode {
         })
       : null
 
-  const outline = group && camera ? drawnRect(cam, group) : null
+  const outline = camera ? outlineOf(cam, chosen) : null
   const cursorBoard = cursor && cursor.board !== playing?.id ? at.get(cursor.board) : undefined
 
   return (
@@ -528,8 +532,7 @@ function Surface({ p, parent }: NodeProps): ReactNode {
           className="nui-canvas-outline"
           style={{
             ...box(outline),
-            outlineOffset: chosen.length > 1 ? 7 : 3,
-            borderRadius: chosen.length > 1 ? 1 : cornerOf(first, outline),
+            borderRadius: chosen.length > 1 ? 8 : cornerOf(first, drawnRect(cam, first)) + 3,
           }}
         />
       ) : null}
