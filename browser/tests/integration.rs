@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use iii_sdk::{
-    CallRequest, Capture, InitOptions, ObserverHandle, ObserverOptions, RegisterFunction, Source,
-    register_worker,
+    CallRequest, Capture, IIIClient, InitOptions, ObserverHandle, ObserverOptions,
+    RegisterFunction, Source, register_worker,
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -3491,6 +3491,123 @@ fn serve_login_site() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
         }
     });
     (format!("http://{addr}"), asked)
+}
+
+/// A worker that starts on a profile another one is using leaves that one's
+/// Chromium and its open pages alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_worker_leaves_a_profile_in_use_alone() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let ask = |client: &IIIClient, function_id: &str, payload: serde_json::Value| {
+        let call = CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(60_000),
+        };
+        let client = client.clone();
+        async move { client.call(call).await }
+    };
+    let first = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let page = serve_html("<!doctype html><title>open</title>");
+    let tab = ask(&first, "browser::sessions::start", json!({ "url": page }))
+        .await
+        .expect("open a tab");
+    let script = |expression: &str| {
+        let payload = json!({ "session_id": tab["session_id"], "expression": expression });
+        let answer = ask(&first, "browser::evaluate", payload);
+        async move { answer.await.expect("the tab answers")["value"].clone() }
+    };
+    // Only this very document knows it: a page opened again would not.
+    script("window.typed = 'half a form'").await;
+    let lock = h.data_dir.join("data/browser/profile/SingletonLock");
+    let holder = std::fs::read_link(&lock).expect("Chromium holds its profile");
+
+    // Another engine, so that each worker answers its own calls, and the same
+    // `data_dir`.
+    let home = h.data_dir.join("second");
+    std::fs::create_dir_all(&home).expect("a home for the second");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .and_then(|free| free.local_addr())
+        .expect("a free port")
+        .port();
+    let config = home.join("engine.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+        ),
+    )
+    .expect("write the engine's config");
+    let engine_ws = format!("ws://127.0.0.1:{port}");
+    let mut processes = Both(Vec::new());
+    processes.0.push(
+        Command::new(which::which("iii").expect("iii"))
+            .args([
+                "--config",
+                config.to_str().expect("path"),
+                "--no-update-check",
+            ])
+            .current_dir(&home)
+            .env("HOME", &home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the second engine"),
+    );
+    sleep(Duration::from_millis(800)).await;
+    processes.0.push(
+        Command::new(env!("CARGO_BIN_EXE_browser"))
+            .args(["--url", &engine_ws])
+            .env("III_COMPOSE_DIR", &h.data_dir)
+            .env("HOME", &home)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the second worker"),
+    );
+    // It answers only after it has looked for a Chromium left behind.
+    let second = register_worker(&engine_ws, InitOptions::default());
+    let doctor = timeout(Duration::from_secs(60), async {
+        loop {
+            match ask(&second, "browser::doctor", json!({})).await {
+                Ok(answer) => return answer,
+                Err(_) => sleep(Duration::from_millis(200)).await,
+            }
+        }
+    })
+    .await
+    .expect("the second worker never answered");
+    let shared = h.data_dir.join("data/browser");
+    assert_eq!(
+        std::fs::canonicalize(doctor["data_dir"].as_str().expect("data_dir")).unwrap(),
+        std::fs::canonicalize(&shared).unwrap(),
+        "both use one profile"
+    );
+
+    assert_eq!(std::fs::read_link(&lock).ok(), Some(holder), "its Chromium");
+    assert_eq!(script("window.typed").await, "half a form", "its open page");
+    second.shutdown_async().await;
+    first.shutdown_async().await;
+}
+
+/// Ends what a test started besides its harness, the last one first.
+#[cfg(unix)]
+struct Both(Vec<Child>);
+
+#[cfg(unix)]
+impl Drop for Both {
+    fn drop(&mut self) {
+        while let Some(mut child) = self.0.pop() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// A login in a regular tab is there after the last tab slept and after the

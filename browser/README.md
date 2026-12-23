@@ -105,6 +105,11 @@ visited pages, back/forward stack) and come back after a worker restart.
   the worker cannot do it, it logs a warning and runs anyway, and
   `browser::doctor` lists the issue while other users can get at any of it.
   On Windows the worker does neither: restrict the folder yourself.
+  This is so on purpose, also for a folder others could read before: access
+  given back by hand is taken again at the next start, `downloads/` included,
+  since what a signed-in tab downloads is as private as its login. For another
+  user or service, copy the files it needs to a folder of its own, or let it
+  ask the worker: `browser::downloads::list`, then `browser::download`.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir`, no history kept, not restored
