@@ -754,3 +754,48 @@ describe('on a computer', () => {
     await open(checkout('calm'))
   })
 })
+
+describe('a round in which nothing was drawn and nothing was asked', () => {
+  const blank = (canvas: Canvas, at: number): Canvas => {
+    const { about: _about, ...first } = canvas.rounds[at]
+    canvas.rounds[at] = { ...first, notes: [], before: canvas.scene, after: canvas.scene } as (typeof canvas.rounds)[0]
+    return canvas
+  }
+  const cells = () =>
+    host
+      .findAll({ type: 'Card' })
+      .flatMap(({ props }) => (/^round-/.exec(String(props?.testTag)) ? [String(props?.testTag)] : []))
+  it('is not in the strip nor among the rounds, and the others keep their numbers', async () => {
+    await open(blank(repair('done'), 1), DESKTOP)
+    expect(cells()).toEqual(['round-1', 'round-3'])
+    host.dispose()
+    host = await app(only(blank(repair('done'), 1)))
+    await host.mount('rounds', { id: 'repair' } as never)
+    await host.tick(300)
+    expect(host.findAll('round-2')).toEqual([])
+    expect(host.findAll('round-1')).toHaveLength(1)
+  })
+  it('as the last one leaves the one before it as how the canvas is now', async () => {
+    const w = only(blank(repair('done'), 2))
+    host = await app(w, { env: DESKTOP })
+    await host.mount('canvas', { id: 'repair' } as never)
+    await host.tick(300)
+    expect(cells()).toEqual(['round-1', 'round-2'])
+    expect(host.prop('round-2', 'selected')).toBe(true)
+    await host.press('round-1')
+    await host.press('round-2')
+    expect(
+      called(host, 'canvas::get')
+        .filter((p) => p.round !== undefined)
+        .map((p) => p.round),
+    ).toEqual([1])
+    host.dispose()
+    // Undone, it is as after the round that is really the last one.
+    host = await app(w, { ui: { toast: () => true } })
+    await host.mount('rounds', { id: 'repair' } as never)
+    await host.tick(300)
+    await host.press('bring-1')
+    await host.settle()
+    expect(called(host, 'canvas::rounds::bring-back').map((p) => p.round)).toEqual([1, 3])
+  })
+})

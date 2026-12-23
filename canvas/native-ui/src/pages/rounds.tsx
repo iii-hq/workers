@@ -38,7 +38,7 @@ import {
 import { fileFor, strip, thumb } from '../model/library'
 import { closeUp, type Size } from '../model/look'
 import { momentText } from '../model/time'
-import { aboutOf, listed, roundLine, why } from '../model/words'
+import { aboutOf, isBlank, listed, roundLine, why } from '../model/words'
 import { Asks } from '../notes'
 import { answer } from '../pen'
 import { clock, FN, now, read } from '../store'
@@ -58,7 +58,7 @@ export function RoundsPage(props: { params: JsonObject }) {
   const all = createMemo(() => {
     const mine = drawing()?.rounds ?? []
     const known = new Set(mine.map((r) => r.round))
-    return [...mine, ...older().filter((r) => !known.has(r.round))].filter((r) => r.status === 'done')
+    return [...mine, ...older().filter((r) => !known.has(r.round))].filter((r) => r.status === 'done' && !isBlank(r))
   })
   const last = () => all()[0]
   /** The ones whose files can't be read, which are in no list. */
@@ -118,7 +118,14 @@ export function RoundsPage(props: { params: JsonObject }) {
                 {(n) => <LastRound id={id} round={n} canvas={drawing()} />}
               </Show>
               <For each={all().slice(1, shown())}>
-                {(earlier) => <Earlier id={id} round={earlier} now={r().round} open={!!drawing()?.drawing} />}
+                {(earlier) => (
+                  <Earlier
+                    id={id}
+                    round={earlier}
+                    now={drawing()?.rounds[0]?.round ?? r().round}
+                    open={!!drawing()?.drawing}
+                  />
+                )}
               </For>
               <Show when={moreError()}>
                 <Text tone="danger" padding={[8, 16]}>
