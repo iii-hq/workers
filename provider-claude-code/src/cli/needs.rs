@@ -97,6 +97,10 @@ fn ends_a_line(file: &Path) -> bool {
 
 fn append(file: &Path, need: &Need) -> Result<()> {
     let mut line = serde_json::to_string(need)? + "\n";
+    // A line cut short (a crash as it was written) does not take this one.
+    if !ends_a_line(file) {
+        line.insert(0, '\n');
+    }
     let size = std::fs::metadata(file).map_or(0, |m| m.len());
     if size + line.len() as u64 > FILE_MAX as u64 {
         let mut size = 0;
@@ -114,10 +118,6 @@ fn append(file: &Path, need: &Need) -> Result<()> {
         let beside = file.with_extension("jsonl.new");
         crate::cli::hooks::write_private(&beside, lines.concat().as_bytes())?;
         std::fs::rename(&beside, file)?;
-    }
-    // A line cut short (a crash as it was written) does not take this one.
-    if !ends_a_line(file) {
-        line.insert(0, '\n');
     }
     std::fs::OpenOptions::new()
         .append(true)
@@ -296,5 +296,21 @@ mod tests {
         assert_eq!(all["total"], 2, "{all}");
         assert_eq!(all["needs"][0]["id"], "n3");
         assert_eq!(all["needs"][0]["outcome"], "stopped");
+    }
+
+    // Prevents: the line break put after a line cut short taking the file
+    // over its size (PR #2556 review).
+    #[test]
+    fn a_line_cut_short_counts_in_the_size() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        std::fs::create_dir_all(&w.config.state_dir).unwrap();
+        w.need_opened("c1", "n1", "dialog", "Resume?", vec![]);
+        let record = std::fs::metadata(w.needs_file()).unwrap().len() as usize;
+        std::fs::write(w.needs_file(), "x".repeat(FILE_MAX - record)).unwrap();
+        w.need_opened("c1", "n2", "dialog", "Resume?", vec![]);
+        let size = std::fs::metadata(w.needs_file()).unwrap().len();
+        assert!(size <= FILE_MAX as u64, "{size}");
+        assert_eq!(w.needs_list(&NeedsRequest::default())["total"], 1);
     }
 }

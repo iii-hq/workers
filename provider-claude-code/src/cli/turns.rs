@@ -1366,6 +1366,7 @@ impl Worker {
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
+            crate::cli::behind::next_turn(s);
             // One waiting to run again after a sign-in error never ended for
             // the harness: it is reported, and the new one goes on.
             let recovering = s.turn.take().filter(|t| t.recovering);
@@ -1957,15 +1958,15 @@ impl Worker {
         } else {
             expected
         };
+        let mut dropped = false;
         let Some((turn, asks, failure, model)) = self
             .with(id, |s| {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
                 let turn = s.turn.take()?;
-                if status != "cancelled" && !keep_cards {
-                    crate::cli::behind::put_back(s, &turn);
-                }
+                dropped =
+                    status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
                     at: now_ms(),
                     wake: turn.wake,
@@ -1984,6 +1985,10 @@ impl Worker {
         else {
             return;
         };
+        if dropped {
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move { me.notice(&id, crate::cli::steer::LOST).await });
+        }
         // A limit names the account the request went out as; Claude Code's
         // sign-in error says where to sign the account in.
         let failure = match failure {

@@ -1671,6 +1671,8 @@ attach)
       said=''
       while IFS= read -rsn1 -t 8 k; do
         if [ -n "$k" ] && [ "$k" != $'\r' ]; then said="$said$k"; continue; fi
+        # A line break inside a paste (`pane::typed_text`) is no Enter.
+        case "$said" in *'[201~'*) ;; *'[200~'*) continue ;; esac
         said=${{said#*200~}}; echo "typed ${{said%$'\033'*}}" >> '{calls}'; said=''
       done
       exit 0
@@ -3428,6 +3430,33 @@ esac
         }
         assert_eq!(w.with("c1", |s| s.behind.len()), Some(1));
         assert!(typed(root).is_empty());
+        w.stop();
+    }
+
+    // Prevents: a message behind a command that waits for good once the
+    // command ended its turn (PR #2556 review).
+    #[tokio::test]
+    async fn a_message_behind_a_command_is_typed_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            s.behind[0].message = json!({ "role": "user", "content": "/compact" })
+        });
+        sent(&w, "t2", "now do X").await;
+        terminal_card_opened(&w).await;
+        until("its turn ended", || ended(&w, "t2")).await;
+        sent(&w, "t3", "Claude Code: Yes").await;
+        ticks(&w, "the command typed", || typed(root) == ["/compact"]).await;
+        until("noted as typed", || {
+            w.with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped)) == Some(true)
+        })
+        .await;
+        // Its output ends the turn, and a turn of its own types the rest.
+        w.end_turn("c1", "completed", json!({}), false).await;
+        ticks(&w, "the message typed", || typed(root).len() == 2).await;
+        assert_eq!(typed(root), ["/compact", "now do X"]);
         w.stop();
     }
 

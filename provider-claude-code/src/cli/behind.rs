@@ -107,14 +107,12 @@ pub fn add(s: &mut Sess, payload: &Value, entry: Option<String>, want: Want) -> 
             tries: 0,
         });
     } else if payload["retry"] == true
-        && s.behind_failed
+        && s.behind_starts
         && let Some(first) = s.behind.first_mut()
     {
         // As the person set it since it failed.
         first.want = want;
     }
-    // This turn tries again, and starts Claude Code if it does not run.
-    s.behind_starts |= std::mem::take(&mut s.behind_failed);
     let (question, dialog) = s.term_card.take()?;
     s.asks.retain(|(q, _)| *q != question);
     s.term_missed = 0;
@@ -144,19 +142,29 @@ fn not_typed(turn: &Turn, unsent: Option<&Value>) -> Option<Behind> {
 }
 
 /// `turn` ended before it typed the message that waited, which the harness
-/// does not have for it: it waits again, for the next turn.
-pub fn put_back(s: &mut Sess, turn: &Turn) {
+/// does not have for it: it waits again, for the next turn. True when it
+/// failed too often, and is dropped.
+pub fn put_back(s: &mut Sess, turn: &Turn) -> bool {
     if !turn.borrowed || turn.stopping {
-        return;
+        return false;
     }
-    if let Some(mut first) = not_typed(turn, s.unsent.as_ref())
-        && first.tries + 1 < TRIES
-    {
-        first.tries += 1;
-        s.unsent = None;
+    let Some(mut first) = not_typed(turn, s.unsent.as_ref()) else {
+        return false;
+    };
+    s.unsent = None;
+    first.tries += 1;
+    let dropped = first.tries >= TRIES;
+    if !dropped {
         s.behind.insert(0, first);
     }
     s.behind_failed = !s.behind.is_empty();
+    dropped
+}
+
+/// A turn starts, whatever for: what a failed one put back is tried again in
+/// it, and Claude Code started if it does not run.
+pub fn next_turn(s: &mut Sess) {
+    s.behind_starts |= std::mem::take(&mut s.behind_failed);
 }
 
 /// Whether `turn` takes a message that waits: its own one, a command, a stop
@@ -382,6 +390,8 @@ impl Worker {
             .with(id, |s| {
                 s.behind_looks = 0;
                 s.behind_blind = None;
+                s.behind_failed = false;
+                s.behind_starts = false;
                 if let Some(turn) = s.turn.as_mut().filter(|t| t.behind) {
                     turn.behind = false;
                     turn.prompt_seen = true;
@@ -444,8 +454,8 @@ mod tests {
         for tries in 1..=TRIES {
             assert!(matches!(take(&mut s), Some(Next::Run(_, b)) if b.message == "M1"));
             let turn = s.turn.take().unwrap();
-            put_back(&mut s, &turn);
-            assert!(s.behind_failed);
+            assert_eq!(put_back(&mut s, &turn), tries == TRIES);
+            assert!(s.behind_failed && s.unsent.is_none());
             let left: &[&str] = if tries < TRIES {
                 &["M1", "M2"]
             } else {
@@ -457,6 +467,7 @@ mod tests {
                 model: Some("claude-opus-5-6".into()),
                 ..Default::default()
             };
+            next_turn(&mut s);
             add(&mut s, &json!({ "retry": true }), None, want);
             assert!(!s.behind_failed && s.behind_starts);
             assert_eq!(words(&s.behind), left);
@@ -465,6 +476,21 @@ mod tests {
             turn.prompt_seen = true;
             s.turn = Some(turn);
         }
+    }
+
+    // Prevents: a message behind a command waiting for another turn once
+    // the command ran, or for one that failed after it was typed (PR #2556
+    // review).
+    #[tokio::test]
+    async fn a_message_goes_on_once_the_one_before_it_was_typed() {
+        let mut s = answered();
+        take(&mut s);
+        s.turn.as_mut().unwrap().untyped = false;
+        s.unsent = None;
+        let turn = s.turn.take().unwrap();
+        assert!(!put_back(&mut s, &turn));
+        assert!(!s.behind_failed);
+        assert_eq!(words(&s.behind), ["M2"]);
     }
 
     // Prevents: an agent told that its sub-agent failed for good, when the
