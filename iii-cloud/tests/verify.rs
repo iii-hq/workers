@@ -275,6 +275,23 @@ async fn a_line_written_by_a_clock_that_is_behind_never_held() {
         assert_eq!(told, back);
     }
 
+    // The clocks agree, and the app has little to say: what was said right before the change is from before it.
+    let b = back().await;
+    let before = b
+        .verify()
+        .unwrap()
+        .since
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap()
+        - ms(500);
+    b.s.cloud
+        .lock()
+        .unwrap()
+        .lines
+        .push(line(before, "error", AGAIN));
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::Held, "{:?}", v.note);
+
     // And one that is ahead: what comes back is written as from after the window.
     let b = back().await;
     let later = Utc::now() + chrono::Duration::minutes(20);
