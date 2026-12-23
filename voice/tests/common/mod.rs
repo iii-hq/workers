@@ -13,6 +13,21 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+/// The envelope a handler receiving an iii_sdk::Observed deserializes.
+pub fn observed(function_id: &str, event: &Value) -> Value {
+    json!({
+        "observer_id": "observer-1",
+        "activation_id": "activation-1",
+        "function_id": function_id,
+        "invocation_id": "source-1",
+        "status": "success",
+        "started_at_ms": 1,
+        "duration_ms": 0.5,
+        "input": event,
+        "output": event,
+    })
+}
+
 /// What the engine answers, and what it was asked.
 pub struct Bus {
     pub configuration: Mutex<Value>,
@@ -131,8 +146,9 @@ impl Bus {
             .filter(|(source, _, events)| source == function_id && hears(events, &event));
         let mut heard = 0;
         for (_, target, _) in targets {
-            let activation = json!({ "input": event, "output": event });
-            self.call_as(Value::Null, target, activation).await;
+            let activation = observed(function_id, &event);
+            let answer = self.call_as(Value::Null, target, activation).await;
+            assert!(answer["error"].is_null(), "{target}: {answer}");
             heard += 1;
         }
         heard

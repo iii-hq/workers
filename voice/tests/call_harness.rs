@@ -5,6 +5,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -463,7 +465,10 @@ async fn the_answers_of_a_call_go_to_no_server_there_was_no_yes_to() {
         assert_eq!(first, ("127.0.0.1".into(), "Two runs passed.".into()));
         talk.harness.seen.lock().unwrap().configuration["tts"]["openai"]["base_url"] =
             json!(at("localhost"));
-        let changed = json!({ "id": "voice" });
+        let changed = common::observed(
+            "configuration::on-updated",
+            &json!({ "id": "voice", "event_type": "configuration:updated" }),
+        );
         talk.harness.call("voice::on-config-change", changed).await;
         let second = says(1, "One is still running.").await;
         assert_eq!(second, (then.into(), "One is still running.".into()));
