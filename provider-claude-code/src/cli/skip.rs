@@ -497,6 +497,7 @@ mod tests {
             skip_permissions: skip,
             skip_seen: None,
             mode_reset: false,
+            own_settings: true,
         }
     }
 
@@ -1117,7 +1118,8 @@ esac
         let w = fake_worker(&root, &[]);
         let out = root.join("out");
         let (starts, typed, calls) = (out.join("starts"), out.join("typed"), out.join("calls"));
-        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        let settings = w.config.conversation_settings_file("c1");
+        let settings = settings.to_string_lossy().into_owned();
 
         // On: started with the flag after the settings file, its warning
         // accepted for the person in the folder's settings.json.
@@ -1233,7 +1235,8 @@ esac
         let w = fake_worker(&root, &[]);
         let out = root.join("out");
         let (starts, typed) = (out.join("starts"), out.join("typed"));
-        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        let settings = w.config.conversation_settings_file("c1");
+        let settings = settings.to_string_lossy().into_owned();
         w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
         eventually("the first message", || file(&typed).contains("first")).await;
         let transcript = root
@@ -1306,7 +1309,8 @@ esac
         let w = fake_worker(&root, &[]);
         let out = root.join("out");
         let (starts, typed, calls) = (out.join("starts"), out.join("typed"), out.join("calls"));
-        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        let settings = w.config.conversation_settings_file("c1");
+        let settings = settings.to_string_lossy().into_owned();
         w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
         eventually("the first message", || file(&typed).contains("first")).await;
         let transcript = root
@@ -1370,7 +1374,8 @@ esac
         let w = fake_worker(&root, &[]);
         let out = root.join("out");
         let (starts, typed) = (out.join("starts"), out.join("typed"));
-        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        let settings = w.config.conversation_settings_file("c1");
+        let settings = settings.to_string_lossy().into_owned();
         w.on_turn(turn("t1", &cwd, "first", Some(true))).await;
         eventually("the first message", || file(&typed).contains("first")).await;
         let transcript = root
@@ -1637,7 +1642,8 @@ esac
         let cwd = work(&root);
         let w = fake_worker(&root, &[]);
         let out = root.join("out");
-        let settings = w.config.settings_file().to_string_lossy().into_owned();
+        let settings = w.config.conversation_settings_file("c1");
+        let settings = settings.to_string_lossy().into_owned();
         std::fs::create_dir_all(cwd.join(".claude")).unwrap();
         std::fs::write(
             cwd.join(".claude/settings.local.json"),
