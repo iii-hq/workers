@@ -746,6 +746,11 @@ cargo test
 III_VOICE_UI_WATCH=1 cargo run   # hot-reloads the console UI from ui/dist
 ```
 
+Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test speech_configuration`
+with iii 0.28.0 as in CI. This checks concurrent configuration writes and starts Voice
+on fresh engines to verify inline and preview imports. No speech models,
+microphone or provider account are needed.
+
 Run the recognizer against real audio with the model on disk:
 
 ```bash
