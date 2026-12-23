@@ -31,7 +31,7 @@ describe('where a canvas is looked at first', () => {
   })
   it('has what is said in the middle', () => {
     const view = firstLook(boards, boards.slice(1, 3), phone, true) as { x: number; w: number }
-    expect(view.x + view.w / 2).toBe(900)
+    expect(view.x + view.w / 2).toBe(960)
   })
   it('goes no further than the last screen', () => {
     const last = boards.filter((b) => b.id === 'wide')

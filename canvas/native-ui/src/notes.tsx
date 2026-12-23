@@ -107,14 +107,14 @@ export const NoteLines = (props: {
 )
 
 /** The notes not sent yet: a tap changes one, the cross takes it off. */
-export const Drafts = (props: { desk: Desk }) => (
-  <NoteLines notes={props.desk.drafts()}>
+export const Drafts = (props: { of: { id: string; drafts: () => readonly Note[]; change: (note: Note) => void } }) => (
+  <NoteLines notes={props.of.drafts()}>
     {(note) => (
       <NoteLine
         note={note}
         under="where"
-        onPress={() => props.desk.change(note)}
-        onRemove={() => void removeNote(props.desk.id, note)}
+        onPress={() => props.of.change(note)}
+        onRemove={() => void removeNote(props.of.id, note)}
       />
     )}
   </NoteLines>

@@ -21,17 +21,11 @@ import { bringBackWithUndo } from './actions'
 import type { Desk } from './desk'
 import type { Note, OpenRound, Round } from './model/api'
 import { momentText } from './model/time'
-import { aboutOf, agentName, count, roundTitle } from './model/words'
+import { aboutOf, count, roundTitle, roundWithTitle } from './model/words'
 import { Drafts, NoteLine, NoteLines, UnderWay, WriteNote } from './notes'
 import { clock, now, toast } from './store'
 
-/** The title of a round on its way: who has it, and whether they began. */
-function wayTitle(desk: Desk, open: OpenRound): string {
-  const agent = desk.drawing()?.head.agent ?? null
-  if (!agent) return `${count(open.notes.length, 'note')} sent`
-  if (open.round.status === 'drawing') return `${agentName(agent)} is drawing`
-  return open.notes.length === 1 ? `Your note is with ${agentName(agent)}` : `Your notes are with ${agentName(agent)}`
-}
+const wayTitle = (desk: Desk, open: OpenRound): string => roundWithTitle(desk.drawing()?.head.agent ?? null, open)
 const wayCount = (open: OpenRound): string => {
   const { round, notes } = open
   if (notes.length) return `${notes.filter((n) => n.state === 'done').length} of ${notes.length}`
@@ -134,7 +128,7 @@ export function SidePanel(props: { desk: Desk; agent: JSX.Element }) {
                     : 'Pick a spot on any screen and say it in your words. Add as many as you like.'
                 }
               />
-              <Drafts desk={desk} />
+              <Drafts of={desk} />
               <AddNote desk={desk} />
             </Match>
           </Choose>
@@ -208,7 +202,7 @@ function NextNotes(props: { desk: Desk }) {
         <Text role="strong" padding={[0, 0, 4, 0]}>
           For the round after this one
         </Text>
-        <Drafts desk={desk} />
+        <Drafts of={desk} />
       </Show>
       <AddNote desk={desk} />
     </Column>
@@ -505,7 +499,7 @@ function PhoneAim(props: { desk: Desk }) {
       </Row>
       <Show when={n()}>
         <Scroll height={n() > MOST_LINES ? LINES : undefined}>
-          <Drafts desk={desk} />
+          <Drafts of={desk} />
         </Scroll>
       </Show>
       <Row gap={10}>

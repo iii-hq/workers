@@ -17,43 +17,30 @@ import {
   iii,
   type JsonObject,
   on,
-  onCleanup,
-  untrack,
 } from '@iii-dev/native-ui'
-import { addNote, copy, editNote, open, type Spot, seen, send } from './actions'
+import { copy, open, type Spot, seen } from './actions'
 import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
-import { type BoardView, type Changed, type Drawing, type Note, num, obj, type Round, str } from './model/api'
+import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
 import { firstLook } from './model/look'
 import { agentName, noteWhere, pinState } from './model/words'
-import { keep, kept, toast } from './store'
+import { useNotebook } from './pen'
+import { toast } from './store'
 
 /** draft: notes to write and send. sent: they are being read or drawn. done: what came of them. past: an earlier round. */
 export type Stage = 'draft' | 'sent' | 'done' | 'past'
-
-export interface Writing {
-  spot: Spot
-  /** The note being changed; none for a new one. */
-  note: string | null
-  /** The note whose question it answers. */
-  replyTo: string | null
-}
 
 export type Desk = ReturnType<typeof useDesk>
 
 /** A note about a whole screen has its pin at the screen's top end. */
 const CORNER = { x: 0.92, y: 0.04 }
-/** The words being written are kept on the device this long after a letter. */
-const KEEP = 400
 const WRITING = 'writing'
 
 export function useDesk(id: string, params: JsonObject) {
   const { drawing, error, gone, reload } = useDrawing(id)
   const [selected, select] = createSignal<string | null>(null)
   const [aiming, aim] = createSignal(false)
-  const [writing, setWriting] = createSignal<Writing | null>(null)
-  const [words, setWords] = createSignal('')
-  const [busy, setBusy] = createSignal(false)
+  const { writing, setWriting, words, setWords, busy, drafts, cancel, ...book } = useNotebook(id, drawing, reload)
   const [past, setPast] = createSignal<number | null>(null)
   const [held, hold] = createSignal(false)
   const [view, setView] = createSignal<CanvasView | null>(null, { equals: false })
@@ -84,7 +71,6 @@ export function useDesk(id: string, params: JsonObject) {
     () => (stage() === 'done' ? (news()?.round ?? null) : null),
     () => drawing()?.head.updatedAt,
   )
-  const drafts = (): readonly Note[] => drawing()?.drafts ?? []
   /** The notes the stage is about. */
   const notes = createMemo((): readonly Note[] => {
     const now = stage()
@@ -209,8 +195,6 @@ export function useDesk(id: string, params: JsonObject) {
   /** At first, on a phone: the screens that something is said about, else the first ones. All of it would be too small to read. */
   const begin = (now: Drawing) => {
     const wanted = str(params.board)
-    const plays = str(params.play)
-    if (plays && now.boards.some((b) => b.id === plays)) return play(plays)
     if (wanted && now.boards.some((b) => b.id === wanted)) {
       select(wanted)
       goTo([wanted])
@@ -249,32 +233,6 @@ export function useDesk(id: string, params: JsonObject) {
 
   // ── Notes ─────────────────────────────────────────────────────────────────
 
-  const draftKey = `note ${id}`
-  /** What the device has under it, as text. */
-  let keptWords = 'null'
-  void kept(draftKey).then((stored) => {
-    const was = readKept(stored)
-    // What is there now is what is to be taken away once the note is kept.
-    if (stored !== null) keptWords = JSON.stringify(stored)
-    if (!was || untrack(writing) || untrack(words)) return
-    setWords(was.words)
-    setWriting(was.writing)
-  })
-  createEffect(() => {
-    const [now, said] = [writing(), words()]
-    const timer = setTimeout(() => keepWords(now, said), KEEP)
-    onCleanup(() => clearTimeout(timer))
-  })
-  // Left in the middle of a word: what was written is there when the canvas is opened again.
-  onCleanup(() => untrack(() => keepWords(writing(), words())))
-  function keepWords(now: Writing | null, said: string): void {
-    const value = now && said.trim() ? { words: said, ...now.spot, note: now.note, replyTo: now.replyTo } : null
-    const written = JSON.stringify(value)
-    if (written === keptWords) return
-    keptWords = written
-    keep(draftKey, value)
-  }
-
   /** The next tap on a screen says where. */
   const startNote = () => {
     looksGood()
@@ -294,8 +252,7 @@ export function useDesk(id: string, params: JsonObject) {
   }
   const change = (note: Note) => {
     if (note.state !== 'draft') return
-    setWords(note.words)
-    setWriting({ spot: { board: note.board, x: note.x, y: note.y }, note: note.id, replyTo: note.replyTo })
+    book.change(note)
     if (note.board) select(note.board)
   }
   /** Answers what the agent asked, at the place of the note it asked about. */
@@ -304,45 +261,14 @@ export function useDesk(id: string, params: JsonObject) {
     setWriting({ spot: { board: note.board, x: note.x, y: note.y }, note: null, replyTo: note.id })
     if (note.board) select(note.board)
   }
-  const cancel = () => {
-    setWriting(null)
-    setWords('')
-  }
-  /** Keeps the note; when that fails the words stay where they were written. */
-  const save = async () => {
-    const now = writing()
-    const said = words().trim()
-    if (!now || !said || busy()) return
-    setBusy(true)
-    const before = new Set(drafts().map((n) => n.id))
-    let done = now.note
-      ? await editNote(id, now.note, said)
-      : !!(await addNote(id, now.spot, said, now.replyTo ?? undefined))
-    if (!done) {
-      // Its answer can be lost on the way with the note kept: then it is there, and a second try would make two.
-      await reload()
-      done = drafts().some((n) => n.words === said && (now.note ? n.id === now.note : !before.has(n.id)))
-    }
-    setBusy(false)
-    if (!done) return
-    cancel()
-    // Still pointing: the next one is a tap away.
-    await reload()
-  }
   const stopNoting = () => {
     aim(false)
     cancel()
   }
   const sendAll = async () => {
-    if (busy() || !drafts().length) return
-    setBusy(true)
-    const sent = await send(id, agentName(drawing()?.head.agent ?? null))
-    if (sent) {
-      stopNoting()
-      looksGood()
-      await reload()
-    }
-    setBusy(false)
+    if (!(await book.sendAll())) return
+    stopNoting()
+    looksGood()
   }
 
   // ── The rest ──────────────────────────────────────────────────────────────
@@ -366,11 +292,22 @@ export function useDesk(id: string, params: JsonObject) {
     setText('')
     setPast(n)
   }
+  /** In its place on the surface; a phone has no room for that. */
   function play(of: string): void {
     if (!board(of)?.page) return
+    if (iii.env.windowClass !== 'wide') return void playWhole(of)
     aim(false)
     select(of)
     setPlaying(of)
+  }
+  /** On a page of its own, at any width. It comes back with the screen a note is wanted on, or with nothing. */
+  async function playWhole(of: string): Promise<void> {
+    aim(false)
+    setPlaying(null)
+    const on = str(obj(await iii.nav.push('play', { id, board: of, over: true }))?.note)
+    if (!on || !board(on)) return
+    select(on)
+    startNote()
   }
   const press = (of: string | null, x: number, y: number) => {
     if (playing() && playing() !== of) setPlaying(null)
@@ -398,7 +335,7 @@ export function useDesk(id: string, params: JsonObject) {
   }
   const link = (href: string) => {
     const to = board(playing())?.links.find((l) => l.href === href)?.board
-    if (!to) return
+    if (!to) return toast('That goes to no screen of this canvas', 'info')
     goTo([to])
     if (board(to)?.page) play(to)
     else select(to)
@@ -467,12 +404,14 @@ export function useDesk(id: string, params: JsonObject) {
     change,
     reply,
     cancel,
-    save,
+    /** Still pointing once it is kept: the next one is a tap away. */
+    save: book.save,
     sendAll,
     busy,
     looksGood,
     playing,
     play,
+    playWhole,
     stopPlaying: () => setPlaying(null),
     press,
     openPin,
@@ -509,11 +448,3 @@ function onSurface(b: BoardView): Board {
 /** The same screen before the round: its old picture, or only its outline when it wasn't there. */
 const asBefore = (b: Board, was: Changed): Board =>
   was.before ? { ...b, files: was.before.files, playable: false } : { ...b, state: 'planned', playable: false }
-
-function readKept(stored: unknown): { words: string; writing: Writing } | null {
-  const o = obj(stored)
-  const words = str(o?.words)
-  if (!words) return null
-  const spot = { board: str(o?.board), x: num(o?.x), y: num(o?.y) }
-  return { words, writing: { spot, note: str(o?.note), replyTo: str(o?.replyTo) } }
-}

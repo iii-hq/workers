@@ -1,0 +1,194 @@
+/** Under the fold of a phone that stands on a table: the notes on the screen that plays above, and the other screens. */
+
+import {
+  Button,
+  Card,
+  Column,
+  createMemo,
+  Divider,
+  iii,
+  Match,
+  Row,
+  Scroll,
+  Show,
+  Text,
+  TextField,
+} from '@iii-dev/native-ui'
+import { Switch as Choose } from 'solid-js'
+import type { OpenCanvas } from './drawing'
+import type { BoardView } from './model/api'
+import { playable } from './model/play'
+import { count, roundWithTitle } from './model/words'
+import { Drafts, NoteLine, NoteLines } from './notes'
+import { useNotebook } from './pen'
+import { Each } from './ui'
+
+/** With less than this the screens are a row over the notes. */
+const TWO_SIDES = 600
+
+interface Given {
+  id: string
+  canvas: OpenCanvas
+  /** The screen that plays. */
+  board: string
+  title: string
+  onPlay: (board: string) => void
+  onStop: () => void
+}
+
+export function Tabletop(props: Given) {
+  const book = useNotebook(props.id, props.canvas.drawing, props.canvas.reload)
+  const drawing = () => props.canvas.drawing()
+  const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
+  const screens = createMemo(() => playable(drawing()?.boards ?? [], props.board))
+  const beside = () => (iii.env.width || 882) >= TWO_SIDES
+  /** The note being written stays on the screen it began on. */
+  const on = () => {
+    const spot = book.writing()?.spot
+    if (!spot || !book.words().trim()) return props.title
+    return drawing()?.boards.find((b) => b.id === spot.board)?.title ?? 'the whole canvas'
+  }
+  const type = (words: string) => {
+    if (!words.trim() && !book.writing()?.note) return book.cancel()
+    const now = book.writing()
+    if (!now || (!book.words().trim() && !now.note)) {
+      book.setWriting({ spot: { board: props.board, x: null, y: null }, note: null, replyTo: now?.replyTo ?? null })
+    }
+    book.setWords(words)
+  }
+  const title = () => {
+    const open = underWay()
+    if (open && !book.drafts().length) return roundWithTitle(drawing()?.head.agent ?? null, open)
+    return book.drafts().length ? 'Notes for the next round' : 'Say what should change'
+  }
+  const Actions = (given: { wide: boolean }) => (
+    <>
+      <Button
+        testTag="stop"
+        icon="x"
+        weight={given.wide ? 0 : 1}
+        alignSelf={given.wide ? 'stretch' : undefined}
+        onPress={() => props.onStop()}
+      >
+        Stop playing
+      </Button>
+      <Button
+        testTag="send"
+        kind="primary"
+        icon="arrow-up"
+        weight={given.wide ? 0 : 1}
+        alignSelf={given.wide ? 'stretch' : undefined}
+        visible={book.drafts().length > 0}
+        enabled={iii.env.online}
+        loading={book.busy() && !book.writing()}
+        onPress={() => void book.sendAll()}
+      >
+        {`Send ${count(book.drafts().length, 'note')}`}
+      </Button>
+    </>
+  )
+  return (
+    <Row weight={1} align="stretch" testTag="tabletop">
+      <Column weight={1} padding={[8, beside() ? 24 : 16, 20, beside() ? 24 : 16]}>
+        <Show when={!beside() && screens().length > 1}>
+          <Scroll axis="horizontal" gap={8} testTag="screens">
+            <Each each={screens()} key={(b) => b.id} atOnce={12}>
+              {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} />}
+            </Each>
+          </Scroll>
+        </Show>
+        <Row gap={12} height={44}>
+          <Text testTag="table-title" role="heading" weight={1} maxLines={1}>
+            {title()}
+          </Text>
+          <Text role="small" tone="muted" visible={!!underWay() && !book.drafts().length && beside()}>
+            You can fold it and go
+          </Text>
+        </Row>
+        <Scroll weight={1}>
+          <Choose>
+            <Match when={book.drafts().length}>
+              <Drafts of={book} />
+            </Match>
+            <Match when={underWay()?.notes.length}>
+              <NoteLines notes={underWay()?.notes ?? []}>
+                {(note) => <NoteLine note={note} under={note.answer ? 'none' : 'state'} />}
+              </NoteLines>
+            </Match>
+            <Match when={!underWay()}>
+              <Text tone="muted">Use the screen above, and write here what you would rather see.</Text>
+            </Match>
+          </Choose>
+        </Scroll>
+        <Row gap={10} padding={[12, 0, 0, 0]}>
+          <TextField
+            testTag="words"
+            weight={1}
+            value={book.words()}
+            placeholder={`Note on ${on()}`}
+            hint={book.words().trim() && on() !== props.title ? `On ${on()}` : undefined}
+            imeAction="done"
+            onChange={type}
+            onSubmit={() => void book.save()}
+          />
+          <Button
+            testTag="add"
+            enabled={!!book.words().trim() && iii.env.online}
+            loading={book.busy() && !!book.writing()}
+            onPress={() => void book.save()}
+          >
+            {book.writing()?.note ? 'Save' : 'Add'}
+          </Button>
+        </Row>
+        <Show when={!beside()}>
+          <Row gap={10} padding={[10, 0, 0, 0]}>
+            <Actions wide={false} />
+          </Row>
+        </Show>
+      </Column>
+      <Show when={beside()}>
+        <Divider vertical />
+        <Column width={292} gap={10} padding={[16, 20, 20, 20]}>
+          <Text role="micro" tone="muted">
+            Screens
+          </Text>
+          <Scroll weight={1} testTag="screens">
+            <Column gap={8}>
+              <Each each={pairs(screens())} key={([first]) => first.id} atOnce={8}>
+                {(pair) => (
+                  <Row gap={8}>
+                    <Each each={pair()} key={(b) => b.id}>
+                      {(b) => <Screen board={b()} on={b().id === props.board} onPlay={props.onPlay} grows />}
+                    </Each>
+                    <Show when={pair().length < 2}>
+                      <Column weight={1} />
+                    </Show>
+                  </Row>
+                )}
+              </Each>
+            </Column>
+          </Scroll>
+          <Actions wide />
+        </Column>
+      </Show>
+    </Row>
+  )
+}
+
+const pairs = (all: readonly BoardView[]): BoardView[][] =>
+  Array.from({ length: Math.ceil(all.length / 2) }, (_, i) => all.slice(i * 2, i * 2 + 2))
+
+const Screen = (props: { board: BoardView; on: boolean; grows?: boolean; onPlay: (board: string) => void }) => (
+  <Card
+    testTag={`play-${props.board.id}`}
+    weight={props.grows ? 1 : 0}
+    height={44}
+    padding={[12, 10]}
+    selected={props.on}
+    onPress={() => props.onPlay(props.board.id)}
+  >
+    <Text role="strong" align="center" width={props.grows ? -1 : undefined} maxLines={1}>
+      {props.board.title}
+    </Text>
+  </Card>
+)

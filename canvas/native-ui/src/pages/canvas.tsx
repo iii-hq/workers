@@ -136,11 +136,11 @@ function Opened(props: { desk: Desk; drawing: Drawing }) {
             />
             <Button
               testTag="play"
-              icon={desk.playing() ? 'square' : 'circle-play'}
+              icon="circle-play"
               visible={!!firstLive()}
-              onPress={() => (desk.playing() ? desk.stopPlaying() : desk.play(firstLive()?.id as string))}
+              onPress={() => void desk.playWhole(firstLive()?.id as string)}
             >
-              {desk.playing() ? 'Stop' : 'Play'}
+              Play
             </Button>
             <IconButton testTag="more" icon="ellipsis" label="More for this canvas" onPress={more} />
           </Row>

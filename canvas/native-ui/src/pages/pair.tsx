@@ -16,7 +16,7 @@ import {
   Text,
   TextField,
 } from '@iii-dev/native-ui'
-import { ask, canvasMenu, open } from '../actions'
+import { ask, canvasMenu, open, play } from '../actions'
 import { useDrawing } from '../drawing'
 import { foundLine, useFind } from '../find'
 import type { Canvas, Listing, SmallBoard } from '../model/api'
@@ -140,7 +140,7 @@ function Beside(props: { id: string; lit: ReadonlySet<string> | null }) {
     }))
   })
   const line = (c: Canvas) => [c.project, canvasLine(c, clock(), now())].filter(Boolean).join(' · ')
-  const play = () => drawing()?.boards.find((b) => b.live && b.page && b.state === 'ready')
+  const first = () => drawing()?.boards.find((b) => b.live && b.page && b.state === 'ready')
   return (
     <Show when={row()}>
       {(c) => (
@@ -194,8 +194,8 @@ function Beside(props: { id: string; lit: ReadonlySet<string> | null }) {
               testTag="play"
               icon="circle-play"
               width={170}
-              visible={!!play()}
-              onPress={() => open(props.id, { play: play()?.id ?? '' })}
+              visible={!!first()}
+              onPress={() => play(props.id, first()?.id ?? '')}
             >
               Play
             </Button>

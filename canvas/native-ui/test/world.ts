@@ -123,6 +123,10 @@ const SIZES: Record<string, [w: number, h: number]> = {
 }
 const sizeOf = (img: string): [number, number] => SIZES[img] ?? SIZES[img.split('-')[0]] ?? [390, 844]
 
+/** Between two screens, and over a row: names stand there, at the size they are read at. */
+const BETWEEN = 120
+const OVER = 300
+
 /** Rows of `picture:title`, laid as the worker lays them. */
 function rows(...lines: string[][]): Scene {
   let y = 0
@@ -133,11 +137,11 @@ function rows(...lines: string[][]): Scene {
       const [img, title] = said.split(':')
       const [w, h] = sizeOf(img)
       const board = { id: `${img}-${i}-${y}`, title, x, y, w, h, img }
-      x += w + 80
+      x += w + BETWEEN
       tallest = Math.max(tallest, h)
       return board
     })
-    y += tallest + 240
+    y += tallest + OVER
     return placed
   })
 }
@@ -154,14 +158,19 @@ const board = (id: string, title: string, x: number, y: number, img: string, mor
   return { id, title, x, y, w, h, img, ...more }
 }
 
-const CART = board('cart', 'Cart', 0, 0, 'co-cart', { section: 'way', links: [{ href: '#pay', board: 'addr' }] })
-const ADDRESS = (img: string) => board('addr', 'Address', 470, 0, img, { section: 'way' })
-const PAYMENT = (img: string) => board('pay', 'Payment', 940, 0, img, { section: 'way' })
-const THANKS = board('done', 'Thank you', 1410, 0, 'co-done', { section: 'way' })
-const LATE = board('late', 'Stock is slow', 1960, 0, 'st-1', { section: 'slow', kind: 'still' })
-const KEPT = board('kept', 'Reserved', 2430, 0, 'st-2', { section: 'slow', kind: 'still' })
-const FOLD = board('fold', 'Address, fold', 0, 1140, 'co-fold', { section: 'big' })
-const WIDE = board('wide', 'Address, computer', 931, 1140, 'co-wide', { section: 'big' })
+const CART = board('cart', 'Cart', 0, 0, 'co-cart', {
+  section: 'way',
+  links: [{ href: 'address.html', board: 'addr' }],
+})
+const ADDRESS = (img: string) =>
+  board('addr', 'Address', 510, 0, img, { section: 'way', links: [{ href: 'payment.html', board: 'pay' }] })
+const PAYMENT = (img: string) =>
+  board('pay', 'Payment', 1020, 0, img, { section: 'way', links: [{ href: 'done.html', board: 'done' }] })
+const THANKS = board('done', 'Thank you', 1530, 0, 'co-done', { section: 'way' })
+const LATE = board('late', 'Stock is slow', 2160, 0, 'st-1', { section: 'slow', kind: 'still' })
+const KEPT = board('kept', 'Reserved', 2670, 0, 'st-2', { section: 'slow', kind: 'still' })
+const FOLD = board('fold', 'Address, fold', 0, 1144, 'co-fold', { section: 'big' })
+const WIDE = board('wide', 'Address, computer', 971, 1144, 'co-wide', { section: 'big' })
 
 const FIRST: Scene = [CART, ADDRESS('co-addr1'), PAYMENT('co-pay1'), THANKS]
 const SLOW: Scene = [...FIRST, LATE, KEPT]
@@ -314,14 +323,14 @@ function plain(
 /** The fourth of six is being drawn. */
 function courier(): Canvas {
   const [map, stops] = rows(['cr-map:Map', 'cr-map:Stops'])
-  const x = 940
+  const x = 1020
   const scene: Scene = [
     map,
     stops,
     board('open', 'Map, unfolded', x, 0, 'cr-fold'),
-    board('stops-open', 'Stops, unfolded', x + 931, 0, 'cr-fold', { state: 'drawing' }),
-    board('arrived', 'Arrived', x + 1862, 0, 'cr-map', { img: null }),
-    board('rate', 'How was it', x + 2332, 0, 'cr-map', { img: null }),
+    board('stops-open', 'Stops, unfolded', x + 971, 0, 'cr-fold', { state: 'drawing' }),
+    board('arrived', 'Arrived', x + 1942, 0, 'cr-map', { img: null }),
+    board('rate', 'How was it', x + 2452, 0, 'cr-map', { img: null }),
   ]
   const states = ['done', 'done', 'done', 'drawing', 'waiting', 'waiting']
   const canvas = plain(

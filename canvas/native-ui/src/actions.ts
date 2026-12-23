@@ -26,6 +26,11 @@ export const open = (id: string, more: JsonObject = {}): void => {
   void iii.nav.push('canvas', { id, ...more })
 }
 
+/** Plays a screen of a canvas that isn't open. */
+export const play = (id: string, board: string): void => {
+  void iii.nav.push('play', { id, board })
+}
+
 /** Asks an agent for one, in words the person finishes. */
 export const ask = (): Promise<boolean> =>
   iii.chat.start('Draw this on a canvas, so that I can see every screen and write notes on them: ')

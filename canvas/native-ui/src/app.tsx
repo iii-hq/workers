@@ -11,6 +11,7 @@
 import { defineApp } from '@iii-dev/native-ui'
 import { CanvasPage } from './pages/canvas'
 import { RootPage } from './pages/library'
+import { PlayPage } from './pages/play'
 import { RoundPage } from './pages/round'
 import { RoundsPage } from './pages/rounds'
 import { SearchPage } from './pages/search'
@@ -24,6 +25,7 @@ defineApp({
     search: screen(SearchPage),
     shelf: screen(ShelfPage),
     canvas: screen(CanvasPage),
+    play: { component: screen(PlayPage), fullScreen: true },
     rounds: screen(RoundsPage),
     round: screen(RoundPage),
   },

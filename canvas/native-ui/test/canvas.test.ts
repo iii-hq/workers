@@ -88,7 +88,7 @@ describe('the surface', () => {
     host.dispose()
     await at('draft')
     const view = host.prop('surface', 'view') as { x: number; w: number }
-    expect(view.x + view.w / 2).toBe(900)
+    expect(view.x + view.w / 2).toBe(960)
   })
   it('says a screen’s size on a phone, and what is wrong when it couldn’t be drawn', async () => {
     const w = only(checkout('calm'))
