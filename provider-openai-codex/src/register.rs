@@ -294,7 +294,7 @@ async fn register(iii: IIIClient, auth: CodexAuth) -> Result<(), Error> {
                 crate::count_tokens::handle(req)
             },
             llm_router::provider_scaffold::registration::sdk_decode_error,
-            invalid_request_from_serde,
+            |e| crate::errors::invalid_request(format!("bad CountTokensRequest: {e}")),
             &[],
         )
         .response_format(llm_router::provider_scaffold::registration::schema_of::<

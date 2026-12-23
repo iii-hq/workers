@@ -280,6 +280,13 @@ async fn media_blocks_are_refused_before_any_provider_function_runs() {
             "messages[2].content[0].content[0]",
         ),
         (
+            json!([user(json!([{
+                "type": "function_result", "function_call_id": "c1",
+                "content": [["audio", "audio/wav", secret]]
+            }]))]),
+            "messages[0].content[0].content[0]",
+        ),
+        (
             json!([user(
                 json!([{ "type": "document", "mime": "application/pdf", "data": secret }])
             )]),

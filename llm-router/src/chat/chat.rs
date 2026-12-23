@@ -595,11 +595,7 @@ impl ChatPipeline {
             return Err(fail_pre_stream(
                 "",
                 RouterCode::InvalidRequest,
-                if refusal.kind.is_some() {
-                    format!("The chat history holds media the router does not send yet: {refusal}.")
-                } else {
-                    format!("The chat history cannot be checked for media: {refusal}.")
-                },
+                format!("The chat history is invalid: {refusal}."),
             ));
         }
 

@@ -594,9 +594,9 @@ needed.
   unknown. A
   provider tests its list against its own mapping with
   `provider_scaffold::inputs::probe`, which checks that the wire built from
-  a text, an image and a file block, and from an image inside a function
-  result, carries each declared kind as a part of its own and never the
-  file: a request schema cannot show this, since a schema can accept a
+  text and images (including an image inside a function result) carries
+  each declared kind as a part of its own. The wire must omit the file
+  reference and the audio, video and document bytes. A schema can accept a
   block its mapper drops. The probe shows what a build sends, not that the
   vendor accepts that shape, so a route whose shape is unproven stays
   undeclared.
@@ -627,8 +627,9 @@ an upload by ID and carries no bytes.
 No chat provider maps these inline blocks yet. `router::chat`,
 `router::complete` and `router::count_tokens` reject the whole request
 before dispatch and report the block's path. Direct calls to provider
-streams and token counters also reject them. The check follows content
-inside `function_result` blocks and leaves function arguments alone.
+streams and token counters also reject them. Messages and blocks need named
+fields. The check follows content inside `function_result` blocks and
+leaves function arguments alone.
 More than four nested results cause a refusal even for text alone.
 
 ### Speech providers

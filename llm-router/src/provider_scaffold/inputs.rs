@@ -4,10 +4,11 @@
 //! kinds).
 //!
 //! A declaration is a provider's claim about its own wire mapping, so each
-//! provider tests it against that mapping with [`probe`]: the wire it builds
-//! from a text, an image and a file block, and from an image inside a
-//! function result, must carry a declared kind as a part of its own and
-//! never a file. A request schema cannot do this; one provider's schema
+//! provider tests it against that mapping with [`probe`]. The probe checks
+//! text, images (including one in a function result), a file reference,
+//! audio, video and a document. The wire must carry declared kinds as
+//! parts of their own and omit the reference and unsupported media.
+//! A request schema cannot show this. One provider's schema
 //! takes image blocks its mapper replaces with a marker. The probe shows
 //! what a build sends, not that the vendor accepts that shape: a route whose
 //! shape is unproven is left undeclared, which reads as `no`.
@@ -77,15 +78,20 @@ pub struct MediaRefusal {
     /// Where the block sits, as `messages[i].content[j]`, with
     /// `.content[k]` for each function result it is inside.
     pub path: String,
-    /// The block's input kind; `None` when the walk stopped at
-    /// [`MAX_RESULT_DEPTH`].
-    pub kind: Option<InputKind>,
+    pub reason: MediaProblem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaProblem {
+    Unsupported(InputKind),
+    TooDeep,
+    InvalidShape,
 }
 
 impl std::fmt::Display for MediaRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.kind {
-            Some(kind) => {
+        match self.reason {
+            MediaProblem::Unsupported(kind) => {
                 let kind = serde_json::to_value(kind).expect("kind serializes");
                 write!(
                     f,
@@ -94,7 +100,12 @@ impl std::fmt::Display for MediaRefusal {
                     kind.as_str().unwrap_or("media")
                 )
             }
-            None => write!(
+            MediaProblem::InvalidShape => write!(
+                f,
+                "{}: expected a message or content block with named fields",
+                self.path
+            ),
+            MediaProblem::TooDeep => write!(
                 f,
                 "{}: function results nest deeper than {MAX_RESULT_DEPTH} levels",
                 self.path
@@ -108,9 +119,9 @@ impl std::fmt::Display for MediaRefusal {
 /// each message's `content` and, inside a `function_result` block, that
 /// block's `content`, and nothing else: never a function call's arguments,
 /// tool definitions or metadata, so JSON that only looks like a block there
-/// is not media. A request with no such block passes; one whose results nest
-/// past [`MAX_RESULT_DEPTH`] is refused. Routes are not told apart yet: no
-/// provider maps any of these kinds on any route.
+/// is not media. Refuse results nested past [`MAX_RESULT_DEPTH`] and
+/// messages or blocks without named fields. The check is the same for
+/// every route because no route maps any of these kinds yet.
 pub fn undeclared_media(messages: &Value, declared: &[InputMapping]) -> Option<MediaRefusal> {
     let allows = |kind| {
         declared
@@ -125,22 +136,26 @@ pub fn undeclared_media(messages: &Value, declared: &[InputMapping]) -> Option<M
     ) -> Option<MediaRefusal> {
         for (j, block) in blocks.as_array()?.iter().enumerate() {
             let here = format!("{path}.content[{j}]");
-            let tag = block
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            // Serde also accepts positional variants. Only a named tag
+            // tells this walk which fields hold content.
+            let Some(tag) = block.get("type").and_then(Value::as_str) else {
+                return Some(MediaRefusal {
+                    path: here,
+                    reason: MediaProblem::InvalidShape,
+                });
+            };
             if let Some((_, kind)) = MEDIA_BLOCKS.iter().find(|(t, _)| *t == tag) {
                 if !allows(*kind) {
                     return Some(MediaRefusal {
                         path: here,
-                        kind: Some(*kind),
+                        reason: MediaProblem::Unsupported(*kind),
                     });
                 }
             } else if tag == "function_result" {
                 if depth >= MAX_RESULT_DEPTH {
                     return Some(MediaRefusal {
                         path: here,
-                        kind: None,
+                        reason: MediaProblem::TooDeep,
                     });
                 }
                 if let Some(refusal) = block
@@ -158,6 +173,12 @@ pub fn undeclared_media(messages: &Value, declared: &[InputMapping]) -> Option<M
         .iter()
         .enumerate()
         .find_map(|(i, message)| {
+            if !message.is_object() {
+                return Some(MediaRefusal {
+                    path: format!("messages[{i}]"),
+                    reason: MediaProblem::InvalidShape,
+                });
+            }
             message
                 .get("content")
                 .and_then(|content| walk(content, &format!("messages[{i}]"), 0, &allows))
@@ -261,12 +282,12 @@ pub mod probe {
         .expect("probe messages decode")
     }
 
-    /// Panics unless every mapping is one the router's blocks can carry.
+    /// Panics unless every mapping is one the router accepts.
     pub fn assert_carried(mappings: &[InputMapping]) {
         for m in mappings {
             assert!(
                 ROUTER_CARRIES.contains(&(m.kind, m.transport)),
-                "{m:?} names an input no router content block carries"
+                "{m:?} names an input the router does not accept"
             );
         }
     }
@@ -597,7 +618,7 @@ mod tests {
         ]);
         let refusal = undeclared_media(&messages, &[]).expect("audio refused");
         assert_eq!(refusal.path, "messages[1].content[1]");
-        assert_eq!(refusal.kind, Some(InputKind::Audio));
+        assert_eq!(refusal.reason, MediaProblem::Unsupported(InputKind::Audio));
         let said = refusal.to_string();
         assert_eq!(said, "messages[1].content[1]: audio input is not accepted");
         assert!(!said.contains("c2VjcmV0") && !said.contains("listen"));
@@ -606,8 +627,8 @@ mod tests {
             json!([{ "type": "document", "mime": "application/pdf", "data": "AA==" }])
         )]);
         assert_eq!(
-            undeclared_media(&document, &[]).unwrap().kind,
-            Some(InputKind::File)
+            undeclared_media(&document, &[]).unwrap().reason,
+            MediaProblem::Unsupported(InputKind::File)
         );
         let legacy = json!([user(
             json!([{ "type": "file", "attachment_id": "a", "name": "n", "mime": "m", "size": 1 }])
@@ -632,12 +653,15 @@ mod tests {
         ]);
         let first = undeclared_media(&messages, &[]).unwrap();
         assert_eq!(
-            (first.path.as_str(), first.kind),
-            ("messages[0].content[0]", Some(InputKind::Video))
+            (first.path.as_str(), first.reason),
+            (
+                "messages[0].content[0]",
+                MediaProblem::Unsupported(InputKind::Video)
+            )
         );
         let nested = undeclared_media(&json!([messages[1].clone()]), &[]).unwrap();
         assert_eq!(nested.path, "messages[0].content[0].content[1].content[0]");
-        assert_eq!(nested.kind, Some(InputKind::File));
+        assert_eq!(nested.reason, MediaProblem::Unsupported(InputKind::File));
     }
 
     #[test]
@@ -648,7 +672,7 @@ mod tests {
                 json!({ "type": "function_result", "function_call_id": "c", "content": [block] });
         }
         let refusal = undeclared_media(&json!([user(json!([block]))]), &[]).expect("too deep");
-        assert_eq!(refusal.kind, None);
+        assert_eq!(refusal.reason, MediaProblem::TooDeep);
         assert!(refusal.to_string().contains("nest deeper than"));
         // results nested exactly to the bound are read normally
         let mut ok = json!({ "type": "text", "text": "fine" });
@@ -691,7 +715,7 @@ mod tests {
             { "type": "video", "mime": "video/mp4", "data": "AA==" },
         ]))]);
         let refusal = undeclared_media(&messages, AUDIO).unwrap();
-        assert_eq!(refusal.kind, Some(InputKind::Video));
+        assert_eq!(refusal.reason, MediaProblem::Unsupported(InputKind::Video));
         // a transport other than inline is no declaration of inline bytes
         const BY_URL: &[InputMapping] = &[InputMapping::new(
             "responses",
@@ -699,14 +723,14 @@ mod tests {
             InputTransport::Url,
         )];
         assert_eq!(
-            undeclared_media(&messages, BY_URL).unwrap().kind,
-            Some(InputKind::Audio)
+            undeclared_media(&messages, BY_URL).unwrap().reason,
+            MediaProblem::Unsupported(InputKind::Audio)
         );
     }
 
     #[test]
-    #[should_panic(expected = "no router content block carries")]
-    fn a_declaration_of_audio_is_refused_while_the_router_has_no_audio_block() {
+    #[should_panic(expected = "the router does not accept")]
+    fn a_declaration_of_audio_is_refused_while_the_router_rejects_audio() {
         probe::assert_carried(&[InputMapping::new(
             "responses",
             InputKind::Audio,

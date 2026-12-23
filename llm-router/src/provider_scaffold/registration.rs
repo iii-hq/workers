@@ -96,6 +96,11 @@ pub fn decode_guarded<T: DeserializeOwned>(
     on_bad_request: &dyn Fn(serde_json::Error) -> Error,
     on_refused: &dyn Fn(serde_json::Error) -> Error,
 ) -> Result<T, Error> {
+    if !payload.is_object() {
+        return Err(on_bad_request(
+            <serde_json::Error as serde::de::Error>::custom("expected a request with named fields"),
+        ));
+    }
     if let Some(refusal) = payload
         .get("messages")
         .and_then(|messages| super::inputs::undeclared_media(messages, declared))
@@ -198,5 +203,27 @@ mod media_guard_tests {
     fn a_payload_that_does_not_decode_keeps_its_old_error() {
         let error = decode(&[], json!({ "messages": "not a list" })).unwrap_err();
         assert!(matches!(error, Error::Serde(_)), "{error:?}");
+    }
+
+    #[test]
+    fn direct_calls_require_named_fields_for_requests_and_messages() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Request {
+            messages: Vec<crate::types::messages::AgentMessage>,
+        }
+        let audio = json!({ "type": "audio", "mime": "audio/wav", "data": "AA==" });
+        for payload in [
+            json!([[{ "role": "user", "timestamp": 1, "content": [audio] }]]),
+            json!({ "messages": [["user", [audio], 1]] }),
+            with(json!([["audio", "audio/wav", "AA=="]])),
+            with(json!([{ "type": "function_result", "function_call_id": "c",
+                          "content": [["video", "video/mp4", "AA=="]] }])),
+        ] {
+            // Serde also accepts positional structs. The object-only walk
+            // must not silently skip the content in that representation.
+            let decoded: Request = serde_json::from_value(payload.clone()).unwrap();
+            assert_eq!(decoded.messages.len(), 1);
+            assert!(decode_guarded::<Request>(payload, &[], &sdk_decode_error, &refused).is_err());
+        }
     }
 }

@@ -115,12 +115,9 @@ pub fn make_count_tokens(
             if let Some(refusal) =
                 crate::provider_scaffold::inputs::undeclared_media(&messages, &[])
             {
-                let message = if refusal.kind.is_some() {
-                    format!("messages hold media the router does not send yet: {refusal}")
-                } else {
-                    format!("messages cannot be checked for media: {refusal}")
-                };
-                return Err(RouterError::new(RouterCode::InvalidRequest, message).into());
+                return Err(
+                    RouterError::new(RouterCode::InvalidRequest, refusal.to_string()).into(),
+                );
             }
             let model = req.model.clone().unwrap_or_default();
             if model.is_empty() && req.provider.is_none() {
