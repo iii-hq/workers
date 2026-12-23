@@ -13,6 +13,7 @@
 import { defineApp } from '@iii-dev/native-ui'
 import { BackPage } from './pages/back'
 import { CodePage } from './pages/code'
+import { ConfigPage } from './pages/config'
 import { DayPage } from './pages/day'
 import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
@@ -31,6 +32,7 @@ defineApp({
     logs: screen(LogsPage),
     request: screen(RequestPage),
     values: screen(ValuesPage),
+    config: screen(ConfigPage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     day: screen(DayPage),

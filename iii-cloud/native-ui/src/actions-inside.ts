@@ -4,11 +4,12 @@
  * to a message, a key or a log, whatever comes of it.
  */
 
-import { iii, type JsonObject } from '@iii-dev/native-ui'
+import { iii, type JsonObject, type JsonValue } from '@iii-dev/native-ui'
 import { isLost, once, write } from './actions'
 import { type Env, list, obj, str, time } from './model/api'
+import { type Config, draftMark, readConfig } from './model/config'
 import { and, called, Refusal, why } from './model/words'
-import { again, againEnv, cloud, envPath, toast } from './store'
+import { again, againEnv, cloud, envPath, toast, type World } from './store'
 
 export const SAVE = 'iii-cloud::values::save'
 export const GENERATE = 'iii-cloud::secret::generate'
@@ -105,5 +106,68 @@ export const restart = (env: Env, groups: readonly string[]): Promise<boolean | 
     } finally {
       again((k) => k.startsWith('setters'))
       againEnv(env.id)
+    }
+  })
+
+/** Whether this person's part in the team lets them change it; a part nobody says is let through, and iii cloud answers. */
+export function mayChange(world: World, env: Pick<Env, 'teamId' | 'production'>): boolean {
+  const role = world.look().value?.teams.find((t) => t.id === env.teamId)?.role
+  return !role || (env.production ? role === 'owner' || role === 'admin' : role !== 'viewer')
+}
+
+/** What the workers are told, and its versions, once more; what a version changed never changes. */
+export const againConfig = (envId: string): void => again((k) => k.startsWith('config') && k.includes(envId))
+/** What the workers are told changes one thing at a time. */
+export const configKey = (env: Pick<Env, 'id'>): string => `config ${env.id}`
+async function configured(env: Env, path: string, body: JsonObject, method: 'POST' | 'PATCH'): Promise<void> {
+  try {
+    // The same change asked again is the same; another value is another change.
+    await write(`config ${env.id} ${path} ${JSON.stringify(body)}`, `${envPath(env)}/config/${path}`, body, method)
+  } finally {
+    againConfig(env.id)
+  }
+}
+/** Changes the draft, which nothing reads until it is applied; null: back to where the value came from. */
+export const setDraft = (env: Env, workers: Record<string, Record<string, JsonValue>>): Promise<boolean | null> =>
+  once(configKey(env), async () => {
+    try {
+      await configured(env, 'draft', { workers }, 'PATCH')
+      return true
+    } catch (e) {
+      toast(`The draft stays as it was: ${why(e)}`, 'error')
+      return false
+    }
+  })
+/** Applies the draft that was on the screen, or goes back to a version, when nobody changed anything meanwhile. */
+export const applyConfig = (env: Env, seen: Config, back: number | null): Promise<boolean | null> =>
+  once(configKey(env), async () => {
+    let sent = false
+    try {
+      const now = readConfig(await cloud(`${envPath(env)}/config`))
+      if (!now || (back === null ? draftMark(now) !== draftMark(seen) : now.version !== seen.version)) {
+        againConfig(env.id)
+        toast('Somebody changed it meanwhile. Nothing was sent.', 'error')
+        return false
+      }
+      sent = true
+      await configured(
+        env,
+        back === null ? 'apply' : `versions/${back}/restore`,
+        { expected_version: seen.version },
+        'POST',
+      )
+      toast(
+        back === null ? `${called(env)} takes the changes` : `${called(env)} goes back to version ${back}`,
+        'success',
+      )
+      return true
+    } catch (e) {
+      toast(
+        sent && isLost(e)
+          ? 'No answer. Look at which version is in use before you try again.'
+          : `Nothing changed: ${why(e)}`,
+        'error',
+      )
+      return false
     }
   })

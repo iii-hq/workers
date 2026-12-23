@@ -1,0 +1,622 @@
+/**
+ * What each worker of an environment is told, version by version: the "i" of
+ * each one, what it changed, and the fields as they were in it. A change goes
+ * into the draft, and the draft is held to be applied.
+ */
+
+import {
+  type Accessor,
+  Button,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  EmptyState,
+  For,
+  Icon,
+  type JsonValue,
+  ListRow,
+  onCleanup,
+  Row,
+  Scroll,
+  Segmented,
+  Show,
+  Slider,
+  Spinner,
+  Text,
+  Timestamp,
+  ValueView,
+} from '@iii-dev/native-ui'
+import { isBusy } from '../actions'
+import { againConfig, applyConfig, configKey, mayChange, setDraft } from '../actions-inside'
+import { type Act, type Env, readActivity } from '../model/api'
+import {
+  type Change,
+  type Config,
+  type ConfigVersion,
+  changedOf,
+  dropOf,
+  type Field,
+  fieldsOf,
+  idOf,
+  pastOf,
+  readChanges,
+  readConfig,
+  readVersions,
+  restartsOf,
+  rulerOf,
+  said,
+  same,
+} from '../model/config'
+import { clean } from '../model/logs'
+import { and, DAY, MINUTE, many, Refusal, SECOND, why } from '../model/words'
+import { type Ask, cloud, envPath, FN, useRead, useReads, type World } from '../store'
+import { HoldOr } from './give'
+import { Each, Heading } from './parts'
+import { Release, type ReleaseState } from './release'
+
+const sure = <T,>(value: T | null): T => {
+  if (value === null) throw new Refusal('unreadable', 'iii cloud answered something this app doesn’t know')
+  return value
+}
+const configAsk = (e: Env): Ask<Config> => ({
+  key: `config ${e.id}`,
+  every: MINUTE,
+  run: async () => sure(readConfig(await cloud(`${envPath(e)}/config`))),
+})
+const versionsAsk = (e: Env): Ask<ConfigVersion[]> => ({
+  key: `config-versions ${e.id}`,
+  every: MINUTE,
+  run: async () => sure(readVersions(await cloud(`${envPath(e)}/config/versions`))),
+})
+/** What a version changed; against another one, what going to it from there would. A version never changes again. */
+const changesAsk = (e: Env, n: number, against?: number): Ask<Change[]> => ({
+  key: `changes config ${e.id} ${n} ${against ?? ''}`,
+  every: DAY,
+  run: async () =>
+    sure(readChanges(await cloud(`${envPath(e)}/config/versions/${n}/diff`, against ? { against } : undefined))),
+})
+/** Who applied them: a version has only the number of the person. */
+const appliedAsk = (e: Env): Ask<readonly Act[]> => ({
+  key: `config-acts ${e.id}`,
+  every: 5 * MINUTE,
+  run: async () =>
+    readActivity(
+      await cloud(`/teams/${e.teamId}/projects/${e.projectId}/activity`, { type: 'config', environment: e.id }),
+    ),
+})
+/** As many versions as stand side by side. */
+const SHOWN = 8
+const SOURCE: Record<Field['source'], string> = {
+  default: 'default',
+  manifest: 'set in worker-compose.yaml',
+  managed: 'set by iii cloud',
+  ui: 'set here',
+}
+
+interface Line {
+  worker: string
+  key: string
+  before: JsonValue
+  after: JsonValue
+}
+
+export function ConfigView(props: {
+  world: World
+  env: Accessor<Env>
+  /** The versions and what they changed beside the fields, and not over them. */
+  halves: boolean
+}) {
+  const env = () => props.env()
+  const kept = useRead<Config>(() => configAsk(env()))
+  const history = useRead<ConfigVersion[]>(() => versionsAsk(env()))
+  const config = () => kept().value
+  const versions = () => history().value ?? []
+  const pending = createMemo(() => versions().find((v) => v.status === 'pending') ?? null)
+  createEffect(() => {
+    if (!pending()) return
+    const id = env().id
+    let next: ReturnType<typeof setTimeout>
+    const wait = () => {
+      next = setTimeout(() => {
+        againConfig(id)
+        wait()
+      }, 5 * SECOND)
+    }
+    wait()
+    onCleanup(() => clearTimeout(next))
+  })
+  const recent = createMemo(() => versions().slice(-SHOWN))
+  const next = () => Math.max(config()?.version ?? 0, versions()[versions().length - 1]?.number ?? 0) + 1
+  const activity = useRead<readonly Act[]>(() => appliedAsk(env()))
+  const who = (v: ConfigVersion) => activity().value?.find((a) => a.person && a.person === v.by)?.who ?? null
+
+  const changes = useReads<Change[]>(() => recent().map((v) => changesAsk(env(), v.number)))
+  const changed = createMemo(
+    () =>
+      new Map(recent().map((v) => [v.number, changes().get(`changes config ${env().id} ${v.number} `)?.value ?? []])),
+  )
+
+  const drafted = createMemo(() => {
+    const c = config()
+    return c ? changedOf(c) : []
+  })
+  const [picked, setPicked] = createSignal<number | null>(null)
+  const [open, setOpen] = createSignal<string | null>(null)
+  const [all, setAll] = createSignal(false)
+  createEffect(() => {
+    env().id
+    setPicked(null)
+    setOpen(null)
+  })
+  /** The version in view; null: the draft. Until one is picked, the draft where it has something, else the one in use. */
+  const view = createMemo<ConfigVersion | null>(() => {
+    const n = picked()
+    if (n === next() || (n === null && (drafted().length || open()))) return null
+    return versions().find((v) => v.number === (n ?? config()?.version)) ?? null
+  })
+  const goesBack = createMemo(() => {
+    const [v, c] = [view(), config()]
+    return v && c?.version && v.number !== c.version && v.status === 'good' ? { v, from: c.version } : null
+  })
+  const back = useReads<Change[]>(() => {
+    const g = goesBack()
+    return g ? [changesAsk(env(), g.v.number, g.from)] : []
+  })
+  const would = createMemo<readonly Change[]>(() => back().values()[0]?.value ?? [])
+  const wouldBe = createMemo(() => new Map(would().map((c) => [idOf(c), c])))
+  const lines = createMemo<readonly Line[]>(() => {
+    const v = view()
+    if (v) return changed().get(v.number) ?? []
+    return drafted().map((f) => ({ worker: f.worker, key: f.key, before: f.value, after: f.draft }))
+  })
+  const fields = createMemo(() => {
+    const c = config()
+    return c ? fieldsOf(c) : []
+  })
+  const isSet = (f: Field) => f.source === 'ui' || f.changed || wouldBe().has(idOf(f))
+  const some = () => fields().some(isSet)
+  const workers = createMemo(() =>
+    (config()?.workers ?? [])
+      .map((w) => ({ ...w, fields: all() || !some() ? w.fields : w.fields.filter(isSet) }))
+      .filter((w) => w.fields.length),
+  )
+  const past = (id: string) => pastOf(id, recent(), changed())
+  const setBy = (f: Field): string => {
+    if (f.source !== 'ui') return SOURCE[f.source]
+    const [last] = [...past(idOf(f))].reverse()
+    const v = last?.version ? versions().find((x) => x.number === last.version) : undefined
+    return v ? `${who(v) ?? 'set'}, version ${v.number}` : SOURCE.ui
+  }
+  const opened = createMemo(() => fields().find((f) => idOf(f) === open()) ?? null)
+  const may = () => props.world.can(FN.write) && mayChange(props.world, env())
+  const busy = () => isBusy(configKey(env()))
+  const change = (f: Field, value: JsonValue) => void setDraft(env(), { [f.worker]: { [f.key]: value } })
+  const seen = () => config() as Config
+
+  const stateOf = (v: ConfigVersion): ReleaseState =>
+    v.status === 'failed'
+      ? 'failed'
+      : v.status === 'pending'
+        ? 'coming'
+        : v.number === config()?.version
+          ? 'live'
+          : 'past'
+  const slots = () => [...recent().map((v) => v.number), ...(may() ? [next()] : [])]
+  const word = (v: ConfigVersion) =>
+    v.status === 'failed'
+      ? 'failed'
+      : v.status === 'pending'
+        ? 'starting'
+        : v.number === config()?.version
+          ? 'in use'
+          : 'was good'
+
+  const Versions = () => (
+    <Column gap={10} testTag="versions">
+      <Row gap={8} align="center">
+        <Show
+          when={view()}
+          fallback={
+            <Text role="small" tone="muted" testTag="in-view" weight={1}>
+              {drafted().length
+                ? `Version ${next()}, not applied yet`
+                : may()
+                  ? `Version ${next()} starts with your first change`
+                  : 'Nobody changed anything here yet'}
+            </Text>
+          }
+        >
+          {(v) => (
+            <>
+              <Text role="small" tone="muted" testTag="in-view">
+                {`Version ${v().number}${who(v()) ? `, ${who(v())}` : ''}`}
+              </Text>
+              <Timestamp at={v().at} style="dateTime" role="codeSmall" tone="muted" weight={1} />
+              <Text role="small" tone={v().status === 'failed' ? 'danger' : 'muted'} testTag="is">
+                {word(v())}
+              </Text>
+            </>
+          )}
+        </Show>
+      </Row>
+      <Show when={recent().length}>
+        <Column gap={6}>
+          <Row align="end">
+            <For each={slots()}>
+              {(n) => (
+                <Column weight={1} align="center">
+                  <Release
+                    size="large"
+                    label={`Version ${n}`}
+                    state={
+                      (recent().find((v) => v.number === n) &&
+                        stateOf(recent().find((v) => v.number === n) as ConfigVersion)) ??
+                      (drafted().length ? 'coming' : 'missing')
+                    }
+                  />
+                </Column>
+              )}
+            </For>
+          </Row>
+          <Segmented
+            testTag="version"
+            compact
+            options={slots().map(String)}
+            selected={slots().indexOf(view()?.number ?? next())}
+            onSelect={(i) => {
+              setPicked(slots()[i])
+              setOpen(null)
+            }}
+          />
+        </Column>
+      </Show>
+    </Column>
+  )
+  const Changed = () => (
+    <Column gap={10} testTag="changes">
+      <Show when={!view() && !lines().length && may()}>
+        <Text role="title" size={24}>
+          Change a value below
+        </Text>
+      </Show>
+      <For each={lines().slice(0, 6)}>
+        {(l) => {
+          const [was, is] = [clean(said(l.key, l.before, false), 60), clean(said(l.key, l.after), 60)]
+          const size = () => (lines().length > 2 || was.length + is.length > 18 ? 15 : 26)
+          return (
+            <Column>
+              <Text role="small" tone="muted" maxLines={1} overflow="middle">
+                {`${l.worker} ${l.key}`}
+              </Text>
+              <Row gap={8} align="center" wrap>
+                <Text role="code" size={size()} tone="muted" maxLines={2}>
+                  {`${was} →`}
+                </Text>
+                <Text role="code" size={size()} maxLines={2}>
+                  {is}
+                </Text>
+              </Row>
+            </Column>
+          )
+        }}
+      </For>
+      <Text role="small" tone="muted" visible={lines().length > 6}>
+        {`and ${lines().length - 6} more`}
+      </Text>
+    </Column>
+  )
+  const Turn = (at: { f: Accessor<Field> }) => {
+    const f = () => at.f()
+    const numbers = createMemo(() => {
+      const had = past(idOf(f())).flatMap((p) => (typeof p.value === 'number' ? [p.value] : []))
+      return [f().value, f().draft].every((v) => typeof v === 'number')
+        ? { had, ruler: rulerOf([...had, f().value as number]) }
+        : null
+    })
+    const [turned, setTurned] = createSignal<number | null>(null)
+    createEffect(() => {
+      f().draft
+      setTurned(null)
+    })
+    return (
+      <Column gap={10} testTag="turn">
+        <Text role="small" tone="muted">
+          {f().groups.length
+            ? `${and(f().groups)} ${f().groups.length > 1 ? 'restart' : 'restarts'} to read it.`
+            : `${f().worker} reads it at once.`}
+        </Text>
+        <Show when={numbers()?.ruler}>
+          {(r) => (
+            <Slider
+              testTag="ruler"
+              a11yLabel={`${f().worker} ${f().key}`}
+              value={turned() ?? (f().draft as number)}
+              min={r().min}
+              max={r().max}
+              step={r().step}
+              marks={numbers()?.had ?? []}
+              label={said(f().key, turned() ?? f().draft)}
+              enabled={!busy()}
+              onChange={setTurned}
+              onCommit={(v) => change(f(), v)}
+            />
+          )}
+        </Show>
+        <ValueView
+          testTag="exact"
+          value={f().draft}
+          base={f().value}
+          editable={!busy()}
+          onEdit={(path, v) => change(f(), put(f().draft, path, v))}
+        />
+        <Row gap={8} wrap>
+          <For
+            each={past(idOf(f()))
+              .filter((p) => p.version && !same(p.value, f().draft))
+              .slice(-3)}
+          >
+            {(p) => (
+              <Button
+                testTag={`had:${p.version}`}
+                kind="outline"
+                small
+                enabled={!busy()}
+                onPress={() => change(f(), p.value)}
+              >
+                {`${clean(said(f().key, p.value), 20)}, version ${p.version}`}
+              </Button>
+            )}
+          </For>
+          <Show when={f().source === 'ui' || (f().changed && f().source === 'default')}>
+            <Button testTag="default" kind="outline" small enabled={!busy()} onPress={() => change(f(), null)}>
+              Its default
+            </Button>
+          </Show>
+        </Row>
+      </Column>
+    )
+  }
+  const Fields = () => (
+    <Column gap={18} testTag="fields">
+      <Each of={workers()} id={(w) => w.name} first={3} step={2}>
+        {(w) => (
+          <Column>
+            <Row gap={8} align="center">
+              <Text role="strong" weight={1} maxLines={1}>
+                {w().name}
+              </Text>
+              <Text role="small" tone="muted">
+                {w().ours === true ? 'yours' : w().ours === false ? 'from the registry' : ''}
+              </Text>
+            </Row>
+            <Divider />
+            <Each of={w().fields} id={idOf} first={6} step={4}>
+              {(f) => {
+                const other = () => wouldBe().get(idOf(f()))
+                const is = () => clean(said(f().key, view() ? (other() ? other()?.after : f().value) : f().draft), 24)
+                const was = () =>
+                  (view() ? other() : f().changed) ? `${clean(said(f().key, f().value, false), 12)} →` : ''
+                return (
+                  <ListRow
+                    testTag={`field:${idOf(f())}`}
+                    title={f().key}
+                    subtitle={setBy(f())}
+                    selected={open() === idOf(f())}
+                    leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
+                    trailing={
+                      <Row gap={6} align="center">
+                        <Text role="codeSmall" tone="muted" visible={!!was()}>
+                          {was()}
+                        </Text>
+                        <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
+                          {is()}
+                        </Text>
+                      </Row>
+                    }
+                    onPress={
+                      f().editable && may()
+                        ? () => {
+                            setOpen((o) => (o === idOf(f()) ? null : idOf(f())))
+                            setPicked(open() ? next() : null)
+                          }
+                        : undefined
+                    }
+                  />
+                )
+              }}
+            </Each>
+          </Column>
+        )}
+      </Each>
+      <Show when={some()}>
+        <Button testTag="all-fields" kind="ghost" onPress={() => setAll((on) => !on)}>
+          {all() ? 'Only what somebody set' : 'Show the defaults and the fixed ones too'}
+        </Button>
+      </Show>
+    </Column>
+  )
+  const restarts = (groups: readonly string[]) =>
+    groups.length ? `${and(groups)} ${groups.length > 1 ? 'restart' : 'restarts'}` : 'Read at once, nothing restarts'
+  const Foot = () => (
+    <Show
+      when={pending()}
+      fallback={
+        <Show
+          when={!view() && drafted().length}
+          fallback={
+            <Show when={would().length ? goesBack() : null}>
+              {(g) => (
+                <Half
+                  title={`${many(would().length, 'field')} would change`}
+                  text={restarts(restartsOf(fields().filter((f) => wouldBe().has(idOf(f)))))}
+                >
+                  <Show when={may()}>
+                    <HoldOr
+                      testTag="go-back"
+                      env={env()}
+                      primary
+                      text="Go back"
+                      loading={busy()}
+                      enabled={!busy()}
+                      onDone={() => {
+                        const n = g().v.number
+                        void applyConfig(env(), seen(), n).then((ok) => ok && setPicked(null))
+                      }}
+                    />
+                  </Show>
+                </Half>
+              )}
+            </Show>
+          }
+        >
+          <Half title={many(drafted().length, 'change')} text={restarts(restartsOf(drafted()))}>
+            <Show when={may()}>
+              <Button
+                testTag="drop"
+                kind="outline"
+                enabled={!busy()}
+                onPress={() => void setDraft(env(), dropOf(drafted()))}
+              >
+                Drop
+              </Button>
+              <HoldOr
+                testTag="apply"
+                env={env()}
+                primary
+                text="Apply"
+                loading={busy()}
+                enabled={!busy()}
+                onDone={() => {
+                  setOpen(null)
+                  void applyConfig(env(), seen(), null).then((ok) => ok && setPicked(null))
+                }}
+              />
+            </Show>
+          </Half>
+        </Show>
+      }
+    >
+      {(v) => (
+        <Half
+          title={`Version ${v().number} is starting`}
+          text={v().restarts.length ? `${restarts(v().restarts)} now` : 'Nothing restarts'}
+        />
+      )}
+    </Show>
+  )
+  const Top = () => (
+    <Column gap={14} padding={16}>
+      <Versions />
+      <Changed />
+      <Show when={opened()}>
+        {(f) => (
+          <>
+            <Heading title={`${f().worker} ${f().key}`} />
+            <Turn f={f} />
+          </>
+        )}
+      </Show>
+      <Text role="small" tone="muted" visible={!may()} testTag="cant-change">
+        {props.world.can(FN.write)
+          ? 'Your part in the team reads these. Ask an owner of the team to change one.'
+          : 'They can’t be changed from here: the iii-cloud worker on this computer is too old for it.'}
+      </Text>
+    </Column>
+  )
+  return (
+    <Show
+      when={config()}
+      fallback={
+        <Show
+          when={kept().error}
+          fallback={
+            <Column padding={32} align="center">
+              <Spinner />
+            </Column>
+          }
+        >
+          {(e) => (
+            <EmptyState
+              testTag="config-failed"
+              icon="sliders-horizontal"
+              title="Couldn’t read what they are told"
+              description={`${why(e())}.`}
+            />
+          )}
+        </Show>
+      }
+    >
+      <Show
+        when={fields().length}
+        fallback={
+          <EmptyState
+            testTag="no-config"
+            icon="sliders-horizontal"
+            title="Nothing to tell them"
+            description="No worker here takes a configuration."
+          />
+        }
+      >
+        <Show
+          when={props.halves}
+          fallback={
+            <Column weight={1}>
+              <Scroll weight={1} testTag="config-body">
+                <Top />
+                <Divider />
+                <Column padding={16}>
+                  <Fields />
+                </Column>
+              </Scroll>
+              <Foot />
+            </Column>
+          }
+        >
+          <Row weight={1} align="stretch">
+            <Column weight={1}>
+              <Scroll weight={1}>
+                <Top />
+              </Scroll>
+              <Foot />
+            </Column>
+            <Divider vertical />
+            <Column weight={1}>
+              <Scroll weight={1} padding={16}>
+                <Fields />
+              </Scroll>
+            </Column>
+          </Row>
+        </Show>
+      </Show>
+    </Show>
+  )
+}
+
+/** The value with another one at this place in it. */
+function put(value: JsonValue, path: readonly (string | number)[], to: JsonValue): JsonValue {
+  if (!path.length) return to
+  const [at, ...rest] = path
+  if (Array.isArray(value)) return value.map((v, i) => (i === at ? put(v, rest, to) : v))
+  const o = (value ?? {}) as Record<string, JsonValue>
+  return { ...o, [at]: put(o[at] ?? null, rest, to) }
+}
+
+/** What would happen on one side and the hand on the other. */
+function Half(props: { title: string; text: string; children?: unknown }) {
+  return (
+    <>
+      <Divider />
+      <Row gap={10} align="center" padding={[10, 16]} testTag="foot">
+        <Column weight={1}>
+          <Text role="smallStrong">{props.title}</Text>
+          <Text role="small" tone="muted">
+            {props.text}
+          </Text>
+        </Column>
+        {props.children as never}
+      </Row>
+    </>
+  )
+}

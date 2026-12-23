@@ -1,4 +1,5 @@
 /** The inside of an environment as iii cloud keeps it: its values, and what a change of one leaves behind. */
+import { answerConfig, type Configured, configured } from './config'
 import type { Worker } from './fake'
 import { valuesOf } from './values'
 import { answer, at, iso, type Json, NOW } from './world'
@@ -16,6 +17,8 @@ export interface Inside {
   applies: string | null
   activity: Json[]
   save: 'ok' | 'role' | 'api_key'
+  /** What the workers are told, by environment; one that isn't here is told nothing. */
+  config: Record<string, Configured>
 }
 export const SECRET = 'sk_kept-in-the-cloud'
 /** Every name of a project, by who reads it. */
@@ -33,7 +36,13 @@ const SET: Record<string, [string, number]> = {
 }
 
 export function inside(): Inside {
-  const of: Inside = { values: {}, applies: 'after_restart:app', activity: [], save: 'ok' }
+  const of: Inside = {
+    values: {},
+    applies: 'after_restart:app',
+    activity: [],
+    save: 'ok',
+    config: { 'cour-prod': configured() },
+  }
   let n = 0
   for (const env of [
     'shop-prod',
@@ -115,6 +124,11 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
   w.more['iii-cloud::api'] = (p, host) => {
     const [path, q] = [String(p.path), (p.query ?? {}) as Json]
     const refused = Object.keys(w.cloud.refused).some((end) => path.endsWith(end))
+    const config = /\/environments\/([^/]+)\/config(\/.*)?$/.exec(path)
+    if (config && !refused)
+      return of.config[config[1]]
+        ? answerConfig(of.config[config[1]], 'GET', config[2] ?? '', q, {})
+        : { status: 200, body: { version: 0, draft_changed: false, workers: [], versions: [] } }
     const vars = /\/environments\/([^/]+)\/variables$/.exec(path)
     if (vars && !refused) {
       const env = vars[1]
@@ -138,12 +152,37 @@ export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: I
       const entries = Object.entries(of.values)
         .filter(([env]) => env.startsWith(project.slice(0, 4)))
         .flatMap(([env, all]) => Object.entries(all).map(([name, k]) => wrote(env, name, k)))
-        .concat(of.activity)
+        .concat(
+          of.activity,
+          Object.entries(of.config)
+            .filter(([env]) => env.startsWith(project.slice(0, 4)))
+            .flatMap(([env, c]) =>
+              c.versions.map((v) => ({
+                id: `config-${env}-${v.number}`,
+                at: iso(v.at),
+                actor: { type: 'user', id: `user-${v.by.toLowerCase()}`, name: v.by },
+                type: 'config.apply',
+                environment_id: env,
+                summary: `Applied config version ${v.number}.`,
+              })),
+            ),
+        )
         .filter((a) => String(a.type).startsWith(String(q.type)))
         .sort((a, b) => Date.parse(String(b.at)) - Date.parse(String(a.at)))
       return { status: 200, body: { entries, next_cursor: null } }
     }
     return api ? api(p, host) : answer(w.cloud, 'GET', path, q)
+  }
+  const change = w.more['iii-cloud::api::write']
+  w.more['iii-cloud::api::write'] = (p, host) => {
+    const [method, path] = [String(p.method), String(p.path)]
+    const refused = Object.keys(w.cloud.refused).some((end) => path.endsWith(end))
+    const config = /\/environments\/([^/]+)\/config(\/.*)$/.exec(path)
+    if (config && !refused) {
+      w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
+      return answerConfig(of.config[config[1]], method, config[2], {}, (p.body ?? {}) as Json)
+    }
+    return change ? change(p, host) : answer(w.cloud, method, path, {}, p.idempotency_key, p.body)
   }
   return w
 }

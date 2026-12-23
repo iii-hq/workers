@@ -357,7 +357,7 @@ export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; f
 }
 
 /** Held where it changes production, a tap elsewhere. */
-function HoldOr(props: {
+export function HoldOr(props: {
   env: Env
   text: string
   onDone: () => void

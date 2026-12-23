@@ -1,0 +1,213 @@
+/** What the workers are told, on screen: versions, a draft, and what is held. */
+import type { TestHost } from '@iii-dev/native-ui/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { app, called, DESK, FOLD, hold, read, tagged, worker } from './fake'
+import { giveInside, type Inside, inside, SECRET } from './inside'
+import { type Json, status, TEAM, world } from './world'
+
+let host: TestHost
+afterEach(() => {
+  const { exceptions, violations } = host
+  const all = JSON.stringify([host.tree(), host.toasts, host.logs, host.clipboard])
+  host.dispose()
+  expect([exceptions, violations]).toEqual([[], []])
+  expect(all).not.toContain(SECRET)
+})
+async function open(of: Inside = inside(), env = {}, id = 'cour-prod', w = giveInside(worker(world()), of)) {
+  host = await app(w, { env })
+  await host.mount('config', { id })
+  await host.tick(300)
+  return w
+}
+const drafted = (...set: [string, string, unknown][]): Inside => {
+  const of = inside()
+  of.config['cour-prod'].draft = set
+  return of
+}
+const there = (tag: string) => tagged(host, tag).length > 0
+const said = () => host.toasts.map((t) => t.text)
+const sent = () =>
+  called(host, 'iii-cloud::api::write').map((p) => [p.method, String(p.path).split('/config')[1], p.body])
+const version = async (n: number) => {
+  await host.select('version', (host.prop('version', 'options') as string[]).indexOf(String(n)))
+  await host.tick(200)
+}
+
+describe('the versions', () => {
+  it('begin at the one in use, with who applied it and what it changed', async () => {
+    await open()
+    expect(host.prop('version', 'options')).toEqual(['2', '3', '4', '5', '6', '7', '8', '9', '10'])
+    expect(read(host, 'in-view')).toEqual(['Version 9, Ana'])
+    expect(read(host, 'is')).toEqual(['in use'])
+    expect(read(host, 'changes')).toEqual(['http timeout_ms', '10000 →', '8000 ms'])
+    expect(there('foot')).toBe(false)
+  })
+  it('say which one failed, and offer no way back to it', async () => {
+    await open()
+    await version(6)
+    expect(read(host, 'is')).toEqual(['failed'])
+    expect(read(host, 'changes')).toContain('100000')
+    expect(there('go-back')).toBe(false)
+  })
+  it('go back to a good one: what would change, who restarts, and a hold', async () => {
+    await open()
+    await version(7)
+    expect(read(host, 'foot')).toEqual(['2 fields would change', 'app restarts', 'Hold to go back'])
+    expect(read(host, 'field:notify near_km')).toEqual(expect.arrayContaining(['2 →', '4 km']))
+    await hold(host, 'go-back')
+    await host.tick(300)
+    expect(sent()).toEqual([['POST', '/versions/7/restore', { expected_version: 9 }]])
+    expect(said()).toEqual(['courier production goes back to version 7'])
+    expect(read(host, 'foot')).toEqual(['Version 10 is starting', 'app restarts now'])
+  })
+  it('are read again soon while one is starting', async () => {
+    const of = inside()
+    of.config['cour-prod'].versions[8].status = 'pending'
+    await open(of)
+    expect(read(host, 'is')).toEqual(['starting'])
+    of.config['cour-prod'].versions[8].status = 'good'
+    await host.tick(6000)
+    expect(read(host, 'is')).toEqual(['in use'])
+  })
+})
+
+describe('a change', () => {
+  it('goes into the draft, which nothing reads, and only the hold applies it', async () => {
+    await open()
+    await host.press('field:notify near_km')
+    expect(host.prop('ruler', 'marks')).toEqual([5, 3, 4, 2])
+    expect(read(host, 'turn')).toContain('app restarts to read it.')
+    await host.slide('ruler', 1)
+    await host.tick(300)
+    expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 1 } } }]])
+    expect(read(host, 'in-view')).toEqual(['Version 10, not applied yet'])
+    expect(read(host, 'changes')).toEqual(['notify near_km', '2 →', '1 km'])
+    expect(read(host, 'foot')).toEqual(expect.arrayContaining(['1 change', 'app restarts']))
+    await hold(host, 'apply', 200)
+    expect(sent()).toHaveLength(1)
+    await hold(host, 'apply')
+    await host.tick(300)
+    expect(sent()[1]).toEqual(['POST', '/apply', { expected_version: 9 }])
+    expect(said()).toEqual(['courier production takes the changes'])
+  })
+  it('sends nothing when somebody added to the draft meanwhile', async () => {
+    const of = drafted(['notify', 'near_km', 1])
+    await open(of)
+    of.config['cour-prod'].draft.push(['http', 'timeout_ms', 1])
+    await hold(host, 'apply')
+    await host.tick(300)
+    expect(sent()).toEqual([])
+    expect(said()).toEqual(['Somebody changed it meanwhile. Nothing was sent.'])
+    // And now both are on the screen.
+    expect(read(host, 'foot')[0]).toBe('2 changes')
+  })
+  it('is dropped, back to what is in use', async () => {
+    await open(drafted(['notify', 'near_km', 1], ['notify', 'quiet', true]))
+    await host.press('drop')
+    await host.tick(300)
+    expect(sent()).toEqual([['PATCH', '/draft', { workers: { notify: { near_km: 2, quiet: null } } }]])
+    expect(read(host, 'in-view')).toEqual(['Version 9, Ana'])
+  })
+  it('takes a value it had, and its default', async () => {
+    await open()
+    await host.press('field:notify near_km')
+    expect(tagged(host, 'had:')).toEqual(['2', '7'])
+    await host.press('had:2')
+    await host.tick(300)
+    await host.press('default')
+    await host.tick(300)
+    expect(sent().map((s) => s[2])).toEqual([
+      { workers: { notify: { near_km: 3 } } },
+      { workers: { notify: { near_km: null } } },
+    ])
+    expect(read(host, 'changes')).toEqual(['notify near_km', '2 →', '5 km'])
+  })
+  it('of a word or a switch is written as what it is', async () => {
+    await open()
+    await host.press('all-fields')
+    await host.press('field:notify quiet')
+    expect(there('ruler')).toBe(false)
+    await host.edit('exact', [], true)
+    await host.tick(300)
+    expect(sent()[0][2]).toEqual({ workers: { notify: { quiet: true } } })
+  })
+  it('that iii cloud refuses leaves the draft as it was, and says why', async () => {
+    const w = giveInside(worker(world()), inside())
+    w.more['iii-cloud::api::write'] = () => ({
+      status: 422,
+      body: { error: { code: 'INVALID', message: 'workers.notify.near_km must be above 0.' } },
+    })
+    await open(inside(), {}, 'cour-prod', w)
+    await host.press('field:notify near_km')
+    await host.slide('ruler', 0)
+    await host.tick(300)
+    expect(said()).toEqual(['The draft stays as it was: workers.notify.near_km must be above 0'])
+  })
+})
+
+describe('the fields', () => {
+  it('are the ones somebody set, and all of them when asked', async () => {
+    await open()
+    expect(tagged(host, 'field:')).toEqual([
+      'http timeout_ms',
+      'http cors.max_age_s',
+      'api eta.refresh_s',
+      'api page_size',
+      'notify near_km',
+      'notify greeting',
+    ])
+    expect(read(host, 'field:notify near_km')).toEqual(expect.arrayContaining(['Leo, version 8', '2 km']))
+    await host.press('all-fields')
+    expect(read(host, 'field:http port')).toContain('set by iii cloud')
+    expect(read(host, 'field:http cors.allowed_origins')).toContain('set in worker-compose.yaml')
+    expect(read(host, 'field:notify push.api_key')).toContain('not shown')
+    expect(read(host, 'field:notify quiet')).toContain('default')
+  })
+  it('are all there while nobody set one', async () => {
+    const of = inside()
+    of.config['cour-prod'].versions = []
+    await open(of)
+    expect(tagged(host, 'field:').length).toBe(10)
+    expect(there('all-fields')).toBe(false)
+    expect(read(host, 'in-view')).toEqual(['Version 1 starts with your first change'])
+    expect(host.findAll('version')).toEqual([])
+  })
+  it('stand beside the versions on a fold and a desk', async () => {
+    for (const env of [FOLD, DESK]) {
+      await open(inside(), env)
+      expect(there('config-body')).toBe(false)
+      expect(there('fields')).toBe(true)
+      host.dispose()
+    }
+    await open()
+    expect(there('config-body')).toBe(true)
+  })
+  it('say so where no worker takes any', async () => {
+    await open(inside(), {}, 'shop-prod')
+    expect(read(host, 'no-config')).toContain('Nothing to tell them')
+  })
+})
+
+describe('who may', () => {
+  const as = (role: string): Json =>
+    status({ connection: { ...(status().connection as Json), teams: [{ ...TEAM, role }] } })
+  it.each([
+    ['owner', true],
+    ['developer', false],
+  ])('%s in production', async (role, may) => {
+    const w = giveInside(worker(world(), { status: as(role) }), drafted(['notify', 'near_km', 1]))
+    await open(inside(), {}, 'cour-prod', w)
+    expect([there('apply'), there('drop'), there('cant-change')]).toEqual([may, may, !may])
+    if (may) await host.press('field:notify near_km')
+    else await expect(host.press('field:notify near_km')).rejects.toThrow('not subscribed')
+    expect(there('turn')).toBe(may)
+  })
+  it('outside production a developer applies with a tap', async () => {
+    const of = drafted(['notify', 'near_km', 1])
+    of.config['cour-stg'] = of.config['cour-prod']
+    await open(of, {}, 'cour-stg', giveInside(worker(world(), { status: as('developer') }), of))
+    await host.press('apply')
+    await host.tick(300)
+    expect(sent()[0]).toEqual(['POST', '/apply', { expected_version: 9 }])
+  })
+})

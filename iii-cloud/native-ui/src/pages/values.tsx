@@ -15,6 +15,7 @@ import {
   Icon,
   iii,
   type JsonObject,
+  ListRow,
   type NodeRef,
   Row,
   Scroll,
@@ -377,6 +378,16 @@ function Beside(props: {
       <Text role="small" tone="muted" visible={!left().startsWith('0 ')} testTag="more-envs">
         {`${left()}: open one to see its values`}
       </Text>
+      <Show when={one()}>
+        <ListRow
+          testTag="open-config"
+          icon="sliders-horizontal"
+          title="What each worker is told"
+          subtitle="Its configuration, version by version"
+          chevron
+          onPress={() => void iii.nav.push('config', { id: env().id })}
+        />
+      </Show>
       <Text role="small" tone="faint" testTag="no-values-out">
         A secret goes in and never comes out: here is only whether it is there, who set it and when. To take one away,
         use the iii cloud page of this computer’s iii.
