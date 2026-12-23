@@ -171,6 +171,8 @@ type attentionReplyRequest struct {
 type attentionReplyResponse struct {
 	Result string `json:"result"`
 	Reason string `json:"reason,omitempty"`
+	// Standing is the decision that came first, when the item is closed and it is known.
+	Standing string `json:"standing,omitempty"`
 }
 
 // attentionManifest is what the control plane finds in the metadata of
@@ -1201,9 +1203,18 @@ func (s *attentionService) say(ctx context.Context, in attentionInbound, text st
 
 const attentionApplied = "Your answer was applied."
 
-// attentionRefusal says why an answer was refused, without naming the item.
-func attentionRefusal(reason string) string {
-	switch reason {
+// attentionRefusal says why an answer was refused, without naming the item: by the decision that came
+// first when it is known (the words of iii_activity::channel::decided_before).
+func attentionRefusal(response attentionReplyResponse) string {
+	switch response.Standing {
+	case "approved":
+		return "It was already approved."
+	case "ran":
+		return "It was already approved, and it ran."
+	case "denied":
+		return "It was already denied."
+	}
+	switch response.Reason {
 	case "item_closed":
 		return "This was already resolved."
 	case "invalid_input", "action_not_allowed":
@@ -1371,9 +1382,9 @@ func (s *attentionService) finishReply(ctx context.Context, in attentionInbound,
 		// Another machine's item: nobody here answers it.
 		log.Print("WhatsApp attention answer ignored: the item is another machine's")
 	case err == nil:
-		s.say(ctx, in, attentionRefusal(response.Reason))
+		s.say(ctx, in, attentionRefusal(response))
 	default:
-		s.say(ctx, in, attentionRefusal(""))
+		s.say(ctx, in, attentionRefusal(attentionReplyResponse{}))
 	}
 	return nil
 }

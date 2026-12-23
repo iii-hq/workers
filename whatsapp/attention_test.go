@@ -16,12 +16,13 @@ import (
 )
 
 type fakeLink struct {
-	mu      sync.Mutex
-	pairs   []attentionPairRequest
-	replies []attentionReplyRequest
-	paired  bool
-	applied bool
-	reason  string
+	mu       sync.Mutex
+	pairs    []attentionPairRequest
+	replies  []attentionReplyRequest
+	paired   bool
+	applied  bool
+	reason   string
+	standing string
 	// sendsTo is where the control plane says the channel sends already.
 	sendsTo  string
 	notified chan struct{}
@@ -57,7 +58,7 @@ func (l *fakeLink) Reply(_ context.Context, request attentionReplyRequest) (atte
 		return attentionReplyResponse{Result: "applied"}, nil
 	}
 	if l.reason != "" {
-		return attentionReplyResponse{Result: "refused", Reason: l.reason}, nil
+		return attentionReplyResponse{Result: "refused", Reason: l.reason, Standing: l.standing}, nil
 	}
 	return attentionReplyResponse{Result: "refused", Reason: "not_open"}, nil
 }
@@ -344,6 +345,25 @@ func TestARefusalSaysWhyWithoutNamingTheItem(t *testing.T) {
 		last := f.native[len(f.native)-1]
 		if last.Text != want || strings.Contains(last.Text, "r_abc123") {
 			t.Fatalf("%s: unexpected answer: %q", reason, last.Text)
+		}
+	}
+}
+
+func TestAnAnswerThatCameSecondIsToldTheOneThatStands(t *testing.T) {
+	for standing, want := range map[string]string{
+		"approved": "It was already approved.",
+		"ran":      "It was already approved, and it ran.",
+		"denied":   "It was already denied.",
+		"other":    "This was already resolved.",
+	} {
+		f := newAttentionFixture(false, true)
+		f.link.reason, f.link.standing = "item_closed", standing
+		ctx := context.Background()
+		f.service.deliver(ctx, deliverTo(approvalItem("r_abc123"), "5511999990000@s.whatsapp.net"))
+		person := types.NewJID("5511999990000", types.DefaultUserServer)
+		f.service.onNative(ctx, "main", person, person, "", false, "1", "NATIVEB")
+		if last := f.native[len(f.native)-1]; last.Text != want {
+			t.Fatalf("%s: unexpected answer: %q", standing, last.Text)
 		}
 	}
 }
