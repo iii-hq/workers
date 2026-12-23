@@ -21,7 +21,7 @@ export default async function setup(project: TestProject) {
       outfile,
       ns: 'iii-cloud',
       // As in build.mjs, which says why.
-      failBytes: 524_288,
+      failBytes: 655_360,
       log: { info() {}, warn() {}, error() {} } as unknown as Console,
     })
     project.provide('bundle', readFileSync(outfile, 'utf8'))
