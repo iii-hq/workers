@@ -9,6 +9,7 @@ use crate::folder::model::{
     Board, Brought, By, Change, ChangeKind, Kind, Note, Round, Said, Scene, Shown, Status,
 };
 use crate::folder::rounds::StepState;
+use crate::folder::watched::Watch;
 use crate::pictures::MOST_PIXELS;
 
 /// Letters of a version that name it in an answer.
@@ -290,6 +291,9 @@ pub struct RoundHead {
     /// No answer came for long enough to say so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stuck: bool,
+    /// Why, in a sentence for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why_stuck: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brought: Option<Brought>,
 }
@@ -300,7 +304,8 @@ pub struct Step {
     pub state: StepState,
 }
 
-pub fn round_head(round: &Round, now: i64) -> RoundHead {
+pub fn round_head(round: &Round, watch: Watch) -> RoundHead {
+    let trouble = round.trouble(watch);
     let steps = round.steps();
     RoundHead {
         round: round.n,
@@ -321,7 +326,8 @@ pub fn round_head(round: &Round, now: i64) -> RoundHead {
         changes: round.changed.len(),
         created_at: round.created_at,
         done_at: round.done_at,
-        stuck: round.is_stuck(now),
+        stuck: trouble.is_some(),
+        why_stuck: trouble.map(str::to_string),
         brought: round.brought.clone(),
     }
 }

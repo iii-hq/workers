@@ -9,6 +9,7 @@ pub mod canvases;
 mod disk;
 pub mod export;
 pub mod files;
+mod handing;
 pub mod list;
 pub mod looks;
 pub mod notes;

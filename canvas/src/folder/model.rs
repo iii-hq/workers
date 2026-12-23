@@ -302,7 +302,22 @@ pub struct Round {
     pub drawn: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<By>,
+    /// The conversation that draws it, when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub created_at: i64,
+    /// When the round that was in its way ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_at: Option<i64>,
+    /// When its agent was last told of the notes. None: it is still to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_at: Option<i64>,
+    /// How many times it was: what makes each a message of its own.
+    #[serde(default, skip_serializing_if = "none")]
+    pub tells: u32,
+    /// When it was told again, because it had read nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -18,6 +18,7 @@ pub mod rounds;
 pub mod sync;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod watched;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -85,6 +86,7 @@ pub struct Store {
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     facts: FactsShelf,
     hear: Hear,
+    open: Mutex<watched::Table>,
     /// Added to the clock, by tests that can't wait.
     ahead: AtomicI64,
 }
@@ -124,6 +126,10 @@ pub struct Canvas<'a> {
     pub facts: &'a FactsShelf,
     /// Milliseconds since 1970.
     pub now: i64,
+    /// The conversation that works on it now, when it is known.
+    hand: Option<String>,
+    /// How the conversations around it are.
+    heard: watched::Heard,
     rounds: BTreeMap<u32, Round>,
     changed_rounds: BTreeSet<u32>,
     changed: bool,
@@ -144,6 +150,7 @@ impl Store {
             locks: Mutex::default(),
             facts: FactsShelf::default(),
             hear: Box::new(hear),
+            open: Mutex::default(),
             ahead: AtomicI64::new(0),
         })
     }
@@ -173,13 +180,18 @@ impl Store {
             let gate = self.gate(id)?;
             let _alone = lock(&gate);
             let mut canvas = self.open(id)?;
+            canvas.heard = self.heard_of(id);
             canvas.settle()?;
             canvas.sync()?;
             // What was found on disk stays true if `work` is refused.
             canvas.save()?;
+            self.leave(&canvas);
             let found = std::mem::take(&mut canvas.events);
             match work(&mut canvas).and_then(|value| canvas.save().map(|()| value)) {
-                Ok(value) => (Ok(value), [found, canvas.events].concat()),
+                Ok(value) => {
+                    self.leave(&canvas);
+                    (Ok(value), [found, canvas.events].concat())
+                }
                 Err(refusal) => (Err(refusal), found),
             }
         };
@@ -248,6 +260,7 @@ impl Store {
         let value = work(&mut canvas)?;
         std::fs::create_dir(canvas.dir.root()).map_err(disk(&id))?;
         canvas.save()?;
+        self.leave(&canvas);
         let events = canvas.events;
         self.tell(events);
         Ok((id, value))
@@ -262,6 +275,7 @@ impl Store {
             let file = self.open(id).map(|canvas| canvas.file).unwrap_or_default();
             self.root.remove_folder(id)?;
             lock(&self.locks).remove(id);
+            self.forget(id);
             file
         };
         self.tell(vec![Event::Changed {
@@ -339,6 +353,8 @@ impl<'a> Canvas<'a> {
             file,
             facts,
             now,
+            hand: None,
+            heard: watched::Heard::default(),
             rounds: BTreeMap::new(),
             changed_rounds: BTreeSet::new(),
             changed: false,

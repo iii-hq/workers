@@ -182,7 +182,7 @@ fn in_words(details: &ReadDetails) -> String {
     text
 }
 
-fn quoted(words: &str) -> String {
+pub(super) fn quoted(words: &str) -> String {
     let lines = words.lines().map(|line| format!("> {line}"));
     lines.collect::<Vec<_>>().join("\n")
 }

@@ -6,19 +6,23 @@ use std::time::Duration;
 use iii_native_ui::NativeUiHandle;
 use iii_sdk::IIIClient;
 
-use crate::agent::Nobody;
 use crate::browser::Chromium;
 use crate::config::Config;
 use crate::configuration::Configuration;
 use crate::error::Res;
+use crate::harness::Harnesses;
 use crate::page::fetch::Google;
+use crate::watch::Watch;
 use crate::worker::{Others, Worker};
 use crate::{events, functions, native_ui};
 
 /// How often what is no longer kept is deleted.
 const SWEEP: Duration = Duration::from_secs(24 * 60 * 60);
-/// A round that ends by itself is told of within this long.
-const LOOK: Duration = Duration::from_secs(30);
+/// How often the canvases on which something is going on are looked at.
+const LOOK: Duration = Duration::from_secs(2);
+/// How often all of them are: what changed on disk is found, and rounds that
+/// end by themselves end.
+const TOUR: Duration = Duration::from_secs(30);
 
 /// Keep it for the life of the worker.
 pub struct Boot {
@@ -31,7 +35,7 @@ pub fn start(iii: &Arc<IIIClient>, settings: Config) -> Res<Boot> {
     let others = Others {
         fetch: Arc::new(Google::new()),
         browser: Arc::new(Chromium(iii.clone())),
-        agents: Arc::new(Nobody),
+        agents: Arc::new(Harnesses::new(iii.clone())),
         keeper: Arc::new(Configuration(iii.clone())),
     };
     let worker = Worker::new(settings, others)?;
@@ -49,12 +53,19 @@ pub fn start(iii: &Arc<IIIClient>, settings: Config) -> Res<Boot> {
 fn keep_up(worker: &Arc<Worker>) {
     let looking = worker.clone();
     tokio::spawn(async move {
-        let mut turns = tokio::time::interval(LOOK);
+        let mut turns = tokio::time::interval(TOUR);
         loop {
             turns.tick().await;
             if let Err(refusal) = looking.off_thread(|store| store.settle_all()).await {
                 tracing::warn!("open rounds weren't looked at: {refusal}");
             }
+        }
+    });
+    let mut watch = Watch::new(worker.clone());
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(LOOK).await;
+            watch.look().await;
         }
     });
     let sweeping = worker.clone();

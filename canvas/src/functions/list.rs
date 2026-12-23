@@ -185,14 +185,14 @@ pub(super) fn news(canvas: &mut Canvas) -> Res<Option<News>> {
 }
 
 fn row(canvas: &mut Canvas, most: usize) -> Res<Row> {
-    let now = canvas.now;
+    let watch = canvas.watch();
     let open = canvas.drawing().or_else(|| canvas.waiting());
-    let open = open.map(|round| round_head(round, now));
+    let open = open.map(|round| round_head(round, watch));
     let mut last = None;
     for n in canvas.round_numbers()?.into_iter().rev().take(5) {
         match canvas.round(n) {
             Ok(round) if round.status.is_over() => {
-                last = Some(round_head(round, now));
+                last = Some(round_head(round, watch));
                 break;
             }
             _ => {}

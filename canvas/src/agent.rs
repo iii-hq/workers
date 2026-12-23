@@ -3,19 +3,27 @@
 
 use std::path::PathBuf;
 
-use crate::error::{Res, codes, refuse};
+use crate::error::Res;
 use crate::folder::model::Agent;
+use crate::folder::watched::Talk;
 
 /// Where a canvas goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum To {
     Session(String),
-    New {
-        harness: String,
-        account: Option<String>,
-        model: Option<String>,
-        folder: Option<String>,
-    },
+    New(New),
+}
+
+/// A conversation to start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct New {
+    pub harness: String,
+    /// None: the harness's own choice.
+    pub account: Option<String>,
+    pub model: Option<String>,
+    /// Where it works.
+    pub folder: String,
+    pub title: String,
 }
 
 /// A harness that can take a canvas.
@@ -46,13 +54,21 @@ pub struct Conversation {
     pub updated_at: i64,
 }
 
+/// What a conversation is like now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub talk: Talk,
+    pub title: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait Agents: Send + Sync + 'static {
     /// Makes a conversation hear the notes of a canvas from now on: who it
-    /// is, with the observer that tells it.
+    /// is, with the observer that tells it. One that hears them already goes
+    /// on as it was.
     async fn listen(&self, canvas_id: &str, session_id: &str) -> Res<Agent>;
 
-    /// The canvas is gone: what told its conversation goes too.
+    /// It hears them no more.
     async fn leave(&self, agent: &Agent);
 
     /// The folder a conversation may read and nothing outside of it. `None`:
@@ -63,31 +79,17 @@ pub trait Agents: Send + Sync + 'static {
 
     /// The open conversations, the last used first.
     async fn conversations(&self) -> Res<Vec<Conversation>>;
-}
 
-/// Until the engine's harness is asked.
-pub struct Nobody;
+    /// What a conversation is doing. An error when nobody can tell.
+    async fn look(&self, session_id: &str) -> Res<Seen>;
 
-fn nobody<T>() -> Res<T> {
-    Err(refuse(
-        codes::OFFLINE,
-        "this version of the canvas worker doesn't reach agents yet",
-    ))
-}
+    /// Says something to a conversation, which takes a turn for it. Said again
+    /// with the same key, it is heard once.
+    async fn say(&self, session_id: &str, text: &str, key: &str) -> Res<()>;
 
-#[async_trait::async_trait]
-impl Agents for Nobody {
-    async fn listen(&self, _: &str, _: &str) -> Res<Agent> {
-        nobody()
-    }
-    async fn leave(&self, _: &Agent) {}
-    async fn held_to(&self, _: &str) -> Res<Option<PathBuf>> {
-        Ok(None)
-    }
-    async fn harnesses(&self) -> Res<Vec<Harness>> {
-        nobody()
-    }
-    async fn conversations(&self) -> Res<Vec<Conversation>> {
-        nobody()
-    }
+    /// Leaves a line in a conversation. It takes no turn for it.
+    async fn note(&self, session_id: &str, line: &str, key: &str) -> Res<()>;
+
+    /// Starts a conversation with `text`, and says which one it is.
+    async fn begin(&self, new: &New, text: &str) -> Res<String>;
 }
