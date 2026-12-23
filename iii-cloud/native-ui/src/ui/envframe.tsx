@@ -35,6 +35,7 @@ const TABS = [
   { id: 'now', name: 'Now', page: 'env' },
   { id: 'deploys', name: 'Deploys', page: 'env' },
   { id: 'logs', name: 'Logs', page: 'logs' },
+  { id: 'values', name: 'Values', page: 'values' },
 ] as const
 export type Tab = (typeof TABS)[number]['id']
 const WIDE = 92
@@ -47,6 +48,8 @@ export function EnvFrame(props: {
   testTag: string
   /** The tab this page is; missing: a page under one, with a way to all the deploys instead. */
   tab?: Tab
+  /** A page under one that has nothing to do with the deploys: no way to them either. */
+  alone?: boolean
   /** Takes the tabs its page draws itself. Any other opens in the place of this page, so that the way back is the same. */
   onTab?: (tab: Tab) => void
   /** Another environment from the side of a desk, in this same page; missing: its own page opens. */
@@ -95,7 +98,7 @@ export function EnvFrame(props: {
             <Tabs width={WIDE * TABS.length} />
           </Show>
           {props.actions}
-          <Show when={at() < 0 && env()}>
+          <Show when={at() < 0 && !props.alone && env()}>
             <IconButton
               testTag="all-deploys"
               icon="list"

@@ -6,8 +6,9 @@ const result = await buildNativeUi({
   entry: 'src/app.tsx',
   outfile: 'dist/native.js',
   ns: 'iii-cloud',
-  // 384 KiB: every project, their deploys and their logs are one app, about a third more than the usual limit holds.
-  failBytes: 393_216,
+  // 512 KiB: every project, its deploys, its logs and the inside of each environment are one app, twice the usual
+  // limit. The iii app takes 1 MiB; at 303 KiB a new version compiles once and then evaluates in 3 to 4 ms.
+  failBytes: 524_288,
   watch: process.argv.includes('--watch'),
 })
 if (result.sha256) console.log(`dist/native.js: ${result.bytes} bytes, sha256 ${result.sha256}`)

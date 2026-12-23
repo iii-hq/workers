@@ -1,0 +1,188 @@
+/** The inside of an environment as iii cloud keeps it: its values, and what a change of one leaves behind. */
+import { answerConfig, type Configured, configured } from './config'
+import type { Worker } from './fake'
+import { valuesOf } from './values'
+import { answer, at, iso, type Json, NOW } from './world'
+
+export interface Kept {
+  type: 'secret' | 'variable'
+  value: string
+  at: number
+  by: string
+}
+export interface Inside {
+  /** By environment and name: what is set. A secret's value is here to prove that it never comes out. */
+  values: Record<string, Record<string, Kept>>
+  /** What each name's readers do with another value. */
+  applies: string | null
+  activity: Json[]
+  save: 'ok' | 'role' | 'api_key'
+  /** What the workers are told, by environment; one that isn't here is told nothing. */
+  config: Record<string, Configured>
+}
+export const SECRET = 'sk_kept-in-the-cloud'
+/** Every name of a project, by who reads it. */
+const READ: Record<string, string[]> = {
+  WAREHOUSE_URL: ['stock'],
+  WAREHOUSE_KEY: ['stock'],
+  GIFT_CARD_SIGNING_KEY: ['api', 'mailer'],
+  LOG_LEVEL: ['api', 'mailer', 'stock'],
+}
+/** Who set each, and when; the others were set by Leo long ago. */
+const SET: Record<string, [string, number]> = {
+  'shop-prod HTTP_TIMEOUT_MS': ['Ana', at(-3, 10)],
+  'shop-stg GIFT_CARD_SIGNING_KEY': ['Mira', at(-1, 17)],
+  'shop-dev GIFT_CARD_SIGNING_KEY': ['Mira', at(-1, 16)],
+}
+
+export function inside(): Inside {
+  const of: Inside = {
+    values: {},
+    applies: 'after_restart:app',
+    activity: [],
+    save: 'ok',
+    config: { 'cour-prod': configured() },
+  }
+  let n = 0
+  for (const env of [
+    'shop-prod',
+    'shop-stg',
+    'shop-dev',
+    'cour-prod',
+    'cour-stg',
+    'supp-prod',
+    'supp-stg',
+    'docs-prod',
+  ]) {
+    of.values[env] = {}
+    for (const i of valuesOf(env).items as Json[]) {
+      if (i.in_cloud !== 'set') continue
+      const name = String(i.name)
+      const [by, when] = SET[`${env} ${name}`] ?? ['Leo', at(-40, 9, n++)]
+      of.values[env][name] = { type: i.type as Kept['type'], value: String(i.value ?? SECRET), at: when, by }
+    }
+  }
+  return of
+}
+
+const wrote = (env: string, name: string, k: Kept): Json => ({
+  id: `set-${env}-${name}-${k.at}`,
+  at: iso(k.at),
+  actor: { type: 'user', id: `user-${k.by}`, name: k.by },
+  type: 'secret.set',
+  environment_id: env,
+  summary: `Set the ${k.type} ${name} in ${env.endsWith('prod') ? 'production' : 'staging'}.`,
+})
+
+/** A worker whose values can be changed. */
+export function giveInside<W extends Pick<Worker, 'more' | 'cloud'>>(w: W, of: Inside = inside()): W {
+  const names = (env: string) => valuesOf(env).items as Json[]
+  const others = (env: string) =>
+    Object.keys(of.values).filter((e) => e !== env && e.split('-')[0] === env.split('-')[0])
+  const word = (env: string) => (env.endsWith('prod') ? 'production' : env.endsWith('stg') ? 'staging' : 'dev')
+  const set = (env: string, name: string, k: Omit<Kept, 'at' | 'by'>) => {
+    of.values[env][name] = { ...k, at: NOW, by: 'Ana' }
+  }
+  w.more['iii-cloud::values'] ??= (p) => {
+    const env = String(p.environment_id)
+    const known = names(env).map((i) => {
+      const kept = of.values[env][String(i.name)]
+      const more: Json = {
+        containers: READ[String(i.name)] ?? ['api'],
+        in_cloud: kept ? 'set' : 'unset',
+        type: kept?.type ?? i.type,
+        value: kept?.type === 'variable' ? kept.value : null,
+        updated_at: kept ? iso(kept.at) : null,
+        suggestions: kept
+          ? []
+          : others(env)
+              .filter((e) => of.values[e][String(i.name)])
+              .map((e) => ({ source: 'copy', environment_id: e, environment: word(e), preselect: false })),
+      }
+      return { ...i, ...more }
+    })
+    return { ...valuesOf(env, known), save: of.save }
+  }
+  w.more['iii-cloud::values::save'] ??= (p) => {
+    const env = String(p.environment_id)
+    const results = (p.items as Json[]).map((i) => {
+      const name = String(i.name)
+      if (i.from === 'typed') set(env, name, { type: i.type as Kept['type'], value: String(i.value) })
+      else {
+        const from = of.values[String(i.environment_id)][name]
+        set(env, name, { type: from.type, value: from.value })
+      }
+      return { name, ok: true, error: null }
+    })
+    return { environment_id: env, results }
+  }
+  w.more['iii-cloud::secret::generate'] ??= (p) => {
+    set(String(p.environment_id), String(p.name), { type: 'secret', value: 'random-and-seen-by-nobody' })
+    return { name: p.name, environment_id: p.environment_id }
+  }
+  const api = w.more['iii-cloud::api']
+  w.more['iii-cloud::api'] = (p, host) => {
+    const [path, q] = [String(p.path), (p.query ?? {}) as Json]
+    const refused = Object.keys(w.cloud.refused).some((end) => path.endsWith(end))
+    const config = /\/environments\/([^/]+)\/config(\/.*)?$/.exec(path)
+    if (config && !refused)
+      return of.config[config[1]]
+        ? answerConfig(of.config[config[1]], 'GET', config[2] ?? '', q, {})
+        : { status: 200, body: { version: 0, draft_changed: false, workers: [], versions: [] } }
+    const vars = /\/environments\/([^/]+)\/variables$/.exec(path)
+    if (vars && !refused) {
+      const env = vars[1]
+      const all = new Set([...names(env).map((i) => String(i.name)), ...Object.keys(of.values[env])])
+      const variables = [...all].map((name) => {
+        const kept = of.values[env][name]
+        return {
+          name,
+          type: kept?.type ?? 'secret',
+          value: kept?.type === 'variable' ? kept.value : null,
+          status: kept ? 'set' : 'missing',
+          required_by: READ[name] ?? ['api'],
+          applies: of.applies,
+          updated_at: kept ? iso(kept.at) : null,
+        }
+      })
+      return { status: 200, body: { variables, planned: true } }
+    }
+    if (path.endsWith('/activity') && q.type && !refused) {
+      const project = /projects\/([^/]+)/.exec(path)?.[1] ?? ''
+      const entries = Object.entries(of.values)
+        .filter(([env]) => env.startsWith(project.slice(0, 4)))
+        .flatMap(([env, all]) => Object.entries(all).map(([name, k]) => wrote(env, name, k)))
+        .concat(
+          of.activity,
+          Object.entries(of.config)
+            .filter(([env]) => env.startsWith(project.slice(0, 4)))
+            .flatMap(([env, c]) =>
+              c.versions.map((v) => ({
+                id: `config-${env}-${v.number}`,
+                at: iso(v.at),
+                actor: { type: 'user', id: `user-${v.by.toLowerCase()}`, name: v.by },
+                type: 'config.apply',
+                environment_id: env,
+                summary: `Applied config version ${v.number}.`,
+              })),
+            ),
+        )
+        .filter((a) => String(a.type).startsWith(String(q.type)))
+        .sort((a, b) => Date.parse(String(b.at)) - Date.parse(String(a.at)))
+      return { status: 200, body: { entries, next_cursor: null } }
+    }
+    return api ? api(p, host) : answer(w.cloud, 'GET', path, q)
+  }
+  const change = w.more['iii-cloud::api::write']
+  w.more['iii-cloud::api::write'] = (p, host) => {
+    const [method, path] = [String(p.method), String(p.path)]
+    const refused = Object.keys(w.cloud.refused).some((end) => path.endsWith(end))
+    const config = /\/environments\/([^/]+)\/config(\/.*)$/.exec(path)
+    if (config && !refused) {
+      w.cloud.writes.push({ method, path, key: p.idempotency_key, body: p.body })
+      return answerConfig(of.config[config[1]], method, config[2], {}, (p.body ?? {}) as Json)
+    }
+    return change ? change(p, host) : answer(w.cloud, method, path, {}, p.idempotency_key, p.body)
+  }
+  return w
+}

@@ -1,0 +1,429 @@
+/**
+ * One value of one environment: who reads it, who set it and when, and what
+ * a person does about it. A value is only in its field: it leaves this
+ * screen's memory when it is sent and when the page is left, and a secret
+ * never comes back to it.
+ */
+
+import {
+  Button,
+  Column,
+  createEffect,
+  createMemo,
+  createSignal,
+  Divider,
+  For,
+  Icon,
+  IconButton,
+  iii,
+  type NodeRef,
+  onCleanup,
+  Row,
+  Show,
+  Switch,
+  Text,
+  TextField,
+  Timestamp,
+  untrack,
+} from '@iii-dev/native-ui'
+import { isBusy, sendAgain, sendKey } from '../actions'
+import { GENERATE, type Give, give, restart, restartKey, SAVE, setKey } from '../actions-inside'
+import type { Deployment, Env } from '../model/api'
+import { missingOf } from '../model/needs'
+import { does, lateText, type Row as Named, type Plate, type Reads, thenText, tookAt } from '../model/plates'
+import type { Value } from '../model/values'
+import { and } from '../model/words'
+import type { World } from '../store'
+import { EnvTag, Heading, HoldButton, room } from './parts'
+import { Release } from './release'
+
+export interface Worth {
+  env: Env
+  row: Named
+  plate: Plate
+  /** As the worker read it there; missing where its code doesn't read it yet. */
+  value: Value | undefined
+  reads: Reads | undefined
+  save: 'ok' | 'role' | 'api_key'
+  /** What the version that waits there still has no value for. */
+  lacks: readonly string[]
+}
+
+/** The version on its way there. */
+const going = (e: Env): Deployment | null =>
+  e.latest?.status === 'in_progress' || e.latest?.status === 'queued' ? e.latest : null
+
+/** What it is for and how it stands, in a sentence or two. */
+export function worthText(w: Worth): string {
+  const [who, p] = [and(w.row.readers), w.plate]
+  const waits =
+    w.env.latest?.status === 'needs_action' && missingOf(w.env.latest).includes(w.row.name) ? w.env.latest : null
+  if (p.kind === 'missing')
+    return waits
+      ? `${who ? `${does(w.row.readers, 'read')} it, and ` : ''}#${waits.number} waits until ${w.env.name} has one.`
+      : `${who || 'Its code'} can’t start without it: the next deploy waits for it.`
+  if (p.kind === 'absent')
+    return `What ${w.env.name} runs doesn’t read it. Set now, it is there when the code that does comes.`
+  if (p.kind === 'default')
+    return `${does(w.row.readers, 'take')} ${p.text ? `“${p.text}”` : 'what the code says'} while nothing is set.`
+  if (p.kind === 'bare') return `${does(w.row.readers, 'work')} without it.`
+  if (p.kind === 'unread') return 'Whether it is set couldn’t be read.'
+  if (p.kind === 'filled')
+    return w.value?.filled === 'placeholder'
+      ? 'An agent put something in its place, to try it. It isn’t a real value.'
+      : 'An agent had a random one made, to try it. Give it a value of its own.'
+  if (p.late) return lateText(w.reads, going(w.env))
+  return who ? `${does(w.row.readers, 'read')} it.` : 'Nothing in the code reads it now.'
+}
+
+interface Step {
+  at: number | null
+  mark: 'live' | 'coming' | 'set'
+  what: string
+}
+function stepsOf({ env, row, plate, reads }: Worth): Step[] {
+  const [serves, next] = [env.current, env.latest]
+  const all: Step[] = []
+  if (serves) all.push({ at: tookAt(serves), mark: 'live', what: `#${serves.number} took its values` })
+  if (plate.at) all.push({ at: plate.at, mark: 'set', what: plate.by ? `${plate.by} set it` : 'It was set' })
+  all.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+  const coming = (what: string) => all.push({ at: null, mark: 'coming', what })
+  if (plate.kind === 'missing' && next?.status === 'needs_action') coming(`#${next.number} goes on when it has it`)
+  else if (plate.late)
+    coming(
+      `${does(row.readers, 'take')} it ${going(env) ? `with #${next?.number}` : reads?.when === 'restart' ? 'after a restart' : 'with the next deploy'}`,
+    )
+  return all
+}
+/** What serves, the value and what comes, in the order they happened: why a change isn't in use is read from it. */
+export function Story(props: { of: Worth; flat?: boolean }) {
+  const steps = createMemo(() => stepsOf(props.of))
+  const Mark = (at: { step: Step }) => (
+    <Show when={at.step.mark !== 'set' && at.step.mark} fallback={<Icon name="pencil" size={16} tone="muted" />}>
+      {(m) => <Release state={m() as 'live' | 'coming'} />}
+    </Show>
+  )
+  const Said = (at: { step: Step }) => (
+    <>
+      <Show when={at.step.at} fallback={<Text role="smallStrong">Then</Text>}>
+        <Timestamp at={at.step.at} style="dateTime" role="smallStrong" />
+      </Show>
+      <Text role="small" tone="muted" maxLines={2}>
+        {at.step.what}
+      </Text>
+    </>
+  )
+  return (
+    <Show
+      when={props.flat}
+      fallback={
+        <Column gap={12} testTag="story">
+          <For each={steps()}>
+            {(s) => (
+              <Row gap={12} align="center">
+                <Column width={20} align="center">
+                  <Mark step={s} />
+                </Column>
+                <Column weight={1}>
+                  <Said step={s} />
+                </Column>
+              </Row>
+            )}
+          </For>
+        </Column>
+      }
+    >
+      <Row gap={8} align="start" testTag="story">
+        <For each={steps()}>
+          {(s, i) => (
+            <Column weight={1} gap={6}>
+              <Row gap={8} align="center" height={24}>
+                <Mark step={s} />
+                <Divider weight={1} visible={i() < steps().length - 1} />
+              </Row>
+              <Said step={s} />
+            </Column>
+          )}
+        </For>
+      </Row>
+    </Show>
+  )
+}
+
+/** Who reads it and what else they read, and when each environment got its own. */
+export function About(props: { of: Worth; rows: readonly Named[]; envs: readonly Env[]; nameOf: (e: Env) => string }) {
+  return (
+    <>
+      <Show when={props.of.row.readers.length}>
+        <Column gap={8} testTag="readers">
+          <Heading title="WHO READS IT" />
+          <For each={props.of.row.readers}>
+            {(who) => {
+              const others = () =>
+                props.rows.filter((r) => r.name !== props.of.row.name && r.readers.includes(who)).map((r) => r.name)
+              return (
+                <Row gap={12} align="start">
+                  <Text role="smallStrong" width={92} maxLines={1}>
+                    {who}
+                  </Text>
+                  <Text role="codeSmall" tone="muted" weight={1} maxLines={3}>
+                    {others().length ? `also ${others().join(', ')}` : 'only this'}
+                  </Text>
+                </Row>
+              )
+            }}
+          </For>
+        </Column>
+      </Show>
+      <Column gap={8} testTag="set-when">
+        <Heading title="WHEN IT WAS SET" />
+        <For each={props.envs}>
+          {(e) => {
+            const p = () => props.of.row.plates.get(e.id)
+            return (
+              <Row gap={12} align="center">
+                <Text role="smallStrong" width={92} maxLines={1}>
+                  {props.nameOf(e)}
+                </Text>
+                <Text role="small" tone="muted" weight={1} maxLines={1}>
+                  {p()?.at ? (p()?.by ?? 'nobody says who') : 'by nobody'}
+                </Text>
+                <Timestamp at={p()?.at} style="date" role="codeSmall" tone="muted" visible={!!p()?.at} />
+              </Row>
+            )
+          }}
+        </For>
+      </Column>
+    </>
+  )
+}
+
+/** Whose value it may be copied from, where nothing is set: another environment of the same project, never what is there. */
+export const sourceOf = (w: Worth, envs: readonly Env[]): Env | undefined =>
+  w.plate.kind === 'set' || w.plate.kind === 'filled'
+    ? undefined
+    : envs.find(
+        (e) =>
+          e.projectId === w.env.projectId &&
+          (w.value ? w.value.copies.includes(e.id) : w.row.plates.get(e.id)?.kind === 'set'),
+      )
+export const sendIt = (w: Worth, what: Give): void =>
+  void give(
+    w.env,
+    w.row.name,
+    { set: w.plate.kind === 'set' || w.plate.kind === 'filled', at: w.value?.at ?? null },
+    what,
+  )
+
+/** The field and the buttons. What changes production is held. */
+export function GiveIt(props: { of: Worth; envs: readonly Env[]; world: World; field?: (node: NodeRef) => void }) {
+  const w = () => props.of
+  const [typed, setTyped] = createSignal('')
+  const [open, setOpen] = createSignal(false)
+  onCleanup(() => setTyped(''))
+  const there = () => w().plate.kind === 'set' || w().plate.kind === 'filled'
+  const secret = () => (there() ? w().plate.secret : w().row.secret && !open())
+  /** What a variable is worth, where all of it fits its field: changed from its beginning, the rest would be lost. */
+  const plain = () => {
+    const v = w().value
+    return v?.raw && v.raw === v.value && !v.raw.includes('\n') ? v.raw : null
+  }
+  const which = createMemo(() => `${w().env.id} ${w().row.name}`)
+  // Another one: what was typed was for the one before. What a variable is worth is there to be changed.
+  createEffect(() => {
+    which()
+    setTyped(untrack(plain) ?? '')
+    setOpen(false)
+  })
+  const busy = () => isBusy(setKey(w().env, w().row.name))
+  const ready = () => !busy() && iii.env.online
+  const able = () => props.world.can(SAVE)
+  const send = (what: Give) => {
+    // From here on only the call has it.
+    if (secret()) setTyped('')
+    sendIt(w(), what)
+  }
+  const type = () => {
+    if (typed() && !busy()) send({ how: 'typed', value: typed(), secret: secret() })
+  }
+  const from = createMemo(() => sourceOf(w(), props.envs))
+  const changed = () => typed().length > 0 && typed() !== w().value?.raw
+  const waiting = () =>
+    there() && !w().lacks.length && w().env.latest?.status === 'needs_action' ? w().env.latest : null
+  const groups = () => (w().plate.late && w().reads?.when === 'restart' && w().reads?.groups) || []
+  return (
+    <Show
+      when={able() && w().save === 'ok'}
+      fallback={
+        <Text role="small" tone="muted" testTag="cant-set">
+          {able()
+            ? `Only an owner or an admin changes ${w().env.name}’s values. Ask an owner of the team.`
+            : 'It can’t be set from here: the iii-cloud worker on this computer is too old for it.'}
+        </Text>
+      }
+    >
+      <Column gap={10}>
+        <TextField
+          testTag="value-field"
+          ref={props.field}
+          a11yLabel={`The value of ${w().row.name} on ${w().env.name}`}
+          keyboard={secret() ? 'password' : 'text'}
+          autocorrect={false}
+          mono={!secret()}
+          leadingIcon={secret() ? 'lock' : undefined}
+          placeholder={there() ? 'Another value' : `A value for ${w().env.name}`}
+          imeAction="done"
+          value={typed()}
+          enabled={!busy()}
+          onChange={setTyped}
+        />
+        <Show when={w().value?.raw && plain() === null}>
+          <Text role="small" tone="muted" testTag="not-whole">
+            What it is now doesn’t fit here: what you type takes the place of all of it.
+          </Text>
+        </Show>
+        {/* Nobody has it yet: whether it is a secret is for the person to say, and it is one until they do. */}
+        <Show when={!there() && w().row.secret && !w().row.known}>
+          <Switch
+            testTag="is-open"
+            checked={open()}
+            label="It is no secret: the team may read it"
+            onChange={(on: boolean) => setOpen(on)}
+          />
+        </Show>
+        <Text role="small" tone="muted" testTag="then">
+          {thenText(w().reads)}
+        </Text>
+        <Row gap={8} wrap>
+          <HoldOr
+            testTag="give"
+            env={w().env}
+            primary
+            loading={busy()}
+            enabled={changed() && ready()}
+            onDone={type}
+            text={there() ? 'Change it' : 'Set it'}
+          />
+          <Show when={from()}>
+            {(e) => (
+              <HoldOr
+                testTag="copy-from"
+                env={w().env}
+                enabled={ready()}
+                onDone={() => send({ how: 'copy', from: e() })}
+                text={`Copy ${e().name}’s`}
+              />
+            )}
+          </Show>
+          <Show when={secret() && props.world.can(GENERATE)}>
+            <HoldOr
+              testTag="random"
+              env={w().env}
+              // Over one that is there it is always held: what has the one before stops being let in.
+              hold={there()}
+              enabled={ready()}
+              onDone={() => send({ how: 'random' })}
+              text={there() ? 'A new random one' : 'A random one'}
+            />
+          </Show>
+        </Row>
+        <Show when={groups().length}>
+          <HoldButton
+            testTag="restart"
+            production={w().env.production}
+            kind="outline"
+            icon="rotate-cw"
+            loading={isBusy(restartKey(w().env, groups()))}
+            onHeld={() => void restart(w().env, groups())}
+          >
+            {`Hold to restart ${and(groups())}`}
+          </HoldButton>
+        </Show>
+        <Show when={waiting()}>
+          {(d) => (
+            <HoldButton
+              testTag="send-again"
+              production={w().env.production}
+              loading={isBusy(sendKey(w().env))}
+              onHeld={() => void sendAgain(w().env, d())}
+            >
+              {`Hold to send #${d().number} again`}
+            </HoldButton>
+          )}
+        </Show>
+      </Column>
+    </Show>
+  )
+}
+
+/** Held where it changes production, a tap elsewhere. */
+export function HoldOr(props: {
+  env: Env
+  text: string
+  onDone: () => void
+  testTag: string
+  primary?: boolean
+  hold?: boolean
+  loading?: boolean
+  enabled: boolean
+}) {
+  const kind = () => (props.primary ? 'primary' : 'outline')
+  return (
+    <Show
+      when={props.env.production || props.hold}
+      fallback={
+        <Button
+          testTag={props.testTag}
+          kind={kind()}
+          loading={props.loading}
+          enabled={props.enabled}
+          onPress={() => props.onDone()}
+        >
+          {props.text}
+        </Button>
+      }
+    >
+      <HoldButton
+        testTag={props.testTag}
+        kind={kind()}
+        production={props.env.production}
+        loading={props.loading}
+        enabled={props.enabled}
+        onHeld={() => props.onDone()}
+      >
+        {props.primary ? `Hold to ${props.text.charAt(0).toLowerCase()}${props.text.slice(1)}` : props.text}
+      </HoldButton>
+    </Show>
+  )
+}
+
+/** Its name, whose it is, and the way out. A desk's side is narrow: whose it is has a line of its own there. */
+export function WorthHead(props: { of: Worth; onClose?: () => void }) {
+  const apart = () => room() === 'desk'
+  const Whose = () => (
+    <Row gap={8} align="center">
+      <Text role="small" maxLines={1} visible={apart()}>
+        {props.of.env.project}
+      </Text>
+      <EnvTag env={props.of.env} />
+    </Row>
+  )
+  return (
+    <Column gap={8}>
+      <Show when={apart()}>
+        <Whose />
+      </Show>
+      <Row gap={10} align="center">
+        <Text role="code" size={room() === 'phone' ? 16 : 18} maxLines={2} weight={1} testTag="worth-name">
+          {props.of.row.name}
+        </Text>
+        <Show when={!apart()}>
+          <Whose />
+        </Show>
+        <Show when={props.onClose}>
+          {(close) => <IconButton testTag="close-worth" icon="x" label="Close" onPress={() => close()()} />}
+        </Show>
+      </Row>
+    </Column>
+  )
+}

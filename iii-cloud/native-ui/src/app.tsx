@@ -15,12 +15,14 @@ import { AgentPage } from './pages/agent'
 import { AgentsPage } from './pages/agents'
 import { BackPage } from './pages/back'
 import { CodePage } from './pages/code'
+import { ConfigPage } from './pages/config'
 import { DayPage } from './pages/day'
 import { DeployPage } from './pages/deploy'
 import { EnvPage } from './pages/env'
 import { LogsPage } from './pages/logs'
 import { RequestPage } from './pages/logs-request'
 import { RootPage } from './pages/root'
+import { ValuesPage } from './pages/values'
 import { VersionsPage } from './pages/versions'
 import { screen } from './ui/parts'
 
@@ -31,6 +33,8 @@ defineApp({
     env: screen(EnvPage),
     logs: screen(LogsPage),
     request: screen(RequestPage),
+    values: screen(ValuesPage),
+    config: screen(ConfigPage),
     deploy: screen(DeployPage),
     back: screen(BackPage),
     agent: screen(AgentPage),

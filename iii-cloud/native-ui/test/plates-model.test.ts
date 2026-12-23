@@ -1,0 +1,205 @@
+/** The wall of values, before it is drawn. */
+import { describe, expect, it } from 'vitest'
+import type { Act, Deployment, Env } from '../src/model/api'
+import {
+  columnsOf,
+  type Reads,
+  readReads,
+  runsOf,
+  type Side,
+  stepFrom,
+  thenText,
+  wallOf,
+  wallTitle,
+} from '../src/model/plates'
+import { readValues } from '../src/model/values'
+import { item, valuesOf } from './values'
+import { at, iso, type Json } from './world'
+
+const env = (id: string, more: Partial<Env> = {}): Env =>
+  ({ id, name: id, production: id === 'production', current: null, latest: null, ...more }) as Env
+const serves = (finished: number, more: Partial<Deployment> = {}): Deployment =>
+  ({
+    id: 'd',
+    number: 88,
+    status: 'succeeded',
+    stages: [],
+    asks: [],
+    createdAt: finished,
+    finishedAt: finished,
+    ...more,
+  }) as unknown as Deployment
+const side = (e: Env, items: Json[], reads: [string, Partial<Reads>][] = []): Side => ({
+  env: e,
+  values: readValues(valuesOf('shop-prod', items)),
+  reads: new Map(reads.map(([n, r]) => [n, { when: null, groups: [], readers: [], ...r }])),
+  waits: e.latest?.status === 'needs_action' ? e.latest : null,
+})
+const acts = (...all: [string, string, string, number, string][]): Act[] =>
+  all.map(([type, environmentId, who, t, summary], i) => ({
+    id: `a${i}`,
+    at: t,
+    who,
+    person: 'x',
+    environmentId,
+    type,
+    summary,
+  }))
+const plate = (rows: ReturnType<typeof wallOf>, name: string, id: string) =>
+  rows.find((r) => r.name === name)?.plates.get(id)
+
+describe('what each environment has', () => {
+  it('says a variable, and of a secret only who set it and when', () => {
+    const rows = wallOf(
+      [
+        side(env('production'), [
+          item('TIMEOUT', '5000', { updated_at: iso(at(-3)) }),
+          item('KEY', '*', { updated_at: iso(at(-2)) }),
+        ]),
+      ],
+      'production',
+      acts(['secret.set', 'production', 'Ana', at(-2), 'Set the secret KEY in production.']),
+    )
+    expect(plate(rows, 'TIMEOUT', 'production')).toMatchObject({ kind: 'set', text: '5000', by: null })
+    expect(plate(rows, 'KEY', 'production')).toMatchObject({ kind: 'set', text: '', at: at(-2), by: 'Ana' })
+  })
+  it('doesn’t name who set the one before, nor who set a name that begins like it', () => {
+    const rows = wallOf(
+      [side(env('production'), [item('KEY', '*', { updated_at: iso(at(-1)) })])],
+      'production',
+      acts(
+        ['secret.set', 'production', 'Leo', at(-1), 'Set the secret KEY_ID in production.'],
+        ['secret.set', 'staging', 'Leo', at(-1), 'Set the secret KEY in staging.'],
+        ['secret.set', 'production', 'Mira', at(-9), 'Set the secret KEY in production.'],
+      ),
+    )
+    expect(plate(rows, 'KEY', 'production')?.by).toBe(null)
+  })
+  it('puts what is missing first, and tells a default, a bare one and one its code doesn’t read apart', () => {
+    const rows = wallOf(
+      [
+        side(env('production'), [
+          item('A', '1'),
+          item('LOG_LEVEL', null),
+          item('MAYBE', null, { need: 'optional' }),
+          item('NEEDED', null),
+        ]),
+        side(env('staging'), [item('A', '1'), item('NEW', '2'), item('LOG_LEVEL', 'debug')]),
+      ],
+      'production',
+      [],
+    )
+    expect(rows.map((r) => r.name)).toEqual(['NEEDED', 'A', 'LOG_LEVEL', 'MAYBE', 'NEW'])
+    const kinds = Object.fromEntries(rows.map((r) => [r.name, r.plates.get('production')?.kind]))
+    expect(kinds).toEqual({ NEEDED: 'missing', A: 'set', LOG_LEVEL: 'default', MAYBE: 'bare', NEW: 'absent' })
+    expect(plate(rows, 'LOG_LEVEL', 'production')?.text).toBe('info')
+  })
+  it('knows a name only the version that waits asks for', () => {
+    const waiting = serves(at(0), { status: 'needs_action', asks: [{ code: 'SECRET_MISSING', name: 'NEW_KEY' }] })
+    const rows = wallOf([side(env('production', { latest: waiting }), [item('A', '1')])], 'production', [])
+    expect(rows[0]).toMatchObject({ name: 'NEW_KEY', secret: true, known: false })
+    expect(wallTitle(rows, env('production'))).toBe('Production is missing one secret')
+  })
+  it('never carries the default of a name that is a secret somewhere', () => {
+    const rows = wallOf(
+      [
+        side(env('production'), [item('KEY', null, { need: 'has_default', default: 'sk_example' })]),
+        side(env('staging'), [item('KEY', '*')]),
+      ],
+      'production',
+      [],
+    )
+    expect(plate(rows, 'KEY', 'production')).toMatchObject({ kind: 'default', text: '' })
+  })
+})
+
+describe('a value that isn’t in use yet', () => {
+  const late = (set: number, reads: Partial<Reads>, more: Act[] = []) => {
+    const e = env('production', { current: serves(at(-1)) })
+    const rows = wallOf([side(e, [item('A', '1', { updated_at: iso(set) })], [['A', reads]])], 'production', more)
+    return plate(rows, 'A', 'production')?.late
+  }
+  const app: Partial<Reads> = { when: 'restart', groups: ['app', 'live'] }
+  it('was set after what serves took its values', () => {
+    expect(late(at(0), app)).toBe(true)
+    expect(late(at(-2), app)).toBe(false)
+    expect(late(at(0), { when: 'deploy' })).toBe(true)
+    expect(late(at(0), { when: 'live' })).toBe(false)
+    expect(late(at(0), {})).toBe(false)
+  })
+  it('is in use once every group that reads it restarted, and not before', () => {
+    const again = (group: string, t: number) =>
+      acts(['group.restart', 'production', 'Ana', t, `Restarted the group ${group} in production.`])
+    expect(late(at(0), app, again('app', at(0, 1)))).toBe(true)
+    expect(late(at(0), app, [...again('app', at(0, 1)), ...again('live', at(0, 1))])).toBe(false)
+    expect(late(at(0), app, [...again('app', at(-1)), ...again('live', at(-1))])).toBe(true)
+  })
+})
+
+describe('the plates of a row', () => {
+  it('are one where environments have the same variable, and never for secrets', () => {
+    const [a, b, c] = [env('production'), env('staging'), env('dev')]
+    const of = (value: string, third = value) =>
+      wallOf(
+        [side(a, [item('A', value)]), side(b, [item('A', value)]), side(c, [item('A', third)])],
+        'production',
+        [],
+      )[0]
+    const ids = ['production', 'staging', 'dev']
+    const shape = (row: ReturnType<typeof of>, slots: (string | null)[] = ids) => runsOf(row, slots).map((r) => r.ids)
+    expect(shape(of('1'))).toEqual([ids])
+    expect(shape(of('1', '2'))).toEqual([['production', 'staging'], ['dev']])
+    const long = 'x'.repeat(300)
+    expect(shape(of(`${long}1`, `${long}2`))).toEqual([['production', 'staging'], ['dev']])
+    expect(shape(of('*'))).toEqual([['production'], ['staging'], ['dev']])
+    // A secret here and a variable there: two secrets are still two.
+    const mixed = wallOf([side(a, [item('A', '1')]), side(b, [item('A', '*')]), side(c, [item('A', '*')])], null, [])[0]
+    expect(shape(mixed)).toEqual([['production'], ['staging'], ['dev']])
+    expect(['production', 'staging'].map((e) => mixed.plates.get(e)?.secret)).toEqual([false, true])
+    // A column its project has no environment for parts them too.
+    expect(runsOf(of('1'), ['production', null, 'staging'])).toEqual([
+      { from: 0, ids: ['production'] },
+      { from: 1, ids: [] },
+      { from: 2, ids: ['staging'] },
+    ])
+  })
+  it('stay within the columns there is room for, with the one on screen among them', () => {
+    const all = ['dev', 'staging', 'production', 'preview'].map((id) => env(id))
+    expect(columnsOf(all, 'dev', 3).map((e) => e.id)).toEqual(['production', 'dev', 'staging'])
+    expect(columnsOf(all, 'preview', 3).map((e) => e.id)).toEqual(['production', 'dev', 'preview'])
+  })
+})
+
+describe('a step on the wall', () => {
+  const rows = wallOf(
+    [side(env('production'), [item('A', '1'), item('B', '1')]), side(env('staging'), [item('A', '1'), item('B', '2')])],
+    null,
+    [],
+  )
+  const sections = [
+    { id: 'one', rows, slots: ['production', 'staging'] },
+    { id: 'two', rows: wallOf([side(env('other'), [item('C', '1')])], null, []), slots: ['other', null] },
+  ]
+  it('stays on the wall, and goes to the last column a project has', () => {
+    const step = (name: string, at: string, dx: number, dy: number) => stepFrom(sections, { name, env: at }, dx, dy)
+    expect(step('A', 'production', 1, 0)).toEqual({ name: 'A', env: 'production' })
+    expect(step('B', 'production', 1, 0)).toEqual({ name: 'B', env: 'staging' })
+    expect(step('B', 'staging', 0, 1)).toEqual({ name: 'C', env: 'other' })
+    expect(step('C', 'other', 0, 1)).toEqual({ name: 'C', env: 'other' })
+    expect(step('A', 'production', 0, -1)).toEqual({ name: 'A', env: 'production' })
+    expect(stepFrom(sections, null, 0, 1)).toEqual({ name: 'A', env: 'production' })
+    expect(stepFrom([], null, 0, 1)).toBe(null)
+  })
+})
+
+describe('when it is read', () => {
+  const of = (applies: unknown) =>
+    readReads({ variables: [{ name: 'A', applies, required_by: ['api'] }] })?.get('A') as Reads
+  it('is what iii cloud says, and that it doesn’t say', () => {
+    expect(thenText(of('live'))).toBe('api takes it at once. Nothing restarts.')
+    expect(thenText(of('after_restart:app,live'))).toContain('app and live read it after a restart')
+    expect(thenText(of('next_deployment'))).toContain('What serves goes on as it is')
+    expect(thenText(of(null))).toContain('doesn’t say')
+    expect(readReads({})).toBe(null)
+  })
+})

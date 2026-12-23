@@ -39,6 +39,8 @@ export type SignIn = 'in' | 'out' | 'waiting' | 'expired' | 'error'
 export interface Team {
   id: string
   name: string
+  /** This person's part in it: owner, admin, developer or viewer; null: nobody says. */
+  role?: string | null
 }
 
 /** A project's folder on this computer. */
@@ -94,7 +96,7 @@ export function readLook(raw: unknown): Look {
     who: str(user?.name) ?? str(user?.email),
     teams: each(c.teams, (t) => {
       const id = str(t.id)
-      return id ? { id, name: str(t.name) ?? 'A team' } : null
+      return id ? { id, name: str(t.name) ?? 'A team', role: str(t.role) } : null
     }),
     agents: each(o.agents, readHand),
     folders,
