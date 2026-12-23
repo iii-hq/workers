@@ -55,6 +55,8 @@ struct Bus {
     rules_down: bool,
     /// The callback a newer card stores while the gate is asked.
     newer_card: Option<Value>,
+    /// Stored while Slack takes the next `chat.update`: `(key, value)`.
+    during_update: Option<(String, Value)>,
 }
 
 struct Rig {
@@ -99,7 +101,19 @@ impl Rig {
 }
 
 async fn rig(pair_ok: bool) -> Rig {
-    let slack = standin::start(|r| match r.path.as_str() {
+    let bus = Arc::new(Mutex::new(Bus {
+        pair_ok,
+        ..Bus::default()
+    }));
+    let shared = bus.clone();
+    let slack = standin::start(move |r| match r.path.as_str() {
+        "/api/chat.update" => {
+            let mut bus = shared.lock().unwrap();
+            if let Some((key, value)) = bus.during_update.take() {
+                bus.kv.insert(key, value);
+            }
+            Response::json(json!({ "ok": true }))
+        }
         "/api/conversations.open" => Response::json(match body_of(r)["users"].as_str() {
             Some("UBOB") => json!({ "ok": true, "channel": { "id": "DBOB" } }),
             Some("UNOBODY") => json!({ "ok": false, "error": "user_not_found" }),
@@ -129,10 +143,6 @@ async fn rig(pair_ok: bool) -> Rig {
         _ => Response::json(json!({ "ok": true })),
     })
     .await;
-    let bus = Arc::new(Mutex::new(Bus {
-        pair_ok,
-        ..Bus::default()
-    }));
     let shared = bus.clone();
     let engine = fake_engine::start(move |message| {
         if message["type"] != "invokefunction" {
@@ -854,6 +864,100 @@ async fn an_approval_resolved_elsewhere_loses_its_buttons_in_the_thread() {
     // Nothing left to clear the second time.
     slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
     assert_eq!(rig.slack_calls("chat.update").len(), 1);
+}
+
+/// The events come in any order: the end of a hold can be heard after the call
+/// was held again, for something else, and its new card was posted.
+#[tokio::test]
+async fn the_end_of_a_hold_leaves_the_card_of_the_next_one() {
+    let rig = rig(true).await;
+    rig.store(
+        "session:s_9:target",
+        json!({ "channel": "C9", "thread_ts": "5.0" }),
+    );
+    let held = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+        "function_id": "shell::fs::rm", "pending_at": 1_800 }))
+    .unwrap();
+    slack::functions::bindings::post_approval(&rig.deps, &held)
+        .await
+        .unwrap();
+    let end = async |mut event: Value| {
+        event["session_id"] = json!("s_9");
+        event["function_call_id"] = json!("c_1");
+        event["outcome"] = json!("allow");
+        let event = serde_json::from_value(event).unwrap();
+        slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+        rig.slack_calls("chat.update").len()
+    };
+    // The first hold's: named by the gate, and by an older one, which gives
+    // the time of the end alone.
+    assert_eq!(
+        end(json!({ "pending_at": 1_700, "resolved_at": 1_790 })).await,
+        0
+    );
+    assert_eq!(end(json!({ "resolved_at": 1_790 })).await, 0);
+    assert!(rig.stored("cb:c_1").is_some(), "its buttons still answer");
+    // Its own closes it, late as it may be.
+    assert_eq!(
+        end(json!({ "pending_at": 1_800, "resolved_at": 1_850 })).await,
+        1
+    );
+    assert!(rig.stored("cb:c_1").is_none());
+}
+
+#[tokio::test]
+async fn the_end_an_older_gate_tells_closes_the_card_that_was_open_by_then() {
+    let rig = rig(true).await;
+    rig.store(
+        "cb:c_1",
+        json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                "channel": "C9", "message_ts": "5.5", "pending_at": 1_700 }),
+    );
+    let event = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+        "outcome": "allow", "resolved_at": 1_790 }))
+    .unwrap();
+    slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+    assert_eq!(rig.slack_calls("chat.update").len(), 1);
+    assert!(rig.stored("cb:c_1").is_none());
+}
+
+#[tokio::test]
+async fn a_card_posted_while_the_last_one_closes_still_answers() {
+    let rig = rig(true).await;
+    let card = |at: i64| {
+        json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                "channel": "C9", "message_ts": "5.5", "pending_at": at })
+    };
+    rig.store("cb:c_1", card(1_700));
+    rig.bus.lock().unwrap().during_update = Some(("cb:c_1".into(), card(1_800)));
+    let event = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
+        "outcome": "allow", "pending_at": 1_700, "resolved_at": 1_790 }))
+    .unwrap();
+    slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+    assert_eq!(rig.stored("cb:c_1"), Some(card(1_800)));
+}
+
+/// A click that decided nothing allows the function for later calls no more
+/// than it allowed this one.
+#[tokio::test]
+async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
+    let rig = rig(true).await;
+    // The gate refuses the hold since 1900: the call is held for something else.
+    for (at, resolved, rules) in [(1_900, 1, 0), (1_800, 2, 1)] {
+        rig.store(
+            "cb:c_1",
+            json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
+                    "channel": "C9", "message_ts": "5.5", "pending_at": at }),
+        );
+        let token = format!("c_1@{at}");
+        slack::dispatch::process_interaction(
+            &rig.deps,
+            click("UANA", "slack_approve_always", &token),
+        )
+        .await;
+        assert_eq!(rig.calls_of("approval::resolve").len(), resolved);
+        assert_eq!(rig.calls_of("approval::approve-always").len(), rules);
+    }
 }
 
 #[tokio::test]

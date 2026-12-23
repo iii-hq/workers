@@ -264,4 +264,23 @@ pub struct PendingResolvedEvent {
     pub function_call_id: String,
     #[serde(default)]
     pub outcome: Option<String>,
+    /// The `pending_at` of the hold that ended; none from an older gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+    /// When it ended (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<i64>,
+}
+
+impl PendingResolvedEvent {
+    /// Whether the hold since `shown` is the one that ended. The same call can
+    /// be held again before that end is heard; an older gate does not say
+    /// which hold it was, so it is one that began before the end.
+    pub fn ends(&self, shown: Option<i64>) -> bool {
+        match (shown, self.pending_at, self.resolved_at) {
+            (Some(shown), Some(ended), _) => shown == ended,
+            (Some(shown), None, Some(at)) => shown < at,
+            _ => true,
+        }
+    }
 }

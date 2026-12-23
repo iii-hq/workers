@@ -156,10 +156,17 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
 
 /// A prompt still holding its callback may have been resolved somewhere else (a click
 /// here removes it, and says the same): edit it so its buttons no longer invite an answer.
+/// Only the prompt of the hold that ended: the call can be held again already.
 pub async fn clear_prompt(deps: &Deps, evt: &PendingResolvedEvent) {
     let Some(cb) = kv::load_approval_cb(deps, &evt.function_call_id).await else {
         return;
     };
+    if !evt.ends(cb.pending_at) {
+        return;
+    }
+    // Before Slack answers: held again meanwhile, its newer card stores its
+    // own callback here.
+    kv::delete_approval_cb(deps, &evt.function_call_id).await;
     let outcome = evt.outcome.as_deref().unwrap_or("resolved");
     let _ = slack::call(
         deps,
@@ -172,7 +179,6 @@ pub async fn clear_prompt(deps: &Deps, evt: &PendingResolvedEvent) {
         }),
     )
     .await;
-    kv::delete_approval_cb(deps, &evt.function_call_id).await;
 }
 
 /// True when there is no bot token: the bridge posts and streams as the bot, so
