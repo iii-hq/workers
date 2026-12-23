@@ -584,7 +584,8 @@ fn forbidden_unprefixed_step(
         || matches!(
             function_id,
             "stories::ui-file"
-                | "canvas::ui-file"
+                // The files of a canvas, for its screens in the iii app.
+                | "canvas::file"
                 | "browser::pick::start"
                 | "browser::pick::resolve"
                 | "browser::pick::stop"
@@ -622,6 +623,15 @@ fn forbidden_unprefixed_step(
                 | "directory::hint-preview"
                 | "kanban::ticket::delete"
                 | "kanban::release::delete"
+                // A person's: a step comes without the mark that says an agent
+                // calls, so canvas would take it for them.
+                | "canvas::delete"
+                | "canvas::settings"
+                | "canvas::hand"
+                | "canvas::pictures"
+                | "canvas::notes::edit"
+                | "canvas::notes::remove"
+                | "canvas::notes::send"
                 | "eval::step"
                 | "eval::sweep"
                 | "security-scan::execute"
@@ -1740,7 +1750,7 @@ mod tests {
             ("ui-runtime::post", "console UI"),
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
-            ("canvas::ui-file", "console UI"),
+            ("canvas::file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
             ("a2ui::action", "console UI"),
@@ -1750,6 +1760,9 @@ mod tests {
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
+            ("canvas::delete", "policy denies"),
+            ("canvas::hand", "policy denies"),
+            ("canvas::notes::send", "policy denies"),
             ("eval::step", "policy denies"),
             ("security-scan::execute", "policy denies"),
             ("ios-simulator::tenants::list", "policy denies"),
