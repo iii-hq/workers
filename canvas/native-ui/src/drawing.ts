@@ -12,7 +12,7 @@ import {
   useContext,
 } from '@iii-dev/native-ui'
 import { type Drawing, type Note, type RoundView, readDrawing, readRoundView } from './model/api'
-import { askingRound, questionsOf, repliesOf } from './model/asked'
+import { askingRound, questionsOf, versionOf } from './model/asked'
 import { why } from './model/words'
 import { FN, followed, keepClock, OnScreen, onCanvas, read, readTimed, TOGETHER } from './store'
 
@@ -138,8 +138,8 @@ export function useRound(id: string, round: Accessor<number | null>, version: Ac
 export function useQuestions(id: string, drawing: Accessor<Drawing | null>): Accessor<readonly Note[]> {
   const drafts = () => drawing()?.drafts ?? []
   const of = createMemo(() => askingRound(drawing()))
-  const replies = createMemo(() => repliesOf(drafts()))
-  const round = useRound(id, of, replies)
+  const version = createMemo(() => versionOf(drawing()))
+  const round = useRound(id, of, version)
   return () => questionsOf(round.value()?.notes ?? [], drafts())
 }
 

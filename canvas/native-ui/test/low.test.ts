@@ -188,6 +188,18 @@ describe('on a fold that stands on the table', () => {
         const all = heights({ type: 'Column', slots: { a: [table] } }, 882, 106, times)
         expect([...all.keys()].filter((tag) => tag.startsWith('cut '))).toEqual([])
       }
+      // What is answered has one line there.
+      await host.emit('words', 'focus', [false])
+      if (has('answer-it')) {
+        await host.press('answer-it')
+        await host.emit('words', 'focus', [true])
+        const asks = host.find('tabletop') as unknown as Node
+        for (const times of [1, 1.6, 2]) {
+          const all = heights({ type: 'Column', slots: { a: [asks] } }, 882, 106, times)
+          expect([times, ...[...all.keys()].filter((tag) => tag.startsWith('cut '))]).toEqual([times])
+          expect([times, all.get('asked')]).toEqual([times, Math.round(16 * times)])
+        }
+      }
       await host.emit('words', 'focus', [false])
       expect([has('table-notes'), has('screens'), words(host).length]).toEqual([true, true, said])
       host.dispose()

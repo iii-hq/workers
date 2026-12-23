@@ -212,6 +212,28 @@ describe('a screen that goes out', () => {
   })
 })
 
+describe('the bar of the screen that is picked', () => {
+  for (const [where, env] of [
+    ['a fold', FOLD],
+    ['a computer', DESKTOP],
+  ] as const)
+    it(`goes while one writes, and is there again after it, on ${where}`, async () => {
+      await at('calm', env)
+      await host.press('surface', 'pay', 0.5, 0.5)
+      expect(has('bar-note')).toBe(true)
+      await host.press('bar-note')
+      await host.press('surface', 'pay', 0.5, 0.9)
+      expect([has('words'), has('bar-play'), has('bar-note')]).toEqual([true, false, false])
+      // The way to stop a page stays, whatever is written.
+      await host.emit('surface', 'play', ['pay'])
+      expect([has('words'), has('bar-stop')]).toEqual([true, true])
+      await host.press('bar-stop')
+      expect(has('bar-stop')).toBe(false)
+      await host.press('cancel')
+      expect([host.prop('surface', 'selected'), has('bar-note')]).toEqual(['pay', true])
+    })
+})
+
 describe('one screen held, or clicked with the right button', () => {
   const held = async (stage: Stage, of: string, pick: string, env: object = PHONE) => {
     let labels: string[] = []

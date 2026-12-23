@@ -15,8 +15,9 @@ export function askingRound(drawing: Drawing | null): number | null {
   return last?.notes && isOver(last) ? last.round : null
 }
 
-/** Which questions the notes that aren't sent answer. */
-export const repliesOf = (drafts: readonly Note[]): string => drafts.flatMap((note) => note.replyTo ?? []).join(' ')
+/** With another one its round is read again: a note answers a question, or the agent puts it otherwise once it is over. */
+export const versionOf = (drawing: Drawing | null): string =>
+  [drawing?.head.updatedAt, ...(drawing?.drafts ?? []).flatMap((note) => note.replyTo ?? [])].join(' ')
 
 /** The ones nobody answered. A note that answers one is known here before the round is read again. */
 export const questionsOf = (notes: readonly Note[], drafts: readonly Note[]): readonly Note[] =>

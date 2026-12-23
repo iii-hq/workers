@@ -10,6 +10,7 @@ import {
   Divider,
   iii,
   Match,
+  type NodeRef,
   Row,
   Scroll,
   Show,
@@ -18,8 +19,8 @@ import {
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
 import { type OpenCanvas, useQuestions } from './drawing'
-import { phoneRoom, say, takes } from './fit'
-import type { BoardView } from './model/api'
+import { askIn, phoneRoom, say, takes } from './fit'
+import type { BoardView, Note } from './model/api'
 import { askingRound } from './model/asked'
 import { playable } from './model/play'
 import { count, roundWithTitle, sendWords } from './model/words'
@@ -49,6 +50,7 @@ export function Tabletop(props: Given) {
   const underWay = () => drawing()?.drawing ?? drawing()?.waiting ?? null
   const screens = createMemo(() => playable(drawing()?.boards ?? [], props.board))
   const beside = () => (iii.env.width || 882) >= TWO_SIDES
+  const room = () => (beside() ? (iii.env.width || 882) - SCREENS - 49 : phoneRoom())
   /** The keyboard takes the most of this half: only what one writes with stays. */
   const [typing, setTyping] = createSignal(false)
   /** The note being written stays on the screen it began on. */
@@ -64,6 +66,15 @@ export function Tabletop(props: Given) {
     book.setWords(words)
   }
   const whole = () => ({ board: props.board, x: null, y: null })
+  let field: NodeRef | undefined
+  /** The screen it was asked about plays above, if it can, and the keyboard is there for the answer. */
+  const reply = (note: Note) => {
+    answer(props.id, note)
+    if (note.board !== props.board && screens().some((b) => b.id === note.board)) props.onPlay(note.board as string)
+    if (field) iii.ui.focus(field)
+  }
+  /** Over the keyboard, in one small line: with the largest letters a fold has room for that, and a phone for none. */
+  const asked = () => (typing() && beside() ? book.writing()?.asked : null)
   // Words that wait for the screen above are in the field as soon as it is free.
   createEffect(() => {
     if (book.writing()) return
@@ -114,7 +125,7 @@ export function Tabletop(props: Given) {
   )
   return (
     <Row weight={1} align="stretch" testTag="tabletop">
-      <Column weight={1} padding={[8, beside() ? 24 : 16, typing() ? 8 : 20, beside() ? 24 : 16]}>
+      <Column weight={1} padding={[typing() ? 0 : 8, beside() ? 24 : 16, typing() ? 8 : 20, beside() ? 24 : 16]}>
         <Show when={!beside() && !typing() && screens().length > 1}>
           <Scroll axis="horizontal" gap={8} testTag="screens">
             <Each each={screens()} key={(b) => b.id} atOnce={12}>
@@ -133,15 +144,18 @@ export function Tabletop(props: Given) {
           </Row>
         </Show>
         {/* Over the keyboard less than two lines are left: here and beside it one would see a part of the first. */}
-        <Show when={!typing()} fallback={<Column weight={1} />}>
+        <Show
+          when={!typing()}
+          fallback={
+            <Column weight={1} justify="end" padding={[0, 0, 2, 0]}>
+              <Text testTag="asked" role="small" maxLines={1} visible={!!asked()}>
+                {askIn(asked() ?? '', room(), 1, 12)}
+              </Text>
+            </Column>
+          }
+        >
           <Scroll testTag="table-notes" weight={1}>
-            <Question
-              notes={questions()}
-              round={askingRound(drawing())}
-              room={beside() ? (iii.env.width || 882) - SCREENS - 49 : phoneRoom()}
-              lines={3}
-              onReply={(note) => answer(props.id, note)}
-            />
+            <Question notes={questions()} round={askingRound(drawing())} room={room()} lines={3} onReply={reply} />
             <Show when={questions().length && book.drafts().length}>
               <Divider />
             </Show>
@@ -151,7 +165,7 @@ export function Tabletop(props: Given) {
               </Match>
               <Match when={underWay()?.notes.length}>
                 <NoteLines notes={underWay()?.notes ?? []}>
-                  {(note) => <NoteLine note={note()} under="state" onReply={() => answer(props.id, note())} />}
+                  {(note) => <NoteLine note={note()} under="state" onReply={() => reply(note())} />}
                 </NoteLines>
               </Match>
               <Match when={!underWay()}>
@@ -163,11 +177,12 @@ export function Tabletop(props: Given) {
         </Show>
         <Row gap={10} padding={[typing() ? 0 : 12, 0, 0, 0]}>
           <TextField
+            ref={field}
             testTag="words"
             weight={1}
             value={book.words()}
             placeholder={book.writing()?.asked ? 'Your answer' : `Note on ${on()}`}
-            hint={book.words().trim() && on() !== props.name ? `On ${on()}` : undefined}
+            hint={book.words().trim() && on() !== props.name && !asked() ? `On ${on()}` : undefined}
             imeAction="done"
             onChange={type}
             onFocus={setTyping}

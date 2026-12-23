@@ -38,8 +38,9 @@ export function DeskSurface(props: { desk: Desk; testTag?: string; inset?: { bot
       onLink={desk.link}
       onPlay={desk.play}
       onDismiss={desk.onEscape}
+      // While one writes it would lie over the spot, and a press on a screen only moves the note.
       bar={
-        <Show when={isWide() && desk.picked() && desk.past() === null}>
+        <Show when={isWide() && desk.picked() && desk.past() === null && (!desk.writing() || desk.playing())}>
           <Show
             when={desk.playing()}
             fallback={

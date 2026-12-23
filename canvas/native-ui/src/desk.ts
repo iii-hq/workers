@@ -24,7 +24,7 @@ import { useDrawing, usePast, useRound } from './drawing'
 import { useFind } from './find'
 import { grows, sideWidth } from './fit'
 import { type BoardView, type Changed, type Drawing, type Note, obj, type Round, str } from './model/api'
-import { askingRound, isOver, newestRound, questionsOf, repliesOf } from './model/asked'
+import { askingRound, isOver, newestRound, questionsOf, versionOf } from './model/asked'
 import {
   doneLook,
   firstLook,
@@ -104,8 +104,8 @@ export function useDesk(id: string, params: JsonObject) {
   const round = useRound(
     id,
     () => answered() ?? asking(),
-    // Its questions change when they are answered, its screens' names with the canvas.
-    createMemo(() => (answered() === null ? repliesOf(drafts()) : drawing()?.head.updatedAt)),
+    // The names of its screens change with the canvas too.
+    createMemo(() => versionOf(drawing())),
   )
   /** What the agent asked and nobody answered. */
   const questions = createMemo((): readonly Note[] => {
