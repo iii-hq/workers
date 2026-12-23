@@ -186,5 +186,7 @@ it('sets the code as large as its page takes: in one row where that is large eno
   expect(codeSize(8, 560).across).toBe(4)
   expect(codeSize(8, 771)).toEqual({ across: 8, cell: 84, size: 120 })
   expect(codeSize(8, 940)).toEqual({ across: 8, cell: 100, size: 120 })
+  // On its side a phone has room for one low row, and what is pressed under it.
+  expect(codeSize(8, 796, 84)).toEqual({ across: 8, cell: 87, size: 84 })
   expect(codeSize(8, 280).size).toBeGreaterThan(80)
 })

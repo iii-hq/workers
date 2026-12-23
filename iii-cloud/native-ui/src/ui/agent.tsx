@@ -75,7 +75,7 @@ import { FN, feedAsk, now, useCanWrite, useRead, useSeen, type World } from '../
 import { along } from './along'
 import type { Span } from './clock'
 import { FIX_THERE, limits, ONLY_READ, openAgent, prepares, type Way, Ways } from './hand'
-import { Each, Heading, HoldButton, room, Small } from './parts'
+import { Each, Heading, HoldButton, low, room, Small } from './parts'
 
 /** What each stage looks like, and what it is called at the end of its row. */
 type Look = readonly [icon: IconName, tone: Tone, short: string]
@@ -431,6 +431,12 @@ function Questions(props: {
       </Button>
     </Show>
   )
+  /** What was measured, with the option picked, unless it is drawn beside the card or on another page. */
+  const Lines = () => (
+    <Show when={!props.brief && !props.onPicked && dialOf(questions[0], props.of.measure) && props.of.measure}>
+      {(m) => <Measured of={m()} hue={props.hue} picked={first()} />}
+    </Show>
+  )
   const over = () => props.of.production && props.of.reach === 'production' && usedUp(props.of)
   return (
     <>
@@ -468,8 +474,8 @@ function Questions(props: {
               >
                 {(m) => (
                   <>
-                    <Show when={!props.brief && !props.onPicked}>
-                      <Measured of={m()} hue={props.hue} picked={mine()[0]} />
+                    <Show when={!low()}>
+                      <Lines />
                     </Show>
                     {/* Each keeps its whole words however large they are, and with words of one's own none is chosen. */}
                     <Row gap={8} wrap testTag="dial">
@@ -532,6 +538,10 @@ function Questions(props: {
           <SeeIt />
         </Show>
       </Column>
+      {/* On its side a phone has the answers first, and what they come to under them. */}
+      <Show when={low()}>
+        <Lines />
+      </Show>
     </>
   )
 }

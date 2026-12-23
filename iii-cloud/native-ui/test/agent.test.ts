@@ -253,7 +253,10 @@ describe('its question', () => {
     const at = (tag: string) => order.indexOf(`"${tag}"`)
     for (const [a, b] of [
       ['question', 'ask'],
-      ['ask', 'foot'],
+      ['ask', 'dial'],
+      ['dial', 'send-answer'],
+      ['send-answer', 'measure'],
+      ['measure', 'foot'],
       ['foot', 'trial'],
       ['trial', 'acts'],
     ])

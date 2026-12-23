@@ -294,14 +294,14 @@ export const stemEdge = (own: boolean): Rect[] => [
 // ── Signing in ──────────────────────────────────────────────────────────────
 
 /** The letters without what stands between them, in rows of the same length. */
-/** How big they stand: across the page where they are big enough so, else four in a row. 120 is as big as a letter goes. */
-export function codeSize(count: number, width: number): { across: number; cell: number; size: number } {
+/** How big they stand: across the page where they are big enough so, else four in a row. 120 is as big as a letter goes, and a low page takes less. */
+export function codeSize(count: number, width: number, most = 120): { across: number; cell: number; size: number } {
   const at = (across: number) => {
     const cell = Math.floor((width - (across - 1) * LETTER_GAP) / across)
-    return { across, cell: Math.min(cell, 100), size: Math.min(120, Math.floor(cell / 0.66)) }
+    return { across, cell: Math.min(cell, 100), size: Math.min(most, Math.floor(cell / 0.66)) }
   }
   const row = at(Math.max(1, count))
-  return row.size >= 96 ? row : at(Math.min(4, Math.max(1, count)))
+  return row.size >= Math.min(96, most) ? row : at(Math.min(4, Math.max(1, count)))
 }
 export const LETTER_GAP = 14
 export const rowsOf = (code: string, across: number): string[][] => {

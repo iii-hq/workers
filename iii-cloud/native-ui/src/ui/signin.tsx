@@ -24,7 +24,7 @@ import { copy, isBusy, openUrl, signIn } from '../actions'
 import { codeSize, LETTER_GAP, rowsOf } from '../model/begin'
 import type { World } from '../store'
 import { Footed } from './footed'
-import { room, Small } from './parts'
+import { low, room, Small } from './parts'
 
 type Code = { code: string; url: string; until: number | null }
 
@@ -37,7 +37,9 @@ function Typed(props: { of: Accessor<Code> }) {
   const phone = () => room() === 'phone'
   const letters = createMemo(() => rowsOf(c().code, 99).flat())
   /** The code is the page: it takes all the width there is for it. */
-  const big = createMemo(() => codeSize(letters().length, Math.min(iii.env.width - (phone() ? 48 : 80), 940)))
+  const big = createMemo(() =>
+    codeSize(letters().length, Math.min(iii.env.width - (phone() ? 48 : 80), 940), low() ? 84 : 120),
+  )
   const go = async () => {
     await copy(c().code, 'The code is copied')
     setOpened(c().code)
@@ -67,8 +69,10 @@ function Typed(props: { of: Accessor<Code> }) {
       foot={<Go />}
       after={!phone()}
       align={start()}
-      gap={phone() ? 28 : 36}
-      padding={phone() ? [24, 24] : [Math.max(40, Math.round((iii.env.height - 520) / 2)), 40, 40, 40]}
+      gap={low() ? 14 : phone() ? 28 : 36}
+      padding={
+        low() ? [12, 24] : phone() ? [24, 24] : [Math.max(40, Math.round((iii.env.height - 520) / 2)), 40, 40, 40]
+      }
     >
       <Column gap={8} align={start()}>
         <Text role="display">{there() ? 'Waiting for you there' : 'Type this at iii cloud'}</Text>
