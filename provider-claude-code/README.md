@@ -309,7 +309,9 @@ tool. The worker gives it two things:
   worker is connected to, so `iii call` reaches that engine by default. When
   the worker's own engine URL has a user name, a password, a path, a query
   string or a fragment, sessions get no address and no note: their `iii` tool
-  then uses the project's compose file, or the local default engine. The
+  then uses an `III_URL` of your own if there is one (your shell profile,
+  your Claude Code settings), else the project's compose file or the local
+  default engine. The
   worker logs one warning at startup that does not show the URL. A secret in
   the host name cannot be recognised: set `iii_cli: false` there.
 - **A short note**, added to the system prompt with `--append-system-prompt`:

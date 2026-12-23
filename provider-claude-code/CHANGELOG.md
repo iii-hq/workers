@@ -65,8 +65,10 @@
   using `iii call` when the `iii` tool is on the PATH. The note is added to
   your own `--append-system-prompt` text in `claude_args`, if there is one.
   An engine URL with a user name, a password, a path, a query string or a
-  fragment is never passed on: the session's `iii` tool then uses the
-  project's compose file, or the local default engine. `harness.iii_cli: false` turns both off.
+  fragment is never passed on: the session's `iii` tool then uses an
+  `III_URL` of your own if there is one (your shell profile, your Claude Code
+  settings), else the project's compose file or the local default engine.
+  `harness.iii_cli: false` turns both off.
 
 ### Fixed
 
@@ -85,9 +87,11 @@
 - **A finished turn no longer says that a question is still open.** The worker
   withdraws the cards a turn leaves open before it reports the turn's end, and
   waits up to 3 s for it, so `harness::on-turn-completed` does not count a
-  card that is being withdrawn. A withdrawal that fails or takes longer does
-  not hold the end: the event can then still count that card, and the
-  withdrawal goes on after it.
+  card that is being withdrawn. Neither a withdrawal the harness refuses
+  (logged, not sent again) nor one still unanswered after 3 s (it goes on
+  after the end) holds the end: the event can then still count that card. A
+  card that was still opening when its turn ended is withdrawn once it is
+  open.
 - **A pasted message can't end its own paste.** The marker that ends a paste
   was taken out of the text once, so one inside another was put together
   again, and Claude Code read the rest as keys: a line that starts with `!`

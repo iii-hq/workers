@@ -46,6 +46,11 @@ impl Worker {
             if let Some(answer) = answer {
                 if let Some(ms) = answer.get("__wait_ms").and_then(Value::as_u64) {
                     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    if let Some(calls) =
+                        (self.calls.lock().unwrap_or_else(|p| p.into_inner())).as_mut()
+                    {
+                        calls.push((format!("{function_id}#answered"), payload.clone()));
+                    }
                 }
                 if let Some(error) = answer.get("__error").and_then(|e| e.as_str()) {
                     return Err(anyhow::anyhow!("{function_id}: {error}"));

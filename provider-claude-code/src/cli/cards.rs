@@ -407,6 +407,9 @@ impl Worker {
                     if self.take_waiter(id, question) {
                         return None;
                     }
+                    // Or its turn ended, and that end's withdrawal ran ahead
+                    // of the card: withdrawn again (refused, if answered).
+                    self.withdraw_card(id, question, WITHDRAW_TURN_STOPPED, None);
                     return rx.await.ok().flatten();
                 }
             };
@@ -416,6 +419,12 @@ impl Worker {
                 self.take_waiter(id, question);
                 self.withdraw_card(id, question, WITHDRAW_IN_TERMINAL, None);
                 return None;
+            }
+            // Its turn ended while the card opened: that end's withdrawal may
+            // have reached the harness before the open did. A card answered
+            // meanwhile has no waiter either, and the harness refuses this.
+            if self.with(id, |s| s.asks.iter().all(|(q, _)| q != question)) == Some(true) {
+                self.withdraw_card(id, question, WITHDRAW_TURN_STOPPED, None);
             }
             // After the stream's entries, so the card follows the call that asked.
             let chain = self.with(id, |s| s.chain.clone())?;
@@ -1198,8 +1207,7 @@ mod tests {
     // harness counts the open cards when the end is reported.
     #[tokio::test]
     async fn a_turns_end_is_reported_after_its_cards_are_withdrawn() {
-        use crate::cli::worker::tests_support::reply;
-        use std::sync::Mutex;
+        use crate::cli::worker::tests_support::{calls, reply};
         let root = tempfile::tempdir().unwrap();
         let w = worker(root.path());
         let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
@@ -1211,29 +1219,34 @@ mod tests {
             "harness::ask::list",
             |_| json!({ "entries": [{ "question_id": "cc_p_old", "turn_id": "t3", "state": "open" }] }),
         );
-        let withdrawn = Arc::new(Mutex::new(Vec::new()));
-        let at_report = Arc::new(Mutex::new(None));
-        let done = withdrawn.clone();
-        reply(&w, "harness::ask::withdraw", move |p| {
-            done.lock().unwrap().push(p["question_id"].clone());
-            json!({})
-        });
-        let (done, seen) = (withdrawn.clone(), at_report.clone());
-        reply(&w, "harness::turn::report", move |p| {
-            if p["turn_id"] == "t3" {
-                *seen.lock().unwrap() = Some(done.lock().unwrap().clone());
-            }
-            json!({})
-        });
-        w.end_turn("c1", "completed", json!({}), false).await;
-        assert_eq!(
-            *at_report.lock().unwrap(),
-            Some(vec![json!("cc_p_r1"), json!("cc_p_old")])
+        // Answered a little later: the report waits for the answers, not
+        // only for the withdrawals to be sent.
+        reply(
+            &w,
+            "harness::ask::withdraw",
+            |_| json!({ "__wait_ms": 100 }),
         );
+        w.end_turn("c1", "completed", json!({}), false).await;
+        let order: Vec<String> = (calls(&w).into_iter())
+            .filter_map(|(function, p)| match function.as_str() {
+                "harness::ask::withdraw#answered" => p["question_id"].as_str().map(str::to_string),
+                "harness::turn::report" if p["turn_id"] == "t3" => Some("report".into()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order.last().map(String::as_str),
+            Some("report"),
+            "{order:?}"
+        );
+        let mut withdrawn = order[..order.len() - 1].to_vec();
+        withdrawn.sort();
+        assert_eq!(withdrawn, ["cc_p_old", "cc_p_r1"]);
     }
 
     // Prevents: one withdrawal the harness is slow to answer using up the
-    // wait of the turn's other cards, and holding the turn's end past it.
+    // wait of the turn's other cards, holding the turn's end past it, or
+    // being dropped once the end went out.
     #[tokio::test]
     async fn a_slow_withdrawal_holds_neither_the_other_cards_nor_the_end() {
         use crate::cli::worker::tests_support::reply;
@@ -1253,10 +1266,11 @@ mod tests {
         let asked_for = Arc::new(Mutex::new(Vec::new()));
         let at_report = Arc::new(Mutex::new(None));
         let done = asked_for.clone();
+        // Answered well after the 3 s the end waits.
         reply(&w, "harness::ask::withdraw", move |p| {
             done.lock().unwrap().push(p["question_id"].clone());
             let wait = if p["question_id"] == "cc_p_r1" {
-                60_000
+                4_500
             } else {
                 0
             };
@@ -1269,18 +1283,54 @@ mod tests {
             }
             json!({})
         });
-        let started = std::time::Instant::now();
+        let slow_answered = || {
+            (calls_to(&w, "harness::ask::withdraw#answered").iter())
+                .any(|p| p["question_id"] == "cc_p_r1")
+        };
         w.end_turn("c1", "completed", json!({}), false).await;
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "the end waited for the slow card"
-        );
+        assert!(!slow_answered(), "the end waited for the slow card");
         // The own card is asked for again while the harness lists it: a
         // withdrawal that ran ahead of its card's opening has a second try.
         assert_eq!(
             *at_report.lock().unwrap(),
             Some(vec![json!("cc_p_r1"), json!("cc_p_r1"), json!("cc_p_old")])
         );
+        // The slow withdrawal goes on behind the end.
+        for _ in 0..80 {
+            if slow_answered() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            slow_answered(),
+            "the slow withdrawal was dropped with the wait"
+        );
+    }
+
+    // Prevents: a card left open with nobody to answer it when its turn ends
+    // while the card is still opening: the end's withdrawal reaches the
+    // harness before the card does. Also when the open's answer is lost.
+    #[tokio::test]
+    async fn a_card_that_opens_after_its_turn_ended_is_withdrawn() {
+        use crate::cli::worker::tests_support::reply;
+        for opened in [
+            json!({ "__wait_ms": 1_000 }),
+            json!({ "__wait_ms": 1_000, "__error": "timed out" }),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let w = worker(root.path());
+            let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+            let answer = opened.clone();
+            reply(&w, "harness::ask::open", move |_| answer.clone());
+            let hook = asked(&w, bash_event(&cwd, "r1")).await;
+            w.end_turn("c1", "cancelled", json!({}), false).await;
+            let at_end = calls_to(&w, "harness::ask::withdraw").len();
+            hook.await.unwrap();
+            let withdrawn = calls_to(&w, "harness::ask::withdraw");
+            assert_eq!((at_end, withdrawn.len()), (1, 2), "{opened}: {withdrawn:?}");
+            assert_eq!(withdrawn[1]["question_id"], "cc_p_r1");
+        }
     }
 
     // Prevents: a turn that never ends because the harness refused to list
