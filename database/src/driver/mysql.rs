@@ -796,6 +796,43 @@ mod tests {
         ));
     }
 
+    /// The server's half alone, without the keyword check: DDL and a
+    /// procedure that commits first are refused too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn my_read_is_refused_by_the_server_after_a_commit() {
+        let Some(p) = pool().await else { return };
+        let mut c = p.acquire().await.unwrap();
+        for sql in [
+            "DROP TABLE IF EXISTS db_w_ro, db_w_ro2",
+            "CREATE TABLE db_w_ro (n INT)",
+            "INSERT INTO db_w_ro VALUES (1)",
+            "DROP PROCEDURE IF EXISTS db_w_ro_commit",
+            "CREATE PROCEDURE db_w_ro_commit() BEGIN COMMIT; DELETE FROM db_w_ro; END",
+        ] {
+            c.query_drop(sql).await.unwrap();
+        }
+        drop(c);
+        let opts = crate::driver::ReadOptions {
+            timeout_ms: 30_000,
+            ..Default::default()
+        };
+        for sql in [
+            "DELETE FROM db_w_ro",
+            "DROP TABLE db_w_ro",
+            "TRUNCATE TABLE db_w_ro",
+            "CREATE TABLE db_w_ro2 (n INT)",
+            "ALTER TABLE db_w_ro ADD COLUMN m INT",
+            "RENAME TABLE db_w_ro TO db_w_ro2",
+            "CALL db_w_ro_commit()",
+        ] {
+            let err = read(&p, sql, &[], opts).await.unwrap_err();
+            assert!(err.to_string().contains("1792"), "{sql}: {err}");
+        }
+        let r = query(&p, "SELECT * FROM db_w_ro", &[], opts).await.unwrap();
+        assert_eq!((r.rows.len(), r.columns.len()), (1, 1));
+        execute(&p, "DROP TABLE db_w_ro", &[], &[]).await.unwrap();
+    }
+
     /// Regression: `tokio::time::timeout` must wrap both the `exec_iter`
     /// dispatch *and* the `result.collect()` row stream. mysql_async's
     /// `exec_iter` resolves once the server returns column metadata, so a
