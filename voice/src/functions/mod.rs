@@ -70,7 +70,15 @@ impl AppState {
                 Error::Handler(why) => why,
                 other => other.to_string(),
             };
-            format!("The {what} would go to a service or another server, which may charge: {why}")
+            // Else the engine couldn't say who calls. It is seldom a step, and
+            // whoever pressed a button only has to press it again.
+            if why.contains("as a step") {
+                format!(
+                    "The {what} would go to a service or another server, which may charge: {why}"
+                )
+            } else {
+                format!("The engine didn't say who calls {id}. Try again")
+            }
         })
     }
 }
