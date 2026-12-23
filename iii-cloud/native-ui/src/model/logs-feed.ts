@@ -20,6 +20,7 @@ import { type Env, iso, obj } from './api'
 import { type Filter, KEPT } from './logs'
 import { type Hole, isTrace, join, type LogLine, readLogLine, readPage } from './logs-lines'
 import { LOG } from './logs-read'
+import { turn } from './turn'
 import { HOUR, many, SECOND } from './words'
 
 type Place = Pick<Env, 'teamId' | 'id'>
@@ -60,7 +61,9 @@ export function passes(l: LogLine, f: Filter): boolean {
 }
 
 export async function page(e: Place, query: JsonObject): Promise<{ lines: LogLine[]; cursor: string | null }> {
-  return sure(readPage, await cloud(`${envPath(e)}/logs`, query))
+  const raw = await cloud(`${envPath(e)}/logs`, query)
+  await turn()
+  return sure(readPage, raw)
 }
 /** The newest lines of a window, about as many as asked for, and where the older ones go on. */
 export async function newest(
@@ -77,6 +80,8 @@ export async function newest(
     cursor = next.cursor
     if (!cursor) break
   }
+  // What is drawn of them is a step of its own too.
+  await turn()
   return { lines, cursor }
 }
 

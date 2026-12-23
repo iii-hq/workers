@@ -4,6 +4,7 @@ import { type Accessor, createEffect, createSignal, iii, type JsonObject } from 
 import type { Ask } from '../store'
 import { type Env, iso, list, obj } from './api'
 import { readSaidLines, readSaidLog, readSome, type SaidLines, type SaidLog, type Sentence } from './logs'
+import { breath } from './turn'
 import { HOUR, MINUTE, Refusal } from './words'
 
 export const LOG = {
@@ -50,7 +51,6 @@ async function asking(fn: string, payload: JsonObject): Promise<unknown> {
 
 /** Four hundred sentences in one go would hold the screen: so many, then the host has its turn. */
 const AT_ONCE = 80
-export const breath = (): Promise<void> => new Promise((go) => setTimeout(go, 0))
 
 /** When the answer was asked for: its window ends there. */
 export interface Told extends SaidLog {
