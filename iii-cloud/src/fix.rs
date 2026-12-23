@@ -327,6 +327,7 @@ async fn send_first(
     if let Some(session) = previous
         && let Some(id) = deliver_turn(ctx, session, &h.workspace_path, &turn).await
     {
+        named_by(ctx, session, title).await;
         return Some((session.to_string(), id));
     }
     let fix = h.fix.as_ref()?;
@@ -354,6 +355,27 @@ async fn send_first(
     let session = text("session_id")?;
     let_read(ctx, &session).await;
     Some((session, text("turn_id")))
+}
+
+/// A chat goes by the fix that is at work in it: its title is what each OK it asks for is read by. One
+/// that this worker or its page did not give is the person's.
+async fn named_by(ctx: &Ctx, session: &str, title: &str) {
+    let of = json!({ "session_id": session });
+    let Ok(chat) = ctx.plat.call("session::get", of).await else {
+        return;
+    };
+    let now = chat["meta"]["title"].as_str().unwrap_or_default();
+    let ours = [
+        "Fix #",
+        "Fix the live app · ",
+        "Fix errors · ",
+        "Publish commits · ",
+        "iii cloud",
+    ];
+    if now != title && ours.iter().any(|begins| now.starts_with(begins)) {
+        let to = json!({ "session_id": session, "title": title });
+        let _ = ctx.plat.call("session::set-meta", to).await;
+    }
 }
 
 /// The machine's default model, as the chat settings write it (`<provider>::<id>`).

@@ -30,6 +30,8 @@ const LIVE: &str = "d0000000-0000-4000-8000-000000000040";
 /// A turn of the scripted harness: what it was asked, and how it ends.
 #[derive(Default)]
 struct Agent {
+    /// The chat's name.
+    title: String,
     /// Every `harness::send`, in order, and when each came.
     sent: Vec<Value>,
     at: Vec<i64>,
@@ -271,7 +273,16 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             Turns::Wait => {}
         }
         let session = request["session_id"].as_str().unwrap_or("chat-1");
+        if let Some(title) = request["session"]["title"].as_str() {
+            a.title = title.into();
+        }
         Ok(json!({"session_id": session, "turn_id": format!("t{}", a.sent.len())}))
+    });
+    let a = agent.clone();
+    fake.on("session::set-meta", move |request| {
+        assert!(request.get("metadata").is_none(), "{request}");
+        a.lock().unwrap().title = request["title"].as_str().unwrap().into();
+        Ok(json!({ "meta": {} }))
     });
     let a = agent.clone();
     fake.on("harness::status", move |_| {
@@ -293,7 +304,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
             _ => "idle",
         };
         Ok(json!({"meta": {
-            "session_id": request["session_id"], "status": status,
+            "session_id": request["session_id"], "status": status, "title": a.title,
             "updated_at": a.quiet_since.unwrap_or_else(now_ms),
             "metadata": {"model": "anthropic::claude"},
         }}))
@@ -3911,6 +3922,33 @@ async fn a_project_that_is_taken_off_takes_its_ready_fixes() {
     assert_eq!(w.fixes().await, []);
     let left = |s: &iii_cloud::store::State| (s.ready_fixes.len(), s.pulls_left.len());
     assert_eq!(w.h.ctx.store.read(left), (0, 0));
+}
+
+/// D-177: the chat, and every OK asked for in it, go by the fix that is at work there. A name the person
+/// gave it is theirs.
+#[tokio::test]
+async fn a_chat_goes_by_the_fix_that_is_at_work_in_it() {
+    for (theirs, after) in [
+        (None, "Fix #42 · production"),
+        (Some("Prices are wrong"), "Prices are wrong"),
+    ] {
+        let w = world(&["boom"]).await;
+        hub(&w).await;
+        w.ask(w.deploy_fix(FAILED)).await;
+        w.may_go_on(2).await;
+        let title = || w.agent.lock().unwrap().title.clone();
+        assert_eq!(title(), "Fix #41 · production");
+        let second = w.press(w.deploy_fix(OTHER_FAILED)).await;
+        assert!(second.waits, "{second:?}");
+        assert_eq!(title(), "Fix #41 · production");
+        if let Some(name) = theirs {
+            w.agent.lock().unwrap().title = name.into();
+        }
+        w.write("worker-compose.yaml", APP);
+        w.finishes("one", "Fix the first").await;
+        assert_eq!(w.may_go_on(4).await, second.id);
+        assert_eq!(title(), after);
+    }
 }
 
 /// D-166: a pull request always says what it fixes, also when its only commit is a merge, whose message
